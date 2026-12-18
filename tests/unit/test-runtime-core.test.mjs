@@ -1437,12 +1437,19 @@ test('a writer that loses its lock cannot commit or remove a successor', t => {
 test('manifest references retain the declared file and directory spelling', posix, t => {
   const root = pluginFixture(fixture(t));
   const manifest = path.join(root,'.claude-plugin/plugin.json');
-  fs.writeFileSync(path.join(root,'hooks.json'),'{}');
+  const hooks = path.join(root,'hooks.json');
+  fs.writeFileSync(hooks,'{}');
+  const realpath = fs.realpathSync.native;
+  // macOS realpath can erase directory syntax even when hooks.json is a file.
+  t.mock?.method(fs.realpathSync,'native',(file,options) => {
+    if (file === hooks + '/.' || file === hooks + '/') return hooks;
+    return realpath(file,options);
+  });
   for (const ref of ['hooks.json/.','hooks.json/']) {
     fs.writeFileSync(manifest,JSON.stringify({version:'1',hooks:ref}));
     assert.match(validateRoot(root,'claude'),/manifest reference must be a contained file/);
   }
-  fs.writeFileSync(manifest,'{"version":"1","hooks":"hooks.json"}');
+  fs.writeFileSync(manifest,'{"version":"1","hooks":"hooks.json","skills":"scripts/."}');
   assert.equal(validateRoot(root,'claude'),'manifest, runtime, and typed references are valid');
 });
 

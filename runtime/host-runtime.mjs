@@ -16,6 +16,8 @@ export function canonicalRealpath(candidate) {
 /** @param {string} root @param {string} ref @param {string} kind */
 export function contained(root, ref, kind) {
   if (!ref || /[\x00-\x1f\x7f]/.test(ref) || /[:\\]/.test(ref) || path.isAbsolute(ref) || ref.split('/').includes('..')) return false;
+  // Some realpath implementations strip directory syntax from a regular file.
+  if (kind !== 'directory' && (ref.endsWith('/') || path.posix.basename(ref) === '.')) return false;
   const prefix = root.endsWith(path.sep) ? root : root + path.sep;
   const requested = prefix + ref;
   let target = requested;
@@ -32,7 +34,7 @@ export function contained(root, ref, kind) {
       target = path.isAbsolute(link) ? link : path.dirname(target) + path.sep + link;
     }
     if (!(kind === 'directory' && resolved === root) && !resolved.startsWith(prefix)) return false;
-    const s = fs.statSync(resolved);
+    const s = fs.statSync(requested);
     if (kind === 'directory') return s.isDirectory();
     fs.accessSync(resolved, fs.constants.R_OK | (kind === 'executable' ? fs.constants.X_OK : 0));
     return s.isFile();
