@@ -661,13 +661,33 @@ class SpecInstructionAcceptance(unittest.TestCase):
                     self.assertIn(name, missing.stderr)
                     self.assertNotIn('CURRENT ACCEPTED RESEARCH', missing.stdout)
 
+    def test_spec_publication_uses_only_current_challenge_answer(self):
+        helper = self.root / 'plugin/scripts/helpers/feature-workflow.sh'
+        helper.parent.mkdir(parents=True)
+        helper.write_text('if [[ -n "$8" ]]; then cat -- "$8"; fi\n')
+        (self.runtime / 'challenge-answer.md').write_text('LEGACY CHALLENGE\n')
+        (self.runtime / 'challenge-answer-earlier-spec-run.md').write_text('EARLIER CHALLENGE\n')
+        current = self.runtime / 'challenge-answer-current-spec-run.md'
+        for tree in ('.claude/skills', 'skills', 'codex-skills'):
+            self.text = (REPO / tree / 'flow-spec/SKILL.md').read_text()
+            current.unlink(missing_ok=True)
+            with self.subTest(tree=tree, challenged=False):
+                ran = self.execute(self.snippet('8'), 'set -euo pipefail')
+                self.assertEqual(ran.returncode, 0, ran.stderr)
+                self.assertEqual(ran.stdout, '')
+            current.write_text('CURRENT CHALLENGE\n')
+            with self.subTest(tree=tree, challenged=True):
+                ran = self.execute(self.snippet('8'), 'set -euo pipefail')
+                self.assertEqual(ran.returncode, 0, ran.stderr)
+                self.assertEqual(ran.stdout, 'CURRENT CHALLENGE\n')
+
     def test_no_external_provider_skips_dispatch_and_keeps_empty_answer(self):
         code = self.snippet('6.5')
         prefix = 'command() { if [[ "$1" == -v && ( "$2" == codex || "$2" == agy ) ]]; then return 1; fi; builtin command "$@"; }'
         ran = self.execute(code, prefix)
         self.assertEqual(ran.returncode, 0, ran.stderr)
         self.assertIn('No external challenge provider', ran.stdout)
-        self.assertEqual((self.runtime / 'challenge-answer.md').read_text(), '')
+        self.assertEqual((self.runtime / 'challenge-answer-current-spec-run.md').read_text(), '')
 
     def probe_transport_fixture(self):
         plugin = self.root / 'plugin'
@@ -732,7 +752,7 @@ probe-single)
         self.assertIn('selected provider or tool permissions', provider['stdin'])
         self.assertNotIn('SYNTHETIC_PRIVATE_DRAFT_7cde', (self.runtime / 'debug.log').read_text())
         self.assertEqual((self.runtime / 'prompt-mode').read_text(), '0o600')
-        self.assertEqual((self.runtime / 'challenge-answer.md').read_text(), 'SELECTED CHALLENGE\n## Status: FAILED\n')
+        self.assertEqual((self.runtime / 'challenge-answer-current-spec-run.md').read_text(), 'SELECTED CHALLENGE\n## Status: FAILED\n')
         self.assertEqual(list(self.runtime.glob('challenge-prompt.*')), [])
 
     def test_probe_file_failures_reject_before_provider_dispatch(self):
@@ -769,7 +789,7 @@ probe-single)
         ran = self.execute(self.snippet('6.5'), prefix, env)
         self.assertEqual(ran.returncode, 0, ran.stderr)
         self.assertIn('Challenge unavailable', ran.stdout)
-        self.assertEqual((self.runtime / 'challenge-answer.md').read_text(), '')
+        self.assertEqual((self.runtime / 'challenge-answer-current-spec-run.md').read_text(), '')
         self.assertEqual(list(self.runtime.glob('challenge-prompt.*')), [])
 
     @staticmethod
@@ -809,7 +829,7 @@ probe-single)
                 ran = self.execute(code, 'set -e\n' + prefix)
                 self.assertEqual(ran.returncode, 0, ran.stderr)
                 self.assertEqual((self.runtime / 'dispatched-provider').read_text().strip(), provider)
-                self.assertEqual((self.runtime / 'challenge-answer.md').read_text(), '')
+                self.assertEqual((self.runtime / 'challenge-answer-current-spec-run.md').read_text(), '')
 
 
     def test_success_reads_only_the_selected_challenge_artifact(self):
@@ -831,7 +851,7 @@ probe-single)
         prefix = 'command() { if [[ "$1" == -v && "$2" == codex ]]; then return 0; fi; builtin command "$@"; }'
         ran = self.execute(self.snippet('6.5'), 'set -e\n' + prefix)
         self.assertEqual(ran.returncode, 0, ran.stderr)
-        self.assertEqual((self.runtime / 'challenge-answer.md').read_text(), 'SELECTED CHALLENGE\n## Status: FAILED\n')
+        self.assertEqual((self.runtime / 'challenge-answer-current-spec-run.md').read_text(), 'SELECTED CHALLENGE\n## Status: FAILED\n')
 
     def test_generated_codex_and_agy_authors_exclude_their_provider(self):
         self.text = (REPO / 'codex-skills/flow-spec/SKILL.md').read_text()

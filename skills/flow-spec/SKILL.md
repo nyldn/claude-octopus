@@ -325,6 +325,7 @@ For an unresolved decision that belongs to the user, emit `[NEEDS CLARIFICATION:
 Stage the spec draft in `$FEATURE_RUNTIME_DIR/spec-draft.md`. Set `SPEC_AUTHOR_PROVIDER` to the actual draft author's provider. The external selector accepts `claude`, `claude-sdk`, `anthropic-api`, `codex` and `agy`. Use the active host's identity, including Codex for the generated Codex skill. The selection below excludes that provider. Other or unknown author identities skip external dispatch and use the Sonnet fallback below. Run the challenge synchronously and read its exact completed artifact:
 
 ```bash
+challenge_answer="$FEATURE_RUNTIME_DIR/challenge-answer-${SPEC_RESEARCH_RUN:?Restore the spec research run ID from Step 3}.md"
 challenge_task="challenge-$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
 challenge_dir="$FEATURE_RUNTIME_DIR/challenge-results"
 mkdir -p "$challenge_dir"
@@ -339,7 +340,7 @@ case "${SPEC_AUTHOR_PROVIDER:-}" in
     ;;
   *) echo "Spec author unknown; skip external challenge dispatch" ;;
 esac
-: > "$FEATURE_RUNTIME_DIR/challenge-answer.md"
+: > "$challenge_answer"
 if [[ -n "$review_provider" ]]; then
   challenge_result="$challenge_dir/${review_provider}-${challenge_task}.md"
   challenge_prompt=""
@@ -352,7 +353,7 @@ if [[ -n "$review_provider" ]]; then
     bash "$OCTO_ROOT/scripts/orchestrate.sh" probe-single "$review_provider" \
     --perspective-file "$challenge_prompt" "$challenge_task" "<project request>" --output-dir "$challenge_dir" && \
     [[ "$(octo_result_launcher_status "$challenge_result")" == "## Status: SUCCESS"* ]]; then
-    octo_result_framed_sections "$challenge_result" output > "$FEATURE_RUNTIME_DIR/challenge-answer.md"
+    octo_result_framed_sections "$challenge_result" output > "$challenge_answer"
   else
     echo "Challenge unavailable; keep the draft and open decisions"
   fi
@@ -375,6 +376,9 @@ SPECIFICATION:
 <NLSpec content>"
 )
 ```
+
+Save the Sonnet response, if used, to the same run-specific `$challenge_answer`
+path before publication.
 
 **After receiving the challenge response:**
 - Review each challenge point
@@ -483,16 +487,20 @@ Stage the draft in runtime, then publish through the shared writer. Every reposi
 
 ```bash
 # Write/Edit the runtime draft, never the repository artifact directly.
+challenge_answer="$FEATURE_RUNTIME_DIR/challenge-answer-${SPEC_RESEARCH_RUN:?Restore the spec research run ID from Step 3}.md"
+if [[ ! -f "$challenge_answer" || ! -r "$challenge_answer" || ! -s "$challenge_answer" ]]; then
+  challenge_answer=""
+fi
 if ! bash "$OCTO_ROOT/scripts/helpers/feature-workflow.sh" save spec \
   "$FEATURE_RUNTIME_DIR/spec-draft.md" "<actual host provider>" "<actual model or unknown>" \
-  "$SPEC_RESEARCH_RUN" "$FEATURE_SELECTOR" "$FEATURE_RUNTIME_DIR/challenge-answer.md"; then
+  "$SPEC_RESEARCH_RUN" "$FEATURE_SELECTOR" "$challenge_answer"; then
   printf '%s\n' 'Could not publish the NLSpec. The draft remains in the runtime directory.' >&2
   exit 1
 fi
 # Publish distilled decisions through save decisions with the same selector.
 ```
 
-The writer redacts and scans before every repository write. If it cannot certify content, the artifact remains in runtime and the repository receives only a safe run/artifact pointer. Raw provider transcripts remain in runtime. Pass an empty challenge argument if the challenge was skipped. On a fresh clone, `/octo:resume <feature directory>` recovers the repository artifacts without the old runtime files.
+The writer redacts and scans before every repository write. If it cannot certify content, the artifact remains in runtime and the repository receives only a safe run/artifact pointer. Raw provider transcripts remain in runtime. When the current run has no challenge answer, publication passes an empty challenge argument. On a fresh clone, `/octo:resume <feature directory>` recovers the repository artifacts without the old runtime files.
 
 **Update state with spec context:**
 
