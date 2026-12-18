@@ -807,6 +807,11 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return 1
         fi
+        if ! _factory_saved_spec_matches "$archived_spec" "$spec_content"; then
+            log ERROR "Cannot retry Factory with a missing or changed saved specification in $run_dir"
+            unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
+            return 1
+        fi
         if [[ ! -f "$holdout_path" ]] || ! cmp -s -- "$holdout_path" <(printf '%s\n' "$evaluated_reply"); then
             log ERROR "Cannot retry Factory with changed holdout results in $run_dir"
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
