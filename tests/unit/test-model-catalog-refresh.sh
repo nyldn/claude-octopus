@@ -377,11 +377,12 @@ else
     test_fail "Copilot model pin was priced as direct API usage"
 fi
 
-test_case "current DeepSeek V4 Pro price comes from the shared table"
-if [[ "$(get_model_pricing deepseek/deepseek-v4-pro openrouter)" == "0.435:0.87" ]]; then
+test_case "current OpenRouter DeepSeek estimates come from the shared table"
+if [[ "$(get_model_pricing deepseek/deepseek-v4-pro openrouter)" == "0.888188:1.5082" &&
+      "$(get_model_pricing deepseek/deepseek-r1-0528 openrouter)" == "0.50:2.15" ]]; then
     test_pass
 else
-    test_fail "DeepSeek V4 Pro pricing is missing or stale"
+    test_fail "DeepSeek OpenRouter pricing is missing or stale"
 fi
 
 test_case "current Sol, Terra, Luna, and Claude models retain capabilities and prices"
