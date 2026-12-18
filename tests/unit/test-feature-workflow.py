@@ -2,6 +2,7 @@
 """Exercise actual host adapter and runtime phase boundaries offline."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
+import errno
 import fcntl
 import hashlib
 import importlib.util
@@ -844,6 +845,47 @@ jq() {
                 storage.publish(args)
         self.assertEqual((path.read_bytes(), manifest.read_bytes()), previous)
         self.assertEqual(list(path.parent.glob('.octopus-stage-*')), [])
+
+    def test_spec_publication_without_hard_links_or_backup_cleanup(self):
+        from argparse import Namespace
+
+        helper = REPO / 'scripts/helpers/feature-contract.py'
+        module = importlib.util.spec_from_file_location('fixture_feature_contract', helper)
+        storage = importlib.util.module_from_spec(module)
+        module.loader.exec_module(storage)
+        feature = self.adapter('prepare', 'spec', 'export')['feature']
+        path = self.root / feature / 'spec.md'
+        manifest = path.parent / 'feature.json'
+        metadata = self.base / 'clarifications.json'
+        metadata.write_text('{"clarifications":{"schema_version":1,"markers":[]}}')
+        args = Namespace(root=str(self.root), feature=feature, kind='spec', input=str(self.spec),
+                         provider='claude', model='unknown', run_id='fixture', target='',
+                         distilled=False, preserve_phase=False, clarifications=str(metadata))
+        storage.publish(args)
+        self.spec.write_text('# A replacement specification\n')
+        with self.subTest('hard links unavailable'):
+            with patch.object(storage.os, 'link', side_effect=OSError(errno.EOPNOTSUPP, 'no hard links')):
+                self.assertTrue(storage.publish(args)['published'])
+            self.assertEqual(path.read_bytes(), self.spec.read_bytes())
+        self.spec.write_text('# A second replacement specification\n')
+        link, unlink = storage.os.link, storage.os.unlink
+        backups = set()
+
+        def record_backup(source, target, **kwargs):
+            link(source, target, **kwargs)
+            backups.add(target)
+
+        def fail_cleanup(target, **kwargs):
+            if target in backups:
+                raise PermissionError('injected backup cleanup failure')
+            return unlink(target, **kwargs)
+
+        with self.subTest('backup cleanup refused'):
+            with patch.object(storage.os, 'link', record_backup), patch.object(storage.os, 'unlink', fail_cleanup):
+                self.assertTrue(storage.publish(args)['published'])
+            self.assertEqual(path.read_bytes(), self.spec.read_bytes())
+            recorded = json.loads(manifest.read_text())['artifacts']['spec']['digest']
+            self.assertEqual(recorded, storage.digest(path.read_bytes()))
 
     def test_save_holds_feature_lock_through_challenge_publication(self):
         context = self.adapter('prepare', 'spec', 'export')

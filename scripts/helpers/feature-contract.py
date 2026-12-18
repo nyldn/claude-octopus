@@ -4,6 +4,7 @@
 import argparse
 from contextlib import contextmanager
 import datetime
+import errno
 import fcntl
 import hashlib
 import importlib.util
@@ -156,7 +157,19 @@ class Root:
             if previous is not None:
                 if not stat.S_ISREG(previous.st_mode):
                     raise ValueError('artifact target is not a regular file')
-                os.link(name, backup, src_dir_fd=parent, dst_dir_fd=parent, follow_symlinks=False)
+                try:
+                    os.link(name, backup, src_dir_fd=parent, dst_dir_fd=parent, follow_symlinks=False)
+                except OSError as error:
+                    if error.errno not in {errno.EPERM, errno.ENOSYS, errno.EOPNOTSUPP, errno.EXDEV}:
+                        raise
+                    data = self.read(path)
+                    fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                                 0o600, dir_fd=parent)
+                    with os.fdopen(fd, 'wb') as output:
+                        output.write(data)
+                        output.flush()
+                        os.fchmod(output.fileno(), stat.S_IMODE(previous.st_mode))
+                        os.fsync(output.fileno())
             try:
                 yield
             except (OSError, ValueError):
@@ -171,11 +184,17 @@ class Root:
                         os.unlink(backup, dir_fd=parent)
                     except FileNotFoundError:
                         pass
+                    except OSError:
+                        print('Warning: could not remove an Octopus publication backup', file=sys.stderr)
                 os.fsync(parent)
                 raise
             else:
                 if previous is not None:
-                    os.unlink(backup, dir_fd=parent)
+                    try:
+                        os.unlink(backup, dir_fd=parent)
+                    except OSError:
+                        # The pair is already committed. Cleanup must not trigger rollback.
+                        print('Warning: could not remove an Octopus publication backup', file=sys.stderr)
         finally:
             os.close(parent)
 
