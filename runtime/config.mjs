@@ -5,7 +5,7 @@ import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {canonicalRealpath, detectHostRuntime, installedRoot} from './host-runtime.mjs';
 import {childPath, homeDir} from './platform.mjs';
-import {readJson, updateWindowsSetting} from './json-store.mjs';
+import {JsonNumber, parseWithNumberLiterals, readJson, stringifyWithNumberLiterals, updateWindowsSetting} from './json-store.mjs';
 
 /** @param {unknown} error @returns {string | undefined} */
 function errorCode(error) {
@@ -60,19 +60,13 @@ export function manifestVersion(root = installedRoot, fallback) {
     if (code !== 'ENOENT' && !lifecycleFallback) throw error;
     raw = readManifestSource(path.join(resolved,'.codex-plugin/plugin.json'));
   }
-  const manifest = JSON.parse(raw);
-  if (manifest !== null && (typeof manifest !== 'object' || Array.isArray(manifest))) throw Error('Invalid plugin manifest');
+  const manifest = parseWithNumberLiterals(raw);
+  if (manifest !== null && (typeof manifest !== 'object' || Array.isArray(manifest) || manifest instanceof JsonNumber)) throw Error('Invalid plugin manifest');
   const value = manifest?.version;
   if (value == null || (value === false && fallback !== undefined)) return fallback ?? 'null';
   if (typeof value === 'string') return value;
-  if (typeof value === 'number') {
-    // Quote numeric tokens before parsing them again, leaving JSON strings
-    // untouched. Node 20 does not expose the original token to a reviver.
-    const exact = JSON.parse(raw.replace(/"(?:\\.|[^"\\])*"|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/g,
-      token => token.startsWith('"') ? token : JSON.stringify(token))).version;
-    return formatManifestNumber(exact);
-  }
-  return JSON.stringify(value, null, 2);
+  if (value instanceof JsonNumber) return formatManifestNumber(value.literal);
+  return stringifyWithNumberLiterals(value, formatManifestNumber, 2);
 }
 
 /** @param {string} [root] */
@@ -106,7 +100,7 @@ function profileFile(env) { return childPath(homeDir(env), '.claude-octopus/user
 
 /** @param {unknown} value */
 function scalar(value) {
-  return value != null && typeof value !== 'object' ? String(value).replace(/\n+$/, '') : '';
+  return value != null && typeof value !== 'object' ? String(value) : '';
 }
 
 /** @param {NodeJS.ProcessEnv} env */
@@ -117,7 +111,7 @@ function legacyProfiles(env) {
 
 /** @param {NodeJS.ProcessEnv} [env] */
 export function profile(env = process.env) {
-  return normalizeProfile(env.OCTOPUS_CONTEXT_PROFILE || scalar(legacyProfiles(env)?.context_profile));
+  return normalizeProfile(env.OCTOPUS_CONTEXT_PROFILE || scalar(legacyProfiles(env)?.context_profile).replace(/\n+$/, ''));
 }
 
 /** @param {NodeJS.ProcessEnv} env */
@@ -131,13 +125,12 @@ function claudeContext(env) {
 
 // Keep diagnostics usable in a partial installation without the optional
 // mirror reader. Its filename rule hashes raw environment bytes on Linux.
-const band = fs.existsSync(new URL('../scripts/band-state.mjs', import.meta.url))
-  ? await import('../scripts/band-state.mjs') : null;
+const band = await import('../scripts/band-state.mjs').catch(() => null);
 
 /** @param {NodeJS.ProcessEnv} env */
 function snapshotProfile(env) {
   if (!claudeContext(env)) return '';
-  const name = env.CLAUDE_PLUGIN_DATA ? 'user-config.json' : band?.pluginConfigMirrorName(env, homeDir(env));
+  const name = env.CLAUDE_PLUGIN_DATA ? 'user-config.json' : band?.pluginConfigMirrorName?.(env, homeDir(env));
   if (!name) return '';
   const file = childPath(env.CLAUDE_PLUGIN_DATA || path.dirname(profileFile(env)), name);
   try {
@@ -146,7 +139,7 @@ function snapshotProfile(env) {
     let legacy;
     try { legacy = fs.statSync(profileFile(env), {throwIfNoEntry:false}); } catch {}
     if (!stat.isFile() || (legacy && stat.dev === legacy.dev && stat.ino === legacy.ino)) return '';
-    return scalar(readJson(file)?.hook_profile);
+    return scalar(readJson(file)?.hook_profile).replace(/\n+$/, '');
   } catch { return ''; }
 }
 
@@ -156,7 +149,7 @@ export function hookProfile(env) {
     env.CLAUDE_PLUGIN_OPTION_HOOK_PROFILE || snapshotProfile(env);
   if (override) return normalizeProfile(override);
   const legacy = legacyProfiles(env);
-  return normalizeProfile(scalar(legacy?.hook_profile) || scalar(legacy?.context_profile));
+  return normalizeProfile((scalar(legacy?.hook_profile) || scalar(legacy?.context_profile)).replace(/\n+$/, ''));
 }
 
 /** @param {string[]} args @param {NodeJS.ProcessEnv} [env] */
@@ -182,7 +175,9 @@ export function profileCommand(args, env = process.env) {
     }
     // Bash checks the persisted value even after a rejected write. An
     // environment override must never make a failed update appear successful.
-    if (legacyProfiles(env)?.context_profile !== action) {
+    const saved = legacyProfiles(env)?.context_profile;
+    const persisted = process.platform === 'win32' ? saved : scalar(saved).replace(/\n+$/, '');
+    if (persisted !== action) {
       console.error('Unable to persist context profile: ' + action);
       return 1;
     }

@@ -88,7 +88,49 @@ function readText(target) {
 function parseJson(source) {
   return JSON.parse(source, (_, value) =>
     value && typeof value === 'object' && !Array.isArray(value)
-      ? Object.assign(Object.create(null), value) : value);
+      ? {__proto__:null, ...value} : value);
+}
+
+// Node 20 JSON revivers cannot see numeric source tokens. Escape NUL-prefixed
+// string values before using a single NUL to identify a preserved number.
+const quotedValue = /"(?:\\.|[^"\\])*"(?:\s*:)?/g;
+const jsonToken = /"(?:\\.|[^"\\])*"(?:\s*:)?|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
+
+export class JsonNumber {
+  /** @param {string} literal */
+  constructor(literal) { this.literal = literal; }
+}
+
+/** @param {string} value */
+function escapeLiteral(value) { return value.startsWith('\0') ? '\0' + value : value; }
+
+/** @param {string} source */
+export function parseWithNumberLiterals(source) {
+  JSON.parse(source);
+  const escaped = source.replace(jsonToken, token => {
+    if (!token.startsWith('"')) return JSON.stringify('\0' + token);
+    return token.endsWith(':') ? token : JSON.stringify(escapeLiteral(JSON.parse(token)));
+  });
+  return JSON.parse(escaped, (_, value) => {
+    if (typeof value === 'string' && value.startsWith('\0')) {
+      return value.startsWith('\0\0') ? value.slice(1) : new JsonNumber(value.slice(1));
+    }
+    return value && typeof value === 'object' && !Array.isArray(value)
+      ? {__proto__:null, ...value} : value;
+  });
+}
+
+/** @param {unknown} value @param {(literal: string) => string} [format] @param {number} [space] */
+export function stringifyWithNumberLiterals(value, format = literal => literal, space) {
+  const escaped = JSON.stringify(value, (_, entry) => {
+    if (entry instanceof JsonNumber) return '\0' + entry.literal;
+    return typeof entry === 'string' ? escapeLiteral(entry) : entry;
+  }, space);
+  return escaped.replace(quotedValue, token => {
+    if (token.endsWith(':') || !token.startsWith('"\\u0000')) return token;
+    const decoded = JSON.parse(token);
+    return decoded.startsWith('\0\0') ? JSON.stringify(decoded.slice(1)) : format(decoded.slice(1));
+  });
 }
 
 const ownerPrefix = 'owner-' + hostname + '-';
@@ -163,11 +205,13 @@ function acquire(lock) {
  * @param {string} file
  * @param {(previous: any) => any} change
  * @param {StoreIo} [io]
- * @param {{ boundary?: string }} [options]
+ * @param {{ boundary?: string, preserveNumbers?: boolean, cleanupPaths?: string[] }} [options]
  */
 export function updateJson(file, change, io = fs, options = {}) {
-  replaceText(file, source => JSON.stringify(change(source === undefined ? undefined : parseJson(source))) + '\n',
-    io, options.boundary || '', '.lock');
+  const parse = options.preserveNumbers ? parseWithNumberLiterals : parseJson;
+  const stringify = options.preserveNumbers ? stringifyWithNumberLiterals : JSON.stringify;
+  replaceText(file, source => stringify(change(source === undefined ? undefined : parse(source))) + '\n',
+    io, options.boundary || '', '.lock', options.cleanupPaths);
 }
 
 /**
@@ -210,8 +254,9 @@ export function updateWindowsSetting(file, key, value) {
  * @param {StoreIo} io
  * @param {string} boundary
  * @param {string} suffix
+ * @param {string[]} [cleanupPaths]
  */
-function replaceText(file, change, io, boundary, suffix) {
+function replaceText(file, change, io, boundary, suffix, cleanupPaths) {
   const target = checkPath(file, true, boundary);
   const lock = target + suffix;
   let temp = '';
@@ -237,20 +282,32 @@ function replaceText(file, change, io, boundary, suffix) {
         if (!written) throw Error('Short JSON write');
         offset += written;
       }
+      if (process.platform !== 'win32') fs.fchmodSync(fd, 0o600);
       io.fsyncSync(fd);
     } finally { fs.closeSync(fd); }
     if (checkPath(file, false, boundary) !== target) throw Error('JSON destination changed during write');
     if (!ownsLock()) throw Error('JSON lock ownership changed during write');
     fs.renameSync(temp, target);
     temp = '';
-    if (process.platform !== 'win32') fs.chmodSync(target, 0o600);
+    try {
+      if (checkPath(file, false, boundary) === target) return;
+    } catch {}
+    throw Object.assign(Error('JSON committed at ' + target + ' but the configured destination changed'),
+      {writtenPath:target, exitCode:5});
   } finally {
     try { if (temp) fs.unlinkSync(temp); }
     finally {
       if (ownsLock()) {
         const retired = path.join(path.dirname(lock), '.octo-lock-' + process.pid + '-' + randomUUID());
-        fs.renameSync(lock, retired);
-        fs.rmSync(retired, {recursive:true, force:true});
+        try { fs.renameSync(lock, retired); }
+        catch (cause) {
+          throw Object.assign(Error('Cannot release JSON store lock: ' + lock, {cause}), {exitCode:6});
+        }
+        try { fs.rmSync(retired, {recursive:true, force:true}); }
+        catch (error) {
+          if (cleanupPaths) cleanupPaths.push(retired);
+          else console.error('Retired JSON store lock could not be removed: ' + retired);
+        }
       }
     }
   }

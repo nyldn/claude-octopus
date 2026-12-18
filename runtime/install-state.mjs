@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import {canonicalRealpath, detectHostRuntime, installedRoot} from './host-runtime.mjs';
 import {profile, hookProfile, version} from './config.mjs';
 import {childPath, homeDir} from './platform.mjs';
-import {readJson, updateJson} from './json-store.mjs';
+import {JsonNumber, readJson, updateJson} from './json-store.mjs';
 
 /** @param {NodeJS.ProcessEnv} env */
 export function receiptPath(env) {
@@ -23,7 +23,7 @@ export function snapshot(env = process.env) {
 }
 
 /** @param {unknown} value */
-function object(value) { return value !== null && typeof value === 'object' && !Array.isArray(value); }
+function object(value) { return value !== null && typeof value === 'object' && !Array.isArray(value) && !(value instanceof JsonNumber); }
 
 /** @param {string[]} args @param {NodeJS.ProcessEnv} [env] */
 export function installState(args, env = process.env) {
@@ -35,8 +35,12 @@ export function installState(args, env = process.env) {
   const expected = snapshot(env);
   const file = receiptPath(env);
   if (action === 'record') {
-    const rc = record(expected, file);
+    /** @type {{ cleanupPaths: string[], writtenPath?: string }} */
+    const report = {cleanupPaths: []};
+    const rc = record(expected, file, report);
     if (rc === 0) console.log('Install state recorded at ' + file);
+    if (report.writtenPath) console.error('Install state recorded at ' + report.writtenPath + ' but the configured destination changed');
+    for (const retained of report.cleanupPaths) console.error('Retired install-state lock could not be removed: ' + retained);
     return rc;
   }
   let state;
@@ -47,8 +51,11 @@ export function installState(args, env = process.env) {
   return 0;
 }
 
-/** @param {ReturnType<typeof snapshot>} entry @param {string} file */
-export function record(entry, file) {
+/**
+ * @param {ReturnType<typeof snapshot>} entry @param {string} file
+ * @param {{ cleanupPaths: string[], writtenPath?: string }} report
+ */
+export function record(entry, file, report) {
   if (!/^[A-Za-z0-9._-]+$/.test(entry.host)) return 2;
   let rootIsDir = false;
   try { rootIsDir = Boolean(fs.statSync(entry.plugin_root, {throwIfNoEntry: false})?.isDirectory()); } catch {}
@@ -56,16 +63,21 @@ export function record(entry, file) {
   try {
     updateJson(file, state => {
       if (state === undefined) state = {schema: 2, hosts: Object.create(null)};
-      if (state?.schema === 1 && typeof state.host === 'string') {
+      const schemaVersion = state?.schema instanceof JsonNumber ? Number(state.schema.literal) : state?.schema;
+      if (schemaVersion === 1 && typeof state.host === 'string') {
         const {schema, host, recorded, ...legacy} = state;
         state = {schema: 2, hosts: Object.assign(Object.create(null), {[host]: legacy})};
+      } else if (schemaVersion !== 2 || !object(state.hosts)) {
+        throw Error('Invalid install state');
       }
-      if (state?.schema !== 2 || !object(state.hosts)) throw Error('Invalid install state');
       state.hosts[entry.host] = {...entry, recorded_at: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')};
       return state;
-    });
+    }, undefined, {preserveNumbers:true, cleanupPaths:report.cleanupPaths});
     return 0;
   } catch (error) {
+    if (error && typeof error === 'object' && 'writtenPath' in error && typeof error.writtenPath === 'string') {
+      report.writtenPath = error.writtenPath;
+    }
     return error && typeof error === 'object' && 'exitCode' in error
       ? Number(/** @type {{ exitCode?: number }} */ (error).exitCode) || 5
       : 5;

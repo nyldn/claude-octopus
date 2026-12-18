@@ -1,5 +1,6 @@
 // @ts-check
 import fs from 'node:fs';
+import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {childPath, homeDir, isWindows} from './platform.mjs';
 
@@ -12,13 +13,57 @@ export function canonicalRealpath(candidate) {
   try { return fs.realpathSync.native(candidate); } catch { return ''; }
 }
 
+/** @param {string} root @param {string} ref @param {string} kind */
+export function contained(root, ref, kind) {
+  if (!ref || /[\x00-\x1f\x7f]/.test(ref) || /[:\\]/.test(ref) || path.isAbsolute(ref) || ref.split('/').includes('..')) return false;
+  const prefix = root.endsWith(path.sep) ? root : root + path.sep;
+  const requested = prefix + ref;
+  let target = requested;
+  try {
+    // Resolve the declared path before dirname/basename can normalize its tail.
+    const resolved = fs.realpathSync.native(requested);
+    for (let hops = 0; ; hops++) {
+      target = path.join(fs.realpathSync.native(path.dirname(target)), path.basename(target));
+      if (!(kind === 'directory' && target === root) && !target.startsWith(prefix)) return false;
+      if (!fs.lstatSync(target).isSymbolicLink()) break;
+      if (hops >= 40) return false;
+      const link = fs.readlinkSync(target);
+      // Preserve ".." until the filesystem has followed any parent symlinks.
+      target = path.isAbsolute(link) ? link : path.dirname(target) + path.sep + link;
+    }
+    if (!(kind === 'directory' && resolved === root) && !resolved.startsWith(prefix)) return false;
+    const s = fs.statSync(resolved);
+    if (kind === 'directory') return s.isDirectory();
+    fs.accessSync(resolved, fs.constants.R_OK | (kind === 'executable' ? fs.constants.X_OK : 0));
+    return s.isFile();
+  } catch { return false; }
+}
+
+const windowsRuntimeFiles = ['cli.mjs','config.mjs','host-runtime.mjs','install-state.mjs','json-store.mjs','platform.mjs','plugin-root.mjs'];
+
+/** @param {string} root */
+export function invalidWindowsRuntimeFile(root) {
+  const missing = windowsRuntimeFiles.map(file => 'runtime/' + file).find(file => !contained(root,file,'file'));
+  if (missing) return missing;
+
+  // Follow a dangling optional link as a missing module, just as the loader does.
+  const band = 'scripts/band-state.mjs';
+  try {
+    if (!fs.statSync(path.join(root,band), {throwIfNoEntry:false}) || contained(root,band,'file')) return;
+  } catch {}
+  return band;
+}
+
 /** @param {string} root @param {string} [platform] */
 export function isValidPluginRoot(root, platform = process.platform) {
   if (!root) return false;
-  const windows = isWindows(platform);
-  const entry = childPath(root, windows ? 'runtime/cli.mjs' : 'scripts/orchestrate.sh');
+  if (isWindows(platform)) {
+    const resolved = canonicalRealpath(root);
+    return Boolean(resolved) && !invalidWindowsRuntimeFile(resolved);
+  }
+  const entry = childPath(root, 'scripts/orchestrate.sh');
   try {
-    fs.accessSync(entry, windows ? fs.constants.R_OK : fs.constants.X_OK);
+    fs.accessSync(entry, fs.constants.X_OK);
     return fs.statSync(entry).isFile();
   } catch { return false; }
 }

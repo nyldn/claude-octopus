@@ -14,7 +14,10 @@ import {readJson,updateJson,updateWindowsSetting} from '../../runtime/json-store
 import {homeDir,stateRoot,linkDirectory} from '../../runtime/platform.mjs';
 
 const bin = fileURLToPath(new URL('../../bin/octopus', import.meta.url));
-const routed = {skip: Number(process.versions.node.split('.')[0]) < 20};
+const nativeWindows = process.platform === 'win32';
+const nodeTooOld = Number(process.versions.node.split('.')[0]) < 20;
+const posix = {skip: nativeWindows};
+const routed = {skip: nodeTooOld || nativeWindows};
 const parity = {skip: routed.skip || (spawnSync('jq',['--version']).status !== 0 && 'Bash parity needs jq')};
 // Early Node 19 lacks per-test cleanup hooks.
 const deferredCleanup = [];
@@ -26,6 +29,19 @@ function fixture(t) {
   if (t.after) t.after(cleanup);
   else deferredCleanup.push(cleanup);
   return dir;
+}
+
+function linkFixtureTool(directory, name, required = true) {
+  const candidates = name === 'node' ? [process.execPath]
+    : (process.env.PATH || '').split(path.delimiter).map(entry => path.resolve(entry, name));
+  const executable = candidates.find(candidate => {
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
+      return fs.statSync(candidate).isFile();
+    } catch { return false; }
+  });
+  if (executable) fs.symlinkSync(executable,path.join(directory,name));
+  else if (required) assert.fail('Missing fixture tool: ' + name);
 }
 
 for (const command of ['version','state-path','profile show','profile full','profile invalid','install-state show','install-state record','install-state invalid','cache-check --json','cache-check','repair --json','repair --apply --json','repair --apply --dry-run']) {
@@ -51,12 +67,11 @@ for (const command of ['version','state-path','profile show','profile full','pro
   });
 }
 
-test('auto and explicit routing', t => {
+test('auto and explicit routing', routed, t => {
   const dir = fixture(t);
   fs.writeFileSync(path.join(dir,'jq'),'#!/bin/sh\necho bash-route\n',{mode:0o755});
   for (const name of ['bash','dirname']) {
-    const exe = spawnSync('which',[name],{encoding:'utf8'}).stdout.trim();
-    fs.symlinkSync(exe,path.join(dir,name));
+    linkFixtureTool(dir,name);
   }
   const run = runtime => spawnSync(bin,['version'],{encoding:'utf8',env:{HOME:dir,PATH:dir,OCTOPUS_RUNTIME:runtime}});
   for (const exists of [false,true]) {
@@ -70,7 +85,7 @@ test('auto and explicit routing', t => {
   assert.equal(run('bogus').status,2);
 });
 
-test('JSON writes flush all bytes and reject symlinks and malformed UTF-8', t => {
+test('JSON writes flush all bytes and reject symlinks and malformed UTF-8', posix, t => {
   const dir = fixture(t);
   const file = path.join(dir,'store.json');
   let flushed = false;
@@ -155,7 +170,7 @@ test('install receipt preserves host entries, including prototype property names
   const dir = fixture(t);
   const file = path.join(dir,'.claude-octopus/install-state.json');
   fs.mkdirSync(path.dirname(file));
-  fs.writeFileSync(file,JSON.stringify({schema:1,host:'previous',plugin_version:'1'}));
+  fs.writeFileSync(file,'{"schema":1,"host":"previous","plugin_version":"1","revision":9007199254740993}');
   function run(host,action) {
     return spawnSync(bin,['install-state',action],{env:{HOME:dir,PATH:process.env.PATH,OCTOPUS_RUNTIME:'node',OCTOPUS_HOST:host},encoding:'utf8'});
   }
@@ -166,6 +181,7 @@ test('install receipt preserves host entries, including prototype property names
   const state = readJson(file);
   assert.equal(Object.getPrototypeOf(state.hosts),null);
   assert.deepEqual(Object.keys(state.hosts),['previous','__proto__','constructor','claude']);
+  assert.match(fs.readFileSync(file,'utf8'),/"revision":9007199254740993/);
   assert.equal(run('invalid host','record').status,2);
   fs.writeFileSync(file,'{"schema":2}{"schema":1}');
   assert.equal(run('claude','record').status,5);
@@ -327,7 +343,7 @@ test('hook and context profiles match Bash across config sources', parity, t => 
 test('state-path uses the workflow MD5 fallback without SHA utilities', routed, t => {
   const dir = fixture(t);
   for (const name of ['bash','dirname','node']) {
-    fs.symlinkSync(spawnSync('which',[name],{encoding:'utf8'}).stdout.trim(),path.join(dir,name));
+    linkFixtureTool(dir,name);
   }
   fs.writeFileSync(path.join(dir,'md5sum'),'#!/bin/sh\necho 0123456789abcdef0123456789abcdef\n',{mode:0o755});
   for (const runtime of ['bash','node','auto']) {
@@ -432,7 +448,7 @@ test('lifecycle diagnostics fall back to a readable Codex manifest', {skip: proc
   assert.equal(version(root),'unknown');
 });
 
-test('ownerless locks cannot prove abandonment at any age, and Bash reclaims dead Node owners', {skip: !test.mock?.method}, t => {
+test('ownerless locks cannot prove abandonment at any age, and Bash reclaims dead Node owners', {skip: nativeWindows || !test.mock?.method}, t => {
   const dir = fixture(t);
   const file = path.join(dir,'value');
   const lock = file + '.lock';
@@ -501,7 +517,7 @@ function pluginFixture(dir) {
   return root;
 }
 
-test("Bash and Node can repair each other's wrappers with embedded tilde", t => {
+test("Bash and Node can repair each other's wrappers with embedded tilde", posix, t => {
   const dir = fixture(t);
   const root = pluginFixture(dir);
   assert.match(validateRoot(root,'claude'),/are valid/);
@@ -527,7 +543,7 @@ test("Bash and Node can repair each other's wrappers with embedded tilde", t => 
   assert.equal(stableStatus(root,stable,'claude'),'invalid');
 });
 
-test('Node recognizes Bash 3.2 wrappers with unescaped tilde after colon or equals', t => {
+test('Node recognizes Bash 3.2 wrappers with unescaped tilde after colon or equals', posix, t => {
   const dir = fixture(t);
   const escapeBash32 = value => value.replace(/[^a-zA-Z0-9_./+=:@%#~\u0080-\uffff-]/g, ch => '\\' + ch);
   for (const name of ['a:~b','a=~b']) {
@@ -550,14 +566,13 @@ test('Node recognizes Bash 3.2 wrappers with unescaped tilde after colon or equa
   }
 });
 
-test('edge cases: broken sha256sum, symlink-loop legacy/root, long lock basename, native stable link, Windows launcher collision', t => {
+test('edge cases: broken sha256sum, symlink-loop legacy/root, long lock basename, native stable link, Windows launcher collision', posix, t => {
   const dir = fs.realpathSync(fixture(t));
   // 1. Broken sha256sum on PATH matches Bash workflow failure.
   const binDir = path.join(dir,'broken-sha-bin');
   fs.mkdirSync(binDir);
   for (const tool of ['bash','env','node','dirname','basename','readlink','pwd','cat','git','tr','cut','awk']) {
-    const found = spawnSync('which',[tool],{encoding:'utf8'}).stdout.trim();
-    if (found) fs.symlinkSync(found,path.join(binDir,tool));
+    linkFixtureTool(binDir,tool,['bash','env','node','dirname'].includes(tool));
   }
   const marker = path.join(dir,'sha-called');
   fs.writeFileSync(path.join(binDir,'sha256sum'),'#!/bin/sh\n: > "$MARKER"\nexit 1\n',{mode:0o755});
@@ -619,7 +634,7 @@ test('edge cases: broken sha256sum, symlink-loop legacy/root, long lock basename
   assert.equal(fs.existsSync(path.join(winDir,'octopus.cmd')),false);
 });
 
-test('stable paths follow parent symlinks before dot-dot for links and shims', t => {
+test('stable paths follow parent symlinks before dot-dot for links and shims', posix, t => {
   const dir = fixture(t);
   const root = pluginFixture(dir);
   const child = path.join(dir,'other/child');
@@ -664,7 +679,7 @@ test('cache validation checks the checkout reached by a symlink before dot-dot',
   assert.equal(resolvePluginRoot(installedRoot, {OCTOPUS_PLUGIN_ROOT: candidate}), installedRoot);
 });
 
-test('manifest reference symlinks resolve physically and stay within the plugin root', t => {
+test('manifest reference symlinks resolve physically and stay within the plugin root', posix, t => {
   const dir = fixture(t);
   const root = pluginFixture(dir);
   const outside = path.join(dir, 'outside');
@@ -738,10 +753,10 @@ for (const side of ['source', 'destination']) {
 
 const cli = path.join(installedRoot,'runtime/cli.mjs');
 function runCli(env,...args) {
-  return spawnSync(process.execPath,[cli,...args],{encoding:'utf8',env:{PATH:process.env.PATH,...env}});
+  return spawnSync(process.execPath,[cli,...args],{encoding:'utf8',env:{PATH:process.env.PATH,USERPROFILE:env.HOME,...env}});
 }
 
-test('receipt, profile, snapshot and both cache overrides follow symlinks before ..', t => {
+test('receipt, profile, snapshot and both cache overrides follow symlinks before ..', posix, t => {
   const dir = fs.realpathSync(fixture(t));
   const physical = path.join(dir,'other');
   fs.mkdirSync(path.join(physical,'child'),{recursive:true});
@@ -782,7 +797,7 @@ test('receipt, profile, snapshot and both cache overrides follow symlinks before
   assert.ok(fs.existsSync(path.join(physical,'.claude-octopus/install-state.json')));
 });
 
-test('a retargeted state parent aborts the commit and cleans the original lock', t => {
+test('a retargeted state parent aborts the commit and cleans the original lock', posix, t => {
   const dir = fixture(t);
   const alias = path.join(dir,'alias');
   for (const name of ['a','b']) fs.mkdirSync(path.join(dir,name));
@@ -804,7 +819,7 @@ test('contention on a long receipt name waits for the existing writer', {skip: !
   assert.equal(readJson(file),1);
 });
 
-test('lock publication keeps an unfinished claim private and preserves a competing Bash lock', {skip: !test.mock?.method}, t => {
+test('lock publication keeps an unfinished claim private and preserves a competing Bash lock', {skip: nativeWindows || !test.mock?.method}, t => {
   const dir = fixture(t);
   const file = path.join(dir,'receipt.json');
   const lock = file + '.lock';
@@ -869,7 +884,7 @@ assert not os.path.exists(stage)
   assert.equal(res.status,0,res.stderr);
 });
 
-test('POSIX backslashes are literal and lifecycle version fields are strings', t => {
+test('POSIX backslashes are literal and lifecycle version fields are strings', posix, t => {
   const dir = fixture(t);
   assert.equal(detectHostRuntime('/project\\.claude\\sub',{}),'standalone');
   assert.equal(detectHostRuntime('',{CLAUDE_PLUGIN_ROOT:'/x\\.codex\\plugins\\cache\\p'}),'claude');
@@ -882,6 +897,7 @@ test('POSIX backslashes are literal and lifecycle version fields are strings', t
     ['{"version":1e9999999999}','1.7976931348623157e+308'],
     ['{"version":-1e9999999999}','-1.7976931348623157e+308'],
     ['{"version":0e3}','0E+3'],
+    ['{"version":{"n":[9007199254740993,1.20e3]}}','{\n  "n": [\n    9007199254740993,\n    1.20E+3\n  ]\n}'],
     ['{"version":"123"}','123'],
     ['{}','unknown'],
   ]) {
@@ -920,13 +936,23 @@ test('receipt paths with a trailing separator cannot create or read a regular fi
 test('root reports a partial install without a usable entrypoint', t => {
   const dir = fixture(t);
   fs.cpSync(path.join(installedRoot,'runtime'),path.join(dir,'runtime'),{recursive:true});
-  const run = spawnSync(process.execPath,[path.join(dir,'runtime/cli.mjs'),'root'],{encoding:'utf8',env:{HOME:dir}});
+  const incomplete = path.join(dir,'incomplete');
+  fs.mkdirSync(path.join(incomplete,'runtime'),{recursive:true});
+  fs.copyFileSync(cli,path.join(incomplete,'runtime/cli.mjs'));
+  assert.equal(isValidPluginRoot(incomplete,'win32'),false);
+  if (nativeWindows) {
+    const fallback = runCli({HOME:dir,OCTOPUS_PLUGIN_ROOT:incomplete},'root');
+    assert.equal(fallback.status,0,fallback.stderr);
+    assert.equal(path.normalize(fallback.stdout.trim()),path.normalize(installedRoot));
+    return;
+  }
+  const run = spawnSync(process.execPath,[path.join(dir,'runtime/cli.mjs'),'root'],{encoding:'utf8',env:{HOME:dir,USERPROFILE:dir}});
   assert.equal(run.status,1);
   assert.match(run.stderr,/plugin root/i);
   assert.equal(run.stdout,'');
 });
 
-test('an invalid tab in a wrapper yields complete repair and cache diagnostics', t => {
+test('an invalid tab in a wrapper yields complete repair and cache diagnostics', posix, t => {
   const dir = fixture(t);
   const stable = path.join(dir,'stable');
   fs.mkdirSync(path.join(stable,'scripts'),{recursive:true});
@@ -975,12 +1001,15 @@ test('a POSIX writer never replaces the persistent flock or trusts a profile ove
 
   fs.renameSync(path.dirname(file),path.join(dir,'dotfiles'));
   fs.symlinkSync('dotfiles',path.dirname(file));
+  fs.writeFileSync(file,'{"context_profile":"full\\n","hook_profile":"\\n"}');
+  const expected = JSON.parse(runCli({...env,OCTOPUS_HOST:'standalone'},'install-state','show').stdout).expected;
+  assert.equal(expected.hook_profile,'core');
   const alreadySet = runCli(env,'profile','full');
   assert.equal(alreadySet.status,0);
   const rejectedLink = runCli({...env,OCTOPUS_CONTEXT_PROFILE:'core'},'profile','core');
   assert.equal(rejectedLink.status,1);
   assert.match(rejectedLink.stderr,/state directory is inaccessible/);
-  assert.equal(readJson(file).context_profile,'full');
+  assert.equal(readJson(file).context_profile,'full\n');
 });
 
 test('native Windows settings preserve a migrated flock and unrelated JSON literals', t => {
@@ -1021,7 +1050,7 @@ function repairFixture(t) {
   fs.cpSync(path.join(installedRoot,'runtime'),path.join(root,'runtime'),{recursive:true});
   const stable = path.join(dir,'plugin');
   const launcher = path.join(dir,'octopus.cmd');
-  const env = {HOME:dir,OCTOPUS_HOST:'claude',CLAUDE_PLUGIN_ROOT:root,OCTOPUS_STABLE_PLUGIN_ROOT:stable};
+  const env = {HOME:dir,USERPROFILE:dir,OCTOPUS_HOST:'claude',CLAUDE_PLUGIN_ROOT:root,OCTOPUS_STABLE_PLUGIN_ROOT:stable};
   return {dir,root,stable,launcher,env};
 }
 
@@ -1179,6 +1208,8 @@ test('Windows repair rejects an optional band module path that is a directory', 
   const {dir,root,stable,launcher,env} = repairFixture(t);
   const bandModule = path.join(root,'scripts/band-state.mjs');
   fs.mkdirSync(bandModule);
+  const direct = spawnSync(process.execPath,[path.join(root,'runtime/cli.mjs'),'repair','--json'],{encoding:'utf8',env});
+  assert.doesNotThrow(() => JSON.parse(direct.stdout),direct.stderr);
   const log = t.mock.method(console,'log',() => {});
   assert.equal(repair(['--apply','--json'],env,'win32'),1);
   assert.equal(JSON.parse(log.mock.calls.at(-1).arguments[0]).status,'invalid-target');
@@ -1337,4 +1368,121 @@ test('a writer that loses its lock cannot commit or remove a successor', t => {
   assert.equal(readJson(file),1);
   assert.deepEqual(fs.readdirSync(lock),['owner-successor']);
   assert.ok(!fs.readdirSync(dir).some(name => name.startsWith('.octopus-')));
+});
+
+test('manifest references retain the declared file and directory spelling', posix, t => {
+  const root = pluginFixture(fixture(t));
+  const manifest = path.join(root,'.claude-plugin/plugin.json');
+  fs.writeFileSync(path.join(root,'hooks.json'),'{}');
+  for (const ref of ['hooks.json/.','hooks.json/']) {
+    fs.writeFileSync(manifest,JSON.stringify({version:'1',hooks:ref}));
+    assert.match(validateRoot(root,'claude'),/manifest reference must be a contained file/);
+  }
+  fs.writeFileSync(manifest,'{"version":"1","hooks":"hooks.json"}');
+  assert.equal(validateRoot(root,'claude'),'manifest, runtime, and typed references are valid');
+});
+
+test('a missing optional band target does not invalidate a complete Windows runtime', posix, t => {
+  const {root,stable} = repairFixture(t);
+  fs.symlinkSync('absent.mjs',path.join(root,'scripts/band-state.mjs'));
+  assert.equal(isValidPluginRoot(root,'win32'),true);
+  ensureStablePluginRoot(root,stable,'win32');
+  assert.equal(fs.realpathSync.native(stable),root);
+});
+
+test('POSIX repair publishes wrappers when the filesystem refuses links', {skip:nativeWindows || !test.mock?.method}, t => {
+  const {dir,root,stable,env} = repairFixture(t);
+  const unsupported = () => Object.assign(new Error('Links unavailable'),{code:'ENOTSUP'});
+  t.mock.method(fs,'symlinkSync',() => { throw unsupported(); });
+  t.mock.method(fs,'linkSync',() => { throw unsupported(); });
+  const log = t.mock.method(console,'log',() => {});
+  assert.equal(repair(['--apply','--json'],env),0);
+  const report = JSON.parse(log.mock.calls[0].arguments[0]);
+  assert.equal(report.status,'shim');
+  assert.ok(fs.readFileSync(path.join(stable,'scripts/orchestrate.sh'),'utf8').includes(root));
+  assert.equal(readJson(path.join(dir,'.claude-octopus/install-state.json')).hosts.claude.plugin_root,root);
+});
+
+test('POSIX wrapper cleanup and permission failures remain visible in repair reports', {skip:nativeWindows || !test.mock?.method}, t => {
+  const {root,stable,env} = repairFixture(t);
+  const script = path.join(stable,'scripts/orchestrate.sh');
+  fs.mkdirSync(path.dirname(script),{recursive:true});
+  fs.writeFileSync(script,'#!/usr/bin/env bash\nexec /old/scripts/orchestrate.sh "$@"\n',{mode:0o755});
+  const rmdir = fs.rmdirSync;
+  const cleanup = t.mock.method(fs,'rmdirSync',(file,options) => {
+    if (path.basename(file).startsWith('.octo-shim.')) throw Object.assign(new Error('Cleanup denied'),{code:'EACCES'});
+    return rmdir(file,options);
+  });
+  const log = t.mock.method(console,'log',() => {});
+  assert.equal(repair(['--apply','--json'],env),0);
+  assert.ok(JSON.parse(log.mock.calls.at(-1).arguments[0]).cleanup_paths.length);
+  assert.ok(fs.readFileSync(script,'utf8').includes(root));
+  cleanup.mock.restore();
+
+  const read = fs.readFileSync;
+  t.mock.method(fs,'readFileSync',(file,options) => {
+    if (file === script) throw Object.assign(new Error('Read denied'),{code:'EACCES'});
+    return read(file,options);
+  });
+  assert.equal(repair(['--json'],env),1);
+  assert.equal(JSON.parse(log.mock.calls.at(-1).arguments[0]).status,'invalid');
+});
+
+test('a committed receipt reports its previous physical location if the configured directory moves', {skip:nativeWindows || !test.mock?.method}, t => {
+  const dir = fs.realpathSync(fixture(t));
+  const previous = path.join(dir,'old');
+  const next = path.join(dir,'new');
+  const alias = path.join(dir,'current');
+  fs.mkdirSync(previous);
+  fs.mkdirSync(next);
+  fs.symlinkSync(previous,alias);
+  const target = path.join(previous,'receipt.json');
+  const rename = fs.renameSync;
+  t.mock.method(fs,'renameSync',(from,to) => {
+    if (to === target) {
+      fs.unlinkSync(alias);
+      fs.symlinkSync(next,alias);
+    }
+    return rename(from,to);
+  });
+  assert.throws(() => updateJson(path.join(alias,'receipt.json'),() => 1),{writtenPath:target,exitCode:5});
+  assert.equal(readJson(target),1);
+  assert.equal(fs.existsSync(path.join(next,'receipt.json')),false);
+  assert.equal(fs.existsSync(target + '.lock'),false);
+});
+
+test('retired receipt lock cleanup does not invalidate the committed write', {skip:!test.mock?.method}, t => {
+  const dir = fs.realpathSync(fixture(t));
+  const file = path.join(dir,'receipt.json');
+  const rm = fs.rmSync;
+  const mock = t.mock.method(fs,'rmSync',(target,options) => {
+    if (path.basename(target).startsWith('.octo-lock-')) throw Object.assign(new Error('Cleanup denied'),{code:'EACCES'});
+    return rm(target,options);
+  });
+  const cleanupPaths = [];
+  updateJson(file,() => 1,undefined,{cleanupPaths});
+  assert.equal(readJson(file),1);
+  assert.equal(fs.existsSync(file + '.lock'),false);
+  assert.equal(cleanupPaths.length,1);
+  assert.ok(fs.existsSync(cleanupPaths[0]));
+  mock.mock.restore();
+});
+
+test('POSIX repair retains the previous link when replacement cannot claim the stable path', {skip:nativeWindows || !test.mock?.method}, t => {
+  const {dir,stable,env} = repairFixture(t);
+  const previous = path.join(dir,'previous');
+  fs.mkdirSync(previous);
+  fs.symlinkSync(previous,stable);
+  const symlink = fs.symlinkSync;
+  t.mock.method(fs,'symlinkSync',(target,destination,type) => {
+    if (destination !== stable) return symlink(target,destination,type);
+    fs.writeFileSync(stable,'a different entry',{flag:'wx'});
+    return symlink(target,destination,type);
+  });
+  const log = t.mock.method(console,'log',() => {});
+  assert.equal(repair(['--apply','--json'],env),1);
+  const report = JSON.parse(log.mock.calls[0].arguments[0]);
+  assert.equal(fs.readFileSync(stable,'utf8'),'a different entry');
+  assert.equal(fs.readlinkSync(report.recovery_path),previous);
+  assert.equal(fs.existsSync(path.join(dir,'.claude-octopus/install-state.json')),false);
 });

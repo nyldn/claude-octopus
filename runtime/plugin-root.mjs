@@ -1,7 +1,7 @@
 // @ts-check
 import fs from 'node:fs';
 import path from 'node:path';
-import {canonicalRealpath, isValidPluginRoot} from './host-runtime.mjs';
+import {canonicalRealpath, contained, invalidWindowsRuntimeFile, isValidPluginRoot} from './host-runtime.mjs';
 import {childPath, linkDirectory, homeDir, codexHome} from './platform.mjs';
 import {snapshot, record, receiptPath} from './install-state.mjs';
 import {readManifestSource, version} from './config.mjs';
@@ -11,45 +11,6 @@ const pass = 'manifest, runtime, and typed references are valid';
 function object(x) { return !!x && typeof x === 'object' && !Array.isArray(x); }
 /** @param {unknown} x */
 function text(x) { return typeof x === 'string' && x.length > 0 && !/[\x00-\x1f\x7f]/.test(x); }
-
-/** @param {string} root @param {string} ref @param {string} kind */
-function contained(root, ref, kind) {
-  if (!text(ref) || /[:\\]/.test(ref) || path.isAbsolute(ref) || ref.split('/').includes('..')) return false;
-  const requested = path.join(root, ref);
-  let target = requested;
-  try {
-    for (let hops = 0; ; hops++) {
-      target = path.join(fs.realpathSync.native(path.dirname(target)), path.basename(target));
-      if (!(kind === 'directory' && target === root) && !target.startsWith(root + path.sep)) return false;
-      if (!fs.lstatSync(target).isSymbolicLink()) break;
-      if (hops >= 40) return false;
-      const link = fs.readlinkSync(target);
-      // Preserve ".." until the filesystem has followed any parent symlinks.
-      target = path.isAbsolute(link) ? link : path.dirname(target) + path.sep + link;
-    }
-    const resolved = fs.realpathSync.native(requested);
-    if (!(kind === 'directory' && resolved === root) && !resolved.startsWith(root + path.sep)) return false;
-    const s = fs.statSync(resolved);
-    if (kind === 'directory') return s.isDirectory();
-    fs.accessSync(resolved, fs.constants.R_OK | (kind === 'executable' ? fs.constants.X_OK : 0));
-    return s.isFile();
-  } catch { return false; }
-}
-
-const windowsRuntimeFiles = ['cli.mjs','config.mjs','host-runtime.mjs','install-state.mjs','json-store.mjs','platform.mjs','plugin-root.mjs'];
-
-/** @param {string} root */
-function invalidWindowsRuntimeFile(root) {
-  const missing = windowsRuntimeFiles.map(file => 'runtime/' + file).find(file => !contained(root,file,'file'));
-  if (missing) return missing;
-
-  // config.mjs imports this optional module when its path exists.
-  const band = 'scripts/band-state.mjs';
-  try {
-    if (!fs.lstatSync(path.join(root,band), {throwIfNoEntry:false}) || contained(root,band,'file')) return;
-  } catch {}
-  return band;
-}
 
 /** @param {string} candidate @param {string} host @param {string} [platform] */
 export function validateRoot(candidate, host, platform = process.platform) {
@@ -117,30 +78,36 @@ function shimDestination(stable, dst) {
   return entry.isFile() ? fs.readFileSync(dst,'utf8') : false;
 }
 
-/** @param {string} stable @param {string} root @param {boolean} [apply] */
-function inspectShims(stable, root, apply = false) {
+/**
+ * @param {string} stable @param {string} root
+ * @param {{ cleanupPaths?: string[], created?: boolean }} [options]
+ */
+function inspectShims(stable, root, {cleanupPaths, created = false} = {}) {
+  if (created && !fs.lstatSync(stable,{throwIfNoEntry:false})?.isDirectory()) return 'invalid';
   stable = fs.realpathSync.native(stable);
-  if (!isValidPluginRoot(stable)) return 'invalid';
+  if (!created && !isValidPluginRoot(stable)) return 'invalid';
   const updates = [];
   let identical = false;
   for (const rel of shimScripts) {
     const dst = path.join(stable,rel), src = path.join(root,rel);
     let original;
-    let actual;
+    /** @type {string | undefined} */
+    let content;
     try {
       original = fs.statSync(src, {throwIfNoEntry: false});
-      actual = fs.statSync(dst, {throwIfNoEntry: false});
+      const actual = fs.statSync(dst, {throwIfNoEntry: false});
+      if (original && actual && original.dev === actual.dev && original.ino === actual.ino) {
+        if (rel === shimScripts[0]) identical = true;
+        continue;
+      }
+      const inspected = shimDestination(stable,dst);
+      if (inspected === false) return 'invalid';
+      content = inspected;
     } catch (error) {
-      // A broken shim should appear in the report as an invalid stable path.
-      if (['ELOOP','ENOTDIR'].includes(errorCode(error) || '')) return 'invalid';
+      // Keep malformed or inaccessible shims visible in JSON diagnostics.
+      if (['ELOOP','ENOTDIR','EACCES','EPERM'].includes(errorCode(error) || '')) return 'invalid';
       throw error;
     }
-    if (original && actual && original.dev === actual.dev && original.ino === actual.ino) {
-      if (rel === shimScripts[0]) identical = true;
-      continue;
-    }
-    const content = shimDestination(stable,dst);
-    if (content === false) return 'invalid';
     if (content !== undefined) {
       const match = /^#!\/usr\/bin\/env bash\nexec (.+) "\$@"\n$/.exec(content);
       const source = match?.[1].replace(/\\(.)/g,'$1');
@@ -156,7 +123,7 @@ function inspectShims(stable, root, apply = false) {
     if (original?.isFile()) updates.push({src,dst,content});
     else if (content !== undefined) return 'mismatch';
   }
-  if (updates.length && !apply) return 'mismatch';
+  if (!cleanupPaths) return updates.length ? 'mismatch' : identical ? 'ok' : 'shim';
   for (const {src,dst,content} of updates) {
     if (shimDestination(stable,dst) !== content) return 'invalid';
     fs.mkdirSync(path.dirname(dst),{recursive:true});
@@ -166,9 +133,15 @@ function inspectShims(stable, root, apply = false) {
       fs.writeFileSync(script,bashWrapper(src),{mode:0o755,flag:'wx'});
       fs.chmodSync(script,0o755);
       if (shimDestination(stable,dst) !== content) return 'invalid';
-      if (content === undefined) fs.linkSync(script,dst);
-      else fs.renameSync(script,dst);
-    } finally { fs.rmSync(tmp,{recursive:true,force:true}); }
+      if (content !== undefined) fs.renameSync(script,dst);
+      else {
+        try { fs.linkSync(script,dst); }
+        catch (error) {
+          if (!linkUnsupported(error)) throw error;
+          fs.copyFileSync(script,dst,fs.constants.COPYFILE_EXCL);
+        }
+      }
+    } finally { removeRepairStage(tmp,['script'],cleanupPaths); }
   }
   return identical ? 'ok' : 'shim';
 }
@@ -205,6 +178,11 @@ function errorCode(error) {
     : undefined;
 }
 
+/** @param {unknown} error */
+function linkUnsupported(error) {
+  return ['ENOSYS','ENOTSUP','EOPNOTSUPP','EPERM','EACCES'].includes(errorCode(error) || '');
+}
+
 /** @param {fs.BigIntStats | undefined} actual @param {fs.BigIntStats} expected */
 function sameEntry(actual, expected) {
   return actual?.dev === expected.dev && actual.ino === expected.ino;
@@ -226,11 +204,11 @@ function removeRepairStage(directory, entries, cleanupPaths) {
 /** @param {string} root @param {string} stable @param {string} [platform] @param {string[]} [cleanupPaths] */
 export function ensureStablePluginRoot(root, stable, platform = process.platform, cleanupPaths = []) {
   const target = canonicalRealpath(root);
-  if (!isValidPluginRoot(target, platform)) throw Error('Invalid plugin target');
+  if (!target) throw Error('Invalid plugin target');
   if (platform === 'win32') {
     const missing = invalidWindowsRuntimeFile(target);
     if (missing) throw Error('Missing or unsafe Windows runtime file: ' + missing);
-  }
+  } else if (!isValidPluginRoot(target, platform)) throw Error('Invalid plugin target');
   // Let the OS follow symlinks before interpreting a subsequent '..'.
   const parent = path.dirname(stable);
   fs.mkdirSync(parent, {recursive:true, mode:0o700});
@@ -244,22 +222,49 @@ export function ensureStablePluginRoot(root, stable, platform = process.platform
     return cleanupPaths;
   }
   const current = fs.lstatSync(stablePath, {bigint:true,throwIfNoEntry:false});
-  if (current?.isDirectory() && platform !== 'win32' && ['ok','shim'].includes(inspectShims(stablePath,target,true))) return cleanupPaths;
+  if (current?.isDirectory() && platform !== 'win32' && ['ok','shim'].includes(inspectShims(stablePath,target,{cleanupPaths}))) return cleanupPaths;
   if (current && !current.isSymbolicLink()) throw Error('Unowned stable path');
   if (!current && platform !== 'win32') {
     // Creating the symlink directly preserves an entry that appears during repair.
-    linkDirectory(target,stablePath,platform);
+    try { linkDirectory(target,stablePath,platform); }
+    catch (error) {
+      if (!linkUnsupported(error)) throw error;
+      fs.mkdirSync(stablePath,{mode:0o700});
+      if (!['ok','shim'].includes(inspectShims(stablePath,target,{cleanupPaths,created:true}))) {
+        throw Error('Unable to publish stable wrappers');
+      }
+    }
     return cleanupPaths;
   }
   const staging = fs.mkdtempSync(path.join(realParent, '.octo-link.'));
   let keepBackup = false;
   try {
     const link = path.join(staging, 'link');
-    linkDirectory(target, link, platform);
-    if (platform !== 'win32') {
-      fs.renameSync(link,stablePath);
+    if (platform !== 'win32' && current) {
+      const previous = path.join(staging,'previous');
+      const entry = fs.lstatSync(stablePath,{bigint:true,throwIfNoEntry:false});
+      if (!entry?.isSymbolicLink() || !sameEntry(entry,current)) throw Error('Stable path changed during repair');
+      fs.renameSync(stablePath,previous);
+      try {
+        const captured = fs.lstatSync(previous,{bigint:true});
+        if (!captured.isSymbolicLink() || !sameEntry(captured,current)) throw Error('A different stable path entry was moved');
+        linkDirectory(target,stablePath,platform);
+      } catch (error) {
+        try {
+          const captured = fs.lstatSync(previous);
+          // Restore without replacing any entry that appeared at the stable path.
+          if (captured.isSymbolicLink()) fs.symlinkSync(fs.readlinkSync(previous),stablePath);
+          else if (captured.isFile()) fs.linkSync(previous,stablePath);
+          else throw Error('Moved stable path is neither a link nor a file');
+        } catch {
+          keepBackup = true;
+          throw Object.assign(Error('Repair backup retained at ' + previous, {cause:error}), {recoveryPath:previous});
+        }
+        throw error;
+      }
       return cleanupPaths;
     }
+    linkDirectory(target, link, platform);
     const publishedLink = fs.lstatSync(link,{bigint:true});
     const previous = current ? path.join(staging,'previous') : '';
     let moved = false;
@@ -339,6 +344,8 @@ export function repair(args, env = process.env, platform = process.platform) {
   let recovery_path;
   /** @type {string[]} */
   const cleanupPaths = [];
+  /** @type {{ cleanupPaths: string[], writtenPath?: string }} */
+  const receipt = {cleanupPaths};
   let result = status.startsWith('invalid') ? 'blocked' : 'ready';
   if (mode === 'apply' && result === 'ready') {
     try {
@@ -348,7 +355,7 @@ export function repair(args, env = process.env, platform = process.platform) {
       else {
         const entry = snapshot(env);
         if (entry.plugin_root !== plugin_root || entry.stable_root !== stable_root || entry.host !== host) result = 'failed';
-        else if (record(entry, receiptPath(env))) result = 'state-write-failed';
+        else if (record(entry, receiptPath(env), receipt)) result = 'state-write-failed';
       }
     } catch (error) {
       result = 'failed';
@@ -356,9 +363,10 @@ export function repair(args, env = process.env, platform = process.platform) {
     }
   }
   const cleanup_paths = cleanupPaths.length ? cleanupPaths : undefined;
-  if (args.includes('--json')) console.log(JSON.stringify({schema:1,mode,plugin_root,stable_root,status,action,result,recovery_path,cleanup_paths}));
+  if (args.includes('--json')) console.log(JSON.stringify({schema:1,mode,plugin_root,stable_root,status,action,result,recovery_path,cleanup_paths,state_written_path:receipt.writtenPath}));
   else console.log(`Claude Octopus repair (${mode})\n  plugin root: ${plugin_root}\n  stable root: ${stable_root}\n  status: ${status}\n  action: ${action}\n  result: ${result}`);
   if (!args.includes('--json')) {
+    if (receipt.writtenPath) console.error('Install state recorded at ' + receipt.writtenPath + ' but the configured destination changed');
     if (recovery_path) console.error('Repair backup retained at ' + recovery_path);
     if (cleanup_paths) console.error('Repair staging could not be removed: ' + cleanup_paths.join(', '));
   }
