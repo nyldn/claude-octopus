@@ -16,6 +16,7 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -871,6 +872,7 @@ jq() {
         module = importlib.util.spec_from_file_location('fixture_feature_contract', helper)
         storage = importlib.util.module_from_spec(module)
         module.loader.exec_module(storage)
+        storage.os = SimpleNamespace(**vars(os))
         feature = self.adapter('prepare', 'spec', 'export')['feature']
         path = self.root / feature / 'spec.md'
         manifest = path.parent / 'feature.json'
@@ -904,6 +906,52 @@ jq() {
             self.assertEqual(path.read_bytes(), self.spec.read_bytes())
             recorded = json.loads(manifest.read_text())['artifacts']['spec']['digest']
             self.assertEqual(recorded, storage.digest(path.read_bytes()))
+
+    def test_signal_during_spec_publication_restores_previous_pair(self):
+        feature = self.adapter('prepare', 'spec', 'export')['feature']
+        self.adapter('save', 'spec', str(self.spec), 'claude', 'unknown', 'export', feature)
+        path = self.root / feature / 'spec.md'
+        manifest = path.parent / 'feature.json'
+        previous = path.read_bytes(), manifest.read_bytes()
+        metadata = self.base / 'clarifications.json'
+        metadata.write_text('{"clarifications":{"schema_version":1,"markers":[]}}')
+        self.spec.write_text('# A replacement specification\n')
+        fixture = """
+from argparse import Namespace
+import importlib.util
+import os
+import signal
+import sys
+
+helper, root, feature, draft, metadata, signame, target_name = sys.argv[1:]
+module = importlib.util.spec_from_file_location('fixture_feature_contract', helper)
+storage = importlib.util.module_from_spec(module)
+module.loader.exec_module(storage)
+write = storage.Root.write
+
+def interrupt_after_write(root, target, data):
+    write(root, target, data)
+    if target == f'{feature}/{target_name}':
+        os.kill(os.getpid(), getattr(signal, signame))
+
+storage.Root.write = interrupt_after_write
+storage.publish(Namespace(root=root, feature=feature, kind='spec', input=draft,
+                          provider='claude', model='unknown', run_id='fixture', target='',
+                          distilled=False, preserve_phase=False, clarifications=metadata))
+"""
+        for signame in ('SIGINT', 'SIGTERM'):
+            for target in ('spec.md', 'feature.json'):
+                with self.subTest(signal=signame, target=target):
+                    path.write_bytes(previous[0])
+                    manifest.write_bytes(previous[1])
+                    child = subprocess.run(
+                        [sys.executable, '-B', '-c', fixture, str(REPO / 'scripts/helpers/feature-contract.py'),
+                         str(self.root), feature, str(self.spec), str(metadata), signame, target],
+                        env=self.env, capture_output=True, timeout=15,
+                    )
+                    self.assertEqual(child.returncode, -getattr(signal, signame), child.stderr)
+                    self.assertEqual((path.read_bytes(), manifest.read_bytes()), previous)
+                    self.assertEqual(list(path.parent.glob('.octopus-stage-*')), [])
 
     def test_save_holds_feature_lock_through_challenge_publication(self):
         context = self.adapter('prepare', 'spec', 'export')

@@ -11,6 +11,7 @@ import importlib.util
 import json
 import os
 import re
+import signal
 import stat
 import subprocess
 import sys
@@ -187,6 +188,11 @@ class Root:
                         pass
                 else:
                     os.replace(backup, name, src_dir_fd=parent, dst_dir_fd=parent)
+                    # A rename over another link to the same inode is a no-op.
+                    try:
+                        os.unlink(backup, dir_fd=parent)
+                    except FileNotFoundError:
+                        pass
                 os.fsync(parent)
                 raise
             else:
@@ -471,9 +477,17 @@ def publish(args):
                 root.write(path, text.encode('utf-8'))
                 root.write(metadata_path, metadata_bytes)
             else:
-                with root.preserve(path), root.preserve(metadata_path):
-                    root.write(path, text.encode('utf-8'))
-                    root.write(metadata_path, metadata_bytes)
+                # Deliver cancellation only after both files are consistent.
+                interrupts = {signal.SIGINT, signal.SIGTERM}
+                previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, interrupts)
+                try:
+                    with root.preserve(path), root.preserve(metadata_path):
+                        for target, data in ((path, text.encode('utf-8')), (metadata_path, metadata_bytes)):
+                            root.write(target, data)
+                            if signal.sigpending() & (interrupts - previous_mask):
+                                raise InterruptedError('Spec publication interrupted')
+                finally:
+                    signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
         return {'schema_version': 1, 'published': True, 'path': path, 'withheld': withheld,
                 'feature_id': item['feature_id'], 'phase': item['phase']}
 
