@@ -79,9 +79,9 @@ model	claude-opus-5-thinking-high	0.00	0.00	Cursor subscription route
 model	gemini-3.7-flash-high	0.00	0.00	Cursor subscription route
 model	z-ai/glm-5	1.00	3.20	OpenRouter; verified 2026-12-14 https://openrouter.ai/api/v1/models
 model	moonshotai/kimi-k2.5	0.50	2.50	OpenRouter; verified 2026-12-14 https://openrouter.ai/api/v1/models
-model	deepseek/deepseek-v4-pro	0.435	0.87	OpenRouter current DeepSeek route
+model	deepseek/deepseek-v4-pro	0.888188	1.5082	OpenRouter catalog estimate; verified 2026-12-18 https://openrouter.ai/api/v1/models
 model	deepseek/deepseek-v4-flash	0.30	1.20	DeepSeek Flash peak uncached fallback; legacy alias now serves V4.1 Flash; verified 2026-11-12 https://api-docs.deepseek.com/quick_start/pricing/; gateway billing varies
-model	deepseek/deepseek-r1-0528	0.70	2.50	OpenRouter legacy DeepSeek route
+model	deepseek/deepseek-r1-0528	0.50	2.15	OpenRouter legacy route estimate; verified 2026-12-18 https://openrouter.ai/api/v1/models
 model	opencode/deepseek-v4.1-flash-free	0.00	0.00	OpenCode limited-time free model; verified 2026-11-24 https://opencode.ai/docs/console/models/
 model	opencode/gpt-5.4	2.50	15.00	OpenCode paid route; canonical GPT-5.4 request rule applies above 272K input; verified 2026-11-24 https://opencode.ai/inference/v1/models
 request-rule	opencode/gpt-5.4	272000	2.00	1.50	Same whole-request rule for reports retaining the OpenCode namespace

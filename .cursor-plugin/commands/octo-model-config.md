@@ -243,7 +243,7 @@ AskUserQuestion({
     options: [
       {label: "z-ai/glm-5", description: "GLM-5 - 204K context, 1.00/3.20 USD per MTok input/output, code review specialist"},
       {label: "moonshotai/kimi-k2.5", description: "Kimi K2.5 - 262K context, 0.50/2.50 USD per MTok input/output, research & multimodal"},
-      {label: "deepseek/deepseek-v4-pro", description: "DeepSeek V4 Pro - 1M context, 0.435/0.87 USD per MTok input/output, reasoning"},
+      {label: "deepseek/deepseek-v4-pro", description: "DeepSeek V4 Pro - 1M context, 0.888188/1.5082 USD estimated per MTok input/output, reasoning"},
       {label: "Custom", description: "Enter a custom model ID"}
     ]
   }]
