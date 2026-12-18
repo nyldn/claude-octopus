@@ -697,6 +697,13 @@ ${visible_scenarios}
 
 Implement the specification above. Ensure all visible test scenarios pass."
 
+    local session_file="$run_dir/session.json"
+    if [[ ! -f "$session_file" ]] ||
+        ! cmp -s -- "$session_file" <(printf '%s\n' "$initial_session"); then
+        log ERROR "Cannot start Factory implementation without the original initialized session: $session_file"
+        return 1
+    fi
+
     # Export dispatch settings for this run without changing the caller.
     local -x OCTOPUS_FACTORY_MODE=true AUTONOMY_MODE=autonomous OCTOPUS_SKIP_PHASE_COST_PROMPT=true
 
