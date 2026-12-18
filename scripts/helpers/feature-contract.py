@@ -15,6 +15,7 @@ import signal
 import stat
 import subprocess
 import sys
+import threading
 import time
 import uuid
 
@@ -144,66 +145,87 @@ class Root:
         finally:
             os.close(parent)
 
-    @contextmanager
-    def preserve(self, path):
-        """Restore the original directory entry if publication raises."""
-        *parents, name = relative(path)
-        parent = self.directory(parents)
-        backup = '.octopus-stage-' + uuid.uuid4().hex
+    def backup_publication_entry(self, path, parent, name, backup):
         try:
+            previous = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISREG(previous.st_mode):
+            raise ValueError('artifact target is not a regular file')
+        try:
+            os.link(name, backup, src_dir_fd=parent, dst_dir_fd=parent, follow_symlinks=False)
+        except OSError as error:
+            if error.errno not in {errno.EPERM, errno.ENOSYS, errno.EOPNOTSUPP, errno.EXDEV}:
+                raise
+            data = self.read(path)
+            fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                         0o600, dir_fd=parent)
             try:
-                previous = os.stat(name, dir_fd=parent, follow_symlinks=False)
-            except FileNotFoundError:
-                previous = None
-            if previous is not None:
-                if not stat.S_ISREG(previous.st_mode):
-                    raise ValueError('artifact target is not a regular file')
-                try:
-                    os.link(name, backup, src_dir_fd=parent, dst_dir_fd=parent, follow_symlinks=False)
-                except OSError as error:
-                    if error.errno not in {errno.EPERM, errno.ENOSYS, errno.EOPNOTSUPP, errno.EXDEV}:
-                        raise
-                    data = self.read(path)
-                    fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                                 0o600, dir_fd=parent)
-                    try:
-                        with os.fdopen(fd, 'wb') as output:
-                            output.write(data)
-                            output.flush()
-                            os.fchmod(output.fileno(), stat.S_IMODE(previous.st_mode))
-                            os.fsync(output.fileno())
-                    except OSError:
-                        try:
-                            os.unlink(backup, dir_fd=parent)
-                        except OSError:
-                            print('Warning: could not remove an Octopus publication backup', file=sys.stderr)
-                        raise
+                with os.fdopen(fd, 'wb') as output:
+                    output.write(data)
+                    output.flush()
+                    os.fchmod(output.fileno(), stat.S_IMODE(previous.st_mode))
+                    os.fsync(output.fileno())
+            except OSError:
+                self.remove_publication_backup(parent, backup)
+                raise
+        return previous
+
+    @staticmethod
+    def remove_publication_backup(parent, backup):
+        try:
+            os.unlink(backup, dir_fd=parent)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            print('Warning: could not remove an Octopus publication backup', file=sys.stderr)
+
+    @contextmanager
+    def preserve_spec_publication(self, path, metadata_path):
+        """Keep both previous entries until the Spec and manifest are written."""
+        parent = self.directory(relative(path)[:-1])
+        backups = []
+        retain = False
+        try:
+            for target in (path, metadata_path):
+                name = relative(target)[-1]
+                backup = '.octopus-stage-' + uuid.uuid4().hex
+                previous = self.backup_publication_entry(target, parent, name, backup)
+                backups.append((target, name, backup, previous))
             try:
                 yield
             except (OSError, ValueError):
-                if previous is None:
+                # Restore the manifest first. If it still points to the new Spec,
+                # leave the new Spec in place and retain the recovery evidence.
+                for target, name, backup, previous in reversed(backups):
                     try:
-                        os.unlink(name, dir_fd=parent)
-                    except FileNotFoundError:
-                        pass
-                else:
-                    os.replace(backup, name, src_dir_fd=parent, dst_dir_fd=parent)
-                    # A rename over another link to the same inode is a no-op.
-                    try:
-                        os.unlink(backup, dir_fd=parent)
-                    except FileNotFoundError:
-                        pass
+                        try:
+                            current = os.stat(name, dir_fd=parent, follow_symlinks=False)
+                        except FileNotFoundError:
+                            current = None
+                        if previous is None:
+                            if current is not None:
+                                os.unlink(name, dir_fd=parent)
+                        elif current is None or not os.path.samestat(previous, current):
+                            os.replace(backup, name, src_dir_fd=parent, dst_dir_fd=parent)
+                    except OSError as error:
+                        retain = True
+                        directory = os.path.dirname(path)
+                        recovery = [os.path.join(directory, item[2]) for item in backups
+                                    if item[3] is not None]
+                        print(f'Warning: could not restore {target}; inspect the Spec and manifest. '
+                              f'Recovery backups may remain at: {", ".join(recovery)}', file=sys.stderr)
+                        raise OSError(f'could not restore {target} after publication failed') from error
                 os.fsync(parent)
                 raise
-            else:
-                if previous is not None:
-                    try:
-                        os.unlink(backup, dir_fd=parent)
-                    except OSError:
-                        # The pair is already committed. Cleanup must not trigger rollback.
-                        print('Warning: could not remove an Octopus publication backup', file=sys.stderr)
         finally:
-            os.close(parent)
+            try:
+                if not retain:
+                    for _, _, backup, previous in backups:
+                        if previous is not None:
+                            self.remove_publication_backup(parent, backup)
+            finally:
+                os.close(parent)
 
 
 def read_json(root, path, default=None):
@@ -421,6 +443,25 @@ def clarifications(args):
         return {'schema_version': 1, 'markers': []} if value is None else value
 
 
+def restore_publication_signals(previous_mask, committed):
+    if not committed or threading.current_thread() is not threading.main_thread():
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+        return
+    # Report the committed result if cancellation arrived during backup cleanup.
+    # Restore the caller's dispositions as soon as the pending signals are delivered.
+    def committed_result(signum, frame):
+        pass
+
+    handlers = {}
+    try:
+        for interrupt in {signal.SIGINT, signal.SIGTERM} - previous_mask:
+            handlers[interrupt] = signal.signal(interrupt, committed_result)
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+    finally:
+        for interrupt, handler in handlers.items():
+            signal.signal(interrupt, handler)
+
+
 def publish(args):
     with Root(os.path.abspath(args.root)) as root:
         feature = args.feature.strip('/')
@@ -480,14 +521,16 @@ def publish(args):
                 # Deliver cancellation only after both files are consistent.
                 interrupts = {signal.SIGINT, signal.SIGTERM}
                 previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, interrupts)
+                committed = False
                 try:
-                    with root.preserve(path), root.preserve(metadata_path):
+                    with root.preserve_spec_publication(path, metadata_path):
                         for target, data in ((path, text.encode('utf-8')), (metadata_path, metadata_bytes)):
                             root.write(target, data)
                             if signal.sigpending() & (interrupts - previous_mask):
                                 raise InterruptedError('Spec publication interrupted')
+                    committed = True
                 finally:
-                    signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+                    restore_publication_signals(previous_mask, committed)
         return {'schema_version': 1, 'published': True, 'path': path, 'withheld': withheld,
                 'feature_id': item['feature_id'], 'phase': item['phase']}
 

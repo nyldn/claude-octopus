@@ -865,6 +865,24 @@ jq() {
         self.assertEqual((path.read_bytes(), manifest.read_bytes()), previous)
         self.assertEqual(list(path.parent.glob('.octopus-stage-*')), [])
 
+        storage.os = SimpleNamespace(**vars(os))
+        replace = storage.os.replace
+
+        def fail_manifest_restore(source, target, **kwargs):
+            if target == 'feature.json':
+                raise PermissionError('injected manifest restore error')
+            return replace(source, target, **kwargs)
+
+        with patch.object(storage.Root, 'write', fail_manifest):
+            with patch.object(storage.os, 'replace', fail_manifest_restore):
+                with self.assertRaisesRegex(OSError, 'restore'):
+                    storage.publish(args)
+
+        self.assertEqual(path.read_bytes(), self.spec.read_bytes())
+        recorded = json.loads(manifest.read_text())['artifacts']['spec']['digest']
+        self.assertEqual(recorded, storage.digest(path.read_bytes()))
+        self.assertCountEqual([backup.read_bytes() for backup in path.parent.glob('.octopus-stage-*')], previous)
+
     def test_spec_publication_without_hard_links_or_backup_cleanup(self):
         from argparse import Namespace
 
@@ -907,7 +925,7 @@ jq() {
             recorded = json.loads(manifest.read_text())['artifacts']['spec']['digest']
             self.assertEqual(recorded, storage.digest(path.read_bytes()))
 
-    def test_signal_during_spec_publication_restores_previous_pair(self):
+    def test_signal_during_spec_publication_respects_commit_point(self):
         feature = self.adapter('prepare', 'spec', 'export')['feature']
         self.adapter('save', 'spec', str(self.spec), 'claude', 'unknown', 'export', feature)
         path = self.root / feature / 'spec.md'
@@ -919,15 +937,32 @@ jq() {
         fixture = """
 from argparse import Namespace
 import importlib.util
+import json
 import os
 import signal
 import sys
+from types import SimpleNamespace
 
 helper, root, feature, draft, metadata, signame, target_name = sys.argv[1:]
 module = importlib.util.spec_from_file_location('fixture_feature_contract', helper)
 storage = importlib.util.module_from_spec(module)
 module.loader.exec_module(storage)
 write = storage.Root.write
+storage.os = SimpleNamespace(**vars(os))
+backups = set()
+
+def record_backup(source, target, **kwargs):
+    os.link(source, target, **kwargs)
+    backups.add(target)
+
+def interrupt_during_cleanup(target, **kwargs):
+    os.unlink(target, **kwargs)
+    if target in backups:
+        os.kill(os.getpid(), getattr(signal, signame))
+
+if target_name == 'backup-cleanup':
+    storage.os.link = record_backup
+    storage.os.unlink = interrupt_during_cleanup
 
 def interrupt_after_write(root, target, data):
     write(root, target, data)
@@ -935,12 +970,12 @@ def interrupt_after_write(root, target, data):
         os.kill(os.getpid(), getattr(signal, signame))
 
 storage.Root.write = interrupt_after_write
-storage.publish(Namespace(root=root, feature=feature, kind='spec', input=draft,
+print(json.dumps(storage.publish(Namespace(root=root, feature=feature, kind='spec', input=draft,
                           provider='claude', model='unknown', run_id='fixture', target='',
-                          distilled=False, preserve_phase=False, clarifications=metadata))
+                          distilled=False, preserve_phase=False, clarifications=metadata))))
 """
         for signame in ('SIGINT', 'SIGTERM'):
-            for target in ('spec.md', 'feature.json'):
+            for target in ('spec.md', 'feature.json', 'backup-cleanup'):
                 with self.subTest(signal=signame, target=target):
                     path.write_bytes(previous[0])
                     manifest.write_bytes(previous[1])
@@ -949,8 +984,15 @@ storage.publish(Namespace(root=root, feature=feature, kind='spec', input=draft,
                          str(self.root), feature, str(self.spec), str(metadata), signame, target],
                         env=self.env, capture_output=True, timeout=15,
                     )
-                    self.assertEqual(child.returncode, -getattr(signal, signame), child.stderr)
-                    self.assertEqual((path.read_bytes(), manifest.read_bytes()), previous)
+                    if target == 'backup-cleanup':
+                        self.assertEqual(child.returncode, 0, child.stderr)
+                        self.assertTrue(json.loads(child.stdout)['published'])
+                        self.assertEqual(path.read_bytes(), self.spec.read_bytes())
+                        recorded = json.loads(manifest.read_text())['artifacts']['spec']['digest']
+                        self.assertEqual(recorded, hashlib.sha256(path.read_bytes()).hexdigest())
+                    else:
+                        self.assertEqual(child.returncode, -getattr(signal, signame), child.stderr)
+                        self.assertEqual((path.read_bytes(), manifest.read_bytes()), previous)
                     self.assertEqual(list(path.parent.glob('.octopus-stage-*')), [])
 
     def test_save_holds_feature_lock_through_challenge_publication(self):
