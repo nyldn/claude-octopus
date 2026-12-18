@@ -9,6 +9,11 @@ source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
 test_suite "Factory holdout evidence"
 
 log() { printf '%s\n' "$*" >&2; }
+stub_initialized_session() {
+    local target="$1" run_dir="$2"
+    printf '%s\n' '{}' > "$run_dir/session.json" || return 1
+    printf '%s\n' "$target" '{}'
+}
 stub_passing_nqs() {
     local scorecard='{"composite":100,"verdict":"PASS"}'
     printf '%s\n' "$scorecard" > "$2/nqs-scores.json" || return 1
@@ -617,7 +622,7 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
         OCTOPUS_FACTORY_HOLDOUT_RATIO=0.20
         OCTOPUS_FACTORY_MAX_RETRIES=1
         assess_spec_maturity() { echo 'Mature|6|{}'; }
-        parse_factory_spec() { printf '%s\n' 0.90 '{}'; }
+        parse_factory_spec() { stub_initialized_session 0.90 "$2"; }
         score_nlspec_quality() { stub_passing_nqs "$@"; }
         if [[ "$pipeline_case" == progress-count-failure ]]; then
             grep() {
@@ -943,17 +948,13 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
                         --arg started_at "${7:-2026-01-01T00:00:00Z}" --argjson maturity "$3" \
                         '{$run_id, $spec_path, satisfaction_target:0.85, holdout_ratio:($ratio|tonumber),
                           max_retries:($retries|tonumber), status:"initialized",
-                          $started_at, $maturity}' > "$2/session.json"
-                fi
-                if [[ "$consumer_case" == rounded-verdict ]]; then
-                    echo 1
-                else
+                          $started_at, $maturity}' > "$2/session.json" || return 1
                     echo 0.85
-                fi
-                if [[ "$consumer_case" == report-* ]]; then
                     cat -- "$2/session.json"
+                elif [[ "$consumer_case" == rounded-verdict ]]; then
+                    stub_initialized_session 1 "$2"
                 else
-                    printf '%s\n' '{}'
+                    stub_initialized_session 0.85 "$2"
                 fi
             }
         fi
@@ -1491,7 +1492,7 @@ for changed_attempt in initial retry binary; do
         printf '# Fixture spec\n' > spec.md
         _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
         assess_spec_maturity() { echo 'Mature|6|{}'; }
-        parse_factory_spec() { printf '%s\n' 0.95 '{}'; }
+        parse_factory_spec() { stub_initialized_session 0.95 "$2"; }
         score_nlspec_quality() { stub_passing_nqs "$@"; }
         generate_factory_scenarios() {
             printf '### Scenario 1: visible\nCheck normal use.\n### Scenario 2: holdout\nCheck an edge case.\n' |
@@ -1535,7 +1536,8 @@ for production_case in dual-provider long-holdout score-only-multi-holdout overs
                        holdout-retry-archive-scenarios-replaced holdout-retry-archive-scenarios-removed \
                        holdout-retry-archive-score-replaced holdout-retry-archive-score-removed \
                        holdout-retry-archive-quality-removed holdout-retry-archive-quality-replaced \
-                       holdout-retry-archive-spec-replaced holdout-retry-archive-spec-removed; do
+                       holdout-retry-archive-spec-replaced holdout-retry-archive-spec-removed \
+                       holdout-retry-archive-session-removed holdout-retry-archive-session-changed; do
     test_case "production generator and evaluator preserve $production_case evidence"
     if (
         source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
@@ -1546,7 +1548,7 @@ for production_case in dual-provider long-holdout score-only-multi-holdout overs
         _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
         OCTOPUS_FACTORY_HOLDOUT_RATIO=0.20 OCTOPUS_FACTORY_MAX_RETRIES=0
         assess_spec_maturity() { echo 'Mature|6|{}'; }
-        parse_factory_spec() { printf '%s\n' 0.95 '{}'; }
+        parse_factory_spec() { stub_initialized_session 0.95 "$2"; }
         score_nlspec_quality() { stub_passing_nqs "$@"; }
         embrace_full_workflow() {
             echo called >> implementation-calls
@@ -1583,6 +1585,10 @@ for production_case in dual-provider long-holdout score-only-multi-holdout overs
                     rm -- "${1%/*}/nqs-scores.json" ;;
                 holdout-retry-archive-quality-replaced)
                     printf '%s\n' '{"replacement":true}' > "${1%/*}/nqs-scores.json" ;;
+                holdout-retry-archive-session-removed)
+                    rm -- "${1%/*}/session.json" ;;
+                holdout-retry-archive-session-changed)
+                    printf '%s\n' '{"status":"replaced"}' > "${1%/*}/session.json" ;;
             esac
         }
         if [[ "$production_case" == holdout-retry-archive-* ]]; then
@@ -1818,6 +1824,17 @@ PYGENERATE
             else
                 [[ ! -e "$run_dir/satisfaction-scores.json" ]]
             fi
+            exit $?
+        fi
+        if [[ "$production_case" == holdout-retry-archive-session-* ]]; then
+            run_dirs=(.octo/factory/factory-*)
+            run_dir=${run_dirs[0]}
+            [[ "$rc" == 1 && $(wc -l < implementation-calls) -eq 1 &&
+                ! -e retry-prompt && ! -e reported ]] &&
+                grep -Fq 'Cannot retry Factory without the original initialized session' output &&
+                cmp -s "$run_dir/holdout-results.md" first-holdout-reply &&
+                cmp -s "$run_dir/holdout-results-before-retry-1.md" first-holdout-reply &&
+                jq -e '.verdict == "FAIL"' "$run_dir/satisfaction-scores.json" >/dev/null
             exit $?
         fi
         if [[ "$production_case" == holdout-retry-archive-* ]]; then
@@ -2690,6 +2707,48 @@ for nqs_prompt_case in full-spec oversize-spec; do
     ); then test_pass; else test_fail "quality scoring omitted a late constraint or sent a shortened prompt"; fi
 done
 
+
+for session_state in unchanged removed changed; do
+    test_case "Factory checks the $session_state initialized session before dispatching implementation"
+    if (
+        fixture="$TEST_TMP_DIR/session-before-implementation-$session_state"
+        mkdir -p "$fixture" && cd "$fixture" || exit 1
+        printf '## Purpose\nRecord events.\n## Behaviors\nWrite one event per request.\n' > spec.md
+        _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
+        OCTOPUS_FACTORY_SATISFACTION_TARGET=0.90
+        score_nlspec_quality() { stub_passing_nqs "$@"; }
+        generate_factory_scenarios() {
+            local session="$2/session.json"
+            case "$session_state" in
+                removed) rm -- "$session" || return 1 ;;
+                changed)
+                    jq '.complexity = "clear"' "$session" > changed-session.json &&
+                        mv -- changed-session.json "$session" || return 1
+                    ;;
+            esac
+            printf '### Scenario 1: first\nRecord one event.\n### Scenario 2: second\nRecord two events.\n' |
+                tee "$2/scenarios-all.md"
+        }
+        embrace_full_workflow() { touch implementation-started; return 42; }
+
+        rc=0
+        factory_run spec.md 0.20 0 true > output 2>&1 || rc=$?
+        run_dirs=(.octo/factory/*)
+        run_dir=${run_dirs[0]}
+        [[ -s "$run_dir/scenarios-visible.md" && -s "$run_dir/scenarios-holdout.md" ]] || exit 1
+        if [[ "$session_state" == unchanged ]]; then
+            [[ "$rc" == 42 && -e implementation-started ]] &&
+                jq -e '.status == "initialized"' "$run_dir/session.json" >/dev/null
+        else
+            [[ "$rc" == 1 && ! -e implementation-started && ! -e "$run_dir/factory-report.md" ]] &&
+                grep -Fq 'Cannot start Factory implementation without the original initialized session' output || exit 1
+            case "$session_state" in
+                removed) [[ ! -e "$run_dir/session.json" ]] ;;
+                changed) jq -e '.complexity == "clear"' "$run_dir/session.json" >/dev/null ;;
+            esac
+        fi
+    ); then test_pass; else test_fail "Factory dispatched implementation without its initialized session"; fi
+done
 
 for quality_spec_state in unchanged before-scoring during-scoring; do
     test_case "Factory quality scoring stays bound to its admitted spec: $quality_spec_state"
