@@ -2179,6 +2179,66 @@ for lost_spec in missing empty missing-on-retry missing-before-retry blank-befor
     ); then test_pass; else test_fail "Factory tried to score satisfaction despite saved spec state: $lost_spec"; fi
 done
 
+for scoring_case in initial:removed retry:replaced; do
+    test_case "Factory stops satisfaction scoring when its session changes ($scoring_case)"
+    if (
+        case_dir="$TEST_TMP_DIR/satisfaction-session-${scoring_case/:/-}"
+        mkdir -p "$case_dir" && cd "$case_dir" || exit 1
+        printf '## Purpose\nCheck satisfaction evidence.\n## Behaviors\nPreserve the session.\n' > spec.md
+        _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
+        OCTOPUS_FACTORY_SATISFACTION_TARGET=0.90
+        display_workflow_cost_estimate() { return 0; }
+        score_nlspec_quality() { stub_passing_nqs "$@"; }
+        generate_factory_scenarios() {
+            printf '### Scenario 1: first\nGiven first input\n### Scenario 2: second\nGiven second input\n' |
+                tee "$2/scenarios-all.md"
+        }
+        embrace_full_workflow() {
+            if [[ "$1" == '## Factory Mode: Remediation Pass'* ]]; then
+                touch remediation
+            fi
+        }
+        run_agent_sync() {
+            case "$4" in
+                qa-reviewer) printf 'Score: 1\n' ;;
+                evaluator)
+                    local attempt=initial run_dirs=(.octo/factory/*)
+                    [[ ! -e remediation ]] || attempt=retry
+                    printf '%s:%s\n' "$attempt" "$1" >> events
+                    if [[ "$scoring_case:$attempt:$1" == initial:removed:initial:claude-sonnet ]]; then
+                        rm -- "${run_dirs[0]}/session.json" || exit 42
+                        return 1
+                    fi
+                    if [[ "$scoring_case:$attempt" == retry:replaced:retry ]]; then
+                        printf '{"status":"completed"}\n' > replacement.json || exit 42
+                        cp -- replacement.json "${run_dirs[0]}/session.json" || exit 42
+                    fi
+                    printf 'behavior_coverage: 0\nconstraint_adherence: 0\nquality: 0\n'
+                    ;;
+                *) return 42 ;;
+            esac
+        }
+        rc=0
+        factory_run spec.md 0.20 1 false > output 2>&1 || rc=$?
+        run_dirs=(.octo/factory/*)
+        expected=initial:claude-sonnet
+        if [[ "$scoring_case" == retry:* ]]; then
+            expected+=$'\nretry:claude-sonnet'
+            [[ -s "${run_dirs[0]}/holdout-results-before-retry-1.md" ]] || exit 1
+            cmp -s -- replacement.json "${run_dirs[0]}/session.json" || exit 1
+        else
+            [[ ! -e "${run_dirs[0]}/session.json" ]] || exit 1
+        fi
+        if [[ "$rc" != 1 || "$(<events)" != "$expected" || -e "${run_dirs[0]}/satisfaction-scores.json" ||
+              -e "${run_dirs[0]}/factory-report.md" ||
+              -n ${OCTOPUS_FACTORY_MODE+x} || -n ${OCTOPUS_SKIP_PHASE_COST_PROMPT+x} ]]; then
+            cat events output >&2
+            exit 1
+        fi
+        grep -Fq 'Factory initialized session changed during satisfaction scoring' output
+    ); then test_pass; else test_fail "Factory continued satisfaction scoring after its session changed"; fi
+done
+
 for absent_score in missing empty; do
     test_case "satisfaction scorer returns for $absent_score validated score"
     if (
