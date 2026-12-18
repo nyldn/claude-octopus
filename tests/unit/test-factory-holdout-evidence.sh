@@ -979,6 +979,10 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
                     jq '.dimensions.completeness = 0.99' "$run_dir/nqs-scores.json" > different-quality.json &&
                         mv -- different-quality.json "$run_dir/nqs-scores.json"
                     ;;
+            esac
+        }
+        mutate_session_for_report() {
+            case "$consumer_case" in
                 report-session-missing) rm -- "$run_dir/session.json" ;;
                 report-session-empty) : > "$run_dir/session.json" ;;
                 report-session-mismatched)
@@ -1018,6 +1022,14 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
                     ;;
             esac
         }
+        if [[ "$consumer_case" == report-session-* ]]; then
+            log() {
+                if [[ "$1:$2" == 'INFO:Generating factory report...' ]]; then
+                    mutate_session_for_report || exit 42
+                fi
+                printf '%s\n' "$*" >&2
+            }
+        fi
         if [[ "$consumer_case" != report-* ]]; then
             generate_factory_report() { touch reported; }
         fi
@@ -3066,11 +3078,15 @@ for approval_case in declined approved ci; do
     fi
 done
 
-for changed_during in approval quality-scoring scenario-generation implementation remediation; do
-    test_case "Factory stops before the next phase if its saved spec changes during $changed_during"
+for phase_case in spec:approval spec:quality-scoring spec:scenario-generation spec:implementation spec:remediation \
+                  session-replaced:implementation session-replaced:remediation \
+                  session-removed:implementation session-removed:remediation; do
+    changed_artifact=${phase_case%:*}
+    changed_during=${phase_case#*:}
+    test_case "Factory stops before the next phase when $changed_artifact changes during $changed_during"
     if (
         source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
-        case_dir="$TEST_TMP_DIR/changed-during-$changed_during"
+        case_dir="$TEST_TMP_DIR/changed-during-$phase_case"
         mkdir -p "$case_dir" && cd "$case_dir" || exit 1
         printf '## Purpose\nExercise Factory phases.\n## Behaviors\nPreserve the saved specification.\n' > original.md
         _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
@@ -3104,8 +3120,14 @@ for changed_during in approval quality-scoring scenario-generation implementatio
                 printf 'implementation\n' >> events
                 [[ "$changed_during" != remediation ]] || return 0
             fi
-            local saved_specs=(.octo/factory/*/spec.md)
-            printf '## Behaviors\nImplement a different request.\n' > "${saved_specs[0]}"
+            local run_dirs=(.octo/factory/*)
+            case "$changed_artifact" in
+                spec) printf '## Behaviors\nImplement a different request.\n' > "${run_dirs[0]}/spec.md" ;;
+                session-replaced) jq '.status = "completed"' "${run_dirs[0]}/session.json" > replacement.json &&
+                    cp -- replacement.json replacement-expected.json &&
+                    mv -- replacement.json "${run_dirs[0]}/session.json" ;;
+                session-removed) rm -- "${run_dirs[0]}/session.json" ;;
+            esac
         }
         run_agent_sync() {
             case "$4" in
@@ -3133,8 +3155,11 @@ for changed_during in approval quality-scoring scenario-generation implementatio
                 [[ -s "${run_dirs[0]}/holdout-results-before-retry-1.md" ]] || exit 1
                 ;;
         esac
-        if [[ "$rc" != 1 || "$(<events)" != "$expected" ]] ||
-            ! grep -Fq 'missing or changed saved specification' output; then
+        case "$changed_artifact" in
+            spec) diagnostic='missing or changed saved specification' ;;
+            session-*) diagnostic='without the original initialized session' ;;
+        esac
+        if [[ "$rc" != 1 || "$(<events)" != "$expected" ]] || ! grep -Fq "$diagnostic" output; then
             printf 'Factory returned %s after these calls:\n' "$rc" >&2
             cat events output >&2
             exit 1
@@ -3142,9 +3167,13 @@ for changed_during in approval quality-scoring scenario-generation implementatio
         [[ ! -e "${run_dirs[0]}/holdout-results.md" &&
            ! -e "${run_dirs[0]}/satisfaction-scores.json" &&
            ! -e "${run_dirs[0]}/factory-report.md" &&
-           -z ${OCTOPUS_FACTORY_MODE+x} && -z ${OCTOPUS_SKIP_PHASE_COST_PROMPT+x} ]] &&
-            jq -e '.status == "initialized"' "${run_dirs[0]}/session.json" >/dev/null
-    ); then test_pass; else test_fail "Factory continued after its saved specification changed"; fi
+           -z ${OCTOPUS_FACTORY_MODE+x} && -z ${OCTOPUS_SKIP_PHASE_COST_PROMPT+x} ]] || exit 1
+        case "$changed_artifact" in
+            spec) jq -e '.status == "initialized"' "${run_dirs[0]}/session.json" >/dev/null ;;
+            session-replaced) cmp -s "${run_dirs[0]}/session.json" replacement-expected.json ;;
+            session-removed) [[ ! -e "${run_dirs[0]}/session.json" ]] ;;
+        esac
+    ); then test_pass; else test_fail "Factory continued after its $changed_artifact evidence changed"; fi
 done
 
 test_case "cost prompt distinguishes terminal EOF from an explicit answer"
