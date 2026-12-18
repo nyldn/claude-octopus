@@ -979,6 +979,10 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
                     jq '.dimensions.completeness = 0.99' "$run_dir/nqs-scores.json" > different-quality.json &&
                         mv -- different-quality.json "$run_dir/nqs-scores.json"
                     ;;
+            esac
+        }
+        mutate_session_for_report() {
+            case "$consumer_case" in
                 report-session-missing) rm -- "$run_dir/session.json" ;;
                 report-session-empty) : > "$run_dir/session.json" ;;
                 report-session-mismatched)
@@ -1018,6 +1022,14 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
                     ;;
             esac
         }
+        if [[ "$consumer_case" == report-session-* ]]; then
+            log() {
+                if [[ "$1:$2" == 'INFO:Generating factory report...' ]]; then
+                    mutate_session_for_report || exit 42
+                fi
+                printf '%s\n' "$*" >&2
+            }
+        fi
         if [[ "$consumer_case" != report-* ]]; then
             generate_factory_report() { touch reported; }
         fi
@@ -3145,6 +3157,81 @@ for changed_during in approval quality-scoring scenario-generation implementatio
            -z ${OCTOPUS_FACTORY_MODE+x} && -z ${OCTOPUS_SKIP_PHASE_COST_PROMPT+x} ]] &&
             jq -e '.status == "initialized"' "${run_dirs[0]}/session.json" >/dev/null
     ); then test_pass; else test_fail "Factory continued after its saved specification changed"; fi
+done
+
+for session_case in initial:removed initial:replaced retry:removed retry:replaced; do
+    test_case "Factory stops holdout evaluation when its session changes ($session_case)"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
+        case_dir="$TEST_TMP_DIR/holdout-session-${session_case/:/-}"
+        mkdir -p "$case_dir" && cd "$case_dir" || exit 1
+        printf '## Purpose\nExercise Factory phases.\n## Behaviors\nPreserve run evidence.\n' > spec.md
+        _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
+        OCTOPUS_FACTORY_SATISFACTION_TARGET=0.90
+        display_workflow_cost_estimate() { return 0; }
+        score_nlspec_quality() { stub_passing_nqs "$@"; }
+        generate_factory_scenarios() {
+            printf '### Scenario 1: first\nGiven first input\n### Scenario 2: second\nGiven second input\n' |
+                tee "$2/scenarios-all.md"
+        }
+        embrace_full_workflow() {
+            if [[ "$1" == '## Factory Mode: Remediation Pass'* ]]; then
+                touch remediation
+            fi
+        }
+        run_agent_sync() {
+            case "$4" in
+                qa-reviewer)
+                    local attempt=initial
+                    local run_dirs=(.octo/factory/*)
+                    [[ ! -e remediation ]] || attempt=retry
+                    printf '%s:%s\n' "$attempt" "$1" >> events
+                    if [[ "$session_case" == "$attempt:removed" && "$1" == agy ]]; then
+                        rm -- "${run_dirs[0]}/session.json" || exit 42
+                        return 1
+                    fi
+                    if [[ "$session_case" == "$attempt:replaced" && "$1" == agy ]]; then
+                        printf '{"status":"completed"}\n' > replacement.json || exit 42
+                        cp -- replacement.json "${run_dirs[0]}/session.json" || exit 42
+                    fi
+                    printf 'Score: 1\n'
+                    ;;
+                evaluator)
+                    printf 'satisfaction\n' >> events
+                    printf 'behavior_coverage: 0\nconstraint_adherence: 0\nquality: 0\n'
+                    ;;
+                *) return 42 ;;
+            esac
+        }
+        rc=0
+        factory_run spec.md 0.20 1 false > output 2>&1 || rc=$?
+        run_dirs=(.octo/factory/*)
+        expected=initial:agy
+        if [[ "$session_case" == retry:* ]]; then
+            expected+=$'\nsatisfaction\nretry:agy'
+            [[ -s "${run_dirs[0]}/holdout-results-before-retry-1.md" ]] || exit 1
+        fi
+        if [[ "$rc" != 1 || "$(<events)" != "$expected" ]] ||
+            ! grep -Fq 'Factory initialized session changed during holdout evaluation' output; then
+            printf 'Factory returned %s after these calls:\n' "$rc" >&2
+            cat events output >&2
+            exit 1
+        fi
+        [[ ! -e "${run_dirs[0]}/holdout-results.md" &&
+           ! -e "${run_dirs[0]}/holdout-rejected.md" &&
+           ! -e "${run_dirs[0]}/satisfaction-scores.json" &&
+           ! -e "${run_dirs[0]}/factory-report.md" &&
+           -z ${OCTOPUS_FACTORY_MODE+x} && -z ${OCTOPUS_SKIP_PHASE_COST_PROMPT+x} ]] || exit 1
+        if [[ "$session_case" == *:removed ]]; then
+            [[ ! -e "${run_dirs[0]}/session.json" ]]
+        else
+            cmp -s -- replacement.json "${run_dirs[0]}/session.json"
+        fi
+    ); then
+        test_pass
+    else
+        test_fail "Factory dispatched or published evidence after its initialized session changed"
+    fi
 done
 
 test_case "cost prompt distinguishes terminal EOF from an explicit answer"
