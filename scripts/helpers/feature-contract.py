@@ -13,6 +13,7 @@ import re
 import stat
 import subprocess
 import sys
+import time
 import uuid
 
 _spec = importlib.util.spec_from_file_location('artifact_safety', os.path.join(os.path.dirname(__file__), 'artifact-safety.py'))
@@ -21,6 +22,7 @@ _spec.loader.exec_module(safety)
 MAX_BYTES = 1048576
 KINDS = ('spec', 'plan', 'tasks', 'research', 'decisions')
 LOCK_ENV = '_OCTOPUS_FEATURE_LOCK_FD'
+LOCK_WAIT_SECONDS = 15
 
 
 def digest(data):
@@ -137,6 +139,43 @@ class Root:
                         os.unlink(temporary, dir_fd=parent)
                     except FileNotFoundError:
                         pass
+        finally:
+            os.close(parent)
+
+    @contextmanager
+    def preserve(self, path):
+        """Restore the original directory entry if publication raises."""
+        *parents, name = relative(path)
+        parent = self.directory(parents)
+        backup = '.octopus-stage-' + uuid.uuid4().hex
+        try:
+            try:
+                previous = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            except FileNotFoundError:
+                previous = None
+            if previous is not None:
+                if not stat.S_ISREG(previous.st_mode):
+                    raise ValueError('artifact target is not a regular file')
+                os.link(name, backup, src_dir_fd=parent, dst_dir_fd=parent, follow_symlinks=False)
+            try:
+                yield
+            except (OSError, ValueError):
+                if previous is None:
+                    try:
+                        os.unlink(name, dir_fd=parent)
+                    except FileNotFoundError:
+                        pass
+                else:
+                    os.replace(backup, name, src_dir_fd=parent, dst_dir_fd=parent)
+                    try:
+                        os.unlink(backup, dir_fd=parent)
+                    except FileNotFoundError:
+                        pass
+                os.fsync(parent)
+                raise
+            else:
+                if previous is not None:
+                    os.unlink(backup, dir_fd=parent)
         finally:
             os.close(parent)
 
@@ -326,8 +365,16 @@ def locked_feature(root, feature, *, create=False):
         lock = directory if inherited is None else int(inherited)
         if not os.path.samestat(os.fstat(directory), os.fstat(lock)):
             raise ValueError('feature writer lock does not match the selected directory')
-        # Nested writers reuse the outer descriptor's lock and still verify its target.
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        # Nested writers reuse the outer descriptor, including its acquired lock.
+        deadline = time.monotonic() + LOCK_WAIT_SECONDS
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise ValueError('feature writer lock is busy')
+                time.sleep(0.05)
         yield lock
     finally:
         # Close our own descriptor. The outer workflow owns any inherited lock.
@@ -339,6 +386,13 @@ def with_lock(args):
         os.set_inheritable(lock, True)
         os.environ[LOCK_ENV] = str(lock)
         os.execv(args.program[0], args.program)
+
+
+def clarifications(args):
+    with Root(os.path.abspath(args.root)) as root:
+        _, item = manifest(root, args.feature.strip('/'))
+        value = item.get('clarifications')
+        return {'schema_version': 1, 'markers': []} if value is None else value
 
 
 def publish(args):
@@ -378,6 +432,8 @@ def publish(args):
             path = args.target
         with locked_feature(root, feature, create=True):
             metadata_path, item = manifest(root, feature)
+            if path == metadata_path:
+                raise ValueError('artifact target cannot replace its manifest')
             item['artifacts'][args.kind] = {'path': path, 'digest': digest(text.encode()), 'withheld': withheld,
                                            'run_id': token(args.run_id or 'unknown'), 'updated_at': stamp()}
             if args.provider:
@@ -391,8 +447,13 @@ def publish(args):
             metadata_bytes = (json.dumps(item, indent=2) + '\n').encode()
             if not safety.certify(metadata_bytes.decode('utf-8')):
                 raise ValueError('artifact metadata failed safety validation')
-            root.write(path, text.encode('utf-8'))
-            root.write(metadata_path, metadata_bytes)
+            if clarifications is None:
+                root.write(path, text.encode('utf-8'))
+                root.write(metadata_path, metadata_bytes)
+            else:
+                with root.preserve(path), root.preserve(metadata_path):
+                    root.write(path, text.encode('utf-8'))
+                    root.write(metadata_path, metadata_bytes)
         return {'schema_version': 1, 'published': True, 'path': path, 'withheld': withheld,
                 'feature_id': item['feature_id'], 'phase': item['phase']}
 
@@ -501,10 +562,13 @@ def main():
     p.add_argument('--root', required=True)
     p.add_argument('--feature', default='')
     p.add_argument('program', nargs='+')
+    p = commands.add_parser('clarifications')
+    p.add_argument('--root', required=True)
+    p.add_argument('--feature', default='')
     args = parser.parse_args()
     try:
         value = {'resolve': resolve, 'publish': publish, 'resume': resume, 'update': update,
-                 'with-lock': with_lock}[args.command](args)
+                 'with-lock': with_lock, 'clarifications': clarifications}[args.command](args)
         print(json.dumps(value))
         return 0
     except (OSError, ValueError, UnicodeError, KeyError, TypeError, subprocess.TimeoutExpired):

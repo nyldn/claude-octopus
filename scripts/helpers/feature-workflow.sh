@@ -37,18 +37,17 @@ case "$operation" in
         OCTOPUS_FEATURE="${2:-${OCTOPUS_FEATURE:-}}"
         feature_workflow_begin "$phase" feature false false
         [[ "${FEATURE_AMBIGUOUS:-false}" != true ]] || exit 1
-        feature_workflow_refresh_clarifications || true
+        clarification_context=''
+        if [[ "${FEATURE_ACTIVE:-false}" == true ]]; then
+            clarification_context="$(feature_workflow_with_spec_lock feature_workflow_publish_clarifications boundary '' '')" || true
+        fi
         rc=0
         if [[ "$phase" == develop ]]; then
             feature_workflow_preimplement || rc=$?
         else
             feature_workflow_gate "$phase" || rc=$?
         fi
-        if [[ -n "${FEATURE_RUNTIME_DIR:-}" && -f "${FEATURE_RUNTIME_DIR}/clarifications.json" ]]; then
-            jq -c '{feature_context:true,batch:.batch,score:.score,markers:.markers,umbrella:.umbrella}' "${FEATURE_RUNTIME_DIR}/clarifications.json"
-        else
-            printf '{"feature_context":false,"batch":[]}\n'
-        fi
+        printf '%s\n' "${clarification_context:-'{"feature_context":false,"batch":[]}'}"
         exit "$rc"
         ;;
     save)
@@ -73,7 +72,7 @@ case "$operation" in
         OCTOPUS_FEATURE="$2"
         feature_workflow_begin plan feature false false
         require_feature_mutation_context
-        feature_workflow_with_spec_lock feature_workflow_answer_locked "$answers"
+        feature_workflow_with_spec_lock feature_workflow_publish_clarifications answer '' "$answers"
         ;;
     *)
         printf 'Internal feature adapter: prepare, boundary, save or answer\n' >&2

@@ -500,7 +500,7 @@ fi
 # Publish distilled decisions through save decisions with the same selector.
 ```
 
-The writer redacts and scans before every repository write. If it cannot certify content, the artifact remains in runtime and the repository receives only a safe run/artifact pointer. Raw provider transcripts remain in runtime. When the current run has no challenge answer, publication passes an empty challenge argument. On a fresh clone, `/octo:resume <feature directory>` recovers the repository artifacts without the old runtime files.
+The writer scans the Spec and its clarification metadata before publishing them. If validation fails, the draft stays in runtime for correction and the workflow stops before recording completion. Raw provider transcripts remain in runtime. When the current run has no challenge answer, publication passes an empty challenge argument. On a fresh clone, `/octo:resume <feature directory>` recovers the repository artifacts without the old runtime files.
 
 **Update state with spec context:**
 

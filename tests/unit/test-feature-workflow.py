@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[2]
 ADAPTER = REPO / 'scripts/helpers/feature-workflow.sh'
@@ -739,6 +740,10 @@ esac' DEBUG
         result = self.adapter('answer', str(answers), context['feature'])
         self.assertEqual(result['batch'], [])
         self.assertEqual(result['markers'][0]['status'], 'answered')
+        stale = Path(context['runtime_dir']) / 'clarifications.json'
+        stale.write_text(json.dumps(manifest['clarifications']))
+        refreshed = self.adapter('boundary', 'plan', context['feature'])
+        self.assertEqual(refreshed['markers'][0]['status'], 'answered')
 
     def test_answer_render_failure_preserves_the_published_spec_and_open_marker(self):
         context = self.adapter('prepare', 'spec', 'export')
@@ -770,9 +775,75 @@ jq() {
         self.assertTrue(Path(env['ANSWERED']).exists(), result.stderr)
         self.assertEqual((result.returncode, spec.read_bytes()), (1, before))
         manifest = json.loads((spec.parent / 'feature.json').read_text())
-        cached = json.loads((Path(context['runtime_dir']) / 'clarifications.json').read_text())
         self.assertEqual(manifest['clarifications']['markers'][0]['status'], 'open')
-        self.assertEqual(cached['markers'][0]['status'], 'open')
+
+    def test_failed_challenge_save_preserves_spec_and_manifest(self):
+        feature = self.adapter('prepare', 'spec', 'export')['feature']
+        self.adapter('save', 'spec', str(self.spec), 'claude', 'unknown', 'original', feature)
+        spec = self.root / feature / 'spec.md'
+        manifest = spec.parent / 'feature.json'
+        before = spec.read_bytes(), manifest.read_bytes()
+        self.spec.write_text('# A replacement specification\n')
+        challenge = self.base / 'challenge.md'
+        challenge.write_text('[NEEDS CLARIFICATION: Should exports use /home/fixture/exports?]\n')
+        result = subprocess.run(['/bin/bash', str(ADAPTER), 'save', 'spec', str(self.spec),
+                                 'claude', 'unknown', 'rejected', feature, str(challenge)],
+                                cwd=self.root, env=self.env, capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual((spec.read_bytes(), manifest.read_bytes()), before)
+
+    def test_other_feature_does_not_inherit_open_questions(self):
+        context = self.adapter('prepare', 'spec', 'export')
+        export = context['feature']
+        challenge = self.base / 'challenge.md'
+        challenge.write_text('[NEEDS CLARIFICATION: Which format should exports use?]\n')
+        self.adapter('save', 'spec', str(self.spec), 'claude', 'unknown', 'export', export, str(challenge))
+        manifest = json.loads((self.root / export / 'feature.json').read_text())
+        legacy_cache = Path(context['runtime_dir']) / 'clarifications.json'
+        legacy_cache.write_text(json.dumps(manifest['clarifications']))
+        search = 'specs/002-search'
+        (self.root / search).mkdir()
+        self.adapter('save', 'spec', str(self.spec), 'claude', 'unknown', 'search', search)
+        self.assertEqual(self.adapter('boundary', 'plan', search)['batch'], [])
+        self.assertEqual(len(self.adapter('boundary', 'plan', export)['batch']), 1)
+        self.assertNotIn('Which format should exports use?', (self.root / search / 'spec.md').read_text())
+
+    def test_manifest_write_failure_restores_spec_and_metadata(self):
+        from argparse import Namespace
+
+        helper = REPO / 'scripts/helpers/feature-contract.py'
+        module = importlib.util.spec_from_file_location('fixture_feature_contract', helper)
+        storage = importlib.util.module_from_spec(module)
+        module.loader.exec_module(storage)
+        feature = self.adapter('prepare', 'spec', 'export')['feature']
+        path = self.root / feature / 'spec.md'
+        manifest = path.parent / 'feature.json'
+        initial_manifest = manifest.read_bytes()
+        metadata = self.base / 'clarifications.json'
+        metadata.write_text('{"clarifications":{"schema_version":1,"markers":[]}}')
+        args = Namespace(root=str(self.root), feature=feature, kind='spec', input=str(self.spec),
+                         provider='claude', model='unknown', run_id='fixture', target='',
+                         distilled=False, preserve_phase=False, clarifications=str(metadata))
+        write = storage.Root.write
+
+        def fail_manifest(root, target, data):
+            write(root, target, data)
+            if target == f'{feature}/feature.json':
+                raise OSError('injected error after manifest rename')
+
+        with patch.object(storage.Root, 'write', fail_manifest):
+            with self.assertRaisesRegex(OSError, 'injected error'):
+                storage.publish(args)
+        self.assertFalse(path.exists())
+        self.assertEqual(manifest.read_bytes(), initial_manifest)
+        storage.publish(args)
+        previous = path.read_bytes(), manifest.read_bytes()
+        self.spec.write_text('# A replacement specification\n')
+        with patch.object(storage.Root, 'write', fail_manifest):
+            with self.assertRaisesRegex(OSError, 'injected error'):
+                storage.publish(args)
+        self.assertEqual((path.read_bytes(), manifest.read_bytes()), previous)
+        self.assertEqual(list(path.parent.glob('.octopus-stage-*')), [])
 
     def test_save_holds_feature_lock_through_challenge_publication(self):
         context = self.adapter('prepare', 'spec', 'export')
@@ -783,7 +854,7 @@ jq() {
         proceed = self.base / 'proceed'
         startup = self.base / 'pause-snapshot.sh'
         startup.write_text('''python3() {
-    if [[ "$1" == */feature-workflow.py && "${2:-}" == snapshot ]]; then
+    if [[ "$1" == */feature-clarifications.py && "${2:-}" == collect ]]; then
         touch "$REACHED"
         until [[ -e "$PROCEED" ]]; do sleep 0.05; done
     fi
@@ -799,7 +870,7 @@ jq() {
                 deadline = time.monotonic() + 10
                 while not reached.exists() and save.poll() is None and time.monotonic() < deadline:
                     time.sleep(0.01)
-                self.assertTrue(reached.exists(), 'save did not reach clarification snapshot')
+                self.assertTrue(reached.exists(), 'save did not reach clarification collection')
                 directory = os.open(self.root / feature, os.O_RDONLY | os.O_DIRECTORY)
                 try:
                     with self.assertRaises(BlockingIOError):
@@ -813,7 +884,7 @@ jq() {
                 except subprocess.TimeoutExpired:
                     os.killpg(save.pid, signal.SIGKILL)
                     save.communicate(timeout=5)
-                    self.fail('save did not exit after the snapshot was released')
+                    self.fail('save did not exit after collection was released')
         self.assertEqual(save.returncode, 0, errors)
         published = self.root / feature / 'spec.md'
         self.assertIn('Which format should exports use?', published.read_text())

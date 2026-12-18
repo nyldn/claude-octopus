@@ -518,7 +518,7 @@ def main():
     answering.add_argument("--markers", required=True)
     answering.add_argument("--answers", required=True)
     gating = commands.add_parser("gate")
-    gating.add_argument("--markers", required=True)
+    gating.add_argument("--markers")
     gating.add_argument("--phase", required=True, choices=PHASES)
     gating.add_argument("--task-id")
     gating.add_argument("--requirements", nargs="*", default=[])
@@ -530,7 +530,10 @@ def main():
         elif args.command == "answer":
             output = answer(parse_json(read_text(args.markers)), parse_json(read_text(args.answers)))
         else:
-            output = gate(parse_json(read_text(args.markers)), args.phase, args.task_id, args.requirements)
+            raw = read_text(args.markers) if args.markers else sys.stdin.read(BYTE_LIMIT + 1)
+            if len(raw.encode("utf-8")) > BYTE_LIMIT:
+                raise InvalidInput("input exceeds byte limit")
+            output = gate(parse_json(raw), args.phase, args.task_id, args.requirements)
     except (OSError, ValueError, RecursionError) as exc:
         message = str(exc) if isinstance(exc, InvalidInput) else "unavailable or malformed clarification input"
         print(json.dumps({"schema_version": 1, "markers": [], "batch": [], "warnings": [message], "error": message}))
