@@ -71,10 +71,11 @@ function checkPath(target, create = false, boundary = '') {
   return realTarget;
 }
 
-/** @param {string} file @param {{ boundary?: string }} [options] */
+/** @param {string} file @param {{ boundary?: string, preserveNumbers?: boolean }} [options] */
 export function readJson(file, options = {}) {
   const target = checkPath(file, false, options.boundary || '');
-  return parseJson(readText(target));
+  const source = readText(target);
+  return options.preserveNumbers ? parseWithNumberLiterals(source) : parseJson(source);
 }
 
 /** @param {string} target */
@@ -136,12 +137,33 @@ export function stringifyWithNumberLiterals(value, format = literal => literal, 
 const ownerPrefix = 'owner-' + hostname + '-';
 const publishReceiptLock = fileURLToPath(new URL('../scripts/helpers/publish-receipt-lock.py', import.meta.url));
 
-/** @param {string} staging @param {string} destination */
-export function publishPosixDirectory(staging, destination) {
-  const result = spawnSync('python3', [publishReceiptLock, staging, destination], {encoding:'utf8'});
-  if (result.status === 75) return false;
+/** @param {string} staging @param {string} destination @param {boolean} [exchange] */
+export function publishPosixEntry(staging, destination, exchange = false) {
+  const flags = exchange ? ['--exchange'] : [];
+  const result = spawnSync('python3', [publishReceiptLock, ...flags, staging, destination], {encoding:'utf8'});
+  if (!exchange && result.status === 75) return false;
   if (result.error || result.status !== 0) {
-    throw Error('Cannot publish directory ' + destination + ': ' + (result.error?.message || result.stderr?.trim() || result.status));
+    const detail = result.error?.message || result.stderr?.trim() || result.status;
+    throw Object.assign(Error('Cannot publish ' + destination + ': ' + detail),
+      {code: result.status === 76 ? 'ENOTSUP' : errorCode(result.error)});
+  }
+  return true;
+}
+
+/** @param {string} lock @param {string} owner */
+function claimWithMkdir(lock, owner) {
+  // Use Bash's mkdir protocol on filesystems without exclusive rename.
+  // Contenders leave ownerless directories alone while the creator adds its marker.
+  try { fs.mkdirSync(lock,{mode:0o700}); }
+  catch (error) { if (errorCode(error) === 'EEXIST') return false; throw error; }
+  const claim = fs.lstatSync(lock,{bigint:true});
+  try { fs.mkdirSync(path.join(lock,owner),{mode:0o700}); }
+  catch (error) {
+    try {
+      const entry = fs.lstatSync(lock,{bigint:true,throwIfNoEntry:false});
+      if (entry?.isDirectory() && entry.dev === claim.dev && entry.ino === claim.ino) fs.rmdirSync(lock);
+    } catch {}
+    throw error;
   }
   return true;
 }
@@ -185,7 +207,13 @@ function publishClaim(lock, owner) {
     }
     // The POSIX receipt path shares the existing lifecycle Python prerequisite.
     // Ordinary rename can overwrite an empty lock belonging to a Bash creator.
-    try { return publishPosixDirectory(staging, lock); }
+    try {
+      try { return publishPosixEntry(staging, lock); }
+      catch (cause) {
+        if (errorCode(cause) !== 'ENOTSUP') throw cause;
+        return claimWithMkdir(lock,owner);
+      }
+    }
     catch (cause) {
       const detail = cause instanceof Error ? cause.message : String(cause);
       throw Object.assign(Error('Cannot publish the receipt lock: ' + detail, {cause}), {exitCode:6});
@@ -269,6 +297,7 @@ function replaceText(file, change, io, boundary, suffix, cleanupPaths) {
   const target = checkPath(file, true, boundary);
   const lock = target + suffix;
   let temp = '';
+  let committed = false;
   const marker = acquire(lock);
   const claim = fs.lstatSync(marker, {bigint:true});
   function ownsLock() {
@@ -298,6 +327,7 @@ function replaceText(file, change, io, boundary, suffix, cleanupPaths) {
     if (checkPath(file, false, boundary) !== target) throw Error('JSON destination changed during write');
     if (!ownsLock()) throw Error('JSON lock ownership changed during write');
     fs.renameSync(temp, target);
+    committed = true;
     temp = '';
     try {
       if (checkPath(file, false, boundary) === target) return;
@@ -316,7 +346,11 @@ function replaceText(file, change, io, boundary, suffix, cleanupPaths) {
         try { fs.renameSync(lock, retired); released = true; }
         catch (cause) {
           const release = Object.assign(Error('Cannot release JSON store lock: ' + lock, {cause}), {exitCode:6});
-          if (!(failure instanceof Error)) throw release;
+          const info = {lockReleaseError:release.message};
+          if (!(failure instanceof Error)) {
+            throw Object.assign(release,info,{committedPath:committed ? target : undefined});
+          }
+          Object.assign(failure,info);
           failure.cause ??= release;
         }
         try { if (released) fs.rmSync(retired, {recursive:true, force:true}); }

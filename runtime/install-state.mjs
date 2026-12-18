@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import {canonicalRealpath, detectHostRuntime, installedRoot} from './host-runtime.mjs';
 import {profile, hookProfile, version} from './config.mjs';
 import {childPath, homeDir} from './platform.mjs';
-import {JsonNumber, readJson, updateJson} from './json-store.mjs';
+import {JsonNumber, readJson, stringifyWithNumberLiterals, updateJson} from './json-store.mjs';
+
+/** @typedef {{ cleanupPaths: string[], writtenPath?: string, committedPath?: string, lockReleaseError?: string }} ReceiptReport */
 
 /** @param {NodeJS.ProcessEnv} env */
 export function receiptPath(env) {
@@ -25,6 +27,9 @@ export function snapshot(env = process.env) {
 /** @param {unknown} value */
 function object(value) { return value !== null && typeof value === 'object' && !Array.isArray(value) && !(value instanceof JsonNumber); }
 
+/** @param {unknown} schema */
+function receiptSchema(schema) { return schema instanceof JsonNumber ? Number(schema.literal) : schema; }
+
 /** @param {string[]} args @param {NodeJS.ProcessEnv} [env] */
 export function installState(args, env = process.env) {
   const action = args[0] || 'show';
@@ -35,25 +40,27 @@ export function installState(args, env = process.env) {
   const expected = snapshot(env);
   const file = receiptPath(env);
   if (action === 'record') {
-    /** @type {{ cleanupPaths: string[], writtenPath?: string }} */
+    /** @type {ReceiptReport} */
     const report = {cleanupPaths: []};
     const rc = record(expected, file, report);
     if (rc === 0) console.log('Install state recorded at ' + file);
     if (report.writtenPath) console.error('Install state recorded at ' + report.writtenPath + ' but the configured destination changed');
+    if (report.committedPath) console.error('Install state recorded at ' + report.committedPath);
+    if (report.lockReleaseError) console.error(report.lockReleaseError);
     for (const retained of report.cleanupPaths) console.error('Retired install-state lock could not be removed: ' + retained);
     return rc;
   }
   let state;
-  try { state = readJson(file); } catch {}
+  try { state = readJson(file,{preserveNumbers:true}); } catch {}
   const recorded = object(state?.hosts) ? state.hosts[expected.host] ?? null : null;
-  const current = state?.schema === 2 && object(state.hosts) && Object.entries(expected).every(([key,val]) => recorded?.[key] === val);
-  console.log(JSON.stringify({schema: 2, current, state_file: file, expected, recorded}));
+  const current = receiptSchema(state?.schema) === 2 && object(state.hosts) && Object.entries(expected).every(([key,val]) => recorded?.[key] === val);
+  console.log(stringifyWithNumberLiterals({schema: 2, current, state_file: file, expected, recorded}));
   return 0;
 }
 
 /**
  * @param {ReturnType<typeof snapshot>} entry @param {string} file
- * @param {{ cleanupPaths: string[], writtenPath?: string }} report
+ * @param {ReceiptReport} report
  */
 export function record(entry, file, report) {
   if (!/^[A-Za-z0-9._-]+$/.test(entry.host)) return 2;
@@ -63,7 +70,7 @@ export function record(entry, file, report) {
   try {
     updateJson(file, state => {
       if (state === undefined) state = {schema: 2, hosts: Object.create(null)};
-      const schemaVersion = state?.schema instanceof JsonNumber ? Number(state.schema.literal) : state?.schema;
+      const schemaVersion = receiptSchema(state?.schema);
       if (schemaVersion === 1 && typeof state.host === 'string') {
         const {schema, host, recorded, ...legacy} = state;
         state = {schema: 2, hosts: Object.assign(Object.create(null), {[host]: legacy})};
@@ -77,6 +84,12 @@ export function record(entry, file, report) {
   } catch (error) {
     if (error && typeof error === 'object' && 'writtenPath' in error && typeof error.writtenPath === 'string') {
       report.writtenPath = error.writtenPath;
+    }
+    if (error && typeof error === 'object' && 'committedPath' in error && typeof error.committedPath === 'string') {
+      report.committedPath = error.committedPath;
+    }
+    if (error && typeof error === 'object' && 'lockReleaseError' in error && typeof error.lockReleaseError === 'string') {
+      report.lockReleaseError = error.lockReleaseError;
     }
     return error && typeof error === 'object' && 'exitCode' in error
       ? Number(/** @type {{ exitCode?: number }} */ (error).exitCode) || 5

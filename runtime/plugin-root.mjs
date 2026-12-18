@@ -5,7 +5,7 @@ import {canonicalRealpath, contained, invalidWindowsRuntimeFile, isValidPluginRo
 import {childPath, linkDirectory, homeDir, codexHome} from './platform.mjs';
 import {snapshot, record, receiptPath} from './install-state.mjs';
 import {readManifestSource, version} from './config.mjs';
-import {publishPosixDirectory} from './json-store.mjs';
+import {publishPosixEntry} from './json-store.mjs';
 
 const pass = 'manifest, runtime, and typed references are valid';
 /** @param {unknown} x */
@@ -153,11 +153,12 @@ export function stableStatus(root, stable, host, platform = process.platform) {
   let launcher = 'ok';
   if (platform === 'win32') {
     try { launcher = prepareWindowsShim(stable).status; }
-    catch { return 'invalid-launcher'; }
+    catch (error) { return accessDenied(error) ? 'inaccessible' : 'invalid-launcher'; }
   }
   let stat;
   try { stat = fs.lstatSync(stable, {throwIfNoEntry:false}); }
   catch (error) {
+    if (accessDenied(error)) return 'inaccessible';
     if (errorCode(error) === 'ENOTDIR') return 'missing';
     throw error;
   }
@@ -165,6 +166,7 @@ export function stableStatus(root, stable, host, platform = process.platform) {
   let real = '';
   try { real = fs.realpathSync.native(stable); }
   catch (error) {
+    if (accessDenied(error)) return 'inaccessible';
     if (!['ENOENT','ENOTDIR','ELOOP'].includes(errorCode(error) || '')) throw error;
   }
   if (real === canonicalRealpath(root)) return launcher;
@@ -183,6 +185,9 @@ function errorCode(error) {
 function linkUnsupported(error) {
   return ['ENOSYS','ENOTSUP','EOPNOTSUPP','EPERM','EACCES'].includes(errorCode(error) || '');
 }
+
+/** @param {unknown} error */
+function accessDenied(error) { return ['EACCES','EPERM'].includes(errorCode(error) || ''); }
 
 /** @param {fs.BigIntStats | undefined} actual @param {fs.BigIntStats} expected */
 function sameEntry(actual, expected) {
@@ -212,7 +217,7 @@ function publishStableWrappers(stable, target, cleanupPaths) {
     if (!['ok','shim'].includes(inspectShims(staging,target,{cleanupPaths:stagedCleanup,created:true}))) {
       throw Error('Unable to prepare stable wrappers');
     }
-    published = publishPosixDirectory(staging,stable);
+    published = publishPosixEntry(staging,stable);
     if (!published) throw Error('Stable path appeared during wrapper repair');
     for (const leftover of stagedCleanup) {
       cleanupPaths.push(path.join(stable,path.relative(staging,leftover)));
@@ -262,28 +267,24 @@ export function ensureStablePluginRoot(root, stable, platform = process.platform
   try {
     const link = path.join(staging, 'link');
     if (platform !== 'win32' && current) {
-      const previous = path.join(staging,'previous');
+      linkDirectory(target,link,platform);
+      const staged = fs.lstatSync(link,{bigint:true});
       const entry = fs.lstatSync(stablePath,{bigint:true,throwIfNoEntry:false});
       if (!entry?.isSymbolicLink() || !sameEntry(entry,current)) throw Error('Stable path changed during repair');
-      // Moving the old link first lets creation fail if another entry appears in the gap.
-      fs.renameSync(stablePath,previous);
-      try {
-        const captured = fs.lstatSync(previous,{bigint:true});
-        if (!captured.isSymbolicLink() || !sameEntry(captured,current)) throw Error('A different stable path entry was moved');
-        linkDirectory(target,stablePath,platform);
-      } catch (error) {
-        try {
-          const captured = fs.lstatSync(previous);
-          // Restore without replacing any entry that appeared at the stable path.
-          if (captured.isSymbolicLink()) fs.symlinkSync(fs.readlinkSync(previous),stablePath);
-          else if (captured.isFile()) fs.linkSync(previous,stablePath);
-          else throw Error('Moved stable path is neither a link nor a file');
-        } catch {
-          keepBackup = true;
-          throw Object.assign(Error('Repair backup retained at ' + previous, {cause:error}), {recoveryPath:previous});
-        }
-        throw error;
+      // Keep both entries through the exchange. If a different entry arrived
+      // before the syscall, retain it in staging for recovery.
+      keepBackup = true;
+      try { publishPosixEntry(link,stablePath,true); }
+      catch (cause) {
+        const captured = fs.lstatSync(link,{bigint:true,throwIfNoEntry:false});
+        if (sameEntry(captured,staged)) { keepBackup = false; throw cause; }
+        throw Object.assign(Error('Repair backup retained at ' + link,{cause}),{recoveryPath:link});
       }
+      const captured = fs.lstatSync(link,{bigint:true,throwIfNoEntry:false});
+      if (!captured?.isSymbolicLink() || !sameEntry(captured,current)) {
+        throw Object.assign(Error('Repair backup retained at ' + link),{recoveryPath:link});
+      }
+      keepBackup = false;
       return cleanupPaths;
     }
     linkDirectory(target, link, platform);
@@ -360,15 +361,16 @@ export function repair(args, env = process.env, platform = process.platform) {
     ['mismatch','replace stale stable plugin link'], ['invalid-target','manual review required: plugin target failed validation'],
     ['launcher-missing','create missing Windows launcher'], ['launcher-mismatch','refresh Windows launcher'],
     ['invalid-launcher','manual review required: invalid Windows launcher or stable directory name'],
+    ['inaccessible','restore access to the stable plugin root'],
     ['invalid','manual review required: stable path is not an Octopus link or shim']
   ]);
   const action = actions.get(status) || 'none';
-  let recovery_path;
+  let recovery_path, failure_detail;
   /** @type {string[]} */
   const cleanupPaths = [];
-  /** @type {{ cleanupPaths: string[], writtenPath?: string }} */
+  /** @type {import('./install-state.mjs').ReceiptReport} */
   const receipt = {cleanupPaths};
-  let result = status.startsWith('invalid') ? 'blocked' : 'ready';
+  let result = status.startsWith('invalid') || status === 'inaccessible' ? 'blocked' : 'ready';
   if (mode === 'apply' && result === 'ready') {
     try {
       ensureStablePluginRoot(plugin_root, stable_root, platform, cleanupPaths);
@@ -381,14 +383,19 @@ export function repair(args, env = process.env, platform = process.platform) {
       }
     } catch (error) {
       result = 'failed';
+      if (error instanceof Error) failure_detail = error.message;
       if (error instanceof Error && 'recoveryPath' in error) recovery_path = error.recoveryPath;
     }
   }
   const cleanup_paths = cleanupPaths.length ? cleanupPaths : undefined;
-  if (args.includes('--json')) console.log(JSON.stringify({schema:1,mode,plugin_root,stable_root,status,action,result,recovery_path,cleanup_paths,state_written_path:receipt.writtenPath}));
+  if (args.includes('--json')) console.log(JSON.stringify({schema:1,mode,plugin_root,stable_root,status,action,result,recovery_path,cleanup_paths,
+    failure_detail,state_written_path:receipt.writtenPath || receipt.committedPath,state_lock_error:receipt.lockReleaseError}));
   else console.log(`Claude Octopus repair (${mode})\n  plugin root: ${plugin_root}\n  stable root: ${stable_root}\n  status: ${status}\n  action: ${action}\n  result: ${result}`);
   if (!args.includes('--json')) {
     if (receipt.writtenPath) console.error('Install state recorded at ' + receipt.writtenPath + ' but the configured destination changed');
+    if (receipt.committedPath) console.error('Install state recorded at ' + receipt.committedPath);
+    if (receipt.lockReleaseError) console.error(receipt.lockReleaseError);
+    if (failure_detail) console.error(failure_detail);
     if (recovery_path) console.error('Repair backup retained at ' + recovery_path);
     if (cleanup_paths) console.error('Repair staging could not be removed: ' + cleanup_paths.join(', '));
   }
@@ -471,7 +478,11 @@ function prepareWindowsShim(stable) {
     if (previous === content) return {status:'ok', publish:undefined};
     const name = /node "%~dp0([^\\\r\n]+)\\runtime\\cli\.mjs"/.exec(previous)?.[1];
     if (!name) throw Error('Unowned Windows launcher');
-    const expected = windowsShim(name.replaceAll('%%','%'));
+    const previousName = name.replaceAll('%%','%');
+    if (previousName.toLowerCase() !== stableName.toLowerCase()) {
+      throw Error('Windows launcher belongs to a different stable directory: ' + previousName);
+    }
+    const expected = windowsShim(previousName);
     if (previous !== expected && previous !== expected.replace('set "ERRORLEVEL="\r\n','')) {
       throw Error('Unowned Windows launcher');
     }

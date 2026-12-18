@@ -17,7 +17,7 @@ export function childPath(base, child, platform = process.platform) {
 
 /** @param {NodeJS.ProcessEnv} [env] @param {string} [platform] */
 export function homeDir(env = process.env, platform = process.platform) {
-  return (isWindows(platform) && env.USERPROFILE) || env.HOME || os.homedir();
+  return (isWindows(platform) && (env.OCTOPUS_BASH_HOME || env.USERPROFILE)) || env.HOME || os.homedir();
 }
 
 /** @param {NodeJS.ProcessEnv} [env] @param {string} [platform] */

@@ -49,7 +49,20 @@ case "${1:-}" in
                     if [[ "$1" == state-path ]]; then
                         export OCTOPUS_STATE_PROJECT_ROOT="$PWD"
                     fi
-                    exec node "${SCRIPT_DIR}/runtime/cli.mjs" "$@"
+                    # Git Bash and Cygwin can use a different home than the
+                    # native Windows login. Preserve the shell's namespace.
+                    if [[ -n "${MSYSTEM:-}" || "${OSTYPE:-}" == msys* || "${OSTYPE:-}" == cygwin* ]]; then
+                        if [[ -n "${HOME:-}" ]] && _octo_bash_home="$(cygpath -am -- "$HOME")" && [[ -n "$_octo_bash_home" ]]; then
+                            export OCTOPUS_BASH_HOME="$_octo_bash_home"
+                            exec node "${SCRIPT_DIR}/runtime/cli.mjs" "$@"
+                        fi
+                        if [[ "${OCTOPUS_RUNTIME:-auto}" == node ]]; then
+                            printf '%s\n' 'Unable to convert the shell home to a Windows path for Node.' >&2
+                            exit 1
+                        fi
+                    else
+                        exec node "${SCRIPT_DIR}/runtime/cli.mjs" "$@"
+                    fi
                 fi
                 if [[ "${OCTOPUS_RUNTIME:-auto}" == node ]]; then
                     printf '%s\n' 'Install Node.js 20+ and verify runtime/cli.mjs, or set OCTOPUS_RUNTIME=bash.' >&2

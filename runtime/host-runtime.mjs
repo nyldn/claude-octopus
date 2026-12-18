@@ -43,7 +43,12 @@ const windowsRuntimeFiles = ['cli.mjs','config.mjs','host-runtime.mjs','install-
 
 /** @param {string} root */
 export function invalidWindowsRuntimeFile(root) {
-  const missing = windowsRuntimeFiles.map(file => 'runtime/' + file).find(file => !contained(root,file,'file'));
+  const missing = windowsRuntimeFiles.map(file => 'runtime/' + file).find(file => {
+    if (!contained(root,file,'file')) return true;
+    // Node resolves symlinks before loading relative imports or computing import.meta.url.
+    const declared = path.join(root,file), real = canonicalRealpath(declared);
+    return isWindows() ? real.toLowerCase() !== declared.toLowerCase() : real !== declared;
+  });
   if (missing) return missing;
 
   // Follow a dangling optional link as a missing module, just as the loader does.

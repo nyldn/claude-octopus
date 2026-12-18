@@ -1,6 +1,6 @@
 import test from 'node:test';
 import {createHash} from 'node:crypto';
-import {ensureStablePluginRoot, stableStatus, validateRoot, windowsShim, repair} from '../../runtime/plugin-root.mjs';
+import {ensureStablePluginRoot, stableStatus, validateRoot, windowsShim, repair, cacheCheck} from '../../runtime/plugin-root.mjs';
 import {detectHostRuntime, installedRoot, isValidPluginRoot, resolvePluginRoot} from '../../runtime/host-runtime.mjs';
 import {version} from '../../runtime/config.mjs';
 import assert from 'node:assert/strict';
@@ -12,6 +12,7 @@ import {once} from 'node:events';
 import {fileURLToPath} from 'node:url';
 import {readJson,updateJson,updateWindowsSetting} from '../../runtime/json-store.mjs';
 import {homeDir,stateRoot,linkDirectory} from '../../runtime/platform.mjs';
+import {installState} from '../../runtime/install-state.mjs';
 
 const bin = fileURLToPath(new URL('../../bin/octopus', import.meta.url));
 const nativeWindows = process.platform === 'win32';
@@ -85,6 +86,22 @@ test('auto and explicit routing', routed, t => {
   assert.equal(run('bogus').status,2);
 });
 
+test('Git Bash passes its converted home to native Node or keeps auto on Bash', routed, t => {
+  const dir = fixture(t);
+  for (const name of ['bash','dirname']) linkFixtureTool(dir,name);
+  const helper = path.join(dir,'cygpath');
+  fs.writeFileSync(helper,'#!/bin/sh\n[ "$3" = "/git/home" ] || exit 1\nprintf "C:/Git Home\\n"\n',{mode:0o755});
+  fs.writeFileSync(path.join(dir,'node'),'#!/bin/sh\n[ "$1" = --version ] && { echo v20.0.0; exit 0; }\nprintf "%s\\n" "$OCTOPUS_BASH_HOME"\n',{mode:0o755});
+  fs.writeFileSync(path.join(dir,'jq'),'#!/bin/sh\necho bash-route\n',{mode:0o755});
+  const run = runtime => spawnSync(bin,['version'],{encoding:'utf8',env:{
+    HOME:'/git/home',USERPROFILE:'C:/Windows Home',PATH:dir,MSYSTEM:'MINGW64',OCTOPUS_RUNTIME:runtime
+  }});
+  for (const runtime of ['auto','node']) assert.equal(run(runtime).stdout,'C:/Git Home\n');
+  fs.unlinkSync(helper);
+  assert.equal(run('auto').stdout,'bash-route\n');
+  assert.equal(run('node').status,1);
+});
+
 test('JSON writes flush all bytes and reject symlinks and malformed UTF-8', posix, t => {
   const dir = fixture(t);
   const file = path.join(dir,'store.json');
@@ -122,6 +139,7 @@ test('stale owner reclamation and concurrent JSON updates', async t => {
 test('Windows locations, junction type, and launcher contract', () => {
   const env = {HOME:'ignored',USERPROFILE:'C:\\Users\\user',LOCALAPPDATA:'D:\\Local'};
   assert.equal(homeDir(env,'win32'),env.USERPROFILE);
+  assert.equal(homeDir({...env,OCTOPUS_BASH_HOME:'D:/Git Home'},'win32'),'D:/Git Home');
   assert.equal(stateRoot(env,'win32'),'D:\\Local\\claude-octopus');
   let args;
   linkDirectory('target','link','win32',{symlinkSync(...values) { args = values; }});
@@ -146,11 +164,14 @@ test('Windows repair generates an escaped shim next to the stable junction', t =
   const file = path.join(dir,'octopus.cmd');
   const next = path.join(dir,'plugin-next');
   fs.writeFileSync(file,content.replace('set "ERRORLEVEL="\r\n',''));
-  ensureStablePluginRoot(root,next,'win32');
-  assert.equal(fs.readFileSync(file,'utf8'),windowsShim('plugin-next'));
-  fs.writeFileSync(file,windowsShim('plugin-next') + 'echo user\r\n');
+  ensureStablePluginRoot(root,stable,'win32');
+  assert.equal(fs.readFileSync(file,'utf8'),content);
+  assert.throws(() => ensureStablePluginRoot(root,next,'win32'),/belongs to a different stable directory/);
+  assert.equal(fs.lstatSync(next,{throwIfNoEntry:false}),undefined);
+  assert.equal(fs.readFileSync(file,'utf8'),content);
+  fs.writeFileSync(file,content + 'echo user\r\n');
   const conflict = path.join(dir,'conflict');
-  assert.throws(() => ensureStablePluginRoot(root,conflict,'win32'),/Unowned/);
+  assert.throws(() => ensureStablePluginRoot(root,conflict,'win32'),/launcher/i);
   assert.equal(fs.lstatSync(conflict,{throwIfNoEntry:false}),undefined);
   assert.match(fs.readFileSync(file,'utf8'),/echo user/);
 });
@@ -182,6 +203,7 @@ test('install receipt preserves host entries, including prototype property names
   assert.equal(Object.getPrototypeOf(state.hosts),null);
   assert.deepEqual(Object.keys(state.hosts),['previous','__proto__','constructor','claude']);
   assert.match(fs.readFileSync(file,'utf8'),/"revision":9007199254740993/);
+  assert.match(run('previous','show').stdout,/"revision":9007199254740993/);
   assert.equal(run('invalid host','record').status,2);
   fs.writeFileSync(file,'{"schema":2}{"schema":1}');
   assert.equal(run('claude','record').status,5);
@@ -364,7 +386,7 @@ test('state-path uses the existing POSIX workflow namespace for paths ending in 
     });
     const baseline = run('bash');
     assert.equal(baseline.status, 0, baseline.stderr);
-    assert.match(baseline.stdout, /\/workspace\/projects\/[a-f0-9]{64}\/state\.json\n$/);
+    assert.match(baseline.stdout, /\/workspace\/projects\/[a-f0-9]{32}(?:[a-f0-9]{32})?\/state\.json\n$/);
     for (const runtime of ['node', 'auto']) {
       const actual = run(runtime);
       assert.equal(actual.status, 0, actual.stderr);
@@ -446,6 +468,20 @@ test('lifecycle diagnostics fall back to a readable Codex manifest', {skip: proc
   assert.equal(version(root),'1.0.0');
   fs.writeFileSync(claude,'{"version":');
   assert.equal(version(root),'unknown');
+});
+
+test('lifecycle uses the Codex manifest for a Claude symlink loop', posix, t => {
+  const root = fixture(t);
+  const claude = path.join(root,'.claude-plugin/plugin.json');
+  const codex = path.join(root,'.codex-plugin/plugin.json');
+  for (const manifest of [claude,codex]) fs.mkdirSync(path.dirname(manifest));
+  fs.symlinkSync('plugin.json',claude);
+  fs.writeFileSync(codex,'{"version":"9.9.9"}');
+  assert.equal(version(root),'9.9.9');
+  fs.cpSync(path.join(installedRoot,'runtime'),path.join(root,'runtime'),{recursive:true});
+  const direct = spawnSync(process.execPath,[path.join(root,'runtime/cli.mjs'),'version'],{encoding:'utf8'});
+  assert.equal(direct.status,1);
+  assert.match(direct.stderr,/ELOOP/);
 });
 
 test('ownerless locks cannot prove abandonment at any age, and Bash reclaims dead Node owners', {skip: nativeWindows || !test.mock?.method}, t => {
@@ -884,6 +920,18 @@ assert not os.path.exists(stage)
   assert.equal(res.status,0,res.stderr);
 });
 
+test('receipt uses mkdir admission when exclusive rename is unsupported', posix, t => {
+  const dir = fixture(t);
+  const file = path.join(dir,'receipt.json');
+  fs.writeFileSync(path.join(dir,'python3'),'#!/bin/sh\nexit 76\n',{mode:0o755});
+  const env = {HOME:dir,PATH:dir,OCTOPUS_HOST:'claude',OCTOPUS_INSTALL_STATE_FILE:file};
+  const command = () => spawnSync(process.execPath,[cli,'install-state','record'],{encoding:'utf8',env});
+  const result = command();
+  assert.equal(result.status,0,result.stderr);
+  assert.equal(readJson(file).hosts.claude.plugin_root,installedRoot);
+  assert.deepEqual(fs.readdirSync(dir).sort(),['python3','receipt.json']);
+});
+
 test('POSIX backslashes are literal and lifecycle version fields are strings', posix, t => {
   const dir = fixture(t);
   assert.equal(detectHostRuntime('/project\\.claude\\sub',{}),'standalone');
@@ -1054,6 +1102,10 @@ function repairFixture(t) {
   return {dir,root,stable,launcher,env};
 }
 
+function legacyWindowsShim(name) {
+  return windowsShim(name).replace('set "ERRORLEVEL="\r\n','');
+}
+
 function afterStableRootPublication(t, stable, platform, callback) {
   if (platform === 'win32') {
     const rename = fs.renameSync;
@@ -1101,7 +1153,7 @@ test('Windows repair preserves a real directory moved in place of the previous j
   const old = path.join(dir,'old');
   fs.mkdirSync(old);
   fs.symlinkSync(old,stable,'junction');
-  fs.writeFileSync(launcher,windowsShim('old'));
+  fs.writeFileSync(launcher,legacyWindowsShim('plugin'));
   const rename = fs.renameSync;
   t.mock.method(fs,'renameSync',(src,dst) => {
     if (src === stable && path.basename(dst) === 'previous') {
@@ -1115,7 +1167,7 @@ test('Windows repair preserves a real directory moved in place of the previous j
   assert.equal(repair(['--apply','--json'],env,'win32'),1);
   assert.equal(JSON.parse(log.mock.calls.at(-1).arguments[0]).result,'failed');
   assert.equal(fs.readFileSync(path.join(stable,'data'),'utf8'),'preserve me');
-  assert.equal(fs.readFileSync(launcher,'utf8'),windowsShim('old'));
+  assert.equal(fs.readFileSync(launcher,'utf8'),legacyWindowsShim('plugin'));
   assert.equal(fs.existsSync(path.join(dir,'.claude-octopus/install-state.json')),false);
 });
 
@@ -1146,7 +1198,7 @@ test('Windows repair reports staging cleanup errors after rolling back a failed 
   const old = path.join(dir,'old');
   fs.mkdirSync(old);
   fs.symlinkSync(old,stable,'junction');
-  fs.writeFileSync(launcher,windowsShim('old'));
+  fs.writeFileSync(launcher,legacyWindowsShim('plugin'));
   const rename = fs.renameSync;
   t.mock.method(fs,'renameSync',(src,dst) => {
     if (dst === launcher) throw Object.assign(Error('launcher busy'),{code:'EPERM'});
@@ -1169,7 +1221,7 @@ test('Windows repair reports staging cleanup errors after rolling back a failed 
   assert.match(path.basename(report.cleanup_paths[0]),/^\.octo-cmd\./);
   assert.ok(fs.existsSync(report.cleanup_paths[0]));
   assert.equal(fs.realpathSync.native(stable),old);
-  assert.equal(fs.readFileSync(launcher,'utf8'),windowsShim('old'));
+  assert.equal(fs.readFileSync(launcher,'utf8'),legacyWindowsShim('plugin'));
   assert.equal(fs.existsSync(path.join(dir,'.claude-octopus/install-state.json')),false);
 });
 
@@ -1178,7 +1230,7 @@ test('Windows repair preserves an edit made to the launcher during junction publ
   const old = path.join(dir,'old');
   fs.mkdirSync(old);
   fs.symlinkSync(old,stable,'junction');
-  fs.writeFileSync(launcher,windowsShim('old'));
+  fs.writeFileSync(launcher,legacyWindowsShim('plugin'));
   const rename = fs.renameSync;
   const edit = '@echo user edited\r\n';
   t.mock.method(fs,'renameSync',(src,dst) => {
@@ -1202,6 +1254,18 @@ test('Windows repair blocks a checkout missing a required CLI import', {skip: !t
   for (const file of [stable,launcher,path.join(dir,'.claude-octopus/install-state.json')]) assert.equal(fs.existsSync(file),false);
   fs.copyFileSync(path.join(installedRoot,'runtime/config.mjs'),path.join(root,'runtime/config.mjs'));
   assert.equal(repair(['--apply','--json'],env,'win32'),0);
+});
+
+test('Windows repair rejects a runtime entrypoint whose real directory lacks its imports', posix, t => {
+  const {root,stable,launcher} = repairFixture(t);
+  const reloc = path.join(root,'relocated');
+  const cli = path.join(root,'runtime/cli.mjs');
+  fs.mkdirSync(reloc);
+  fs.renameSync(cli,path.join(reloc,'cli.mjs'));
+  fs.symlinkSync('../relocated/cli.mjs',cli);
+  assert.equal(isValidPluginRoot(root,'win32'),false);
+  assert.throws(() => ensureStablePluginRoot(root,stable,'win32'),/runtime\/cli\.mjs/);
+  for (const entry of [stable,launcher]) assert.equal(fs.existsSync(entry),false);
 });
 
 test('Windows repair rejects an optional band module path that is a directory', {skip: !test.mock?.method}, t => {
@@ -1231,7 +1295,7 @@ test('Windows repair restores the previous junction if launcher publication fail
   const old = path.join(dir,'old');
   fs.mkdirSync(old);
   fs.symlinkSync(old,stable,'junction');
-  fs.writeFileSync(launcher,windowsShim('old'));
+  fs.writeFileSync(launcher,legacyWindowsShim('plugin'));
   const rename = fs.renameSync;
   let denyRollback = false;
   t.mock.method(fs,'renameSync',(src,dst) => {
@@ -1245,7 +1309,7 @@ test('Windows repair restores the previous junction if launcher publication fail
   assert.equal(report.result,'failed');
   assert.equal(report.recovery_path,undefined);
   assert.equal(fs.realpathSync.native(stable),old);
-  assert.equal(fs.readFileSync(launcher,'utf8'),windowsShim('old'));
+  assert.equal(fs.readFileSync(launcher,'utf8'),legacyWindowsShim('plugin'));
   assert.equal(fs.existsSync(path.join(dir,'.claude-octopus/install-state.json')),false);
 
   denyRollback = true;
@@ -1263,7 +1327,7 @@ test('Windows rollback preserves a successor junction captured during the rollba
   fs.mkdirSync(old);
   fs.mkdirSync(successor);
   fs.symlinkSync(old,stable,'junction');
-  fs.writeFileSync(launcher,windowsShim('old'));
+  fs.writeFileSync(launcher,legacyWindowsShim('plugin'));
   const rename = fs.renameSync;
   t.mock.method(fs,'renameSync',(src,dst) => {
     if (dst === launcher) throw Object.assign(Error('launcher busy'),{code:'EPERM'});
@@ -1295,7 +1359,7 @@ test('Windows diagnostics check the launcher independently of the junction', {sk
   assert.equal(fs.existsSync(launcher),false);
   assert.equal(report('--apply',0).status,'ok');
   assert.equal(fs.readFileSync(launcher,'utf8'),windowsShim('plugin'));
-  fs.writeFileSync(launcher,windowsShim('old'));
+  fs.writeFileSync(launcher,legacyWindowsShim('plugin'));
   assert.equal(report('--dry-run',0).status,'launcher-mismatch');
   fs.writeFileSync(launcher,'user file');
   assert.equal(report('--apply',1).result,'blocked');
@@ -1532,21 +1596,99 @@ test('lock release failure preserves an earlier post-write destination error', {
   assert.equal(readJson(target),1);
 });
 
-test('POSIX repair retains the previous link when replacement cannot claim the stable path', {skip:nativeWindows || !test.mock?.method}, t => {
-  const {dir,stable,env} = repairFixture(t);
+test('record and repair report a committed receipt when its active lock cannot retire', {skip:!test.mock?.method}, t => {
+  const {dir,env} = repairFixture(t);
+  const file = path.join(dir,'receipt.json');
+  const repairFile = path.join(dir,'repair.json');
+  const rename = fs.renameSync;
+  t.mock.method(fs,'renameSync',(from,to) => {
+    if (from === file + '.lock' || from === repairFile + '.lock') throw Object.assign(Error('Release denied'),{code:'EACCES'});
+    return rename(from,to);
+  });
+  const log = t.mock.method(console,'log',() => {});
+  const errors = t.mock.method(console,'error',() => {});
+  assert.equal(installState(['record'],{...env,OCTOPUS_INSTALL_STATE_FILE:file}),6);
+  assert.deepEqual(errors.mock.calls.map(call => call.arguments[0]),[
+    'Install state recorded at ' + file,'Cannot release JSON store lock: ' + file + '.lock'
+  ]);
+  assert.ok(readJson(file).hosts.claude);
+  assert.equal(repair(['--apply','--json'],{...env,OCTOPUS_INSTALL_STATE_FILE:repairFile}),1);
+  const report = JSON.parse(log.mock.calls.at(-1).arguments[0]);
+  assert.equal(report.result,'state-write-failed');
+  assert.equal(report.state_written_path,repairFile);
+  assert.equal(report.state_lock_error,'Cannot release JSON store lock: ' + repairFile + '.lock');
+  assert.ok(readJson(repairFile).hosts.claude);
+});
+
+test('repair and cache-check describe an inaccessible stable path in JSON', {skip:!test.mock?.method}, t => {
+  const {stable,env} = repairFixture(t);
+  const lstat = fs.lstatSync;
+  const access = t.mock.method(fs,'lstatSync',(target,options) => {
+    if (target === stable) throw Object.assign(Error('Access denied'),{code:'EACCES'});
+    return lstat(target,options);
+  });
+  const log = t.mock.method(console,'log',() => {});
+  const check = () => {
+    assert.equal(repair(['--apply','--json'],env),1);
+    const report = JSON.parse(log.mock.calls.at(-1).arguments[0]);
+    assert.equal(report.status,'inaccessible');
+    assert.equal(report.result,'blocked');
+    assert.equal(cacheCheck(['--json'],env),1);
+    const cache = JSON.parse(log.mock.calls.at(-1).arguments[0]);
+    assert.equal(cache.checks.at(-1).detail,'stable root is inaccessible');
+  };
+  check();
+  access.mock.restore();
+  ensureStablePluginRoot(env.CLAUDE_PLUGIN_ROOT,stable);
+  const realpath = fs.realpathSync.native;
+  t.mock.method(fs.realpathSync,'native',target => {
+    if (target === stable) throw Object.assign(Error('Access denied'),{code:'EACCES'});
+    return realpath(target);
+  });
+  check();
+});
+
+test('POSIX repair stages a replacement while leaving the current link usable', {skip:nativeWindows || !test.mock?.method}, t => {
+  const {dir,root,stable,env} = repairFixture(t);
   const previous = path.join(dir,'previous');
   fs.mkdirSync(previous);
   fs.symlinkSync(previous,stable);
-  const symlink = fs.symlinkSync;
-  t.mock.method(fs,'symlinkSync',(target,destination,type) => {
-    if (destination !== stable) return symlink(target,destination,type);
-    fs.writeFileSync(stable,'a different entry',{flag:'wx'});
-    return symlink(target,destination,type);
+  const stage = t.mock.method(fs,'symlinkSync',(target,destination,type) => {
+    assert.equal(fs.realpathSync.native(stable),previous);
+    assert.notEqual(destination,stable);
+    throw Object.assign(Error('Disk full'),{code:'ENOSPC'});
   });
   const log = t.mock.method(console,'log',() => {});
   assert.equal(repair(['--apply','--json'],env),1);
   const report = JSON.parse(log.mock.calls[0].arguments[0]);
-  assert.equal(fs.readFileSync(stable,'utf8'),'a different entry');
-  assert.equal(fs.readlinkSync(report.recovery_path),previous);
+  assert.match(report.failure_detail,/Disk full/);
+  assert.equal(fs.realpathSync.native(stable),previous);
+  assert.equal(fs.existsSync(path.join(dir,'.claude-octopus/install-state.json')),false);
+  stage.mock.restore();
+  assert.equal(repair(['--apply','--json'],env),0);
+  assert.equal(fs.realpathSync.native(stable),root);
+  assert.ok(!fs.readdirSync(dir).some(name => name.startsWith('.octo-link.')));
+});
+
+test('POSIX repair reports a different entry captured by the atomic link exchange', {skip:nativeWindows || !test.mock?.method}, t => {
+  const {dir,root,stable,env} = repairFixture(t);
+  const previous = path.join(dir,'previous');
+  fs.mkdirSync(previous);
+  fs.symlinkSync(previous,stable);
+  const lstat = fs.lstatSync;
+  let checked = 0;
+  t.mock.method(fs,'lstatSync',(file,options) => {
+    const entry = lstat(file,options);
+    if (file === stable && options?.bigint && ++checked === 2) {
+      fs.renameSync(stable,path.join(dir,'saved-link'));
+      fs.writeFileSync(stable,'user file',{flag:'wx'});
+    }
+    return entry;
+  });
+  const log = t.mock.method(console,'log',() => {});
+  assert.equal(repair(['--apply','--json'],env),1);
+  const report = JSON.parse(log.mock.calls[0].arguments[0]);
+  assert.equal(fs.realpathSync.native(stable),root);
+  assert.equal(fs.readFileSync(report.recovery_path,'utf8'),'user file');
   assert.equal(fs.existsSync(path.join(dir,'.claude-octopus/install-state.json')),false);
 });

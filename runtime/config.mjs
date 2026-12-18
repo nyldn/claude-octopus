@@ -56,7 +56,7 @@ export function manifestVersion(root = installedRoot, fallback) {
   try { raw = readManifestSource(path.join(resolved,'.claude-plugin/plugin.json')); }
   catch (error) {
     const code = errorCode(error);
-    const lifecycleFallback = fallback !== undefined && ['EACCES','EPERM','ENOTDIR'].includes(code ?? '');
+    const lifecycleFallback = fallback !== undefined && ['EACCES','EPERM','ENOTDIR','ELOOP'].includes(code ?? '');
     if (code !== 'ENOENT' && !lifecycleFallback) throw error;
     raw = readManifestSource(path.join(resolved,'.codex-plugin/plugin.json'));
   }
@@ -80,7 +80,7 @@ export function version(root = installedRoot) {
 /** @param {NodeJS.ProcessEnv} [env] @param {string} [project] */
 export function windowsStatePath(env = process.env, project = env.OCTOPUS_STATE_PROJECT_ROOT || process.cwd()) {
   if (env.OCTOPUS_WORKFLOW_STATE_DIR) return env.OCTOPUS_WORKFLOW_STATE_DIR + '/state.json';
-  const home = env.HOME || homeDir(env);
+  const home = env.OCTOPUS_BASH_HOME || env.HOME || homeDir(env);
   const workspace = (env.CLAUDE_PLUGIN_DATA || env.CLAUDE_OCTOPUS_WORKSPACE || home + '/.claude-octopus').replace(/^~/, () => home);
   const git = spawnSync('git', ['-C', project, 'config', '--get', 'remote.origin.url'], {encoding: 'utf8', env});
   const remote = git.stdout?.replace(/\n+$/, '') || '';
