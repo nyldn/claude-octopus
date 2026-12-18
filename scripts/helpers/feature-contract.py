@@ -365,6 +365,11 @@ def publish(args):
             text = '# ' + args.kind.capitalize() + '\n\nContent retained in runtime state.\nArtifact: ' + args.kind + '\nRun: ' + token(args.run_id or 'unknown') + '\n'
         if not safety.certify(text):
             raise ValueError('artifact pointer failed safety validation')
+        clarifications = None
+        if args.clarifications:
+            if args.kind != 'spec' or withheld:
+                raise ValueError('clarifications require a complete specification')
+            clarifications = read_metadata_update(args.clarifications, {'clarifications'})['clarifications']
         path = feature + '/' + args.kind + '.md' if feature else args.kind + '.md'
         if args.target:
             relative(args.target)
@@ -381,6 +386,8 @@ def publish(args):
                     item['authors'].append(author)
             if not args.preserve_phase:
                 item['phase'] = {'spec': 'plan', 'plan': 'develop', 'tasks': 'develop'}.get(args.kind, item['phase'])
+            if clarifications is not None:
+                item['clarifications'] = clarifications
             metadata_bytes = (json.dumps(item, indent=2) + '\n').encode()
             if not safety.certify(metadata_bytes.decode('utf-8')):
                 raise ValueError('artifact metadata failed safety validation')
@@ -434,29 +441,32 @@ def resume(args):
                 'reason': 'recovered repository artifacts; fresh verification is required for completion claims'}
 
 
+def read_metadata_update(path, allowed):
+    incoming = json.loads(read_input(path).decode('utf-8'))
+    if not isinstance(incoming, dict) or set(incoming) - allowed:
+        raise ValueError('unsupported portable metadata')
+    # Policy passages remain runtime-only. Portable policy references are relative paths and digests.
+    policy = incoming.get('policy')
+    if policy is not None:
+        if set(policy) - {'source', 'digest'}:
+            raise ValueError('policy snapshot cannot be stored in the manifest')
+        if policy.get('source'):
+            relative(policy['source'])
+    encoded = json.dumps(incoming)
+    if re.search(r'(?:/Users/|/home/|[A-Za-z]:\\Users\\)', encoded):
+        raise ValueError('machine-local paths cannot be stored in the manifest')
+    if not safety.certify(encoded):
+        raise ValueError('portable metadata was withheld by the safety scan')
+    return incoming
+
+
 def update(args):
     with Root(os.path.abspath(args.root)) as root:
         feature = args.feature.strip('/')
         with locked_feature(root, feature):
             path, item = manifest(root, feature)
-            incoming = json.loads(read_input(args.input).decode('utf-8'))
             allowed = {'policy', 'phase', 'task_history', 'task_completion', 'clarifications', 'analysis', 'complexity'}
-            if not isinstance(incoming, dict) or set(incoming) - allowed:
-                raise ValueError('unsupported portable metadata')
-            # Policy passages remain runtime-only. Portable policy references are
-            # relative source paths and content digests.
-            policy = incoming.get('policy')
-            if policy is not None:
-                if set(policy) - {'source', 'digest'}:
-                    raise ValueError('policy snapshot cannot be stored in the manifest')
-                if policy.get('source'):
-                    relative(policy['source'])
-            encoded = json.dumps(incoming)
-            if re.search(r'(?:/Users/|/home/|[A-Za-z]:\\Users\\)', encoded):
-                raise ValueError('machine-local paths cannot be stored in the manifest')
-            if not safety.certify(encoded):
-                raise ValueError('portable metadata was withheld by the safety scan')
-            item.update(incoming)
+            item.update(read_metadata_update(args.input, allowed))
             root.write(path, (json.dumps(item, indent=2) + '\n').encode())
             return {'schema_version': 1, 'updated': True, 'feature_id': item['feature_id']}
 
@@ -482,6 +492,7 @@ def main():
     p.add_argument('--target', default='')
     p.add_argument('--distilled', action='store_true')
     p.add_argument('--preserve-phase', action='store_true')
+    p.add_argument('--clarifications', default='')
     p = commands.add_parser('update')
     p.add_argument('--root', required=True)
     p.add_argument('--feature', default='')

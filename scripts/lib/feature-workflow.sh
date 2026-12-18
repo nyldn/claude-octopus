@@ -366,35 +366,39 @@ feature_workflow_refresh_clarifications() {
     feature_workflow_with_spec_lock feature_workflow_refresh_clarifications_locked "$@"
 }
 
-feature_workflow_refresh_clarifications_locked() {
-    local challenge="${1:-}" run_id="${2:-${OCTOPUS_RUN_ID:-feature-resume}}" draft previous collected update
+feature_workflow_refresh_clarifications_locked() (
     [[ "${FEATURE_RESUME_VERIFICATION_ACTIVE:-false}" != true ]] || return 0
-    draft="$(mktemp "${FEATURE_RUNTIME_DIR}/spec-snapshot.XXXXXX")" || return 0
-    if ! python3 "${_octo_feature_lib}/../helpers/feature-workflow.py" snapshot --root "$FEATURE_SOURCE_ROOT" --path "${FEATURE_SPEC_PATH:-${FEATURE_SELECTED:+${FEATURE_SELECTED}/}spec.md}" > "$draft"; then
-        rm -f "$draft"
-        return 0
-    fi
-    previous="${FEATURE_RUNTIME_DIR}/clarifications.json"
+    set -o pipefail
+    challenge="${1:-}"
+    run_id="${2:-${OCTOPUS_RUN_ID:-feature-resume}}"
+    cache="${FEATURE_RUNTIME_DIR}/clarifications.json"
+    previous="${3:-$cache}"
+    draft='' collected='' update='' seed=''
+    trap 'rm -f -- "$draft" "$collected" "$update" "$seed"' EXIT
+    draft="$(mktemp "${FEATURE_RUNTIME_DIR}/spec-snapshot.XXXXXX")" || return 1
+    python3 "${_octo_feature_lib}/../helpers/feature-workflow.py" snapshot --root "$FEATURE_SOURCE_ROOT" \
+        --path "${FEATURE_SPEC_PATH:-${FEATURE_SELECTED:+${FEATURE_SELECTED}/}spec.md}" > "$draft" || return 1
     if [[ ! -f "$previous" ]]; then
-        feature_contract_resume "$FEATURE_SOURCE_ROOT" "${FEATURE_SELECTED:-${FEATURE_SPEC_PATH:-}}" | jq '.clarifications // {schema_version:1,markers:[]}' > "$previous"
+        seed="$(mktemp "${FEATURE_RUNTIME_DIR}/prior-clarifications.XXXXXX")" || return 1
+        feature_contract_resume "$FEATURE_SOURCE_ROOT" "${FEATURE_SELECTED:-${FEATURE_SPEC_PATH:-}}" |
+            jq '.clarifications // {schema_version:1,markers:[]}' > "$seed" || return 1
+        previous="$seed"
     fi
-    collected="$(mktemp "${FEATURE_RUNTIME_DIR}/clarifications.XXXXXX")" || return 0
-    local -a args=(collect --spec "$draft" --previous "$previous")
+    collected="$(mktemp "${FEATURE_RUNTIME_DIR}/clarifications.XXXXXX")" || return 1
+    args=(collect --spec "$draft" --previous "$previous")
     [[ -z "$challenge" ]] || args+=(--challenge "$challenge")
-    if python3 "${_octo_feature_lib}/../helpers/feature-clarifications.py" "${args[@]}" > "$collected"; then
-        mv "$collected" "$previous"
-        jq -j '.spec_text' "$previous" > "$draft"
-        feature_contract publish --root "$FEATURE_SOURCE_ROOT" --feature "$FEATURE_SELECTED" --kind spec --target "$FEATURE_SPEC_PATH" --input "$draft" --run-id "$run_id" --preserve-phase >/dev/null || true
-        update="$(mktemp "${FEATURE_RUNTIME_DIR}/marker-reference.XXXXXX")" || return 0
-        jq '{clarifications:{schema_version:1,markers:.markers,umbrella:.umbrella}}' "$previous" > "$update"
-        feature_contract update --root "$FEATURE_SOURCE_ROOT" --feature "$FEATURE_SELECTED" --input "$update" >/dev/null || true
-        rm -f "$update"
-    else
+    if ! python3 "${_octo_feature_lib}/../helpers/feature-clarifications.py" "${args[@]}" > "$collected"; then
         feature_workflow_warning 'clarification collection unavailable; retaining last valid decisions'
-        rm -f "$collected"
+        return 1
     fi
-    rm -f "$draft"
-}
+    update="$(mktemp "${FEATURE_RUNTIME_DIR}/marker-reference.XXXXXX")" || return 1
+    jq -j '.spec_text' "$collected" > "$draft" || return 1
+    jq '{clarifications:{schema_version:1,markers:.markers,umbrella:.umbrella}}' "$collected" > "$update" || return 1
+    feature_contract publish --root "$FEATURE_SOURCE_ROOT" --feature "$FEATURE_SELECTED" --kind spec \
+        --target "$FEATURE_SPEC_PATH" --input "$draft" --run-id "$run_id" --preserve-phase \
+        --clarifications "$update" >/dev/null || return 1
+    mv -- "$collected" "$cache"
+)
 
 feature_workflow_save_spec_locked() {
     local draft="$1" provider="$2" model="$3" run_id="$4" challenge="$5"
@@ -405,15 +409,13 @@ feature_workflow_save_spec_locked() {
 }
 
 feature_workflow_answer_locked() {
-    local previous="${FEATURE_RUNTIME_DIR}/clarifications.json" answered
-    feature_workflow_refresh_clarifications_locked || true
-    answered="$(mktemp "${FEATURE_RUNTIME_DIR}/answers.XXXXXX")" || return 1
-    if ! python3 "${_octo_feature_lib}/../helpers/feature-clarifications.py" answer --markers "$previous" --answers "$1" > "$answered" ||
-        ! mv "$answered" "$previous"; then
-        rm -f "$answered"
-        return 1
-    fi
+    local previous="${FEATURE_RUNTIME_DIR}/clarifications.json" answered rc=0
     feature_workflow_refresh_clarifications_locked || return 1
+    answered="$(mktemp "${FEATURE_RUNTIME_DIR}/answers.XXXXXX")" || return 1
+    python3 "${_octo_feature_lib}/../helpers/feature-clarifications.py" answer --markers "$previous" --answers "$1" > "$answered" &&
+        feature_workflow_refresh_clarifications_locked '' '' "$answered" || rc=$?
+    rm -f -- "$answered"
+    [[ "$rc" == 0 ]] || return 1
     jq -c '{batch:.batch,score:.score,markers:.markers}' "$previous"
 }
 

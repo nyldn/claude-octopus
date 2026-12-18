@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -739,6 +740,40 @@ esac' DEBUG
         self.assertEqual(result['batch'], [])
         self.assertEqual(result['markers'][0]['status'], 'answered')
 
+    def test_answer_render_failure_preserves_the_published_spec_and_open_marker(self):
+        context = self.adapter('prepare', 'spec', 'export')
+        feature = context['feature']
+        challenge = self.base / 'challenge.md'
+        challenge.write_text('[NEEDS CLARIFICATION: Which format should exports use?]\n')
+        self.adapter('save', 'spec', str(self.spec), 'claude', 'unknown', 'challenge-run', feature, str(challenge))
+        spec = self.root / feature / 'spec.md'
+        before = spec.read_bytes()
+        answers = self.base / 'answers.json'
+        answers.write_text(json.dumps({'answers': [{'question_id': 'C001', 'answer': 'CSV only.',
+                           'provenance': {'kind': 'native_question_response', 'actor': 'user', 'response_id': 'fixture'}}]}))
+        startup = self.base / 'fail-render.sh'
+        startup.write_text('''python3() {
+    command python3 "$@" || return
+    if [[ "$1" == */feature-clarifications.py && "${2:-}" == answer ]]; then touch "$ANSWERED"; fi
+}
+jq() {
+    if [[ "${1:-}" == -j && "${2:-}" == .spec_text && -f "$ANSWERED" ]]; then
+        printf 'Truncated render'
+        return 1
+    fi
+    command jq "$@"
+}
+''')
+        env = dict(self.env, BASH_ENV=str(startup), ANSWERED=str(self.base / 'answer-produced'))
+        result = subprocess.run(['/bin/bash', str(ADAPTER), 'answer', str(answers), feature], cwd=self.root,
+                                env=env, capture_output=True, text=True, timeout=15)
+        self.assertTrue(Path(env['ANSWERED']).exists(), result.stderr)
+        self.assertEqual((result.returncode, spec.read_bytes()), (1, before))
+        manifest = json.loads((spec.parent / 'feature.json').read_text())
+        cached = json.loads((Path(context['runtime_dir']) / 'clarifications.json').read_text())
+        self.assertEqual(manifest['clarifications']['markers'][0]['status'], 'open')
+        self.assertEqual(cached['markers'][0]['status'], 'open')
+
     def test_save_holds_feature_lock_through_challenge_publication(self):
         context = self.adapter('prepare', 'spec', 'export')
         feature = context['feature']
@@ -759,7 +794,7 @@ esac' DEBUG
         command = ['/bin/bash', str(ADAPTER), 'save', 'spec', str(self.spec), 'claude',
                    'unknown', 'challenge-run', feature, str(challenge)]
         with subprocess.Popen(command, cwd=self.root, env=env, stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, text=True) as save:
+                              stderr=subprocess.PIPE, text=True, start_new_session=True) as save:
             try:
                 deadline = time.monotonic() + 10
                 while not reached.exists() and save.poll() is None and time.monotonic() < deadline:
@@ -773,7 +808,12 @@ esac' DEBUG
                     os.close(directory)
             finally:
                 proceed.touch()
-                _, errors = save.communicate(timeout=10)
+                try:
+                    _, errors = save.communicate(timeout=10)
+                except subprocess.TimeoutExpired:
+                    os.killpg(save.pid, signal.SIGKILL)
+                    save.communicate(timeout=5)
+                    self.fail('save did not exit after the snapshot was released')
         self.assertEqual(save.returncode, 0, errors)
         published = self.root / feature / 'spec.md'
         self.assertIn('Which format should exports use?', published.read_text())
