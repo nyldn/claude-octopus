@@ -2678,6 +2678,55 @@ for quality_spec_state in unchanged before-scoring during-scoring; do
     ); then test_pass; else test_fail "quality scoring used or accepted changed specification evidence"; fi
 done
 
+for quality_evidence in unchanged removed replaced; do
+    test_case "Factory checks $quality_evidence quality evidence before starting implementation"
+    if (
+        fixture="$TEST_TMP_DIR/nqs-before-implementation-$quality_evidence"
+        mkdir -p "$fixture" && cd "$fixture" || exit 1
+        printf '## Purpose\nRecord events.\n## Behaviors\nWrite one event per request.\n' > spec.md
+        _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
+        OCTOPUS_FACTORY_SATISFACTION_TARGET=0.90
+        run_agent_sync() {
+            case "$4" in
+                spec-quality-analyst)
+                    jq -nc '["completeness","clarity","testability","feasibility","specificity",
+                        "structure","consistency","behavioral_coverage","constraint_clarity",
+                        "dependency_completeness","acceptance_criteria","complexity_match"]
+                        | map({key: ., value: 1}) | from_entries'
+                    ;;
+                qa-engineer)
+                    [[ "$1" == codex ]] || return 1
+                    local scorecards=(.octo/factory/*/nqs-scores.json)
+                    case "$quality_evidence" in
+                        removed) rm -- "${scorecards[0]}" || return 1 ;;
+                        replaced) printf '{}\n' > "${scorecards[0]}" || return 1 ;;
+                    esac
+                    printf '### Scenario 1: first\nCheck one event.\n### Scenario 2: second\nCheck two events.\n'
+                    ;;
+            esac
+        }
+        embrace_full_workflow() { touch implementation-started; return 42; }
+
+        rc=0
+        factory_run spec.md 0.20 0 true > output 2>&1 || rc=$?
+        run_dirs=(.octo/factory/*)
+        run_dir=${run_dirs[0]}
+        [[ -s "$run_dir/scenarios-visible.md" && -s "$run_dir/scenarios-holdout.md" ]] &&
+            jq -e '.status == "initialized"' "$run_dir/session.json" >/dev/null || exit 1
+        if [[ "$quality_evidence" == unchanged ]]; then
+            [[ "$rc" == 42 && -e implementation-started ]] &&
+                jq -e '.verdict == "PASS"' "$run_dir/nqs-scores.json" >/dev/null
+        else
+            [[ "$rc" == 1 && ! -e implementation-started && ! -e "$run_dir/factory-report.md" ]] &&
+                grep -Fq 'Cannot start Factory implementation without the original specification quality scorecard' output || exit 1
+            case "$quality_evidence" in
+                removed) [[ ! -e "$run_dir/nqs-scores.json" ]] ;;
+                replaced) [[ "$(<"$run_dir/nqs-scores.json")" == '{}' ]] ;;
+            esac
+        fi
+    ); then test_pass; else test_fail "Factory admitted invalid quality evidence or stopped a valid run"; fi
+done
+
 nqs_cases=(
     failed-provider partial duplicate out-of-range boolean invalid-json
     empty-primary empty-failed-primary invalid-fallback
@@ -2908,7 +2957,7 @@ for changed_during in approval quality-scoring scenario-generation implementatio
             if [[ "$changed_during" == quality-scoring ]]; then
                 rm -- "$1" || return 1
             fi
-            printf '100|PASS\n'
+            stub_passing_nqs "$@"
         }
         generate_factory_scenarios() {
             printf 'scenario-generation\n' >> events
