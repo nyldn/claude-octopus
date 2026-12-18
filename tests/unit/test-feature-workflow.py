@@ -747,6 +747,27 @@ esac' DEBUG
         refreshed = self.adapter('boundary', 'plan', context['feature'])
         self.assertEqual(refreshed['markers'][0]['status'], 'answered')
 
+    def test_challenge_questions_with_matching_text_keep_distinct_identities(self):
+        feature = self.adapter('prepare', 'spec', 'export')['feature']
+        challenge = self.base / 'challenge.md'
+        markers = [
+            {'id': marker_id, 'identity': scope, 'kind': 'user_decision',
+             'category': 'scope', 'question': 'Which export format?'}
+            for marker_id, scope in [('C001', 'summary-export'), ('C002', 'detail-export')]
+        ]
+        challenge.write_text(f'```octopus-clarifications\n{json.dumps(markers)}\n```\n')
+        self.adapter('save', 'spec', str(self.spec), 'claude', 'unknown', 'challenge-run', feature, str(challenge))
+        boundary = self.adapter('boundary', 'plan', feature)
+        self.assertEqual([(m['id'], m['identity']) for m in boundary['markers']],
+                         [('C001', 'summary-export'), ('C002', 'detail-export')])
+        answers = self.base / 'answers.json'
+        answers.write_text(json.dumps({'answers': [{'question_id': 'C002', 'answer': 'CSV.',
+                           'provenance': {'kind': 'native_question_response', 'actor': 'user',
+                                          'response_id': 'fixture'}}]}))
+        result = self.adapter('answer', str(answers), feature)
+        self.assertEqual([(m['id'], m['status']) for m in result['markers']],
+                         [('C001', 'open'), ('C002', 'answered')])
+
     def test_answer_render_failure_preserves_the_published_spec_and_open_marker(self):
         context = self.adapter('prepare', 'spec', 'export')
         feature = context['feature']

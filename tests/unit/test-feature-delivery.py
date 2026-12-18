@@ -858,6 +858,20 @@ probe-single)
         self.assertEqual(ran.returncode, 0, ran.stderr)
         self.assertEqual((self.runtime / 'challenge-answer-current-spec-run.md').read_text(), 'SELECTED CHALLENGE\n## Status: FAILED\n')
 
+    def test_structured_challenge_survives_real_result_framing(self):
+        env = self.probe_transport_fixture()
+        challenge = (
+            '```octopus-clarifications\n'
+            '[{"kind":"user_decision","category":"scope","question":"Which export format?"}]\n'
+            '```\n'
+        )
+        (self.runtime / 'provider.py').write_text(f'print({challenge!r}, end="")\n')
+        (self.runtime / 'spec-draft-current-spec-run.md').write_text('Draft specification\n')
+        available = 'command() { if [[ "$1" == -v && "$2" == codex ]]; then return 0; fi; builtin command "$@"; }'
+        ran = self.execute(self.snippet('6.5'), available, env)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual((self.runtime / 'challenge-answer-current-spec-run.md').read_text(), challenge)
+
     def test_generated_codex_and_agy_authors_exclude_their_provider(self):
         self.text = (REPO / 'codex-skills/flow-spec/SKILL.md').read_text()
         plugin = self.root / 'plugin'

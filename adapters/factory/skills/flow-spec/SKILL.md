@@ -345,7 +345,7 @@ if [[ -n "$review_provider" ]]; then
     bash "$OCTO_ROOT/scripts/orchestrate.sh" probe-single "$review_provider" \
     --perspective-file "$challenge_prompt" "$challenge_task" "<project request>" --output-dir "$challenge_dir" && \
     [[ "$(octo_result_launcher_status "$challenge_result")" == "## Status: SUCCESS"* ]]; then
-    octo_result_framed_sections "$challenge_result" output > "$challenge_answer"
+    octo_result_framed_sections "$challenge_result" markdown-output > "$challenge_answer"
   else
     echo "Challenge unavailable; keep the draft and open decisions"
   fi

@@ -373,6 +373,10 @@ def collect(spec, challenge="", previous=None):
         if any(old["id"] == marker["id"] or old["identity"] == marker["identity"] for old in retained):
             raise InvalidInput("duplicate previous marker identity")
         retained.append(marker)
+    if retained:
+        # The generated display repeats committed markers without their identities.
+        # Collect new input from authored text and keep the committed identities.
+        spec = DISPLAY.sub("", spec)
     incoming, excluded = parse_markers(spec, "spec", warnings)
     extra, challenge_excluded = parse_markers(challenge, "challenge", warnings)
     incoming.extend(extra)
