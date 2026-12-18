@@ -5,6 +5,7 @@ import {canonicalRealpath, contained, invalidWindowsRuntimeFile, isValidPluginRo
 import {childPath, linkDirectory, homeDir, codexHome} from './platform.mjs';
 import {snapshot, record, receiptPath} from './install-state.mjs';
 import {readManifestSource, version} from './config.mjs';
+import {publishPosixDirectory} from './json-store.mjs';
 
 const pass = 'manifest, runtime, and typed references are valid';
 /** @param {unknown} x */
@@ -201,6 +202,29 @@ function removeRepairStage(directory, entries, cleanupPaths) {
   }
 }
 
+/** @param {string} stable @param {string} target @param {string[]} cleanupPaths */
+function publishStableWrappers(stable, target, cleanupPaths) {
+  const staging = fs.mkdtempSync(path.join(path.dirname(stable),'.octo-wrappers.'));
+  /** @type {string[]} */
+  const stagedCleanup = [];
+  let published = false;
+  try {
+    if (!['ok','shim'].includes(inspectShims(staging,target,{cleanupPaths:stagedCleanup,created:true}))) {
+      throw Error('Unable to prepare stable wrappers');
+    }
+    published = publishPosixDirectory(staging,stable);
+    if (!published) throw Error('Stable path appeared during wrapper repair');
+    for (const leftover of stagedCleanup) {
+      cleanupPaths.push(path.join(stable,path.relative(staging,leftover)));
+    }
+  } finally {
+    if (!published) {
+      try { fs.rmSync(staging,{recursive:true,force:true}); }
+      catch { cleanupPaths.push(staging); }
+    }
+  }
+}
+
 /** @param {string} root @param {string} stable @param {string} [platform] @param {string[]} [cleanupPaths] */
 export function ensureStablePluginRoot(root, stable, platform = process.platform, cleanupPaths = []) {
   const target = canonicalRealpath(root);
@@ -229,10 +253,7 @@ export function ensureStablePluginRoot(root, stable, platform = process.platform
     try { linkDirectory(target,stablePath,platform); }
     catch (error) {
       if (!linkUnsupported(error)) throw error;
-      fs.mkdirSync(stablePath,{mode:0o700});
-      if (!['ok','shim'].includes(inspectShims(stablePath,target,{cleanupPaths,created:true}))) {
-        throw Error('Unable to publish stable wrappers');
-      }
+      publishStableWrappers(stablePath,target,cleanupPaths);
     }
     return cleanupPaths;
   }
@@ -244,6 +265,7 @@ export function ensureStablePluginRoot(root, stable, platform = process.platform
       const previous = path.join(staging,'previous');
       const entry = fs.lstatSync(stablePath,{bigint:true,throwIfNoEntry:false});
       if (!entry?.isSymbolicLink() || !sameEntry(entry,current)) throw Error('Stable path changed during repair');
+      // Moving the old link first lets creation fail if another entry appears in the gap.
       fs.renameSync(stablePath,previous);
       try {
         const captured = fs.lstatSync(previous,{bigint:true});

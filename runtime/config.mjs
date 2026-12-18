@@ -123,9 +123,24 @@ function claudeContext(env) {
   return detectHostRuntime('', {...env, CLAUDECODE:marker}) === 'claude';
 }
 
-// Keep diagnostics usable in a partial installation without the optional
-// mirror reader. Its filename rule hashes raw environment bytes on Linux.
-const band = await import('../scripts/band-state.mjs').catch(() => null);
+async function loadBandState() {
+  // The mirror reader is optional. Its filename rule hashes raw environment bytes on Linux.
+  const file = new URL('../scripts/band-state.mjs', import.meta.url);
+  try {
+    if (!fs.statSync(file,{throwIfNoEntry:false})) return null;
+  } catch (error) {
+    if (['ENOENT','ENOTDIR'].includes(errorCode(error) || '')) return null;
+    console.error('Cannot read scripts/band-state.mjs: ' + (error instanceof Error ? error.message : String(error)));
+    return null;
+  }
+  try { return await import('../scripts/band-state.mjs'); }
+  catch (error) {
+    console.error('Cannot load scripts/band-state.mjs: ' + (error instanceof Error ? error.message : String(error)));
+    return null;
+  }
+}
+
+const band = await loadBandState();
 
 /** @param {NodeJS.ProcessEnv} env */
 function snapshotProfile(env) {

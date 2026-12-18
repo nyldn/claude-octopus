@@ -1390,6 +1390,20 @@ test('a missing optional band target does not invalidate a complete Windows runt
   assert.equal(fs.realpathSync.native(stable),root);
 });
 
+test('CLI diagnoses a broken optional band module and keeps JSON output usable', t => {
+  const {root,env} = repairFixture(t);
+  const bandModule = path.join(root,'scripts/band-state.mjs');
+  const run = () => spawnSync(process.execPath,[path.join(root,'runtime/cli.mjs'),'repair','--json'],{encoding:'utf8',env});
+  const missing = run();
+  assert.equal(missing.status,0,missing.stderr);
+  assert.equal(missing.stderr,'');
+  fs.writeFileSync(bandModule,'export const invalid = ;\n');
+  const broken = run();
+  assert.equal(broken.status,0,broken.stderr);
+  assert.match(broken.stderr,/Cannot load scripts\/band-state\.mjs: Unexpected token/);
+  assert.equal(JSON.parse(broken.stdout).status,JSON.parse(missing.stdout).status);
+});
+
 test('POSIX repair publishes wrappers when the filesystem refuses links', {skip:nativeWindows || !test.mock?.method}, t => {
   const {dir,root,stable,env} = repairFixture(t);
   const unsupported = () => Object.assign(new Error('Links unavailable'),{code:'ENOTSUP'});
@@ -1401,6 +1415,29 @@ test('POSIX repair publishes wrappers when the filesystem refuses links', {skip:
   assert.equal(report.status,'shim');
   assert.ok(fs.readFileSync(path.join(stable,'scripts/orchestrate.sh'),'utf8').includes(root));
   assert.equal(readJson(path.join(dir,'.claude-octopus/install-state.json')).hosts.claude.plugin_root,root);
+});
+
+test('POSIX wrapper preparation failure leaves the stable path available for retry', {skip:nativeWindows || !test.mock?.method}, t => {
+  const {dir,root,stable,env} = repairFixture(t);
+  t.mock.method(fs,'symlinkSync',() => { throw Object.assign(Error('Links unavailable'),{code:'EPERM'}); });
+  const mkdtemp = fs.mkdtempSync;
+  const scratch = t.mock.method(fs,'mkdtempSync',(prefix,options) => {
+    if (path.basename(prefix).startsWith('.octo-shim.')) throw Object.assign(Error('Disk full'),{code:'ENOSPC'});
+    return mkdtemp(prefix,options);
+  });
+  const log = t.mock.method(console,'log',() => {});
+  assert.equal(repair(['--apply','--json'],env),1);
+  const failed = JSON.parse(log.mock.calls.at(-1).arguments[0]);
+  assert.equal(failed.status,'missing');
+  assert.equal(failed.result,'failed');
+  assert.equal(fs.existsSync(stable),false);
+  assert.ok(!fs.readdirSync(dir).some(name => name.startsWith('.octo-wrappers.')));
+  assert.equal(fs.existsSync(path.join(dir,'.claude-octopus/install-state.json')),false);
+  scratch.mock.restore();
+
+  assert.equal(repair(['--apply','--json'],env),0);
+  assert.equal(JSON.parse(log.mock.calls.at(-1).arguments[0]).status,'shim');
+  assert.ok(fs.readFileSync(path.join(stable,'scripts/orchestrate.sh'),'utf8').includes(root));
 });
 
 test('POSIX wrapper cleanup and permission failures remain visible in repair reports', {skip:nativeWindows || !test.mock?.method}, t => {
@@ -1466,6 +1503,33 @@ test('retired receipt lock cleanup does not invalidate the committed write', {sk
   assert.equal(cleanupPaths.length,1);
   assert.ok(fs.existsSync(cleanupPaths[0]));
   mock.mock.restore();
+});
+
+test('lock release failure preserves an earlier post-write destination error', {skip:nativeWindows || !test.mock?.method}, t => {
+  const dir = fs.realpathSync(fixture(t));
+  const old = path.join(dir,'old');
+  const next = path.join(dir,'new');
+  const alias = path.join(dir,'current');
+  fs.mkdirSync(old);
+  fs.mkdirSync(next);
+  fs.symlinkSync(old,alias);
+  const target = path.join(old,'receipt.json');
+  const rename = fs.renameSync;
+  t.mock.method(fs,'renameSync',(from,to) => {
+    if (from === target + '.lock') throw Object.assign(Error('Release denied'),{code:'EACCES'});
+    rename(from,to);
+    if (to === target) {
+      fs.unlinkSync(alias);
+      fs.symlinkSync(next,alias);
+    }
+  });
+  assert.throws(() => updateJson(path.join(alias,'receipt.json'),() => 1),error => {
+    assert.equal(error.writtenPath,target);
+    assert.equal(error.exitCode,5);
+    assert.match(error.cause.message,/Cannot release JSON store lock/);
+    return true;
+  });
+  assert.equal(readJson(target),1);
 });
 
 test('POSIX repair retains the previous link when replacement cannot claim the stable path', {skip:nativeWindows || !test.mock?.method}, t => {

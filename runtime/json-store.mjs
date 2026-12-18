@@ -136,6 +136,16 @@ export function stringifyWithNumberLiterals(value, format = literal => literal, 
 const ownerPrefix = 'owner-' + hostname + '-';
 const publishReceiptLock = fileURLToPath(new URL('../scripts/helpers/publish-receipt-lock.py', import.meta.url));
 
+/** @param {string} staging @param {string} destination */
+export function publishPosixDirectory(staging, destination) {
+  const result = spawnSync('python3', [publishReceiptLock, staging, destination], {encoding:'utf8'});
+  if (result.status === 75) return false;
+  if (result.error || result.status !== 0) {
+    throw Error('Cannot publish directory ' + destination + ': ' + (result.error?.message || result.stderr?.trim() || result.status));
+  }
+  return true;
+}
+
 /** @param {string} lock @param {string} owner */
 function takeOver(lock, owner) {
   try {
@@ -175,12 +185,11 @@ function publishClaim(lock, owner) {
     }
     // The POSIX receipt path shares the existing lifecycle Python prerequisite.
     // Ordinary rename can overwrite an empty lock belonging to a Bash creator.
-    const result = spawnSync('python3', [publishReceiptLock, staging, lock], {encoding:'utf8'});
-    if (result.status === 75) return false;
-    if (result.error || result.status !== 0) {
-      throw Object.assign(Error('Cannot publish the receipt lock: ' + (result.error?.message || result.stderr?.trim() || result.status)), {exitCode:6});
+    try { return publishPosixDirectory(staging, lock); }
+    catch (cause) {
+      const detail = cause instanceof Error ? cause.message : String(cause);
+      throw Object.assign(Error('Cannot publish the receipt lock: ' + detail, {cause}), {exitCode:6});
     }
-    return true;
   } finally {
     fs.rmSync(staging,{recursive:true,force:true});
   }
@@ -266,6 +275,7 @@ function replaceText(file, change, io, boundary, suffix, cleanupPaths) {
     const current = fs.lstatSync(marker, {bigint:true, throwIfNoEntry:false});
     return current?.dev === claim.dev && current.ino === claim.ino && fs.readdirSync(lock).length === 1;
   }
+  let failure;
   try {
     let previous;
     if (checkPath(file, false, boundary) !== target) throw Error('JSON destination changed while locking');
@@ -294,16 +304,22 @@ function replaceText(file, change, io, boundary, suffix, cleanupPaths) {
     } catch {}
     throw Object.assign(Error('JSON committed at ' + target + ' but the configured destination changed'),
       {writtenPath:target, exitCode:5});
+  } catch (error) {
+    failure = error;
+    throw error;
   } finally {
     try { if (temp) fs.unlinkSync(temp); }
     finally {
       if (ownsLock()) {
         const retired = path.join(path.dirname(lock), '.octo-lock-' + process.pid + '-' + randomUUID());
-        try { fs.renameSync(lock, retired); }
+        let released = false;
+        try { fs.renameSync(lock, retired); released = true; }
         catch (cause) {
-          throw Object.assign(Error('Cannot release JSON store lock: ' + lock, {cause}), {exitCode:6});
+          const release = Object.assign(Error('Cannot release JSON store lock: ' + lock, {cause}), {exitCode:6});
+          if (!(failure instanceof Error)) throw release;
+          failure.cause ??= release;
         }
-        try { fs.rmSync(retired, {recursive:true, force:true}); }
+        try { if (released) fs.rmSync(retired, {recursive:true, force:true}); }
         catch (error) {
           if (cleanupPaths) cleanupPaths.push(retired);
           else console.error('Retired JSON store lock could not be removed: ' + retired);
