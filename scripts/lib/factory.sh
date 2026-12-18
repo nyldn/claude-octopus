@@ -4,42 +4,12 @@
 # Functions: factory_run, split_holdout_scenarios, run_holdout_tests
 # ═══════════════════════════════════════════════════════════════════════════════
 
+_FACTORY_SCENARIO_PARSER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/factory-scenario-lines.awk"
+
 # The generator, splitter and holdout scorer need the same scenario boundaries.
 # A heading inside a Markdown fence belongs to its surrounding scenario body.
 _factory_scenario_lines() {
-    LC_ALL=C awk -v mode="$1" '
-        function fence_marker(line, closing,    indentation, marker, tail) {
-            sub(/\r$/, "", line)
-            if (!match(line, /^ ? ? ?(```+|~~~+)/)) return ""
-            indentation = RLENGTH
-            marker = substr(line, 1, indentation)
-            tail = substr(line, indentation + 1)
-            sub(/^ +/, "", marker)
-            if (closing) return (tail ~ /^[[:blank:]]*$/ ? marker : "")
-            return (marker ~ /^~/ || !index(tail, "`") ? marker : "")
-        }
-        {
-            example = 0
-            if (fence != "") {
-                if (index(fence_marker($0, 1), fence) == 1) fence = ""
-                example = 1
-            } else {
-                fence = fence_marker($0, 0)
-                example = (fence != "")
-            }
-            if (mode == "tag") {
-                printf "%d\t%s\n", example, $0
-            } else if (mode == "headings") {
-                if (!example && $0 ~ /^### Scenario/) print
-            } else {
-                if (mode == "renumber" && !example && $0 ~ /^### Scenario[[:space:]]+[0-9]+([[:space:]:]|$)/)
-                    sub(/^### Scenario[[:space:]]+[0-9]+/, "### Scenario " ++scenario_id)
-                print
-            }
-        }
-        END {
-            if (mode == "close" && fence != "") print fence
-        }'
+    LC_ALL=C awk -v mode="$1" -f "$_FACTORY_SCENARIO_PARSER"
 }
 
 _factory_publish_scenario_partitions() {
@@ -323,13 +293,19 @@ run_holdout_tests() {
 
     log INFO "Running holdout tests against implementation..."
 
-    # Gather implementation context (recent files modified)
-    local impl_context=""
-    local recent_files
-    recent_files=$(git diff --name-only HEAD~5 HEAD 2>/dev/null | head -20) || true
-    if [[ -n "$recent_files" ]]; then
-        impl_context="Recently modified files:
+    # The supervised stage supplies its checkout manifest after the expected
+    # spec. The autonomous reply-output flag keeps the recent-file hint.
+    local impl_context="" recent_files supervised=false
+    if [[ $# -ge 4 && "$4" != --include-reply ]]; then
+        impl_context="$4"
+        supervised=true
+    else
+        recent_files=$(git diff --name-only HEAD~5 HEAD 2>/dev/null | head -20) || true
+        if [[ -n "$recent_files" ]]; then
+            impl_context="Recently modified files:
 $recent_files"
+            impl_context="${impl_context:0:3000}"
+        fi
     fi
 
     local holdout_prompt="You are a QA reviewer evaluating whether an implementation satisfies test scenarios.
@@ -338,7 +314,7 @@ $recent_files"
 ${holdout_content}
 
 ## Implementation Context
-${impl_context:0:3000}
+${impl_context}
 
 For EACH scenario, evaluate:
 - **PASS**: Implementation clearly satisfies the scenario
@@ -362,7 +338,22 @@ After all scenarios, output:
     # nonempty output, and try the next provider after failures or empty results.
     # Both the holdout prompt and the evaluator reply must be complete.
     local eval_result="" evaluator
-    for evaluator in agy codex claude; do
+    local -a evaluators=(agy codex claude)
+    if [[ "$supervised" == true ]]; then
+        evaluators=(agy codex)
+        holdout_prompt+="
+Inspect the current checkout without editing files. Retain the original scenario numbers.
+Every verdict must include a separate **Evidence:** line citing specific implementation or test evidence."
+        local criteria
+        criteria=$(awk '/^[-*] \[[A-Z][A-Z0-9_-]*\] (MUST|SHOULD) /' <<< "$expected_spec")
+        if [[ -n "$criteria" ]]; then
+            holdout_prompt+="
+For a FAIL or PARTIAL that maps to an approved criterion below, begin the evidence with its bracketed ID.
+Use only an ID from this list. Omit the ID when no criterion applies.
+$criteria"
+        fi
+    fi
+    for evaluator in "${evaluators[@]}"; do
         eval_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \
             "$evaluator" "$holdout_prompt" "${TIMEOUT:-300}" "qa-reviewer" "factory" "" require-complete 2>/dev/null) ||
             eval_result=""
@@ -385,7 +376,9 @@ After all scenarios, output:
     fi
 
     local holdout_score
-    if ! holdout_score=$(_factory_score_holdout_evaluation "$eval_result" "$holdout_headings" "$holdout_count"); then
+    if ! holdout_score=$(_factory_score_holdout_evaluation "$eval_result" "$holdout_headings" "$holdout_count" "$supervised") ||
+       { [[ "$supervised" == true ]] &&
+         ! python3 -I "${BASH_SOURCE[0]%/*}/factory-stage.py" validate-holdout "$holdout_file" <<< "$eval_result"; }; then
         # Keep the rejected reply for diagnosis without overwriting accepted evidence.
         if ! _factory_publish_holdout_reply "$run_dir/holdout-rejected.md" "$eval_result"; then
             log ERROR "Could not save the rejected Factory holdout evaluation in $run_dir"
@@ -482,6 +475,9 @@ _factory_score_holdout_evaluation() {
             return 1
         fi
         holdout_score="$verdict_score"
+    elif [[ "${4:-false}" == true ]]; then
+        log ERROR "Supervised holdout evaluation requires an explicit verdict for every scenario"
+        return 1
     elif [[ "$holdout_count" -gt 1 ]]; then
         log ERROR "Multiple holdout scenarios require one verdict per scenario"
         return 1

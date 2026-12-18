@@ -308,8 +308,8 @@ ${supplemental}"
         scenarios="$supplemental"
     fi
 
-    # Fallback to Claude if both external providers failed
-    if [[ -z "$scenarios" ]]; then
+    # The supervised stage only runs providers with a read-only launch path.
+    if [[ -z "$scenarios" && "${4:-}" != --supervised ]]; then
         log WARN "External providers unavailable for scenario generation, using Claude"
         scenarios=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \
             "claude" "$scenario_prompt" "${TIMEOUT:-300}" "qa-engineer" "factory" "" require-complete 2>/dev/null) || scenarios=""
@@ -457,13 +457,17 @@ ${spec_content}
     # Fall back only when the primary produces no output. Rejecting a
     # scorecard must not send the specification to an additional provider.
     local nqs_result provider dispatch_status
-    for provider in claude-sonnet agy; do
+    local -a quality_providers=(claude-sonnet agy)
+    if [[ "${4:-}" == --supervised ]]; then quality_providers=(agy codex); fi
+    for provider in "${quality_providers[@]}"; do
         dispatch_status=0
         nqs_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync "$provider" "$nqs_prompt" 120 "spec-quality-analyst" "factory" 2>/dev/null) || dispatch_status=$?
         if [[ $# -ge 3 ]] && ! _factory_saved_spec_matches "$spec_path" "$spec_content"; then
             log ERROR "Cannot finish quality scoring without the saved Factory specification matching the original snapshot: $spec_path"
             return 1
         fi
+        # A blocked dispatch writes a diagnostic to stdout, not a scorecard.
+        if [[ "$dispatch_status" == 1 && "$nqs_result" == "[Provider "*" unavailable: "*"]" ]]; then continue; fi
         [[ -z "$nqs_result" ]] || break
     done
 
@@ -652,8 +656,18 @@ constraint_adherence: X.XX
 quality: X.XX
 justification: <2-3 sentences>"
 
+    if [[ $# -ge 5 ]]; then
+        scoring_prompt+="
+
+## Implementation Context
+$5
+Inspect this checkout without editing files. Cite concrete evidence from the implementation."
+    fi
+
     local scoring_result="" evaluator evaluator_status
-    for evaluator in claude-sonnet claude; do
+    local -a evaluators=(claude-sonnet claude)
+    if [[ $# -ge 5 ]]; then evaluators=(codex agy); fi
+    for evaluator in "${evaluators[@]}"; do
         evaluator_status=0
         scoring_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \
             "$evaluator" "$scoring_prompt" 120 "evaluator" "factory" "" require-complete 2>/dev/null) ||
@@ -736,6 +750,11 @@ justification: <2-3 sentences>"
 }
 
 generate_factory_report() {
+    local implementation_step='**Embrace Workflow** — Full 4-phase implementation (discover → define → develop → deliver)'
+    if [[ "${1:-}" == --supervised ]]; then
+        implementation_step='**External implementation** — Evaluated the checkout supplied by the supervisor'
+        shift
+    fi
     local run_dir="$1"
     local satisfaction_target="$2"
     local expected_composite="${3:-null}"
@@ -873,7 +892,7 @@ generate_factory_report() {
 1. **Parse Spec** — Extracted behaviors, constraints, satisfaction target
 2. **Generate Scenarios** — Multi-provider scenario generation from spec
 3. **Split Holdout** — Rounded the requested ratio, keeping at least one scenario in each group
-4. **Embrace Workflow** — Full 4-phase implementation (discover → define → develop → deliver)
+4. $implementation_step
 5. **Holdout Tests** — Blind evaluation against withheld scenarios
 6. **Satisfaction Scoring** — Weighted multi-dimension assessment
 7. **Report** — This document
