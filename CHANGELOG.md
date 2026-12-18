@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [11.36.1] - 2026-12-17
+
 ### Changed
 
 - Perplexity Agent API requests identify Claude Octopus with an
