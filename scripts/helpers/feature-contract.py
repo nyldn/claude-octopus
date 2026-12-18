@@ -22,6 +22,10 @@ import uuid
 _spec = importlib.util.spec_from_file_location('artifact_safety', os.path.join(os.path.dirname(__file__), 'artifact-safety.py'))
 safety = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(safety)
+_clarifications_spec = importlib.util.spec_from_file_location(
+    'feature_clarifications', os.path.join(os.path.dirname(__file__), 'feature-clarifications.py'))
+clarification_rules = importlib.util.module_from_spec(_clarifications_spec)
+_clarifications_spec.loader.exec_module(clarification_rules)
 MAX_BYTES = 1048576
 KINDS = ('spec', 'plan', 'tasks', 'research', 'decisions')
 LOCK_ENV = '_OCTOPUS_FEATURE_LOCK_FD'
@@ -491,6 +495,9 @@ def publish(args):
             if args.kind != 'spec' or withheld:
                 raise ValueError('clarifications require a complete specification')
             clarifications = read_metadata_update(args.clarifications, {'clarifications'})['clarifications']
+            if not isinstance(clarifications, dict):
+                raise ValueError('clarifications must be a versioned collection')
+            clarification_rules.state_markers(clarifications)
         path = feature + '/' + args.kind + '.md' if feature else args.kind + '.md'
         if args.target:
             relative(args.target)
@@ -499,7 +506,7 @@ def publish(args):
             path = args.target
         with locked_feature(root, feature, create=True):
             metadata_path, item = manifest(root, feature)
-            if path == metadata_path:
+            if path.casefold() == metadata_path.casefold():
                 raise ValueError('artifact target cannot replace its manifest')
             item['artifacts'][args.kind] = {'path': path, 'digest': digest(text.encode()), 'withheld': withheld,
                                            'run_id': token(args.run_id or 'unknown'), 'updated_at': stamp()}

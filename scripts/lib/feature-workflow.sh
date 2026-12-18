@@ -392,11 +392,17 @@ feature_workflow_publish_clarifications() (
     feature_contract clarifications --root "$FEATURE_SOURCE_ROOT" --feature "$FEATURE_SELECTED" \
         > "$temporary/previous.json" || return 1
     collected="$temporary/collected.json"
+    clarification_helper="${_octo_feature_lib}/../helpers/feature-clarifications.py"
     args=(collect --spec "$draft" --previous "$temporary/previous.json")
-    [[ -z "$challenge" ]] || args+=(--challenge "$challenge")
-    if ! python3 "${_octo_feature_lib}/../helpers/feature-clarifications.py" "${args[@]}" > "$collected"; then
-        feature_workflow_warning 'clarification collection unavailable; retaining last valid decisions'
-        return 1
+    challenge_args=()
+    [[ -z "$challenge" ]] || challenge_args=(--challenge "$challenge")
+    if ! python3 "$clarification_helper" "${args[@]}" ${challenge_args[@]+"${challenge_args[@]}"} > "$collected"; then
+        if [[ -z "$challenge" ]] ||
+            ! python3 "$clarification_helper" "${args[@]}" > "$collected"; then
+            feature_workflow_warning 'clarification collection unavailable; retaining last valid decisions'
+            return 1
+        fi
+        feature_workflow_warning 'optional challenge could not be collected; using decisions from the specification'
     fi
     if [[ -n "$answers" ]]; then
         # Compute the answered state from the same snapshot without publishing an intermediate refresh.

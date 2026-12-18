@@ -794,6 +794,58 @@ jq() {
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual((spec.read_bytes(), manifest.read_bytes()), before)
 
+    def test_save_ignores_a_challenge_that_exceeds_the_collection_limit(self):
+        feature = self.adapter('prepare', 'spec', 'export')['feature']
+        self.spec.write_text('# Export\n\n[NEEDS CLARIFICATION: Which format should exports use?]\n')
+        challenge = self.base / 'challenge.md'
+        challenge.write_text(''.join(f'[NEEDS CLARIFICATION: Optional question {i}?]\n' for i in range(257)))
+        result = subprocess.run(['/bin/bash', str(ADAPTER), 'save', 'spec', str(self.spec),
+                                 'claude', 'unknown', 'new', feature, str(challenge)],
+                                cwd=self.root, env=self.env, capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('optional challenge could not be collected', result.stderr)
+        manifest = json.loads((self.root / feature / 'feature.json').read_text())
+        self.assertEqual([m['question'] for m in manifest['clarifications']['markers']],
+                         ['Which format should exports use?'])
+
+    def test_empty_answer_path_refuses_before_refreshing_spec(self):
+        feature = self.adapter('prepare', 'spec', 'export')['feature']
+        self.adapter('save', 'spec', str(self.spec), 'claude', 'unknown', 'original', feature)
+        spec = self.root / feature / 'spec.md'
+        manifest = spec.parent / 'feature.json'
+        spec.write_text('# Edited Spec\n\n[NEEDS CLARIFICATION: Which format should exports use?]\n')
+        before = spec.read_bytes(), manifest.read_bytes()
+        result = subprocess.run(['/bin/bash', str(ADAPTER), 'answer', '', feature],
+                                cwd=self.root, env=self.env, capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 64, result.stderr)
+        self.assertEqual((spec.read_bytes(), manifest.read_bytes()), before)
+
+    def test_publish_rejects_invalid_clarifications_and_manifest_alias(self):
+        feature = self.adapter('prepare', 'spec', 'export')['feature']
+        self.adapter('save', 'spec', str(self.spec), 'claude', 'unknown', 'original', feature)
+        spec = self.root / feature / 'spec.md'
+        manifest = spec.parent / 'feature.json'
+        before = spec.read_bytes(), manifest.read_bytes()
+        metadata = self.base / 'metadata.json'
+        command = [sys.executable, str(REPO / 'scripts/helpers/feature-contract.py'), 'publish',
+                   '--root', str(self.root), '--feature', feature, '--kind', 'spec', '--input', str(self.spec)]
+        for value in (None, {}, {'schema_version': 1, 'markers': [{'question': 'Missing ID'}]}):
+            with self.subTest(value=value):
+                metadata.write_text(json.dumps({'clarifications': value}))
+                result = subprocess.run([*command, '--clarifications', str(metadata)],
+                                        env=self.env, capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertEqual((spec.read_bytes(), manifest.read_bytes()), before)
+        result = subprocess.run([*command, '--target', f'{feature}/FEATURE.JSON'],
+                                env=self.env, capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertEqual((spec.read_bytes(), manifest.read_bytes()), before)
+        metadata.write_text(json.dumps({'clarifications': {'schema_version': 1, 'markers': []}}))
+        result = subprocess.run([*command, '--clarifications', str(metadata), '--target', f'{feature}/design.md'],
+                                env=self.env, capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.root / feature / 'design.md').is_file())
+
     def test_other_feature_does_not_inherit_open_questions(self):
         context = self.adapter('prepare', 'spec', 'export')
         export = context['feature']

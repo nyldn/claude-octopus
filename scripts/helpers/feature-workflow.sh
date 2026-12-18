@@ -70,7 +70,7 @@ case "$operation" in
         fi
         ;;
     answer)
-        [[ $# -ge 2 ]] || exit 64
+        [[ $# -ge 2 && -n "$1" ]] || exit 64
         answers="$1"
         OCTOPUS_FEATURE="$2"
         feature_workflow_begin plan feature false false
