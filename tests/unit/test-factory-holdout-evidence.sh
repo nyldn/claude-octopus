@@ -398,6 +398,37 @@ for html_opener in '<pre>' '<!--' '<!doctype' '<![CDATA[' '<?example'; do
     ); then test_pass; else test_fail 'the open primary HTML block changed supplemental scenario boundaries'; fi
 done
 
+test_case "Factory splits scenario Markdown inside the external CLI trust envelope"
+if (
+    source "$PROJECT_ROOT/scripts/lib/validation.sh"
+    case_dir=$(mktemp -d "$TEST_TMP_DIR/scenario-trust-envelope.XXXXXX") || exit 1
+    printf '## Purpose\nKeep blind evidence separate.\n' > "$case_dir/spec.md" || exit 1
+    octo_provider_identity_from_agent_type() { printf '%s\n' "$1"; }
+    run_agent_sync() {
+        local reply
+        case "$1:$4" in
+            codex:qa-engineer)
+                reply=$(printf '%s\n' '### Scenario 8: primary' 'Keep this example verbatim:' \
+                    '```markdown' '' '### Scenario 88: example text' '```')
+                ;;
+            agy:qa-engineer)
+                reply=$(printf '%s\n' '### Scenario 7: supplemental' 'Check the real supplemental case.' \
+                    '~~~markdown' '' '### Scenario 99: another example' '~~~')
+                ;;
+            *) return 1 ;;
+        esac
+        OCTOPUS_SECURITY_V870=true wrap_cli_output "$1" "$reply"
+    }
+    generated=$(generate_factory_scenarios "$case_dir/spec.md" "$case_dir") || exit 1
+    split_holdout_scenarios "$case_dir/scenarios-all.md" "$case_dir" 0.50 "$generated" \
+        visible holdout counts || exit 1
+    [[ "$counts" == '2 1 1' && "$visible" == *'### Scenario 88: example text'* &&
+       "$visible" != *'Check the real supplemental case.'* &&
+       "$holdout" == *'### Scenario 2: supplemental'* && "$holdout" == *'### Scenario 99: another example'* ]] &&
+        grep -Fq '<external-cli-output provider="codex"' "$case_dir/scenarios-all.md" &&
+        grep -Fq '<external-cli-output provider="agy"' "$case_dir/scenarios-all.md"
+); then test_pass; else test_fail 'the trust envelope changed the visible and blind scenario boundaries'; fi
+
 for previous_scenarios in absent existing; do
     test_case "Factory scenario generation preserves $previous_scenarios evidence after a short write"
     if (

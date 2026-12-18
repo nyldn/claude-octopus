@@ -211,7 +211,9 @@ _factory_scenario_lines() {
                 example = 1
             } else if (html_end != "") {
                 if (html_ended(line, html_end)) html_end = ""
-            } else if (blank) {
+            } else if (blank || line ~ /^<external-cli-output( [^>]*)? trust="untrusted">$/ ||
+                       line == "</external-cli-output>") {
+                # Preserve the trust envelope in the output without treating it as provider Markdown.
                 if (pending_empty_item) list_depth--
                 pending_empty_item = 0
                 quote_depth = 0
