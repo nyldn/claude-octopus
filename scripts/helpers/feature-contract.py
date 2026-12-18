@@ -2,6 +2,7 @@
 """Internal portable feature storage used by existing Octopus workflows."""
 
 import argparse
+from contextlib import contextmanager
 import datetime
 import fcntl
 import hashlib
@@ -19,6 +20,7 @@ safety = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(safety)
 MAX_BYTES = 1048576
 KINDS = ('spec', 'plan', 'tasks', 'research', 'decisions')
+LOCK_ENV = '_OCTOPUS_FEATURE_LOCK_FD'
 
 
 def digest(data):
@@ -316,6 +318,29 @@ def resolve(args):
                              warnings=['feature directory could not be allocated safely'])
 
 
+@contextmanager
+def locked_feature(root, feature, *, create=False):
+    directory = root.directory(relative(feature) if feature else [], create=create)
+    try:
+        inherited = os.environ.get(LOCK_ENV)
+        lock = directory if inherited is None else int(inherited)
+        if not os.path.samestat(os.fstat(directory), os.fstat(lock)):
+            raise ValueError('feature writer lock does not match the selected directory')
+        # Nested writers reuse the outer descriptor's lock and still verify its target.
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield lock
+    finally:
+        # Close our own descriptor. The outer workflow owns any inherited lock.
+        os.close(directory)
+
+
+def with_lock(args):
+    with Root(os.path.abspath(args.root)) as root, locked_feature(root, args.feature) as lock:
+        os.set_inheritable(lock, True)
+        os.environ[LOCK_ENV] = str(lock)
+        os.execv(args.program[0], args.program)
+
+
 def publish(args):
     with Root(os.path.abspath(args.root)) as root:
         feature = args.feature.strip('/')
@@ -346,9 +371,7 @@ def publish(args):
             if os.path.dirname(args.target) != feature:
                 raise ValueError('explicit artifact target must remain in selected feature')
             path = args.target
-        directory = root.directory(relative(feature) if feature else [], create=True)
-        try:
-            fcntl.flock(directory, fcntl.LOCK_EX)
+        with locked_feature(root, feature, create=True):
             metadata_path, item = manifest(root, feature)
             item['artifacts'][args.kind] = {'path': path, 'digest': digest(text.encode()), 'withheld': withheld,
                                            'run_id': token(args.run_id or 'unknown'), 'updated_at': stamp()}
@@ -363,9 +386,6 @@ def publish(args):
                 raise ValueError('artifact metadata failed safety validation')
             root.write(path, text.encode('utf-8'))
             root.write(metadata_path, metadata_bytes)
-        finally:
-            fcntl.flock(directory, fcntl.LOCK_UN)
-            os.close(directory)
         return {'schema_version': 1, 'published': True, 'path': path, 'withheld': withheld,
                 'feature_id': item['feature_id'], 'phase': item['phase']}
 
@@ -417,9 +437,7 @@ def resume(args):
 def update(args):
     with Root(os.path.abspath(args.root)) as root:
         feature = args.feature.strip('/')
-        directory = root.directory(relative(feature) if feature else [])
-        try:
-            fcntl.flock(directory, fcntl.LOCK_EX)
+        with locked_feature(root, feature):
             path, item = manifest(root, feature)
             incoming = json.loads(read_input(args.input).decode('utf-8'))
             allowed = {'policy', 'phase', 'task_history', 'task_completion', 'clarifications', 'analysis', 'complexity'}
@@ -441,9 +459,6 @@ def update(args):
             item.update(incoming)
             root.write(path, (json.dumps(item, indent=2) + '\n').encode())
             return {'schema_version': 1, 'updated': True, 'feature_id': item['feature_id']}
-        finally:
-            fcntl.flock(directory, fcntl.LOCK_UN)
-            os.close(directory)
 
 
 def main():
@@ -471,9 +486,14 @@ def main():
     p.add_argument('--root', required=True)
     p.add_argument('--feature', default='')
     p.add_argument('--input', required=True)
+    p = commands.add_parser('with-lock')
+    p.add_argument('--root', required=True)
+    p.add_argument('--feature', default='')
+    p.add_argument('program', nargs='+')
     args = parser.parse_args()
     try:
-        value = {'resolve': resolve, 'publish': publish, 'resume': resume, 'update': update}[args.command](args)
+        value = {'resolve': resolve, 'publish': publish, 'resume': resume, 'update': update,
+                 'with-lock': with_lock}[args.command](args)
         print(json.dumps(value))
         return 0
     except (OSError, ValueError, UnicodeError, KeyError, TypeError, subprocess.TimeoutExpired):

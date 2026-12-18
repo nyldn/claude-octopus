@@ -57,15 +57,14 @@ case "$operation" in
         OCTOPUS_FEATURE="$6"
         feature_workflow_begin "$kind" feature false false
         require_feature_mutation_context
-        local_target=""
-        [[ "$kind" != spec ]] || local_target="${FEATURE_SPEC_PATH:-spec.md}"
-        args=(publish --root "$FEATURE_SOURCE_ROOT" --feature "$FEATURE_SELECTED" --kind "$kind" --input "$draft" --provider "$provider" --model "$model" --run-id "$run_id")
-        [[ -z "$local_target" ]] || args+=(--target "$local_target")
-        feature_contract "${args[@]}"
         if [[ "$kind" == spec ]]; then
-            feature_workflow_refresh_clarifications "${7:-}" || true
-        elif [[ "$kind" == plan ]]; then
-            feature_workflow_plan_completed "$draft" "$provider" "$run_id" "$model" || true
+            feature_workflow_with_spec_lock feature_workflow_save_spec_locked "$draft" "$provider" "$model" "$run_id" "${7:-}"
+        else
+            feature_contract publish --root "$FEATURE_SOURCE_ROOT" --feature "$FEATURE_SELECTED" --kind "$kind" \
+                --input "$draft" --provider "$provider" --model "$model" --run-id "$run_id"
+            if [[ "$kind" == plan ]]; then
+                feature_workflow_plan_completed "$draft" "$provider" "$run_id" "$model" || true
+            fi
         fi
         ;;
     answer)
@@ -74,13 +73,7 @@ case "$operation" in
         OCTOPUS_FEATURE="$2"
         feature_workflow_begin plan feature false false
         require_feature_mutation_context
-        feature_workflow_refresh_clarifications || true
-        previous="${FEATURE_RUNTIME_DIR}/clarifications.json"
-        answered="$(mktemp "${FEATURE_RUNTIME_DIR}/answers.XXXXXX")"
-        python3 "$helper_dir/feature-clarifications.py" answer --markers "$previous" --answers "$answers" > "$answered"
-        mv "$answered" "$previous"
-        feature_workflow_refresh_clarifications
-        jq -c '{batch:.batch,score:.score,markers:.markers}' "$previous"
+        feature_workflow_with_spec_lock feature_workflow_answer_locked "$answers"
         ;;
     *)
         printf 'Internal feature adapter: prepare, boundary, save or answer\n' >&2

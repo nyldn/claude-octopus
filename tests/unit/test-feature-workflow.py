@@ -2,6 +2,7 @@
 """Exercise actual host adapter and runtime phase boundaries offline."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -12,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
 REPO = Path(__file__).resolve().parents[2]
@@ -736,6 +738,47 @@ esac' DEBUG
         result = self.adapter('answer', str(answers), context['feature'])
         self.assertEqual(result['batch'], [])
         self.assertEqual(result['markers'][0]['status'], 'answered')
+
+    def test_save_holds_feature_lock_through_challenge_publication(self):
+        context = self.adapter('prepare', 'spec', 'export')
+        feature = context['feature']
+        challenge = self.base / 'challenge.md'
+        challenge.write_text('[NEEDS CLARIFICATION: Which format should exports use?]\n')
+        reached = self.base / 'reached'
+        proceed = self.base / 'proceed'
+        startup = self.base / 'pause-snapshot.sh'
+        startup.write_text('''python3() {
+    if [[ "$1" == */feature-workflow.py && "${2:-}" == snapshot ]]; then
+        touch "$REACHED"
+        until [[ -e "$PROCEED" ]]; do sleep 0.05; done
+    fi
+    command python3 "$@"
+}
+''')
+        env = dict(self.env, BASH_ENV=str(startup), REACHED=str(reached), PROCEED=str(proceed))
+        command = ['/bin/bash', str(ADAPTER), 'save', 'spec', str(self.spec), 'claude',
+                   'unknown', 'challenge-run', feature, str(challenge)]
+        with subprocess.Popen(command, cwd=self.root, env=env, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True) as save:
+            try:
+                deadline = time.monotonic() + 10
+                while not reached.exists() and save.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(reached.exists(), 'save did not reach clarification snapshot')
+                directory = os.open(self.root / feature, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                finally:
+                    os.close(directory)
+            finally:
+                proceed.touch()
+                _, errors = save.communicate(timeout=10)
+        self.assertEqual(save.returncode, 0, errors)
+        published = self.root / feature / 'spec.md'
+        self.assertIn('Which format should exports use?', published.read_text())
+        manifest = json.loads((published.parent / 'feature.json').read_text())
+        self.assertEqual(manifest['artifacts']['spec']['run_id'], 'challenge-run')
 
     def test_task_specific_marker_blocks_before_spawn(self):
         context = self.adapter('prepare', 'spec', 'export')
