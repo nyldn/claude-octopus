@@ -197,6 +197,11 @@ parse_factory_spec() {
         function atx_heading(line) {
             return line ~ /^ ? ? ?##?#?#?#?#?([[:blank:]]|$)/
         }
+        function reference_definition(line,    destination) {
+            if (!match(line, /^ ? ? ?\[([^][\\]|\\.)+\]:[[:blank:]]*/)) return 0
+            destination = substr(line, RLENGTH + 1)
+            return destination ~ /^(<[^<>]*>|[^[:blank:]<>]+)([[:blank:]]+("[^"]*"|\047[^\047]*\047|\([^)]*\)))?[[:blank:]]*$/
+        }
         function opens_preformatted_block(line) {
             return line ~ /^ ? ? ?<pre([[:blank:]>]|$)/
         }
@@ -438,9 +443,11 @@ parse_factory_spec() {
                 }
                 field = without_trailing_comments(field)
                 paragraph = continues_paragraph(substr(field, item_indent + 1))
-                if (in_meta && !item_indent && root_paragraph_row == row - 1 &&
+                root_paragraph_continues = root_paragraph_row && root_paragraph_row == row - 1
+                if (in_meta && !item_indent && root_paragraph_continues &&
                     field ~ /^ ? ? ?(=+|-+)[[:blank:]]*$/) break
-                if (!item_indent && paragraph) root_paragraph_row = row
+                if (!item_indent && paragraph && (root_paragraph_continues || !reference_definition(field)))
+                    root_paragraph_row = row
                 if (!item_indent && field ~ /^ ? ? ?##?([[:blank:]]|$)/ && in_meta) break
                 if (!item_indent && field ~ /^ ? ? ?##([[:blank:]]|$)/) {
                     preamble = 0
