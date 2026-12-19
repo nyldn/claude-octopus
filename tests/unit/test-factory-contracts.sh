@@ -490,13 +490,13 @@ SPEC
         test_fail "session.json did not preserve the effective run parameters"
     fi
 
-    local complexity_case declaration preamble expected_class expected_target override
+    local complexity_case declaration preamble expected_class expected_target override marker
     for complexity_case in clear complicated complex missing prose explicit override commented fenced meta-precedence legacy \
         annotated annotated-meta annotation-with-visible-suffix inline-comment literal-comment-opener \
         reopened-comment consecutive-comments legacy-consecutive-comments multiline-annotation \
         unmatched-inline-comment list-comment-dedent unmatched-then-matched-inline-comments \
         multiline-annotation-suffix multiline-code-comment multiline-code-declaration unmatched-backtick \
-        list-fence ordered-list-fence list-fence-dedent thematic-break setext-heading \
+        list-fence ordered-list-fence list-fence-dedent thematic-break setext-heading list-atx-heading ordered-list-atx-heading \
         ordered-paragraph-continuation list-continuation-fence indented-code \
         indented-code-preamble padded-list-code list-comment tabbed-list-comment tabbed-list-code seven-hash-text \
         nested-heading partial-list-dedent nested-declaration lazy-list list-ended-by-blank \
@@ -616,6 +616,12 @@ SPEC
                 ;;
             setext-heading)
                 declaration=$'Notes: `literal\n===\nComplexity: complicated\ncontinued`\n- Complexity: clear'
+                expected_class=complicated; expected_target=0.90
+                ;;
+            list-atx-heading|ordered-list-atx-heading)
+                marker='-'
+                if [[ "$complexity_case" == ordered-list-atx-heading ]]; then marker='1.'; fi
+                declaration="$marker"$' ### Example `literal\nComplexity: complicated\ncontinued`'
                 expected_class=complicated; expected_target=0.90
                 ;;
             ordered-paragraph-continuation)

@@ -276,7 +276,7 @@ parse_factory_spec() {
                 }
                 # Look ahead only within the paragraph. Unmatched runs are
                 # literal and cannot suppress a following comment or field.
-                if (atx_heading(lines[row]) ||
+                if (atx_heading(substr(lines[row], item_indent + 1)) ||
                     ++line_number > NR || !continues_paragraph(lines[line_number])) return 0
                 rest = lines[line_number]
             }
