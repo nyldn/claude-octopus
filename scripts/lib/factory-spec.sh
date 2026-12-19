@@ -735,6 +735,10 @@ justification: <2-3 sentences>"
   },
   \"scored_at\": \"$scored_at\"
 }"
+    if [[ $# -ge 5 ]] && ! _factory_initialized_session_matches "$session_file" "$expected_session"; then
+        log ERROR "Factory initialized session changed before satisfaction scorecard publication: $session_file"
+        return 1
+    fi
     if ! _factory_publish_json "$run_dir/satisfaction-scores.json" "$scorecard"; then
         log ERROR "Could not save satisfaction scorecard in $run_dir"
         return 1

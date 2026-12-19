@@ -2179,7 +2179,7 @@ for lost_spec in missing empty missing-on-retry missing-before-retry blank-befor
     ); then test_pass; else test_fail "Factory tried to score satisfaction despite saved spec state: $lost_spec"; fi
 done
 
-for scoring_case in initial:removed retry:replaced; do
+for scoring_case in initial:removed retry:replaced publication:removed publication:replaced; do
     test_case "Factory stops satisfaction scoring when its session changes ($scoring_case)"
     if (
         case_dir="$TEST_TMP_DIR/satisfaction-session-${scoring_case/:/-}"
@@ -2197,6 +2197,18 @@ for scoring_case in initial:removed retry:replaced; do
             if [[ "$1" == '## Factory Mode: Remediation Pass'* ]]; then
                 touch remediation
             fi
+        }
+        awk() {
+            if [[ "$scoring_case" == publication:* && "${2:-}" == behavior=* ]]; then
+                local run_dirs=(.octo/factory/*)
+                if [[ "$scoring_case" == publication:removed ]]; then
+                    rm -- "${run_dirs[0]}/session.json" || return 42
+                else
+                    printf '{"status":"completed"}\n' > replacement.json || return 42
+                    cp -- replacement.json "${run_dirs[0]}/session.json" || return 42
+                fi
+            fi
+            command awk "$@"
         }
         run_agent_sync() {
             case "$4" in
@@ -2225,6 +2237,8 @@ for scoring_case in initial:removed retry:replaced; do
         if [[ "$scoring_case" == retry:* ]]; then
             expected+=$'\nretry:claude-sonnet'
             [[ -s "${run_dirs[0]}/holdout-results-before-retry-1.md" ]] || exit 1
+        fi
+        if [[ "$scoring_case" == *:replaced ]]; then
             cmp -s -- replacement.json "${run_dirs[0]}/session.json" || exit 1
         else
             [[ ! -e "${run_dirs[0]}/session.json" ]] || exit 1
@@ -2235,7 +2249,12 @@ for scoring_case in initial:removed retry:replaced; do
             cat events output >&2
             exit 1
         fi
-        grep -Fq 'Factory initialized session changed during satisfaction scoring' output
+        if [[ "$scoring_case" == publication:* ]]; then
+            [[ -s "${run_dirs[0]}/holdout-results.md" && ! -e remediation ]] &&
+                grep -Fq 'Factory initialized session changed before satisfaction scorecard publication' output
+        else
+            grep -Fq 'Factory initialized session changed during satisfaction scoring' output
+        fi
     ); then test_pass; else test_fail "Factory continued satisfaction scoring after its session changed"; fi
 done
 
