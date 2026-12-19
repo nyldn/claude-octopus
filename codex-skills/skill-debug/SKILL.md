@@ -1,6 +1,8 @@
 ---
 name: skill-debug
 description: "Debug a reproducible symptom with a bounded feedback loop and original-scenario verification"
+metadata:
+  short-description: "Reproduce a failure, test a cause, and verify the fix"
 disable-model-invocation: true
 ---
 

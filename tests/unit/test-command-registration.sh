@@ -289,7 +289,7 @@ else
   test_fail "minimum_removal_version must be >= 11.36.0, got ${minimum_removal:-<empty>}"
 fi
 
-test_case "Command tiers partition all 56 registered commands (12 core, 19 supported, 18 advanced, 7 deprecated)"
+test_case "Command tiers partition all 49 registered commands (10 core, 19 supported, 20 advanced, 0 deprecated)"
 if python3 - "$TABLE" "$PROJECT_ROOT/.claude-plugin/plugin.json" "$PROJECT_ROOT/commands" <<'PY'
 import json
 from pathlib import Path
@@ -300,7 +300,7 @@ table = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
 plugin = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
 commands_dir = Path(sys.argv[3])
 
-expected_counts = {"core": 12, "supported": 19, "advanced": 18, "deprecated": 7}
+expected_counts = {"core": 10, "supported": 19, "advanced": 20, "deprecated": 0}
 tiers = table.get("tiers")
 assert isinstance(tiers, dict), "tiers must be an object"
 assert set(tiers.keys()) == set(expected_counts.keys()), f"unexpected tier keys: {sorted(tiers.keys())}"
@@ -313,7 +313,7 @@ for tier_name, expected_len in expected_counts.items():
     assert len(set(items)) == len(items), f"tier {tier_name} has duplicates"
     seen.extend(items)
 
-assert len(seen) == len(set(seen)) == 56, f"expected 56 unique tiered commands, got {len(seen)} ({len(set(seen))} unique)"
+assert len(seen) == len(set(seen)) == 49, f"expected 49 unique tiered commands, got {len(seen)} ({len(set(seen))} unique)"
 
 manifest_cmds = sorted(Path(p).stem for p in plugin.get("commands", []))
 disk_cmds = sorted(p.stem for p in commands_dir.glob("*.md"))
@@ -322,68 +322,65 @@ assert sorted(seen) == manifest_cmds == disk_cmds, (
 )
 
 entries = table.get("entries", [])
-entry_cmds = [e["command"] for e in entries]
-assert len(entry_cmds) == len(set(entry_cmds)) == 7, f"expected 7 unique deprecated entries, got {len(entry_cmds)}"
-assert sorted(entry_cmds) == sorted(tiers["deprecated"]), (
-    f"entries mismatch deprecated tier: {set(entry_cmds) ^ set(tiers['deprecated'])}"
+assert entries == [], f"expected empty active deprecated entries after v12 retirement, got {entries}"
+
+retired = table.get("removed_in_v12", {})
+expected_retired = {"budget-mode", "standard-mode", "premium-mode", "octo", "costs", "ladder", "dev"}
+assert isinstance(retired, dict) and set(retired.keys()) == expected_retired, (
+    f"removed_in_v12 mismatch: {set(retired.keys()) ^ expected_retired}"
 )
 
 active_cmds = set(tiers["core"]) | set(tiers["supported"]) | set(tiers["advanced"])
-for entry in entries:
+for cmd, entry in retired.items():
+    assert cmd not in active_cmds, f"retired command {cmd} still in active tiers"
+    assert not (commands_dir / f"{cmd}.md").exists(), f"retired command file still exists: commands/{cmd}.md"
     dest = entry["destination"]
-    assert dest in active_cmds, f"deprecated {entry['command']} targets non-active command {dest}"
-    assert isinstance(entry.get("arguments"), dict), f"deprecated {entry['command']} arguments must be an object"
-    assert isinstance(entry.get("deprecated_in"), str) and entry["deprecated_in"], f"missing deprecated_in on {entry['command']}"
+    assert dest in active_cmds, f"retired {cmd} targets non-active command {dest}"
+    assert isinstance(entry.get("arguments"), dict), f"retired {cmd} arguments must be an object"
+    assert isinstance(entry.get("deprecated_in"), str) and entry["deprecated_in"], f"missing deprecated_in on {cmd}"
+    assert entry.get("removed_in") == "12.0.0", f"missing removed_in=12.0.0 on {cmd}"
     repl = entry.get("replacement")
     assert isinstance(repl, str) and (repl == f"/octo:{dest}" or repl.startswith(f"/octo:{dest} ")), (
-        f"deprecated {entry['command']} replacement {repl!r} must start with /octo:{dest}"
+        f"retired {cmd} replacement {repl!r} must start with /octo:{dest}"
     )
     dest_text = (commands_dir / f"{dest}.md").read_text(encoding="utf-8").lower()
     for arg_key, arg_val in entry["arguments"].items():
         val_str = str(arg_val).lower()
         assert val_str and re.search(rf"(?<![a-z0-9_-]){re.escape(val_str)}(?![a-z0-9_-])", dest_text), (
-            f"deprecated {entry['command']} -> {dest} claims {arg_key}={arg_val!r}, "
+            f"retired {cmd} -> {dest} claims {arg_key}={arg_val!r}, "
             f"but commands/{dest}.md does not document whole token {val_str!r}"
         )
     for repl_tok in repl.split()[1:]:
         tok_l = repl_tok.lower()
         assert re.search(rf"(?<![a-z0-9_-]){re.escape(tok_l)}(?![a-z0-9_-])", dest_text), (
-            f"deprecated {entry['command']} replacement {repl!r} uses token {tok_l!r} not documented in commands/{dest}.md"
+            f"retired {cmd} replacement {repl!r} uses token {tok_l!r} not documented in commands/{dest}.md"
         )
 PY
 then
   test_pass
 else
-  test_fail "command tier partition, deprecated entry metadata, or destination capability check failed"
+  test_fail "command tier partition, retired entry metadata, or destination capability check failed"
 fi
 
-test_case "All 7 deprecated command files carry [deprecated -> <replacement>] descriptions"
-if python3 - "$TABLE" "$PROJECT_ROOT/commands" <<'PY'
+test_case "All 7 retired command files and generated Cursor/Factory counterparts are removed"
+if python3 - "$TABLE" "$PROJECT_ROOT" <<'PY'
 import json
 from pathlib import Path
-import re
 import sys
 
 table = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-commands_dir = Path(sys.argv[2])
+root = Path(sys.argv[2])
 
-for entry in table["entries"]:
-    cmd = entry["command"]
-    repl = entry["replacement"]
-    path = commands_dir / f"{cmd}.md"
-    assert path.is_file(), f"missing deprecated command file {path}"
-    parts = path.read_text(encoding="utf-8").split("---", 2)
-    assert len(parts) == 3 and not parts[0].strip(), f"invalid frontmatter in {path}"
-    match = re.search(r"^description:\s*(.+)$", parts[1], re.MULTILINE)
-    assert match, f"missing description in {path}"
-    desc = match.group(1).strip().strip("\"'")
-    expected_prefix = f"[deprecated -> {repl}]"
-    assert desc.startswith(expected_prefix), f"{cmd}.md description {desc!r} must start with {expected_prefix!r}"
+for cmd in table["removed_in_v12"]:
+    assert not (root / "commands" / f"{cmd}.md").exists(), f"commands/{cmd}.md must be deleted"
+    cursor_name = "octo.md" if cmd == "octo" else f"octo-{cmd}.md"
+    assert not (root / ".cursor-plugin/commands" / cursor_name).exists(), f".cursor-plugin/commands/{cursor_name} must be deleted"
+    assert not (root / "adapters/factory/commands" / cursor_name).exists(), f"adapters/factory/commands/{cursor_name} must be deleted"
 PY
 then
   test_pass
 else
-  test_fail "one or more deprecated command files lack the [deprecated -> /octo:<destination>] description prefix"
+  test_fail "one or more retired command files or generated counterparts still exist"
 fi
 
 test_case "Data-driven aliases map exclusively to active registered commands or skills without collisions"
@@ -436,47 +433,41 @@ else
   test_fail "alias table contains invalid, colliding, deprecated, or unresolved targets"
 fi
 
-assert_compatibility_entry() {
+assert_retired_entry() {
   local command_name="$1" destination="$2" cost_mode="${3:-}"
-  test_case "/octo:$command_name has one deterministic compatibility entry"
+  test_case "Retired command $command_name has a deterministic v12 removal record"
   if [[ ! -f "$TABLE" ]]; then
     test_fail "compatibility table is missing"
     return
   fi
 
-  local count minimum_removal removal_version
-  count="$(jq --arg command "$command_name" '[.entries[] | select(.command == $command)] | length' "$TABLE")"
-  minimum_removal="$(jq -r '.minimum_removal_version // empty' "$TABLE")"
-  removal_version="$(jq -r --arg command "$command_name" \
-      '.entries[] | select(.command == $command) | .removal_version' "$TABLE")"
-  if [[ "$count" -ne 1 ]]; then
-    test_fail "expected one entry for $command_name, found $count"
-  elif ! jq -e --arg command "$command_name" --arg destination "$destination" \
-      '.entries[] | select(.command == $command) |
-       .destination == $destination' "$TABLE" >/dev/null ||
-       [[ -z "$minimum_removal" ]] || ! semver_ge "$removal_version" "$minimum_removal"; then
-    test_fail "$command_name must target $destination and meet the shared removal-version floor"
-  elif [[ -n "$cost_mode" ]] && ! jq -e --arg command "$command_name" --arg cost_mode "$cost_mode" \
-      '.entries[] | select(.command == $command) | .arguments.cost_mode == $cost_mode' "$TABLE" >/dev/null; then
+  if ! jq -e --arg command "$command_name" --arg destination "$destination" '
+      .removed_in_v12[$command].destination == $destination
+      and .removed_in_v12[$command].removed_in == "12.0.0"
+  ' "$TABLE" >/dev/null; then
+    test_fail "$command_name must be recorded in removed_in_v12 targeting $destination"
+  elif [[ -n "$cost_mode" ]] && ! jq -e --arg command "$command_name" --arg cost_mode "$cost_mode" '
+      .removed_in_v12[$command].arguments.cost_mode == $cost_mode
+  ' "$TABLE" >/dev/null; then
     test_fail "$command_name must preserve cost mode $cost_mode"
   else
     test_pass
   fi
 }
 
-assert_compatibility_entry "budget-mode" "model-config" "budget"
-assert_compatibility_entry "standard-mode" "model-config" "standard"
-assert_compatibility_entry "premium-mode" "model-config" "premium"
-assert_compatibility_entry "octo" "auto"
-assert_compatibility_entry "costs" "usage"
-assert_compatibility_entry "ladder" "refine"
-assert_compatibility_entry "dev" "km"
+assert_retired_entry "budget-mode" "model-config" "budget"
+assert_retired_entry "standard-mode" "model-config" "standard"
+assert_retired_entry "premium-mode" "model-config" "premium"
+assert_retired_entry "octo" "auto"
+assert_retired_entry "costs" "usage"
+assert_retired_entry "ladder" "refine"
+assert_retired_entry "dev" "km"
 
-test_case "/octo:costs preserves the costs view argument"
-if jq -e '.entries[] | select(.command == "costs") | .arguments.view == "costs"' "$TABLE" >/dev/null; then
+test_case "Retired costs record preserves the costs view argument"
+if jq -e '.removed_in_v12.costs.arguments.view == "costs"' "$TABLE" >/dev/null; then
   test_pass
 else
-  test_fail "costs must redirect to the costs view of usage"
+  test_fail "costs must map to the costs view of usage"
 fi
 
 test_case "/octo:usage preserves banner-free JSON output and supports --view costs"
@@ -499,40 +490,62 @@ else
   test_fail "usage.md must preserve standalone JSON output for --view costs and machine-readable requests without relying on \$ARGUMENTS shell substitution"
 fi
 
-for mode in budget standard premium; do
-  command_file="$PROJECT_ROOT/commands/${mode}-mode.md"
-  test_case "/octo:${mode}-mode invokes the real model-config helper"
-  if grep -Fq 'scripts/helpers/octo-model-config.sh' "$command_file" &&
-     grep -Fq 'cost-mode' "$command_file" &&
-     grep -Fq '/octo:model-config' "$command_file"; then
-    test_pass
-  else
-    test_fail "${mode}-mode must preserve helper behavior and name /octo:model-config"
+test_case "All 7 retired v12 commands are removed from plugin.json"
+still_registered=0
+while IFS= read -r command_name; do
+  if jq -e --arg path "./commands/${command_name}.md" '.commands | index($path)' \
+      "$PROJECT_ROOT/.claude-plugin/plugin.json" >/dev/null; then
+    printf 'retired command still registered: %s\n' "$command_name"
+    still_registered=$((still_registered + 1))
   fi
-done
+done < <(jq -r '.removed_in_v12 | keys[]' "$TABLE")
 
-test_case "/octo:octo delegates to the registered auto command"
-if grep -Fq 'commands/auto.md' "$PROJECT_ROOT/commands/octo.md" &&
-   grep -Fq '/octo:auto' "$PROJECT_ROOT/commands/octo.md"; then
+if [[ "$still_registered" -eq 0 ]]; then
   test_pass
 else
-  test_fail "octo must remain a deterministic redirect to auto"
+  test_fail "$still_registered retired command(s) are still registered in plugin.json"
 fi
 
-test_case "All 7 deprecated compatibility entries remain registered during the deprecation window"
-unregistered=0
-while IFS= read -r command_name; do
-  if ! jq -e --arg path "./commands/${command_name}.md" '.commands | index($path)' \
-      "$PROJECT_ROOT/.claude-plugin/plugin.json" >/dev/null; then
-    printf 'unregistered compatibility command: %s\n' "$command_name"
-    unregistered=$((unregistered + 1))
-  fi
-done < <(jq -r '.entries[].command' "$TABLE")
+test_case "user-prompt-submit hook emits migration notice for removed v12 commands (including /octo:budget-mode)"
+if python3 - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_REMOVED_HOOK'
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 
-if [[ "$unregistered" -eq 0 ]]; then
+root = Path(sys.argv[1])
+tmp_home = Path(sys.argv[2]) / "removed-hook-home"
+tmp_home.mkdir(parents=True, exist_ok=True)
+hook = root / "hooks/user-prompt-submit.sh"
+compat = json.loads((root / "config/command-compatibility.json").read_text(encoding="utf-8"))
+env = dict(os.environ)
+env["HOME"] = str(tmp_home)
+env["CLAUDE_PLUGIN_ROOT"] = str(root)
+env["OCTOPUS_AUTO_ROUTER_MODE"] = "off"
+
+for cmd, entry in compat["removed_in_v12"].items():
+    payload = json.dumps({"prompt": f"/octo:{cmd}", "session_id": f"test-removed-{cmd}"})
+    proc = subprocess.run(
+        ["bash", str(hook)],
+        input=payload,
+        text=True,
+        capture_output=True,
+        env=env,
+        timeout=10,
+    )
+    assert proc.returncode == 0, (cmd, proc.returncode, proc.stderr)
+    out = json.loads(proc.stdout)
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert f"/octo:{cmd}" in ctx, (cmd, ctx)
+    assert f"removed in v{entry['removed_in']}" in ctx, (cmd, ctx)
+    assert entry["replacement"] in ctx, (cmd, entry["replacement"], ctx)
+    assert f"/octo:{entry['destination']}" in ctx, (cmd, entry["destination"], ctx)
+PY_REMOVED_HOOK
+then
   test_pass
 else
-  test_fail "$unregistered compatibility command(s) are unregistered"
+  test_fail "hooks/user-prompt-submit.sh did not emit expected migration notice for removed v12 commands"
 fi
 
 test_case "Skill tiers partition all 64 registered skills (12 public, 27 backing, 25 internal)"
@@ -694,7 +707,7 @@ else
   test_fail "validate-plugin-assembly.py accepted damaged skill tiers"
 fi
 
-test_case "Phase 1 exit gate: at most 11 Claude hook entries across at most 10 events, and all 56 commands resolve"
+test_case "Phase 1 exit gate: at most 11 Claude hook entries across at most 10 events, and all 49 commands resolve"
 if jq -e '(.hooks | length) <= 10 and ([.hooks[][] | (.hooks // []) | length] | add) <= 11' \
      "$PROJECT_ROOT/hooks/claude-hooks.json" >/dev/null &&
    python3 - "$PROJECT_ROOT" <<'PY_PHASE1_GATE'
@@ -710,7 +723,7 @@ for relative in manifest["commands"]:
     path = (root / relative).resolve()
     assert path.is_relative_to(root) and path.is_file(), relative
     stems.add(Path(relative).stem)
-assert len(stems) == 56 and stems == tiered, stems ^ tiered
+assert len(stems) == 49 and stems == tiered, stems ^ tiered
 PY_PHASE1_GATE
 then
   test_pass

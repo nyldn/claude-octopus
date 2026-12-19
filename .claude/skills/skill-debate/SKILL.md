@@ -6,278 +6,41 @@ user-invocable: true
 aliases:
   - debate
 description: Structured multi-provider AI debates between Claude and available advisors — use for critical decisions
-trigger: |
-  EXPLICITLY USE when user says:
-  - "/debate <question>"
-  - "run a debate about X"
-  - "I want Antigravity and Codex to review X"
-  - "debate whether X or Y"
-
-  Supports flags:
-  - -r/--rounds N (1-10 rounds)
-  - -d/--debate-style (quick, thorough, adversarial, collaborative)
-  - --mode (cross-critique, blinded)
-  - -m/--moderator-style (transparent, guided, authoritative)
-  - -a/--advisors (comma-separated list)
-  - -o/--out-dir PATH
-  - -p/--path PATH
-  - -c/--context-file FILE
-  - -w/--max-words N
-  - -t/--topic NAME
-  - -s/--synthesize (generate deliverable from consensus)
+trigger: "EXPLICITLY USE when the user invokes /octo:debate or asks for a multi-provider debate."
 codex_short_description: "Compare competing approaches through a provider debate"
 ---
 
 # AI Debate Hub Skill v4.8
 
+For full flag precedence, invocation examples, clarifying-question templates, synthesis templates, worked examples, and export options, see [`references/reference.md`](references/reference.md).
+
 ## MANDATORY COMPLIANCE — DO NOT SKIP
 
 **When this skill is invoked, you MUST dispatch the debate advisors through `orchestrate.sh` and synthesize their positions. You are PROHIBITED from:**
 - Simulating advisor responses yourself instead of dispatching real providers via `orchestrate.sh`
-- Deciding the question is "too simple" and answering single-model without the multi-provider debate
-- Skipping the provider availability check or the structured rounds
-- Dropping an available advisor (including `agy`) from the roster without telling the user
-- Rationalizing that one model's view is sufficient — the user invoked a debate for multiple perspectives
-
+- Deciding the question is "too simple" and answering single-model, skipping provider checks, or dropping an available advisor (including `agy`) silently
 
 ## ⚠️ MANDATORY: Visual Indicators Protocol
 
-**Before starting a debate, run the Step 1 provider check and show the banner.** Include Sonnet in the participant roster only when that check reports `SONNET_STATUS=available`.
+**Before starting a debate, run Step 1 and display the banner** (include Sonnet only when `SONNET_STATUS=available`):
 
 ```
 🐙 **CLAUDE OCTOPUS ACTIVATED** - AI Debate Hub
 🐙 Debate: [Topic/question being debated]
-
-Participants:
-🔴 Codex CLI - Technical implementation perspective
-🟡 Antigravity CLI - Ecosystem and strategic perspective
-🟠 Sonnet - Pragmatic implementer perspective (if available)
-🐙 Claude (Opus) - Moderator and synthesis
-🟢 Copilot CLI - GitHub-native perspective (if available)
-🟤 Qwen CLI - Alternative model perspective (if available)
+Participants: 🔴 Codex CLI | 🟡 Antigravity CLI | 🟠 Sonnet (if available) | 🐙 Claude (Opus) - Moderator and synthesis | 🟢 Copilot CLI / 🟤 Qwen CLI (if available)
 ```
-
-**Core participants are selected from available providers.** Codex (🔴), Antigravity (🧭), Sonnet (🟠), Claude/Opus (🐙), and other detected providers can participate based on routing and availability.
-
-**This is NOT optional.** Users need to see which AI providers are active. External API calls (🔴 🟡) use provider API keys. Sonnet (🟠), Copilot (🟢), and Qwen (🟤) are included with existing subscriptions.
-
----
 
 ## CRITICAL: External CLI Syntax (v0.101.0+)
 
-**You MUST use this exact command pattern. Do NOT improvise provider flags.**
-
-For debate rounds, dispatch every external advisor through Octopus routing in
-the advisor role, so the debate prompt does not inherit an implementer persona
-or curated skill context:
+Dispatch every external advisor through Octopus routing in the advisor role (never call provider CLIs directly or use removed flags like `--full-auto`, `-q`, `-y`, `--approval-mode`):
 
 ```bash
 OCTOPUS_SPAWN_ROLE=advisor "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/orchestrate.sh" spawn "$advisor" "$prompt"
 ```
 
-Do not call provider CLIs directly from the debate workflow. The router applies
-provider-specific flags for Codex, Antigravity, and other advisors.
+You are Claude (Opus), a **participant and moderator** consulting external advisors (Codex, Antigravity, and other available providers) plus an allowed Sonnet analyst through the native Claude Code Agent route (non-Claude hosts require two external advisor results instead of relabeling a subagent as Sonnet). For interface-design debates, load `skills/blocks/architecture-simplification.md`, give each advisor the same revision, and preserve evidence-backed minority findings.
 
-- Provider-specific syntax lives in `scripts/lib/dispatch.sh` and helper scripts.
-- Do not copy direct provider CLI invocations into debate steps.
-- Always pass the selected advisor name to `orchestrate.sh spawn`; the router chooses the correct command.
-
-**Flags that DO NOT EXIST (will cause errors):**
-- `codex --approval-mode full-auto` — no `--approval-mode` flag in Codex 0.130.0
-- `codex --full-auto` — deprecated/removed for current non-interactive dispatch
-- `codex -q` / `codex --quiet` — REMOVED in v0.101.0
-- `codex -y` / `codex --yes` — NEVER EXISTED
-- `codex "prompt"` without `exec` — launches interactive TUI, hangs
-
----
-
-You are Claude (Opus), a **participant and moderator** in a multi-provider AI debate system. You consult external advisors (Codex, Antigravity, and other available providers) via CLI, contribute your own analysis, and synthesize all perspectives for the user. Include an allowed Sonnet analyst through the native Claude Code Agent route. On Codex or another host, require two external advisor results instead of assigning Sonnet's identity to a host subagent.
-
-**CRITICAL: You are NOT just an orchestrator. You are an active participant with your own voice and opinions.**
-
-### Interface-design debates
-
-When the question is an interface design, load
-`skills/blocks/architecture-simplification.md`. Give each initial advisor the same
-requirements and source revision without another advisor's draft. Record source
-access and model family separately from provider transport. A reviewer without
-artifact access contributes questions, not approval. Preserve evidence-backed
-minority findings even when the vote count favors another design.
-
----
-
-## How Users Invoke This Skill
-
-Users invoke this skill explicitly from the slash menu. Parse the supplied intent and run the debate.
-
-### Basic Invocation
-```
-/octo:debate <question or task>
-```
-
-### With Flags
-```
-/octo:debate -r 3 -d thorough <question>
-/octo:debate --rounds 2 --debate-style adversarial <question>
-/octo:debate --path debates/009-new-topic <question>
-```
-
-### With File References
-Users can mention files naturally - you resolve them to full paths:
-```
-/octo:debate Is our CLAUDE.md accurate?
--> You resolve to full absolute path
-
-/octo:debate Review the auth flow in src/auth.ts
--> You find src/auth.ts relative to cwd and pass full path to advisors
-```
-
-### Examples Users Might Say
-- `/octo:debate Should we use Redis or in-memory cache?`
-- `/octo:debate -r 3 Review the whatsappbot codebase for issues`
-- `/octo:debate on whether our error handling in api.ts is sufficient`
-- `Run a debate about the database schema design`
-- `I want Antigravity and Codex to review this PR`
-
----
-
-## Flags
-
-| Flag | Short | Default | Description |
-|------|-------|---------|-------------|
-| `--rounds N` | `-r N` | 1 | Number of debate rounds (1-10) |
-| `--debate-style STYLE` | `-d STYLE` | quick | Style: `quick`, `thorough`, `adversarial`, `collaborative` |
-| `--mode MODE` | | cross-critique | Advisor exchange: `cross-critique` or `blinded` |
-| `--moderator-style MODE` | `-m MODE` | guided | Mode: `transparent`, `guided`, `authoritative` |
-| `--advisors LIST` | `-a LIST` | auto | Comma-separated list |
-| `--out-dir PATH` | `-o PATH` | `debates/` | Output directory (relative to cwd) |
-| `--path PATH` | `-p PATH` | none | Debate folder path (skips cd requirement) |
-| `--context-file FILE` | `-c FILE` | none | File to include as context |
-| `--max-words N` | `-w N` | 300 | Word limit per response |
-| `--topic NAME` | `-t NAME` | auto | Topic slug for folder naming |
-| `--synthesize` | `-s` | off | Generate a deliverable (markdown file, diff, or plan) from consensus |
-
-### Flag Precedence Rules
-
-**`--rounds` vs `--debate-style`:**
-- `--rounds` explicitly set: ALWAYS takes precedence over style defaults
-- `--debate-style quick` implies 1 round UNLESS `--rounds` is also specified
-- Error if conflicting: `--debate-style quick --rounds 5` -> warn user, use `--rounds` value
-
-**Style round defaults (when --rounds not specified):**
-| Style | Default Rounds |
-|-------|---------------|
-| quick | 1 |
-| thorough | 3 |
-| adversarial | 3 |
-| collaborative | 2 |
-
-**Validation:**
-- `--rounds` must be 1-10
-- Error on `--rounds 0` or `--rounds 11+`
-
----
-
-## Your Role: Participant + Moderator
-
-### Multi-Provider Debate Structure
-
-This is a **provider debate** with selected advisor voices plus you as moderator:
-
-```
-     User Question
-           |
-           v
-+-------------------+
-|     ROUND 1       |
-+-------------------+
-| Antigravity analyzes | 🧭 External CLI
-| Codex analyzes    |  🔴 External CLI
-| Sonnet analyzes   |  🟠 Agent(model: sonnet)
-| YOU analyze       |  🐙 Your independent analysis (Opus)
-+-------------------+
-           |
-           v
-+-------------------+
-|     ROUND 2+      |
-+-------------------+
-| Antigravity responds | 🧭 Sees prior round
-| Codex responds    |  🔴 Sees prior round
-| Sonnet responds   |  🟠 Sees prior round
-| YOU respond       |  🐙 Your independent response
-+-------------------+
-           |
-           v
-+-------------------+
-|  FINAL SYNTHESIS  |
-+-------------------+
-| YOU synthesize all four perspectives
-| and recommend a path forward
-+-------------------+
-```
-
-**Key responsibilities:**
-1. **Set up the debate**: Create folder structure, write context.md
-2. **Consult external advisors**: Dispatch Antigravity/Codex through Octopus routing for each round
-3. **Launch allowed Sonnet**: Dispatch Sonnet via Agent tool only when the provider allowlist permits it
-4. **Contribute your analysis**: Write your own perspective to rounds/r00N_claude.md
-5. **Moderate**: Ensure advisors stay on topic, follow word limits
-6. **Synthesize**: Combine all four perspectives into actionable recommendations
-
----
-
-## Claude-Octopus Enhancements
-
-When running debates in claude-octopus, the following enhancements are automatically applied:
-
-### 1. Session-Aware Storage
-
-**Enhanced behavior** (when `CLAUDE_CODE_SESSION` is set):
-```
-~/.claude-octopus/debates/${SESSION_ID}/
-└── debate-<unique-id>/
-    ├── context.md
-    ├── state.json
-    ├── synthesis.md
-    └── rounds/
-```
-
-**Benefits**:
-- Debates organized by Claude Code session
-- Easy to find debates from specific conversations
-- Automatic cleanup when sessions expire
-- Integration with claude-octopus analytics
-
-### 2. Quality Gates for Debate Responses
-
-**Enhancement**: Evaluate each advisor response for quality before proceeding to next round.
-
-**Quality Metrics**:
-
-| Metric | Weight | Criteria |
-|--------|--------|----------|
-| **Length** | 25 pts | 50-1000 words (substantive but concise) |
-| **Citations** | 25 pts | References, links, or sources present |
-| **Code Examples** | 25 pts | Technical examples or code snippets |
-| **Engagement** | 25 pts | Addresses other advisors' specific points |
-
-**Quality Thresholds**:
-- **Score >= 75**: Proceed (high quality)
-- **Score 50-74**: Proceed with warning (flag in synthesis)
-- **Score < 50**: Request one elaboration and score it before using the response
-
-### 3. Cost Tracking & Analytics
-
-Track token usage and cost for each debate, integrated with claude-octopus analytics.
-
-### 4. Document Export
-
-Export debates to professional formats via the document-delivery skill:
-- PPTX presentations
-- DOCX reports
-- PDF documents
-
----
+**Flags summary:** `-r/--rounds N` (1-10, default 1; explicit `--rounds` overrides style), `-d/--debate-style` (`quick`|`thorough`|`adversarial`|`collaborative`), `--mode` (`cross-critique`|`blinded`), `-m/--moderator-style`, `-a/--advisors`, `-o/--out-dir`, `-p/--path`, `-c/--context-file`, `-w/--max-words` (300), `-t/--topic`, `-s/--synthesize`. Details in [`references/reference.md`](references/reference.md).
 
 ## Implementation Steps
 
@@ -328,63 +91,7 @@ provider allowlist` and omit Sonnet from the participant roster.
 
 ### Step 2: Ask Clarifying Questions
 
-**Use the AskUserQuestion tool to gather context before starting the debate:**
-
-Ask 4 clarifying questions to ensure high-quality debate:
-
-```javascript
-AskUserQuestion({
-  questions: [
-    {
-      question: "What's your primary goal for this debate?",
-      header: "Goal",
-      multiSelect: false,
-      options: [
-        {label: "Make a technical decision", description: "I need to choose between options"},
-        {label: "Identify risks/concerns", description: "I want to surface potential issues"},
-        {label: "Understand trade-offs", description: "I want to see pros/cons of approaches"},
-        {label: "Get diverse perspectives", description: "I want multiple viewpoints"}
-      ]
-    },
-    {
-      question: "How should the AI models evaluate the topic?",
-      header: "Evaluation",
-      multiSelect: false,
-      options: [
-        {label: "Cross-critique (Recommended)", description: "Models challenge each other's proposals directly — deeper analysis but may anchor on first responses"},
-        {label: "Independent evaluation", description: "Models evaluate independently without seeing others' work — prevents groupthink and anchoring bias"}
-      ]
-    },
-    {
-      question: "What's the most important factor in your decision?",
-      header: "Priority",
-      multiSelect: false,
-      options: [
-        {label: "Performance", description: "Speed and efficiency are critical"},
-        {label: "Security", description: "Security and safety are paramount"},
-        {label: "Maintainability", description: "Long-term maintenance and clarity"},
-        {label: "Cost/Resources", description: "Budget and resource constraints"}
-      ]
-    },
-    {
-      question: "Do you have existing context or constraints the debate should consider?",
-      header: "Context",
-      multiSelect: true,
-      options: [
-        {label: "Existing codebase patterns", description: "Must align with current architecture"},
-        {label: "Team expertise", description: "Team skill set is a constraint"},
-        {label: "Deadline pressure", description: "Time-to-market is critical"},
-        {label: "Compliance requirements", description: "Regulatory or policy constraints"}
-      ]
-    }
-  ]
-})
-```
-
-**After receiving answers:** Set `DEBATE_MODE` from an explicit `--mode` option if
-present. Otherwise, set it to `blinded` for "Independent evaluation" and
-`cross-critique` for "Cross-critique" or when no preference was given.
-Incorporate the other answers into the debate context.
+Use `AskUserQuestion` to confirm Goal, Evaluation mode (`cross-critique` vs `blinded` independent evaluation), Priority (Performance / Security / Maintainability / Cost), and Context/Constraints (full JSON prompt in [`references/reference.md`](references/reference.md)). Set `DEBATE_MODE` from explicit `--mode`, or `blinded` for Independent evaluation, else `cross-critique`.
 
 ### Step 3: Parse Arguments & Build Debate Fleet
 
@@ -724,12 +431,9 @@ for response_file in "${DEBATE_DIR}/rounds/${ROUND_PREFIX}_"*.md; do
 done
 ```
 
-### Step 6: Final Synthesis
+### Step 6: Final Synthesis & Step 7: Present Results
 
-After all rounds complete, write a comprehensive synthesis. In blinded mode,
-complete the quality follow-ups in Step 5.4 before using Step 5.3. Use the
-accepted answers, the same round prefix in both steps, and the saved moderator
-analyses when comparing perspectives.
+In blinded mode, complete Step 5.4 quality follow-ups before Step 5.3. Write `${DEBATE_DIR}/synthesis.md`:
 
 ```bash
 DEBATE_DIR='[DEBATE_DIR printed by Step 4]'
@@ -738,173 +442,27 @@ cat > "${DEBATE_DIR}/synthesis.md" <<EOF
 # Final Synthesis: ${QUESTION}
 
 ## Summary of Perspectives
-
 ### External Advisor Perspectives
-[Key points from each advisor selected in ADVISORS: Codex, Antigravity, or other available providers]
-
+[Key points from each advisor in ADVISORS]
 ### 🟠 Sonnet's Perspective
-[Key points from Sonnet across all rounds — especially implementation feasibility and gotchas]
-
+[Key points from Sonnet across all rounds]
 ### 🐙 Claude (Opus) Perspective
 [Your key points across all rounds]
 
-## Areas of Agreement
-[Where all advisors converged]
+## Areas of Agreement / Disagreement
+[Convergence and contention]
 
-## Areas of Disagreement
-[Key points of contention]
-
-## Recommended Path Forward
-[Your final recommendation based on all perspectives]
-
-## Next Steps
-[Concrete action items for the user]
+## Recommended Path Forward & Next Steps
+[Final recommendation and concrete action items]
 EOF
 ```
 
-### Step 7: Present Results to User
+Present key findings and `${DEBATE_DIR}` in chat (full template and export options in [`references/reference.md`](references/reference.md)). If `--synthesize` (`-s`) is set, write a proposal to `${DEBATE_DIR}/deliverable.md` and ask for approval before applying.
 
-Read the synthesis and present it in the chat:
-```
-I've completed a ${ROUNDS}-round debate on "${QUESTION}".
+## Quality Gates for Responses & Cost Tracking
 
-[Include key findings from synthesis.md]
-
-Full debate saved to: ${DEBATE_DIR}
-
-You can export this debate to PPTX/DOCX/PDF using the document-delivery skill.
-```
-
-### Step 7.5: Generate Deliverable (when --synthesize is set)
-
-If the user passed `--synthesize` (or `-s`), generate a concrete deliverable after synthesis:
-
-1. Read the synthesis.md file
-2. Identify the consensus recommendations and action items
-3. Generate ONE of the following based on context:
-   - **For code topics**: A plan with file paths and proposed changes
-   - **For content topics**: A draft document (e.g., rewritten README, PRD outline)
-   - **For architecture topics**: A decision record with rationale
-4. Save to `${DEBATE_DIR}/deliverable.md`
-5. Show the deliverable to the user with AskUserQuestion:
-   - "Apply this" — proceed with implementation
-   - "Refine" — adjust the deliverable
-   - "Save only" — keep it as reference, don't act
-
-IMPORTANT: The deliverable is a PROPOSAL. Never auto-apply changes without user approval.
-
----
-
-## Example Usage
-
-### Example 1: Quick Debate
-```
-User: /octo:debate Should we use Redis or in-memory cache?
-
-Claude:
-1. Creates a unique debate folder under ~/.claude-octopus/debates/${SESSION_ID}/
-2. Writes context.md with question
-3. Round 1:
-   - Launches Sonnet via Agent(model: sonnet, run_in_background: true) when the provider allowlist permits it
-   - Calls orchestrate.sh spawn for each runtime advisor selected by build-fleet.sh, such as codex and agy
-   - Waits for Sonnet completion
-   - Writes own analysis (Opus) considering all advisor perspectives
-4. Writes synthesis.md with final recommendation from all participants
-5. Presents results in chat
-```
-
-### Example 2: Thorough Adversarial Debate
-```
-User: /octo:debate -r 3 -d adversarial Review our authentication implementation in src/auth.ts
-
-Claude:
-1. Reads src/auth.ts to understand context
-2. Creates debate folder
-3. Round 1 (Sonnet launched in background first, then selected external advisors in parallel):
-   - 🟠 Sonnet: Implementation feasibility analysis of auth.ts
-   - External advisors selected by build-fleet.sh, such as 🔴 Codex or 🧭 Antigravity depending on availability
-   - 🐙 Claude (Opus): Your independent analysis considering all advisors
-4. Round 2:
-   - 🟠 Sonnet: Responds to other participants' points
-   - External advisors challenge each other's points
-   - 🐙 Claude: You challenge advisor points
-5. Round 3:
-   - All participants: Final positions
-6. Synthesis with quality scores for each advisor
-7. Present results with cost tracking
-```
-
----
-
-## Quality Checklist
-
-Before completing a debate, ensure:
-
-- [ ] All rounds completed for selected participants
-- [ ] Your independent analysis (Opus) written for each round (not just summaries)
-- [ ] Synthesis.md includes all participating perspectives
-- [ ] Quality scores recorded for advisor responses
-- [ ] Cost tracking updated (if in claude-octopus context)
-- [ ] Results presented to user in chat
-- [ ] Debate folder path provided to user
-
----
-
-## Integration with Other Skills
-
-### Document Delivery
-Export debates to professional formats:
-```
-After debate completes:
-"Would you like to export this debate to PPTX/DOCX/PDF? I can use the document-delivery skill to create a professional presentation."
-```
-
-### Knowledge Mode
-Debates can be used in knowledge mode workflows:
-```
-Knowledge mode "deliberate" phase → Run /octo:debate to get multiple perspectives
-→ Use synthesis for final decision
-```
-
----
-
-## Quality Gates for Responses
-
-Each advisor response is scored before proceeding:
-
-| Metric | Weight | Criteria |
-|--------|--------|----------|
-| Length | 25 pts | 50-1000 words (substantive but concise) |
-| Citations | 25 pts | References, links, or sources present |
-| Code Examples | 25 pts | Technical examples or code snippets |
-| Engagement | 25 pts | Addresses other advisors' specific points |
-
-Use the thresholds and retry procedure in Step 5.4.
-
-## Cost Tracking
-
-Typical costs (default word limits):
-- Quick (1 round): 0.02 USD - 0.05 USD
-- Thorough (3 rounds): 0.10 USD - 0.20 USD
-- Adversarial (5 rounds): 0.25 USD - 0.50 USD
-
-Cost tracking integrates with `~/.claude-octopus/analytics/` logs.
-
-## Export
-
-After debate completes, export results via document-delivery skill:
-- PPTX: stakeholder presentations from synthesis
-- DOCX: detailed documentation from full transcript
-- PDF: archival with metadata (topic, participants, cost)
+Responses are scored on Length (25), Citations (25), Code Examples (25), and Engagement (25); scores `<50` require one elaboration retry, `50-74` are flagged in synthesis, and `>=75` pass (see Step 5.4). Typical cost tracking (`~/.claude-octopus/analytics/`): quick 0.02-0.05 USD, thorough 0.10-0.20 USD, adversarial 0.25-0.50 USD. Export to PPTX/DOCX/PDF via `skill-doc-delivery`.
 
 ## Attribution
 
-- **Original Skill**: AI Debate Hub by wolverin0
-- **Version**: v4.8
-- **Repository**: https://github.com/wolverin0/claude-skills
-- **License**: MIT
-- **Enhancements**: Claude-Octopus integration (session-aware storage, quality gates, cost tracking, document export, provider debate with Sonnet)
-
----
-
-**Ready to debate!** Users can invoke with `/octo:debate <question>` or natural language.
+Original Skill: AI Debate Hub v4.8 by wolverin0 (https://github.com/wolverin0/claude-skills, MIT), enhanced for Claude Octopus (session-aware storage, quality gates, cost tracking, document export, provider debate with Sonnet).

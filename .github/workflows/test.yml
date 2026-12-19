@@ -495,7 +495,7 @@ jobs:
 
       - name: Run Node runtime unit tests on native Windows
         shell: pwsh
-        run: node --test tests/unit/test-runtime-core.test.mjs tests/unit/test-runtime-phase4.test.mjs
+        run: node --test tests/unit/test-runtime-core.test.mjs tests/unit/test-runtime-phase4.test.mjs tests/unit/test-wave3-map-bench-prgate.test.mjs tests/unit/test-wave3-surface-setup.test.mjs tests/unit/test-wave3-brand-install-docs.test.mjs
 
       - name: Smoke test native Windows launcher
         shell: pwsh

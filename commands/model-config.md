@@ -420,8 +420,8 @@ Apply the selection with the shared helper:
 ```
 
 The helper persists the selection in `providers.json`. Do not edit the user's
-shell profile. Mention the matching quick command: `/octo:budget-mode`,
-`/octo:standard-mode`, or `/octo:premium-mode`.
+shell profile. Use `/octo:model-config cost-mode budget|standard|premium` to
+switch cost modes directly.
 
 To configure which model or capability a provider uses in a tier:
 

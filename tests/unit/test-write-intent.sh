@@ -109,29 +109,28 @@ test_principle_has_idempotence_section() {
 }
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# /octo:dev carries the idempotence guard
+# /octo:dev retired in v12 (replaced by /octo:km off)
 # ═══════════════════════════════════════════════════════════════════════════════
 
 test_dev_checks_existing_state_first() {
-    test_case "/octo:dev instructions check current state before writing"
-    local content
-    content=$(<"$PROJECT_ROOT/commands/dev.md")
-    # Must mention both: "does NOT exist → show confirmation only" AND "already in Dev Work Mode"
-    if grep -qi "do not create the file\|Do not rewrite the file" <<< "$content"; then
+    test_case "retired dev.md is removed and mapped to /octo:km off"
+    if [[ ! -e "$PROJECT_ROOT/commands/dev.md" ]] &&
+       jq -e '.removed_in_v12.dev.destination == "km" and .removed_in_v12.dev.replacement == "/octo:km off"' "$PROJECT_ROOT/config/command-compatibility.json" >/dev/null; then
         test_pass
     else
-        test_fail "dev.md does not instruct 'do not create/rewrite' when already in target mode"
+        test_fail "dev.md should be retired in v12 and mapped to /octo:km off"
     fi
 }
 
 test_dev_references_write_intent_principle() {
-    test_case "/octo:dev cross-references the write-intent principle"
+    test_case "replacement /octo:km documents Dev Work mode and write-intent principle"
     local content
-    content=$(<"$PROJECT_ROOT/commands/dev.md")
-    if grep -q 'write-intent\.md\|write-intent-principle' <<< "$content"; then
+    content=$(<"$PROJECT_ROOT/commands/km.md")
+    if grep -q 'write-intent\.md\|write-intent-principle' <<< "$content" &&
+       grep -qi 'Dev Work' <<< "$content"; then
         test_pass
     else
-        test_fail "dev.md does not reference agents/principles/write-intent.md"
+        test_fail "km.md does not reference write-intent.md and Dev Work mode"
     fi
 }
 

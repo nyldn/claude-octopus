@@ -187,3 +187,12 @@ codex-skills/*	tests/unit/test-native-skill-registration.sh tests/unit/test-code
 scripts/validate-plugin-assembly.py	tests/unit/test-user-config-secrets.test.mjs
 commands/model-config.md	tests/unit/test-user-config-secrets.test.mjs
 .cursor-plugin/commands/octo-model-config.md	tests/unit/test-user-config-secrets.test.mjs
+runtime/lib/map.mjs	tests/unit/test-wave3-map-bench-prgate.test.mjs tests/unit/test-wave3-consensus.sh
+runtime/setup.mjs	tests/unit/test-wave3-surface-setup.test.mjs tests/unit/test-runtime-core.test.mjs
+runtime/install.mjs	tests/unit/test-wave3-brand-install-docs.test.mjs tests/unit/test-runtime-core.test.mjs
+scripts/lib/consensus.sh	tests/unit/test-wave3-consensus.sh
+scripts/lib/repo-map.sh	tests/unit/test-wave3-consensus.sh tests/unit/test-wave3-map-bench-prgate.test.mjs
+benchmarks/*	tests/unit/test-wave3-map-bench-prgate.test.mjs
+.github/actions/octo-pr-gate/*	tests/unit/test-wave3-map-bench-prgate.test.mjs
+scripts/helpers/octo-pr-gate.mjs	tests/unit/test-wave3-map-bench-prgate.test.mjs
+i18n/*	tests/unit/test-wave3-brand-install-docs.test.mjs

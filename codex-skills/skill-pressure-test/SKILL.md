@@ -1,6 +1,8 @@
 ---
 name: skill-pressure-test
 description: "Interrogate a plan, decision, or design one question at a time until it holds — use to stress-test your own thinking before committing to it"
+metadata:
+  short-description: "Challenge a plan through focused questions and trade-offs"
 disable-model-invocation: true
 ---
 

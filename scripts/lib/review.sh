@@ -4,6 +4,8 @@ source "${_agent_spec_lib_dir}/agent-spec.sh" 2>/dev/null || true
 source "${_agent_spec_lib_dir}/provider-allowlist.sh" 2>/dev/null || true
 source "${_agent_spec_lib_dir}/pid-ledger.sh" 2>/dev/null || true
 source "${_agent_spec_lib_dir}/secure.sh" 2>/dev/null || true
+source "${_agent_spec_lib_dir}/consensus.sh" 2>/dev/null || true
+source "${_agent_spec_lib_dir}/repo-map.sh" 2>/dev/null || true
 source "${_agent_spec_lib_dir}/result-file.sh"
 # Claude Octopus — Code Review Pipeline
 # Extracted from orchestrate.sh
@@ -2166,6 +2168,15 @@ ${fenced_review_rules}"
         return 1
     fi
 
+    # Optional structural repo map focused on filtered target diff paths (disable with OCTOPUS_REPO_MAP=0).
+    local repo_map_context=""
+    if declare -F octo_repo_map_context_for_prompt >/dev/null 2>&1; then
+        local repo_map_root repo_map_focus
+        repo_map_root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+        repo_map_focus=$(printf '%s\n' "$diff_content" | review_extract_diff_focus_paths "${REVIEW_SKIP_PATTERNS:-}" 2>/dev/null || true)
+        repo_map_context=$(octo_repo_map_context_for_prompt "$repo_map_root" "${OCTOPUS_REPO_MAP_BUDGET:-1200}" "$repo_map_focus" "0" 2>/dev/null || true)
+    fi
+
     # ── Round-aware PR review state (#322) ───────────────────────────────────
     # OCTOPUS_PR_HISTORY=0 disables all local history read/write.
     local review_pr_number="" review_repo="" review_host="github.com" review_head_sha=""
@@ -2285,6 +2296,7 @@ ${review_context}
 ${review_contract_context}
 ${review_history_context}
 ${graphify_context}
+${repo_map_context}
 
 Focus areas for this review: ${focus}
 Provenance: ${provenance}
@@ -2440,6 +2452,8 @@ ${round1_prompts[$retry_idx]}"
     # findings array. Some providers echo the full prompt before the final JSON;
     # a strict jq of the whole ## Output block silently loses those findings.
     local all_findings="[]"
+    local round1_provider_attribution="[]"
+    local round1_fleet_providers="" round1_ok_providers=""
     local idx=0
     local round1_partial_count=0
     local round1_parse_miss_count=0
@@ -2447,6 +2461,7 @@ ${round1_prompts[$retry_idx]}"
         local atype="${round1_agent_types[$idx]}"
         local provider_key
         provider_key="$(review_provider_key_from_agent_type "$atype")"
+        round1_fleet_providers="${round1_fleet_providers} ${provider_key}"
         if [[ ! -f "$f" ]]; then
             ((round1_partial_count++)) || true
             review_append_provider_status "$provider_status_file" "$atype" "${round1_roles[$idx]}" fallback "Round 1 agent missing result"
@@ -2487,10 +2502,18 @@ ${round1_prompts[$retry_idx]}"
         elif [[ "$seat_parse_ok" != true ]]; then
             review_append_provider_status "$provider_status_file" "$atype" "${round1_roles[$idx]}" fallback "Round 1 answered, but no findings JSON parsed"
         else
+            round1_ok_providers="${round1_ok_providers} ${provider_key}"
+            round1_provider_attribution=$(printf '%s\n%s' "$round1_provider_attribution" "$agent_findings" | jq -sc --arg p "$provider_key" '.[0] + [{provider:$p, findings:(.[1] // [])}]' 2>/dev/null || echo "$round1_provider_attribution")
             review_append_provider_status "$provider_status_file" "$atype" "${round1_roles[$idx]}" ok "Round 1 completed"
         fi
         ((idx++)) || true
     done
+
+    local r1_fleet_provider_count r1_ok_provider_count
+    r1_fleet_provider_count=$(printf '%s' "$round1_fleet_providers" | tr ' ' '\n' | sed '/^$/d' | sort -u | wc -l | tr -d '[:space:]')
+    r1_ok_provider_count=$(printf '%s' "$round1_ok_providers" | tr ' ' '\n' | sed '/^$/d' | sort -u | wc -l | tr -d '[:space:]')
+    [[ -z "$r1_fleet_provider_count" ]] && r1_fleet_provider_count=0
+    [[ -z "$r1_ok_provider_count" ]] && r1_ok_provider_count=0
 
     local round1_findings_file="${results_dir}/review-round1-findings-${timestamp}.json"
     local round1_warning=""
@@ -2514,7 +2537,10 @@ ${round1_prompts[$retry_idx]}"
     done
     if [[ $_r1_failed -ge $_r1_total ]] && [[ $_r1_total -gt 0 ]]; then
         log ERROR "review_run: ALL Round 1 providers failed ($_r1_failed/$_r1_total). Review output is unreliable."
-        echo "{\"findings\":[],\"warning\":\"All $_r1_total review providers failed. No code was actually reviewed. Run octopus doctor to diagnose provider issues.\"}" > "$findings_file"
+        local _r1_fail_consensus
+        _r1_fail_consensus="$(review_consensus_summary_json 0 "$r1_fleet_provider_count" 0)"
+        jq -cn --arg warning "All $_r1_total review providers failed. No code was actually reviewed. Run octopus doctor to diagnose provider issues." --argjson consensus "$_r1_fail_consensus" '{findings:[], warning:$warning, consensus:$consensus}' > "$findings_file"
+        review_write_latest_pointer "$_r1_fail_consensus" "review-${timestamp}" "$findings_file"
         if [[ -n "$proof_dir" ]]; then
             octo_proof_artifact "$proof_dir" "review-findings" "$findings_file" "all providers failed"
             octo_proof_claim "$proof_dir" "Code was reviewed by at least one provider" "contradicted" "$findings_file"
@@ -2714,8 +2740,16 @@ Return ONLY JSON: {\"findings\": [...ranked, unchanged findings...]}"
 
     fi
 
+    # Attach formal multi-model consensus summary across normal, empty, and degraded paths
+    local _review_consensus_json
+    _review_consensus_json="$(review_compute_consensus_json "$final_json" "$round1_provider_attribution" "$r1_fleet_provider_count" "$r1_ok_provider_count")"
+    if [[ -n "$_review_consensus_json" ]]; then
+        final_json=$(printf '%s' "$final_json" | jq -c --argjson consensus "$_review_consensus_json" '. + {consensus:$consensus}' 2>/dev/null || printf '%s' "$final_json")
+    fi
+
     # Write findings file
     printf '%s\n' "$final_json" > "$findings_file" || return 1
+    review_write_latest_pointer "$_review_consensus_json" "review-${timestamp}" "$findings_file"
     log INFO "review_run: findings saved to $findings_file"
 
     # #498: emit a synthesis lifecycle event when Round 3 synthesis succeeds.
@@ -3061,6 +3095,70 @@ render_terminal_report() {
     done
 }
 
+review_consensus_summary_json() {
+    local agreeing="${1:-0}" total="${2:-0}" max_confidence="${3:-0}" threshold_pct="${4:-${OCTOPUS_CONSENSUS_THRESHOLD_PCT:-75}}"
+    if declare -F octo_consensus_format_json >/dev/null 2>&1; then
+        octo_consensus_format_json "$agreeing" "$total" "$max_confidence" "$threshold_pct"
+    else
+        printf '{"level":"unverified","consensus_level":"unverified","agreeing":0,"total":0,"agreement_ratio":0.0000,"max_confidence":0.0000,"consensus_score":0.0000,"threshold_pct":75,"gate_passed":false}\n'
+    fi
+}
+
+review_extract_diff_focus_paths() {
+    local skip_patterns="${1:-${REVIEW_SKIP_PATTERNS:-}}" helper="${_agent_spec_lib_dir}/../helpers/review-diff-filter.py"
+    if command -v python3 >/dev/null 2>&1 && [[ -f "$helper" ]]; then
+        python3 -c '
+import fnmatch, importlib.util, re, sys
+spec = importlib.util.spec_from_file_location("rdf", sys.argv[1]); mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+pats, seen, out = [l.strip().strip("`") for l in sys.argv[2].splitlines() if l.strip()], set(), []
+def add(p):
+    if p and p != "/dev/null" and not any(fnmatch.fnmatchcase(p, g + "*" if g.endswith("/") else g) for g in pats) and p not in seen and len(out) < 50: seen.add(p); out.append(p)
+for blk in re.split(rb"(?m)(?=^diff --git )", sys.stdin.buffer.read()):
+    if blk.startswith(b"diff --git "):
+        if not re.search(rb"(?m)^\+\+\+ /dev/null(?:\t|\r|$)", blk): add(mod.block_path(blk))
+    else: [add((lambda p: p[2:] if p.startswith("b/") else p)(mod.git_path(ln[4:].split(b"\t", 1)[0]))) for ln in blk.splitlines() if ln.startswith(b"+++ ")]
+sys.stdout.write(",".join(out))' "$helper" "$skip_patterns"
+    else awk '/^\+\+\+ b\// { sub(/\t.*/, ""); p=substr($0, 7); if (p != "" && p != "/dev/null" && !seen[p]++) { out=(out ? out "," : "") p; if (++n >= 50) exit } } END { printf "%s", out }'; fi
+}
+
+review_write_latest_pointer() {
+    local consensus_json="$1" run_id="${2:-review}" findings_path="${3:-}"
+    local ws="${CLAUDE_PLUGIN_DATA:-${CLAUDE_OCTOPUS_WORKSPACE:-${WORKSPACE_DIR:-${HOME}/.claude-octopus}}}"
+    [[ -n "$consensus_json" && -n "$ws" ]] || return 0
+    mkdir -p "$ws" 2>/dev/null || return 0
+    local tmp="${ws}/.review-latest.${BASHPID:-$$}.tmp" sid="${CLAUDE_CODE_SESSION_ID:-${CLAUDE_SESSION_ID:-}}"
+    if jq -n --arg sid "$sid" --arg rid "$run_id" --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg fp "$findings_path" --argjson c "$consensus_json" \
+        '{session_id:(if $sid == "" then null else $sid end), run_id:$rid, generated_at:$ts, source:"review", findings_path:$fp, consensus:$c}' > "$tmp" 2>/dev/null; then
+        mv -f "$tmp" "${ws}/review-latest.json" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
+    else rm -f "$tmp" 2>/dev/null || true; fi
+}
+
+review_compute_consensus_json() {
+    local final_json="$1" attribution_json="${2:-[]}" fleet_providers="${3:-0}" ok_providers="${4:-0}" thr="${5:-${OCTOPUS_CONSENSUS_THRESHOLD_PCT:-75}}"
+    [[ "$fleet_providers" =~ ^[0-9]+$ ]] || fleet_providers=0; [[ "$ok_providers" =~ ^[0-9]+$ ]] || ok_providers=0; [[ "$thr" =~ ^[0-9]+([.][0-9]+)?$ ]] || thr=75
+    local total="$fleet_providers" out
+    [[ "$ok_providers" -gt "$total" ]] && total="$ok_providers"
+    if out=$(printf '%s\n%s\n' "$final_json" "$attribution_json" | jq -sc --argjson ok "$ok_providers" --argjson tot "$total" --argjson thr "$thr" '
+        def nf: ((.file // "") | tostring | gsub("\\\\"; "/") | sub("^\\./"; ""));
+        def nb: ((if .line == null then 1 else (.line | tonumber) end) | if . < 1 then 1 else . end | . / 5 | floor);
+        def nc: ((.category // "general") | tostring | ascii_downcase | gsub("^\\s+|\\s+$"; "") | if . == "" then "general" else . end);
+        def np: ((.provider // "") | tostring | ascii_downcase | gsub("^\\s+|\\s+$"; ""));
+        def r4: (((. * 10000) + 0.5) | floor) / 10000;
+        def emit($ag; $ar; $mc): (if $tot < 2 then "unverified" elif ($ar >= 0.5 - 1e-12) then "confirmed" else "needs-verification" end) as $lv |
+            {agreeing:$ag, total:$tot, agreement_ratio:($ar | r4), level:$lv, consensus_level:$lv, max_confidence:($mc | r4), consensus_score:(($ar * $mc) | r4), threshold_pct:$thr, gate_passed:(($tot > 0) and (($ar * 100) >= ($thr - 1e-12)))};
+        if (.[0] | type) != "object" or (.[1] | type) != "array" then error("invalid") else . end |
+        (.[0].findings // []) as $f | (.[1] // []) as $attr |
+        if ($f | length) == 0 then
+            (if $ok > $tot then $tot else $ok end) as $ag | emit($ag; (if $tot > 0 then ($ag / $tot) else 0 end); (if $ok > 0 then 1 else 0 end))
+        else
+            ([$f | group_by([nf, nb, nc])[] | (.[0] | [nf, nb, nc]) as $k |
+                ([ $attr[] | select(any(.findings[]?; [nf, nb, nc] == $k)) | np | select(length > 0) ] | unique | length) as $raw |
+                (if $raw > $tot then $tot elif $raw < 1 and $ok > 0 then 1 else $raw end) as $c | {c:$c, r:(if $tot > 0 then ($c / $tot) else 0 end)}]) as $gs |
+            emit(((($gs | map(.c) | add) / ($gs | length) + 0.5) | floor); (($gs | map(.r) | add) / ($gs | length)); ([$f[] | (if .confidence == null then 0.5 else (.confidence | tonumber) end | if . < 0 then 0 elif . > 1 then 1 else . end)] | max // 0.5))
+        end' 2>/dev/null) && [[ -n "$out" ]]; then printf '%s\n' "$out"
+    else printf '{"level":"unverified","consensus_level":"unverified","agreement_ratio":0,"consensus_score":0,"agreeing":0,"total":0,"max_confidence":0,"threshold_pct":75,"gate_passed":false}\n'; fi
+}
+
 # render_review_summary: short markdown summary for PR-level comment
 render_review_summary() {
     local findings_file="$1"
@@ -3084,6 +3182,13 @@ render_review_summary() {
     echo "| Nit | $nit_count |"
     echo "| Pre-existing | $preexisting_count |"
     echo ""
+    local consensus_level agreement_ratio
+    consensus_level=$(printf '%s' "$findings_json" | jq -r '.consensus.consensus_level // empty' 2>/dev/null || true)
+    agreement_ratio=$(printf '%s' "$findings_json" | jq -r '.consensus.agreement_ratio // empty' 2>/dev/null || true)
+    if [[ -n "$consensus_level" && -n "$agreement_ratio" ]]; then
+        echo "Consensus: \`${consensus_level}\` (agreement_ratio=${agreement_ratio})"
+        echo ""
+    fi
     review_render_debate_exclusions "$findings_json"
     echo "_Reviewed by Codex + Antigravity + Claude + Perplexity fleet_"
     echo "_See inline comments for details_"

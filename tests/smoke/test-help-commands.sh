@@ -149,157 +149,98 @@ set -m
 export OCTO_C9_GROUP_TAG="$group_tag"
 prepare_group costs-command || exit 1
 set +uo pipefail
-# Static analysis tests for the /octo:costs command
-# Validates: file existence, frontmatter, plugin.json registration, content correctness
+# Static analysis tests for /octo:usage (replaces retired /octo:costs in v12)
+# Validates: retired costs.md removal, usage.md frontmatter, registration, and --view costs support
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
 
-test_suite "Costs Command (/octo:costs)"
+test_suite "Usage & Retired Costs Command (/octo:usage)"
 
 COSTS_CMD="$PROJECT_ROOT/commands/costs.md"
+USAGE_CMD="$PROJECT_ROOT/commands/usage.md"
 PLUGIN_JSON="$PROJECT_ROOT/.claude-plugin/plugin.json"
+COMPAT_JSON="$PROJECT_ROOT/config/command-compatibility.json"
 
-# ── File existence ───────────────────────────────────────────────────
+# ── Retired costs.md check ──────────────────────────────────────────
 
-test_costs_file_exists() {
-    test_case "costs.md command file exists"
-    if [[ -f "$COSTS_CMD" ]]; then
+test_costs_retired_in_v12() {
+    test_case "retired costs.md is removed and mapped in command-compatibility.json"
+    if [[ ! -e "$COSTS_CMD" ]] &&
+       ! grep -Fq 'commands/costs.md' "$PLUGIN_JSON" &&
+       jq -e '.removed_in_v12.costs.destination == "usage" and .removed_in_v12.costs.replacement == "/octo:usage --view costs"' "$COMPAT_JSON" >/dev/null; then
         test_pass
     else
-        test_fail "costs.md not found at $COSTS_CMD"
+        test_fail "costs.md must be removed and mapped to /octo:usage --view costs in removed_in_v12"
     fi
 }
 
-# ── Frontmatter validation ──────────────────────────────────────────
+# ── Usage command validation ────────────────────────────────────────
 
-test_costs_has_frontmatter() {
-    test_case "costs.md has valid YAML frontmatter"
+test_usage_file_exists() {
+    test_case "usage.md command file exists"
+    if [[ -f "$USAGE_CMD" ]]; then
+        test_pass
+    else
+        test_fail "usage.md not found at $USAGE_CMD"
+    fi
+}
+
+test_usage_has_frontmatter() {
+    test_case "usage.md has valid YAML frontmatter"
     local first_line
-    first_line=$(head -1 "$COSTS_CMD")
+    first_line=$(head -1 "$USAGE_CMD")
     if [[ "$first_line" == "---" ]]; then
         test_pass
     else
-        test_fail "costs.md does not start with YAML frontmatter delimiter"
+        test_fail "usage.md does not start with YAML frontmatter delimiter"
     fi
 }
 
-test_costs_frontmatter_command_field() {
-    test_case "frontmatter contains command: costs"
-    if grep -c '^command: costs' "$COSTS_CMD" >/dev/null 2>&1; then
+test_usage_frontmatter_command_field() {
+    test_case "frontmatter contains command: usage"
+    if grep -c '^command: usage' "$USAGE_CMD" >/dev/null 2>&1; then
         test_pass
     else
-        test_fail "frontmatter missing 'command: costs'"
+        test_fail "frontmatter missing 'command: usage'"
     fi
 }
 
-test_costs_frontmatter_description() {
+test_usage_frontmatter_description() {
     test_case "frontmatter contains description field"
-    if grep -c '^description:' "$COSTS_CMD" >/dev/null 2>&1; then
+    if grep -c '^description:' "$USAGE_CMD" >/dev/null 2>&1; then
         test_pass
     else
         test_fail "frontmatter missing description"
     fi
 }
 
-# ── Plugin.json registration ────────────────────────────────────────
-
-test_costs_registered_in_plugin_json() {
-    test_case "costs.md is registered in plugin.json commands array"
-    if grep -c 'commands/costs.md' "$PLUGIN_JSON" >/dev/null 2>&1; then
+test_usage_registered_in_plugin_json() {
+    test_case "usage.md is registered in plugin.json commands array"
+    if grep -c 'commands/usage.md' "$PLUGIN_JSON" >/dev/null 2>&1; then
         test_pass
     else
-        test_fail "costs.md not found in plugin.json commands array"
+        test_fail "usage.md not found in plugin.json commands array"
     fi
 }
 
-# ── Content validation ──────────────────────────────────────────────
-
-test_costs_uses_deterministic_helper() {
-    test_case "delegates cost calculation to usage-report.sh"
-    if grep -Fq 'scripts/helpers/usage-report.sh' "$COSTS_CMD" &&
-       grep -Fq -- '--view costs' "$COSTS_CMD" &&
-       ! grep -Eq 'STEP 2: Parse|Per-Query Estimate|calculated from the Cost Reference' "$COSTS_CMD"; then
+test_usage_uses_deterministic_helper() {
+    test_case "delegates cost calculation to usage-report.sh with --view costs"
+    if grep -Fq 'scripts/helpers/usage-report.sh' "$USAGE_CMD" &&
+       grep -Fq -- '--view costs' "$USAGE_CMD" &&
+       grep -Fq -- '--format json' "$USAGE_CMD"; then
         test_pass
     else
-        test_fail "costs.md must delegate to usage-report.sh --view costs without model-side math"
+        test_fail "usage.md must delegate to usage-report.sh with --view costs and --format json"
     fi
 }
 
-test_costs_selects_one_output_format() {
-    test_case "table and JSON formats share one mutually exclusive helper invocation"
-    local invocation_count
-    invocation_count="$(grep -Fc '"$helper" --view costs --format "$format"' "$COSTS_CMD" || true)"
-    if [[ "$invocation_count" -eq 1 ]] &&
-       grep -Fq 'format="table"' "$COSTS_CMD" &&
-       grep -Fq 'format="json"' "$COSTS_CMD" &&
-       grep -Fq 'case " $ARGUMENTS " in' "$COSTS_CMD" &&
-       ! grep -Fq '${ARGUMENTS' "$COSTS_CMD" &&
-       grep -Fq 'For JSON, emit only the helper output' "$COSTS_CMD"; then
-        test_pass
-    else
-        test_fail "costs must select one format before invoking the helper, with banner-free JSON"
-    fi
-}
-
-test_costs_rendered_arguments_select_format() {
-    test_case "rendered command arguments select table and JSON behavior"
-    local runtime_root command_script table_script json_script table_output json_output
-    runtime_root="$TEST_TMP_DIR/costs-runtime"
-    mkdir -p "$runtime_root/scripts/helpers"
-    cat > "$runtime_root/scripts/helpers/usage-report.sh" <<'HELPER'
-#!/usr/bin/env bash
-printf '%s\n' "$*"
-HELPER
-    chmod +x "$runtime_root/scripts/helpers/usage-report.sh"
-    command_script="$(awk '/^```bash$/{capture=1; next} capture && /^```$/{exit} capture{print}' "$COSTS_CMD")"
-    table_script="$(sed 's/\$ARGUMENTS//g' <<<"$command_script")"
-    json_script="$(sed 's/\$ARGUMENTS/--format json/g' <<<"$command_script")"
-    table_output="$(CLAUDE_PLUGIN_ROOT="$runtime_root" bash -c "$table_script")"
-    json_output="$(CLAUDE_PLUGIN_ROOT="$runtime_root" bash -c "$json_script")"
-    if [[ "$table_output" == "--view costs --format table" ]] &&
-       [[ "$json_output" == "--view costs --format json" ]]; then
-        test_pass
-    else
-        test_fail "rendered formats diverged: table=$table_output json=$json_output"
-    fi
-}
-
-test_costs_mentions_session_view() {
-    test_case "mentions session-level view"
-    if grep -ci 'session' "$COSTS_CMD" >/dev/null 2>&1; then
-        test_pass
-    else
-        test_fail "no mention of session view"
-    fi
-}
-
-test_costs_mentions_compatibility_destination() {
-    test_case "identifies /octo:usage as the canonical destination"
-    if grep -Fq '/octo:usage' "$COSTS_CMD"; then
-        test_pass
-    else
-        test_fail "costs compatibility command must name /octo:usage"
-    fi
-}
-
-test_costs_has_workflow_breakdown() {
-    test_case "contains workflow breakdown section"
-    if grep -Ec 'Workflow.*Breakdown|Per-Workflow|workflow.*breakdown' "$COSTS_CMD" >/dev/null 2>&1; then
-        test_pass
-    else
-        test_fail "no workflow breakdown section found"
-    fi
-}
-
-# ── Attribution check ───────────────────────────────────────────────
-
-test_costs_no_attribution_references() {
+test_usage_no_attribution_references() {
     test_case "no attribution references to source repos"
     local content
-    content=$(<"$COSTS_CMD")
+    content=$(<"$USAGE_CMD")
     local violations=0
     for term in "gsd-2" "strategic-audit" "get-shit-done"; do
         if echo "$content" | grep -ci "$term" >/dev/null 2>&1; then
@@ -316,18 +257,14 @@ test_costs_no_attribution_references() {
 
 # ── Run all tests ───────────────────────────────────────────────────
 
-test_costs_file_exists
-test_costs_has_frontmatter
-test_costs_frontmatter_command_field
-test_costs_frontmatter_description
-test_costs_registered_in_plugin_json
-test_costs_uses_deterministic_helper
-test_costs_selects_one_output_format
-test_costs_rendered_arguments_select_format
-test_costs_mentions_session_view
-test_costs_mentions_compatibility_destination
-test_costs_has_workflow_breakdown
-test_costs_no_attribution_references
+test_costs_retired_in_v12
+test_usage_file_exists
+test_usage_has_frontmatter
+test_usage_frontmatter_command_field
+test_usage_frontmatter_description
+test_usage_registered_in_plugin_json
+test_usage_uses_deterministic_helper
+test_usage_no_attribution_references
 
 test_summary
 ) </dev/null &

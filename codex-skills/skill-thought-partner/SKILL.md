@@ -1,6 +1,8 @@
 ---
 name: skill-thought-partner
 description: "Brainstorm creatively with pattern spotting and paradox hunting — use for ideation and exploration"
+metadata:
+  short-description: "Explore an idea through questions and alternative framings"
 disable-model-invocation: true
 ---
 

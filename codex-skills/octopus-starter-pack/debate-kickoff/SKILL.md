@@ -1,6 +1,8 @@
 ---
 name: debate-kickoff
 description: "Starter: frame a decision as a multi-model debate — picks sides, seats providers, and launches /octo:debate with a well-formed motion"
+metadata:
+  short-description: "Starter: frame a decision as a multi-model debate"
 disable-model-invocation: true
 ---
 
