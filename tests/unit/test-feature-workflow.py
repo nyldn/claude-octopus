@@ -131,6 +131,14 @@ Then an artifact exists.
                 self.assertEqual(set(self.root.rglob('*')), before)
                 self.assertFalse((self.base / 'runtime').exists())
 
+    def test_boundary_without_feature_returns_legacy_json(self):
+        for phase in ('plan', 'develop'):
+            with self.subTest(phase=phase):
+                result = subprocess.run(['/bin/bash', str(ADAPTER), 'boundary', phase],
+                                        cwd=self.root, env=self.env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout), {'feature_context': False, 'batch': []})
+
     def test_feature_setup_does_not_use_shared_state_after_identity_failure(self):
         workspace = Path(self.env['CLAUDE_OCTOPUS_WORKSPACE'])
         shared = workspace / 'projects' / 'feature-contract'

@@ -760,6 +760,37 @@ probe-single)
         self.assertEqual((self.runtime / 'challenge-answer-current-spec-run.md').read_text(), 'SELECTED CHALLENGE\n## Status: FAILED\n')
         self.assertEqual(list(self.runtime.glob('challenge-prompt.*')), [])
 
+    def test_challenge_extraction_failure_keeps_partial_answer_unpublished(self):
+        env = self.probe_transport_fixture()
+        (self.runtime / 'spec-draft-current-spec-run.md').write_text('Current draft')
+        parser = self.root / 'plugin/scripts/lib/result-file.sh'
+        with parser.open('a') as handle:
+            handle.write(r"""
+eval "$(declare -f octo_result_framed_sections | sed '1s/octo_result_framed_sections/original_framed_sections/')"
+octo_result_framed_sections() {
+    if [[ "$2" == markdown-output ]]; then
+        echo extraction-started >&2
+        printf 'PARTIAL ANSWER\n'
+        return 1
+    fi
+    original_framed_sections "$@"
+}
+""")
+        prefix = ('set -euo pipefail\n'
+                  'command() { if [[ "$1" == -v && "$2" == codex ]]; then return 0; fi; '
+                  'builtin command "$@"; }')
+        for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills'):
+            with self.subTest(tree=tree):
+                self.text = (REPO / tree / 'flow-spec/SKILL.md').read_text()
+                ran = self.execute(self.snippet('6.5'), prefix, env)
+                answer = self.runtime / 'challenge-answer-current-spec-run.md'
+                self.assertIn('extraction-started', ran.stderr, ran.stdout + ran.stderr)
+                self.assertEqual(answer.read_text(), '')
+                self.assertEqual(ran.returncode, 0, ran.stderr)
+                self.assertIn('Challenge unavailable', ran.stdout)
+                self.assertEqual(list(self.runtime.glob('challenge-prompt.*')), [])
+                self.assertEqual(list(self.runtime.glob('challenge-answer-current-spec-run.md.*')), [])
+
     def test_probe_file_failures_reject_before_provider_dispatch(self):
         env = self.probe_transport_fixture()
         empty = self.runtime / 'empty.md'; empty.touch()

@@ -51,7 +51,11 @@ case "$operation" in
         else
             feature_workflow_gate --clarification-snapshot "$clarification_context" "$phase" || rc=$?
         fi
-        printf '%s\n' "${clarification_context:-'{"feature_context":false,"batch":[]}'}"
+        if [[ -n "$clarification_context" ]]; then
+            printf '%s\n' "$clarification_context"
+        else
+            printf '%s\n' '{"feature_context":false,"batch":[]}'
+        fi
         exit "$rc"
         ;;
     save)
