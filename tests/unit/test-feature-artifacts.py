@@ -405,9 +405,21 @@ class Artifacts(unittest.TestCase):
         trailing_bs = 'PASSWORD=prefix\\\nprivate-suffix'
         self.assertFalse(mod.certify(mod.redact_assignments(trailing_bs)))
 
-        # Thousands of assignments on one line must complete linearly without quadratic blowup.
+        # Thousands of assignments on one line (both uppercase and lowercase) must complete linearly.
         many_same_line = ' '.join('TOKEN="[REDACTED]"' for _ in range(5000))
         self.assertTrue(mod.certify(many_same_line))
+        many_lower_line = ' '.join('password=[REDACTED]' for _ in range(5000))
+        self.assertTrue(mod.certify(many_lower_line))
+
+        # Mismatched container closers must fail closed immediately without looping.
+        for malformed in ('{"PASSWORD":[1}', '{"PASSWORD":{1]', '{"PASSWORD":[{"a":1}]}', '{"PASSWORD":[1,2}'):
+            with self.subTest(malformed=malformed):
+                if malformed == '{"PASSWORD":[{"a":1}]}':
+                    self.assertEqual(mod.redact_assignments(malformed), '{"PASSWORD":[REDACTED]}')
+                    self.assertTrue(mod.certify(mod.redact_assignments(malformed)))
+                else:
+                    self.assertFalse(mod.certify(malformed))
+                    self.assertFalse(mod.certify(mod.redact_assignments(malformed)))
         json_obj = '{"PASSWORD": "inert-secret-value", "ok": 1}'
         redacted_json_obj = mod.redact_assignments(json_obj)
         self.assertEqual(redacted_json_obj, '{"PASSWORD": [REDACTED], "ok": 1}')

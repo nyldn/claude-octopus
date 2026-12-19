@@ -21,6 +21,7 @@ ASSIGNMENT_HEAD = re.compile(
     rf'''(?i)(?:(?P<jq>["'])\b(?P<jkey>{_KEY_PATTERN})(?P=jq)\s*:\s*|["']?\b(?P<key>{_KEY_PATTERN})["']?[ \t]*[:=][ \t]*)'''
 )
 NEXT_ASSIGNMENT_LOOKAHEAD = re.compile(r'''["']?[A-Za-z_][A-Za-z0-9_]*["']?[ \t]*[:=]''')
+_BLANK_PREFIX = re.compile(r'[ \t]*(?:[-*][ \t]+)?')
 
 
 def placeholder(value):
@@ -53,8 +54,7 @@ def _is_policy_prose(text, head_match, line_start, line_end):
     pattern = patterns.get(name.lower())
     if not pattern:
         return False
-    prefix = text[line_start:head_match.start()]
-    if not re.fullmatch(r'[ \t]*(?:[-*][ \t]+)?', prefix):
+    if not _BLANK_PREFIX.fullmatch(text, line_start, head_match.start()):
         return False
     value = text[head_match.end():line_end].strip()
     return bool(re.fullmatch(pattern, value, re.I))
@@ -83,8 +83,7 @@ def _scan_value_token(text, start, line_end, stop_at_struct):
     i = start
     segments = []
     unclosed = False
-    bracket_depth = 0
-    brace_depth = 0
+    containers = []
 
     while i < line_end:
         ch = text[i]
@@ -119,12 +118,13 @@ def _scan_value_token(text, start, line_end, stop_at_struct):
                 break
             segments.append(('expr', text[i:close + 2]))
             i = close + 2
-        elif (brace_depth == 0 and bracket_depth == 0
+        elif (not containers
               and (ch in (' ', '\t', ';')
                    or (stop_at_struct and ch in (',', '}', ')', ']')))):
             break
         else:
             seg_start = i
+            mismatched = False
             while i < line_end:
                 c = text[i]
                 if not stop_at_struct and c == '\\':
@@ -136,28 +136,32 @@ def _scan_value_token(text, start, line_end, stop_at_struct):
                     break
                 if c in ('"', "'") or text.startswith('${{', i):
                     break
-                if brace_depth == 0 and bracket_depth == 0 and (
+                if not containers and (
                         c in (' ', '\t', ';') or (stop_at_struct and c == ',')):
                     break
                 if stop_at_struct:
                     if c == '{':
-                        brace_depth += 1
-                    elif c == '}':
-                        if brace_depth == 0:
-                            break
-                        brace_depth -= 1
+                        containers.append('}')
                     elif c == '[':
-                        bracket_depth += 1
-                    elif c == ']':
-                        if bracket_depth == 0:
+                        containers.append(']')
+                    elif c in ('}', ']'):
+                        if not containers:
                             break
-                        bracket_depth -= 1
-                    elif c == ')' and bracket_depth == 0:
+                        if containers[-1] != c:
+                            unclosed = True
+                            mismatched = True
+                            i = line_end
+                            break
+                        containers.pop()
+                    elif c == ')' and not containers:
                         break
                 i += 1
+            if mismatched:
+                segments.append(('unclosed', text[seg_start:line_end]))
+                break
             segments.append(('unquoted', text[seg_start:i]))
 
-    if brace_depth != 0 or bracket_depth != 0:
+    if containers:
         unclosed = True
     return i, segments, unclosed
 
