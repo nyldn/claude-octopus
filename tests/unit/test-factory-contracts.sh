@@ -494,7 +494,7 @@ SPEC
     for complexity_case in clear complicated complex missing prose explicit override commented fenced meta-precedence legacy \
         annotated annotated-meta annotation-with-visible-suffix inline-comment literal-comment-opener \
         reopened-comment consecutive-comments legacy-consecutive-comments multiline-annotation \
-        unmatched-inline-comment list-comment-dedent meta-ended-by-setext reference-rule-in-meta escaped-reference-rule-in-meta reference-text-in-setext \
+        unmatched-inline-comment list-comment-dedent unmatched-then-matched-inline-comments \
         multiline-annotation-suffix multiline-code-comment multiline-code-declaration unmatched-backtick \
         list-fence ordered-list-fence list-fence-dedent thematic-break setext-heading \
         ordered-paragraph-continuation list-continuation-fence indented-code \
@@ -558,22 +558,8 @@ SPEC
                 declaration=$'- Example:\n\n  <!--\n- Complexity: clear'
                 expected_class=clear; expected_target=0.95
                 ;;
-            meta-ended-by-setext)
-                preamble=$'Complexity: clear\n\n## Meta\n\n'
-                declaration=$'Other section\n-------------\n- Complexity: complex'
-                expected_class=clear; expected_target=0.95
-                ;;
-            reference-rule-in-meta)
-                declaration=$'[docs]: https://example.com\n---\n- Complexity: clear'
-                expected_class=clear; expected_target=0.95
-                ;;
-            escaped-reference-rule-in-meta)
-                declaration=$'[docs\\]]: <https://example.com>\n---\n- Complexity: clear'
-                expected_class=clear; expected_target=0.95
-                ;;
-            reference-text-in-setext)
-                preamble=$'Complexity: clear\n\n## Meta\n\n'
-                declaration=$'Other section\n[docs]: https://example.com\n---\n- Complexity: complex'
+            unmatched-then-matched-inline-comments)
+                declaration=$'Notes <!-- unfinished\nMore <!-- unfinished\n\n- Complexity: clear <!--\nreal annotation\n-->'
                 expected_class=clear; expected_target=0.95
                 ;;
             literal-comment-opener)
@@ -629,7 +615,6 @@ SPEC
                 expected_class=complicated; expected_target=0.90
                 ;;
             setext-heading)
-                preamble=''
                 declaration=$'Notes: `literal\n===\nComplexity: complicated\ncontinued`\n- Complexity: clear'
                 expected_class=complicated; expected_target=0.90
                 ;;

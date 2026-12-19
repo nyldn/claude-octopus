@@ -197,11 +197,6 @@ parse_factory_spec() {
         function atx_heading(line) {
             return line ~ /^ ? ? ?##?#?#?#?#?([[:blank:]]|$)/
         }
-        function reference_definition(line,    destination) {
-            if (!match(line, /^ ? ? ?\[([^][\\]|\\.)+\]:[[:blank:]]*/)) return 0
-            destination = substr(line, RLENGTH + 1)
-            return destination ~ /^(<[^<>]*>|[^[:blank:]<>]+)([[:blank:]]+("[^"]*"|\047[^\047]*\047|\([^)]*\)))?[[:blank:]]*$/
-        }
         function opens_preformatted_block(line) {
             return line ~ /^ ? ? ?<pre([[:blank:]>]|$)/
         }
@@ -302,13 +297,16 @@ parse_factory_spec() {
             return 0
         }
         function inline_comment_closes(    next_row, continuation) {
+            # Later openers in the same paragraph share the failed search.
+            if (row <= unmatched_comment_through[item_indent]) return 0
             for (next_row = row + 1; next_row <= NR; next_row++) {
                 continuation = lines[next_row]
                 if (has_list_padding(continuation, item_indent))
                     continuation = substr(continuation, item_indent + 1)
-                if (!continues_paragraph(continuation)) return 0
+                if (!continues_paragraph(continuation)) break
                 if (index(continuation, "-->")) return 1
             }
+            unmatched_comment_through[item_indent] = next_row - 1
             return 0
         }
         function without_trailing_comments(line,    start, suffix, comment_end, inline_comment) {
@@ -443,11 +441,6 @@ parse_factory_spec() {
                 }
                 field = without_trailing_comments(field)
                 paragraph = continues_paragraph(substr(field, item_indent + 1))
-                root_paragraph_continues = root_paragraph_row && root_paragraph_row == row - 1
-                if (in_meta && !item_indent && root_paragraph_continues &&
-                    field ~ /^ ? ? ?(=+|-+)[[:blank:]]*$/) break
-                if (!item_indent && paragraph && (root_paragraph_continues || !reference_definition(field)))
-                    root_paragraph_row = row
                 if (!item_indent && field ~ /^ ? ? ?##?([[:blank:]]|$)/ && in_meta) break
                 if (!item_indent && field ~ /^ ? ? ?##([[:blank:]]|$)/) {
                     preamble = 0
