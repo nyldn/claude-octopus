@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "11.36.1",
-  "description": "v11.36.1 \u2014 Factory checks that reports, scorecards and completion use the evidence from the run that produced them. Run /octo:setup.",
+  "version": "11.36.2",
+  "description": "v11.36.2 \u2014 Security hardening across scheduler confinement, cross-provider credential isolation, prompt fencing, and hot-path guard/boot/cache/cost optimization. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"

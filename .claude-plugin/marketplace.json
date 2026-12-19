@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "nyldn plugins for Claude Code workflows.",
-    "version": "11.36.1"
+    "version": "11.36.2"
   },
   "plugins": [
     {
@@ -15,8 +15,8 @@
         "source": "url",
         "url": "https://github.com/nyldn/claude-octopus.git"
       },
-      "description": "v11.36.1 - Factory checks that reports, scorecards and completion use the evidence from the run that produced them. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
-      "version": "11.36.1",
+      "description": "v11.36.2 - Security hardening across scheduler confinement, cross-provider credential isolation, prompt fencing, and hot-path guard/boot/cache/cost optimization. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
+      "version": "11.36.2",
       "author": {
         "name": "nyldn",
         "url": "https://github.com/nyldn"
