@@ -145,6 +145,11 @@ Before committing to the expensive embrace phase, verify scenario coverage by di
 
 ### Step 4: Execute Factory Pipeline
 
+Fill in `factory_custom_target` in this code block only when the current user
+confirmed a custom decimal from 0.80 to 0.99. Leave the empty assignment intact
+when the user accepts the default or skips the question. Factory then uses the
+configured environment target, followed by the spec target or complexity default.
+
 ```bash
 factory_args=(factory --spec "<spec-path>")
 case "${FACTORY_COST_APPROVAL:-}" in
@@ -152,6 +157,12 @@ case "${FACTORY_COST_APPROVAL:-}" in
     approve-ci) factory_args+=(--ci) ;;
     *) printf '%s\n' 'Factory requires explicit cost approval.' >&2; exit 1 ;;
 esac
+factory_custom_target=''
+if [[ -n "$factory_custom_target" && ! "$factory_custom_target" =~ ^0[.](8[0-9]*|9([0-8][0-9]*|90*)?)$ ]]; then
+    printf '%s\n' 'Factory custom target must be a decimal from 0.80 to 0.99.' >&2
+    exit 1
+fi
+OCTOPUS_FACTORY_SATISFACTION_TARGET="${factory_custom_target:-${OCTOPUS_FACTORY_SATISFACTION_TARGET:-}}" \
 OCTOPUS_FACTORY_SHOW_EVIDENCE=true \
     "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/orchestrate.sh" "${factory_args[@]}"
 ```
