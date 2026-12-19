@@ -62,10 +62,12 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '22'
 
@@ -115,11 +117,42 @@ jobs:
               ;;
           esac
 
+      - name: Sanitize Results Before Upload
+        if: always()
+        run: |
+          mkdir -p sanitized-octopus-results
+          if [[ -d "${HOME}/.claude-octopus/results" ]]; then
+            source ./scripts/lib/secure.sh
+            while IFS= read -r -d '' f; do
+              rel="${f#"${HOME}/.claude-octopus/results/"}"
+              dst="sanitized-octopus-results/$rel"
+              mkdir -p "$(dirname "$dst")"
+              tmp="$(mktemp)"
+              if sanitize_secrets < "$f" | python3 -I -c '
+          import importlib.util, re, sys
+          spec = importlib.util.spec_from_file_location("artifact_safety", "scripts/helpers/artifact-safety.py")
+          mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+          text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", sys.stdin.read())
+          cleaned = mod.redact_assignments(mod.clean_text(text))
+          if not mod.certify(cleaned):
+              sys.stderr.write("artifact-safety certification failed; withholding artifact\n")
+              sys.exit(65)
+          sys.stdout.write(cleaned)
+          ' > "$tmp"; then
+                mv "$tmp" "$dst"
+              else
+                rm -f "$tmp" "$dst"
+                echo "::error::Artifact certification failed for $rel; stopping publication"
+                exit 1
+              fi
+            done < <(find "${HOME}/.claude-octopus/results" -type f -print0 2>/dev/null)
+          fi
+
       - name: Upload Results
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: octopus-results
-          path: ~/.claude-octopus/results/
+          path: sanitized-octopus-results/
           if-no-files-found: ignore
 
   # Job for PR code review
@@ -140,12 +173,13 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '22'
 
@@ -202,14 +236,51 @@ jobs:
           PRIMARY_OUTCOME: ${{ steps.review.outcome }}
           FALLBACK_OUTCOME: ${{ steps.review_fallback.outcome }}
         run: |
-          : > review-output.txt
+          : > review-output.raw.txt
           if [[ -f review-output-primary.txt ]]; then
-            sed -n '1,$p' review-output-primary.txt >> review-output.txt
+            sed -n '1,$p' review-output-primary.txt >> review-output.raw.txt
           fi
           if [[ -f review-output-fallback.txt ]]; then
-            printf '\n## GitHub Copilot fallback\n\n' >> review-output.txt
-            sed -n '1,$p' review-output-fallback.txt >> review-output.txt
+            printf '\n## GitHub Copilot fallback\n\n' >> review-output.raw.txt
+            sed -n '1,$p' review-output-fallback.txt >> review-output.raw.txt
           fi
+
+          # Redact secrets before uploading diagnostics or posting PR comments
+          source ./scripts/lib/secure.sh
+          sanitize_text_file() {
+            local src="$1" dst="$2" tmp
+            mkdir -p "$(dirname "$dst")"
+            tmp="$(mktemp)"
+            if sanitize_secrets < "$src" | python3 -I -c '
+          import importlib.util, re, sys
+          spec = importlib.util.spec_from_file_location("artifact_safety", "scripts/helpers/artifact-safety.py")
+          mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+          text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", sys.stdin.read())
+          cleaned = mod.redact_assignments(mod.clean_text(text))
+          if not mod.certify(cleaned):
+              sys.stderr.write("artifact-safety certification failed; withholding artifact\n")
+              sys.exit(65)
+          sys.stdout.write(cleaned)
+          ' > "$tmp"; then
+              mv "$tmp" "$dst"
+            else
+              rm -f "$tmp" "$dst"
+              echo "::error::Artifact certification failed for $dst; stopping publication"
+              return 1
+            fi
+          }
+          sanitize_text_file review-output.raw.txt review-output.txt
+          rm -f review-output.raw.txt
+
+          mkdir -p sanitized-pr-review
+          for subdir in results runs; do
+            if [[ -d "${HOME}/.claude-octopus/${subdir}" ]]; then
+              while IFS= read -r -d '' f; do
+                rel="${f#"${HOME}/.claude-octopus/"}"
+                sanitize_text_file "$f" "sanitized-pr-review/${rel}"
+              done < <(find "${HOME}/.claude-octopus/${subdir}" -type f -print0 2>/dev/null)
+            fi
+          done
 
           if [[ "$PRIMARY_OUTCOME" == "success" || "$FALLBACK_OUTCOME" == "success" ]]; then
             exit 0
@@ -225,18 +296,21 @@ jobs:
           name: octopus-pr-review-${{ github.run_id }}
           path: |
             review-output.txt
-            ~/.claude-octopus/results/
-            ~/.claude-octopus/runs/
+            sanitized-pr-review/
           if-no-files-found: warn
           retention-days: 7
           include-hidden-files: true
 
       - name: Post Review Comment
         if: always() && steps.review_outcome.outcome != 'skipped'
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
             const fs = require('fs');
+            if (!fs.existsSync('review-output.txt')) {
+              core.setFailed('Review output withheld: failed artifact safety certification');
+              return;
+            }
             const output = fs.readFileSync('review-output.txt', 'utf8');
 
             const body = `## Claude Octopus Code Review
@@ -274,10 +348,12 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '22'
 
@@ -315,14 +391,40 @@ jobs:
         run: |
           set -o pipefail
           chmod +x ./scripts/orchestrate.sh
-          ./scripts/orchestrate.sh --ci auto "$OCTOPUS_PROMPT" 2>&1 | tee octopus-output.txt
+          rc=0
+          ./scripts/orchestrate.sh --ci auto "$OCTOPUS_PROMPT" 2>&1 | tee octopus-output.raw.txt || rc=$?
+          source ./scripts/lib/secure.sh
+          tmp_out="$(mktemp)"
+          if sanitize_secrets < octopus-output.raw.txt | python3 -I -c '
+          import importlib.util, re, sys
+          spec = importlib.util.spec_from_file_location("artifact_safety", "scripts/helpers/artifact-safety.py")
+          mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+          text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", sys.stdin.read())
+          cleaned = mod.redact_assignments(mod.clean_text(text))
+          if not mod.certify(cleaned):
+              sys.stderr.write("artifact-safety certification failed; withholding output\n")
+              sys.exit(65)
+          sys.stdout.write(cleaned)
+          ' > "$tmp_out"; then
+            mv "$tmp_out" octopus-output.txt
+          else
+            rm -f "$tmp_out" octopus-output.txt octopus-output.raw.txt
+            echo "::error::Artifact certification failed for octopus-output.txt; stopping publication"
+            exit 1
+          fi
+          rm -f octopus-output.raw.txt
+          exit "$rc"
 
       - name: Reply to Comment
         if: always() && steps.octopus.outcome != 'skipped'
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
             const fs = require('fs');
+            if (!fs.existsSync('octopus-output.txt')) {
+              core.setFailed('Octopus output withheld: failed artifact safety certification');
+              return;
+            }
             const output = fs.readFileSync('octopus-output.txt', 'utf8');
 
             const body = `## Claude Octopus Response

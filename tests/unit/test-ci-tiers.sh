@@ -34,6 +34,7 @@ def check(job, updates, expected):
         'needs.unit-focused.result': 'success',
         'needs.unit-full.result': 'skipped',
         'needs.symlinked-path.result': 'success',
+        'needs.windows-runtime.result': 'success',
         'needs.integration-heavy.result': 'success',
         'needs.smoke-required.result': 'success',
         'needs.unit-required.result': 'success',
@@ -55,6 +56,7 @@ for job in ('smoke-required', 'unit-required', 'integration'):
         check(job, {'needs.classify-changes.result': status}, False)
 for job, dependency in [('smoke-required', 'smoke'), ('smoke-required', 'portability-lint'),
                         ('unit-required', 'unit-focused'), ('unit-required', 'symlinked-path'),
+                        ('unit-required', 'windows-runtime'),
                         ('integration', 'integration-heavy')]:
     for status in ('failure', 'cancelled', 'skipped'):
         check(job, {'needs.' + dependency + '.result': status}, False)
@@ -117,6 +119,7 @@ command = re.search(r'^        run: (python3 tests/helpers/run-ci-step.py .+)$',
 run_shard_step = re.search(r'^      - name: Run full unit shard\n(.*?)(?=^      - name:|\Z)', job, re.M | re.S)[1]
 assert re.search(r'^          SHARD_INDEX: \$\{\{ matrix.shard_index \}\}$', run_shard_step, re.M)
 assert re.search(r'^          SHARD_COUNT: \$\{\{ matrix.shard_count \}\}$', run_shard_step, re.M)
+assert re.search(r"^          JOBS: \$\{\{ matrix\.os == 'ubuntu-latest' && 4 \|\| 2 \}\}$", run_shard_step, re.M)
 assert '${{' not in command, 'pass workflow expressions through the environment'
 for lane in ('unit-focused', 'unit-full'):
     lane_job = re.search(r'^  ' + lane + r':\n(.*?)(?=^  [\w-]+:|\Z)', workflow, re.M | re.S)[1]
@@ -147,10 +150,15 @@ for os_name in oses:
     assert sorted(index for index, _ in os_lanes) == list(range(count)), (os_name, os_lanes)
     selected = []
     for index, count in os_lanes:
-        parts = shlex.split(command.replace('$SHARD_INDEX', str(index)).replace('$SHARD_COUNT', str(count)))
+        expected_jobs = '4' if os_name == 'ubuntu-latest' else '2'
+        parts = shlex.split(
+            command.replace('$SHARD_INDEX', str(index))
+                   .replace('$SHARD_COUNT', str(count))
+                   .replace('$JOBS', expected_jobs)
+        )
         runner_command = parts[parts.index('--') + 1:]
         assert runner_command[:2] == ['./tests/run-all.sh', 'unit'], runner_command
-        assert '--jobs=2' in runner_command, runner_command
+        assert f'--jobs={expected_jobs}' in runner_command, runner_command
         args = runner_command[1:]
         subset = suites(args)
         assert subset, (os_name, index)
@@ -440,5 +448,28 @@ for label, body, expected_rc, expected_calls in (
     assert res.returncode == expected_rc and calls == expected_calls, (label, res.returncode, calls, res.stderr)
 PY
 then test_pass; else test_fail "conditional adapter dependency installation check failed"; fi
+
+test_case "windows-runtime lane runs pinned Node 20 tests and native Windows launcher smoke"
+if python3 - "$PROJECT_ROOT" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+root = Path(sys.argv[1])
+workflow = (root / ".github/workflows/test.yml").read_text(encoding="utf-8")
+jobs = dict(re.findall(r'^  ([\w-]+):\n(.*?)(?=^  [\w-]+:|\Z)', workflow, re.M | re.S))
+assert "windows-runtime" in jobs, "missing windows-runtime job"
+assert re.search(r'^    needs: \[.*windows-runtime.*\]$', jobs["unit-required"], re.M), jobs["unit-required"]
+win = jobs["windows-runtime"]
+assert re.search(r'^    runs-on: windows-latest$', win, re.M), win
+assert re.search(r'uses: actions/checkout@[0-9a-f]{40}', win), "actions/checkout must be pinned by SHA"
+assert re.search(r'uses: actions/setup-node@[0-9a-f]{40}', win), "actions/setup-node must be pinned by SHA"
+assert "node-version: '20'" in win, win
+assert "tests/unit/test-runtime-core.test.mjs" in win, win
+assert "tests/unit/test-runtime-phase4.test.mjs" in win, win
+assert r'.\bin\octopus.cmd version' in win, win
+assert r'.\bin\octopus.cmd doctor --json' in win, win
+PY
+then test_pass; else test_fail "windows-runtime CI lane contract failed"; fi
 
 test_summary

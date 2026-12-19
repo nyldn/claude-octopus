@@ -74,7 +74,10 @@ _parse_total_gb() {
 _ollama_capped_pull() {
     local model="$1" max_gb="$2"
     local logf
-    logf="$(mktemp 2>/dev/null || echo "/tmp/octo-ollama-pull-$$.log")"
+    if ! logf="$(umask 077 && mktemp "${TMPDIR:-/tmp}/octo-ollama-pull.XXXXXX" 2>/dev/null)" || [[ -z "$logf" ]]; then
+        echo "ollama-pull-guard: failed to create secure temporary log file; refusing pull." >&2
+        return 1
+    fi
 
     "$OLLAMA_PULL_GUARD_BIN" pull "$model" >"$logf" 2>&1 &
     local pid=$!

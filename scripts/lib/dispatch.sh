@@ -275,13 +275,13 @@ get_tool_policy() {
     case "$role" in
         researcher|ai-engineer|business-analyst|research-synthesizer|ux-researcher|advisor)
             echo "read_search" ;;
-        implementer|tdd-orchestrator|debugger|python-pro|typescript-pro|frontend-developer)
+        implementer|developer|implementer-heavy|tdd-orchestrator|debugger|python-pro|typescript-pro|frontend-developer|devops-troubleshooter|deployment-engineer)
             echo "full" ;;
         code-reviewer|security-auditor|performance-engineer|test-automator)
             echo "read_exec" ;;
         synthesizer|orchestrator|context-manager|docs-architect|exec-communicator|academic-writer|product-writer)
             echo "read_communicate" ;;
-        *) echo "full" ;;
+        *) echo "read_search" ;;
     esac
 }
 
@@ -1853,17 +1853,22 @@ octo_persona_role() {
 }
 
 # Apply persona instruction to a prompt
-# Usage: apply_persona <role> <prompt>
-# Returns: Enhanced prompt with persona prefix
+# Usage: apply_persona <role> <prompt> [skip_persona] [agent_name] [static_prefix_extra]
+# Returns: Enhanced prompt with all static prefix sections placed strictly before **Task:**
 apply_persona() {
     local role="$1"
     local prompt="$2"
     local skip_persona="${3:-false}"
     local agent_name="${4:-}"   # v8.53.0: optional agent name for readonly policy
+    local static_prefix_extra="${5:-}"  # Optional static sections placed before **Task:** for prompt-cache alignment
 
     # Allow opt-out for backward compatibility
     if [[ "$skip_persona" == "true" || "$DISABLE_PERSONAS" == "true" ]]; then
-        printf '%s\n' "$prompt"
+        if [[ -n "$static_prefix_extra" ]]; then
+            printf '%s\n\n---\n\n**Task:**\n%s\n' "$static_prefix_extra" "$prompt"
+        else
+            printf '%s\n' "$prompt"
+        fi
         return
     fi
 
@@ -1872,14 +1877,34 @@ apply_persona() {
     persona=$(get_persona_instruction "$persona_role")
 
     if [[ -z "$persona" ]]; then
-        apply_tool_policy "$persona_role" "$prompt" "$agent_name"
+        if [[ -n "$static_prefix_extra" ]]; then
+            local combined_no_persona
+            combined_no_persona="${static_prefix_extra}
+
+---
+
+**Task:**
+${prompt}"
+            apply_tool_policy "$persona_role" "$combined_no_persona" "$agent_name"
+        else
+            apply_tool_policy "$persona_role" "$prompt" "$agent_name"
+        fi
         return
     fi
 
-    # Combine persona with original prompt
+    # Combine persona + static prefix sections strictly BEFORE **Task:**
+    local static_block="$persona"
+    if [[ -n "$static_prefix_extra" ]]; then
+        static_block="${static_block}
+
+---
+
+${static_prefix_extra}"
+    fi
+
     local combined
     combined=$(cat << EOF
-$persona
+$static_block
 
 ---
 

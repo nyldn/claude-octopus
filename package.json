@@ -1,6 +1,6 @@
 {
   "name": "@anthropic-plugins/claude-octopus",
-  "version": "11.36.1",
+  "version": "11.37.0",
   "description": "Claude Octopus - Multi-AI orchestration plugin for Claude Code. Three brains, one workflow.",
   "main": "scripts/orchestrate.sh",
   "scripts": {
@@ -31,6 +31,7 @@
     "agents/",
     "assets/",
     "bin/",
+    "runtime/",
     "hooks/",
     "skills/",
     "codex-skills/",
@@ -85,7 +86,7 @@
   "author": "nyldn",
   "license": "MIT",
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
   },
   "publishConfig": {
     "access": "public",

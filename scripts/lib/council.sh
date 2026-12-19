@@ -18,8 +18,21 @@ source "${_council_registry_dir}/agent-spec.sh" 2>/dev/null || true
 source "${_council_registry_dir}/provider-registry.sh" 2>/dev/null || true
 source "${_council_registry_dir}/provider-policy.sh" 2>/dev/null || true
 source "${_council_registry_dir}/session-id.sh" 2>/dev/null || true
+_COUNCIL_DEFAULTS_INITIALIZED=false
+_COUNCIL_DEFAULTS_VALIDATED_RAW=""
 COUNCIL_PROVIDER_POLICY_VALID="true"
-COUNCIL_DEFAULT_PROVIDERS="$(octo_council_default_providers)" || COUNCIL_PROVIDER_POLICY_VALID="false"
+COUNCIL_DEFAULT_PROVIDERS="${OCTOPUS_COUNCIL_DEFAULT_PROVIDERS:-${OCTOPUS_COUNCIL_DEFAULT_PROVIDERS_DEFAULT:-claude,codex,agy,qwen,opencode,openrouter,openai-compatible,openai-tools}}"
+
+_council_ensure_defaults() {
+    local _raw="${OCTOPUS_COUNCIL_DEFAULT_PROVIDERS:-__DEFAULT__}"
+    if [[ "${_COUNCIL_DEFAULTS_INITIALIZED:-false}" == "true" && "${_COUNCIL_DEFAULTS_VALIDATED_RAW}" == "$_raw" ]]; then
+        return 0
+    fi
+    COUNCIL_PROVIDER_POLICY_VALID="true"
+    COUNCIL_DEFAULT_PROVIDERS="$(octo_council_default_providers)" || COUNCIL_PROVIDER_POLICY_VALID="false"
+    _COUNCIL_DEFAULTS_VALIDATED_RAW="$_raw"
+    _COUNCIL_DEFAULTS_INITIALIZED=true
+}
 COUNCIL_MAX_COST=""
 COUNCIL_SEAT_TIMEOUT=""
 COUNCIL_SUPERSEDE_KEY=""
@@ -92,6 +105,7 @@ source "${_council_lib_dir}/council-workers.sh"
 unset _council_lib_dir
 
 council_usage() {
+    _council_ensure_defaults
     cat << EOF
 Usage: $(basename "${0:-orchestrate.sh}") council [OPTIONS] <task>
 
@@ -228,6 +242,7 @@ council_validate_choice() {
 
 council_validate_provider_list() {
     local providers="$1"
+    _council_ensure_defaults
 
     if [[ "$COUNCIL_PROVIDER_POLICY_VALID" != "true" ]]; then
         council_error_usage "invalid OCTOPUS_COUNCIL_DEFAULT_PROVIDERS policy"
@@ -996,6 +1011,7 @@ council_provider_is_available() {
 
 council_pick_provider() {
     local preferred="$1"
+    _council_ensure_defaults
     if council_provider_is_available "$preferred" && ! council_roster_has_model_family "$(council_model_family "$preferred")"; then
         echo "$preferred"
         return 0
@@ -1148,6 +1164,7 @@ council_candidate_personas() {
 }
 
 council_available_provider_orgs_json() {
+    _council_ensure_defaults
     local providers="$COUNCIL_PROVIDERS"
     [[ "$providers" == "auto" ]] && providers="$COUNCIL_DEFAULT_PROVIDERS"
 
@@ -1164,6 +1181,7 @@ council_available_provider_orgs_json() {
 
 council_provider_for_org() {
     local wanted_org="$1"
+    _council_ensure_defaults
     local providers="$COUNCIL_PROVIDERS"
     [[ "$providers" == "auto" ]] && providers="$COUNCIL_DEFAULT_PROVIDERS"
 
@@ -1180,6 +1198,7 @@ council_provider_for_org() {
 }
 
 council_available_model_families_json() {
+    _council_ensure_defaults
     local providers="$COUNCIL_PROVIDERS"
     [[ "$providers" == "auto" ]] && providers="$COUNCIL_DEFAULT_PROVIDERS"
     local json='[]' provider family
@@ -1195,6 +1214,7 @@ council_available_model_families_json() {
 
 council_provider_for_model_family() {
     local wanted_family="$1"
+    _council_ensure_defaults
     local providers="$COUNCIL_PROVIDERS" provider
     [[ "$providers" == "auto" ]] && providers="$COUNCIL_DEFAULT_PROVIDERS"
     IFS=',' read -r -a provider_list <<< "$providers"
@@ -1917,6 +1937,10 @@ council_dispatch_member_detached() {
     local partial="${output_path}.partial" done_file="${output_path}.done"
     COUNCIL_LAST_DISPATCH_TIMEOUT_PROVENANCE=""
     rm -f "$partial" "$done_file" "${done_file}.tmp" "$output_path"
+
+    if declare -f octo_ensure_earned_skills_nonce >/dev/null 2>&1; then
+        octo_ensure_earned_skills_nonce >/dev/null
+    fi
 
     # Fixture runs already replace provider dispatch with deterministic in-process
     # responses. Paying the detached seat's polling/reaping protocol for every
@@ -5173,6 +5197,12 @@ council_run_advice_phase() {
     artifact_digest="$(council_artifact_digest "$evidence_root" "${COUNCIL_TASK:-}")" || artifact_digest="unavailable"
     COUNCIL_ARTIFACT_DIGEST="$artifact_digest"
     COUNCIL_DEADLINE_HIT="false"; COUNCIL_SEATS_DISPATCHED=0; COUNCIL_SEATS_SKIPPED=0
+    if declare -f octo_ensure_earned_skills_nonce >/dev/null 2>&1; then
+        octo_ensure_earned_skills_nonce >/dev/null
+    fi
+    if [[ -n "${COUNCIL_RUN_DIR:-}" ]]; then
+        mkdir -p "${COUNCIL_RUN_DIR}/responses" "${COUNCIL_RUN_DIR}/stderr" "${COUNCIL_RUN_DIR}/models" 2>/dev/null || true
+    fi
     council_run_seat_pool independent-advice responses || return $?
     while IFS= read -r member; do
         council_read_seat_fields "$member"
@@ -5934,6 +5964,7 @@ council_start_implementation_handoff() {
 }
 
 council_detect_providers() {
+    _council_ensure_defaults
     local providers="$COUNCIL_PROVIDERS"
     if [[ "$providers" == "auto" ]]; then
         providers="$COUNCIL_DEFAULT_PROVIDERS"
@@ -6015,6 +6046,7 @@ council_detect_providers() {
 }
 
 council_parse_args() {
+    _council_ensure_defaults
     council_reset_defaults
 
     local positional=()
@@ -6856,6 +6888,10 @@ _council_warn() {
 # machine-detectable summary.json ("incomplete") so "runner unhealthy" is never
 # an unbounded wait, and points the caller at whatever partial artifacts exist.
 council_run() {
+    _council_ensure_defaults
+    if declare -f octo_ensure_earned_skills_nonce >/dev/null 2>&1; then
+        octo_ensure_earned_skills_nonce >/dev/null
+    fi
     if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
         council_usage
         return 0

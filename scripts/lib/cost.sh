@@ -121,12 +121,94 @@ octo_effective_model_pricing() {
     printf '%s:%s\n' "$input_price" "$output_price"
 }
 
+# Estimate pre-call output tokens using role-aware caps instead of blanket 2x
+# input inflation. When role is omitted (legacy 3-arg callers/tests), preserve
+# the historical 2x estimate for contract compatibility.
+octo_estimate_output_tokens() {
+    local input_tokens="${1:-0}"
+    local role="${2:-}"
+    [[ "$input_tokens" =~ ^[0-9]+$ ]] || input_tokens=0
+    if (( input_tokens == 0 )); then
+        echo 0
+        return 0
+    fi
+    if [[ -z "$role" ]]; then
+        echo $((input_tokens * 2))
+        return 0
+    fi
+    local lower_role out_tokens
+    lower_role="$(printf '%s' "$role" | tr '[:upper:]' '[:lower:]')"
+    case "$lower_role" in
+        *review*|*research*|*audit*|*advisor*|*synth*|*analy*|*doc*|*writer*|*planner*|*strateg*)
+            out_tokens=$((input_tokens / 2))
+            (( out_tokens < 1 )) && out_tokens=1
+            (( out_tokens > 4096 )) && out_tokens=4096
+            ;;
+        *)
+            out_tokens="$input_tokens"
+            (( out_tokens > 8192 )) && out_tokens=8192
+            ;;
+    esac
+    echo "$out_tokens"
+}
+
+# Resolve cache_read, cache_write, and reasoning token multipliers from
+# config/model-pricing.tsv (cache-rule rows). Precedence: exact model ID,
+# model family prefix, normalized provider. Returns 1 when no tariff applies.
+octo_get_cache_tariff() {
+    local model="${1:-}"
+    local provider="${2:-}"
+    local norm_model="$model" family="" norm_provider="$provider"
+
+    if declare -f octo_model_pricing_id >/dev/null 2>&1 && [[ -n "$model" ]]; then
+        norm_model="$(octo_model_pricing_id "$model" 2>/dev/null || printf '%s' "$model")"
+    fi
+
+    case "$norm_model" in
+        claude-*|anthropic/*) family="claude" ;;
+        gpt-*|o1*|o3*|o4*|openai/*) family="codex" ;;
+        gemini-*|google/*|agy/*) family="gemini" ;;
+        deepseek/*|deepseek-*) family="deepseek" ;;
+    esac
+
+    case "$norm_provider" in
+        claude-sdk*) norm_provider="claude-sdk" ;;
+        claude*) norm_provider="claude" ;;
+        codex*) norm_provider="codex" ;;
+        agy*|antigravity|gemini*) norm_provider="agy" ;;
+        openrouter*) norm_provider="openrouter" ;;
+        openai*) norm_provider="openai" ;;
+        deepseek*) norm_provider="deepseek" ;;
+    esac
+
+    [[ -r "$OCTOPUS_MODEL_PRICING_FILE" ]] || return 1
+
+    local kind="" id="" r_mult="" w_mult="" reas_mult="" _notes=""
+    local exact_rule="" family_rule="" provider_rule=""
+    while IFS=$'\t' read -r kind id r_mult w_mult reas_mult _notes; do
+        [[ "$kind" == "cache-rule" ]] || continue
+        [[ "$r_mult" =~ ^[0-9]+([.][0-9]+)?$ && "$w_mult" =~ ^[0-9]+([.][0-9]+)?$ && "$reas_mult" =~ ^[0-9]+([.][0-9]+)?$ ]] || continue
+        if [[ -n "$norm_model" && "$id" == "$norm_model" ]]; then
+            exact_rule="${r_mult}:${w_mult}:${reas_mult}"
+        elif [[ -n "$family" && "$id" == "$family" ]]; then
+            family_rule="${r_mult}:${w_mult}:${reas_mult}"
+        elif [[ -n "$norm_provider" && "$id" == "$norm_provider" ]]; then
+            provider_rule="${r_mult}:${w_mult}:${reas_mult}"
+        fi
+    done < "$OCTOPUS_MODEL_PRICING_FILE"
+
+    local chosen="${exact_rule:-${family_rule:-$provider_rule}}"
+    [[ -n "$chosen" ]] || return 1
+    printf '%s\n' "$chosen"
+}
+
 # Estimate per-call API spend for progress reporting. Subscription and OAuth
 # seats intentionally remain zero because they have no attributable call price.
 estimate_agent_call_cost() {
     local agent_type="$1"
     local model="$2"
     local prompt="$3"
+    local role="${4:-}"
 
     if ! is_api_based_provider "$agent_type"; then
         printf '%s\n' "0.000000"
@@ -135,7 +217,7 @@ estimate_agent_call_cost() {
 
     local input_tokens output_tokens pricing input_price output_price
     input_tokens=$(estimate_tokens "$prompt")
-    output_tokens=$((input_tokens * 2))
+    output_tokens=$(octo_estimate_output_tokens "$input_tokens" "$role")
     pricing=$(get_model_pricing "$model" "$agent_type" "$input_tokens")
     input_price="${pricing%%:*}"
     output_price="${pricing##*:}"
@@ -194,6 +276,7 @@ parse_task_metrics() {
 calculate_agent_cost() {
     local agent_type="$1"
     local prompt_length="${2:-1000}"  # Character count or default
+    local call_role="${3:-${role:-general}}"
 
     # Check if this provider costs money
     if ! is_api_based_provider "$agent_type"; then
@@ -202,11 +285,12 @@ calculate_agent_cost() {
     fi
 
     local model
-    model=$(get_agent_model "$agent_type" "$phase" "$role")
+    model=$(get_agent_model "$agent_type" "$phase" "$call_role")
 
     local input_tokens
     input_tokens=$(estimate_tokens "$(printf '%*s' "$prompt_length" '')")
-    local output_tokens=$((input_tokens * 2))
+    local output_tokens
+    output_tokens=$(octo_estimate_output_tokens "$input_tokens" "$call_role")
 
     local pricing
     pricing=$(get_model_pricing "$model" "$agent_type" "$input_tokens")
@@ -441,6 +525,20 @@ display_workflow_cost_estimate() {
     esac
 }
 
+_octo_usage_unique_suffix() {
+    local suffix=""
+    if [[ -r /dev/urandom ]] && command -v od >/dev/null 2>&1; then
+        suffix="$(od -An -N6 -tx1 /dev/urandom 2>/dev/null | tr -d '[:space:]')"
+    fi
+    if [[ -z "$suffix" ]] && command -v uuidgen >/dev/null 2>&1; then
+        suffix="$(uuidgen 2>/dev/null | tr -d '-\n' | cut -c1-12)"
+    fi
+    if [[ -z "$suffix" ]]; then
+        suffix="${BASHPID:-$$}-${RANDOM}"
+    fi
+    printf '%s\n' "$suffix"
+}
+
 # Record an agent call (append to usage tracking)
 record_agent_call() {
     local agent_type="$1"
@@ -449,19 +547,19 @@ record_agent_call() {
     local phase="${4:-unknown}"
     local role="${5:-none}"
     local duration_ms="${6:-0}"
-    local call_id="${7:-call-$(date +%s)-$$-${RANDOM}}"
+    local call_id="${7:-call-$(date +%s)-$$-$(_octo_usage_unique_suffix)}"
 
     # Skip if dry run
     [[ "$DRY_RUN" == "true" ]] && return 0
 
-    # Estimate tokens
-    local input_tokens
+    # Estimate tokens with role-aware output cap
+    local input_tokens output_tokens
     input_tokens=$(estimate_tokens "$prompt")
-    local output_tokens=$((input_tokens * 2))  # Estimate output as 2x input
+    output_tokens=$(octo_estimate_output_tokens "$input_tokens" "$role")
     local total_tokens=$((input_tokens + output_tokens))
 
     local cost
-    cost=$(estimate_agent_call_cost "$agent_type" "$model" "$prompt")
+    cost=$(estimate_agent_call_cost "$agent_type" "$model" "$prompt" "$role")
 
     if [[ -f "$USAGE_FILE" ]]; then
         _octo_usage_append --state reserved --call-id "$call_id" \
@@ -533,7 +631,7 @@ record_agent_start() {
     local model="$2"
     local prompt="$3"
     local phase="${4:-unknown}"
-    local metrics_id="m-$(date +%s)-$$-${RANDOM}"
+    local metrics_id="m-$(date +%s)-$$-$(_octo_usage_unique_suffix)"
     if [[ "${DRY_RUN:-false}" == "true" ]]; then
         echo "$metrics_id"
         return 0
@@ -574,16 +672,30 @@ record_agent_complete() {
 
     [[ "$DRY_RUN" == "true" ]] && return 0
 
+    [[ "$cached_input_tokens" =~ ^[0-9]+$ ]] || cached_input_tokens=0
+    [[ "$cache_write_tokens" =~ ^[0-9]+$ ]] || cache_write_tokens=0
+    [[ "$reasoning_tokens" =~ ^[0-9]+$ ]] || reasoning_tokens=0
+    local has_special_components=false
+    if (( cached_input_tokens > 0 || cache_write_tokens > 0 || reasoning_tokens > 0 )); then
+        has_special_components=true
+    fi
+
     local usage_source="actual"
     if [[ ! "$actual_tokens" =~ ^[0-9]+$ ]]; then
-        local start_record measured_input_tokens
-        start_record="$(cat "$start_file" 2>/dev/null || true)"
-        measured_input_tokens="${start_record#*|}"
-        if [[ "$start_record" == *"|"* && "$measured_input_tokens" =~ ^[0-9]+$ ]]; then
-            native_input_tokens="$measured_input_tokens"
-            native_output_tokens="$(estimate_tokens "$output")"
-            actual_tokens=$((native_input_tokens + native_output_tokens))
-            usage_source="estimated-output"
+        if [[ "$has_special_components" == "true" ]]; then
+            # Preserve reported native components when special cache/reasoning
+            # counts are present; never overwrite them with estimates.
+            actual_tokens=0
+        else
+            local start_record measured_input_tokens
+            start_record="$(cat "$start_file" 2>/dev/null || true)"
+            measured_input_tokens="${start_record#*|}"
+            if [[ "$start_record" == *"|"* && "$measured_input_tokens" =~ ^[0-9]+$ ]]; then
+                native_input_tokens="$measured_input_tokens"
+                native_output_tokens="$(estimate_tokens "$output")"
+                actual_tokens=$((native_input_tokens + native_output_tokens))
+                usage_source="estimated-output"
+            fi
         fi
     fi
 
@@ -596,17 +708,30 @@ record_agent_complete() {
         # only a total, combine it with the prompt measurement captured at
         # dispatch start instead of inventing a percentage split.
         local input_tokens="" output_tokens=""
-        local reported_component_total=0
-        [[ "$cached_input_tokens" =~ ^[0-9]+$ ]] || cached_input_tokens=0
-        [[ "$cache_write_tokens" =~ ^[0-9]+$ ]] || cache_write_tokens=0
-        [[ "$reasoning_tokens" =~ ^[0-9]+$ ]] || reasoning_tokens=0
+        local sum_in_out=0 sum_disjoint_in=0 sum_disjoint_out=0 sum_all_disjoint=0
+        local _native_sums_valid=false
         if [[ "$native_input_tokens" =~ ^[0-9]+$ && "$native_output_tokens" =~ ^[0-9]+$ ]]; then
-            reported_component_total=$((native_input_tokens + native_output_tokens + cached_input_tokens + cache_write_tokens + reasoning_tokens))
+            sum_in_out=$((native_input_tokens + native_output_tokens))
+            sum_disjoint_in=$((native_input_tokens + cached_input_tokens + cache_write_tokens + native_output_tokens))
+            sum_disjoint_out=$((native_input_tokens + native_output_tokens + reasoning_tokens))
+            sum_all_disjoint=$((native_input_tokens + cached_input_tokens + cache_write_tokens + native_output_tokens + reasoning_tokens))
+            if (( sum_in_out == actual_tokens || sum_disjoint_in == actual_tokens || sum_disjoint_out == actual_tokens || sum_all_disjoint == actual_tokens )); then
+                if [[ "$has_special_components" != "true" ]] || (( actual_tokens > 0 )); then
+                    _native_sums_valid=true
+                fi
+            fi
         fi
-        if [[ "$native_input_tokens" =~ ^[0-9]+$ && "$native_output_tokens" =~ ^[0-9]+$ ]] &&
-           (( native_input_tokens + native_output_tokens == actual_tokens || reported_component_total == actual_tokens )); then
+        if [[ "$_native_sums_valid" == "true" ]]; then
             input_tokens="$native_input_tokens"
             output_tokens="$native_output_tokens"
+        elif [[ "$has_special_components" == "true" ]]; then
+            # Special components are present, but native_input/native_output/total
+            # are missing, zero, or inconsistent. Preserve reported native counts
+            # without estimating or deriving missing components; leave cost unresolved.
+            input_tokens=0
+            output_tokens=0
+            [[ "$native_input_tokens" =~ ^[0-9]+$ ]] && input_tokens="$native_input_tokens"
+            [[ "$native_output_tokens" =~ ^[0-9]+$ ]] && output_tokens="$native_output_tokens"
         elif [[ "$native_input_tokens" =~ ^[0-9]+$ ]] && (( native_input_tokens <= actual_tokens )); then
             input_tokens="$native_input_tokens"
             output_tokens=$((actual_tokens - native_input_tokens))
@@ -630,24 +755,90 @@ record_agent_complete() {
             return 0
         fi
 
-        # Calculate cost with the measured token components.
-        local pricing
-        pricing=$(get_model_pricing "$model" "$agent_type" "$input_tokens")
-        local input_price="${pricing%%:*}"
-        local output_price="${pricing##*:}"
+        # Normalize reported token counts into mutually exclusive billable
+        # components before pricing, while preserving the original reported
+        # counts in the ledger. Resolve inclusive (e.g. OpenAI/Codex) vs
+        # disjoint (e.g. Anthropic) accounting against actual_tokens; refuse
+        # to guess when totals are inconsistent or ambiguous.
+        local billable_uncached_input="$input_tokens"
+        local billable_non_reasoning_output="$output_tokens"
+        local total_request_input="$input_tokens"
+        local pricing="" input_price="" output_price=""
         local cost="" cost_status="$usage_source"
-        if [[ "$cached_input_tokens" =~ ^[0-9]+$ && "$cache_write_tokens" =~ ^[0-9]+$ &&
-              "$reasoning_tokens" =~ ^[0-9]+$ ]] &&
-           (( cached_input_tokens > 0 || cache_write_tokens > 0 || reasoning_tokens > 0 )); then
-            # The canonical table currently has uncached input/output tariffs
-            # only. Preserve richer native components but do not silently price
-            # cached or reasoning usage as ordinary input/output.
-            cost_status="unknown-cache-tariff"
+        if [[ "$has_special_components" == "true" ]]; then
+            local in_cache_sum=$((cached_input_tokens + cache_write_tokens))
+            local match_count=0 matched_u_in=0 matched_nr_out=0
+            if [[ "$_native_sums_valid" == "true" ]]; then
+                # Inclusive input & inclusive output
+                if (( input_tokens + output_tokens == actual_tokens &&
+                      in_cache_sum <= input_tokens && reasoning_tokens <= output_tokens )); then
+                    matched_u_in=$((input_tokens - in_cache_sum))
+                    matched_nr_out=$((output_tokens - reasoning_tokens))
+                    ((match_count++)) || true
+                fi
+                # Disjoint input & inclusive output
+                if (( in_cache_sum > 0 &&
+                      input_tokens + in_cache_sum + output_tokens == actual_tokens &&
+                      reasoning_tokens <= output_tokens )); then
+                    matched_u_in="$input_tokens"
+                    matched_nr_out=$((output_tokens - reasoning_tokens))
+                    ((match_count++)) || true
+                fi
+                # Inclusive input & disjoint output
+                if (( reasoning_tokens > 0 &&
+                      input_tokens + output_tokens + reasoning_tokens == actual_tokens &&
+                      in_cache_sum <= input_tokens )); then
+                    matched_u_in=$((input_tokens - in_cache_sum))
+                    matched_nr_out="$output_tokens"
+                    ((match_count++)) || true
+                fi
+                # Disjoint input & disjoint output
+                if (( in_cache_sum > 0 && reasoning_tokens > 0 &&
+                      input_tokens + in_cache_sum + output_tokens + reasoning_tokens == actual_tokens )); then
+                    matched_u_in="$input_tokens"
+                    matched_nr_out="$output_tokens"
+                    ((match_count++)) || true
+                fi
+            fi
+
+            if (( match_count == 1 )); then
+                billable_uncached_input="$matched_u_in"
+                billable_non_reasoning_output="$matched_nr_out"
+                total_request_input=$((billable_uncached_input + in_cache_sum))
+                pricing=$(get_model_pricing "$model" "$agent_type" "$total_request_input")
+                input_price="${pricing%%:*}"
+                output_price="${pricing##*:}"
+                local cache_tariff="" cache_read_mult="" cache_write_mult="" reasoning_mult=""
+                if cache_tariff="$(octo_get_cache_tariff "$model" "$agent_type")"; then
+                    IFS=':' read -r cache_read_mult cache_write_mult reasoning_mult <<< "$cache_tariff"
+                    cost=$(awk -v in_t="$billable_uncached_input" -v out_t="$billable_non_reasoning_output" \
+                        -v cr_t="$cached_input_tokens" -v cw_t="$cache_write_tokens" -v r_t="$reasoning_tokens" \
+                        -v in_p="$input_price" -v out_p="$output_price" \
+                        -v cr_m="$cache_read_mult" -v cw_m="$cache_write_mult" -v r_m="$reasoning_mult" \
+                        'BEGIN {printf "%.6f", (in_t * in_p + cr_t * in_p * cr_m + cw_t * in_p * cw_m + out_t * out_p + r_t * out_p * r_m) / 1000000}')
+                    cost_status="$usage_source"
+                else
+                    # No cache/reasoning tariff row matches this model or provider:
+                    # preserve native token components without fabricating a rate.
+                    cost=""
+                    cost_status="unknown-cache-tariff"
+                fi
+            else
+                # Ambiguous or inconsistent token totals: preserve native counts
+                # without guessing inclusive vs disjoint billing.
+                cost=""
+                cost_status="unknown-cache-tariff"
+            fi
         else
             cached_input_tokens=0
             cache_write_tokens=0
             reasoning_tokens=0
-            cost=$(awk "BEGIN {printf \"%.6f\", ($input_tokens * $input_price + $output_tokens * $output_price) / 1000000}")
+            pricing=$(get_model_pricing "$model" "$agent_type" "$total_request_input")
+            input_price="${pricing%%:*}"
+            output_price="${pricing##*:}"
+            cost=$(awk -v in_t="$billable_uncached_input" -v out_t="$billable_non_reasoning_output" \
+                -v in_p="$input_price" -v out_p="$output_price" \
+                'BEGIN {printf "%.6f", (in_t * in_p + out_t * out_p) / 1000000}')
         fi
 
         # Append one terminal event using the reservation's call ID.

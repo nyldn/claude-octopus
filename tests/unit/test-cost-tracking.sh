@@ -182,7 +182,7 @@ else
   test_fail "aborted calls lost reported billed usage: $terminal_report"
 fi
 
-test_case "native cached and reasoning components remain distinct"
+test_case "native cached and reasoning components remain distinct and priced via cache tariff"
 cached_id="$(record_agent_start codex-api gpt-test cache cache-phase)"
 record_agent_call codex-api gpt-test cache cache-phase reviewer 0 "$cached_id"
 record_agent_complete "$cached_id" codex-api gpt-test "" cache-phase \
@@ -192,8 +192,8 @@ if jq -e --arg id "$cached_id" '
     .calls[] | select(.call_id == $id) |
     .input_tokens == 100 and .cached_input_tokens == 20 and
     .cache_write_tokens == 10 and .output_tokens == 50 and
-    .reasoning_tokens == 10 and .cost_usd == null and
-    .cost_status == "unknown-cache-tariff"
+    .reasoning_tokens == 10 and .cost_usd == 0.00024 and
+    .cost_status == "actual"
   ' >/dev/null <<<"$report"; then
   test_pass
 else

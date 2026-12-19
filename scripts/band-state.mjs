@@ -11,6 +11,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const MAX_READ_BYTES = 2 * 1024 * 1024;
+export const USAGE_CHECKPOINT_FILENAME = 'band-usage-checkpoint.json';
+const SHA256_HEX = /^[0-9a-f]{64}$/;
 const PROVIDER_ID = /^[A-Za-z0-9._-]{1,64}$/;
 const TERMINAL_STATES = new Set(['completed', 'failed', 'cancelled', 'timeout']);
 const RUNNING_STATUSES = new Set(['in_progress', 'active', 'running', 'started']);
@@ -282,8 +284,9 @@ function firstCached(dirs, relative) {
  * @param {string[]} dirs
  * @param {NodeJS.ProcessEnv} env
  * @param {string | null} sessionId
+ * @param {number} now
  */
-function readWorkflow(dirs, env, sessionId) {
+function readWorkflow(dirs, env, sessionId, now) {
     // Same checks as octo_hook_workflow_active in scripts/lib/hook-activation.sh.
     const forced = TRUTHY.has(env.OCTOPUS_ACTIVE_WORKFLOW ?? '');
     const file = firstCached(dirs, 'session.json');
@@ -294,7 +297,12 @@ function readWorkflow(dirs, env, sessionId) {
     const stateSession = shell(session.host_session_id);
     // hook-activation.sh captures the caller session through $(...) too.
     const callerSession = stripTrailingNewlines(sessionId ?? '');
-    const active = forced || (callerSession !== '' && stateSession !== '' && stateSession === callerSession
+    const mtimeSec = Number.isFinite(file.mtimeMs) ? Math.floor(file.mtimeMs / 1000) : NaN;
+    const nowSec = Number.isFinite(now) ? Math.floor(now / 1000) : NaN;
+    const expired = Number.isFinite(mtimeSec) && mtimeSec >= 0
+        && Number.isFinite(nowSec) && nowSec >= 0
+        && (nowSec - mtimeSec > 86400);
+    const active = forced || (!expired && callerSession !== '' && stateSession !== '' && stateSession === callerSession
         && RUNNING_STATUSES.has(shell(session.status, session.workflow_status, session.phase_status))
         && !DONE_PHASES.has(shell(session.current_phase, session.phase)));
     return {
@@ -408,6 +416,530 @@ function addSpend(byProvider, agent, cost, tokens, calls = 1) {
 }
 
 /**
+ * @typedef {{ agent: string | null, state: string | null, timestamp: string | null, seq: number, total_tokens: number | null, cost_usd: number | null }} UsageRecord
+ * @typedef {{
+ *   lineCount: number,
+ *   totals: { cost: number, calls: number, tokens: number, byProvider: Map<string, ProviderSpend> },
+ *   pending: Map<string, UsageRecord>,
+ *   terminalIds: Set<string>,
+ *   providerLast: Map<string, UsageRecord>,
+ * }} UsageAccumulator
+ */
+
+/** @returns {UsageAccumulator} */
+function createUsageAccumulator() {
+    return {
+        lineCount: 0,
+        totals: { cost: 0, calls: 0, tokens: 0, byProvider: new Map() },
+        pending: new Map(),
+        terminalIds: new Set(),
+        providerLast: new Map(),
+    };
+}
+
+/**
+ * Shallow-clone an accumulator for folding an uncommitted trailing line.
+ * @param {UsageAccumulator} acc
+ * @returns {UsageAccumulator}
+ */
+function cloneUsageAccumulator(acc) {
+    /** @type {Map<string, ProviderSpend>} */
+    const byProvider = new Map();
+    for (const [id, row] of acc.totals.byProvider) byProvider.set(id, { ...row });
+    /** @type {Map<string, UsageRecord>} */
+    const pending = new Map();
+    for (const [id, rec] of acc.pending) pending.set(id, { ...rec });
+    /** @type {Map<string, UsageRecord>} */
+    const providerLast = new Map();
+    for (const [id, rec] of acc.providerLast) providerLast.set(id, { ...rec });
+    return {
+        lineCount: acc.lineCount,
+        totals: { cost: acc.totals.cost, calls: acc.totals.calls, tokens: acc.totals.tokens, byProvider },
+        pending,
+        terminalIds: new Set(acc.terminalIds),
+        providerLast,
+    };
+}
+
+/**
+ * Whether a record is finalized (legacy row or terminal v2 event) and eligible
+ * to be committed once no earlier pending call remains ahead of it.
+ * @param {UsageRecord} record
+ */
+function isFinalizedRecord(record) {
+    return record.state === 'legacy' || TERMINAL_STATES.has(record.state ?? '');
+}
+
+/**
+ * Record the latest terminal non-cancelled outcome per provider by sequence order.
+ * @param {UsageAccumulator} acc
+ * @param {UsageRecord} record
+ */
+function recordProviderLast(acc, record) {
+    if (record.agent && TERMINAL_STATES.has(record.state ?? '') && record.state !== 'cancelled') {
+        const prev = acc.providerLast.get(record.agent);
+        if (!prev || record.seq >= prev.seq) {
+            acc.providerLast.set(record.agent, { ...record });
+        }
+    }
+}
+
+/**
+ * Fold a finalized (terminal or legacy) usage record into accumulator totals.
+ * @param {UsageAccumulator} acc
+ * @param {UsageRecord} record
+ */
+function commitUsageRecord(acc, record) {
+    acc.totals.cost += record.cost_usd ?? 0;
+    acc.totals.calls = saturate(acc.totals.calls + 1);
+    acc.totals.tokens = saturate(acc.totals.tokens + count(record.total_tokens));
+    addSpend(acc.totals.byProvider, record.agent, record.cost_usd, record.total_tokens);
+    recordProviderLast(acc, record);
+}
+
+/**
+ * Flush finalized records from the head of `acc.pending` in first-seen order
+ * until the earliest still-pending call is reached, preserving reconcileUsageLog
+ * floating-point accumulation order across out-of-order completions.
+ * @param {UsageAccumulator} acc
+ */
+function flushOrderedRecords(acc) {
+    for (const [id, record] of acc.pending) {
+        if (!isFinalizedRecord(record)) break;
+        acc.pending.delete(id);
+        commitUsageRecord(acc, record);
+    }
+}
+
+/**
+ * Fold one decoded ledger line into an accumulator, matching reconcileUsageLog().
+ * @param {UsageAccumulator} acc
+ * @param {string | null} raw
+ * @param {number} lineIndex
+ */
+function foldUsageLine(acc, raw, lineIndex) {
+    if (raw === null) return;
+    const line = raw.trim();
+    if (!line) return;
+    if (!line.startsWith('{')) {
+        const fields = line.split('|');
+        if (!isLegacyRow(fields, line)) return;
+        const legacyRecord = {
+            agent: str(fields[1]), state: 'legacy', timestamp: str(fields[0]), seq: lineIndex,
+            total_tokens: nonNegative(fields[7]), cost_usd: nonNegative(fields[8]),
+        };
+        if (acc.pending.size === 0) {
+            commitUsageRecord(acc, legacyRecord);
+        } else {
+            acc.pending.set(`legacy-row-${lineIndex + 1}`, legacyRecord);
+        }
+        return;
+    }
+    /** @type {any} */
+    let event;
+    try { event = JSON.parse(line); } catch { return; }
+    const callId = event && event.schema === 'octopus/usage-event-v2' ? str(event.call_id) : null;
+    if (!callId) return;
+    if (acc.terminalIds.has(callId)) return;
+    const usage = event.usage && typeof event.usage === 'object' ? event.usage : {};
+    /** @type {UsageRecord} */
+    const incoming = {
+        agent: str(event.agent), state: str(event.state), timestamp: str(event.timestamp), seq: lineIndex,
+        total_tokens: nonNegative(usage.total), cost_usd: nonNegative(event.cost_usd),
+    };
+    const isTerminal = TERMINAL_STATES.has(incoming.state ?? '');
+    const current = acc.pending.get(callId);
+    if (!current) {
+        if (isTerminal) {
+            acc.terminalIds.add(callId);
+            recordProviderLast(acc, incoming);
+            if (acc.pending.size === 0) {
+                commitUsageRecord(acc, incoming);
+            } else {
+                acc.pending.set(callId, incoming);
+            }
+        } else {
+            acc.pending.set(callId, incoming);
+        }
+    } else if (isTerminal) {
+        current.state = incoming.state;
+        current.seq = lineIndex;
+        current.timestamp = incoming.timestamp ?? current.timestamp;
+        if (incoming.agent) current.agent = incoming.agent;
+        if (incoming.state === 'completed') {
+            current.total_tokens = incoming.total_tokens;
+            current.cost_usd = incoming.cost_usd;
+        } else {
+            if (incoming.total_tokens !== null) current.total_tokens = incoming.total_tokens;
+            if (incoming.cost_usd !== null) current.cost_usd = incoming.cost_usd;
+        }
+        acc.terminalIds.add(callId);
+        recordProviderLast(acc, current);
+        flushOrderedRecords(acc);
+    }
+}
+
+/**
+ * Fold newline-terminated complete UTF-8 lines from `bytes` into `acc`.
+ * @param {UsageAccumulator} acc
+ * @param {Uint8Array} bytes
+ */
+function foldCompleteUsageBytes(acc, bytes) {
+    if (bytes.length === 0) return;
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    let start = 0;
+    while (start < bytes.length) {
+        const end = bytes.indexOf(0x0a, start);
+        if (end === -1) break;
+        /** @type {string | null} */
+        let decoded = null;
+        try { decoded = decoder.decode(bytes.subarray(start, end)); } catch { decoded = null; }
+        foldUsageLine(acc, decoded, acc.lineCount);
+        acc.lineCount += 1;
+        start = end + 1;
+    }
+}
+
+/**
+ * Materialize spend totals and provider records from finalized + pending calls.
+ * @param {UsageAccumulator} acc
+ */
+function materializeUsageAccumulator(acc) {
+    /** @type {Map<string, ProviderSpend>} */
+    const byProvider = new Map();
+    for (const [id, row] of acc.totals.byProvider) byProvider.set(id, { ...row });
+    let cost = acc.totals.cost;
+    let calls = acc.totals.calls;
+    let tokens = acc.totals.tokens;
+    for (const record of acc.pending.values()) {
+        cost += record.cost_usd ?? 0;
+        calls = saturate(calls + 1);
+        tokens = saturate(tokens + count(record.total_tokens));
+        addSpend(byProvider, record.agent, record.cost_usd, record.total_tokens);
+    }
+    return {
+        totals: { cost, calls, tokens, byProvider },
+        records: [...acc.providerLast.values()],
+    };
+}
+
+/**
+ * Stream bytes `[0, offset)` on `fd` in a single pass, verifying the SHA-256
+ * digest against `expectedHash` and optionally priming a second hasher over
+ * the same prefix so append-only updates can hash the new committed bytes
+ * without reading `[0, offset)` a second time.
+ * @param {number} fd
+ * @param {number} offset
+ * @param {string} expectedHash
+ * @param {boolean} primeNext
+ * @returns {{ ok: boolean, nextHash: crypto.Hash | null }}
+ */
+function verifyPrefixHash(fd, offset, expectedHash, primeNext) {
+    const oldHash = crypto.createHash('sha256');
+    const nextHash = primeNext ? crypto.createHash('sha256') : null;
+    if (offset > 0) {
+        const chunkSize = Math.min(offset, 65536);
+        const buf = Buffer.allocUnsafe(chunkSize);
+        let pos = 0;
+        while (pos < offset) {
+            const toRead = Math.min(chunkSize, offset - pos);
+            const n = fs.readSync(fd, buf, 0, toRead, pos);
+            if (n === 0) return { ok: false, nextHash: null };
+            const slice = n === buf.length ? buf : buf.subarray(0, n);
+            oldHash.update(slice);
+            if (nextHash) nextHash.update(slice);
+            pos += n;
+        }
+    }
+    if (oldHash.digest('hex') !== expectedHash) {
+        return { ok: false, nextHash: null };
+    }
+    return { ok: true, nextHash };
+}
+
+/**
+ * Validate a serialized usage record from a checkpoint.
+ * @param {unknown} value
+ * @returns {UsageRecord | null}
+ */
+function parseCheckpointRecord(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const rec = /** @type {Record<string, unknown>} */ (value);
+    if (!Number.isSafeInteger(rec.seq) || /** @type {number} */ (rec.seq) < 0) return null;
+    const totalTokens = rec.total_tokens === null ? null : nonNegative(rec.total_tokens);
+    if (rec.total_tokens !== null && totalTokens === null) return null;
+    const costUsd = rec.cost_usd === null ? null : nonNegative(rec.cost_usd);
+    if (rec.cost_usd !== null && costUsd === null) return null;
+    return {
+        agent: rec.agent === null ? null : str(rec.agent),
+        state: rec.state === null ? null : str(rec.state),
+        timestamp: rec.timestamp === null ? null : str(rec.timestamp),
+        seq: /** @type {number} */ (rec.seq),
+        total_tokens: totalTokens,
+        cost_usd: costUsd,
+    };
+}
+
+/**
+ * Load and validate a per-session usage checkpoint if it matches `fdStat`.
+ * Always verifies `prefixHash` on both unchanged and appended files in a single
+ * streaming pass (returning a primed hasher on append so `[0, offset)` is never
+ * read twice).
+ * @param {string} dir
+ * @param {string} logPath
+ * @param {number} fd
+ * @param {fs.Stats} fdStat
+ * @returns {{ acc: UsageAccumulator, offset: number, mtimeMs: number, unchanged: boolean, nextHash: crypto.Hash | null } | null}
+ */
+function loadUsageCheckpoint(dir, logPath, fd, fdStat) {
+    const raw = parseObject(readStateFile(dir, USAGE_CHECKPOINT_FILENAME));
+    if (!raw || raw.version !== 2 || raw.logPath !== logPath) return null;
+    if (raw.dev !== fdStat.dev || raw.ino !== fdStat.ino) return null;
+    if (!Number.isSafeInteger(raw.offset) || raw.offset < 0 || raw.offset > fdStat.size) return null;
+    if (!Number.isSafeInteger(raw.lineCount) || raw.lineCount < 0) return null;
+    if (typeof raw.mtimeMs !== 'number' || !Number.isFinite(raw.mtimeMs)) return null;
+    if (typeof raw.ctimeMs !== 'number' || !Number.isFinite(raw.ctimeMs)) return null;
+    if (typeof raw.prefixHash !== 'string' || !SHA256_HEX.test(raw.prefixHash)) return null;
+    if (!raw.totals || typeof raw.totals !== 'object' || Array.isArray(raw.totals)) return null;
+    if (!Array.isArray(raw.totals.byProvider) || !Array.isArray(raw.calls)
+        || !Array.isArray(raw.terminalCallIds) || !Array.isArray(raw.providerLast)) {
+        return null;
+    }
+
+    const totalCost = nonNegative(raw.totals.cost);
+    const totalCalls = Number.isSafeInteger(raw.totals.calls) && raw.totals.calls >= 0 ? raw.totals.calls : null;
+    const totalTokens = Number.isSafeInteger(raw.totals.tokens) && raw.totals.tokens >= 0 ? raw.totals.tokens : null;
+    if (totalCost === null || totalCalls === null || totalTokens === null) return null;
+
+    const acc = createUsageAccumulator();
+    acc.lineCount = raw.lineCount;
+    acc.totals.cost = totalCost;
+    acc.totals.calls = totalCalls;
+    acc.totals.tokens = totalTokens;
+
+    for (const entry of raw.totals.byProvider) {
+        if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string' || !PROVIDER_ID.test(entry[0])) return null;
+        const row = entry[1];
+        if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
+        const rowCost = nonNegative(row.cost_usd);
+        if (rowCost === null || !Number.isSafeInteger(row.calls) || row.calls < 0
+            || !Number.isSafeInteger(row.tokens) || row.tokens < 0) return null;
+        acc.totals.byProvider.set(entry[0], { cost_usd: rowCost, calls: row.calls, tokens: row.tokens });
+    }
+    for (const entry of raw.calls) {
+        if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string' || entry[0] === '') return null;
+        const parsed = parseCheckpointRecord(entry[1]);
+        if (!parsed) return null;
+        acc.pending.set(entry[0], parsed);
+    }
+    for (const id of raw.terminalCallIds) {
+        if (typeof id !== 'string' || id === '') return null;
+        acc.terminalIds.add(id);
+    }
+    for (const entry of raw.providerLast) {
+        if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string' || entry[0] === '') return null;
+        const parsed = parseCheckpointRecord(entry[1]);
+        if (!parsed) return null;
+        acc.providerLast.set(entry[0], parsed);
+    }
+
+    if (fdStat.size === raw.offset) {
+        if (fdStat.mtimeMs !== raw.mtimeMs || fdStat.ctimeMs !== raw.ctimeMs) {
+            return null;
+        }
+        // Always verify prefixHash on unchanged size/timestamps so delayed
+        // same-size/same-mtime overwrites or restored files never return stale totals.
+        const verified = verifyPrefixHash(fd, raw.offset, raw.prefixHash, false);
+        if (!verified.ok) return null;
+        return { acc, offset: raw.offset, mtimeMs: raw.mtimeMs, unchanged: true, nextHash: null };
+    }
+    // Single-pass append verification: verify committed prefix SHA-256 while
+    // priming `nextHash` with bytes `[0, raw.offset)` so writing the updated
+    // checkpoint only hashes the appended complete delta bytes.
+    const verified = verifyPrefixHash(fd, raw.offset, raw.prefixHash, true);
+    if (!verified.ok || !verified.nextHash) {
+        return null;
+    }
+    return { acc, offset: raw.offset, mtimeMs: raw.mtimeMs, unchanged: false, nextHash: verified.nextHash };
+}
+
+/**
+ * Atomically persist the usage checkpoint with mode 0600, refusing symlinks
+ * and silently ignoring read-only or non-writable directories.
+ * @param {string} dir
+ * @param {string} logPath
+ * @param {fs.Stats} fdStat
+ * @param {number} committedOffset
+ * @param {string} prefixHash
+ * @param {UsageAccumulator} acc
+ */
+function writeUsageCheckpoint(dir, logPath, fdStat, committedOffset, prefixHash, acc) {
+    if (!stateDirsReal(dir, USAGE_CHECKPOINT_FILENAME)) return;
+    if (!SHA256_HEX.test(prefixHash)) return;
+    if (!Number.isFinite(acc.totals.cost)) return;
+    for (const row of acc.totals.byProvider.values()) {
+        if (!Number.isFinite(row.cost_usd)) return;
+    }
+    const resolvedDir = path.resolve(dir);
+    const cpPath = path.join(resolvedDir, USAGE_CHECKPOINT_FILENAME);
+    try {
+        const existing = fs.lstatSync(cpPath);
+        if (!existing.isFile()) return;
+    } catch (err) {
+        if (/** @type {NodeJS.ErrnoException} */ (err)?.code !== 'ENOENT') return;
+    }
+    const payload = JSON.stringify({
+        version: 2,
+        logPath,
+        dev: fdStat.dev,
+        ino: fdStat.ino,
+        mtimeMs: fdStat.mtimeMs,
+        ctimeMs: fdStat.ctimeMs,
+        offset: committedOffset,
+        lineCount: acc.lineCount,
+        prefixHash,
+        totals: {
+            cost: acc.totals.cost,
+            calls: acc.totals.calls,
+            tokens: acc.totals.tokens,
+            byProvider: [...acc.totals.byProvider.entries()],
+        },
+        calls: [...acc.pending.entries()],
+        terminalCallIds: [...acc.terminalIds],
+        providerLast: [...acc.providerLast.entries()],
+    });
+    if (Buffer.byteLength(payload, 'utf8') > MAX_READ_BYTES) return;
+
+    const tmpPath = path.join(
+        resolvedDir,
+        `.${USAGE_CHECKPOINT_FILENAME}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`,
+    );
+    /** @type {number | undefined} */
+    let tmpFd;
+    try {
+        const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0);
+        tmpFd = fs.openSync(tmpPath, flags, 0o600);
+        fs.writeFileSync(tmpFd, payload, 'utf8');
+        fs.closeSync(tmpFd);
+        tmpFd = undefined;
+        fs.chmodSync(tmpPath, 0o600);
+        try {
+            const targetStat = fs.lstatSync(cpPath);
+            if (!targetStat.isFile()) {
+                fs.unlinkSync(tmpPath);
+                return;
+            }
+        } catch (err) {
+            if (/** @type {NodeJS.ErrnoException} */ (err)?.code !== 'ENOENT') {
+                fs.unlinkSync(tmpPath);
+                return;
+            }
+        }
+        fs.renameSync(tmpPath, cpPath);
+    } catch {
+        if (tmpFd !== undefined) {
+            try { fs.closeSync(tmpFd); } catch { /* ignore */ }
+        }
+        try { fs.unlinkSync(tmpPath); } catch { /* ignore */ }
+    }
+}
+
+/**
+ * Read and reconcile `usage-session.json.log` using a per-session checkpoint:
+ * verifies the committed prefix SHA-256 in a single streaming pass (priming
+ * the next digest without re-reading `[0, cp.offset)`) and parses only the
+ * newly appended delta bytes `[cp.offset, stat.size)`. Falls back cleanly to a
+ * full scan on rotation, truncation, overwrite, or corrupt checkpoint, and
+ * never fails when the state directory is read-only.
+ * @param {string} dir
+ * @returns {{
+ *   ledgerCoverage: 'complete' | 'absent' | 'unavailable',
+ *   candidate: { totals: { cost: number, calls: number, tokens: number, byProvider: Map<string, ProviderSpend> }, source: string, records: UsageRecord[] } | null,
+ * }}
+ */
+function readUsageLogIncremental(dir) {
+    if (!stateDirsReal(dir, 'usage-session.json.log')) {
+        return { ledgerCoverage: 'absent', candidate: null };
+    }
+    const logPath = path.join(path.resolve(dir), 'usage-session.json.log');
+    /** @type {number | undefined} */
+    let fd;
+    try {
+        const stat = fs.lstatSync(logPath);
+        if (!stat.isFile()) return { ledgerCoverage: 'absent', candidate: null };
+        if (stat.size > MAX_READ_BYTES) return { ledgerCoverage: 'unavailable', candidate: null };
+        const flags = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | (fs.constants.O_NOFOLLOW ?? 0);
+        fd = fs.openSync(logPath, flags);
+        const fdStat = fs.fstatSync(fd);
+        if (!fdStat.isFile() || fdStat.dev !== stat.dev || fdStat.ino !== stat.ino) {
+            return { ledgerCoverage: 'absent', candidate: null };
+        }
+        if (fdStat.size > MAX_READ_BYTES) return { ledgerCoverage: 'unavailable', candidate: null };
+
+        const checkpoint = loadUsageCheckpoint(dir, logPath, fd, fdStat);
+        if (checkpoint && checkpoint.unchanged) {
+            const view = materializeUsageAccumulator(checkpoint.acc);
+            return {
+                ledgerCoverage: 'complete',
+                candidate: view.totals.calls > 0
+                    ? { totals: view.totals, source: 'usage-session.json.log', records: view.records }
+                    : null,
+            };
+        }
+
+        const startOffset = checkpoint ? checkpoint.offset : 0;
+        const acc = checkpoint ? checkpoint.acc : createUsageAccumulator();
+        const nextHash = checkpoint?.nextHash ?? crypto.createHash('sha256');
+        const maxRemaining = MAX_READ_BYTES - startOffset;
+        const deltaBuf = Buffer.alloc(maxRemaining + 1);
+        let deltaLen = 0;
+        while (deltaLen < deltaBuf.length) {
+            const n = fs.readSync(fd, deltaBuf, deltaLen, deltaBuf.length - deltaLen, startOffset + deltaLen);
+            if (n === 0) break;
+            deltaLen += n;
+        }
+        if (deltaLen > maxRemaining) return { ledgerCoverage: 'unavailable', candidate: null };
+
+        const delta = deltaBuf.subarray(0, deltaLen);
+        const lastLf = delta.lastIndexOf(0x0a);
+        const completeBytes = lastLf >= 0 ? delta.subarray(0, lastLf + 1) : Buffer.alloc(0);
+        const tailBytes = lastLf >= 0 ? delta.subarray(lastLf + 1) : delta;
+
+        foldCompleteUsageBytes(acc, completeBytes);
+        const committedOffset = startOffset + completeBytes.length;
+
+        if (fdStat.size > 0 && (!checkpoint || committedOffset !== checkpoint.offset || fdStat.mtimeMs !== checkpoint.mtimeMs)) {
+            if (completeBytes.length > 0) nextHash.update(completeBytes);
+            writeUsageCheckpoint(dir, logPath, fdStat, committedOffset, nextHash.digest('hex'), acc);
+        }
+
+        let effectiveAcc = acc;
+        if (tailBytes.length > 0) {
+            effectiveAcc = cloneUsageAccumulator(acc);
+            const decoder = new TextDecoder('utf-8', { fatal: true });
+            /** @type {string | null} */
+            let decoded = null;
+            try { decoded = decoder.decode(tailBytes); } catch { decoded = null; }
+            foldUsageLine(effectiveAcc, decoded, effectiveAcc.lineCount);
+        }
+
+        const view = materializeUsageAccumulator(effectiveAcc);
+        return {
+            ledgerCoverage: 'complete',
+            candidate: view.totals.calls > 0
+                ? { totals: view.totals, source: 'usage-session.json.log', records: view.records }
+                : null,
+        };
+    } catch {
+        return { ledgerCoverage: 'absent', candidate: null };
+    } finally {
+        if (fd !== undefined) {
+            try { fs.closeSync(fd); } catch { /* already closed */ }
+        }
+    }
+}
+
+/**
  * Spend sources in one state directory, most detailed first, plus ledger read coverage.
  * @param {string} dir
  * @returns {{
@@ -417,22 +949,8 @@ function addSpend(byProvider, agent, cost, tokens, calls = 1) {
  */
 function spendCandidates(dir) {
     const candidates = [];
-    const { file: log, oversized: oversizedLog } = readStateFileStatus(dir, 'usage-session.json.log');
-    /** @type {'complete' | 'absent' | 'unavailable'} */
-    const ledgerCoverage = oversizedLog ? 'unavailable' : log ? 'complete' : 'absent';
-    const records = log ? reconcileUsageLog(log.bytes) : [];
-    if (records.length) {
-        /** @type {Map<string, ProviderSpend>} */
-        const byProvider = new Map();
-        let cost = 0;
-        let tokens = 0;
-        for (const record of records) {
-            cost += record.cost_usd ?? 0;
-            tokens = saturate(tokens + count(record.total_tokens));
-            addSpend(byProvider, record.agent, record.cost_usd, record.total_tokens);
-        }
-        candidates.push({ totals: { cost, calls: records.length, tokens, byProvider }, source: 'usage-session.json.log', records });
-    }
+    const { ledgerCoverage, candidate: logCandidate } = readUsageLogIncremental(dir);
+    if (logCandidate) candidates.push(logCandidate);
     const usage = parseObject(readStateFile(dir, 'usage-session.json'));
     if (usage) {
         /** @type {Map<string, ProviderSpend>} */
@@ -778,7 +1296,7 @@ export function collectBandState(options = {}) {
         schema_version: 1,
         generated_at: iso(now) ?? new Date().toISOString(),
         state_dir: stateDir,
-        workflow: readWorkflow(dirs, env, sessionId),
+        workflow: readWorkflow(dirs, env, sessionId, now),
         spend: {
             total_cost_usd: money(rawCost),
             budget_usd: budget,

@@ -97,7 +97,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Check vendored dependencies against upstream releases
         env:
@@ -111,7 +111,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Verify Codex and portable skills are up to date
         run: |
@@ -160,7 +160,9 @@ jobs:
 
       - name: Install ShellCheck
         run: |
-          sudo apt-get install -y shellcheck
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get install -y shellcheck
+          fi
           # Print the version: the runner's ShellCheck can be older than a
           # contributor's local build and emit codes local runs never show
           # (SC2120 did exactly that). When CI flags something you cannot
@@ -245,6 +247,7 @@ jobs:
           fi
 
       - name: Verify generated artifacts
+        if: matrix.os == 'ubuntu-latest'
         run: make sync-check
 
       - name: Run smoke tests
@@ -374,7 +377,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install adapter test dependencies
         env:
@@ -396,7 +399,8 @@ jobs:
         env:
           SHARD_INDEX: ${{ matrix.shard_index }}
           SHARD_COUNT: ${{ matrix.shard_count }}
-        run: python3 tests/helpers/run-ci-step.py --timeout=1200 --log "$RUNNER_TEMP/octopus-ci-output/unit.log" -- ./tests/run-all.sh unit --jobs=2 --shard-index="$SHARD_INDEX" --shard-count="$SHARD_COUNT"
+          JOBS: ${{ matrix.os == 'ubuntu-latest' && 4 || 2 }}
+        run: python3 tests/helpers/run-ci-step.py --timeout=1200 --log "$RUNNER_TEMP/octopus-ci-output/unit.log" -- ./tests/run-all.sh unit --jobs="$JOBS" --shard-index="$SHARD_INDEX" --shard-count="$SHARD_COUNT"
 
       - name: Upload test results
         if: always()
@@ -434,7 +438,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install adapter test dependencies
         run: |
@@ -473,6 +477,39 @@ jobs:
           path: /tmp/test_*.log
           retention-days: 7
 
+  windows-runtime:
+    name: Windows Node Runtime
+    runs-on: windows-latest
+    timeout-minutes: 10
+    needs: classify-changes
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '20'
+
+      - name: Run Node runtime unit tests on native Windows
+        shell: pwsh
+        run: node --test tests/unit/test-runtime-core.test.mjs tests/unit/test-runtime-phase4.test.mjs
+
+      - name: Smoke test native Windows launcher
+        shell: pwsh
+        run: |
+          .\bin\octopus.cmd version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $doctorJson = .\bin\octopus.cmd doctor --json
+          if ($LASTEXITCODE -gt 1) { exit $LASTEXITCODE }
+          $parsed = $doctorJson | ConvertFrom-Json
+          if ($parsed.schema_version -ne '10.0') {
+            Write-Error "Unexpected doctor schema_version: $($parsed.schema_version)"
+            exit 1
+          }
+
   smoke-required:
     name: Smoke Tests
     runs-on: ubuntu-latest
@@ -488,7 +525,7 @@ jobs:
   unit-required:
     name: Unit Tests
     runs-on: ubuntu-latest
-    needs: [classify-changes, unit-focused, unit-full, symlinked-path]
+    needs: [classify-changes, unit-focused, unit-full, symlinked-path, windows-runtime]
     if: always()
     steps:
       - name: Verify the selected unit tier passed
@@ -500,7 +537,8 @@ jobs:
             unit_result="${{ needs.unit-full.result }}"
           fi
           [[ "$unit_result" == "success" ]] &&
-          [[ "${{ needs.symlinked-path.result }}" == "success" ]]
+          [[ "${{ needs.symlinked-path.result }}" == "success" ]] &&
+          [[ "${{ needs.windows-runtime.result }}" == "success" ]]
 
   integration-heavy:
     name: Integration Tests (full)
@@ -511,7 +549,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Run integration tests
         run: make test-integration

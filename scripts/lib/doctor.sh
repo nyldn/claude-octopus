@@ -2199,8 +2199,10 @@ do_doctor() {
           ( -z "$category_filter" || "$category_filter" == config ||
             "$category_filter" == smoke || "$category_filter" == skills ||
             "$category_filter" == agents ) ]]; then
-        local version_status=0
-        OCTOPUS_SKIP_PROVIDER_PROBES=true detect_claude_code_version 2>/dev/null || version_status=$?
+        local version_status=0 _doctor_static_flag="true"
+        [[ "${DOCTOR_LIVE_PROBE:-false}" == "true" ]] && _doctor_static_flag="false"
+        OCTOPUS_SKIP_PROVIDER_PROBES=true OCTOPUS_DISABLE_VERSION_CACHE=true OCTOPUS_DOCTOR_STATIC="$_doctor_static_flag" \
+            detect_claude_code_version 2>/dev/null || version_status=$?
         if [[ "$version_status" -ne 0 ]]; then
             if [[ "${_octo_host_version_probe_attempted:-true}" == false ]]; then
                 doctor_add "host-version-detection" "${category_filter:-config}" "warn" \

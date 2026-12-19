@@ -13,7 +13,7 @@ Every AI model has blind spots. Claude Octopus supports twelve external provider
 <p align="center">
   <a href="https://claude.ai"><img src="https://img.shields.io/badge/Claude-Built_with_AI-c96442?logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHBhdGggZmlsbD0iI2ZmZiIgZD0iTTEyIDJhMTAgMTAgMCAxIDAgMCAyMCAxMCAxMCAwIDAgMCAwLTIwbTAgMS44YTEuMiAxLjIgMCAwIDEgLjg1LjM1bDEuNSA0LjVhLjYuNiAwIDAgMCAuMzUuMzVsNC41IDEuNWExLjIgMS4yIDAgMCAxIDAgMi4yN2wtNC41IDEuNWEuNi42IDAgMCAwLS4zNS4zNWwtMS41IDQuNWExLjIgMS4yIDAgMCAxLTIuMjcgMGwtMS41LTQuNWEuNi42IDAgMCAwLS4zNS0uMzVsLTQuNS0xLjVhMS4yIDEuMiAwIDAgMSAwLTIuMjdsNC41LTEuNWEuNi42IDAgMCAwIC4zNS0uMzVsMS41LTQuNUExLjIgMS4yIDAgMCAxIDEyIDMuOCIvPjwvc3ZnPg==&labelColor=333" alt="Built with Claude"></a>
   <a href="https://github.com/nyldn/claude-octopus/actions/workflows/test.yml"><img src="https://github.com/nyldn/claude-octopus/actions/workflows/test.yml/badge.svg" alt="Tests"></a>
-  <img src="https://img.shields.io/badge/Version-11.36.1-blue" alt="Version 11.36.1">
+  <img src="https://img.shields.io/badge/Version-11.37.0-blue" alt="Version 11.37.0">
   <img src="https://img.shields.io/badge/Claude_Code-v2.1.346+_required-blueviolet" alt="Requires Claude Code v2.1.346+">
   <img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License">
 </p>
@@ -22,7 +22,7 @@ Every AI model has blind spots. Claude Octopus supports twelve external provider
 
 🧠 **Remembers across sessions.** Integrates with [claude-mem](https://github.com/thedotmack/claude-mem), [agentmemory](https://github.com/rohitg00/agentmemory), and [deja-vu](https://github.com/vshulcz/deja-vu) for persistent memory — past decisions, research, and context survive session boundaries.
 
-⚡ **Spec in, software out.** Dark Factory mode takes a spec and autonomously runs the full pipeline — research, define, develop, deliver. You review the output, not every step.
+⚡ **Spec in, software out.** Dark Factory mode (`[experimental]`) takes a spec and autonomously runs the full pipeline — research, define, develop, deliver. You review the output, not every step. *(Its Bash engine is frozen pending Node ESM migration post-`v12.0.0`.)*
 
 🔄 **Choose the workflow the task needs.** Use a focused method for architecture, debugging, or TDD. Use `/octo:embrace` for Discover → Define → Develop → Deliver, with quality gates between phases.
 
@@ -184,7 +184,7 @@ Workflow state updates preserve the saved state and backup when a phase or
 provider counter cannot be incremented.
 
 <!-- BEGIN CURRENT RELEASE -->
-> 🆕 **v11.36.1 — Factory checks that reports, scorecards and completion use the evidence from the run that produced them.**
+> 🆕 **v11.37.0 — Phase 4 Node 20+ ESM runtime, native Windows safety guard, parallel council seats, MCP server hardening, and 15K-LOC debt cleanup.**
 >
 > **Default roster:** Claude Opus 5.5 leads architecture, planning, security reasoning, and final judgment; GPT-6.2 Sol is the independent implementation/review peer; Claude Sonnet 5.5 is the standard Claude seat; Fable 5.1 remains an opt-in judgment escalation. Existing model pins and provider configuration still win, except for the saved Codex model migration that `/octo:model-config` describes; it also lists the settings and files you must update yourself. See [the routing strategy](docs/MODEL-ROUTING-STRATEGY.md).
 <!-- END CURRENT RELEASE -->
@@ -207,7 +207,7 @@ provider counter cannot be incremented.
 
 | Version | Best Features |
 |---------|--------------|
-| **v11.36.1** (new) | Factory checks that reports, scorecards and completion use the evidence from the run that produced them. |
+| **v11.37.0** (new) | Phase 4 Node 20+ ESM runtime, native Windows safety guard, parallel council seats, MCP server hardening, and 15K-LOC debt cleanup. |
 | **v9.50** | **Claude Code 2026 compatibility layer** — routines manifest (schedule + GitHub-event automations), SubagentStop quality/cost gate, `/octo:usage` cost attribution, `worktree.bgIsolation` opt-out, Claude Agent SDK seat (introduced with Opus 4.8 and now following the current Opus 5 default), starter skills pack, `/plugin browse` manifest with projected context cost. |
 | **v9.41** | **`/octo:council`** promoted to first-class workflow — structured multi-LLM deliberation with goal modes, adversarial/red-team styles, benchmark-aware persona routing, quorum and critical-veto gates, budget preflight, and gated worktree handoff for approved implementation plans. |
 | **v9** | Up to 10 external provider integrations (Codex, Antigravity CLI, Copilot, Qwen, Ollama, Perplexity, OpenRouter, OrcaRouter, OpenCode, and Grok) alongside the Claude Code host. Structured provider debates and configurable multi-LLM councils. Explicit-only activation by default, with an optional smart router. Agent summary tables show which providers actually contributed. Provider-aware prompt preflight prevents silent oversize failures. Research breadth modes fan out light, standard, or exhaustive investigations. Setup aliases and fuzzy `/octo:*` corrections reduce command friction. Opt-in discipline gates and token compression. Two-stage review. Circuit breakers with automatic provider recovery inside active workflows. Cursor + OpenCode + Codex cross-compatibility. `bin/octopus` CLI. 182 Claude Code capability flags through v2.1.219, including Opus 5, Sonnet 5, and dynamic workflow awareness. |
@@ -259,6 +259,8 @@ That's it. Setup detects installed providers, shows what's missing, and walks yo
 [Claude Code CLI inside WSL or a desktop SSH session](#using-claude-code-from-windows).
 Native Git Bash, MSYS2, and Cygwin are unsupported. Octopus hooks exit immediately
 on those hosts in Claude Code and Codex, without writing install or session state.
+On native Windows, Node 20+ must be on `PATH` before installing the plugin because
+the `PreToolUse` safety guard runs via Node.
 
 ### Dormant by default
 
@@ -364,16 +366,16 @@ using it can leave hooks and skills bound to a removed version directory.
 <details>
 <summary>Install for Cursor IDE</summary>
 
-Cursor uses Octopus as an **MCP server** (not a plugin — Cursor doesn't have Claude Code's plugin system). You get MCP tools like `octopus_discover`, `octopus_review`, etc. instead of `/octo:*` slash commands.
+Cursor has a **native hook-free plugin adapter** (`.cursor-plugin/plugin.json`) that loads `portable-skills/`, `agents/`, and `/octo-*` commands (`.cursor-plugin/commands/`). Install from the Cursor Marketplace or load this repository directly as a local Cursor plugin, then invoke workflows with `/octo-setup`, `/octo-embrace`, `/octo-council`, `/octo-review`, etc.
 
-> **Important:** Just cloning the repo is not enough. You must complete all three steps below — install dependencies and configure the MCP server — for Cursor to pick up Octopus tools.
+**Optional standalone MCP server transport:** If you prefer invoking Octopus as MCP tools (`octopus_discover`, `octopus_review`, etc.) without loading the Cursor plugin, build the MCP server once and point `~/.cursor/mcp.json` (global) or `.cursor/mcp.json` (per-project) at `mcp-server/dist/index.js`:
 
 ```bash
 # 1. Clone the repo
 git clone --depth 1 https://github.com/nyldn/claude-octopus.git ~/.cursor/claude-octopus
 
-# 2. Install MCP server dependencies
-cd ~/.cursor/claude-octopus/mcp-server && npm install
+# 2. Install dependencies and build the MCP server
+cd ~/.cursor/claude-octopus/mcp-server && npm install && npm run build
 
 # 3. Configure Cursor — add to ~/.cursor/mcp.json (global) or .cursor/mcp.json (per-project):
 ```
@@ -382,8 +384,8 @@ cd ~/.cursor/claude-octopus/mcp-server && npm install
 {
   "mcpServers": {
     "claude-octopus": {
-      "command": "npx",
-      "args": ["tsx", "${userHome}/.cursor/claude-octopus/mcp-server/src/index.ts"],
+      "command": "node",
+      "args": ["${userHome}/.cursor/claude-octopus/mcp-server/dist/index.js"],
       "env": {
         "OPENAI_API_KEY": "${env:OPENAI_API_KEY}"
       }
@@ -392,7 +394,7 @@ cd ~/.cursor/claude-octopus/mcp-server && npm install
 }
 ```
 
-Restart Cursor. Tools appear in Cursor's AI chat — invoke by asking e.g. "use octopus_discover to research X".
+Restart Cursor after changing MCP config. Tools appear in Cursor's AI chat — invoke by asking e.g. "use octopus_discover to research X".
 
 ### Using Claude Code from Windows
 
@@ -410,14 +412,14 @@ and [desktop SSH guide](https://code.claude.com/docs/en/desktop#ssh-sessions).
 <details>
 <summary>Show Cursor setup steps</summary>
 
-If you're running Cursor on Windows with WSL, clone the repo inside WSL and point the MCP config through `wsl.exe`:
+If you're running Cursor on Windows with WSL and want the optional MCP transport, clone and build inside WSL (`npm install && npm run build` in `mcp-server/`) and point the MCP config through `wsl.exe`:
 
 ```json
 {
   "mcpServers": {
     "claude-octopus": {
       "command": "wsl",
-      "args": ["npx", "tsx", "/home/<user>/.cursor/claude-octopus/mcp-server/src/index.ts"],
+      "args": ["node", "/home/<user>/.cursor/claude-octopus/mcp-server/dist/index.js"],
       "env": {
         "OPENAI_API_KEY": "${env:OPENAI_API_KEY}"
       }
@@ -429,7 +431,7 @@ If you're running Cursor on Windows with WSL, clone the repo inside WSL and poin
 Replace `<user>` with your WSL username. Make sure `node` and `npm` are installed inside WSL.
 </details>
 
-See [docs/IDE-INTEGRATION.md](docs/IDE-INTEGRATION.md) for the full guide including `ide-attach.sh` auto-setup.
+See [docs/IDE-INTEGRATION.md](docs/IDE-INTEGRATION.md) for the full guide including `ide-attach.sh` auto-setup and [docs/PLUGIN-COMPATIBILITY.md](docs/PLUGIN-COMPATIBILITY.md) for the host adapter matrix.
 </details>
 
 <details>
@@ -637,7 +639,7 @@ Nine high-traffic commands cover the common Octopus workflows: lifecycle executi
 
 ```bash
 /octo:embrace build stripe integration     # Full lifecycle: research → define → develop → deliver
-/octo:factory "build a CLI that converts CSV to JSON"  # Autonomous pipeline — spec in, software out
+/octo:factory "build a CLI that converts CSV to JSON"  # [experimental] Autonomous pipeline — spec in, software out (Bash engine frozen)
 /octo:council --goal decision "Should we keep this service monolithic?"  # Persona council with budget/veto gates
 /octo:debate monorepo vs microservices     # Structured provider debate with consensus
 /octo:research --breadth=standard htmx vs react in 2026  # Attributed multi-provider research
@@ -688,7 +690,7 @@ Not sure which command to use? Pick by goal:
 | Write tests first, then code | `/octo:tdd` |
 | Scan for vulnerabilities | `/octo:security` |
 | Write a product spec | `/octo:prd` |
-| Go from spec to shipping code | `/octo:factory` |
+| Go from spec to shipping code (`[experimental]`) | `/octo:factory` |
 | Debug a tricky issue | `/octo:debug` |
 | Reduce token usage | `/octo:skill-doctor` or `octopus doctor` (includes RTK install + token tips) |
 | Just run something quick | `/octo:quick` |

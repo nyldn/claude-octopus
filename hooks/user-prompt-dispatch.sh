@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Native Windows has no supported Octopus runtime.
-case "$(uname -s 2>/dev/null)" in
-    MINGW*|MSYS*|CYGWIN*) exit 0 ;;
+case "${OSTYPE:-}" in
+    mingw*|msys*|cygwin*|win32*) exit 0 ;;
 esac
 # UserPromptSubmit Dispatcher — Consolidated hook runner (Phase 1 E2)
 # Single registered UserPromptSubmit entry for Claude Code:
@@ -81,13 +81,40 @@ if [[ "$_upd_run_router" != true ]]; then
     done
 fi
 
+_upd_session_json_maybe_active() {
+    local sf="${HOME}/.claude-octopus/session.json"
+    [[ -r "$sf" ]] || return 1
+    local content=""
+    IFS= read -r -d '' content < "$sf" || true
+    [[ -n "$content" ]] || return 1
+    if [[ "$content" != *'\u'* ]]; then
+        local _active_re='"(status|workflow_status|phase_status)"[[:space:]]*:[[:space:]]*"(in_progress|active|running|started)"'
+        [[ "$content" =~ $_active_re ]] || return 1
+        local _done_re='"(current_phase|phase)"[[:space:]]*:[[:space:]]*"(complete|completed|finished|done)"'
+        [[ "$content" =~ $_done_re ]] && return 1
+    fi
+    local _mtime="" _now=""
+    case "${OSTYPE:-}" in
+        darwin*|*bsd*) _mtime="$(stat -f '%m' "$sf" 2>/dev/null || true)" ;;
+        *) _mtime="$(stat -c '%Y' -- "$sf" 2>/dev/null || true)" ;;
+    esac
+    printf -v _now '%(%s)T' -1 2>/dev/null || _now=""
+    if [[ ! "$_now" =~ ^[0-9]+$ ]]; then
+        _now="$(date +%s 2>/dev/null || true)"
+    fi
+    if [[ "$_mtime" =~ ^[0-9]+$ && "$_now" =~ ^[0-9]+$ ]]; then
+        (( _now - _mtime > 86400 )) && return 1
+    fi
+    return 0
+}
+
 _upd_run_done=false
 if [[ "${OCTO_DONE_CRITERIA:-}" == "on" ]]; then
     _upd_run_done=true
 else
     case "${OCTOPUS_ACTIVE_WORKFLOW:-}" in
         1|true|on|yes) _upd_run_done=true ;;
-        *) [[ -r "${HOME}/.claude-octopus/session.json" ]] && _upd_run_done=true ;;
+        *) _upd_session_json_maybe_active && _upd_run_done=true ;;
     esac
 fi
 

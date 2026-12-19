@@ -119,6 +119,7 @@ unit/test-readme-release-sync.sh	10
 unit/test-tangle-worktree-evidence.sh	10
 unit/test-workflow-meta-contracts.sh	10
 unit/test-agy-workflow-routing.sh	9
+unit/test-runtime-core.test.mjs	9
 unit/test-cc-version-detection.sh	9
 unit/test-docs-sync.sh	9
 unit/test-skill-doctor-stable-link.sh	9
@@ -215,3 +216,9 @@ unit/test-user-config.test.mjs	4
 unit/test-band-state.test.mjs	1
 unit/test-claude-band.test.mjs	3
 unit/test-statusline-migrate.test.mjs	1
+unit/test-wave1-hooks-security.sh	5
+unit/test-wave1-provider-security.sh	5
+unit/test-wave1-perf-cache-cost.sh	5
+unit/test-runtime-phase4.test.mjs	5
+unit/test-wave2-council-mcp-band.test.mjs	5
+unit/test-wave2-council-review-perf.sh	5

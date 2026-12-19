@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "11.36.1",
-  "description": "v11.36.1 \u2014 Factory checks that reports, scorecards and completion use the evidence from the run that produced them. Run /octo:setup.",
+  "version": "11.37.0",
+  "description": "v11.37.0 — Phase 4 Node 20+ ESM runtime, native Windows safety guard, parallel council seats, MCP server hardening, and 15K-LOC debt cleanup. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"

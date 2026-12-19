@@ -285,6 +285,8 @@ run_holdout_tests() {
     local run_dir="$1"
     local holdout_file="$run_dir/scenarios-holdout.md"
     local expected_spec="${3-}"
+    local expected_session="${5-}"
+    local expected_scorecard="${6-}"
 
     if [[ ! -f "$holdout_file" ]]; then
         log ERROR "No holdout file found; evaluation is incomplete"
@@ -361,6 +363,11 @@ After all scenarios, output:
     # A failed provider may emit a diagnostic on stdout. Only keep successful,
     # nonempty output, and try the next provider after failures or empty results.
     # Both the holdout prompt and the evaluator reply must be complete.
+    local quality_file="$run_dir/nqs-scores.json"
+    if [[ $# -ge 6 ]] && ! _factory_quality_scorecard_matches "$quality_file" "$expected_scorecard"; then
+        log ERROR "Cannot run Factory holdout tests without the original specification quality scorecard: $quality_file"
+        return 1
+    fi
     local eval_result="" evaluator
     for evaluator in agy codex claude; do
         eval_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \
@@ -372,6 +379,14 @@ After all scenarios, output:
         fi
         if [[ $# -ge 3 ]] && ! _factory_saved_spec_matches "$run_dir/spec.md" "$expected_spec"; then
             log ERROR "Cannot continue holdout evaluation without the saved Factory specification matching the original snapshot: $run_dir/spec.md"
+            return 1
+        fi
+        if [[ $# -ge 5 ]] && ! _factory_initialized_session_matches "$run_dir/session.json" "$expected_session"; then
+            log ERROR "Factory initialized session changed during holdout evaluation: $run_dir/session.json"
+            return 1
+        fi
+        if [[ $# -ge 6 ]] && ! _factory_quality_scorecard_matches "$quality_file" "$expected_scorecard"; then
+            log ERROR "Cannot continue Factory holdout evaluation without the original specification quality scorecard: $quality_file"
             return 1
         fi
         if [[ "$eval_result" == *[![:space:]]* ]]; then
@@ -503,6 +518,12 @@ _factory_saved_spec_matches() {
 _factory_initialized_session_matches() {
     local session_file="$1" expected="$2"
     [[ -f "$session_file" ]] && cmp -s -- "$session_file" <(printf '%s\n' "$expected")
+}
+
+_factory_quality_scorecard_matches() {
+    local scorecard_path="$1" expected_scorecard="$2"
+    [[ -n "$expected_scorecard" && -f "$scorecard_path" ]] &&
+        cmp -s -- "$scorecard_path" <(printf '%s\n' "$expected_scorecard")
 }
 
 factory_run() {
@@ -684,8 +705,7 @@ factory_run() {
         return 1
     fi
     local quality_file="$run_dir/nqs-scores.json"
-    if [[ "$nqs_result" != *$'\n'* || -z "$quality_snapshot" || ! -f "$quality_file" ]] ||
-       ! cmp -s -- "$quality_file" <(printf '%s\n' "$quality_snapshot"); then
+    if [[ "$nqs_result" != *$'\n'* ]] || ! _factory_quality_scorecard_matches "$quality_file" "$quality_snapshot"; then
         log ERROR "Cannot start Factory implementation without the original specification quality scorecard: $quality_file"
         return 1
     fi
@@ -737,11 +757,17 @@ Implement the specification above. Ensure all visible test scenarios pass."
         return 1
     fi
 
+    if [[ ! -f "$visible_path" ]] || ! cmp -s -- "$visible_path" <(printf '%s' "$visible_snapshot"); then
+        log ERROR "Cannot run Factory holdout tests without the original visible scenarios: $visible_path"
+        unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
+        return 1
+    fi
+
     # ── Phase 5: Holdout tests ───────────────────────────────────────────
     echo ""
     echo -e "${YELLOW}[5/7]${NC} Running holdout tests (blind evaluation)..."
     local holdout_evaluation holdout_score
-    holdout_evaluation=$(run_holdout_tests "$run_dir" "$holdout_snapshot" "$spec_content" --include-reply) || {
+    holdout_evaluation=$(run_holdout_tests "$run_dir" "$holdout_snapshot" "$spec_content" --include-reply "$initial_session" "$quality_snapshot") || {
         local holdout_status=$?
         unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
         return "$holdout_status"
@@ -753,7 +779,7 @@ Implement the specification above. Ensure all visible test scenarios pass."
     echo ""
     echo -e "${YELLOW}[6/7]${NC} Scoring satisfaction..."
     local score_result
-    score_result=$(score_satisfaction --include-scorecard "$run_dir" "$satisfaction_target" "$holdout_score" "$spec_content") || {
+    score_result=$(score_satisfaction --include-scorecard "$run_dir" "$satisfaction_target" "$holdout_score" "$spec_content" "$initial_session") || {
         local scoring_status=$?
         unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
         return "$scoring_status"
@@ -813,6 +839,11 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return 1
         fi
+        if [[ ! -f "$visible_path" ]] || ! cmp -s -- "$visible_path" <(printf '%s' "$visible_snapshot"); then
+            log ERROR "Cannot retry Factory with missing or changed saved visible scenarios: $visible_path"
+            unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
+            return 1
+        fi
         if [[ ! -f "$holdout_scenarios_path" ]] ||
            ! cmp -s -- "$holdout_scenarios_path" <(printf '%s' "$holdout_snapshot"); then
             log ERROR "Cannot retry Factory with missing or changed saved holdout scenarios: $holdout_scenarios_path"
@@ -836,8 +867,7 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return 1
         fi
-        if [[ ! -f "$quality_file" ]] ||
-           ! cmp -s -- "$quality_file" <(printf '%s\n' "$quality_snapshot"); then
+        if ! _factory_quality_scorecard_matches "$quality_file" "$quality_snapshot"; then
             log ERROR "Cannot retry Factory without the original specification quality scorecard: $quality_file"
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return 1
@@ -884,14 +914,20 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
             return 1
         fi
 
+        if [[ ! -f "$visible_path" ]] || ! cmp -s -- "$visible_path" <(printf '%s' "$visible_snapshot"); then
+            log ERROR "Cannot run Factory holdout tests without the original visible scenarios: $visible_path"
+            unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
+            return 1
+        fi
+
         # Re-evaluate
-        holdout_evaluation=$(run_holdout_tests "$run_dir" "$holdout_snapshot" "$spec_content" --include-reply) || {
+        holdout_evaluation=$(run_holdout_tests "$run_dir" "$holdout_snapshot" "$spec_content" --include-reply "$initial_session" "$quality_snapshot") || {
             local holdout_status=$?
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return "$holdout_status"
         }
         holdout_score="${holdout_evaluation%%$'\n'*}"
-        score_result=$(score_satisfaction --include-scorecard "$run_dir" "$satisfaction_target" "$holdout_score" "$spec_content") || {
+        score_result=$(score_satisfaction --include-scorecard "$run_dir" "$satisfaction_target" "$holdout_score" "$spec_content" "$initial_session") || {
             local scoring_status=$?
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return "$scoring_status"

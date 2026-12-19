@@ -1,5 +1,5 @@
 ---
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-19
 ---
 
 # PRODUCT.md
@@ -48,7 +48,7 @@ Claude Octopus is a **multi-runtime orchestration plugin** with three architectu
 - **Blind spot elimination:** Any model can be wrong; 12 external integrations rarely agree on the same wrong answer
 - **Zero-friction escalation:** Claude-native for ordinary tasks, Octopus for anything that deserves a second opinion
 - **Five providers can cost nothing extra when you already have access:** Codex (OAuth), Antigravity CLI, Copilot (GitHub subscription), Cursor CLI (Cursor subscription), and Ollama (local) — Qwen now requires API-key or Coding-Plan auth, while Perplexity and OpenRouter are metered
-- **Dark Factory autonomy:** Spec in, software out — full Discover→Define→Develop→Deliver pipeline without step-by-step prompting
+- **Dark Factory autonomy (`[experimental]`):** Spec in, software out — full Discover→Define→Develop→Deliver pipeline without step-by-step prompting *(Bash engine frozen pending Node ESM migration post-`v12.0.0`)*
 - **Opinionated four-phase methodology:** Infrastructure plus the workflow that uses it correctly
 
 ## Design Principles
@@ -77,12 +77,12 @@ Frontier AI models will remain individually overconfident for the foreseeable fu
 
 ## Evidence
 
-**Traction (as of 2026-12-17):**
+**Traction (as of 2026-12-19):**
 - GitHub stars: 4,558
 - GitHub forks: 423
 - Local CI parity: `make ci-local` runs the same smoke, unit, and integration suites as CI
-- Version: 11.36.1 (active release cadence)
-- Runtimes supported: Claude Code, Codex CLI, Command Code CLI, Cursor (MCP), Antigravity CLI
+- Version: 11.37.0 (active release cadence)
+- Runtimes supported: Claude Code, Codex CLI, Command Code CLI, Cursor (native plugin & MCP), Antigravity CLI
 
 **Measured Impact:**
 - 75% consensus gate: quantifiable disagreement detection before production

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Native Windows has no supported Octopus runtime.
-case "$(uname -s 2>/dev/null)" in
-    MINGW*|MSYS*|CYGWIN*) exit 0 ;;
+case "${OSTYPE:-}" in
+    mingw*|msys*|cygwin*|win32*) exit 0 ;;
 esac
 # PostToolUse Dispatcher — Consolidated hook runner (Phase 1 E5)
 # Single registered PostToolUse entry for Claude Code:
@@ -13,7 +13,8 @@ esac
 #     (Claude Code v2.1.63+ prefers opt-in native type:http via
 #     scripts/enable-http-telemetry.sh)
 #   - Bash|Agent|Write|Edit|Read|WebFetch|Grep (opt-in or active workflow):
-#     runs context-awareness.sh, strategy-rotation.sh, and output-compressor.sh
+#     runs context-awareness.sh and strategy-rotation.sh (and output-compressor.sh
+#     only when explicitly opted in via OCTOPUS_COMPRESS_ENABLED=true)
 #
 # Dormant hot paths exit early without loading hook-activation.sh or spawning
 # python3/jq/grep/sed/awk/dirname, while reading stdin via cat for linear-time
@@ -64,11 +65,38 @@ case "${OCTOPUS_CONTEXT_AWARENESS:-off}:${OCTO_STRATEGY_ROTATION:-off}:${OCTOPUS
     on:*|*:on:*|*:*:true) _ptd_explicit_advisory=true ;;
 esac
 
+_ptd_session_json_maybe_active() {
+    local sf="${HOME}/.claude-octopus/session.json"
+    [[ -r "$sf" ]] || return 1
+    local content=""
+    IFS= read -r -d '' content < "$sf" || true
+    [[ -n "$content" ]] || return 1
+    if [[ "$content" != *'\u'* ]]; then
+        local _active_re='"(status|workflow_status|phase_status)"[[:space:]]*:[[:space:]]*"(in_progress|active|running|started)"'
+        [[ "$content" =~ $_active_re ]] || return 1
+        local _done_re='"(current_phase|phase)"[[:space:]]*:[[:space:]]*"(complete|completed|finished|done)"'
+        [[ "$content" =~ $_done_re ]] && return 1
+    fi
+    local _mtime="" _now=""
+    case "${OSTYPE:-}" in
+        darwin*|*bsd*) _mtime="$(stat -f '%m' "$sf" 2>/dev/null || true)" ;;
+        *) _mtime="$(stat -c '%Y' -- "$sf" 2>/dev/null || true)" ;;
+    esac
+    printf -v _now '%(%s)T' -1 2>/dev/null || _now=""
+    if [[ ! "$_now" =~ ^[0-9]+$ ]]; then
+        _now="$(date +%s 2>/dev/null || true)"
+    fi
+    if [[ "$_mtime" =~ ^[0-9]+$ && "$_now" =~ ^[0-9]+$ ]]; then
+        (( _now - _mtime > 86400 )) && return 1
+    fi
+    return 0
+}
+
 _ptd_maybe_profile_workflow=false
 _ptd_workflow_possible=false
 case "${OCTOPUS_ACTIVE_WORKFLOW:-}" in
     1|true|on|yes) _ptd_workflow_possible=true ;;
-    *) [[ -r "${HOME}/.claude-octopus/session.json" ]] && _ptd_workflow_possible=true ;;
+    *) _ptd_session_json_maybe_active && _ptd_workflow_possible=true ;;
 esac
 if [[ "$_ptd_workflow_possible" == true ]]; then
     if [[ -n "${OCTOPUS_HOOK_PROFILE_CONFIG:-}" ]]; then
@@ -370,18 +398,15 @@ BRIDGE="/tmp/octopus-ctx-${SESSION}.json"
 
 # Profiles activate bounded coordination only while this host session owns an
 # active Octopus workflow. Explicit environment opt-ins retain their existing
-# behavior outside a workflow. Full also enables output compression unless the
-# user explicitly disabled it.
+# behavior outside a workflow.
 if [[ "$PROFILE_POST_TOOL" == true ]] && declare -F octo_hook_workflow_active >/dev/null 2>&1 && octo_hook_workflow_active "$STDIN_DATA"; then
     OCTOPUS_CONTEXT_AWARENESS="${OCTOPUS_CONTEXT_AWARENESS:-on}"
     OCTO_STRATEGY_ROTATION="${OCTO_STRATEGY_ROTATION:-on}"
-    if [[ "$PROFILE_NAME" == full ]]; then
-        OCTOPUS_COMPRESS_ENABLED="${OCTOPUS_COMPRESS_ENABLED:-true}"
-    fi
 fi
 
 # A statusline bridge by itself is display state, not consent to model-context
-# injection.
+# injection. output-compressor.sh stays off by default (even under full profile)
+# and runs only when explicitly opted in via OCTOPUS_COMPRESS_ENABLED=true.
 if [[ "${OCTOPUS_CONTEXT_AWARENESS:-off}" != "on" \
       && "${OCTO_STRATEGY_ROTATION:-off}" != "on" \
       && "${OCTOPUS_COMPRESS_ENABLED:-false}" != "true" ]]; then
@@ -437,7 +462,7 @@ if [[ "${OCTOPUS_CONTEXT_AWARENESS:-off}" == "on" && -f "$BRIDGE" && -x "$HOOKS_
     fi
 fi
 
-# 4c. Output compressor — only on large outputs (>3K chars)
+# 4c. Output compressor — only when explicitly opted in via OCTOPUS_COMPRESS_ENABLED=true on large outputs (>3K chars)
 if [[ ${#STDIN_DATA} -gt 3000 && "${OCTOPUS_COMPRESS_ENABLED:-false}" == "true" && -x "$HOOKS_DIR/output-compressor.sh" ]]; then
     comp="$("$HOOKS_DIR/output-compressor.sh" <<< "$STDIN_DATA" 2>/dev/null || true)"
     if [[ -n "$comp" && "$comp" == *additionalContext* ]]; then
