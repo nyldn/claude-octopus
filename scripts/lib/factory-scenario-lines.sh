@@ -56,6 +56,14 @@ _factory_scenario_lines() {
             if (terminator ~ /^<\//) return tolower(line) ~ /<\/(script|pre|style|textarea)>/
             return index(line, terminator) != 0
         }
+        function reference_definition(line,    label) {
+            if (!match(line, /^ ? ? ?\[([^][\\]|\\[[:punct:]])+\]:/)) return 0
+            label = substr(line, 1, RLENGTH)
+            sub(/^ *\[/, "", label)
+            sub(/\]:$/, "", label)
+            if (length(label) > 999 || label !~ /[^ ]/) return 0
+            return substr(line, RLENGTH + 1) ~ reference_tail
+        }
         function paragraph_text(line, continuing, same_container) {
             # Indented code cannot interrupt an open paragraph.
             if (line ~ /^    /) return continuing
@@ -64,7 +72,7 @@ _factory_scenario_lines() {
                 fence_marker(line, 0) != "") return 0
             # A Setext underline can only finish a paragraph in its own container.
             if (same_container && line ~ /^ ? ? ?(-+|=+) *$/) return 0
-            return html_terminator(line) == ""
+            return html_terminator(line) == "" && (continuing || !reference_definition(line))
         }
         function quoted_list_prefix(line, interrupting,    width, marker, padding) {
             if (thematic_break(line) || !match(line, /^ ? ? ?([-+*]|[0-9]+[.)])( |$)/)) return 0
@@ -190,6 +198,11 @@ _factory_scenario_lines() {
             # A complete tag can open an HTML block at a block boundary. Keep
             # quoted attribute values distinct from the closing angle bracket.
             quote = sprintf("%c", 39)
+            # Recognize complete single-line definitions at a block boundary.
+            # Leave ambiguous destinations and incomplete titles as prose.
+            reference_destination = "(<([^<>\\\\]|\\\\[[:punct:]])*>|[^ <>[:cntrl:]()]+)"
+            reference_title = "(\042([^\042\\\\]|\\\\[[:punct:]])*\042|" quote "([^" quote "\\\\]|\\\\[[:punct:]])*" quote "|[(]([^()\\\\]|\\\\[[:punct:]])*[)])"
+            reference_tail = "^ *" reference_destination "( +" reference_title ")? *$"
             html_value = "([^ \042" quote "=<>`]+|\042[^\042]*\042|" quote "[^" quote "]*" quote ")"
             html_attribute = "[a-zA-Z_:][a-zA-Z0-9_.:-]*( *= *" html_value ")?"
             html_open_tag = "^<[a-zA-Z][a-zA-Z0-9-]*( +" html_attribute ")* */?> *$"

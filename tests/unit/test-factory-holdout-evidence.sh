@@ -2259,7 +2259,9 @@ for example_case in example-only example-and-real list-fence ordered-fence neste
     nested-thematic-break indented-first-block empty-item empty-item-continuation \
     setext-before-fence paragraph-before-fence padded-setext-before-fence \
     padded-paragraph-before-fence empty-item-after-heading bare-empty-item-continuation \
-    ordered-paragraph ordered-list-interrupt lazy-list-continuation mixed-list-continuation equals-list-continuation \
+    ordered-paragraph ordered-list-interrupt link-reference-empty-item link-reference-ordered-item \
+    link-reference-invalid-tail link-reference-in-paragraph \
+    lazy-list-continuation mixed-list-continuation equals-list-continuation \
     list-thematic-boundary indented-list-underline deep-list-continuation deep-list-outdent \
     code-after-list-blank quoted-list-continuation nested-quote-continuation \
     blank-before-quote-continuation quote-heading-before-continuation quoted-code-before-continuation \
@@ -2291,6 +2293,14 @@ for example_case in example-only example-and-real list-fence ordered-fence neste
                 nested-fence)
                     printf '%s\n' '- - ```text' '    behavior_coverage: 1' \
                         '    constraint_adherence: 1' '    quality: 1' '    ```' ;;
+                link-reference-empty-item)
+                    printf '%s\n' '[example]: /url' '-' '  ~~~text' '  sample payload' ;;
+                link-reference-ordered-item)
+                    printf '%s\n' '[example]: <url> "an example"' '2. ~~~text' '   sample payload' ;;
+                link-reference-invalid-tail)
+                    printf '%s\n' '[example]: /url "title" extra' '-' '  ~~~text' '  sample payload' ;;
+                link-reference-in-paragraph)
+                    printf '%s\n' 'Introductory paragraph' '[example]: /url' '-' '  ~~~text' '  sample payload' ;;
                 list-outdent)
                     printf '%s\n' '- ```text' '  behavior_coverage: 1' \
                         '  constraint_adherence: 1' '  quality: 1' ;;
@@ -2480,6 +2490,7 @@ for example_case in example-only example-and-real list-fence ordered-fence neste
         rc=0
         result=$(score_satisfaction . 0.90 1 2>errors) || rc=$?
         if [[ "$example_case" == example-only || "$example_case" == root-after-list ||
+            "$example_case" == link-reference-invalid-tail || "$example_case" == link-reference-in-paragraph ||
             "$example_case" == ordered-sibling-fence || "$example_case" == html-standalone-opener ||
             "$example_case" == changed-ordered-delimiter || "$example_case" == changed-unordered-to-ordered ||
             "$example_case" == thematic-break-unclosed || "$example_case" == list-thematic-boundary ||
