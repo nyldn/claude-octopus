@@ -144,8 +144,8 @@ function missingAdaptRegistryAssets(resolvedRoot) {
   const addMissing = rel => {
     if (!missing.includes(rel)) missing.push(rel);
   };
-  if (adapterValidatorLoadError && installedRootReal && resolvedRoot === installedRootReal) {
-    addMissing('scripts/generate-compatibility-table.mjs');
+  if (adapterValidatorLoadError) {
+    addMissing('installed:scripts/generate-compatibility-table.mjs');
   }
 
   const registryRel = 'config/adapters.json';
@@ -167,7 +167,7 @@ function missingAdaptRegistryAssets(resolvedRoot) {
 
   try {
     const hooksDirStat = fs.lstatSync(path.join(resolvedRoot, 'hooks'), {throwIfNoEntry: false});
-    if (hooksDirStat && !hooksDirStat.isDirectory()) {
+    if (hooksDirStat && !hooksDirStat.isDirectory() && !contained(resolvedRoot, 'hooks', 'dir')) {
       addMissing('hooks/hooks.json');
     }
   } catch {

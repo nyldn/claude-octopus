@@ -333,20 +333,24 @@ export function ensureStablePluginRoot(root, stable, platform = process.platform
               const returned = fs.lstatSync(link,{bigint:true,throwIfNoEntry:false});
               if (returned?.isSymbolicLink() && sameEntry(returned,staged)) {
                 keepBackup = false;
-                throw Error('Stable path changed to a directory during repair; restored original directory');
+                throw Error('Stable path changed to a directory during repair; restored original directory at ' + stablePath);
               }
             }
           } catch (restoreError) {
             if (!keepBackup) throw restoreError;
             if (restoredExchange) {
-              keepBackup = false;
-              throw Error('Stable path changed to a directory during repair; restored original directory at ' + stablePath, {cause: restoreError});
+              throw Object.assign(
+                Error('Stable path changed to a directory during repair; restored original directory at ' + stablePath + '; unverified entry retained at ' + link, {cause: restoreError}),
+                {recoveryPath: link}
+              );
             }
             throw Object.assign(Error('Repair backup retained at ' + link, {cause: restoreError}), {recoveryPath: link});
           }
           if (restoredExchange) {
-            keepBackup = false;
-            throw Error('Stable path changed to a directory during repair; restored original directory at ' + stablePath);
+            throw Object.assign(
+              Error('Stable path changed to a directory during repair; restored original directory at ' + stablePath + '; unverified entry retained at ' + link),
+              {recoveryPath: link}
+            );
           }
         }
         throw Object.assign(Error('Repair backup retained at ' + link),{recoveryPath:link});
