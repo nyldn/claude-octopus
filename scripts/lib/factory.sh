@@ -510,6 +510,12 @@ _factory_initialized_session_matches() {
     [[ -f "$session_file" ]] && cmp -s -- "$session_file" <(printf '%s\n' "$expected")
 }
 
+_factory_quality_scorecard_matches() {
+    local scorecard_path="$1" expected_scorecard="$2"
+    [[ -n "$expected_scorecard" && -f "$scorecard_path" ]] &&
+        cmp -s -- "$scorecard_path" <(printf '%s\n' "$expected_scorecard")
+}
+
 factory_run() {
     local spec_path="$1"
     local holdout_ratio="${2:-$OCTOPUS_FACTORY_HOLDOUT_RATIO}"
@@ -689,8 +695,7 @@ factory_run() {
         return 1
     fi
     local quality_file="$run_dir/nqs-scores.json"
-    if [[ "$nqs_result" != *$'\n'* || -z "$quality_snapshot" || ! -f "$quality_file" ]] ||
-       ! cmp -s -- "$quality_file" <(printf '%s\n' "$quality_snapshot"); then
+    if [[ "$nqs_result" != *$'\n'* ]] || ! _factory_quality_scorecard_matches "$quality_file" "$quality_snapshot"; then
         log ERROR "Cannot start Factory implementation without the original specification quality scorecard: $quality_file"
         return 1
     fi
@@ -738,6 +743,12 @@ Implement the specification above. Ensure all visible test scenarios pass."
 
     if ! _factory_initialized_session_matches "$session_file" "$initial_session"; then
         log ERROR "Cannot run Factory holdout tests without the original initialized session: $session_file"
+        unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
+        return 1
+    fi
+
+    if ! _factory_quality_scorecard_matches "$quality_file" "$quality_snapshot"; then
+        log ERROR "Cannot run Factory holdout tests without the original specification quality scorecard: $quality_file"
         unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
         return 1
     fi
@@ -846,8 +857,7 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return 1
         fi
-        if [[ ! -f "$quality_file" ]] ||
-           ! cmp -s -- "$quality_file" <(printf '%s\n' "$quality_snapshot"); then
+        if ! _factory_quality_scorecard_matches "$quality_file" "$quality_snapshot"; then
             log ERROR "Cannot retry Factory without the original specification quality scorecard: $quality_file"
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return 1
@@ -890,6 +900,12 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
 
         if ! _factory_initialized_session_matches "$session_file" "$initial_session"; then
             log ERROR "Cannot run Factory holdout tests without the original initialized session: $session_file"
+            unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
+            return 1
+        fi
+
+        if ! _factory_quality_scorecard_matches "$quality_file" "$quality_snapshot"; then
+            log ERROR "Cannot run Factory holdout tests without the original specification quality scorecard: $quality_file"
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return 1
         fi

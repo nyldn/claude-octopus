@@ -972,17 +972,14 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
                 report-write-failure) mkdir "$2/factory-report.md" ;;
             esac
         }
-        embrace_full_workflow() {
+        embrace_full_workflow() { :; }
+        mutate_evidence_for_report() {
             case "$consumer_case" in
                 report-quality-removed) rm -- "$run_dir/nqs-scores.json" ;;
                 report-quality-changed)
                     jq '.dimensions.completeness = 0.99' "$run_dir/nqs-scores.json" > different-quality.json &&
                         mv -- different-quality.json "$run_dir/nqs-scores.json"
                     ;;
-            esac
-        }
-        mutate_session_for_report() {
-            case "$consumer_case" in
                 report-session-missing) rm -- "$run_dir/session.json" ;;
                 report-session-empty) : > "$run_dir/session.json" ;;
                 report-session-mismatched)
@@ -1022,10 +1019,10 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
                     ;;
             esac
         }
-        if [[ "$consumer_case" == report-session-* ]]; then
+        if [[ "$consumer_case" == report-session-* || "$consumer_case" == report-quality-* ]]; then
             log() {
                 if [[ "$1:$2" == 'INFO:Generating factory report...' ]]; then
-                    mutate_session_for_report || exit 42
+                    mutate_evidence_for_report || exit 42
                 fi
                 printf '%s\n' "$*" >&2
             }
@@ -3167,7 +3164,9 @@ done
 
 for phase_case in spec:approval spec:quality-scoring spec:scenario-generation spec:implementation spec:remediation \
                   session-replaced:implementation session-replaced:remediation \
-                  session-removed:implementation session-removed:remediation; do
+                  session-removed:implementation session-removed:remediation \
+                  quality-replaced:implementation quality-replaced:remediation \
+                  quality-removed:implementation quality-removed:remediation; do
     changed_artifact=${phase_case%:*}
     changed_during=${phase_case#*:}
     test_case "Factory stops before the next phase when $changed_artifact changes during $changed_during"
@@ -3214,6 +3213,9 @@ for phase_case in spec:approval spec:quality-scoring spec:scenario-generation sp
                     cp -- replacement.json replacement-expected.json &&
                     mv -- replacement.json "${run_dirs[0]}/session.json" ;;
                 session-removed) rm -- "${run_dirs[0]}/session.json" ;;
+                quality-replaced) printf '{"composite":90,"verdict":"PASS"}\n' > replacement-expected.json &&
+                    cp -- replacement-expected.json "${run_dirs[0]}/nqs-scores.json" ;;
+                quality-removed) rm -- "${run_dirs[0]}/nqs-scores.json" ;;
             esac
         }
         run_agent_sync() {
@@ -3245,6 +3247,7 @@ for phase_case in spec:approval spec:quality-scoring spec:scenario-generation sp
         case "$changed_artifact" in
             spec) diagnostic='missing or changed saved specification' ;;
             session-*) diagnostic='without the original initialized session' ;;
+            quality-*) diagnostic='without the original specification quality scorecard' ;;
         esac
         if [[ "$rc" != 1 || "$(<events)" != "$expected" ]] || ! grep -Fq "$diagnostic" output; then
             printf 'Factory returned %s after these calls:\n' "$rc" >&2
@@ -3259,6 +3262,8 @@ for phase_case in spec:approval spec:quality-scoring spec:scenario-generation sp
             spec) jq -e '.status == "initialized"' "${run_dirs[0]}/session.json" >/dev/null ;;
             session-replaced) cmp -s "${run_dirs[0]}/session.json" replacement-expected.json ;;
             session-removed) [[ ! -e "${run_dirs[0]}/session.json" ]] ;;
+            quality-replaced) cmp -s "${run_dirs[0]}/nqs-scores.json" replacement-expected.json ;;
+            quality-removed) [[ ! -e "${run_dirs[0]}/nqs-scores.json" ]] ;;
         esac
     ); then test_pass; else test_fail "Factory continued after its $changed_artifact evidence changed"; fi
 done
