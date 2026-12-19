@@ -167,7 +167,7 @@ function missingAdaptRegistryAssets(resolvedRoot) {
 
   try {
     const hooksDirStat = fs.lstatSync(path.join(resolvedRoot, 'hooks'), {throwIfNoEntry: false});
-    if (hooksDirStat && !hooksDirStat.isDirectory() && !contained(resolvedRoot, 'hooks', 'dir')) {
+    if (hooksDirStat && !hooksDirStat.isDirectory() && !contained(resolvedRoot, 'hooks', 'directory')) {
       addMissing('hooks/hooks.json');
     }
   } catch {
