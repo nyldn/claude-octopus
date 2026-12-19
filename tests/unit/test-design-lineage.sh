@@ -354,6 +354,13 @@ for tree in skills .claude/skills codex-skills; do
             hit=$(cd "$fixture/project" && bash -c "$recipe") || exit 1
             [[ "$hit" == "$keyword_store/match.md" ]] || exit 1
         done
+        for keyword in '' $'Use\nabsent'; do
+            recipe=${search/'KEYWORDS="auth refactor"'/"KEYWORDS=$(printf '%q' "$keyword")"}
+            rc=0
+            hit=$(cd "$fixture/project" && bash -c "$recipe" 2>"$keyword_store/errors") || rc=$?
+            [[ "$rc" == 1 && -z "$hit" ]] || exit 1
+            grep -Fq 'Enter one non-empty line of search text.' "$keyword_store/errors" || exit 1
+        done
     ); then
         test_pass
     else
