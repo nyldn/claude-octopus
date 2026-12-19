@@ -58,13 +58,16 @@ _factory_scenario_lines() {
             if (terminator ~ /^<\//) return tolower(line) ~ /<\/(script|pre|style|textarea)>/
             return index(line, terminator) != 0
         }
-        function reference_definition(line,    label) {
+        function reference_part(line,    label, tail) {
             if (!match(line, /^ ? ? ?\[([^][\\]|\\[[:punct:]])+\]:/)) return 0
             label = substr(line, 1, RLENGTH)
             sub(/^ *\[/, "", label)
             sub(/\]:$/, "", label)
             if (length(label) > 999 || label !~ /[^ ]/) return 0
-            return substr(line, RLENGTH + 1) ~ reference_tail
+            tail = substr(line, RLENGTH + 1)
+            if (tail ~ /^ *$/) return 1
+            if (tail ~ reference_destination_only) return 2
+            return (tail ~ reference_tail ? 3 : 0)
         }
         function paragraph_text(line, continuing, same_container) {
             # Indented code cannot interrupt an open paragraph.
@@ -74,7 +77,7 @@ _factory_scenario_lines() {
                 fence_marker(line, 0) != "") return 0
             # A Setext underline can only finish a paragraph in its own container.
             if (same_container && line ~ /^ ? ? ?(-+|=+) *$/) return 0
-            return html_terminator(line) == "" && (continuing || !reference_definition(line))
+            return html_terminator(line) == "" && (continuing || reference_part(line) < 2)
         }
         function quoted_list_prefix(line, interrupting,    width, marker, padding) {
             if (thematic_break(line) || !match(line, /^ ? ? ?([-+*]|[0-9]+[.)])( |$)/)) return 0
@@ -200,11 +203,12 @@ _factory_scenario_lines() {
             # A complete tag can open an HTML block at a block boundary. Keep
             # quoted attribute values distinct from the closing angle bracket.
             quote = sprintf("%c", 39)
-            # Recognize complete single-line definitions at a block boundary.
             # Leave ambiguous destinations and incomplete titles as prose.
             reference_destination = "(<([^<>\\\\]|\\\\[[:punct:]])*>|[^ <>[:cntrl:]()]+)"
             reference_title = "(\042([^\042\\\\]|\\\\[[:punct:]])*\042|" quote "([^" quote "\\\\]|\\\\[[:punct:]])*" quote "|[(]([^()\\\\]|\\\\[[:punct:]])*[)])"
+            reference_destination_only = "^ *" reference_destination " *$"
             reference_tail = "^ *" reference_destination "( +" reference_title ")? *$"
+            reference_title_only = "^ ? ? ?" reference_title " *$"
             html_value = "([^ \042" quote "=<>`]+|\042[^\042]*\042|" quote "[^" quote "]*" quote ")"
             html_attribute = "[a-zA-Z_:][a-zA-Z0-9_.:-]*( *= *" html_value ")?"
             html_open_tag = "^<[a-zA-Z][a-zA-Z0-9-]*( +" html_attribute ")* */?> *$"
@@ -218,6 +222,7 @@ _factory_scenario_lines() {
             blank = (line ~ /^ *$/)
             next_paragraph_indent = -1
             next_quoted_paragraph = 0
+            next_reference_part = 0
             if (fence != "" && !blank && indent < fence_indent) fence = ""
             if (html_end != "" && (!blank && indent < html_indent || blank && html_end == "^$")) html_end = ""
             example = 0
@@ -238,7 +243,14 @@ _factory_scenario_lines() {
                 while (enclosing_depth > 0 && indent < list_indents[enclosing_depth]) enclosing_depth--
                 list_indent = list_indents[enclosing_depth] + 0
                 content = substr(line, list_indent + 1)
-                if (paragraph_indent > indent && paragraph_text(content, 1, 0) &&
+                if (reference_state && enclosing_depth == list_depth &&
+                    content ~ /^ ? ? ?[^ ]/ &&
+                    (reference_state == 1 && content ~ reference_tail &&
+                     !thematic_break(content) && fence_marker(content, 0) == "" ||
+                     reference_state == 2 && content ~ reference_title_only)) {
+                    # A destination or title on the following line does not open a paragraph.
+                    if (reference_state == 1 && content ~ reference_destination_only) next_reference_part = 2
+                } else if (paragraph_indent > indent && paragraph_text(content, 1, 0) &&
                     content !~ /^ ? ? ?([-+*]|0{0,8}1[.)]) +[^ ]/ && !starts_list_sibling(line, indent)) {
                     # A lazy continuation keeps its original owner even on outdent.
                     next_paragraph_indent = paragraph_indent
@@ -265,8 +277,11 @@ _factory_scenario_lines() {
                                 next_quoted_paragraph = 1
                             } else if (!same_paragraph && content ~ /^    /) {
                                 example = 1
-                            } else if (paragraph_text(content, same_paragraph, same_paragraph))
-                                next_paragraph_indent = fence_indent
+                            } else {
+                                if (!same_paragraph && !lazy_quote) next_reference_part = reference_part(content)
+                                if (paragraph_text(content, same_paragraph, same_paragraph))
+                                    next_paragraph_indent = fence_indent
+                            }
                         } else {
                             example = 1
                             quote_depth = 0
@@ -278,6 +293,7 @@ _factory_scenario_lines() {
             }
             paragraph_indent = next_paragraph_indent
             in_quoted_paragraph = next_quoted_paragraph
+            reference_state = next_reference_part
             if (mode == "tag") {
                 printf "%d\t%s\n", example, $0
             } else if (mode == "headings") {

@@ -2365,6 +2365,8 @@ for example_case in example-only example-and-real indented-code indented-code-an
     padded-paragraph-before-fence empty-item-after-heading bare-empty-item-continuation \
     ordered-paragraph ordered-list-interrupt ordered-indented-sibling ordered-overwide-marker \
     link-reference-empty-item link-reference-ordered-item \
+    link-reference-next-line-destination link-reference-next-line-example-only link-reference-next-line-title \
+    link-reference-invalid-continuation link-reference-continuation-in-paragraph \
     link-reference-invalid-tail link-reference-in-paragraph \
     lazy-list-continuation mixed-list-continuation equals-list-continuation \
     list-thematic-boundary indented-list-underline deep-list-continuation deep-list-outdent \
@@ -2430,6 +2432,16 @@ for example_case in example-only example-and-real indented-code indented-code-an
                     printf '%s\n' '[example]: /url' '-' '  ~~~text' '  sample payload' ;;
                 link-reference-ordered-item)
                     printf '%s\n' '[example]: <url> "an example"' '2. ~~~text' '   sample payload' ;;
+                link-reference-next-line-destination|link-reference-next-line-example-only)
+                    printf '%s\n' '[example]:' '  <url>' '2. ~~~text' '   behavior_coverage: 1' \
+                        '   constraint_adherence: 1' '   quality: 1' '   ~~~'
+                    if [[ "$example_case" == link-reference-next-line-example-only ]]; then return 0; fi ;;
+                link-reference-next-line-title)
+                    printf '%s\n' '[example]: /url' '  "an example"' '-' '  ~~~text' '  sample payload' ;;
+                link-reference-invalid-continuation)
+                    printf '%s\n' '[example]:' 'not a destination' '-' '  ~~~text' '  sample payload' ;;
+                link-reference-continuation-in-paragraph)
+                    printf '%s\n' 'Introductory paragraph' '[example]:' '  <url>' '-' '  ~~~text' '  sample payload' ;;
                 link-reference-invalid-tail)
                     printf '%s\n' '[example]: /url "title" extra' '-' '  ~~~text' '  sample payload' ;;
                 link-reference-in-paragraph)
@@ -2644,6 +2656,8 @@ for example_case in example-only example-and-real indented-code indented-code-an
             "$example_case" == new-item-ordered-fence || "$example_case" == root-after-list ||
             "$example_case" == ordered-indented-sibling ||
             "$example_case" == link-reference-invalid-tail || "$example_case" == link-reference-in-paragraph ||
+            "$example_case" == link-reference-invalid-continuation || "$example_case" == link-reference-continuation-in-paragraph ||
+            "$example_case" == link-reference-next-line-example-only ||
             "$example_case" == ordered-sibling-fence || "$example_case" == html-standalone-opener ||
             "$example_case" == changed-ordered-delimiter || "$example_case" == changed-unordered-to-ordered ||
             "$example_case" == thematic-break-unclosed || "$example_case" == list-thematic-boundary ||
