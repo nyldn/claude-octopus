@@ -110,19 +110,20 @@ export const WINDOWS_ROUTED_COMMAND_FILES = Object.freeze([
   'scripts/statusline-migrate.mjs',
 ]);
 
+const installedRootReal = canonicalRealpath(installedRoot);
+
 async function loadAdapterValidator() {
-  const realInstalled = canonicalRealpath(installedRoot);
-  if (!realInstalled || !contained(realInstalled, 'scripts/generate-compatibility-table.mjs', 'file')) {
-    return null;
+  if (!installedRootReal || !contained(installedRootReal, 'scripts/generate-compatibility-table.mjs', 'file')) {
+    return {validator: null, error: null};
   }
   try {
-    return await import('../scripts/generate-compatibility-table.mjs');
-  } catch {
-    return null;
+    return {validator: await import('../scripts/generate-compatibility-table.mjs'), error: null};
+  } catch (error) {
+    return {validator: null, error};
   }
 }
 
-const adapterValidator = await loadAdapterValidator();
+const {validator: adapterValidator, error: adapterValidatorLoadError} = await loadAdapterValidator();
 const MAX_PORTABLE_INSTRUCTIONS_LINES = adapterValidator?.MAX_PORTABLE_INSTRUCTIONS_LINES ?? 60;
 
 /**
@@ -137,8 +138,18 @@ const MAX_PORTABLE_INSTRUCTIONS_LINES = adapterValidator?.MAX_PORTABLE_INSTRUCTI
  * @returns {string[]}
  */
 function missingAdaptRegistryAssets(resolvedRoot) {
+  /** @type {string[]} */
+  const missing = [];
+  /** @param {string} rel */
+  const addMissing = rel => {
+    if (!missing.includes(rel)) missing.push(rel);
+  };
+  if (adapterValidatorLoadError && installedRootReal && resolvedRoot === installedRootReal) {
+    addMissing('scripts/generate-compatibility-table.mjs');
+  }
+
   const registryRel = 'config/adapters.json';
-  if (!contained(resolvedRoot, registryRel, 'file')) return [];
+  if (!contained(resolvedRoot, registryRel, 'file')) return missing;
   /** @type {any} */
   let registry;
   try {
@@ -146,17 +157,22 @@ function missingAdaptRegistryAssets(resolvedRoot) {
       ? adapterValidator.loadAdapterRegistry(resolvedRoot)
       : JSON.parse(fs.readFileSync(path.join(resolvedRoot, registryRel), 'utf8'));
   } catch {
-    return [registryRel];
+    addMissing(registryRel);
+    return missing;
   }
   if (!registry || typeof registry !== 'object' || Array.isArray(registry)) {
-    return [registryRel];
+    addMissing(registryRel);
+    return missing;
   }
-  /** @type {string[]} */
-  const missing = [];
-  /** @param {string} rel */
-  const addMissing = rel => {
-    if (!missing.includes(rel)) missing.push(rel);
-  };
+
+  try {
+    const hooksDirStat = fs.lstatSync(path.join(resolvedRoot, 'hooks'), {throwIfNoEntry: false});
+    if (hooksDirStat && !hooksDirStat.isDirectory()) {
+      addMissing('hooks/hooks.json');
+    }
+  } catch {
+    addMissing('hooks/hooks.json');
+  }
 
   for (const hookRel of ['hooks/hooks.json', 'hooks.json']) {
     try {

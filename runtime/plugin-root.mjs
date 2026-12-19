@@ -324,10 +324,12 @@ export function ensureStablePluginRoot(root, stable, platform = process.platform
       }
       if (!isOriginalSymlink(captured, link)) {
         if (captured?.isDirectory()) {
+          let restoredExchange = false;
           try {
             const placed = fs.lstatSync(stablePath,{bigint:true,throwIfNoEntry:false});
             if (placed?.isSymbolicLink() && sameEntry(placed,staged)) {
               publishPosixEntry(link,stablePath,true);
+              restoredExchange = true;
               const returned = fs.lstatSync(link,{bigint:true,throwIfNoEntry:false});
               if (returned?.isSymbolicLink() && sameEntry(returned,staged)) {
                 keepBackup = false;
@@ -336,6 +338,15 @@ export function ensureStablePluginRoot(root, stable, platform = process.platform
             }
           } catch (restoreError) {
             if (!keepBackup) throw restoreError;
+            if (restoredExchange) {
+              keepBackup = false;
+              throw Error('Stable path changed to a directory during repair; restored original directory at ' + stablePath, {cause: restoreError});
+            }
+            throw Object.assign(Error('Repair backup retained at ' + link, {cause: restoreError}), {recoveryPath: link});
+          }
+          if (restoredExchange) {
+            keepBackup = false;
+            throw Error('Stable path changed to a directory during repair; restored original directory at ' + stablePath);
           }
         }
         throw Object.assign(Error('Repair backup retained at ' + link),{recoveryPath:link});
