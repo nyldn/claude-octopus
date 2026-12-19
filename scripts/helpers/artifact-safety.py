@@ -76,7 +76,7 @@ def policy_prose(match):
     return bool(pattern and re.fullmatch(pattern, value, re.I))
 
 
-def _scan_value_token(text, start, line_end, stop_at_comma):
+def _scan_value_token(text, start, line_end, stop_at_struct):
     """Iteratively scan one contiguous value token (adjacent quoted/unquoted/expr pieces)."""
     i = start
     segments = []
@@ -117,11 +117,10 @@ def _scan_value_token(text, start, line_end, stop_at_comma):
                 break
             segments.append(('expr', text[i:close + 2]))
             i = close + 2
-        elif ch in (' ', '\t', ';') or (stop_at_comma and ch == ','):
-            break
-        elif ch == '}' and brace_depth == 0:
-            break
-        elif ch in (')', ']') and bracket_depth == 0:
+        elif (ch in (' ', '\t', ';')
+              or (stop_at_struct and ch == ',')
+              or (stop_at_struct and ch == '}' and brace_depth == 0)
+              or (stop_at_struct and ch in (')', ']') and bracket_depth == 0)):
             break
         else:
             seg_start = i
@@ -129,42 +128,45 @@ def _scan_value_token(text, start, line_end, stop_at_comma):
                 c = text[i]
                 if c in ('"', "'") or text.startswith('${{', i):
                     break
-                if c in (' ', '\t', ';') or (stop_at_comma and c == ','):
+                if c in (' ', '\t', ';') or (stop_at_struct and c == ','):
                     break
-                if c == '{':
-                    brace_depth += 1
-                elif c == '}':
-                    if brace_depth == 0:
+                if stop_at_struct:
+                    if c == '{':
+                        brace_depth += 1
+                    elif c == '}':
+                        if brace_depth == 0:
+                            break
+                        brace_depth -= 1
+                    elif c == '[':
+                        bracket_depth += 1
+                    elif c == ']':
+                        if bracket_depth == 0:
+                            break
+                        bracket_depth -= 1
+                    elif c == ')' and bracket_depth == 0:
                         break
-                    brace_depth -= 1
-                elif c == '[':
-                    bracket_depth += 1
-                elif c == ']':
-                    if bracket_depth == 0:
-                        break
-                    bracket_depth -= 1
-                elif c == ')' and bracket_depth == 0:
-                    break
                 i += 1
             segments.append(('unquoted', text[seg_start:i]))
 
     return i, segments, unclosed
 
 
-def _parse_assignment_value(text, start, line_end, stop_at_comma=False):
+def _parse_assignment_value(text, start, line_end, stop_at_struct=False):
     """Iteratively parse one assignment value with quote-aware boundary handling.
 
-    Returns (end_index, is_safe_placeholder). Concatenated suffixes (e.g.
-    `'[REDACTED]'private-suffix`, `"[REDACTED]" + "real"`, `"[REDACTED]" "real"`)
-    are consumed as part of the value and fail the placeholder check, while
-    subsequent assignments on the same line remain for the caller to inspect.
+    Returns (end_index, is_safe_placeholder, is_unclosed). Concatenated suffixes
+    (e.g. `'[REDACTED]'private-suffix`, `"[REDACTED]" + "real"`,
+    `"[REDACTED]" "real"`) are consumed as part of the value and fail the
+    placeholder check, while subsequent assignments on the same line remain for
+    the caller to inspect. Unclosed quoted/expression prefixes report
+    `is_unclosed=True` so redaction leaves them unsafe for certification.
     """
     if start >= line_end:
-        return start, False
+        return start, False, False
 
-    i, segments, unclosed = _scan_value_token(text, start, line_end, stop_at_comma)
+    i, segments, unclosed = _scan_value_token(text, start, line_end, stop_at_struct)
     if unclosed or not segments:
-        return i, False
+        return i, False, unclosed
 
     def _skip_ws(pos):
         while pos < line_end and text[pos] in (' ', '\t'):
@@ -184,26 +186,31 @@ def _parse_assignment_value(text, start, line_end, stop_at_comma=False):
                 segments.append(('concat', text[ws_next:line_end]))
                 i = line_end
                 break
-            rhs_end, _, rhs_unclosed = _scan_value_token(text, rhs_start, line_end, stop_at_comma)
+            rhs_end, _, rhs_unclosed = _scan_value_token(text, rhs_start, line_end, stop_at_struct)
             if rhs_end <= rhs_start:
                 break
             segments.append(('concat', text[ws_next:rhs_end]))
             i = rhs_end
             if rhs_unclosed:
+                unclosed = True
                 break
             continue
         if (segments[0][0] == 'quoted'
                 and text[ws_next] in ('"', "'")
                 and not NEXT_ASSIGNMENT_LOOKAHEAD.match(text, ws_next, line_end)):
-            rhs_end, _, rhs_unclosed = _scan_value_token(text, ws_next, line_end, stop_at_comma)
+            rhs_end, _, rhs_unclosed = _scan_value_token(text, ws_next, line_end, stop_at_struct)
             if rhs_end <= ws_next:
                 break
             segments.append(('concat', text[ws_next:rhs_end]))
             i = rhs_end
             if rhs_unclosed:
+                unclosed = True
                 break
             continue
         break
+
+    if unclosed:
+        return i, False, True
 
     if len(segments) == 1:
         kind, content = segments[0]
@@ -219,8 +226,8 @@ def _parse_assignment_value(text, start, line_end, stop_at_comma=False):
     if not is_safe and segments[0][0] == 'unquoted':
         # Iteratively extend unquoted non-placeholder values through remaining
         # plain words (e.g. `secret = unknown inert words`) while stopping
-        # before comments, structural delimiters, or another assignment.
-        stop_chars = ('#', ';', '}', ']', ')') + ((',',) if stop_at_comma else ())
+        # before comments, structural delimiters (when JSON), or another assignment.
+        stop_chars = ('#', ';') + ((',', '}', ']', ')') if stop_at_struct else ())
         while True:
             nxt = _skip_ws(i)
             if nxt >= line_end:
@@ -231,18 +238,19 @@ def _parse_assignment_value(text, start, line_end, stop_at_comma=False):
                 break
             if NEXT_ASSIGNMENT_LOOKAHEAD.match(text, nxt, line_end):
                 break
-            word_end, _, word_unclosed = _scan_value_token(text, nxt, line_end, stop_at_comma)
+            word_end, _, word_unclosed = _scan_value_token(text, nxt, line_end, stop_at_struct)
             if word_end <= nxt:
                 break
             i = word_end
             if word_unclosed:
+                unclosed = True
                 break
 
-    return i, is_safe
+    return i, is_safe, unclosed
 
 
 def _iter_assignments(text):
-    """Yield (head_match, val_start, val_end, is_safe) for each non-policy assignment."""
+    """Yield (head_match, val_start, val_end, is_safe, is_unclosed) for each non-policy assignment."""
     cursor = 0
     length = len(text)
     while cursor < length:
@@ -259,19 +267,19 @@ def _iter_assignments(text):
             continue
         is_json_colon = head_match.group('jkey') is not None
         val_start = head_match.end()
-        val_end, is_safe = _parse_assignment_value(
-            text, val_start, line_end, stop_at_comma=is_json_colon
+        val_end, is_safe, is_unclosed = _parse_assignment_value(
+            text, val_start, line_end, stop_at_struct=is_json_colon
         )
-        yield head_match, val_start, val_end, is_safe
+        yield head_match, val_start, val_end, is_safe, is_unclosed
         cursor = max(val_end, head_match.end())
 
 
 def redact_assignments(text):
-    """Redact generic credential assignments (keeping policy prose and lone placeholders)."""
+    """Redact generic credential assignments (keeping policy prose, lone placeholders, and failing closed on unclosed quotes)."""
     parts = []
     last = 0
-    for _, val_start, val_end, is_safe in _iter_assignments(text):
-        if is_safe or val_end == val_start:
+    for _, val_start, val_end, is_safe, is_unclosed in _iter_assignments(text):
+        if is_safe or is_unclosed or val_end == val_start:
             continue
         parts.append(text[last:val_start])
         parts.append('[REDACTED]')
@@ -307,7 +315,7 @@ def certify(text):
         return False
     if re.search(r'-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----', text):
         return False
-    for _, _, _, is_safe in _iter_assignments(text):
+    for _, _, _, is_safe, _ in _iter_assignments(text):
         if not is_safe:
             return False
     return True

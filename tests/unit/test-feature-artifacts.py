@@ -371,17 +371,25 @@ class Artifacts(unittest.TestCase):
             with self.subTest(empty_fail_closed=empty_fail_closed):
                 self.assertFalse(mod.certify(empty_fail_closed))
 
-        # Thread 6: Unquoted '=' assignments must NOT truncate at literal commas,
+        # Unquoted shell '=' assignments must NOT truncate at commas, braces, or brackets,
         # while JSON ':' separators (',' / '}' / ']') remain intact.
-        for comma_val in (
+        for shell_val in (
             'PASSWORD=prefix,private-suffix',
             'PASSWORD=[REDACTED],private-suffix',
+            'PASSWORD=example}private-suffix',
+            'PASSWORD=[REDACTED]]private-suffix',
         ):
-            with self.subTest(comma_val=comma_val):
-                self.assertFalse(mod.certify(comma_val))
-                redacted = mod.redact_assignments(comma_val)
+            with self.subTest(shell_val=shell_val):
+                self.assertFalse(mod.certify(shell_val))
+                redacted = mod.redact_assignments(shell_val)
                 self.assertEqual(redacted, 'PASSWORD=[REDACTED]')
                 self.assertTrue(mod.certify(redacted))
+
+        # Incomplete multi-line quoted values must remain unsafe (fail-closed) after redaction.
+        multiline_unclosed = 'PASSWORD="prefix\nprivate-suffix"'
+        self.assertFalse(mod.certify(multiline_unclosed))
+        redacted_unclosed = mod.redact_assignments(multiline_unclosed)
+        self.assertFalse(mod.certify(redacted_unclosed))
         json_obj = '{"PASSWORD": "inert-secret-value", "ok": 1}'
         redacted_json_obj = mod.redact_assignments(json_obj)
         self.assertEqual(redacted_json_obj, '{"PASSWORD": [REDACTED], "ok": 1}')

@@ -82,6 +82,9 @@ if scope not in ('staged', 'working-tree', 'commit'):
     sys.exit(f'Review incomplete: unsupported review scope {scope!r} (supported: staged, working-tree, commit).')
 
 pathspec = ['--', scope_path] if scope_path else ['--']
+git_env = os.environ.copy()
+if scope_path:
+    git_env['GIT_LITERAL_PATHSPECS'] = '1'
 
 def resolve_head_base():
     head = subprocess.run(['git', 'rev-parse', '--verify', '--quiet', 'HEAD^{tree}'],
@@ -109,7 +112,7 @@ elif scope == 'working-tree':
         tmp_index = os.path.join(tmpdir, 'index')
         if os.path.exists(real_index):
             shutil.copy2(real_index, tmp_index)
-        wt_env = os.environ.copy()
+        wt_env = git_env.copy()
         wt_env['GIT_INDEX_FILE'] = tmp_index
         if scope_path:
             # A path already removed via `git rm` is absent from both the copied
@@ -151,10 +154,10 @@ else:  # commit (HEAD~1..HEAD)
 
 command = ['git', 'diff', '--no-ext-diff', '--no-textconv',
            '--no-renames', '--no-relative', '--ignore-submodules=none', '--no-color']
-numstat = subprocess.check_output(command + ['--numstat', base, staged] + pathspec)
+numstat = subprocess.check_output(command + ['--numstat', base, staged] + pathspec, env=git_env)
 if any(line.split(b'\t', 2)[:2] == [b'-', b'-'] for line in numstat.splitlines()):
     sys.exit('Review incomplete: staged binary content needs separate complete review.')
-raw = subprocess.check_output(command + ['--raw', '--no-abbrev', '-z', base, staged] + pathspec)
+raw = subprocess.check_output(command + ['--raw', '--no-abbrev', '-z', base, staged] + pathspec, env=git_env)
 blobs = set()
 sources = []
 source_suffixes = (b'.ts', b'.tsx', b'.js', b'.jsx', b'.py', b'.go', b'.rs', b'.sh')
@@ -177,7 +180,7 @@ for oid in sorted(blobs):
                 sys.exit('Review incomplete: a changed blob contains NUL bytes and needs separate complete review.')
         if blob.wait() != 0:
             sys.exit('Review incomplete: could not read a changed blob.')
-diff = subprocess.check_output(command + ['--binary', base, staged] + pathspec)
+diff = subprocess.check_output(command + ['--binary', base, staged] + pathspec, env=git_env)
 if re.search(rb'(?m)^GIT binary patch$', diff) or b'\0' in diff:
     sys.exit('Review incomplete: staged nontext content needs separate complete review.')
 if re.search(rb'\[\[OCTOPUS_TRUSTED_JSON_CONTRACT_(?:BEGIN|END):[0-9a-fA-F]{32}\]\]', diff):
