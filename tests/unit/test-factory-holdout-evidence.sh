@@ -2184,10 +2184,18 @@ for lost_spec in missing empty missing-on-retry missing-before-retry blank-befor
     ); then test_pass; else test_fail "Factory tried to score satisfaction despite saved spec state: $lost_spec"; fi
 done
 
-for scoring_case in initial:removed retry:replaced publication:removed publication:replaced; do
-    test_case "Factory stops satisfaction scoring when its session changes ($scoring_case)"
+for scoring_case in initial:removed retry:replaced publication:removed publication:replaced \
+                    quality:initial:removed quality:retry:replaced quality:publication:removed; do
+    test_case "Factory stops satisfaction scoring when admitted evidence changes ($scoring_case)"
     if (
-        case_dir="$TEST_TMP_DIR/satisfaction-session-${scoring_case/:/-}"
+        case_dir="$TEST_TMP_DIR/satisfaction-evidence-${scoring_case//:/-}"
+        artifact=session.json
+        diagnostic='Factory initialized session changed'
+        if [[ "$scoring_case" == quality:* ]]; then
+            artifact=nqs-scores.json
+            diagnostic='Factory specification quality scorecard changed'
+            scoring_case=${scoring_case#quality:}
+        fi
         mkdir -p "$case_dir" && cd "$case_dir" || exit 1
         printf '## Purpose\nCheck satisfaction evidence.\n## Behaviors\nPreserve the session.\n' > spec.md
         _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
@@ -2207,10 +2215,10 @@ for scoring_case in initial:removed retry:replaced publication:removed publicati
             if [[ "$scoring_case" == publication:* && "${2:-}" == behavior=* ]]; then
                 local run_dirs=(.octo/factory/*)
                 if [[ "$scoring_case" == publication:removed ]]; then
-                    rm -- "${run_dirs[0]}/session.json" || return 42
+                    rm -- "${run_dirs[0]}/$artifact" || return 42
                 else
                     printf '{"status":"completed"}\n' > replacement.json || return 42
-                    cp -- replacement.json "${run_dirs[0]}/session.json" || return 42
+                    cp -- replacement.json "${run_dirs[0]}/$artifact" || return 42
                 fi
             fi
             command awk "$@"
@@ -2223,12 +2231,12 @@ for scoring_case in initial:removed retry:replaced publication:removed publicati
                     [[ ! -e remediation ]] || attempt=retry
                     printf '%s:%s\n' "$attempt" "$1" >> events
                     if [[ "$scoring_case:$attempt:$1" == initial:removed:initial:claude-sonnet ]]; then
-                        rm -- "${run_dirs[0]}/session.json" || exit 42
+                        rm -- "${run_dirs[0]}/$artifact" || exit 42
                         return 1
                     fi
                     if [[ "$scoring_case:$attempt" == retry:replaced:retry ]]; then
                         printf '{"status":"completed"}\n' > replacement.json || exit 42
-                        cp -- replacement.json "${run_dirs[0]}/session.json" || exit 42
+                        cp -- replacement.json "${run_dirs[0]}/$artifact" || exit 42
                     fi
                     printf 'behavior_coverage: 0\nconstraint_adherence: 0\nquality: 0\n'
                     ;;
@@ -2244,9 +2252,9 @@ for scoring_case in initial:removed retry:replaced publication:removed publicati
             [[ -s "${run_dirs[0]}/holdout-results-before-retry-1.md" ]] || exit 1
         fi
         if [[ "$scoring_case" == *:replaced ]]; then
-            cmp -s -- replacement.json "${run_dirs[0]}/session.json" || exit 1
+            cmp -s -- replacement.json "${run_dirs[0]}/$artifact" || exit 1
         else
-            [[ ! -e "${run_dirs[0]}/session.json" ]] || exit 1
+            [[ ! -e "${run_dirs[0]}/$artifact" ]] || exit 1
         fi
         if [[ "$rc" != 1 || "$(<events)" != "$expected" || -e "${run_dirs[0]}/satisfaction-scores.json" ||
               -e "${run_dirs[0]}/factory-report.md" ||
@@ -2256,11 +2264,11 @@ for scoring_case in initial:removed retry:replaced publication:removed publicati
         fi
         if [[ "$scoring_case" == publication:* ]]; then
             [[ -s "${run_dirs[0]}/holdout-results.md" && ! -e remediation ]] &&
-                grep -Fq 'Factory initialized session changed before satisfaction scorecard publication' output
+                grep -Fq "$diagnostic before satisfaction scorecard publication" output
         else
-            grep -Fq 'Factory initialized session changed during satisfaction scoring' output
+            grep -Fq "$diagnostic during satisfaction scoring" output
         fi
-    ); then test_pass; else test_fail "Factory continued satisfaction scoring after its session changed"; fi
+    ); then test_pass; else test_fail "Factory continued satisfaction scoring after admitted evidence changed"; fi
 done
 
 for absent_score in missing empty; do
