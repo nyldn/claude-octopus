@@ -120,6 +120,19 @@ _rc=0
 _err="$(octo_review_modes_init_from_profile '{"target":"staged","divide":"files","chain":true}' 2>&1)" || _rc=$?
 assert_exit_code 2 "$_rc" "profile JSON mutual exclusion exits 2"
 assert_contains "$_err" "mutually exclusive" "mutual exclusion error message"
+
+for _null_json in \
+    '{"divide":null}' \
+    '{"chain":null}' \
+    '{"chainChallenge":null}' \
+    '{"chain_challenge":null}' \
+    '{"chainOrder":null}' \
+    '{"chain_order":null}'; do
+    _rc=0
+    _err="$(octo_review_modes_init_from_profile "$_null_json" 2>&1)" || _rc=$?
+    assert_exit_code 2 "$_rc" "profile JSON explicit null ${_null_json} exits 2"
+    assert_contains "$_err" "must be a" "clear type error for ${_null_json}"
+done
 octo_review_modes_reset
 test_pass
 
@@ -128,6 +141,11 @@ _e2e_rc=0
 _e2e_out="$(bash "${PROJECT_ROOT}/scripts/orchestrate.sh" code-review '{}' --chain --divide files --dry-run 2>&1)" || _e2e_rc=$?
 assert_exit_code 2 "$_e2e_rc" "orchestrate.sh code-review '{}' --chain --divide files --dry-run exits 2"
 assert_contains "$_e2e_out" "mutually exclusive" "CLI mutual exclusion error surfaced"
+
+_e2e_null_rc=0
+_e2e_null_out="$(bash "${PROJECT_ROOT}/scripts/orchestrate.sh" code-review '{"chain":null}' --dry-run 2>&1)" || _e2e_null_rc=$?
+assert_exit_code 2 "$_e2e_null_rc" "orchestrate.sh code-review '{\"chain\":null}' --dry-run exits 2"
+assert_contains "$_e2e_null_out" "must be a boolean" "CLI null type error surfaced"
 
 _e2e_repo="${TEST_TMP_DIR}/e2e-cli-repo"
 mkdir -p "$_e2e_repo"
@@ -623,7 +641,8 @@ assert_contains "$_review_md" "chainChallenge:" "review.md profile JSON includes
 assert_contains "$_review_md" "chainOrder:" "review.md profile JSON includes chainOrder"
 
 _staged_md="$(cat "${PROJECT_ROOT}/commands/staged-review.md")"
-assert_contains "$_staged_md" "/octo:review --staged" "staged-review.md directs users to /octo:review --staged"
+assert_contains "$_staged_md" "/octo:review\` with target \`staged\`" "staged-review.md directs users to /octo:review with target staged"
+assert_not_contains "$_staged_md" "/octo:review --staged" "staged-review.md does not use deprecated /octo:review --staged flag"
 assert_not_contains "$_staged_md" "Stage 2 also supports review distribution flags forwarded" "staged-review.md removes unsupported Stage 2 flag-forwarding claim"
 
 if cmp -s "${PROJECT_ROOT}/.claude/skills/skill-code-review/SKILL.md" "${PROJECT_ROOT}/skills/skill-code-review/SKILL.md"; then
@@ -631,5 +650,256 @@ if cmp -s "${PROJECT_ROOT}/.claude/skills/skill-code-review/SKILL.md" "${PROJECT
 else
     test_fail ".claude/skills/skill-code-review/SKILL.md and skills/skill-code-review/SKILL.md differ"
 fi
+
+# ── 10. Round 2 /refine P1 & P2 Regression Tests ────────────────────────────
+
+test_case "P1-1: empty Stage 1 findings and prose/negated verdicts NEVER emit confirmed-by"
+assert_equals "reviewed" "$(_octo_review_chain_classify_stage_verdict '{"verdict":"confirmed"}' "false")" \
+    "confirmed JSON with prior_has_findings=false becomes reviewed"
+assert_equals "escalated" "$(_octo_review_chain_classify_stage_verdict '{"verdict":"escalated"}' "false")" \
+    "escalated JSON with prior_has_findings=false stays escalated"
+assert_equals "reviewed" "$(_octo_review_chain_classify_stage_verdict 'Verify the return value before using it.' "true")" \
+    "ordinary prose 'Verify the return value...' never becomes confirmed"
+assert_equals "reviewed" "$(_octo_review_chain_classify_stage_verdict 'not verified' "true")" \
+    "negated 'not verified' stays reviewed"
+assert_equals "reviewed" "$(_octo_review_chain_classify_stage_verdict 'cannot verify' "true")" \
+    "negated 'cannot verify' stays reviewed"
+assert_equals "reviewed" "$(_octo_review_chain_classify_stage_verdict 'Verdict: not verified' "true")" \
+    "negated directive 'Verdict: not verified' stays reviewed"
+assert_equals "reviewed" "$(_octo_review_chain_classify_stage_verdict 'Verdict: unverified' "true")" \
+    "negated directive 'Verdict: unverified' stays reviewed"
+assert_equals "reviewed" "$(_octo_review_chain_classify_stage_verdict 'Verdict: not confirmed' "true")" \
+    "negated directive 'Verdict: not confirmed' stays reviewed"
+assert_equals "confirmed" "$(_octo_review_chain_classify_stage_verdict 'Verdict: confirmed' "true")" \
+    "explicit directive 'Verdict: confirmed' after findings becomes confirmed"
+assert_equals "confirmed" "$(_octo_review_chain_classify_stage_verdict '{"verdict":"confirmed"}' "true")" \
+    "explicit JSON verdict confirmed after findings becomes confirmed"
+
+octo_review_modes_parse --chain --chain-order "claude-sonnet,codex,agy,perplexity"
+_p11_fleet="$(printf 'claude-sonnet:arch:design\ncodex:logic:bugs\nagy:security:owasp\nperplexity:cve:advisories\n')"
+_p11_dir="${TEST_TMP_DIR}/p11-chain-results"
+mkdir -p "$_p11_dir"
+RESULTS_DIR="$_p11_dir"
+DRY_RUN="false"
+round1_files=()
+round1_agent_types=()
+round1_roles=()
+round1_task_ids=()
+round1_prompts=()
+round1_pids=()
+round1_previewed=0
+
+octo_agent_spec_slug() { printf '%s' "$1" | tr '/:' '--'; }
+review_agent_for_seat() { printf '%s' "$1"; }
+spawn_agent_capture_pid() {
+    local atype="$1" prompt="$2" tid="$3" role="$4"
+    local rf="${RESULTS_DIR}/$(octo_agent_spec_slug "$atype")-${tid}.md"
+    case "$atype" in
+        claude-sonnet)
+            printf '## Status: SUCCESS\n## Output\n{"findings":[]}\n' > "$rf"
+            ;;
+        codex)
+            printf '## Status: SUCCESS\n## Output\nVerify the return value before using it.\n' > "$rf"
+            ;;
+        agy)
+            printf '## Status: SUCCESS\n## Output\n{"verdict":"not verified","findings":[{"file":"a.sh","line":2,"severity":"normal","title":"Cannot verify caller invariants"}]}\n' > "$rf"
+            ;;
+        perplexity)
+            printf '## Status: SUCCESS\n## Output\n{"verdict":"confirmed","findings":[{"file":"a.sh","line":2,"severity":"normal","title":"Confirmed missing null check"}]}\n' > "$rf"
+            ;;
+    esac
+    printf '99990\n'
+}
+review_wait_for_result_status() { return 0; }
+review_extract_output_text() { LC_ALL=C awk '/^## Output$/{f=1;next} f{print}' "$1"; }
+
+octo_review_modes_dispatch_chain "$_p11_fleet" "DIFF_BODY" "ts_p11" 60 1
+_p11_prov="$(octo_review_chain_format_execution_provenance "false")"
+assert_contains "$_p11_prov" "claude-sonnet/arch (initial)" "stage 1 empty JSON findings is initial"
+assert_contains "$_p11_prov" "reviewed-by codex/logic" "stage 2 prose after empty findings is reviewed-by"
+assert_not_contains "$_p11_prov" "confirmed-by codex/logic" "stage 2 NEVER emits confirmed-by"
+assert_contains "$_p11_prov" "reviewed-by agy/security" "stage 3 negated 'not verified' is reviewed-by"
+assert_not_contains "$_p11_prov" "confirmed-by agy/security" "stage 3 negated NEVER emits confirmed-by"
+assert_contains "$_p11_prov" "confirmed-by perplexity/cve" "stage 4 explicit structured confirmed after real findings emits confirmed-by"
+unset -f review_agent_for_seat spawn_agent_capture_pid review_wait_for_result_status review_extract_output_text
+octo_review_modes_reset
+test_pass
+
+test_case "P1-2: staged 6 text files keep all 6 assigned even when 1 working-tree file is overwritten with binary bytes"
+_snap_repo="${TEST_TMP_DIR}/staged-snapshot-repo"
+mkdir -p "$_snap_repo"
+git -C "$_snap_repo" init -q
+git -C "$_snap_repo" config user.email "test@example.com"
+git -C "$_snap_repo" config user.name "Test"
+for _i in 1 2 3 4 5 6; do
+    printf 'staged text file %s\nline two of %s\n' "$_i" "$_i" > "${_snap_repo}/file${_i}.txt"
+done
+git -C "$_snap_repo" add file1.txt file2.txt file3.txt file4.txt file5.txt file6.txt
+# Overwrite file1.txt on disk with raw binary bytes WITHOUT restaging
+python3 -c '
+import pathlib, sys
+pathlib.Path(sys.argv[1]).write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00binary")
+' "${_snap_repo}/file1.txt"
+
+_staged_diff="$(git -C "$_snap_repo" diff --cached)"
+_inspected="$(_octo_review_diff_inspect_json "$_staged_diff" "$_snap_repo")"
+_nonbin_cnt="$(printf '%s' "$_inspected" | jq '[.[] | select(.binary | not)] | length')"
+assert_equals "6" "$_nonbin_cnt" "all 6 staged text files remain non-binary in snapshot inspection"
+
+octo_review_modes_parse --divide files
+_snap_fleet="$(printf 'codex:logic:bugs\nclaude:arch:design\n')"
+octo_review_modes_prepare_round1 "$_snap_fleet" "$_staged_diff" "$_snap_repo"
+_p0="$(octo_review_modes_augment_prompt_for_seat 0 "BASE")"
+_p1="$(octo_review_modes_augment_prompt_for_seat 1 "BASE")"
+_all_assigned="${_p0}"$'\n'"${_p1}"
+for _i in 1 2 3 4 5 6; do
+    assert_contains "$_all_assigned" "- file${_i}.txt" "staged file${_i}.txt assigned without silent omission"
+done
+octo_review_modes_reset
+test_pass
+
+test_case "P2-1: closing fence on own line, distinct newline vs literal backslash-n filenames, and tab-safe summaries"
+_special_json="$(python3 -c 'import json; print(json.dumps(["src/a\nb.txt", "src/a\\nb.txt", "src/col1\tcol2.txt"]))')"
+_prompt_json="$(octo_review_divide_files_prompt_from_json "codex" "$_special_json")"
+if printf '%s\n' "$_prompt_json" | grep -qx '<<<END_ASSIGNED_FILES>>>'; then
+    :
+else
+    test_fail "<<<END_ASSIGNED_FILES>>> is not on its own line in prompt_from_json"
+fi
+assert_contains "$_prompt_json" '- "src/a\nb.txt"' "newline filename JSON-encoded distinctly"
+assert_contains "$_prompt_json" '- "src/a\\nb.txt"' "literal backslash-n filename JSON-encoded distinctly"
+assert_contains "$_prompt_json" '- "src/col1\tcol2.txt"' "tab filename JSON-encoded"
+
+_us=$'\x1f'
+_f_nl=$'src/a\nb.txt'
+_f_lit='src/a\nb.txt'
+_f_tab=$'src/col1\tcol2.txt'
+_prompt_us="$(octo_review_divide_files_prompt "codex" "${_f_nl}${_us}${_f_lit}${_us}${_f_tab}")"
+if printf '%s\n' "$_prompt_us" | grep -qx '<<<END_ASSIGNED_FILES>>>'; then
+    :
+else
+    test_fail "<<<END_ASSIGNED_FILES>>> is not on its own line in divide_files_prompt"
+fi
+assert_contains "$_prompt_us" '- "src/a\nb.txt"' "US prompt newline filename JSON-encoded"
+assert_contains "$_prompt_us" '- "src/a\\nb.txt"' "US prompt literal \\n filename JSON-encoded"
+
+# End-to-end summary check with git diff containing newline, literal \n, and tab filenames
+_special_diff="$(cat <<'DIFFEOF'
+diff --git "a/src/a\nb.txt" "b/src/a\nb.txt"
+new file mode 100644
+--- /dev/null
++++ "b/src/a\nb.txt"
+@@ -0,0 +1,2 @@
++newline filename content
++more text here
+diff --git "a/src/a\\nb.txt" "b/src/a\\nb.txt"
+new file mode 100644
+--- /dev/null
++++ "b/src/a\\nb.txt"
+@@ -0,0 +1 @@
++literal backslash n content
+diff --git "a/src/col1\tcol2.txt" "b/src/col1\tcol2.txt"
+new file mode 100644
+--- /dev/null
++++ "b/src/col1\tcol2.txt"
+@@ -0,0 +1 @@
++tab filename content
+DIFFEOF
+)"
+octo_review_modes_parse --divide files
+octo_review_modes_prepare_round1 "$(printf 'codex:logic:bugs\nclaude:arch:design\n')" "$_special_diff"
+_special_summary="$(octo_review_modes_summary)"
+_summary_rows="$(printf '%s\n' "$_special_summary" | grep -c '^  - ')"
+assert_equals "2" "$_summary_rows" "exactly 2 summary rows (no phantom rows from newline filename)"
+assert_contains "$_special_summary" '"src/a\nb.txt"' "summary renders newline filename unambiguously"
+assert_contains "$_special_summary" '"src/a\\nb.txt"' "summary renders literal \\n filename unambiguously"
+assert_contains "$_special_summary" '"src/col1\tcol2.txt"' "summary renders tab filename unambiguously"
+_corrupt_bytes="$(printf '%s\n' "$_special_summary" | grep '^  - ' | grep -Ev '\([0-9]+ bytes\)$' || true)"
+assert_equals "" "$_corrupt_bytes" "every summary row preserves numeric byte count (tabs do not corrupt rows)"
+octo_review_modes_reset
+test_pass
+
+test_case "P2-3: Python-free PATH (no python3) 2-file JSON division emits valid JSON"
+_nopy_bin="${TEST_TMP_DIR}/no-python-bin"
+mkdir -p "$_nopy_bin"
+for _cmd in bash sh jq awk tr wc head cat sort grep sed dirname basename pwd mkdir rm git file env printf; do
+    _cmd_path="$(command -v "$_cmd" 2>/dev/null || true)"
+    if [[ -n "$_cmd_path" && -x "$_cmd_path" ]]; then
+        ln -sf "$_cmd_path" "${_nopy_bin}/${_cmd}"
+    fi
+done
+_nopy_diff="$(cat <<'DIFFEOF'
+diff --git a/src/one.sh b/src/one.sh
+--- a/src/one.sh
++++ b/src/one.sh
+@@ -1 +1,2 @@
++echo one
+diff --git a/src/two.sh b/src/two.sh
+--- a/src/two.sh
++++ b/src/two.sh
+@@ -1 +1,3 @@
++echo two
++echo more
+DIFFEOF
+)"
+_nopy_out="$(PATH="${_nopy_bin}" bash -c '
+    set -euo pipefail
+    if command -v python3 >/dev/null 2>&1; then
+        echo "ERROR: python3 unexpectedly present" >&2
+        exit 99
+    fi
+    source "$1"
+    entries="$(_octo_review_diff_inspect_json "$2" "")"
+    printf "%s" "$entries" | jq -e "type == \"array\" and length == 2" >/dev/null
+    packed="$(_octo_review_pack_entries "0,1" "$entries" "json")"
+    printf "%s" "$packed" | jq -e "type == \"array\" and length == 2 and (.[0].files | length) == 1 and (.[1].files | length) == 1" >/dev/null
+    octo_review_modes_parse --divide files
+    octo_review_modes_prepare_round1 "$(printf "codex:logic:bugs\nclaude:arch:design\n")" "$2" ""
+    [[ "$OCTO_REVIEW_ACTIVE_ASSIGNMENTS" != "fallback:single-scope" ]]
+    printf "%s\n" "$packed"
+' _ "${PROJECT_ROOT}/scripts/lib/review-modes.sh" "$_nopy_diff")"
+assert_contains "$_nopy_out" '"src/one.sh"' "python-free JSON division contains src/one.sh"
+assert_contains "$_nopy_out" '"src/two.sh"' "python-free JSON division contains src/two.sh"
+test_pass
+
+test_case "P2-2 & Claude P2-3: dispatch failure cleans up OCTOPUS_FORCE_LEGACY_DISPATCH and chain skips empty-output retry"
+_cleanup_rc=0
+_cleanup_out="$(bash -c '
+    set -euo pipefail
+    export REVIEW_LIB="$1"
+    export REPO_DIR="$2"
+    export RESULTS_DIR="$3"
+    mkdir -p "$RESULTS_DIR"
+    source "${REVIEW_LIB}/../lib/agent-sync.sh" 2>/dev/null || {
+        fleet_dispatch_begin() { export OCTOPUS_FORCE_LEGACY_DISPATCH=true; }
+        fleet_dispatch_end() { unset OCTOPUS_FORCE_LEGACY_DISPATCH; }
+    }
+    source "${REVIEW_LIB}/review.sh"
+    log() { :; }
+    review_preflight_codex_auth() { return 0; }
+    review_resolve_diff() {
+        REVIEW_DIFF_CONTENT="diff --git a/a.txt b/a.txt
+--- a/a.txt
++++ b/a.txt
+@@ -1 +1 @@
++x"
+        REVIEW_DIFF_SUMMARY="1 file changed"
+        return 0
+    }
+    review_select_fleet() { printf "codex:logic:bugs\n"; }
+    octo_review_modes_dispatch_round1() { return 42; }
+    unset OCTOPUS_FORCE_LEGACY_DISPATCH
+    unset OCTOPUS_AGY_RESEARCH_ONLY
+    cd "$REPO_DIR"
+    rc=0
+    review_run "{}" || rc=$?
+    printf "rc=%d legacy=%s agy=%s\n" "$rc" "${OCTOPUS_FORCE_LEGACY_DISPATCH:-UNSET}" "${OCTOPUS_AGY_RESEARCH_ONLY:-UNSET}"
+' _ "${PROJECT_ROOT}/scripts/lib" "$_e2e_repo" "${TEST_TMP_DIR}/dispatch-fail-results")" || _cleanup_rc=$?
+assert_exit_code 0 "$_cleanup_rc" "dispatch cleanup subshell ran cleanly"
+assert_contains "$_cleanup_out" "rc=42" "dispatch failure exit code preserved"
+assert_contains "$_cleanup_out" "legacy=UNSET" "OCTOPUS_FORCE_LEGACY_DISPATCH cleaned up via fleet_dispatch_end"
+assert_contains "$_cleanup_out" "agy=UNSET" "OCTOPUS_AGY_RESEARCH_ONLY restored on dispatch failure"
+assert_file_contains "${PROJECT_ROOT}/scripts/lib/review.sh" '! octo_review_modes_is_chain' "review.sh skips post-round empty-output retry in chain mode"
+test_pass
 
 test_summary

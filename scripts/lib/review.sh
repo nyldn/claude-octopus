@@ -2337,7 +2337,10 @@ CRITICAL OUTPUT FORMAT: Return ONLY a valid JSON object. No markdown, no prose, 
     else
         unset OCTOPUS_AGY_RESEARCH_ONLY
     fi
-    [[ "$_r1_dispatch_rc" -eq 0 ]] || return "$_r1_dispatch_rc"
+    if [[ "$_r1_dispatch_rc" -ne 0 ]]; then
+        fleet_dispatch_end
+        return "$_r1_dispatch_rc"
+    fi
 
     if [[ -n "$proof_dir" ]]; then
         local resolved_provider_fleet_json="[]"
@@ -2375,7 +2378,7 @@ CRITICAL OUTPUT FORMAT: Return ONLY a valid JSON object. No markdown, no prose, 
     [[ "$openai_compat_empty_retry_backoff" =~ ^[0-9]+$ ]] || openai_compat_empty_retry_backoff=90
     openai_compat_empty_retry_max=$((10#$openai_compat_empty_retry_max))
     openai_compat_empty_retry_backoff=$((10#$openai_compat_empty_retry_backoff))
-    if [[ "$openai_compat_empty_retry_max" -gt 0 ]]; then
+    if [[ "$openai_compat_empty_retry_max" -gt 0 ]] && ! octo_review_modes_is_chain; then
         local retry_idx=0
         while [[ "$retry_idx" -lt "${#round1_files[@]}" ]]; do
             local retry_file="${round1_files[$retry_idx]}"

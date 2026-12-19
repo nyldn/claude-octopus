@@ -2,7 +2,7 @@
 
 ![OctoBench 24-Task Live Multi-Model Benchmark](../assets/octobench-hero.svg)
 
-> **Provenance disclosure:** The SVG chart above is rendered directly from [`benchmarks/octobench/results-live-v12.json`](../benchmarks/octobench/results-live-v12.json) via `node benchmarks/octobench/runner.mjs --rescore benchmarks/octobench/results-live-v12.json --render-svg assets/octobench-hero.svg` (`summary_drift_detected: false`). It reflects a **2026-12-19 blind 24-task live run** across three independent model families (`claude-sonnet-5-5`, `gpt-6.2-sol`, `gemini-4-neon`), synthesized blindly by `claude-opus-5-5` and graded blindly via randomized per-task A/B rubric scoring averaged across two independent judges (`gpt-6.3-astra` and `claude-opus-5-5`). Because the offline `--rescore` verifier cannot cryptographically attest remote API execution after the fact, the chart intentionally retains the `SELF-REPORTED LIVE RUN (UNVERIFIED)` badge (`verified_live: false`). An offline `--stub` harness baseline is also included for zero-network CI verification.
+> **Provenance disclosure:** The SVG chart above is rendered directly from [`benchmarks/octobench/results-live-v12.json`](../benchmarks/octobench/results-live-v12.json) via `node benchmarks/octobench/runner.mjs --rescore benchmarks/octobench/results-live-v12.json --render-svg assets/octobench-hero.svg` (`summary_drift_detected: false`). It reflects a **2026-12-19 blind 24-task live run** across three independent model families (`claude-sonnet-5-5`, `gpt-6.2-sol`, `gemini-4-neon`), synthesized blindly by `claude-opus-5-5` and graded blindly via randomized per-task A/B rubric scoring averaged across two judges (`gpt-6.3-astra` and `claude-opus-5-5`; note the direct self-judging overlap disclosed below). Because the offline `--rescore` verifier cannot cryptographically attest remote API execution after the fact, the chart intentionally retains the `SELF-REPORTED LIVE RUN (UNVERIFIED)` badge (`verified_live: false`). An offline `--stub` harness baseline is also included for zero-network CI verification.
 
 ## 2026-12-19 Blind Live Run Results (`v12.0.0` Corpus)
 
@@ -12,10 +12,10 @@
 - **Blind dual-judge scoring:** Per-task randomized A/B order (`ab-key` withheld from judges); each criterion scored in `{0.0, 0.25, 0.5, 0.75, 1.0}` independently by `gpt-6.3-astra` and `claude-opus-5-5` and averaged.
 - **Bias, confound & limitation note:**
   - **Synthesizer capability confound:** `claude-opus-5-5` synthesized the 3-family panel responses while the single-model baseline was `claude-sonnet-5-5`. Part of the `+7.0` pt gain may therefore reflect Opus synthesis capacity rather than multi-family diversity alone.
-  - **Model-family overlap:** The synthesizer (`claude-opus-5-5`) shares a model family with one panelist (`claude-sonnet-5-5`) and one of the two judges.
+  - **Direct self-judging & model-family overlap:** `claude-opus-5-5` served as **both** the consensus synthesizer **and** one of the two blind rubric judges (`gpt-6.3-astra` was the other), creating direct self-judging overlap (in addition to sharing the Claude model family with the `claude-sonnet-5-5` panelist and single-model baseline). Although A/B order was randomized and labels were withheld, self-preference bias from `claude-opus-5-5` scoring its own synthesized output cannot be ruled out.
   - **Offline audit scope (`reproducible: false`, `verified_live: false`):** [`benchmarks/octobench/results-live-v12.json`](../benchmarks/octobench/results-live-v12.json) preserves the stored per-criterion scores so anyone can deterministically recompute weighted task, category, and overall aggregates offline via `--rescore`. Raw model transcripts and individual judge logs are not checked into git, so `--rescore` enforces `reproducible: false` and `verified_live: false`.
 
-| Category | Tasks | Single-Model (`claude-sonnet-5-5`) | Multi-Model Consensus (3 families) | Delta | Pass (`>= 80%`) |
+| Category | Tasks | Single-Model (`claude-sonnet-5-5`) | Multi-Model Consensus (Opus-synthesized, 3 families) | Delta | Pass (`>= 80%`) |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Security Review | 4 | 86.4% | **92.9%** | +6.6 pts | 3/4 vs 3/4 |
 | Multi-File Refactor | 4 | 79.7% | **90.0%** | +10.3 pts | 3/4 vs 2/4 |

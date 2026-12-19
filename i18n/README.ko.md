@@ -14,7 +14,7 @@
 
 ![OctoBench 멀티모델 합의 벤치마크](../assets/octobench-hero.svg)
 
-*자가 보고·미검증 라이브 24개 작업 블라인드 A/B 벤치마크(`claude-sonnet-5-5` + `gpt-6.2-sol` + `gemini-4-neon`, 듀얼 저지 채점: 88.1% 대 81.1%, +7.0 pts; 오프라인 `--stub` 하네스 포함). 자세한 내용은 **[docs/BENCHMARKS.md](../docs/BENCHMARKS.md)**에서 확인하세요.*
+*자가 보고·미검증 라이브 24개 작업 블라인드 A/B 벤치마크(`claude-sonnet-5-5` + `gpt-6.2-sol` + `gemini-4-neon`의 Opus 통합 결과, `gpt-6.3-astra` + `claude-opus-5-5` 듀얼 저지 채점: 88.1% 대 81.1%, +7.0 pts; 오프라인 `--stub` 하네스 포함). 자세한 내용은 **[docs/BENCHMARKS.md](../docs/BENCHMARKS.md)**에서 확인하세요.*
 
 ---
 

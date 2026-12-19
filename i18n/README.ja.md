@@ -14,7 +14,7 @@
 
 ![OctoBench マルチモデル合意ベンチマーク](../assets/octobench-hero.svg)
 
-*自己申告・未検証のライブ 24 タスク盲検 A/B ベンチマーク（`claude-sonnet-5-5` + `gpt-6.2-sol` + `gemini-4-neon`、デュアルジャッジ採点: 88.1% 対 81.1%、+7.0 ポイント；オフライン `--stub` ハーネスも同梱）。詳細は **[docs/BENCHMARKS.md](../docs/BENCHMARKS.md)** を参照してください。*
+*自己申告・未検証のライブ 24 タスク盲検 A/B ベンチマーク（`claude-sonnet-5-5` + `gpt-6.2-sol` + `gemini-4-neon` を Opus で統合、`gpt-6.3-astra` + `claude-opus-5-5` によるデュアルジャッジ採点: 88.1% 対 81.1%、+7.0 ポイント；オフライン `--stub` ハーネスも同梱）。詳細は **[docs/BENCHMARKS.md](../docs/BENCHMARKS.md)** を参照してください。*
 
 ---
 
