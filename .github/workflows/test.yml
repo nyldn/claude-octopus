@@ -399,7 +399,7 @@ jobs:
         env:
           SHARD_INDEX: ${{ matrix.shard_index }}
           SHARD_COUNT: ${{ matrix.shard_count }}
-          JOBS: ${{ matrix.os == 'ubuntu-latest' && 4 || 3 }}
+          JOBS: ${{ matrix.os == 'ubuntu-latest' && 4 || 2 }}
         run: python3 tests/helpers/run-ci-step.py --timeout=1200 --log "$RUNNER_TEMP/octopus-ci-output/unit.log" -- ./tests/run-all.sh unit --jobs="$JOBS" --shard-index="$SHARD_INDEX" --shard-count="$SHARD_COUNT"
 
       - name: Upload test results

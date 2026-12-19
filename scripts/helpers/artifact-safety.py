@@ -78,6 +78,16 @@ def policy_prose(match):
     return bool(pattern and re.fullmatch(pattern, value, re.I))
 
 
+def _semicolon_ends_assignment(text, pos, line_end):
+    """Return True only when `;` ends the line/comment or starts another assignment."""
+    j = pos + 1
+    while j < line_end and text[j] in (' ', '\t'):
+        j += 1
+    if j >= line_end or text[j] == '#' or text.startswith('//', j):
+        return True
+    return bool(NEXT_ASSIGNMENT_LOOKAHEAD.match(text, j, line_end))
+
+
 def _scan_value_token(text, start, line_end, stop_at_struct):
     """Iteratively scan one contiguous value token (adjacent quoted/unquoted/expr pieces)."""
     i = start
@@ -119,7 +129,8 @@ def _scan_value_token(text, start, line_end, stop_at_struct):
             segments.append(('expr', text[i:close + 2]))
             i = close + 2
         elif (not containers
-              and (ch in (' ', '\t', ';')
+              and (ch in (' ', '\t')
+                   or (ch == ';' and _semicolon_ends_assignment(text, i, line_end))
                    or (stop_at_struct and ch in (',', '}', ']')))):
             break
         else:
@@ -137,7 +148,9 @@ def _scan_value_token(text, start, line_end, stop_at_struct):
                 if c in ('"', "'") or text.startswith('${{', i):
                     break
                 if not containers and (
-                        c in (' ', '\t', ';') or (stop_at_struct and c == ',')):
+                        c in (' ', '\t')
+                        or (c == ';' and _semicolon_ends_assignment(text, i, line_end))
+                        or (stop_at_struct and c == ',')):
                     break
                 if stop_at_struct:
                     if c == '{':
@@ -153,6 +166,10 @@ def _scan_value_token(text, start, line_end, stop_at_struct):
                             i = line_end
                             break
                         containers.pop()
+                elif c == '(' and i > start and text[i - 1] == '$':
+                    containers.append(')')
+                elif c == ')' and containers and containers[-1] == ')':
+                    containers.pop()
                 i += 1
             if mismatched:
                 segments.append(('unclosed', text[seg_start:line_end]))
@@ -237,32 +254,33 @@ def _parse_assignment_value(text, start, line_end, stop_at_struct=False):
         is_safe = False
 
     words_start = i
-    if segments[0][0] == 'unquoted':
-        # Iteratively extend unquoted values through remaining plain words
-        # (e.g. `secret = unknown inert words` or `PASSWORD=[REDACTED] hunter2`)
-        # while stopping before comments, structural delimiters (when JSON), or
-        # another assignment. Trailing plain words after a placeholder make the
-        # assignment unsafe so they are redacted rather than left exposed.
-        stop_chars = ('#', ';') + ((',', '}', ']') if stop_at_struct else ())
-        while True:
-            nxt = _skip_ws(i)
-            if nxt >= line_end:
-                break
-            if text[nxt] in stop_chars:
-                break
-            if text.startswith('//', nxt):
-                break
-            if NEXT_ASSIGNMENT_LOOKAHEAD.match(text, nxt, line_end):
-                break
-            word_end, _, word_unclosed = _scan_value_token(text, nxt, line_end, stop_at_struct)
-            if word_end <= nxt:
-                break
-            i = word_end
-            if word_unclosed:
-                unclosed = True
-                break
-        if i > words_start:
-            is_safe = False
+    # Iteratively extend values (quoted, expr, or unquoted) through remaining
+    # plain words (e.g. `PASSWORD="[REDACTED]" realsecret` or `PASSWORD=[REDACTED] hunter2`)
+    # while stopping before comments, JSON structural delimiters, top-level
+    # terminating semicolons, or another assignment. Trailing words after a
+    # placeholder make the assignment unsafe so they are redacted in full.
+    stop_chars = ('#',) + ((',', '}', ']') if stop_at_struct else ())
+    while True:
+        nxt = _skip_ws(i)
+        if nxt >= line_end:
+            break
+        if text[nxt] in stop_chars:
+            break
+        if text[nxt] == ';' and _semicolon_ends_assignment(text, nxt, line_end):
+            break
+        if text.startswith('//', nxt):
+            break
+        if NEXT_ASSIGNMENT_LOOKAHEAD.match(text, nxt, line_end):
+            break
+        word_end, _, word_unclosed = _scan_value_token(text, nxt, line_end, stop_at_struct)
+        if word_end <= nxt:
+            break
+        i = word_end
+        if word_unclosed:
+            unclosed = True
+            break
+    if i > words_start:
+        is_safe = False
 
     return i, is_safe, unclosed
 

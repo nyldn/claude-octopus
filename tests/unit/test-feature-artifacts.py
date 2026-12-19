@@ -438,6 +438,19 @@ class Artifacts(unittest.TestCase):
         self.assertEqual(mod.redact_assignments(paren_json), '{"PASSWORD": [REDACTED]}')
         self.assertTrue(mod.certify(mod.redact_assignments(paren_json)))
 
+        # Quoted/expression placeholders followed by trailing plain words must fail certify and redact.
+        for trailing in (
+            'PASSWORD="[REDACTED]" realsecret',
+            'PASSWORD=${{ secrets.PW }} realsecret',
+            'PASSWORD=$(printf prefix; printf private-suffix)',
+        ):
+            with self.subTest(trailing=trailing):
+                self.assertFalse(mod.certify(trailing))
+                redacted = mod.redact_assignments(trailing)
+                self.assertNotIn('realsecret', redacted)
+                self.assertNotIn('private-suffix', redacted)
+                self.assertTrue(mod.certify(redacted), redacted)
+
         long_secret_words = 'PASSWORD=inert-secret ' + 'word ' * 1500
         self.assertFalse(mod.certify(long_secret_words))
         redacted_long_secret = mod.redact_assignments(long_secret_words)
