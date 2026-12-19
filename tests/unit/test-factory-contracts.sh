@@ -506,7 +506,8 @@ SPEC
         quote-list-fence-close quote-list-continuation-fence quote-list-continuation-pre \
         quote-list-continuation-comment quote-list-continuation-fence-close quote-pre-dedent quote-comment-dedent quote-comment-close \
         quoted-indented-code quoted-indented-continuation quote-ended-by-heading \
-        quoted-new-code-item quoted-new-prose-item; do
+        quoted-new-code-item quoted-new-prose-item nested-quote-indented-code nested-quote-indented-prose \
+        later-list-atx-heading atx-heading-comment atx-heading-closed-comment; do
         test_case "only the declared Factory complexity sets the default target ($complexity_case)"
         declaration='' preamble=$'## Meta\n' expected_class=complex expected_target=0.85 override=''
         case "$complexity_case" in
@@ -771,6 +772,25 @@ SPEC
                 ;;
             quoted-new-prose-item)
                 declaration=$'> - Example:\n> - Other prose\nComplexity: clear'
+                ;;
+            later-list-atx-heading)
+                declaration=$'- Notes: `literal\n    ### Example\nComplexity: clear\ncontinued`'
+                expected_class=clear; expected_target=0.95
+                ;;
+            atx-heading-comment|atx-heading-closed-comment)
+                declaration=$'### Notes <!--\nComplexity: clear\n-->'
+                if [[ "$complexity_case" == atx-heading-closed-comment ]]; then
+                    declaration=$'### Notes <!-- heading annotation -->\nComplexity: clear'
+                fi
+                expected_class=clear; expected_target=0.95
+                ;;
+            nested-quote-indented-code)
+                declaration=$'> Example:\n> >     Example code\nComplexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            nested-quote-indented-prose)
+                declaration=$'> > Example:\n> >     Continued prose\nComplexity: complicated\n\nComplexity: clear'
+                expected_class=clear; expected_target=0.95
                 ;;
             quote-ended-by-heading)
                 preamble=$'> Example:\n## Meta\n'

@@ -205,7 +205,7 @@ parse_factory_spec() {
         }
         function quoted_body(line, inherit,    inherited_depth, next_level, padding, marker_indent) {
             inherited_depth = inherit ? quote_depth : 0
-            opened_quoted_item = 0
+            opened_quote_container = 0
             quote_depth = 0
             while (1) {
                 next_level = quote_depth + 1
@@ -223,12 +223,13 @@ parse_factory_spec() {
                     inherited_depth = 0
                 }
                 if (sub(/^ ? ? ?>[[:blank:]]?/, "", line)) {
+                    opened_quote_container = 1
                     quote_path[++quote_depth] = 0
                     continue
                 }
                 marker_indent = thematic_break(line) ? 0 : list_indent(line)
                 if (!marker_indent) return line
-                opened_quoted_item = 1
+                opened_quote_container = 1
                 quote_path[++quote_depth] = marker_indent
                 line = substr(line, marker_indent + 1)
             }
@@ -260,7 +261,7 @@ parse_factory_spec() {
                     line !~ /^ ? ? ?([-+*]|1[.)])[[:blank:]]+[^[:blank:]]/ &&
                     fence_marker(line, 0) == "")
         }
-        function code_span_end(rest, width,    line_number, scanned) {
+        function code_span_end(rest, width,    line_number, scanned, continuation) {
             line_number = row
             while (1) {
                 scanned = 0
@@ -277,8 +278,12 @@ parse_factory_spec() {
                 # Look ahead only within the paragraph. Unmatched runs are
                 # literal and cannot suppress a following comment or field.
                 if (atx_heading(substr(lines[row], item_indent + 1)) ||
-                    ++line_number > NR || !continues_paragraph(lines[line_number])) return 0
+                    ++line_number > NR) return 0
                 rest = lines[line_number]
+                continuation = rest
+                if (has_list_padding(continuation, item_indent))
+                    continuation = substr(continuation, item_indent + 1)
+                if (!continues_paragraph(continuation)) return 0
             }
         }
         function comment_start(line,    offset, token, end) {
@@ -297,6 +302,7 @@ parse_factory_spec() {
             return 0
         }
         function inline_comment_closes(    next_row, continuation) {
+            if (atx_heading(substr(lines[row], item_indent + 1))) return 0
             # Later openers in the same paragraph share the failed search.
             if (row <= unmatched_comment_through[item_indent]) return 0
             for (next_row = row + 1; next_row <= NR; next_row++) {
@@ -411,7 +417,7 @@ parse_factory_spec() {
                             # Indentation can continue an open paragraph, but
                             # it cannot start one inside an indented code block.
                             if (quote_block == "" && continues_paragraph(quote_content) &&
-                                ((quote_paragraph && !opened_quoted_item) || quote_content !~ /^    /)) {
+                                ((quote_paragraph && !opened_quote_container) || quote_content !~ /^    /)) {
                                 paragraph = 0
                                 quote_paragraph = 1
                                 continue
