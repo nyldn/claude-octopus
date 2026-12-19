@@ -2399,7 +2399,6 @@ ${agent_prompt_base}"
     # A healthy provider or unrelated RESULTS_DIR activity must not reset a
     # hung peer's timer.
     review_supervise_round1 "$review_stall_window" "$review_poll_secs" "$RESULTS_DIR"
-
     # Retry transient OpenAI-compatible adapter Empty output failures once after backoff. We
     # only do this for Round 1 review specialists and only when the artifact shows
     # reconnects, because provider-side 180s empty responses can be recoverable
@@ -2432,7 +2431,10 @@ ${agent_prompt_base}"
 ${round1_prompts[$retry_idx]}"
                 OCTOPUS_AGY_RESEARCH_ONLY="${OCTOPUS_AGY_RESEARCH_ONLY:-1}" spawn_agent "$retry_agent_type" "$retry_prompt" "$retry_task_id" "$retry_role" "review" &
                 retry_pid="$!"
-                review_wait_for_result_status "$retry_result_file" "$retry_pid" "Round 1 ${retry_agent_type}/${retry_role} retry" "$RESULTS_DIR" "$review_stall_window" "$review_poll_secs" || true
+                if ! review_wait_for_result_status "$retry_result_file" "$retry_pid" "Round 1 ${retry_agent_type}/${retry_role} retry" "$RESULTS_DIR" "$review_stall_window" "$review_poll_secs"; then
+                    review_append_provider_status "$provider_status_file" "$retry_agent_type" "$retry_role" fallback "Retry stop could not be verified" || true
+                    review_fail_closed "$findings_file" "$proof_dir" "$provider_status_file" "Could not verify that the Round 1 retry stopped" || return 75
+                fi
                 round1_files[$retry_idx]="$retry_result_file"
                 if review_result_completed_successfully "$retry_result_file"; then
                     log INFO "review_run: ${retry_agent_type}/${retry_role} retry recovered after Empty output"
@@ -2445,7 +2447,6 @@ ${round1_prompts[$retry_idx]}"
     fi
 
     log INFO "review_run: Round 1 complete"
-
     # Collect Round 1 findings — robustly extract the last JSON object with a
     # findings array. Some providers echo the full prompt before the final JSON;
     # a strict jq of the whole ## Output block silently loses those findings.

@@ -592,7 +592,14 @@ review_agent_for_seat() { echo "$1"; }
 fleet_dispatch_begin() { :; }
 fleet_dispatch_end() { :; }
 review_supervise_round1() { :; }
-review_wait_for_result_status() { :; }
+review_wait_for_result_status() {
+    # A late successful result does not establish that an unverified retry has stopped.
+    printf '%s\n' '## Output' '{"findings":[]}' '## Status: SUCCESS' > "$1" || return 1
+    [[ "$CASE" != retry-unverified ]] || return 75
+}
+spawn_agent() { :; }
+OCTOPUS_REVIEW_OPENAI_COMPAT_EMPTY_RETRY_MAX=1
+OCTOPUS_REVIEW_OPENAI_COMPAT_EMPTY_RETRY_BACKOFF_SECS=0
 spawn_agent_capture_pid() {
     printf '%s\n' "$2" >> "$TMP/prompts"
     touch "$TMP/dispatched"
@@ -600,6 +607,11 @@ spawn_agent_capture_pid() {
     [[ "$CASE" != missing || "$4" != security ]] || return 1
     local body='{"findings":[]}' status=SUCCESS
     case "$CASE:$4" in
+        retry-*:logic)
+            printf '%s\n' 'Reconnecting' '## Status: FAILED (Empty output)' > "$RESULTS_DIR/$(octo_agent_spec_slug "$1")-$3.md"
+            echo 999999
+            return
+            ;;
         timeout:security) status=TIMEOUT ;;
         allfailed:*) status=FAILED ;;
         statusless:security) status=RUNNING ;;
@@ -675,7 +687,7 @@ post_inline_comments() { touch "$TMP/publication-attempt"; return 1; }
 git() { return 1; }
 export HOME="$TMP/home" TMPDIR="$TMP"
 mkdir -p "$HOME"
-for CASE in clean skip-scoped skip-all skip-error missing timeout failed malformed prose finding budget synthesis-drop synthesis-invent synthesis-mutate synthesis-valid synthesis-distinct-drop synthesis-distinct-valid changed diff-error snapshot-bad zero publication finding-publication allfailed statusless multi warning error proof-artifact proof-claim proof-status proof-finalize proof-artifact-finalize; do
+for CASE in clean retry-settled retry-unverified skip-scoped skip-all skip-error missing timeout failed malformed prose finding budget synthesis-drop synthesis-invent synthesis-mutate synthesis-valid synthesis-distinct-drop synthesis-distinct-valid changed diff-error snapshot-bad zero publication finding-publication allfailed statusless multi warning error proof-artifact proof-claim proof-status proof-finalize proof-artifact-finalize; do
     test_case "$CASE dispatches downstream stages or fails closed"
     RESULTS_DIR="$TMP/$CASE"; mkdir -p "$RESULTS_DIR"
     rm -f "$TMP/dispatched" "$TMP/calls" "$TMP/round1-calls" "$TMP/verdict" "$TMP/provider-status" "$TMP/provider-state-path" "$TMP/publication-attempt"
@@ -708,7 +720,13 @@ for CASE in clean skip-scoped skip-all skip-error missing timeout failed malform
                cmp -s "$TMP/findings-before-proof" "$RESULTS_DIR"/review-findings-*.json; then
                 test_pass
             else test_fail "proof failure lost findings, finalization or cleanup: rc=$rc $(cat "$TMP/output")"; fi ;;
-        clean)
+        retry-unverified)
+            if [[ "$rc" == 75 && "$count" == 0 && "$verdict" == fail ]] &&
+               grep -Fq 'fallback|Retry stop could not be verified' "$TMP/reported-status" &&
+               jq -e '.warning == "Could not verify that the Round 1 retry stopped"' "$RESULTS_DIR"/review-findings-*.json >/dev/null; then
+                test_pass
+            else test_fail "unverified retry did not fail closed: rc=$rc verdict=$verdict $(cat "$TMP/output")"; fi ;;
+        clean|retry-settled)
             if [[ "$rc" == 0 && "$count" == 0 && "$verdict" == pass && "$(wc -l < "$TMP/round1-calls" | tr -d ' ')" == 2 ]] &&
                jq -e '.findings == [] and (.warning // "") == ""' "$RESULTS_DIR"/review-findings-*.json >/dev/null &&
                [[ -s "$TMP/provider-status" ]]; then test_pass; else test_fail "clean review lost reports or used downstream models"; fi ;;
