@@ -553,11 +553,13 @@ interface SkillMeta {
 interface WatchedPathStat {
   path: string;
   mtimeMs: number;
+  ctimeMs: number;
   size: number;
 }
 
 interface SkillCacheEntry {
   rootMtimeMs: number;
+  rootCtimeMs: number;
   rootSize: number;
   watchedMtimes: WatchedPathStat[];
   skills: SkillMeta[];
@@ -624,7 +626,7 @@ async function findSkillFilesAndDirs(
 
   const files: string[] = [];
   const dirStats: WatchedPathStat[] = includeSelf
-    ? [{ path: directory, mtimeMs: preStat.mtimeMs, size: preStat.size }]
+    ? [{ path: directory, mtimeMs: preStat.mtimeMs, ctimeMs: preStat.ctimeMs, size: preStat.size }]
     : [];
   let complete = true;
   let vanished = false;
@@ -640,29 +642,38 @@ async function findSkillFilesAndDirs(
 async function verifySkillSnapshot(
   targetDir: string,
   entry: SkillCacheEntry
-): Promise<"valid" | "changed" | "vanished"> {
+): Promise<"valid" | "changed" | "vanished" | "error"> {
   let rootStat;
   try {
     rootStat = await stat(targetDir);
   } catch (err: unknown) {
     if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return "vanished";
-    throw err;
+    return "error";
   }
-  if (rootStat.mtimeMs !== entry.rootMtimeMs || rootStat.size !== entry.rootSize) {
+  if (
+    rootStat.mtimeMs !== entry.rootMtimeMs ||
+    rootStat.ctimeMs !== entry.rootCtimeMs ||
+    rootStat.size !== entry.rootSize
+  ) {
     return "changed";
   }
   const results = await Promise.all(
-    entry.watchedMtimes.map(async (item): Promise<"valid" | "changed" | "vanished"> => {
+    entry.watchedMtimes.map(async (item): Promise<"valid" | "changed" | "vanished" | "error"> => {
       try {
         const st = await stat(item.path);
-        return st.mtimeMs === item.mtimeMs && st.size === item.size ? "valid" : "changed";
+        return st.mtimeMs === item.mtimeMs &&
+          st.ctimeMs === item.ctimeMs &&
+          st.size === item.size
+          ? "valid"
+          : "changed";
       } catch (err: unknown) {
         if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return "vanished";
-        throw err;
+        return "error";
       }
     })
   );
   if (results.includes("vanished")) return "vanished";
+  if (results.includes("error")) return "error";
   if (results.includes("changed")) return "changed";
   return "valid";
 }
@@ -720,7 +731,12 @@ async function scanSkillMetadataOnce(
         throw err;
       }
 
-      fileStats.push({ path: file, mtimeMs: fileStat.mtimeMs, size: fileStat.size });
+      fileStats.push({
+        path: file,
+        mtimeMs: fileStat.mtimeMs,
+        ctimeMs: fileStat.ctimeMs,
+        size: fileStat.size,
+      });
 
       const normalized = content.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
       const frontmatterMatch = normalized.match(/^---\n([\s\S]*?)\n---(?:\n|$)/);
@@ -745,6 +761,7 @@ async function scanSkillMetadataOnce(
 
   const candidateEntry: SkillCacheEntry = {
     rootMtimeMs: rootStat.mtimeMs,
+    rootCtimeMs: rootStat.ctimeMs,
     rootSize: rootStat.size,
     watchedMtimes: [...discovery.dirStats, ...fileStats],
     skills,
@@ -752,7 +769,14 @@ async function scanSkillMetadataOnce(
 
   // Recheck the pre-scan snapshot before committing the cache entry so neither
   // a concurrent directory modification nor a vanished nested path can be cached.
-  const snapshotState = await verifySkillSnapshot(targetDir, candidateEntry);
+  // Validation errors (e.g. EACCES after a permission change) leave the result
+  // non-cacheable rather than failing the completed scan.
+  let snapshotState: "valid" | "changed" | "vanished" | "error";
+  try {
+    snapshotState = await verifySkillSnapshot(targetDir, candidateEntry);
+  } catch {
+    snapshotState = "error";
+  }
   if (snapshotState === "valid") {
     return { skills, cacheEntry: candidateEntry, vanished: false };
   }

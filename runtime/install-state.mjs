@@ -5,7 +5,7 @@ import {profile, hookProfile, version} from './config.mjs';
 import {childPath, homeDir} from './platform.mjs';
 import {JsonNumber, readJson, stringifyWithNumberLiterals, updateJson} from './json-store.mjs';
 
-/** @typedef {{ cleanupPaths: string[], writtenPath?: string, committedPath?: string, lockReleaseError?: string }} ReceiptReport */
+/** @typedef {{ cleanupPaths: string[], writtenPath?: string, committedPath?: string, lockReleaseError?: string, lockUnsupportedError?: string }} ReceiptReport */
 
 /** @param {NodeJS.ProcessEnv} env */
 export function receiptPath(env) {
@@ -33,23 +33,46 @@ export function snapshot(env = process.env) {
 function object(value) { return value !== null && typeof value === 'object' && !Array.isArray(value) && !(value instanceof JsonNumber); }
 
 /** @param {unknown} schema */
-function receiptSchema(schema) {
+export function receiptSchema(schema) {
   if (schema instanceof JsonNumber) {
     const literal = schema.literal;
     if (literal.startsWith('-')) return null;
     const [mantissa, rawExp = '0'] = literal.split(/[eE]/);
     const [whole, fraction = ''] = mantissa.split('.');
-    const noLeading = (whole + fraction).replace(/^0+/, '');
-    if (!noLeading) return 0;
-    const trimmed = noLeading.replace(/0+$/, '');
-    const trailingZeros = noLeading.length - trimmed.length;
-    const scale = BigInt(rawExp.replace(/^\+/, '')) - BigInt(fraction.length) + BigInt(trailingZeros);
+    const digits = whole + fraction;
+    let start = 0;
+    while (start < digits.length && digits.charCodeAt(start) === 48) start++;
+    if (start === digits.length) return 0;
+    let end = digits.length;
+    while (end > start && digits.charCodeAt(end - 1) === 48) end--;
+    const trimmed = digits.slice(start, end);
+    const trailingZeros = digits.length - end;
+    const exp = rawExp.startsWith('+') ? rawExp.slice(1) : rawExp;
+    const scale = BigInt(exp) - BigInt(fraction.length) + BigInt(trailingZeros);
     if (scale !== 0n) return null;
     if (trimmed === '1') return 1;
     if (trimmed === '2') return 2;
     return null;
   }
   return schema === 1 || schema === 2 ? schema : null;
+}
+
+/**
+ * Inspect an install-state receipt using exact JSON numeric literal
+ * preservation so `install-state show` and `doctor` agree on currency.
+ *
+ * @param {string} file
+ * @param {ReturnType<typeof snapshot>} expected
+ * @returns {{ present: boolean, current: boolean, recorded: Record<string, any> | null }}
+ */
+export function inspectReceipt(file, expected) {
+  let state;
+  try { state = readJson(file, {preserveNumbers: true}); } catch { return {present: false, current: false, recorded: null}; }
+  if (!state) return {present: false, current: false, recorded: null};
+  const recorded = object(state?.hosts) ? state.hosts[expected.host] ?? null : null;
+  const current = receiptSchema(state?.schema) === 2 && object(state?.hosts) && object(recorded) &&
+    Object.entries(expected).every(([key, val]) => recorded[key] === val);
+  return {present: true, current, recorded};
 }
 
 /** @param {string[]} args @param {NodeJS.ProcessEnv} [env] */
@@ -69,13 +92,11 @@ export function installState(args, env = process.env) {
     if (report.writtenPath) console.error('Install state recorded at ' + report.writtenPath + ' but the configured destination changed');
     if (report.committedPath) console.error('Install state recorded at ' + report.committedPath);
     if (report.lockReleaseError) console.error(report.lockReleaseError);
+    if (report.lockUnsupportedError) console.error(report.lockUnsupportedError);
     for (const retained of report.cleanupPaths) console.error('Retired install-state lock could not be removed: ' + retained);
     return rc;
   }
-  let state;
-  try { state = readJson(file,{preserveNumbers:true}); } catch {}
-  const recorded = object(state?.hosts) ? state.hosts[expected.host] ?? null : null;
-  const current = receiptSchema(state?.schema) === 2 && object(state.hosts) && Object.entries(expected).every(([key,val]) => recorded?.[key] === val);
+  const {current, recorded} = inspectReceipt(file, expected);
   console.log(stringifyWithNumberLiterals({schema: 2, current, state_file: file, expected, recorded}));
   return 0;
 }
@@ -112,6 +133,9 @@ export function record(entry, file, report) {
     }
     if (error && typeof error === 'object' && 'lockReleaseError' in error && typeof error.lockReleaseError === 'string') {
       report.lockReleaseError = error.lockReleaseError;
+    }
+    if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOTSUP') {
+      report.lockUnsupportedError = error instanceof Error ? error.message : String(error);
     }
     return error && typeof error === 'object' && 'exitCode' in error
       ? Number(/** @type {{ exitCode?: number }} */ (error).exitCode) || 5

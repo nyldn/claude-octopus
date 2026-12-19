@@ -73,7 +73,7 @@ octo_guard_state_dir() {
         printf '%s\n' "$dir"
         return 0
     fi
-    if [[ -n "${MSYSTEM:-}" || "${OSTYPE:-}" == msys* || "${OSTYPE:-}" == cygwin* ]]; then
+    if [[ -n "${MSYSTEM:-}" || "${OSTYPE:-}" == mingw* || "${OSTYPE:-}" == msys* || "${OSTYPE:-}" == cygwin* || "${OSTYPE:-}" == win32* ]]; then
         local raw_tmp="${TEMP:-${TMP:-${TMPDIR:-/tmp}}}"
         if command -v cygpath >/dev/null 2>&1; then
             dir="$(cygpath -am -- "$raw_tmp" 2>/dev/null || printf '%s' "$raw_tmp")"

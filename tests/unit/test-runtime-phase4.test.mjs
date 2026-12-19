@@ -1200,25 +1200,58 @@ test('host-runtime reports missing Node-routed Windows commands and doctor refle
   fs.writeFileSync(path.join(root, '.claude-plugin', 'plugin.json'), '{"version":"1.0.0"}\n');
   fs.mkdirSync(path.join(root, 'scripts'), {recursive: true});
 
-  // Full repo is Windows-ready with all 3 Node-routed command entrypoints.
+  // Full repo is Windows-ready with all Node-routed command entrypoints and registry assets.
   const fullDiag = getHostRuntimeDiagnostic(installedRoot, {OCTOPUS_HOST: 'standalone'}, 'win32');
   assert.equal(fullDiag.windowsReady, true);
   assert.deepEqual(fullDiag.missingCommandFiles, []);
   assert.deepEqual(fullDiag.availableCommandFiles, [...WINDOWS_ROUTED_COMMAND_FILES]);
 
-  // Missing all 3 command entrypoints must be reported explicitly.
+  // Missing all command entrypoints must be reported explicitly.
   const missingAll = getHostRuntimeDiagnostic(root, {OCTOPUS_HOST: 'standalone'}, 'win32');
   assert.equal(missingAll.windowsReady, false);
   assert.deepEqual(missingAll.missingCommandFiles, [...WINDOWS_ROUTED_COMMAND_FILES]);
   assert.deepEqual(missingWindowsCommandFiles(root), [...WINDOWS_ROUTED_COMMAND_FILES]);
 
-  // Copy all required Windows command files except statusline-migrate.mjs and verify the remaining file is flagged.
+  // Copy all required Windows command files except portable/OCTOPUS.md and statusline-migrate.mjs.
   for (const rel of WINDOWS_ROUTED_COMMAND_FILES) {
-    if (rel === 'scripts/statusline-migrate.mjs') continue;
+    if (rel === 'scripts/statusline-migrate.mjs' || rel === 'portable/OCTOPUS.md') continue;
     const dst = path.join(root, ...rel.split('/'));
     fs.mkdirSync(path.dirname(dst), {recursive: true});
     fs.copyFileSync(path.join(installedRoot, ...rel.split('/')), dst);
   }
+  // Without portable/OCTOPUS.md and implemented adapter manifests, readiness is false AND adapt --list exits 1.
+  const partialDiag = getHostRuntimeDiagnostic(root, {OCTOPUS_HOST: 'standalone'}, 'win32');
+  assert.equal(partialDiag.windowsReady, false);
+  assert.ok(partialDiag.missingCommandFiles.includes('portable/OCTOPUS.md'));
+  assert.ok(partialDiag.missingCommandFiles.includes('scripts/statusline-migrate.mjs'));
+  assert.ok(partialDiag.missingCommandFiles.includes('.cursor-plugin/plugin.json'));
+
+  const adaptMissing = spawnSync(
+    process.execPath,
+    [path.join(root, 'runtime', 'cli.mjs'), 'adapt', '--list', '--json'],
+    {encoding: 'utf8', env: {HOME: dir, USERPROFILE: dir, PATH: process.env.PATH, OCTOPUS_PLUGIN_ROOT: root}},
+  );
+  assert.equal(adaptMissing.status, 1);
+
+  // Copy all implemented adapter registry assets declared by config/adapters.json (leaving only statusline-migrate.mjs missing).
+  const registry = JSON.parse(fs.readFileSync(path.join(installedRoot, 'config', 'adapters.json'), 'utf8'));
+  const assetFiles = new Set([registry.portable_instructions]);
+  const assetDirs = new Set();
+  for (const adapter of registry.adapters) {
+    if (!adapter.implemented) continue;
+    for (const rel of adapter.manifest_paths || []) assetFiles.add(rel);
+    if (adapter.context_file) assetFiles.add(adapter.context_file);
+    if (adapter.skills_dir) assetDirs.add(adapter.skills_dir);
+  }
+  for (const rel of assetFiles) {
+    const dst = path.join(root, ...rel.split('/'));
+    fs.mkdirSync(path.dirname(dst), {recursive: true});
+    fs.copyFileSync(path.join(installedRoot, ...rel.split('/')), dst);
+  }
+  for (const rel of assetDirs) {
+    fs.mkdirSync(path.join(root, ...rel.split('/')), {recursive: true});
+  }
+
   const missingOne = getHostRuntimeDiagnostic(root, {OCTOPUS_HOST: 'standalone'}, 'win32');
   assert.equal(missingOne.windowsReady, false);
   assert.deepEqual(missingOne.missingCommandFiles, ['scripts/statusline-migrate.mjs']);
@@ -1233,9 +1266,26 @@ test('host-runtime reports missing Node-routed Windows commands and doctor refle
   assert.equal(winReadyCheck?.status, 'fail');
   assert.match(winReadyCheck?.message || '', /scripts\/statusline-migrate\.mjs/);
 
-  // Adding the remaining required command file restores readiness.
+  // Adding the remaining required command file restores readiness AND adapt --list succeeds on the exact same checkout.
   fs.copyFileSync(path.join(installedRoot, 'scripts', 'statusline-migrate.mjs'), path.join(root, 'scripts', 'statusline-migrate.mjs'));
   assert.equal(getHostRuntimeDiagnostic(root, {OCTOPUS_HOST: 'standalone'}, 'win32').windowsReady, true);
+  const adaptReady = spawnSync(
+    process.execPath,
+    [path.join(root, 'runtime', 'cli.mjs'), 'adapt', '--list', '--json'],
+    {encoding: 'utf8', env: {HOME: dir, USERPROFILE: dir, PATH: process.env.PATH, OCTOPUS_PLUGIN_ROOT: root}},
+  );
+  assert.equal(adaptReady.status, 0, adaptReady.stderr);
+  assert.ok(Array.isArray(JSON.parse(adaptReady.stdout).adapters));
+
+  // Removing portable/OCTOPUS.md makes both readiness and adapt --list fail again on that checkout.
+  fs.unlinkSync(path.join(root, 'portable', 'OCTOPUS.md'));
+  assert.equal(getHostRuntimeDiagnostic(root, {OCTOPUS_HOST: 'standalone'}, 'win32').windowsReady, false);
+  const adaptAfterDrop = spawnSync(
+    process.execPath,
+    [path.join(root, 'runtime', 'cli.mjs'), 'adapt', '--list', '--json'],
+    {encoding: 'utf8', env: {HOME: dir, USERPROFILE: dir, PATH: process.env.PATH, OCTOPUS_PLUGIN_ROOT: root}},
+  );
+  assert.equal(adaptAfterDrop.status, 1);
 });
 
 test('json-store preserves recovery sidecar when owner directory creation fails during fallback-lock recovery', {skip: IS_WIN || !test.mock?.method}, t => {
@@ -1474,31 +1524,33 @@ test('process-runner resolves relative Windows command paths and PATH entries ag
 
   const origCwd = process.cwd();
   process.chdir(parentDir);
-  t.after?.(() => process.chdir(origCwd));
+  try {
+    const winEnv = {PATH: 'bin', PATHEXT: '.EXE;.CMD', ComSpec: 'C:\\Windows\\System32\\cmd.exe'};
 
-  const winEnv = {PATH: 'bin', PATHEXT: '.EXE;.CMD', ComSpec: 'C:\\Windows\\System32\\cmd.exe'};
+    // Bare command resolved via relative PATH='bin' against childDir selects child/bin/tool.cmd (ComSpec branch).
+    const specViaPath = prepareSpawnSpec('tool', ['--ok'], {platform: 'win32', env: winEnv, cwd: childDir});
+    assert.equal(specViaPath.file, 'C:\\Windows\\System32\\cmd.exe');
+    assert.equal(specViaPath.windowsVerbatimArguments, true);
+    assert.ok(specViaPath.args[4].includes(childCmd), `expected child .cmd in ${specViaPath.args[4]}`);
 
-  // Bare command resolved via relative PATH='bin' against childDir selects child/bin/tool.cmd (ComSpec branch).
-  const specViaPath = prepareSpawnSpec('tool', ['--ok'], {platform: 'win32', env: winEnv, cwd: childDir});
-  assert.equal(specViaPath.file, 'C:\\Windows\\System32\\cmd.exe');
-  assert.equal(specViaPath.windowsVerbatimArguments, true);
-  assert.ok(specViaPath.args[4].includes(childCmd), `expected child .cmd in ${specViaPath.args[4]}`);
+    // Relative command path 'bin\\tool' resolved against childDir also selects child/bin/tool.cmd.
+    const specViaRelCmd = prepareSpawnSpec('bin\\tool', ['--ok'], {platform: 'win32', env: {PATHEXT: '.EXE;.CMD', ComSpec: 'C:\\Windows\\System32\\cmd.exe'}, cwd: childDir});
+    assert.equal(specViaRelCmd.file, 'C:\\Windows\\System32\\cmd.exe');
+    assert.equal(specViaRelCmd.windowsVerbatimArguments, true);
+    assert.ok(specViaRelCmd.args[4].includes(childCmd), `expected child .cmd in ${specViaRelCmd.args[4]}`);
 
-  // Relative command path 'bin\\tool' resolved against childDir also selects child/bin/tool.cmd.
-  const specViaRelCmd = prepareSpawnSpec('bin\\tool', ['--ok'], {platform: 'win32', env: {PATHEXT: '.EXE;.CMD', ComSpec: 'C:\\Windows\\System32\\cmd.exe'}, cwd: childDir});
-  assert.equal(specViaRelCmd.file, 'C:\\Windows\\System32\\cmd.exe');
-  assert.equal(specViaRelCmd.windowsVerbatimArguments, true);
-  assert.ok(specViaRelCmd.args[4].includes(childCmd), `expected child .cmd in ${specViaRelCmd.args[4]}`);
+    // When cwd is parentDir, it selects parent/bin/tool.exe (native executable branch).
+    const specParent = prepareSpawnSpec('tool', ['--ok'], {platform: 'win32', env: winEnv, cwd: parentDir});
+    assert.equal(specParent.file, parentExe);
+    assert.equal(specParent.windowsVerbatimArguments, false);
 
-  // When cwd is parentDir, it selects parent/bin/tool.exe (native executable branch).
-  const specParent = prepareSpawnSpec('tool', ['--ok'], {platform: 'win32', env: winEnv, cwd: parentDir});
-  assert.equal(specParent.file, parentExe);
-  assert.equal(specParent.windowsVerbatimArguments, false);
-
-  // Absolute command path remains unchanged regardless of cwd.
-  const specAbs = prepareSpawnSpec(absExe, ['--ok'], {platform: 'win32', env: winEnv, cwd: childDir});
-  assert.equal(specAbs.file, absExe);
-  assert.equal(specAbs.windowsVerbatimArguments, false);
+    // Absolute command path remains unchanged regardless of cwd.
+    const specAbs = prepareSpawnSpec(absExe, ['--ok'], {platform: 'win32', env: winEnv, cwd: childDir});
+    assert.equal(specAbs.file, absExe);
+    assert.equal(specAbs.windowsVerbatimArguments, false);
+  } finally {
+    process.chdir(origCwd);
+  }
 });
 
 test('runProcess checks pre-aborted AbortSignal before spawning and preserves post-start abort (Thread #17)', async t => {
@@ -1600,17 +1652,19 @@ test('provider-detect enforces hard probe deadlines on SIGTERM-trapping children
   const binDir = path.join(dir, 'bin');
   fs.mkdirSync(binDir, {recursive: true});
 
+  const quotedNode = `'${process.execPath.replace(/'/g, "'\\''")}'`;
+
   const trappedCli = path.join(binDir, 'codex');
   fs.writeFileSync(
     trappedCli,
-    `#!${process.execPath}\nprocess.on('SIGTERM', () => {});\nsetTimeout(() => console.log('codex 9.9.9'), 2500);\n`,
+    `#!/bin/sh\nexec ${quotedNode} -e "process.on('SIGTERM', () => {}); setTimeout(() => console.log('codex 9.9.9'), 2500);"\n`,
     {mode: 0o755},
   );
 
   const envProbeCli = path.join(binDir, 'qwen');
   fs.writeFileSync(
     envProbeCli,
-    `#!${process.execPath}\nif (process.env.OPENAI_API_KEY || process.env.OCTOPUS_EARNED_SKILLS_NONCE) process.exit(42);\nconsole.log('qwen 3.4.5');\n`,
+    `#!/bin/sh\nexec ${quotedNode} -e "if (process.env.OPENAI_API_KEY || process.env.OCTOPUS_EARNED_SKILLS_NONCE) process.exit(42); console.log('qwen 3.4.5');"\n`,
     {mode: 0o755},
   );
 
@@ -1682,4 +1736,112 @@ test('provider-detect enforces hard probe deadlines on SIGTERM-trapping children
   });
   assert.equal(allAsync[0].versionOk, true);
   assert.equal(allAsync[0].version, '3.4.5');
+});
+
+// ── 8. Wave 2 CodeRabbit Round 2 regressions (Threads #5, #6, #12, #13) ─────
+
+test('doctor install-state check reuses exact receipt validation and rejects 2.0000000000000001 (R2 Thread #5)', t => {
+  const dir = makeTmpDir(t);
+  const receiptFile = path.join(dir, 'install-state.json');
+  const env = {
+    HOME: dir,
+    USERPROFILE: dir,
+    PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH || ''}`,
+    OCTOPUS_HOST: 'standalone',
+    CLAUDE_PLUGIN_ROOT: installedRoot,
+    OCTOPUS_INSTALL_STATE_FILE: receiptFile,
+  };
+  const snap = snapshot(env);
+
+  // Near-2 schema literal must NOT pass in Doctor (agrees with install-state show).
+  fs.writeFileSync(
+    receiptFile,
+    `{"schema":2.0000000000000001,"hosts":${JSON.stringify({[snap.host]: snap})}}\n`,
+  );
+  const badReport = runDoctor({category: 'installation', env});
+  assert.equal(badReport.results.find(r => r.name === 'install-state')?.status, 'warn');
+
+  // Exact schema 2 and equivalent exact 20e-1 must pass in Doctor.
+  for (const validSchema of ['2', '20e-1']) {
+    fs.writeFileSync(
+      receiptFile,
+      `{"schema":${validSchema},"hosts":${JSON.stringify({[snap.host]: snap})}}\n`,
+    );
+    const okReport = runDoctor({category: 'installation', env});
+    assert.equal(okReport.results.find(r => r.name === 'install-state')?.status, 'pass', validSchema);
+  }
+});
+
+test('Windows guard.mjs uses single authoritative state dir so stale TMP markers do not outlive TEMP deactivation (R2 Thread #6)', t => {
+  const dir = makeTmpDir(t);
+  const tempDir = path.join(dir, 'temp-active');
+  const tmpDir = path.join(dir, 'tmp-legacy');
+  const overrideDir = path.join(dir, 'override-dir');
+  const frozen = path.join(dir, 'frozen');
+  const outside = path.join(dir, 'outside');
+  for (const p of [tempDir, tmpDir, overrideDir, frozen, outside]) {
+    fs.mkdirSync(p, {recursive: true});
+  }
+  const sid = `win-sync-${process.pid}`;
+  // Stale markers left in TMP while TEMP is now set and empty (e.g. after freeze-off/careful-off).
+  fs.writeFileSync(path.join(tmpDir, `octopus-freeze-${sid}.txt`), frozen + '\n');
+  fs.writeFileSync(path.join(tmpDir, `octopus-careful-${sid}.txt`), 'active\n');
+
+  const winEnv = {HOME: dir, USERPROFILE: dir, TEMP: tempDir, TMP: tmpDir, CLAUDE_CODE_SESSION_ID: sid};
+  const editPayload = JSON.stringify({tool_name: 'Edit', cwd: dir, tool_input: {file_path: path.join(outside, 'x.txt')}});
+  const rmPayload = JSON.stringify({tool_name: 'Bash', cwd: dir, tool_input: {command: 'rm -rf /tmp/foo'}});
+
+  // Must NOT fall through to TMP when TEMP is authoritative.
+  assert.equal(evaluateGuard(editPayload, winEnv, {platform: 'win32'}).stdout, '');
+  assert.equal(evaluateGuard(rmPayload, winEnv, {platform: 'win32'}).stdout, '');
+
+  // When TEMP is unset, TMP becomes authoritative and enforces both markers.
+  const tmpOnlyEnv = {HOME: dir, USERPROFILE: dir, TMP: tmpDir, CLAUDE_CODE_SESSION_ID: sid};
+  assert.equal(JSON.parse(evaluateGuard(editPayload, tmpOnlyEnv, {platform: 'win32'}).stdout).hookSpecificOutput.permissionDecision, 'deny');
+  assert.equal(JSON.parse(evaluateGuard(rmPayload, tmpOnlyEnv, {platform: 'win32'}).stdout).hookSpecificOutput.permissionDecision, 'ask');
+
+  // Explicit OCTOPUS_GUARD_STATE_DIR always takes precedence over TEMP and TMP.
+  const overrideEnv = {...tmpOnlyEnv, OCTOPUS_GUARD_STATE_DIR: overrideDir};
+  assert.equal(evaluateGuard(editPayload, overrideEnv, {platform: 'win32'}).stdout, '');
+  fs.writeFileSync(path.join(overrideDir, `octopus-freeze-${sid}.txt`), frozen + '\n');
+  assert.equal(JSON.parse(evaluateGuard(editPayload, overrideEnv, {platform: 'win32'}).stdout).hookSpecificOutput.permissionDecision, 'deny');
+});
+
+test('probeVersion reports worker startup errors as structured probe failures instead of throwing (R2 Thread #12)', {skip: IS_WIN}, t => {
+  const dir = makeTmpDir(t);
+  const permFlag = Number(process.versions.node.split('.')[0]) >= 24 ? '--permission' : '--experimental-permission';
+  const script = `
+    import {probeVersion} from ${JSON.stringify(new URL('../../runtime/provider-detect.mjs', import.meta.url).href)};
+    const res = probeVersion(process.execPath, {args: ['-v'], timeoutMs: 2000});
+    console.log(JSON.stringify(res));
+  `;
+  const run = spawnSync(
+    process.execPath,
+    [permFlag, '--allow-child-process', '--allow-fs-read=*', '--input-type=module', '-e', script],
+    {encoding: 'utf8', cwd: dir},
+  );
+  assert.equal(run.status, 0, run.stderr);
+  const parsed = JSON.parse(run.stdout.trim());
+  assert.equal(parsed.ok, false);
+  assert.equal(parsed.exitCode, 1);
+  assert.equal(parsed.timedOut, false);
+  assert.match(parsed.error, /worker startup failed/i);
+});
+
+test('probeVersion passes options.cwd to injected synchronous execFile (R2 Thread #13)', t => {
+  const dir = makeTmpDir(t);
+  const targetCwd = path.join(dir, 'sub');
+  fs.mkdirSync(targetCwd, {recursive: true});
+  /** @type {Record<string, unknown> | undefined} */
+  let seenOpts;
+  const res = probeVersion(process.execPath, {
+    cwd: targetCwd,
+    execFile(_file, _args, opts) {
+      seenOpts = opts;
+      return 'codex 4.5.6\n';
+    },
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.version, '4.5.6');
+  assert.equal(seenOpts?.cwd, targetCwd);
 });

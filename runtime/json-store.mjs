@@ -164,44 +164,6 @@ function claimSidecarPath(lock, owner) {
   return path.join(path.dirname(lock), claimSidecarPrefix(lock) + owner);
 }
 
-/** @param {string} lock @param {string} owner */
-function claimWithMkdir(lock, owner) {
-  // Use Bash's mkdir protocol on filesystems without exclusive rename.
-  // Contenders leave ownerless Bash directories alone while recording a
-  // dev:ino sidecar for Node fallback claims so interrupted claims recover safely.
-  try { fs.mkdirSync(lock,{mode:0o700}); }
-  catch (error) { if (errorCode(error) === 'EEXIST') return false; throw error; }
-  const sidecar = claimSidecarPath(lock, owner);
-  /** @type {fs.BigIntStats | undefined} */
-  let claim;
-  let sidecarWritten = false;
-  let ownerCreated = false;
-  let lockCleaned = false;
-  try {
-    claim = fs.lstatSync(lock,{bigint:true});
-    try {
-      fs.writeFileSync(sidecar, `${claim.dev}:${claim.ino}\n`, {flag:'wx', mode:0o600});
-      sidecarWritten = true;
-    } catch {}
-    fs.mkdirSync(path.join(lock,owner),{mode:0o700});
-    ownerCreated = true;
-  } catch (error) {
-    try {
-      const entry = fs.lstatSync(lock,{bigint:true,throwIfNoEntry:false});
-      if (claim && entry?.isDirectory() && entry.dev === claim.dev && entry.ino === claim.ino) {
-        fs.rmdirSync(lock);
-        lockCleaned = true;
-      }
-    } catch {}
-    throw error;
-  } finally {
-    if (sidecarWritten && (ownerCreated || lockCleaned)) {
-      try { fs.unlinkSync(sidecar); } catch {}
-    }
-  }
-  return true;
-}
-
 /**
  * Recover an interrupted Node fallback claim whose creator process died between
  * mkdir(lock) and mkdir(lock/owner). Requires an exact dev:ino match on a
@@ -307,20 +269,23 @@ function publishClaim(lock, owner, cleanupPaths) {
       return true;
     }
     // The POSIX receipt path shares the existing lifecycle Python prerequisite.
-    // Ordinary rename can overwrite an empty lock belonging to a Bash creator.
+    // Publish ownership and the lock directory atomically via exclusive rename
+    // (RENAME_NOREPLACE / RENAME_EXCL). Never fall back to mkdir(lock), which
+    // would leave an unrecoverable empty lock if interrupted before writing an
+    // ownership marker (while live Bash writers can also briefly hold empty locks).
     try {
-      try {
-        const published = publishPosixEntry(staging, lock);
-        if (published) movedStaging = true;
-        return published;
-      } catch (cause) {
-        if (errorCode(cause) !== 'ENOTSUP') throw cause;
-        return claimWithMkdir(lock,owner);
-      }
-    }
-    catch (cause) {
+      const published = publishPosixEntry(staging, lock);
+      if (published) movedStaging = true;
+      return published;
+    } catch (cause) {
       const detail = cause instanceof Error ? cause.message : String(cause);
-      throw Object.assign(Error('Cannot publish the receipt lock: ' + detail, {cause}), {exitCode:6});
+      if (errorCode(cause) === 'ENOTSUP') {
+        throw Object.assign(
+          Error('Filesystem does not support atomic exclusive receipt locking for ' + lock + ': ' + detail, {cause}),
+          {code: 'ENOTSUP', exitCode: 6},
+        );
+      }
+      throw Object.assign(Error('Cannot publish the receipt lock: ' + detail, {cause}), {exitCode: 6});
     }
   } finally {
     if (!movedStaging) {

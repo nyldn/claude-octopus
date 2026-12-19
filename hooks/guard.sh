@@ -23,16 +23,28 @@ if [[ "$_octo_is_win_shell" -eq 1 ]]; then
         echo "[hook:guard.sh] Node.js 20+ is required on PATH for Windows PreToolUse safety guard; blocking fail-closed" >&2
         exit 2
     fi
+    _octo_win_state_dir=""
+    if [[ -r "${_octo_win_dir}/../scripts/lib/session-id.sh" ]]; then
+        # shellcheck source=../scripts/lib/session-id.sh disable=SC1091
+        source "${_octo_win_dir}/../scripts/lib/session-id.sh" 2>/dev/null || true
+    fi
+    if declare -f octo_guard_state_dir >/dev/null 2>&1; then
+        _octo_win_state_dir="$(octo_guard_state_dir)"
+    else
+        _octo_win_state_dir="${OCTOPUS_GUARD_STATE_DIR:-${TEMP:-${TMP:-${TMPDIR:-/tmp}}}}"
+    fi
     if command -v cygpath >/dev/null 2>&1; then
         _octo_win_guard="$(cygpath -am -- "$_octo_win_guard" 2>/dev/null || printf '%s' "$_octo_win_guard")"
-        if [[ -n "${OCTOPUS_GUARD_STATE_DIR:-}" && "${OCTOPUS_GUARD_STATE_DIR}" == /* ]]; then
-            OCTOPUS_GUARD_STATE_DIR="$(cygpath -am -- "$OCTOPUS_GUARD_STATE_DIR" 2>/dev/null || printf '%s' "$OCTOPUS_GUARD_STATE_DIR")"
-            export OCTOPUS_GUARD_STATE_DIR
+        if [[ -n "$_octo_win_state_dir" ]]; then
+            _octo_win_state_dir="$(cygpath -am -- "$_octo_win_state_dir" 2>/dev/null || printf '%s' "$_octo_win_state_dir")"
         fi
         if [[ -z "${OCTOPUS_BASH_HOME:-}" && -n "${HOME:-}" ]]; then
             _octo_win_home="$(cygpath -am -- "$HOME" 2>/dev/null || true)"
             [[ -n "$_octo_win_home" ]] && export OCTOPUS_BASH_HOME="$_octo_win_home"
         fi
+    fi
+    if [[ -n "$_octo_win_state_dir" ]]; then
+        export OCTOPUS_GUARD_STATE_DIR="$_octo_win_state_dir"
     fi
     exec node "$_octo_win_guard"
 fi

@@ -28,24 +28,53 @@ export function stateRoot(env = process.env, platform = process.platform) {
 }
 
 /**
+ * Return the POSIX workflow workspace base matching Bash `home_base="${HOME:-$PWD}"`
+ * in `scripts/state-manager.sh`. Honors logical `env.PWD` when it resolves to
+ * the same directory as `process.cwd()` (matching Bash startup semantics), and
+ * otherwise falls back to `cwd` / `process.cwd()`.
+ *
+ * @param {NodeJS.ProcessEnv} env
+ * @param {string} [cwd]
+ * @returns {string}
+ */
+function posixWorkspaceBase(env, cwd) {
+  if (env.HOME) return env.HOME;
+  if (cwd) return cwd;
+  const actualCwd = process.cwd();
+  const logicalPwd = env.PWD;
+  if (logicalPwd && logicalPwd.startsWith('/') && !logicalPwd.split('/').some(seg => seg === '.' || seg === '..')) {
+    try {
+      const a = fs.statSync(logicalPwd);
+      const b = fs.statSync(actualCwd);
+      if (a.dev === b.dev && a.ino === b.ino) return logicalPwd;
+    } catch {}
+  }
+  return actualCwd;
+}
+
+/**
  * Unified Octopus state/workspace directory shared across config, state-path,
  * and doctor on both POSIX and Windows.
- * Precedence: CLAUDE_PLUGIN_DATA > CLAUDE_OCTOPUS_WORKSPACE > <homeDir>/.claude-octopus
- * (Never diverges to LOCALAPPDATA; expands leading `~` via `homeDir`.)
+ * Precedence: CLAUDE_PLUGIN_DATA > CLAUDE_OCTOPUS_WORKSPACE > <base>/.claude-octopus
+ * (Never diverges to LOCALAPPDATA; on POSIX matches `scripts/state-manager.sh`
+ * `home_base="${HOME:-$PWD}"` when `HOME` is unset, while keeping `homeDir()`
+ * unchanged for callers that need the OS account home.)
  *
  * @param {NodeJS.ProcessEnv} [env]
  * @param {string} [platform]
+ * @param {string} [cwd]
  * @returns {string}
  */
-export function resolveStateDir(env = process.env, platform = process.platform) {
-  const home = homeDir(env, platform);
+export function resolveStateDir(env = process.env, platform = process.platform, cwd) {
+  const win = isWindows(platform);
+  const home = win ? homeDir(env, platform) : posixWorkspaceBase(env, cwd);
   const override = env.CLAUDE_PLUGIN_DATA || env.CLAUDE_OCTOPUS_WORKSPACE;
   if (override) {
     if (override === '~') return home;
-    if (override.startsWith('~/') || (isWindows(platform) && override.startsWith('~\\'))) {
+    if (override.startsWith('~/') || (win && override.startsWith('~\\'))) {
       return childPath(home, override.slice(2), platform);
     }
-    if (!isWindows(platform) && override.startsWith('~')) {
+    if (!win && override.startsWith('~')) {
       return home + override.slice(1);
     }
     return override;

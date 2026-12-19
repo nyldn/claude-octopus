@@ -10,8 +10,7 @@ import {
 } from './host-runtime.mjs';
 import {childPath, codexHome, homeDir, isWindows, resolveStateDir} from './platform.mjs';
 import {hookProfile, profile, version} from './config.mjs';
-import {receiptPath, snapshot} from './install-state.mjs';
-import {readJson} from './json-store.mjs';
+import {inspectReceipt, receiptPath, snapshot} from './install-state.mjs';
 import {stableStatus, validateRoot} from './plugin-root.mjs';
 import {detectAllProviders, probeVersion, resolveExecutable} from './provider-detect.mjs';
 
@@ -316,19 +315,15 @@ export function runDoctor(options = {}) {
     }
 
     const rPath = receiptPath(env);
-    let receipt = null;
-    try { receipt = readJson(rPath); } catch {}
-    if (!receipt) {
+    const inspected = inspectReceipt(rPath, snap);
+    if (!inspected.present) {
       add('install-state', 'installation', 'info', 'Install state receipt absent', rPath);
     } else {
-      const recorded = receipt?.hosts && typeof receipt.hosts === 'object' ? receipt.hosts[snap.host] : null;
-      const isCurrent = receipt?.schema === 2 && recorded &&
-        Object.entries(snap).every(([k, v]) => recorded[k] === v);
       add(
         'install-state',
         'installation',
-        isCurrent ? 'pass' : 'warn',
-        isCurrent ? `Install state current for ${snap.host}` : `Install state stale or mismatched for ${snap.host}`,
+        inspected.current ? 'pass' : 'warn',
+        inspected.current ? `Install state current for ${snap.host}` : `Install state stale or mismatched for ${snap.host}`,
         rPath,
       );
     }

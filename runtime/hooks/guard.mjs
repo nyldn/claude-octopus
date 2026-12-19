@@ -102,14 +102,10 @@ function findStateFile(kind, sid, env, platform) {
   if (env.OCTOPUS_GUARD_STATE_DIR) {
     pushDir(env.OCTOPUS_GUARD_STATE_DIR);
   } else if (isWindows(platform)) {
-    pushDir(env.TEMP);
-    pushDir(env.TMP);
-    pushDir(env.TMPDIR);
-    pushDir(os.tmpdir());
-    // Under Git Bash / MSYS / Cygwin, shell helpers may write to /tmp.
-    if (env.MSYSTEM || /^(?:msys|cygwin)/i.test(env.OSTYPE || '')) {
-      pushDir('/tmp');
-    }
+    // Match scripts/lib/session-id.sh octo_guard_state_dir() precedence:
+    // use the single authoritative temp directory so activation, deactivation
+    // (freeze-off/careful-off), and marker lookup always agree.
+    pushDir(env.TEMP || env.TMP || env.TMPDIR || os.tmpdir());
   } else {
     pushDir(env.TMPDIR);
     pushDir(env.TEMP);

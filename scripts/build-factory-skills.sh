@@ -227,12 +227,6 @@ generate_cursor_command() {
     local cmd_body
     cmd_body="$(awk 'BEGIN{c=0} /^---$/{c++; if(c==2){found=1; next}} found{print}' "$src")"
 
-    # Cursor installs /octo-* commands rather than Claude's /octo:* namespace.
-    # Rewrite the experimental notice in octo-factory.md to Cursor command names.
-    if [[ "$out_filename" == "octo-factory.md" ]]; then
-      cmd_body="$(printf '%s\n' "$cmd_body" | sed -E '/^> \*\*\[experimental\]\*\*/s|/octo:([a-z][a-z0-9-]*)|/octo-\1|g')"
-    fi
-
     # Build Factory-compatible command file
     {
       echo "---"

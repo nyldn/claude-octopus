@@ -1,6 +1,7 @@
 import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import * as nodeModule from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -18,14 +19,22 @@ const REGISTER_TSX = path.join(ROOT, 'hooks', 'band', 'register.tsx');
 const NOW = Date.parse('2026-12-19T10:00:00Z');
 const NODE_MAJOR = Number.parseInt(process.versions.node.split('.')[0], 10);
 const SUPPORTS_MCP_RUNTIME = Number.isFinite(NODE_MAJOR) && NODE_MAJOR >= 20;
-const MCP_RUNTIME_SKIP = SUPPORTS_MCP_RUNTIME
-    ? false
-    : `MCP server requires Node.js >= 20 (found ${process.versions.node}); band-state cases still run on Node 18.17+`;
+const HAS_MCP_DEPS =
+    fs.existsSync(path.join(MCP_DIR, 'node_modules', '@modelcontextprotocol', 'sdk')) &&
+    fs.existsSync(path.join(MCP_DIR, 'node_modules', 'zod'));
+const HAS_MODULE_REGISTER = typeof nodeModule.register === 'function';
+const CAN_LOAD_MCP_RUNTIME = SUPPORTS_MCP_RUNTIME && (HAS_MCP_DEPS || HAS_MODULE_REGISTER);
+const MCP_RUNTIME_SKIP = !SUPPORTS_MCP_RUNTIME
+    ? `MCP server requires Node.js >= 20 (found ${process.versions.node}); band-state cases still run on Node 18.17+`
+    : !CAN_LOAD_MCP_RUNTIME
+        ? `mcp-server/node_modules is absent and node:module.register is unavailable on Node ${process.versions.node} (requires Node >= 20.6 or installed mcp-server/node_modules)`
+        : false;
 
 // When mcp-server/node_modules is cleaned (as required in git worktrees), provide
 // lightweight ESM stubs for @modelcontextprotocol/sdk and zod so tests still execute
 // the real compiled mcp-server/dist/index.js module end-to-end.
-// Loaded lazily on Node >= 20 only so `npm run test:node` stays compatible with Node 18.17+.
+// Loaded lazily on Node >= 20 only (and requiring node:module.register when deps are absent)
+// so `npm run test:node` stays compatible with Node 18.17+ and Node 20.0–20.5.
 let mcpModulePromise;
 async function loadMcpModule() {
     if (!SUPPORTS_MCP_RUNTIME) {
@@ -33,8 +42,12 @@ async function loadMcpModule() {
     }
     if (!mcpModulePromise) {
         mcpModulePromise = (async () => {
-            if (!fs.existsSync(path.join(MCP_DIR, 'node_modules'))) {
-                const { register: registerModuleHooks } = await import('node:module');
+            if (!HAS_MCP_DEPS) {
+                if (!HAS_MODULE_REGISTER) {
+                    throw new Error(
+                        `mcp-server/node_modules is absent and node:module.register is unavailable on Node ${process.versions.node}`
+                    );
+                }
                 const hookSource = `
 export async function resolve(specifier, context, nextResolve) {
   if (specifier === '@modelcontextprotocol/sdk/server/mcp.js') {
@@ -80,7 +93,7 @@ export async function resolve(specifier, context, nextResolve) {
   return nextResolve(specifier, context);
 }
 `;
-                registerModuleHooks(`data:text/javascript,${encodeURIComponent(hookSource)}`);
+                nodeModule.register(`data:text/javascript,${encodeURIComponent(hookSource)}`);
             }
             return import(pathToFileURL(MCP_DIST).href);
         })();
@@ -171,7 +184,7 @@ test('hooks/band/register.tsx debounces rapid turn.complete refreshes with $.clo
     assert.doesNotMatch(src, /\bsetTimeout\b|\bclearTimeout\b/, 'hooks module must not depend on Node timer globals');
 });
 
-test('hooks/band/register.tsx coalesces trailing refreshes via $.clock.after without dropping final turn.complete and supports Windows node invocation', async () => {
+test('hooks/band/register.tsx coalesces trailing refreshes via $.clock.after without dropping final turn.complete and supports Windows node invocation', async t => {
     const src = fs.readFileSync(REGISTER_TSX, 'utf8');
 
     // Extract bandStateCommand and refreshBand from register.tsx and execute behaviorally.
@@ -190,21 +203,51 @@ test('hooks/band/register.tsx coalesces trailing refreshes via $.clock.after wit
         `${bandCmdJs}\n${refreshJs}\nreturn { bandStateCommand, refreshBand };`
     );
 
+    // Control elapsed time deterministically so debounce and cancellation never
+    // depend on wall-clock scheduling speed.
+    const originalDateNow = Date.now;
+    let fakeNow = 10_000;
+    Date.now = () => fakeNow;
+    t.after(() => {
+        Date.now = originalDateNow;
+    });
+
     const makeShell = (id, clockTracker) => ({
         id,
         clock: {
             after(delayMs, fn) {
+                const entry = {
+                    delayMs,
+                    runAt: fakeNow + delayMs,
+                    fn,
+                    cancelled: false,
+                    fired: false,
+                };
                 clockTracker.scheduled.push(delayMs);
-                const handle = setTimeout(fn, delayMs);
+                clockTracker.timers.push(entry);
                 return {
                     cancel() {
-                        clockTracker.cancelled += 1;
-                        clearTimeout(handle);
+                        if (!entry.cancelled && !entry.fired) {
+                            entry.cancelled = true;
+                            clockTracker.cancelled += 1;
+                        }
                     },
                 };
             },
         },
     });
+
+    const flushClock = async (clockTracker, advanceMs) => {
+        fakeNow += advanceMs;
+        for (const entry of clockTracker.timers) {
+            if (!entry.cancelled && !entry.fired && entry.runAt <= fakeNow) {
+                entry.fired = true;
+                entry.fn();
+            }
+        }
+        // Flush microtasks kicked off by `void refreshBand(...)` inside timer callbacks.
+        await new Promise((r) => setImmediate(r));
+    };
 
     // 1. Verify Windows vs POSIX invocation paths.
     const { bandStateCommand } = factory(40, async () => null, async () => {}, 'band');
@@ -226,7 +269,7 @@ test('hooks/band/register.tsx coalesces trailing refreshes via $.clock.after wit
     let version = 0;
     const observed = [];
     const seenShells = [];
-    const clockStats = { scheduled: [], cancelled: 0 };
+    const clockStats = { scheduled: [], cancelled: 0, timers: [] };
     const { refreshBand: debouncedRefresh } = factory(
         50,
         async (shell) => {
@@ -242,16 +285,20 @@ test('hooks/band/register.tsx coalesces trailing refreshes via $.clock.after wit
     assert.deepEqual(observed, [{ id: 'shell-1', version: 1 }]);
 
     // Rapid burst inside the 50ms debounce window with distinct $ handles: final state is version 4 / shell-4.
+    fakeNow += 10;
     version = 2;
     await debouncedRefresh(makeShell('shell-2', clockStats), tracker1, false);
+    fakeNow += 5;
     version = 3;
     await debouncedRefresh(makeShell('shell-3', clockStats), tracker1, false);
+    fakeNow += 5;
     version = 4;
     await debouncedRefresh(makeShell('shell-4', clockStats), tracker1, false);
     assert.equal(observed.length, 1, 'burst within debounce window should coalesce');
     assert.equal(clockStats.scheduled.length, 1, 'burst should schedule exactly one $.clock.after timer');
+    assert.equal(clockStats.scheduled[0], 40, 'debounce timer should schedule remaining window');
 
-    await new Promise((r) => setTimeout(r, 110));
+    await flushClock(clockStats, 30);
     assert.deepEqual(
         observed,
         [{ id: 'shell-1', version: 1 }, { id: 'shell-4', version: 4 }],
@@ -260,15 +307,22 @@ test('hooks/band/register.tsx coalesces trailing refreshes via $.clock.after wit
     assert.deepEqual(seenShells, ['shell-1', 'shell-4']);
 
     // Forced refresh while a debounced $.clock.after timer is pending must cancel it.
+    fakeNow += 100;
     version = 5;
     await debouncedRefresh(makeShell('shell-5', clockStats), tracker1, true);
+    fakeNow += 10;
     version = 6;
     await debouncedRefresh(makeShell('shell-6', clockStats), tracker1, false);
     assert.ok(tracker1.timer !== null, 'pending timer should exist inside debounce window');
+    fakeNow += 10;
     version = 7;
     await debouncedRefresh(makeShell('shell-7', clockStats), tracker1, true);
     assert.equal(clockStats.cancelled, 1, 'forced refresh must call timer.cancel()');
     assert.equal(tracker1.timer, null);
+    assert.deepEqual(observed.at(-1), { id: 'shell-7', version: 7 });
+    const countAfterForced = observed.length;
+    await flushClock(clockStats, 100);
+    assert.equal(observed.length, countAfterForced, 'cancelled timer must not fire after advancing clock');
 
     // 3. Verify trailing refresh when a new event arrives while another refresh is inFlight.
     let inFlightVersion = 10;
@@ -564,6 +618,51 @@ test('loadSkillMetadata caches parallel reads in memory and invalidates on skill
     assert.deepEqual(mcp.getSkillMetadataCacheStats(), { hits: 1, misses: 1 });
 });
 
+test('loadSkillMetadata invalidates cache on same-length edit with restored mtime while retaining hits for unchanged files', async t => {
+    const mcp = await loadMcpModule();
+    const skillsRoot = makeTmp(t);
+    const skillDir = path.join(skillsRoot, 'alpha-skill');
+    const skillFile = path.join(skillDir, 'SKILL.md');
+    fs.mkdirSync(skillDir, { recursive: true });
+    fs.writeFileSync(skillFile, '---\nname: alpha\ndescription: "Same-length test"\n---\n');
+
+    // Normalize initial timestamps to whole seconds so restoring mtime preserves exact mtimeMs.
+    const fixedTime = new Date(Math.floor(Date.now() / 1000) * 1000);
+    fs.utimesSync(skillFile, fixedTime, fixedTime);
+    const origStat = fs.statSync(skillFile);
+
+    mcp.clearSkillMetadataCache();
+    const first = await mcp.loadSkillMetadata(skillsRoot);
+    assert.equal(first.length, 1);
+    assert.equal(first[0].name, 'alpha');
+    assert.deepEqual(mcp.getSkillMetadataCacheStats(), { hits: 0, misses: 1 });
+
+    // Unchanged file retains cache hit.
+    const unchanged = await mcp.loadSkillMetadata(skillsRoot);
+    assert.deepEqual(unchanged, first);
+    assert.deepEqual(mcp.getSkillMetadataCacheStats(), { hits: 1, misses: 1 });
+
+    // Wait briefly so ctimeMs advances even on coarse-grained filesystem clocks, then
+    // perform a same-length rewrite and restore the original atime/mtime.
+    await new Promise((r) => setTimeout(r, 25));
+    fs.writeFileSync(skillFile, '---\nname: bravo\ndescription: "Same-length test"\n---\n');
+    fs.utimesSync(skillFile, fixedTime, fixedTime);
+
+    const rewrittenStat = fs.statSync(skillFile);
+    assert.equal(rewrittenStat.size, origStat.size, 'fixture rewrite must preserve file size');
+    assert.equal(rewrittenStat.mtimeMs, origStat.mtimeMs, 'fixture rewrite must preserve mtimeMs');
+
+    const afterRewrite = await mcp.loadSkillMetadata(skillsRoot);
+    assert.equal(afterRewrite.length, 1);
+    assert.equal(afterRewrite[0].name, 'bravo');
+    assert.deepEqual(mcp.getSkillMetadataCacheStats(), { hits: 1, misses: 2 });
+
+    // Subsequent read without changes hits cache again.
+    const cachedAfterRewrite = await mcp.loadSkillMetadata(skillsRoot);
+    assert.deepEqual(cachedAfterRewrite, afterRewrite);
+    assert.deepEqual(mcp.getSkillMetadataCacheStats(), { hits: 2, misses: 2 });
+});
+
 test('spawnOrchestrate escalates SIGKILL to process group even after direct child closes early', { skip: process.platform === 'win32' }, async t => {
     const mcp = await loadMcpModule();
     const dir = makeTmp(t);
@@ -659,6 +758,7 @@ test('spawnOrchestrate bounds pipe wait when a detached descendant outside the p
     const mcp = await loadMcpModule();
     const dir = makeTmp(t);
     const detachedPidFile = path.join(dir, 'detached.pid');
+    const detachedPidTmp = path.join(dir, 'detached.pid.tmp');
 
     const parentScript = `
       const { spawn } = require('node:child_process');
@@ -667,7 +767,8 @@ test('spawnOrchestrate bounds pipe wait when a detached descendant outside the p
         detached: true,
         stdio: ['ignore', process.stdout, process.stderr],
       });
-      fs.writeFileSync(${JSON.stringify(detachedPidFile)}, String(detached.pid));
+      fs.writeFileSync(${JSON.stringify(detachedPidTmp)}, String(detached.pid));
+      fs.renameSync(${JSON.stringify(detachedPidTmp)}, ${JSON.stringify(detachedPidFile)});
       detached.unref();
       setTimeout(() => {}, 30000);
     `;
@@ -680,24 +781,50 @@ test('spawnOrchestrate bounds pipe wait when a detached descendant outside the p
         }
     });
 
+    // Separate startup budget so loaded runners have ample time to boot Node and spawn
+    // the detached pipe-holder before the command deadline fires.
+    const startupBudgetMs = 2000;
+    const timeoutMs = startupBudgetMs + 150;
+    const killGraceMs = 100;
     const startedAt = Date.now();
-    const runPromise = mcp.spawnOrchestrate(
+    const commandDeadline = startedAt + timeoutMs;
+
+    let runSettled = false;
+    const trackedRun = mcp.spawnOrchestrate(
         process.execPath,
         ['-e', parentScript],
-        { timeout: 150, killGraceMs: 100 }
+        { timeout: timeoutMs, killGraceMs }
+    ).finally(() => {
+        runSettled = true;
+    });
+
+    // Attach the rejection assertion immediately before polling so an early timeout or
+    // failure can never surface as an unhandled rejection.
+    const rejectionAssertion = assert.rejects(
+        trackedRun,
+        new RegExp(`Command timed out after ${timeoutMs}ms`)
     );
 
-    const deadline = Date.now() + 5000;
-    while (!fs.existsSync(detachedPidFile) && Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, 15));
-    }
-    assert.ok(fs.existsSync(detachedPidFile), 'detached descendant PID file should be written');
-    detachedPid = Number(fs.readFileSync(detachedPidFile, 'utf8').trim());
-    assert.ok(Number.isInteger(detachedPid) && detachedPid > 1);
+    const pidCheck = (async () => {
+        const pollDeadline = startedAt + startupBudgetMs + 3000;
+        while (!fs.existsSync(detachedPidFile) && !runSettled && Date.now() < pollDeadline) {
+            await new Promise((r) => setTimeout(r, 15));
+        }
+        assert.ok(fs.existsSync(detachedPidFile), 'detached descendant PID file should be written before timeout');
+        detachedPid = Number(fs.readFileSync(detachedPidFile, 'utf8').trim());
+        assert.ok(Number.isInteger(detachedPid) && detachedPid > 1, `valid detached pid expected, got ${detachedPid}`);
+    })();
 
-    await assert.rejects(() => runPromise, /Command timed out after 150ms/);
-    const elapsedMs = Date.now() - startedAt;
-    assert.ok(elapsedMs < 3000, `expected bounded pipe cleanup after timeout, took ${elapsedMs}ms`);
+    await Promise.all([pidCheck, rejectionAssertion]);
+    const cleanupElapsedMs = Date.now() - commandDeadline;
+    assert.ok(
+        cleanupElapsedMs < 3000,
+        `expected bounded pipe cleanup after command deadline, took ${cleanupElapsedMs}ms past deadline`
+    );
+    assert.doesNotThrow(
+        () => process.kill(detachedPid, 0),
+        `detached descendant PID ${detachedPid} should remain alive outside the terminated process group`
+    );
 });
 
 test('loadSkillMetadata skips caching unreadable directories while caching valid empty directories', { skip: process.platform === 'win32' }, async t => {

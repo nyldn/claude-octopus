@@ -401,16 +401,31 @@ function runProbeBatchSync(requests) {
   const sab = new SharedArrayBuffer(4);
   const signalView = new Int32Array(sab);
   const {port1, port2} = new MessageChannel();
-  const worker = new Worker(PROBE_WORKER_SOURCE, {
-    eval: true,
-    workerData: {
-      providerDetectUrl: import.meta.url,
-      requests: serialized,
-      sab,
-      port: port2,
-    },
-    transferList: [port2],
-  });
+  let worker;
+  try {
+    worker = new Worker(PROBE_WORKER_SOURCE, {
+      eval: true,
+      workerData: {
+        providerDetectUrl: import.meta.url,
+        requests: serialized,
+        sab,
+        port: port2,
+      },
+      transferList: [port2],
+    });
+  } catch (error) {
+    try { port1.close(); } catch {}
+    try { port2.close(); } catch {}
+    const errMsg = error instanceof Error ? error.message : String(error);
+    return serialized.map(() => ({
+      ok: false,
+      version: '',
+      raw: '',
+      exitCode: 1,
+      timedOut: false,
+      error: `Version probe worker startup failed: ${errMsg}`,
+    }));
+  }
   worker.on('error', () => {});
   worker.unref();
 
@@ -559,6 +574,7 @@ export function probeVersion(executable, options = {}) {
     const probeEnv = buildMinimalProbeEnv(env, platform);
     try {
       const out = options.execFile(validated.spec.file, validated.spec.args, {
+        cwd: options.cwd,
         encoding: 'utf8',
         timeout,
         stdio: ['ignore', 'pipe', 'pipe'],

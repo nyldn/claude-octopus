@@ -309,10 +309,12 @@ main() {
   local token_manifest="${extraction_dir}/10_design/token-sources.txt"
   local raw_manifest="${token_manifest}.raw"
   local find_status=0
-  find -H "${TARGET}" -maxdepth 4 -type f \
-    \( -name "*token*.json" -o -name "*theme*.ts" -o -name "*theme*.js" \
-       -o -name "tailwind.config.*" -o -name "*.css" -o -name "*.scss" \) \
-    ! -path "*/node_modules/*" ! -path "*/.git/*" \
+  find -H "${TARGET}" -maxdepth 4 \
+    \( -type d \( -name "node_modules" -o -name ".git" \) -prune \) -o \
+    \( -type f \
+       \( -name "*token*.json" -o -name "*theme*.ts" -o -name "*theme*.js" \
+          -o -name "tailwind.config.*" -o -name "*.css" -o -name "*.scss" \) \
+       -print \) \
     > "${raw_manifest}" || find_status=$?
   sort "${raw_manifest}" > "${token_manifest}"
   rm -f "${raw_manifest}"

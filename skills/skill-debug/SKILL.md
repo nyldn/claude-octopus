@@ -86,7 +86,7 @@ if [[ -z "$_OCTO_SESSION_ID" ]]; then
 fi
 freeze_dir="$(cd "<module-directory>" 2>/dev/null && pwd -P)" || exit 1
 _OCTO_GUARD_DIR="$(octo_guard_state_dir)"
-mkdir -p "$_OCTO_GUARD_DIR" || exit 1
+mkdir -p -- "$_OCTO_GUARD_DIR" || exit 1
 _OCTO_FREEZE_FILE="${_OCTO_GUARD_DIR%/}/octopus-freeze-${_OCTO_SESSION_ID}.txt"
 if [[ -e "$_OCTO_FREEZE_FILE" || -L "$_OCTO_FREEZE_FILE" ]]; then
     if [[ -f "$_OCTO_FREEZE_FILE" && ! -L "$_OCTO_FREEZE_FILE" &&

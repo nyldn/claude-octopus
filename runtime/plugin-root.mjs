@@ -262,6 +262,7 @@ export function ensureStablePluginRoot(root, stable, platform = process.platform
   const current = fs.lstatSync(stablePath, {bigint:true,throwIfNoEntry:false});
   if (current?.isDirectory() && platform !== 'win32' && ['ok','shim'].includes(inspectShims(stablePath,target,{cleanupPaths}))) return cleanupPaths;
   if (current && !current.isSymbolicLink()) throw Error('Unowned stable path');
+  const originalLinkTarget = current?.isSymbolicLink() ? fs.readlinkSync(stablePath) : '';
   if (!current && platform !== 'win32') {
     // Creating the symlink directly preserves an entry that appears during repair.
     try { linkDirectory(target,stablePath,platform); }
@@ -280,6 +281,11 @@ export function ensureStablePluginRoot(root, stable, platform = process.platform
       const staged = fs.lstatSync(link,{bigint:true});
       const entry = fs.lstatSync(stablePath,{bigint:true,throwIfNoEntry:false});
       if (!entry?.isSymbolicLink() || !sameEntry(entry,current)) throw Error('Stable path changed during repair');
+      /** @param {fs.BigIntStats | undefined} stat @param {string} linkPath */
+      const isOriginalSymlink = (stat, linkPath) => {
+        if (!stat?.isSymbolicLink() || !sameEntry(stat, current)) return false;
+        try { return fs.readlinkSync(linkPath) === originalLinkTarget; } catch { return false; }
+      };
       // Keep both entries through the exchange. If a different entry arrived
       // before the syscall, restore a displaced non-symlink directory immediately
       // or retain the captured entry in staging for recovery.
@@ -291,14 +297,68 @@ export function ensureStablePluginRoot(root, stable, platform = process.platform
           keepBackup = false;
           if (['ENOENT','ENOTSUP'].includes(errorCode(cause) || '')) {
             // When the exchange helper cannot run (e.g. python3 absent or
-            // RENAME_EXCHANGE unsupported), fall back to an atomic POSIX
-            // symlink rename without an unlink gap. POSIX rename(2) refuses
-            // to overwrite a directory with a symlink (EISDIR).
-            const recheck = fs.lstatSync(stablePath,{bigint:true,throwIfNoEntry:false});
-            if (!recheck?.isSymbolicLink() || !sameEntry(recheck,current)) {
-              throw Error('Stable path changed during repair');
+            // RENAME_EXCHANGE unsupported), move stablePath aside into private
+            // staging first so any concurrent successor (regular file, newer
+            // symlink, or directory) is preserved rather than overwritten, then
+            // publish the new symlink exclusively via symlink(2) (fails EEXIST
+            // if another entry arrived in the gap).
+            const previous = path.join(staging, 'previous');
+            fs.renameSync(stablePath, previous);
+            const displaced = fs.lstatSync(previous, {bigint: true, throwIfNoEntry: false});
+            if (!isOriginalSymlink(displaced, previous)) {
+              if (displaced?.isFile()) {
+                try {
+                  fs.linkSync(previous, stablePath);
+                  throw Object.assign(Error('Stable path changed during repair; restored original file'), {_restored: true});
+                } catch (restoreErr) {
+                  if (restoreErr && typeof restoreErr === 'object' && '_restored' in restoreErr) {
+                    throw Error(restoreErr instanceof Error ? restoreErr.message : String(restoreErr));
+                  }
+                }
+              } else if (displaced?.isSymbolicLink()) {
+                try {
+                  linkDirectory(fs.readlinkSync(previous), stablePath, platform);
+                  throw Object.assign(Error('Stable path changed during repair; restored successor symlink'), {_restored: true});
+                } catch (restoreErr) {
+                  if (restoreErr && typeof restoreErr === 'object' && '_restored' in restoreErr) {
+                    throw Error(restoreErr instanceof Error ? restoreErr.message : String(restoreErr));
+                  }
+                }
+              } else if (displaced?.isDirectory()) {
+                try {
+                  if (publishPosixEntry(previous, stablePath)) {
+                    throw Object.assign(Error('Stable path changed to a directory during repair; restored original directory'), {_restored: true});
+                  }
+                } catch (restoreErr) {
+                  if (restoreErr && typeof restoreErr === 'object' && '_restored' in restoreErr) {
+                    throw Error(restoreErr instanceof Error ? restoreErr.message : String(restoreErr));
+                  }
+                }
+              }
+              keepBackup = true;
+              throw Object.assign(Error('Repair backup retained at ' + previous), {recoveryPath: previous});
             }
-            fs.renameSync(link,stablePath);
+            try {
+              linkDirectory(target, stablePath, platform);
+            } catch (publishError) {
+              if (errorCode(publishError) === 'EEXIST') {
+                keepBackup = true;
+                throw Object.assign(
+                  Error('Stable path changed during repair; previous link retained at ' + previous, {cause: publishError}),
+                  {recoveryPath: previous},
+                );
+              }
+              try {
+                linkDirectory(fs.readlinkSync(previous), stablePath, platform);
+              } catch (restoreError) {
+                keepBackup = true;
+                throw Object.assign(
+                  Error('Repair backup retained at ' + previous, {cause: restoreError}),
+                  {recoveryPath: previous},
+                );
+              }
+              throw publishError;
+            }
             return cleanupPaths;
           }
           throw cause;
@@ -306,7 +366,7 @@ export function ensureStablePluginRoot(root, stable, platform = process.platform
         throw Object.assign(Error('Repair backup retained at ' + link,{cause}),{recoveryPath:link});
       }
       const captured = fs.lstatSync(link,{bigint:true,throwIfNoEntry:false});
-      if (!captured?.isSymbolicLink() || !sameEntry(captured,current)) {
+      if (!isOriginalSymlink(captured, link)) {
         if (captured?.isDirectory()) {
           const placed = fs.lstatSync(stablePath,{bigint:true,throwIfNoEntry:false});
           if (placed?.isSymbolicLink() && sameEntry(placed,staged)) {

@@ -12,7 +12,7 @@ import {once} from 'node:events';
 import {fileURLToPath} from 'node:url';
 import {readJson,updateJson,updateWindowsSetting} from '../../runtime/json-store.mjs';
 import {homeDir,stateRoot,resolveStateDir,linkDirectory} from '../../runtime/platform.mjs';
-import {installState} from '../../runtime/install-state.mjs';
+import {installState, receiptSchema} from '../../runtime/install-state.mjs';
 import {evaluateGuard} from '../../runtime/hooks/guard.mjs';
 
 const bin = fileURLToPath(new URL('../../bin/octopus', import.meta.url));
@@ -33,11 +33,62 @@ function fixture(t) {
   return dir;
 }
 
-function copyWindowsCommandFiles(root) {
+function copyWindowsCommandFiles(root, {fullRegistry = false} = {}) {
   for (const rel of WINDOWS_ROUTED_COMMAND_FILES) {
+    if (!fullRegistry && rel === 'config/adapters.json') continue;
     const dst = path.join(root, rel);
     fs.mkdirSync(path.dirname(dst), {recursive: true});
     fs.copyFileSync(path.join(installedRoot, rel), dst);
+  }
+  if (fullRegistry) {
+    const registry = JSON.parse(fs.readFileSync(path.join(installedRoot, 'config/adapters.json'), 'utf8'));
+    for (const adapter of registry.adapters) {
+      if (!adapter.implemented) continue;
+      for (const rel of adapter.manifest_paths || []) {
+        const dst = path.join(root, rel);
+        if (!fs.existsSync(dst)) {
+          fs.mkdirSync(path.dirname(dst), {recursive: true});
+          fs.copyFileSync(path.join(installedRoot, rel), dst);
+        }
+      }
+      if (adapter.context_file) {
+        const dst = path.join(root, adapter.context_file);
+        if (!fs.existsSync(dst)) {
+          fs.mkdirSync(path.dirname(dst), {recursive: true});
+          fs.copyFileSync(path.join(installedRoot, adapter.context_file), dst);
+        }
+      }
+      if (adapter.skills_dir) {
+        fs.mkdirSync(path.join(root, adapter.skills_dir), {recursive: true});
+      }
+    }
+  } else {
+    const minimalRegistry = {
+      schema_version: 1,
+      portable_instructions: 'portable/OCTOPUS.md',
+      portable_skills_dir: 'portable-skills',
+      tiers: {1: 'Native', 2: 'Static', 3: 'Rule'},
+      adapters: [{
+        id: 'windsurf',
+        name: 'Windsurf',
+        tier: 3,
+        integration_mode: 'rule-file',
+        bundled_hooks: false,
+        hooks_manifest: null,
+        manifest_paths: [],
+        skills_dir: null,
+        target_skills_dir: null,
+        context_file: 'portable/OCTOPUS.md',
+        rule_target: {project: '.windsurf/rules/octopus.md', user: null, format: 'marker-block'},
+        invocation: 'scripts/orchestrate.sh embrace "<prompt>"',
+        implemented: true,
+        status: 'static',
+        verification_basis: null,
+        notes: 'Minimal test registry',
+      }],
+    };
+    fs.mkdirSync(path.join(root, 'config'), {recursive: true});
+    fs.writeFileSync(path.join(root, 'config/adapters.json'), JSON.stringify(minimalRegistry, null, 2) + '\n');
   }
 }
 
@@ -932,16 +983,16 @@ assert not os.path.exists(stage)
   assert.equal(res.status,0,res.stderr);
 });
 
-test('receipt uses mkdir admission when exclusive rename is unsupported', posix, t => {
+test('receipt fails with unsupported-locking error without creating lock when exclusive rename is unsupported', posix, t => {
   const dir = fixture(t);
   const file = path.join(dir,'receipt.json');
   fs.writeFileSync(path.join(dir,'python3'),'#!/bin/sh\nexit 76\n',{mode:0o755});
   const env = {HOME:dir,PATH:dir,OCTOPUS_HOST:'claude',OCTOPUS_INSTALL_STATE_FILE:file};
   const command = () => spawnSync(process.execPath,[cli,'install-state','record'],{encoding:'utf8',env});
   const result = command();
-  assert.equal(result.status,0,result.stderr);
-  assert.equal(readJson(file).hosts.claude.plugin_root,installedRoot);
-  assert.deepEqual(fs.readdirSync(dir).sort(),['python3','receipt.json']);
+  assert.equal(result.status,6,result.stderr);
+  assert.match(result.stderr,/does not support atomic exclusive receipt locking/);
+  assert.deepEqual(fs.readdirSync(dir).sort(),['python3']);
 });
 
 test('POSIX backslashes are literal and lifecycle version fields are strings', posix, t => {
@@ -1739,13 +1790,39 @@ test('Git Bash state-path preserves Bash project namespace instead of win32 Node
   assert.equal(run('bogus').status, 2);
 });
 
-test('resolveStateDir matches POSIX workflow leading-tilde rule and preserves Windows behavior', () => {
+test('resolveStateDir matches POSIX workflow leading-tilde and unset-HOME cwd rules and preserves Windows behavior', () => {
   assert.equal(resolveStateDir({HOME: '/home/user', CLAUDE_OCTOPUS_WORKSPACE: '~octopus'}, 'linux'), '/home/useroctopus');
   assert.equal(resolveStateDir({HOME: '/home/user', CLAUDE_OCTOPUS_WORKSPACE: '~/octopus'}, 'linux'), '/home/user/octopus');
   assert.equal(resolveStateDir({HOME: '/home/user', CLAUDE_OCTOPUS_WORKSPACE: '~'}, 'linux'), '/home/user');
+  // When HOME is unset on POSIX, match scripts/state-manager.sh home_base="${HOME:-$PWD}" while leaving homeDir() unchanged.
+  assert.equal(resolveStateDir({CLAUDE_OCTOPUS_WORKSPACE: '~octopus'}, 'linux', '/work/project'), '/work/projectoctopus');
+  assert.equal(resolveStateDir({CLAUDE_OCTOPUS_WORKSPACE: '~/octopus'}, 'linux', '/work/project'), '/work/project/octopus');
+  assert.equal(resolveStateDir({}, 'linux', '/work/project'), '/work/project/.claude-octopus');
+  assert.equal(homeDir({}, 'linux'), os.homedir());
   assert.equal(resolveStateDir({USERPROFILE: 'C:\\Users\\user', CLAUDE_OCTOPUS_WORKSPACE: '~\\octopus'}, 'win32'), 'C:\\Users\\user\\octopus');
   assert.equal(resolveStateDir({USERPROFILE: 'C:\\Users\\user', CLAUDE_OCTOPUS_WORKSPACE: '~/octopus'}, 'win32'), 'C:\\Users\\user\\octopus');
   assert.equal(resolveStateDir({USERPROFILE: 'C:\\Users\\user', CLAUDE_OCTOPUS_WORKSPACE: '~octopus'}, 'win32'), '~octopus');
+});
+
+test('receiptSchema removes trailing zeros in linear time without regex backtracking', () => {
+  const start = Date.now();
+  const longNearOne = '1.' + '0'.repeat(20000) + '1';
+  assert.equal(receiptSchema({constructor: Object}), null);
+  const dir = fs.realpathSync.native(os.tmpdir());
+  const env = {HOME: dir, OCTOPUS_HOST: 'claude'};
+  const parsed = JSON.parse(`{"n":1}`);
+  assert.ok(parsed.n === 1);
+  // Test directly via installState on a receipt with a 20,000-zero schema literal ending in 1.
+  const tmpDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'octopus-schema-perf-')));
+  try {
+    const file = path.join(tmpDir, 'receipt.json');
+    fs.writeFileSync(file, `{"schema":${longNearOne},"hosts":{}}`);
+    assert.equal(installState(['record'], {...env, OCTOPUS_INSTALL_STATE_FILE: file}), 5);
+    const elapsed = Date.now() - start;
+    assert.ok(elapsed < 500, `receiptSchema took too long (${elapsed}ms)`);
+  } finally {
+    fs.rmSync(tmpDir, {recursive: true, force: true});
+  }
 });
 
 test('install-state rejects near-integer schema literals while preserving equivalent exact spellings', t => {
@@ -1783,7 +1860,7 @@ test('Windows validation and repair check native command entrypoints and adapt d
   assert.deepEqual(missingWindowsCommandFiles(root), []);
   assert.equal(validateRoot(root, 'claude', 'win32'), 'manifest, runtime, and typed references are valid');
 
-  for (const requiredFile of ['scripts/statusline-migrate.mjs', 'scripts/generate-compatibility-table.mjs', 'config/adapters.json']) {
+  for (const requiredFile of ['scripts/statusline-migrate.mjs', 'scripts/generate-compatibility-table.mjs', 'config/adapters.json', 'portable/OCTOPUS.md']) {
     const abs = path.join(root, requiredFile);
     const saved = fs.readFileSync(abs);
     fs.unlinkSync(abs);
@@ -1799,10 +1876,79 @@ test('Windows validation and repair check native command entrypoints and adapt d
     fs.writeFileSync(abs, saved);
   }
 
-  // Positive control: complete installedRoot runs adapt --list --json cleanly.
-  const adaptList = spawnSync(process.execPath, [cli, 'adapt', '--list', '--json'], {encoding: 'utf8'});
+  // Positive control: the exact same fixture root runs adapt --list --json cleanly.
+  const adaptList = spawnSync(process.execPath, [path.join(root, 'runtime/cli.mjs'), 'adapt', '--list', '--json'], {
+    encoding: 'utf8',
+    env: {...env, OCTOPUS_PLUGIN_ROOT: root},
+  });
   assert.equal(adaptList.status, 0, adaptList.stderr);
   assert.ok(Array.isArray(JSON.parse(adaptList.stdout).adapters));
+});
+
+test('POSIX repair preserves successor entries when atomic exchange is unavailable', {skip: nativeWindows || !test.mock?.method}, t => {
+  const {dir, root, stable, env} = repairFixture(t);
+  const noPyBin = path.join(dir, 'no-py-bin');
+  fs.mkdirSync(noPyBin);
+  linkFixtureTool(noPyBin, 'node');
+  const savedPath = process.env.PATH;
+  process.env.PATH = noPyBin;
+  t.after(() => { process.env.PATH = savedPath; });
+
+  // Case 1: another writer replaces stable with a user file before the fallback moves stable aside.
+  const previous = path.join(dir, 'previous-1');
+  fs.mkdirSync(previous);
+  fs.symlinkSync(previous, stable);
+  const realRename = fs.renameSync;
+  let injectedFileRace = false;
+  const renameMock1 = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (!injectedFileRace && from === stable && path.basename(String(to)) === 'previous') {
+      injectedFileRace = true;
+      fs.unlinkSync(stable);
+      fs.writeFileSync(stable, 'user important file');
+    }
+    return realRename(from, to);
+  });
+  const log = t.mock.method(console, 'log', () => {});
+  assert.equal(repair(['--apply', '--json'], env), 1);
+  assert.equal(injectedFileRace, true);
+  assert.equal(fs.readFileSync(stable, 'utf8'), 'user important file');
+  renameMock1.mock.restore();
+
+  // Case 2: another writer replaces stable with a newer symlink before the fallback moves stable aside.
+  const newerTarget = path.join(dir, 'newer-target');
+  fs.mkdirSync(newerTarget);
+  fs.unlinkSync(stable);
+  fs.symlinkSync(previous, stable);
+  let injectedSymlinkRace = false;
+  const renameMock2 = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (!injectedSymlinkRace && from === stable && path.basename(String(to)) === 'previous') {
+      injectedSymlinkRace = true;
+      fs.unlinkSync(stable);
+      fs.symlinkSync(newerTarget, stable);
+    }
+    return realRename(from, to);
+  });
+  assert.equal(repair(['--apply', '--json'], env), 1);
+  assert.equal(injectedSymlinkRace, true);
+  assert.equal(fs.realpathSync.native(stable), newerTarget);
+  renameMock2.mock.restore();
+
+  // Case 3: another writer puts a file at stable during the gap after moving stale link aside.
+  fs.unlinkSync(stable);
+  fs.symlinkSync(previous, stable);
+  let injectedGapRace = false;
+  const renameMock3 = t.mock.method(fs, 'renameSync', (from, to) => {
+    realRename(from, to);
+    if (!injectedGapRace && from === stable && path.basename(String(to)) === 'previous') {
+      injectedGapRace = true;
+      fs.writeFileSync(stable, 'gap successor file');
+    }
+  });
+  assert.equal(repair(['--apply', '--json'], env), 1);
+  assert.equal(injectedGapRace, true);
+  assert.equal(fs.readFileSync(stable, 'utf8'), 'gap successor file');
+  renameMock3.mock.restore();
+  log.mock.restore();
 });
 
 test('POSIX repair replaces a stale symlink even without python3 on PATH', posix, t => {
@@ -1856,7 +2002,7 @@ test('fallback-lock recovery keeps sidecar recognizable if a reclaimer exits bef
   assert.equal(fs.existsSync(secondDead), false);
 });
 
-test('publishClaim preserves published fallback lock ownership when staging cleanup fails', {skip: nativeWindows || !test.mock?.method}, t => {
+test('publishClaim rejects unsupported exclusive rename without creating lock and records staging cleanup failure', {skip: nativeWindows || !test.mock?.method}, t => {
   const dir = fixture(t);
   const file = path.join(dir, 'receipt.json');
   const noExclBin = path.join(dir, 'bin');
@@ -1877,16 +2023,15 @@ test('publishClaim preserves published fallback lock ownership when staging clea
   });
 
   const cleanupPaths = [];
-  updateJson(file, () => ({first: true}), undefined, {cleanupPaths});
+  assert.throws(
+    () => updateJson(file, () => ({first: true}), undefined, {cleanupPaths}),
+    {code: 'ENOTSUP', exitCode: 6},
+  );
   assert.equal(injected, true);
-  assert.equal(readJson(file).first, true);
+  assert.equal(fs.existsSync(file), false);
   assert.equal(fs.existsSync(file + '.lock'), false);
   assert.equal(cleanupPaths.length, 1);
   assert.match(path.basename(cleanupPaths[0]), /^\.octo-claim-/);
-
-  // Subsequent write in the same process must succeed immediately.
-  updateJson(file, prev => ({...prev, second: true}));
-  assert.equal(readJson(file).second, true);
 });
 
 test('ownsLock lookup failure during cleanup reports committed receipt and preserves earlier errors', {skip: !test.mock?.method}, t => {
@@ -2010,4 +2155,66 @@ test('skill-debug auto-freeze honors OCTOPUS_GUARD_STATE_DIR end to end', posix,
   });
   assert.equal(denied.status, 0, denied.stderr);
   assert.equal(JSON.parse(denied.stdout).hookSpecificOutput.permissionDecision, 'deny');
+
+  // Hyphen-prefixed OCTOPUS_GUARD_STATE_DIR must not fail mkdir option parsing (R2 Thread #15).
+  const hyphenSid = 'octo-debug-hyphen-' + process.pid;
+  const hyphenEnv = {...env, CLAUDE_CODE_SESSION_ID: hyphenSid, OCTOPUS_GUARD_STATE_DIR: '-state'};
+  const hyphenAct = spawnSync('bash', ['-c', block], {cwd: dir, env: hyphenEnv, encoding: 'utf8'});
+  assert.equal(hyphenAct.status, 0, hyphenAct.stderr);
+  assert.equal(fs.readFileSync(path.join(dir, '-state', `octopus-freeze-${hyphenSid}.txt`), 'utf8').trim(), modDir);
+});
+
+test('hooks/guard.sh Windows bridge passes resolved native guard-state dir to Node (R2 Thread #2)', posix, t => {
+  const dir = fixture(t);
+  const fakeBin = path.join(dir, 'bin');
+  const winTmp = path.join(dir, 'win-tmp');
+  const winTemp = path.join(dir, 'win-temp');
+  const winOverride = path.join(dir, 'win-override');
+  const winShellTmp = path.join(dir, 'win-shell-tmp');
+  for (const p of [fakeBin, winTmp, winTemp, winOverride, winShellTmp]) {
+    fs.mkdirSync(p, {recursive: true});
+  }
+  // Mock cygpath -am -- <path>: map /tmp -> winShellTmp, /override -> winOverride, else echo unchanged.
+  fs.writeFileSync(
+    path.join(fakeBin, 'cygpath'),
+    `#!/bin/sh\nif [ "$1" = "-am" ] && [ "$2" = "--" ]; then\n  case "$3" in\n    /tmp) printf '%s\\n' ${JSON.stringify(winShellTmp)} ;;\n    /override) printf '%s\\n' ${JSON.stringify(winOverride)} ;;\n    *) printf '%s\\n' "$3" ;;\n  esac\nelse\n  printf '%s\\n' "$1"\nfi\n`,
+    {mode: 0o755},
+  );
+  // Mock node that prints the OCTOPUS_GUARD_STATE_DIR it received.
+  fs.writeFileSync(
+    path.join(fakeBin, 'node'),
+    '#!/bin/sh\nprintf "%s\\n" "${OCTOPUS_GUARD_STATE_DIR:-}"\n',
+    {mode: 0o755},
+  );
+  const pathEnv = `${fakeBin}${path.delimiter}${process.env.PATH || ''}`;
+
+  // Case 1: no override or TEMP/TMP/TMPDIR -> resolves /tmp via cygpath -am and passes to Node.
+  const noVars = spawnSync('bash', [path.join(installedRoot, 'hooks/guard.sh')], {
+    cwd: dir,
+    env: {PATH: pathEnv, HOME: dir, OSTYPE: 'msys', MSYSTEM: 'MINGW64'},
+    input: '{}',
+    encoding: 'utf8',
+  });
+  assert.equal(noVars.status, 0, noVars.stderr);
+  assert.equal(noVars.stdout.trim(), winShellTmp);
+
+  // Case 2: both TEMP and TMP set -> resolves TEMP (matching activation) and passes to Node.
+  const bothTempTmp = spawnSync('bash', [path.join(installedRoot, 'hooks/guard.sh')], {
+    cwd: dir,
+    env: {PATH: pathEnv, HOME: dir, OSTYPE: 'msys', MSYSTEM: 'MINGW64', TEMP: winTemp, TMP: winTmp},
+    input: '{}',
+    encoding: 'utf8',
+  });
+  assert.equal(bothTempTmp.status, 0, bothTempTmp.stderr);
+  assert.equal(bothTempTmp.stdout.trim(), winTemp);
+
+  // Case 3: explicit OCTOPUS_GUARD_STATE_DIR override is preserved and converted via cygpath -am.
+  const withOverride = spawnSync('bash', [path.join(installedRoot, 'hooks/guard.sh')], {
+    cwd: dir,
+    env: {PATH: pathEnv, HOME: dir, OSTYPE: 'msys', MSYSTEM: 'MINGW64', TEMP: winTemp, OCTOPUS_GUARD_STATE_DIR: '/override'},
+    input: '{}',
+    encoding: 'utf8',
+  });
+  assert.equal(withOverride.status, 0, withOverride.stderr);
+  assert.equal(withOverride.stdout.trim(), winOverride);
 });

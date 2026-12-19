@@ -5,7 +5,7 @@ disable-model-invocation: true
 
 # Factory - Dark Factory Mode `[experimental]` (v8.25.0)
 
-> **[experimental]** Dark Factory's Bash engine is frozen pending Node ESM migration post-`v12.0.0`. Existing `/octo-factory` pipelines remain runnable for experimentation; active runtime development is focused on core Double Diamond workflows (`/octo-embrace`, `/octo-council`, `/octo-review`).
+> **[experimental]** Dark Factory's Bash engine is frozen pending Node ESM migration post-`v12.0.0`. Existing Dark Factory pipelines remain runnable for experimentation; active runtime development is focused on core Double Diamond workflows (embrace, council, and review).
 
 ## INSTRUCTIONS FOR CLAUDE
 

@@ -105,14 +105,101 @@ export const WINDOWS_ROUTED_COMMAND_FILES = Object.freeze([
   'scripts/adapt.mjs',
   'scripts/generate-compatibility-table.mjs',
   'config/adapters.json',
+  'portable/OCTOPUS.md',
   'scripts/band-state.mjs',
   'scripts/statusline-migrate.mjs',
 ]);
+
+const MAX_PORTABLE_INSTRUCTIONS_LINES = 120;
+
+/**
+ * Validate the adapter registry prerequisites required by `scripts/adapt.mjs`
+ * (`adapt --list` runs `validateAdapterRegistry` before listing hosts):
+ * `config/adapters.json` schema, `portable_instructions` file & line budget,
+ * absence of forbidden auto-discovered root hook manifests, and every
+ * implemented adapter's `manifest_paths`, `context_file`, and `skills_dir`.
+ *
+ * @param {string} resolvedRoot
+ * @returns {string[]}
+ */
+function missingAdaptRegistryAssets(resolvedRoot) {
+  const registryRel = 'config/adapters.json';
+  if (!contained(resolvedRoot, registryRel, 'file')) return [];
+  /** @type {any} */
+  let registry;
+  try {
+    const raw = fs.readFileSync(path.join(resolvedRoot, registryRel), 'utf8').replace(/^\uFEFF/, '');
+    registry = JSON.parse(raw);
+  } catch {
+    return [registryRel];
+  }
+  if (!registry || typeof registry !== 'object' || Array.isArray(registry) ||
+      registry.schema_version !== 1 || !Array.isArray(registry.adapters) || registry.adapters.length === 0) {
+    return [registryRel];
+  }
+  /** @type {string[]} */
+  const missing = [];
+  /** @param {string} rel */
+  const addMissing = rel => {
+    if (!missing.includes(rel)) missing.push(rel);
+  };
+
+  if (fs.lstatSync(path.join(resolvedRoot, 'hooks', 'hooks.json'), {throwIfNoEntry: false}) ||
+      fs.lstatSync(path.join(resolvedRoot, 'hooks.json'), {throwIfNoEntry: false})) {
+    addMissing(registryRel);
+  }
+
+  if (typeof registry.portable_instructions !== 'string' || !registry.portable_instructions) {
+    addMissing('portable/OCTOPUS.md');
+  } else if (!contained(resolvedRoot, registry.portable_instructions, 'file')) {
+    addMissing(registry.portable_instructions);
+  } else {
+    try {
+      const raw = fs.readFileSync(path.join(resolvedRoot, registry.portable_instructions), 'utf8').replace(/\r\n/g, '\n');
+      const lines = raw.endsWith('\n') ? raw.slice(0, -1).split('\n') : raw.split('\n');
+      if (lines.length > MAX_PORTABLE_INSTRUCTIONS_LINES) addMissing(registry.portable_instructions);
+    } catch {
+      addMissing(registry.portable_instructions);
+    }
+  }
+
+  for (const adapter of registry.adapters) {
+    if (!adapter || typeof adapter !== 'object' || adapter.implemented !== true) continue;
+    if (Array.isArray(adapter.manifest_paths)) {
+      for (const rel of adapter.manifest_paths) {
+        if (typeof rel !== 'string' || !rel || !contained(resolvedRoot, rel, 'file')) {
+          addMissing(typeof rel === 'string' && rel ? rel : registryRel);
+          continue;
+        }
+        if (rel.endsWith('.json')) {
+          try {
+            const parsed = JSON.parse(fs.readFileSync(path.join(resolvedRoot, rel), 'utf8').replace(/^\uFEFF/, ''));
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) addMissing(rel);
+          } catch {
+            addMissing(rel);
+          }
+        }
+      }
+    }
+    if (typeof adapter.context_file === 'string' && adapter.context_file) {
+      if (!contained(resolvedRoot, adapter.context_file, 'file')) {
+        addMissing(adapter.context_file);
+      }
+    }
+    if (typeof adapter.skills_dir === 'string' && adapter.skills_dir) {
+      if (!contained(resolvedRoot, adapter.skills_dir, 'directory')) {
+        addMissing(adapter.skills_dir);
+      }
+    }
+  }
+  return missing;
+}
 
 /**
  * Return any missing or uncontained Node-routed Windows command entrypoints
  * and their required dependencies (`scripts/adapt.mjs`,
  * `scripts/generate-compatibility-table.mjs`, `config/adapters.json`,
+ * `portable/OCTOPUS.md`, implemented adapter manifests/assets,
  * `scripts/band-state.mjs`, `scripts/statusline-migrate.mjs`).
  * @param {string} root
  * @returns {string[]}
@@ -120,7 +207,11 @@ export const WINDOWS_ROUTED_COMMAND_FILES = Object.freeze([
 export function missingWindowsCommandFiles(root) {
   const resolved = canonicalRealpath(root);
   if (!resolved) return [...WINDOWS_ROUTED_COMMAND_FILES];
-  return WINDOWS_ROUTED_COMMAND_FILES.filter(file => !contained(resolved, file, 'file'));
+  const missing = WINDOWS_ROUTED_COMMAND_FILES.filter(file => !contained(resolved, file, 'file'));
+  for (const asset of missingAdaptRegistryAssets(resolved)) {
+    if (!missing.includes(asset)) missing.push(asset);
+  }
+  return missing;
 }
 
 /**
