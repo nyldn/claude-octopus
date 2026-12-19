@@ -1,0 +1,138 @@
+name: "Claude Octopus PR Consensus Gate"
+description: "Evaluate multi-provider PR review findings with formal consensus scoring, minority dissent reporting, secret redaction, and severity-gated CI exit status."
+
+inputs:
+  findings-path:
+    description: "Comma-separated list of provider findings JSON files or directories."
+    required: false
+    default: ""
+  demo:
+    description: "Set to 'true' to run the built-in multi-provider demonstration fixture."
+    required: false
+    default: "false"
+  fail-on-severity:
+    description: "Fail the gate when confirmed findings meet or exceed this severity (critical, high, medium, low, none)."
+    required: false
+    default: "high"
+  threshold-pct:
+    description: "Consensus agreement threshold percentage (0-100)."
+    required: false
+    default: "75"
+  max-blocking:
+    description: "Maximum number of blocking confirmed findings allowed before failing."
+    required: false
+    default: "0"
+  markdown-out:
+    description: "Output path for the redacted Markdown consensus scorecard."
+    required: false
+    default: "octo-pr-gate-scorecard.md"
+  json-out:
+    description: "Output path for the redacted JSON consensus summary."
+    required: false
+    default: "octo-pr-gate-summary.json"
+  write-step-summary:
+    description: "Append the redacted Markdown scorecard to GITHUB_STEP_SUMMARY ('true' or 'false')."
+    required: false
+    default: "true"
+
+outputs:
+  gate-status:
+    description: "Final gate status ('pass' or 'fail')."
+    value: ${{ steps.evaluate.outputs.gate-status }}
+  blocking-count:
+    description: "Number of confirmed findings at or above fail-on-severity."
+    value: ${{ steps.evaluate.outputs.blocking-count }}
+  confirmed-count:
+    description: "Total number of confirmed multi-model findings."
+    value: ${{ steps.evaluate.outputs.confirmed-count }}
+  consensus-level:
+    description: "Overall consensus level (confirmed, needs-verification, unverified)."
+    value: ${{ steps.evaluate.outputs.consensus-level }}
+  agreement-ratio:
+    description: "Overall agreement ratio in [0.0000, 1.0000]."
+    value: ${{ steps.evaluate.outputs.agreement-ratio }}
+  markdown-path:
+    description: "Path to the generated Markdown scorecard."
+    value: ${{ steps.evaluate.outputs.markdown-path }}
+  json-path:
+    description: "Path to the generated JSON summary."
+    value: ${{ steps.evaluate.outputs.json-path }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Evaluate multi-model PR consensus
+      id: evaluate
+      shell: bash
+      env:
+        ACTION_DIR: ${{ github.action_path }}
+        INPUT_FINDINGS_PATH: ${{ inputs.findings-path }}
+        INPUT_DEMO: ${{ inputs.demo }}
+        INPUT_FAIL_ON_SEVERITY: ${{ inputs.fail-on-severity }}
+        INPUT_THRESHOLD_PCT: ${{ inputs.threshold-pct }}
+        INPUT_MAX_BLOCKING: ${{ inputs.max-blocking }}
+        INPUT_MARKDOWN_OUT: ${{ inputs.markdown-out }}
+        INPUT_JSON_OUT: ${{ inputs.json-out }}
+        INPUT_WRITE_STEP_SUMMARY: ${{ inputs.write-step-summary }}
+      run: |
+        set -euo pipefail
+
+        if ! command -v node >/dev/null 2>&1; then
+          echo "::error::Node.js 20+ is required to run octo-pr-gate."
+          exit 2
+        fi
+
+        NODE_MAJOR="$(node -p 'Number(process.versions.node.split(".")[0])')"
+        if [[ "$NODE_MAJOR" -lt 20 ]]; then
+          echo "::error::Node.js 20+ is required (found v$(node -v))."
+          exit 2
+        fi
+
+        HELPER_SCRIPT="${ACTION_DIR}/../../../scripts/helpers/octo-pr-gate.mjs"
+        if [[ ! -f "$HELPER_SCRIPT" ]]; then
+          echo "::error::octo-pr-gate helper script not found at ${HELPER_SCRIPT}."
+          exit 2
+        fi
+
+        args=(
+          --fail-on-severity "$INPUT_FAIL_ON_SEVERITY"
+          --threshold "$INPUT_THRESHOLD_PCT"
+          --max-blocking "$INPUT_MAX_BLOCKING"
+          --markdown-out "$INPUT_MARKDOWN_OUT"
+          --json-out "$INPUT_JSON_OUT"
+        )
+
+        if [[ "$INPUT_DEMO" == "true" ]]; then
+          args+=(--demo)
+        elif [[ -n "$INPUT_FINDINGS_PATH" ]]; then
+          args+=(--input "$INPUT_FINDINGS_PATH")
+        else
+          echo "::error::Either findings-path or demo='true' must be set."
+          exit 2
+        fi
+
+        gate_rc=0
+        node "$HELPER_SCRIPT" "${args[@]}" || gate_rc=$?
+
+        if [[ -f "$INPUT_JSON_OUT" && -n "${GITHUB_OUTPUT:-}" ]]; then
+          node -e '
+            const fs = require("node:fs");
+            const data = JSON.parse(fs.readFileSync(process.env.INPUT_JSON_OUT, "utf8"));
+            const lines = [
+              `gate-status=${data.gate?.status ?? "fail"}`,
+              `blocking-count=${data.counts?.blocking ?? 0}`,
+              `confirmed-count=${data.counts?.confirmed ?? 0}`,
+              `consensus-level=${data.consensus?.consensus_level ?? "unverified"}`,
+              `agreement-ratio=${data.consensus?.agreement_ratio ?? 0}`,
+              `markdown-path=${process.env.INPUT_MARKDOWN_OUT}`,
+              `json-path=${process.env.INPUT_JSON_OUT}`,
+            ];
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `${lines.join("\n")}\n`, "utf8");
+          '
+        fi
+
+        if [[ "$INPUT_WRITE_STEP_SUMMARY" == "true" && -f "$INPUT_MARKDOWN_OUT" && -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+          cat "$INPUT_MARKDOWN_OUT" >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+        exit "$gate_rc"

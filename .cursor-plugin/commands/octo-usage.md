@@ -1,5 +1,5 @@
 ---
-description: "[advanced] Per-provider, per-skill, and per-MCP-server cost and token breakdown (Claude Code /usage schema)"
+description: "Per-provider, per-skill, and per-MCP-server cost and token breakdown (Claude Code /usage schema)"
 disable-model-invocation: true
 allowed-tools: Bash, Read, Glob
 ---
@@ -15,7 +15,7 @@ Produce a per-provider, per-skill, and per-MCP-server cost and token breakdown f
 
 ### STEP 1: Run the report helper
 
-Choose the view (`usage` by default, or `costs` when the user passes `--view costs` or wants the cost-focused compatibility view formerly at `/octo:costs`) and format (`table` by default, `json` when the user asks for machine-readable output or passes `--format json`, or `csv` when the user passes `--format csv`), then run the matching command once:
+Choose the view (`usage` by default, or `costs` when the user passes `--view costs` or wants the cost-focused compatibility view) and format (`table` by default, `json` when the user asks for machine-readable output or passes `--format json`, or `csv` when the user passes `--format csv`), then run the matching command once:
 
 ```bash
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
@@ -29,7 +29,7 @@ OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/pl
 "$OCTO_ROOT/scripts/helpers/usage-report.sh" --view usage --format json
 ```
 
-For the cost-focused compatibility view (formerly `/octo:costs`), pass `--view costs` (and combine with `--format json` or `--format csv` when requested):
+For the cost-focused compatibility view, pass `--view costs` (and combine with `--format json` or `--format csv` when requested):
 
 ```bash
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"

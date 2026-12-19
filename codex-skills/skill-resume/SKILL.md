@@ -1,6 +1,6 @@
 ---
 name: skill-resume
-description: "Pick up where you left off from a previous session — use after context resets, compaction, or new conversations"
+description: "Restore recorded project context and continue the next step"
 disable-model-invocation: true
 ---
 

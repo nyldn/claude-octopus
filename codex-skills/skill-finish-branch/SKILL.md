@@ -1,6 +1,6 @@
 ---
 name: skill-finish-branch
-description: "Wrap up a branch — run tests, create PR, merge or discard — use when implementation is done"
+description: "Verify a branch and choose how to submit or finish it"
 disable-model-invocation: true
 ---
 

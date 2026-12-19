@@ -1,6 +1,6 @@
 ---
 name: skill-prd
-description: "Write an AI-optimized PRD using multi-AI orchestration — use when scoping a new feature or product"
+description: "Write product requirements with scope and success criteria"
 disable-model-invocation: true
 ---
 

@@ -1,6 +1,6 @@
 ---
 name: skill-agent-topology
-description: "Audit whether a multi-agent setup earns its coordination cost — use before adding an agent, or when a workflow feels slow or agents agree without adding signal"
+description: "Assess whether agent coordination is worth its cost"
 disable-model-invocation: true
 ---
 

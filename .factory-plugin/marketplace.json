@@ -11,7 +11,7 @@
     {
       "name": "claude-octopus",
       "source": "./adapters/factory",
-      "description": "v11.36.2 - Multi-AI orchestration with Double Diamond workflow. 31 personas, 56 commands, 64 skills. Hook-free Droid adapter (portable skills, /octo-* commands, octo-* droids); requires a local Octopus runtime (~/.claude-octopus/plugin, OCTOPUS_PLUGIN_ROOT, or octopus on PATH). Run /octo-setup after install.",
+      "description": "v11.36.2 - Multi-AI orchestration with Double Diamond workflow. 31 personas, 49 commands, 64 skills. Hook-free Droid adapter (portable skills, /octo-* commands, octo-* droids); requires a local Octopus runtime (~/.claude-octopus/plugin, OCTOPUS_PLUGIN_ROOT, or octopus on PATH). Run /octo-setup after install.",
       "version": "11.36.2",
       "author": {
         "name": "nyldn"

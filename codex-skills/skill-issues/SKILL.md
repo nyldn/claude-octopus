@@ -1,6 +1,6 @@
 ---
 name: skill-issues
-description: "Track project blockers, bugs, and gaps across sessions — use when issues pile up or need triage"
+description: "Record project blockers, defects, and gaps for follow-up"
 disable-model-invocation: true
 ---
 

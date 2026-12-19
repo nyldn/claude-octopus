@@ -39,6 +39,16 @@ SCRIPT_DIR="$(CDPATH='' cd -P -- "${_octo_bin_real_dir}/.." && pwd -P)"
 ORCHESTRATE="${SCRIPT_DIR}/scripts/orchestrate.sh"
 
 case "${1:-}" in
+    map|setup|install)
+        if [[ -f "${SCRIPT_DIR}/runtime/cli.mjs" ]] && command -v node >/dev/null 2>&1 &&
+            _octo_version="$(node --version 2>/dev/null)" &&
+            [[ "$_octo_version" =~ ^v([0-9]+)\. ]] && (( 10#${BASH_REMATCH[1]} >= 20 )); then
+            export PLUGIN_DIR="$SCRIPT_DIR"
+            exec node "${SCRIPT_DIR}/runtime/cli.mjs" "$@"
+        fi
+        printf 'octopus %s requires Node.js 20+ and runtime/cli.mjs.\n' "$1" >&2
+        exit 1
+        ;;
     install-state|profile|repair|cache-check|version|state-path|doctor)
         _octo_route_node=false
         case "${OCTOPUS_RUNTIME:-auto}" in
@@ -206,6 +216,9 @@ case "${1:-help}" in
         echo "  profile    Show or set the optional-hook context profile"
         echo "  install-state  Show or record host-scoped install metadata"
         echo "  statusline  Migrate the Octopus statusLine in settings.json (migrate --dry-run|--apply)"
+        echo "  map        Generate a structural repo map for multi-model context (--focus, --diff, --budget)"
+        echo "  setup      Run deterministic onboarding and readiness checks (--check, --apply, --json)"
+        echo "  install    Install or preview Claude Octopus host adapters (--host, --hook-free, --apply)"
         echo "  help      Show this help"
         ;;
     *)

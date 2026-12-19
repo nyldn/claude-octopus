@@ -1,6 +1,6 @@
 ---
 name: skill-tdd
-description: "Build a behavior change with observed red, minimal green, and measured test consolidation"
+description: "Implement a behavior through failing and passing tests"
 disable-model-invocation: true
 ---
 

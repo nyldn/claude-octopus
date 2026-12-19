@@ -1,6 +1,6 @@
 ---
 name: provider-health
-description: "Starter: one-screen provider health summary — availability, auth method, version drift, and cost posture for every seatable provider"
+description: "Starter: one-screen provider health summary"
 disable-model-invocation: true
 ---
 

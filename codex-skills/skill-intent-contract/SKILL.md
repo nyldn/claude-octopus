@@ -1,6 +1,6 @@
 ---
 name: skill-intent-contract
-description: "Use when starting a complex or ambiguous task that risks scope drift"
+description: "Agree on outcomes and boundaries before starting a task"
 disable-model-invocation: true
 ---
 

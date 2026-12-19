@@ -3,29 +3,27 @@
   "minimum_removal_version": "11.36.0",
   "tiers": {
     "core": [
+      "setup",
       "auto",
-      "debug",
-      "define",
-      "deliver",
-      "develop",
-      "discover",
+      "review",
+      "council",
+      "research",
       "embrace",
       "plan",
-      "research",
-      "review",
       "security",
-      "setup"
+      "model-config",
+      "usage"
     ],
     "supported": [
       "brainstorm",
-      "council",
       "debate",
-      "deck",
+      "debug",
+      "define",
+      "deliver",
       "design-ui-ux",
-      "docs",
-      "extract",
+      "develop",
+      "discover",
       "guide",
-      "model-config",
       "prd",
       "prd-score",
       "preflight",
@@ -39,7 +37,10 @@
     ],
     "advanced": [
       "careful",
+      "deck",
       "discipline",
+      "docs",
+      "extract",
       "factory",
       "freeze",
       "guard",
@@ -54,87 +55,72 @@
       "schedule",
       "scheduler",
       "staged-review",
-      "unfreeze",
-      "usage"
+      "unfreeze"
     ],
-    "deprecated": [
-      "budget-mode",
-      "costs",
-      "dev",
-      "ladder",
-      "octo",
-      "premium-mode",
-      "standard-mode"
-    ]
+    "deprecated": []
   },
-  "entries": [
-    {
-      "command": "budget-mode",
+  "entries": [],
+  "removed_in_v12": {
+    "budget-mode": {
       "destination": "model-config",
       "replacement": "/octo:model-config cost-mode budget",
       "arguments": {
         "cost_mode": "budget"
       },
       "deprecated_in": "10.0.0",
-      "removal_version": "11.36.0"
+      "removed_in": "12.0.0"
     },
-    {
-      "command": "standard-mode",
+    "standard-mode": {
       "destination": "model-config",
       "replacement": "/octo:model-config cost-mode standard",
       "arguments": {
         "cost_mode": "standard"
       },
       "deprecated_in": "10.0.0",
-      "removal_version": "11.36.0"
+      "removed_in": "12.0.0"
     },
-    {
-      "command": "premium-mode",
+    "premium-mode": {
       "destination": "model-config",
       "replacement": "/octo:model-config cost-mode premium",
       "arguments": {
         "cost_mode": "premium"
       },
       "deprecated_in": "10.0.0",
-      "removal_version": "11.36.0"
+      "removed_in": "12.0.0"
     },
-    {
-      "command": "octo",
+    "octo": {
       "destination": "auto",
       "replacement": "/octo:auto",
       "arguments": {},
       "deprecated_in": "10.0.0",
-      "removal_version": "11.36.0"
+      "removed_in": "12.0.0"
     },
-    {
-      "command": "costs",
+    "costs": {
       "destination": "usage",
       "replacement": "/octo:usage --view costs",
       "arguments": {
         "view": "costs"
       },
       "deprecated_in": "10.0.0",
-      "removal_version": "11.36.0"
+      "removed_in": "12.0.0"
     },
-    {
-      "command": "ladder",
+    "ladder": {
       "destination": "refine",
       "replacement": "/octo:refine",
       "arguments": {},
       "deprecated_in": "11.34.0",
-      "removal_version": "11.36.0"
+      "removed_in": "12.0.0"
     },
-    {
-      "command": "dev",
+    "dev": {
       "destination": "km",
       "replacement": "/octo:km off",
       "arguments": {
         "mode": "off"
       },
       "deprecated_in": "11.34.0",
-      "removal_version": "11.36.0"
+      "removed_in": "12.0.0"
     }
-  ],
+  },
   "aliases": {
     "configure": {
       "target": "setup",

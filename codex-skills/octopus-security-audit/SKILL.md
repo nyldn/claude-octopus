@@ -1,6 +1,6 @@
 ---
 name: octopus-security-audit
-description: "OWASP compliance, vulnerability scanning, and adversarial red team testing — use for security reviews"
+description: "Review code for vulnerabilities and security weaknesses"
 disable-model-invocation: true
 ---
 

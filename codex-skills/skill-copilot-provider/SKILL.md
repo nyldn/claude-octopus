@@ -1,6 +1,6 @@
 ---
 name: skill-copilot-provider
-description: "GitHub Copilot CLI as optional zero-cost provider via copilot -p programmatic mode"
+description: "Use an available GitHub Copilot CLI as an external provider"
 disable-model-invocation: true
 ---
 

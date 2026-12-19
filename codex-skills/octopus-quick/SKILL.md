@@ -1,6 +1,6 @@
 ---
 name: octopus-quick
-description: "Quick execution for ad-hoc tasks without full workflow overhead — use for small, self-contained requests"
+description: "Complete a small task without the full phase workflow"
 disable-model-invocation: true
 ---
 

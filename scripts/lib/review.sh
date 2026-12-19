@@ -4,6 +4,8 @@ source "${_agent_spec_lib_dir}/agent-spec.sh" 2>/dev/null || true
 source "${_agent_spec_lib_dir}/provider-allowlist.sh" 2>/dev/null || true
 source "${_agent_spec_lib_dir}/pid-ledger.sh" 2>/dev/null || true
 source "${_agent_spec_lib_dir}/secure.sh" 2>/dev/null || true
+source "${_agent_spec_lib_dir}/consensus.sh" 2>/dev/null || true
+source "${_agent_spec_lib_dir}/repo-map.sh" 2>/dev/null || true
 source "${_agent_spec_lib_dir}/result-file.sh"
 # Claude Octopus — Code Review Pipeline
 # Extracted from orchestrate.sh
@@ -2142,6 +2144,14 @@ ${fenced_review_rules}"
         graphify_context=$(octo_graphify_context_for_prompt "$graphify_root" 12000 2>/dev/null || true)
     fi
 
+    # Optional structural repo map (disable with OCTOPUS_REPO_MAP=0).
+    local repo_map_context=""
+    if declare -F octo_repo_map_context_for_prompt >/dev/null 2>&1; then
+        local repo_map_root
+        repo_map_root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+        repo_map_context=$(octo_repo_map_context_for_prompt "$repo_map_root" "${OCTOPUS_REPO_MAP_BUDGET:-1200}" "" "1" 2>/dev/null || true)
+    fi
+
     # ── Collect diff ─────────────────────────────────────────────────────────
     local diff_content=""
     diff_content=$(review_collect_diff "$target")
@@ -2285,6 +2295,7 @@ ${review_context}
 ${review_contract_context}
 ${review_history_context}
 ${graphify_context}
+${repo_map_context}
 
 Focus areas for this review: ${focus}
 Provenance: ${provenance}
@@ -3061,6 +3072,19 @@ render_terminal_report() {
     done
 }
 
+# review_consensus_summary_json: compute formal consensus metrics for review runs
+review_consensus_summary_json() {
+    local agreeing="${1:-0}"
+    local total="${2:-0}"
+    local max_confidence="${3:-0}"
+    local threshold_pct="${4:-${OCTOPUS_CONSENSUS_THRESHOLD_PCT:-75}}"
+    if declare -F octo_consensus_format_json >/dev/null 2>&1; then
+        octo_consensus_format_json "$agreeing" "$total" "$max_confidence" "$threshold_pct"
+    else
+        printf '{"agreeing":0,"total":0,"agreement_ratio":0.0000,"consensus_level":"unverified","max_confidence":0.0000,"consensus_score":0.0000,"threshold_pct":75,"gate_passed":false}\n'
+    fi
+}
+
 # render_review_summary: short markdown summary for PR-level comment
 render_review_summary() {
     local findings_file="$1"
@@ -3084,6 +3108,13 @@ render_review_summary() {
     echo "| Nit | $nit_count |"
     echo "| Pre-existing | $preexisting_count |"
     echo ""
+    local consensus_level agreement_ratio
+    consensus_level=$(printf '%s' "$findings_json" | jq -r '.consensus.consensus_level // empty' 2>/dev/null || true)
+    agreement_ratio=$(printf '%s' "$findings_json" | jq -r '.consensus.agreement_ratio // empty' 2>/dev/null || true)
+    if [[ -n "$consensus_level" && -n "$agreement_ratio" ]]; then
+        echo "Consensus: \`${consensus_level}\` (agreement_ratio=${agreement_ratio})"
+        echo ""
+    fi
     review_render_debate_exclusions "$findings_json"
     echo "_Reviewed by Codex + Antigravity + Claude + Perplexity fleet_"
     echo "_See inline comments for details_"

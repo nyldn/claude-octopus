@@ -1,6 +1,6 @@
 ---
 name: skill-design-lineage
-description: "Persist design documents with branch tracking, revision chains, and cross-session discovery"
+description: "Track design revisions and the decisions behind them"
 disable-model-invocation: true
 ---
 

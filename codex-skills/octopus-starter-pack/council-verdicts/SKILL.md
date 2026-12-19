@@ -1,6 +1,6 @@
 ---
 name: council-verdicts
-description: "Starter: interpret a council run's verdict artifacts — quorum, dissent, cross-lab validity, and what to do next"
+description: "Starter: interpret a council run's verdict artifacts"
 disable-model-invocation: true
 ---
 

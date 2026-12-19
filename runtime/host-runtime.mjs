@@ -52,6 +52,9 @@ const windowsRuntimeFiles = [
   'plugin-root.mjs',
   'process-runner.mjs',
   'provider-detect.mjs',
+  'setup.mjs',
+  'install.mjs',
+  'lib/map.mjs',
   'hooks/guard.mjs',
 ];
 

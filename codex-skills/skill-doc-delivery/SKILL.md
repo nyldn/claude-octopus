@@ -1,6 +1,6 @@
 ---
 name: skill-doc-delivery
-description: "Convert markdown to DOCX, PPTX, XLSX, PDF office documents — use when you need exportable deliverables"
+description: "Export written content to Office documents or PDF"
 disable-model-invocation: true
 ---
 

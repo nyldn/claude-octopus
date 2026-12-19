@@ -1,6 +1,6 @@
 ---
 name: skill-factory
-description: "Run a full build-and-ship pipeline from a spec — use for hands-off project generation"
+description: "Build from a specification with validation and retry gates"
 disable-model-invocation: true
 ---
 

@@ -1,6 +1,6 @@
 ---
 name: octopus-ui-ux-design
-description: "Design UI/UX systems with style guides, palettes, typography, and component specs for new interfaces"
+description: "Create a UI design direction, tokens, and component guidance"
 disable-model-invocation: true
 ---
 

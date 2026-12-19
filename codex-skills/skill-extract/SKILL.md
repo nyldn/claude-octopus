@@ -1,6 +1,6 @@
 ---
 name: skill-extract
-description: "Reverse-engineer design systems, tokens, and components from live products or screenshots"
+description: "Recover design tokens and patterns from an existing product"
 disable-model-invocation: true
 ---
 

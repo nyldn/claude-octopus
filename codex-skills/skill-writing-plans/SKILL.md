@@ -1,6 +1,6 @@
 ---
 name: skill-writing-plans
-description: "Create zero-context implementation plans with bite-sized tasks — use for multi-step feature planning"
+description: "Write an implementation plan another session can follow"
 disable-model-invocation: true
 ---
 

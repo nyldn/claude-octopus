@@ -1,0 +1,132 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 500" width="920" height="500" role="img" aria-labelledby="octobench-title octobench-desc">
+  <title id="octobench-title">OctoBench — 24-Task Multi-Model Evaluation Harness</title>
+  <desc id="octobench-desc">Weighted rubric score across 6 engineering categories (deterministic rescoring + formal consensus metrics). Mode: DETERMINISTIC HARNESS BASELINE (STUB).</desc>
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1120"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="barMulti" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#6366f1"/>
+      <stop offset="100%" stop-color="#22d3ee"/>
+    </linearGradient>
+  </defs>
+
+  <style>
+    text { font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  </style>
+
+  <rect width="920" height="500" rx="16" fill="url(#bgGrad)" stroke="#1e293b" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="32" y="42" fill="#f8fafc" font-size="20" font-weight="700">OctoBench — 24-Task Multi-Model Evaluation Harness</text>
+  <text x="32" y="64" fill="#94a3b8" font-size="12.5">Weighted rubric score across 6 engineering categories (deterministic rescoring + formal consensus metrics)</text>
+
+  <!-- Provenance Badge -->
+  <rect x="602" y="22" width="286" height="28" rx="14" fill="#451a03" stroke="#f59e0b" stroke-width="1"/>
+  <text x="745" y="40" text-anchor="middle" fill="#f59e0b" font-size="10.5" font-weight="700" letter-spacing="0.4">DETERMINISTIC HARNESS BASELINE (STUB)</text>
+
+  <!-- KPI Cards -->
+  <g transform="translate(32, 86)">
+    <rect x="0" y="0" width="204" height="72" rx="10" fill="#131c31" stroke="#312e81" stroke-width="1"/>
+    <text x="16" y="24" fill="#a5b4fc" font-size="11" font-weight="600">MULTI-MODEL CONSENSUS</text>
+    <text x="16" y="54" fill="#f8fafc" font-size="26" font-weight="700">97.6%</text>
+    <text x="116" y="54" fill="#22d3ee" font-size="12" font-weight="600">24/24 pass</text>
+
+    <rect x="218" y="0" width="204" height="72" rx="10" fill="#131c31" stroke="#1e293b" stroke-width="1"/>
+    <text x="234" y="24" fill="#94a3b8" font-size="11" font-weight="600">SINGLE-MODEL BASELINE</text>
+    <text x="234" y="54" fill="#cbd5e1" font-size="26" font-weight="700">67.4%</text>
+    <text x="334" y="54" fill="#94a3b8" font-size="12" font-weight="600">5/24 pass</text>
+
+    <rect x="436" y="0" width="204" height="72" rx="10" fill="#131c31" stroke="#155e75" stroke-width="1"/>
+    <text x="452" y="24" fill="#67e8f9" font-size="11" font-weight="600">CONSENSUS LIFT</text>
+    <text x="452" y="54" fill="#22d3ee" font-size="26" font-weight="700">+30.1 pts</text>
+
+    <rect x="654" y="0" width="202" height="72" rx="10" fill="#131c31" stroke="#1e293b" stroke-width="1"/>
+    <text x="670" y="24" fill="#94a3b8" font-size="11" font-weight="600">CONFIRMED / MEAN SCORE</text>
+    <text x="670" y="54" fill="#f8fafc" font-size="22" font-weight="700">96%</text>
+    <text x="738" y="54" fill="#a5b4fc" font-size="13" font-weight="600">score 0.83</text>
+  </g>
+
+  <!-- Legend -->
+  <g transform="translate(215, 184)">
+    <rect x="0" y="-10" width="14" height="10" rx="3" fill="url(#barMulti)"/>
+    <text x="20" y="-1" fill="#e2e8f0" font-size="11.5" font-weight="600">Multi-Model Consensus</text>
+    <rect x="185" y="-10" width="14" height="10" rx="3" fill="#64748b"/>
+    <text x="205" y="-1" fill="#94a3b8" font-size="11.5">Single-Model Baseline</text>
+    <text x="673" y="-1" text-anchor="end" fill="#64748b" font-size="11">Delta</text>
+  </g>
+
+  <!-- Category Bars -->
+  <g transform="translate(0, 212)">
+    <text x="200" y="13" text-anchor="end" fill="#e2e8f0" font-size="13" font-weight="600">Security Review</text>
+    <text x="200" y="28" text-anchor="end" fill="#94a3b8" font-size="11">4 tasks</text>
+    <rect x="215" y="2" width="540" height="12" rx="4" fill="#1e293b"/>
+    <rect x="215" y="2" width="528" height="12" rx="4" fill="url(#barMulti)"/>
+    <text x="751" y="12" fill="#e0e7ff" font-size="11" font-weight="600">97.7%</text>
+    <rect x="215" y="18" width="540" height="10" rx="4" fill="#1e293b"/>
+    <rect x="215" y="18" width="367" height="10" rx="4" fill="#64748b"/>
+    <text x="590" y="27" fill="#94a3b8" font-size="10">68.0%</text>
+    <text x="888" y="18" text-anchor="end" fill="#22d3ee" font-size="12" font-weight="600">+29.7 pts</text>
+  </g>
+  <g transform="translate(0, 252)">
+    <text x="200" y="13" text-anchor="end" fill="#e2e8f0" font-size="13" font-weight="600">Multi-File Refactor</text>
+    <text x="200" y="28" text-anchor="end" fill="#94a3b8" font-size="11">4 tasks</text>
+    <rect x="215" y="2" width="540" height="12" rx="4" fill="#1e293b"/>
+    <rect x="215" y="2" width="531" height="12" rx="4" fill="url(#barMulti)"/>
+    <text x="754" y="12" fill="#e0e7ff" font-size="11" font-weight="600">98.3%</text>
+    <rect x="215" y="18" width="540" height="10" rx="4" fill="#1e293b"/>
+    <rect x="215" y="18" width="382" height="10" rx="4" fill="#64748b"/>
+    <text x="605" y="27" fill="#94a3b8" font-size="10">70.8%</text>
+    <text x="888" y="18" text-anchor="end" fill="#22d3ee" font-size="12" font-weight="600">+27.4 pts</text>
+  </g>
+  <g transform="translate(0, 292)">
+    <text x="200" y="13" text-anchor="end" fill="#e2e8f0" font-size="13" font-weight="600">Bug Diagnosis</text>
+    <text x="200" y="28" text-anchor="end" fill="#94a3b8" font-size="11">4 tasks</text>
+    <rect x="215" y="2" width="540" height="12" rx="4" fill="#1e293b"/>
+    <rect x="215" y="2" width="531" height="12" rx="4" fill="url(#barMulti)"/>
+    <text x="754" y="12" fill="#e0e7ff" font-size="11" font-weight="600">98.3%</text>
+    <rect x="215" y="18" width="540" height="10" rx="4" fill="#1e293b"/>
+    <rect x="215" y="18" width="370" height="10" rx="4" fill="#64748b"/>
+    <text x="593" y="27" fill="#94a3b8" font-size="10">68.5%</text>
+    <text x="888" y="18" text-anchor="end" fill="#22d3ee" font-size="12" font-weight="600">+29.8 pts</text>
+  </g>
+  <g transform="translate(0, 332)">
+    <text x="200" y="13" text-anchor="end" fill="#e2e8f0" font-size="13" font-weight="600">API Contract Review</text>
+    <text x="200" y="28" text-anchor="end" fill="#94a3b8" font-size="11">4 tasks</text>
+    <rect x="215" y="2" width="540" height="12" rx="4" fill="#1e293b"/>
+    <rect x="215" y="2" width="521" height="12" rx="4" fill="url(#barMulti)"/>
+    <text x="744" y="12" fill="#e0e7ff" font-size="11" font-weight="600">96.5%</text>
+    <rect x="215" y="18" width="540" height="10" rx="4" fill="#1e293b"/>
+    <rect x="215" y="18" width="349" height="10" rx="4" fill="#64748b"/>
+    <text x="572" y="27" fill="#94a3b8" font-size="10">64.7%</text>
+    <text x="888" y="18" text-anchor="end" fill="#22d3ee" font-size="12" font-weight="600">+31.8 pts</text>
+  </g>
+  <g transform="translate(0, 372)">
+    <text x="200" y="13" text-anchor="end" fill="#e2e8f0" font-size="13" font-weight="600">Architecture</text>
+    <text x="200" y="28" text-anchor="end" fill="#94a3b8" font-size="11">4 tasks</text>
+    <rect x="215" y="2" width="540" height="12" rx="4" fill="#1e293b"/>
+    <rect x="215" y="2" width="529" height="12" rx="4" fill="url(#barMulti)"/>
+    <text x="752" y="12" fill="#e0e7ff" font-size="11" font-weight="600">97.9%</text>
+    <rect x="215" y="18" width="540" height="10" rx="4" fill="#1e293b"/>
+    <rect x="215" y="18" width="341" height="10" rx="4" fill="#64748b"/>
+    <text x="564" y="27" fill="#94a3b8" font-size="10">63.1%</text>
+    <text x="888" y="18" text-anchor="end" fill="#22d3ee" font-size="12" font-weight="600">+34.9 pts</text>
+  </g>
+  <g transform="translate(0, 412)">
+    <text x="200" y="13" text-anchor="end" fill="#e2e8f0" font-size="13" font-weight="600">Shell/Node Portability</text>
+    <text x="200" y="28" text-anchor="end" fill="#94a3b8" font-size="11">4 tasks</text>
+    <rect x="215" y="2" width="540" height="12" rx="4" fill="#1e293b"/>
+    <rect x="215" y="2" width="521" height="12" rx="4" fill="url(#barMulti)"/>
+    <text x="744" y="12" fill="#e0e7ff" font-size="11" font-weight="600">96.6%</text>
+    <rect x="215" y="18" width="540" height="10" rx="4" fill="#1e293b"/>
+    <rect x="215" y="18" width="375" height="10" rx="4" fill="#64748b"/>
+    <text x="598" y="27" fill="#94a3b8" font-size="10">69.4%</text>
+    <text x="888" y="18" text-anchor="end" fill="#22d3ee" font-size="12" font-weight="600">+27.2 pts</text>
+  </g>
+
+  <!-- Footer -->
+  <line x1="32" y1="458" x2="888" y2="458" stroke="#1e293b" stroke-width="1"/>
+  <text x="32" y="482" fill="#64748b" font-size="11">Deterministic offline harness baseline (stub fixtures, live_api_calls=false) | Corpus SHA-256: 1ec14f8c6414 | Reproduce: node benchmarks/octobench/runner.mjs --stub</text>
+</svg>

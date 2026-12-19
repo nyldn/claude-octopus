@@ -1,6 +1,6 @@
 ---
 name: skill-prototype
-description: "Prototype one risky assumption within a fixed budget, then keep or discard the result"
+description: "Test one risky assumption within an agreed budget"
 disable-model-invocation: true
 ---
 

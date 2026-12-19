@@ -17,6 +17,14 @@ const PROVIDER_ID = /^[A-Za-z0-9._-]{1,64}$/;
 const TERMINAL_STATES = new Set(['completed', 'failed', 'cancelled', 'timeout']);
 const RUNNING_STATUSES = new Set(['in_progress', 'active', 'running', 'started']);
 const DONE_PHASES = new Set(['complete', 'completed', 'finished', 'done']);
+const CONSENSUS_LEVELS = new Set(['confirmed', 'needs-verification', 'unverified']);
+const CONSENSUS_SUMMARY_PATHS = [
+    'run-summary.json',
+    'summary.json',
+    'state/run-summary.json',
+    'state/summary.json',
+    'session.json',
+];
 const TRUTHY = new Set(['1', 'true', 'on', 'yes']);
 const STATUS_RANK = { available: 1, unknown: 1, unavailable: 2, degraded: 3, quota_exhausted: 4 };
 
@@ -1266,6 +1274,42 @@ function readProviders(dirs, env, now, usageRecords) {
 }
 
 /**
+ * Extract bounded consensus metadata (consensus_level, agreement_ratio, consensus_score)
+ * from cached run summary JSON files when present. Returns null when absent or invalid.
+ * @param {string[]} dirs
+ * @returns {{ consensus_level: string | null, agreement_ratio: number | null, consensus_score: number | null, source: string } | null}
+ */
+export function readConsensus(dirs) {
+    /** @param {unknown} v */
+    const unitNumber = (v) => {
+        if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 1) return null;
+        return Math.round(v * 10000) / 10000;
+    };
+    for (const dir of dirs) {
+        for (const relPath of CONSENSUS_SUMMARY_PATHS) {
+            const doc = parseObject(readStateFile(dir, relPath));
+            if (!doc) continue;
+            const node = doc.consensus && typeof doc.consensus === 'object' && !Array.isArray(doc.consensus)
+                ? /** @type {Record<string, unknown>} */ (doc.consensus)
+                : doc;
+            const rawLevel = str(node.consensus_level);
+            const consensus_level = rawLevel && CONSENSUS_LEVELS.has(rawLevel) ? rawLevel : null;
+            const agreement_ratio = unitNumber(node.agreement_ratio);
+            const consensus_score = unitNumber(node.consensus_score);
+            if (consensus_level !== null || agreement_ratio !== null) {
+                return {
+                    consensus_level,
+                    agreement_ratio,
+                    consensus_score,
+                    source: relPath,
+                };
+            }
+        }
+    }
+    return null;
+}
+
+/**
  * Collect band state from local caches only.
  * @param {CollectOptions} [options]
  */
@@ -1291,6 +1335,7 @@ export function collectBandState(options = {}) {
     const byProvider = Object.fromEntries([...(chosen?.totals.byProvider ?? [])]
         .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
         .map(([id, row]) => [id, { ...row, cost_usd: money(row.cost_usd) }]));
+    const consensus = readConsensus(dirs);
 
     return {
         schema_version: 1,
@@ -1310,6 +1355,7 @@ export function collectBandState(options = {}) {
         },
         providers: readProviders(dirs, env, now, usageLog?.records ?? []),
         actions: ACTIONS.map(action => ({ ...action })),
+        ...(consensus ? { consensus } : {}),
     };
 }
 
@@ -1382,8 +1428,17 @@ export function formatSummary(state) {
     const providers = state.providers.length
         ? state.providers.map(p => `${p.id}:${p.status}`).join(' ')
         : 'none cached';
+    let consensusPart = '';
+    if (state.consensus) {
+        const level = state.consensus.consensus_level;
+        const ratio = state.consensus.agreement_ratio;
+        const pct = typeof ratio === 'number' ? `${Math.round(ratio * 100)}%` : null;
+        if (level && pct) consensusPart = ` | consensus ${level} (${pct})`;
+        else if (level) consensusPart = ` | consensus ${level}`;
+        else if (pct) consensusPart = ` | consensus ${pct}`;
+    }
     // Cache text such as a phase name must not break the one-line contract.
-    return `octopus: ${workflow} | spend ${spend} | providers ${providers}`
+    return `octopus: ${workflow} | spend ${spend} | providers ${providers}${consensusPart}`
         .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ');
 }
 

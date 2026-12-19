@@ -1,6 +1,6 @@
 ---
 name: skill-verify
-description: "Use when a nontrivial change needs end-to-end verification before committing or shipping"
+description: "Verify changed behavior with tests and execution evidence"
 disable-model-invocation: true
 ---
 

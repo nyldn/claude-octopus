@@ -15,7 +15,7 @@
         "source": "url",
         "url": "https://github.com/nyldn/claude-octopus.git"
       },
-      "description": "v11.36.2 - Security hardening across scheduler confinement, cross-provider credential isolation, prompt fencing, and hot-path guard/boot/cache/cost optimization. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
+      "description": "v11.36.2 - Security hardening across scheduler confinement, cross-provider credential isolation, prompt fencing, and hot-path guard/boot/cache/cost optimization. 31 personas, 49 commands, 64 skills. Run /octo:setup.",
       "version": "11.36.2",
       "author": {
         "name": "nyldn",

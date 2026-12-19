@@ -1,6 +1,6 @@
 ---
 name: skill-iterative-loop
-description: "Run tasks in a loop until goals are met — use for iterative refinement, polling, or convergence"
+description: "Repeat implementation and checks toward a defined goal"
 disable-model-invocation: true
 ---
 

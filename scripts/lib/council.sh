@@ -18,6 +18,8 @@ source "${_council_registry_dir}/agent-spec.sh" 2>/dev/null || true
 source "${_council_registry_dir}/provider-registry.sh" 2>/dev/null || true
 source "${_council_registry_dir}/provider-policy.sh" 2>/dev/null || true
 source "${_council_registry_dir}/session-id.sh" 2>/dev/null || true
+source "${_council_registry_dir}/consensus.sh" 2>/dev/null || true
+source "${_council_registry_dir}/repo-map.sh" 2>/dev/null || true
 _COUNCIL_DEFAULTS_INITIALIZED=false
 _COUNCIL_DEFAULTS_VALIDATED_RAW=""
 COUNCIL_PROVIDER_POLICY_VALID="true"
@@ -1618,6 +1620,16 @@ council_prompt_phase_context() {
     esac
 }
 
+council_prompt_repo_map_context() {
+    [[ "${OCTOPUS_COUNCIL_REPO_MAP:-0}" == "1" ]] || return 0
+    declare -F octo_repo_map_context_for_prompt >/dev/null 2>&1 || return 0
+    local repo_root map_text
+    repo_root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+    map_text=$(octo_repo_map_context_for_prompt "$repo_root" "${OCTOPUS_REPO_MAP_BUDGET:-1200}" "" "1" 2>/dev/null || true)
+    [[ -n "$map_text" ]] || return 0
+    printf '\n%s\n' "$map_text"
+}
+
 council_prompt_for_member() {
     local persona="$1"
     local phase="$2"
@@ -1648,6 +1660,7 @@ EOF
 
     council_prompt_research_context
     council_prompt_context_files
+    council_prompt_repo_map_context
     council_prompt_phase_context "$persona" "$phase"
 
     if [[ "$phase" == "chair-synthesis" ]]; then
@@ -6433,8 +6446,19 @@ council_write_summary_json() {
     usage_json="$(council_usage_summary_json)"
     [[ -n "$usage_json" ]] || usage_json=null
 
+    local consensus_json="null"
+    if declare -F octo_consensus_format_json >/dev/null 2>&1; then
+        consensus_json="$(octo_consensus_format_json \
+            "${COUNCIL_DISTINCT_APPROVING_MODEL_FAMILIES:-0}" \
+            "${received_non_chair:-0}" \
+            "1.0" \
+            "${OCTOPUS_CONSENSUS_THRESHOLD_PCT:-75}" 2>/dev/null || printf 'null')"
+        [[ -n "$consensus_json" ]] || consensus_json="null"
+    fi
+
     jq -n \
         --argjson usage "$usage_json" \
+        --argjson consensus "$consensus_json" \
         --arg run_id "$COUNCIL_RUN_ID" \
         --arg session_id "${COUNCIL_SESSION_ID:-}" \
         --arg artifact_digest "${COUNCIL_ARTIFACT_DIGEST:-}" \
@@ -6556,6 +6580,7 @@ council_write_summary_json() {
             grounded_approve_required: ($grounded_approve_required == "1"),
             met: ($quorum_met == "true")
           },
+          consensus: $consensus,
           providers: $providers,
           execution: {
             mode: $execution_mode,

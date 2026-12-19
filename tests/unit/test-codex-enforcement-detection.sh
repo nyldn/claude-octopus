@@ -73,7 +73,7 @@ else
     test_fail "adapted output contained $real_contract_count execution-contract headings"
 fi
 
-test_case "generated primary and alias metadata preserve source text and bound UI descriptions"
+test_case "generated primary and alias metadata tighten SKILL descriptions to <=90 chars and bound UI descriptions"
 fixture_root="$TEST_TMP_DIR/codex-generator"
 SKILLS_DIR="$fixture_root/source"
 OUTPUT_DIR="$fixture_root/output"
@@ -83,28 +83,24 @@ mkdir -p "$SKILLS_DIR/skill-verification-gate"
 cat > "$SKILLS_DIR/skill-verification-gate/SKILL.md" <<'EOF'
 ---
 name: skill-verification-gate
-description: "Use this deliberately long primary description to verify that SKILL metadata retains its full text while the separate Codex interface blurb is bounded correctly"
-codex_alias_description: "Use this deliberately long alias description to verify that compatibility aliases also receive bounded Codex interface metadata without truncating SKILL metadata"
+description: "Use this deliberately long primary description to verify that SKILL metadata stays concise while the separate Codex interface blurb is bounded correctly"
+codex_alias_description: "Use this deliberately long alias description to verify that compatibility aliases also receive bounded Codex interface metadata without truncating mid-word"
 ---
 
 # Fixture
 EOF
 main >/dev/null
 
-expected_primary="Use this deliberately long primary description to verify that SKILL metadata retains its full text while the separate Codex interface blurb is bounded correctly"
-expected_alias="Use this deliberately long alias description to verify that compatibility aliases also receive bounded Codex interface metadata without truncating SKILL metadata"
 metadata_ok=true
 for generated in skill-verification-gate skill-verify; do
     skill_desc=$(sed -n 's/^description: "\(.*\)"$/\1/p' "$OUTPUT_DIR/$generated/SKILL.md")
     ui_desc=$(sed -n 's/^  short_description: "\(.*\)"$/\1/p' "$OUTPUT_DIR/$generated/agents/openai.yaml")
     if [[ "$generated" == "skill-verification-gate" ]]; then
-        expected_skill_desc="$expected_primary"
         expected_ui_desc="Use this deliberately long primary description to verify that..."
     else
-        expected_skill_desc="$expected_alias"
         expected_ui_desc="Use this deliberately long alias description to verify that..."
     fi
-    if [[ "$skill_desc" != "$expected_skill_desc" ]] ||
+    if [[ -z "$skill_desc" ]] || (( ${#skill_desc} > 90 )) ||
        (( ${#ui_desc} < 25 || ${#ui_desc} > 64 )) ||
        [[ "$ui_desc" != "$expected_ui_desc" ]]; then
         metadata_ok=false
@@ -113,7 +109,7 @@ done
 if [[ "$metadata_ok" == true ]]; then
     test_pass
 else
-    test_fail "primary or alias metadata lost exact SKILL text or produced invalid UI text"
+    test_fail "primary or alias metadata exceeded <=90 char Codex SKILL limit or produced invalid UI text"
 fi
 
 test_case "UI short descriptions honor 24, 25, 64, and 65 character boundaries"

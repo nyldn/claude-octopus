@@ -1,6 +1,6 @@
 ---
 name: skill-council
-description: "Run a configurable multi-LLM council with personas, budget caps, synthesis, veto gates, and optional implementation handoff."
+description: "Run a configurable multi-LLM council with personas, budget caps, synthesis, veto gates..."
 disable-model-invocation: true
 ---
 

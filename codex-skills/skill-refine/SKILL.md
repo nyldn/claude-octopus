@@ -1,6 +1,6 @@
 ---
 name: skill-refine
-description: "Score and improve an artifact with a frozen rubric, independent models, implemented edits, and bounded rescoring"
+description: "Score and improve an artifact with a frozen rubric, independent models, implemented..."
 disable-model-invocation: true
 ---
 

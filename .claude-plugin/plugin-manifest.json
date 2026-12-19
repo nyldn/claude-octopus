@@ -23,7 +23,7 @@
   },
   "components": {
     "commands": {
-      "count": 56,
+      "count": 49,
       "highlights": [
         "/octo:embrace",
         "/octo:discover",

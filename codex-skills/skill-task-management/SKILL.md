@@ -1,6 +1,6 @@
 ---
 name: skill-task-management
-description: "Manage tasks with Claude Code native tools — use to track TODOs, delegate work, and monitor progress"
+description: "Track tasks and dependencies using available host tools"
 disable-model-invocation: true
 ---
 
