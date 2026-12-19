@@ -313,6 +313,159 @@ class Artifacts(unittest.TestCase):
             self.assertEqual(result.stdout, '')
             self.assertEqual(result.stderr, '')
 
+    def test_quote_aware_assignment_redaction_and_certification(self):
+        spec = importlib.util.spec_from_file_location('artifact_safety_mod', SAFETY)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        # Multiple assignments on one line: a leading placeholder must NOT exempt a subsequent secret.
+        multi = 'TOKEN="[REDACTED]" PASSWORD="real-secret-value"'
+        self.assertFalse(mod.certify(multi))
+        redacted_multi = mod.redact_assignments(multi)
+        self.assertIn('TOKEN="[REDACTED]"', redacted_multi)
+        self.assertNotIn('real-secret-value', redacted_multi)
+        self.assertTrue(mod.certify(redacted_multi))
+
+        # Concatenated suffixes after a quoted placeholder must fail certify and be fully redacted.
+        for concat in (
+            "TOKEN='[REDACTED]'private-suffix",
+            'TOKEN="[REDACTED]"private-suffix',
+            'TOKEN="[REDACTED]""real-secret-value"',
+            'TOKEN="[REDACTED]" + "real-secret-value"',
+            'TOKEN="[REDACTED]" "real-secret-value"',
+            '{"TOKEN": "[REDACTED]", "PASSWORD": "real-secret-value"}',
+        ):
+            with self.subTest(concat=concat):
+                self.assertFalse(mod.certify(concat))
+                redacted = mod.redact_assignments(concat)
+                self.assertNotIn('private-suffix', redacted)
+                self.assertNotIn('real-secret-value', redacted)
+                self.assertTrue(mod.certify(redacted), redacted)
+
+        # Lone placeholders and multi-placeholder lines must remain intact and certified.
+        for safe in (
+            'TOKEN="[REDACTED]"',
+            "TOKEN='[REDACTED]' # comment",
+            'TOKEN="[REDACTED]" PASSWORD="[REDACTED]"',
+            '{"TOKEN": "[REDACTED]", "PASSWORD": "[REDACTED]"}',
+            '{"PASSWORD": "[REDACTED]", "ok": 1}',
+            'API_KEY=${API_KEY}',
+        ):
+            with self.subTest(safe=safe):
+                self.assertTrue(mod.certify(safe))
+                self.assertEqual(mod.redact_assignments(safe), safe)
+
+        # Thread 5: JSON whitespace (including newlines) around ':' must still be detected,
+        # while empty-value handling stays fail-closed.
+        for json_nl in (
+            '{"PASSWORD"\n: "inert-secret-value"}',
+            '{"PASSWORD":\n "inert-secret-value"}',
+            '{"PASSWORD"\n:\n "inert-secret-value", "ok": 1}',
+        ):
+            with self.subTest(json_nl=json_nl):
+                self.assertFalse(mod.certify(json_nl))
+                redacted = mod.redact_assignments(json_nl)
+                self.assertNotIn('inert-secret-value', redacted)
+                self.assertTrue(mod.certify(redacted), redacted)
+        for empty_fail_closed in ('{"PASSWORD":\n}', 'API_KEY=\n[REDACTED]', 'PASSWORD:\n[REDACTED]'):
+            with self.subTest(empty_fail_closed=empty_fail_closed):
+                self.assertFalse(mod.certify(empty_fail_closed))
+
+        # Unquoted shell '=' assignments must NOT truncate at commas, braces, or brackets,
+        # while JSON ':' separators (',' / '}' / ']') remain intact.
+        for shell_val in (
+            'PASSWORD=prefix,private-suffix',
+            'PASSWORD=[REDACTED],private-suffix',
+            'PASSWORD=example}private-suffix',
+            'PASSWORD=[REDACTED]]private-suffix',
+        ):
+            with self.subTest(shell_val=shell_val):
+                self.assertFalse(mod.certify(shell_val))
+                redacted = mod.redact_assignments(shell_val)
+                self.assertEqual(redacted, 'PASSWORD=[REDACTED]')
+                self.assertTrue(mod.certify(redacted))
+
+        # Incomplete multi-line quoted values must remain unsafe (fail-closed) after redaction.
+        multiline_unclosed = 'PASSWORD="prefix\nprivate-suffix"'
+        self.assertFalse(mod.certify(multiline_unclosed))
+        redacted_unclosed = mod.redact_assignments(multiline_unclosed)
+        self.assertFalse(mod.certify(redacted_unclosed))
+
+        # Nested JSON containers in credential fields must be redacted in full (not split at nested commas).
+        nested_json = '{"PASSWORD":{"dev":"first-inert","prod":"second-inert"},"ok":1}'
+        self.assertFalse(mod.certify(nested_json))
+        redacted_nested = mod.redact_assignments(nested_json)
+        self.assertEqual(redacted_nested, '{"PASSWORD":[REDACTED],"ok":1}')
+        self.assertTrue(mod.certify(redacted_nested))
+
+        # Escaped shell delimiters must stay part of the value; trailing backslash fails closed.
+        escaped_semi = r'PASSWORD=prefix\;private-suffix'
+        self.assertFalse(mod.certify(escaped_semi))
+        self.assertEqual(mod.redact_assignments(escaped_semi), 'PASSWORD=[REDACTED]')
+        trailing_bs = 'PASSWORD=prefix\\\nprivate-suffix'
+        self.assertFalse(mod.certify(mod.redact_assignments(trailing_bs)))
+
+        # Thousands of assignments on one line (both uppercase and lowercase) must complete linearly.
+        many_same_line = ' '.join('TOKEN="[REDACTED]"' for _ in range(5000))
+        self.assertTrue(mod.certify(many_same_line))
+        many_lower_line = ' '.join('password=[REDACTED]' for _ in range(5000))
+        self.assertTrue(mod.certify(many_lower_line))
+
+        # Mismatched container closers must fail closed immediately without looping.
+        for malformed in ('{"PASSWORD":[1}', '{"PASSWORD":{1]', '{"PASSWORD":[{"a":1}]}', '{"PASSWORD":[1,2}'):
+            with self.subTest(malformed=malformed):
+                if malformed == '{"PASSWORD":[{"a":1}]}':
+                    self.assertEqual(mod.redact_assignments(malformed), '{"PASSWORD":[REDACTED]}')
+                    self.assertTrue(mod.certify(mod.redact_assignments(malformed)))
+                else:
+                    self.assertFalse(mod.certify(malformed))
+                    self.assertFalse(mod.certify(mod.redact_assignments(malformed)))
+        json_obj = '{"PASSWORD": "inert-secret-value", "ok": 1}'
+        redacted_json_obj = mod.redact_assignments(json_obj)
+        self.assertEqual(redacted_json_obj, '{"PASSWORD": [REDACTED], "ok": 1}')
+        self.assertTrue(mod.certify(redacted_json_obj))
+
+        # Thread 7: Iterative parsing must handle 1,500+ words and concatenations without RecursionError.
+        # Unquoted placeholders followed by trailing plain words must fail certify and redact completely.
+        long_redacted_words = 'PASSWORD=[REDACTED] ' + 'word ' * 1500
+        self.assertFalse(mod.certify(long_redacted_words))
+        self.assertEqual(mod.redact_assignments(long_redacted_words), 'PASSWORD=[REDACTED] ')
+        self.assertTrue(mod.certify(mod.redact_assignments(long_redacted_words)))
+
+        # Unmatched ')' inside JSON unquoted value must not truncate redaction.
+        paren_json = '{"PASSWORD": inert)suffix}'
+        self.assertFalse(mod.certify(paren_json))
+        self.assertEqual(mod.redact_assignments(paren_json), '{"PASSWORD": [REDACTED]}')
+        self.assertTrue(mod.certify(mod.redact_assignments(paren_json)))
+
+        # Quoted/expression placeholders followed by trailing plain words must fail certify and redact.
+        for trailing in (
+            'PASSWORD="[REDACTED]" realsecret',
+            'PASSWORD=${{ secrets.PW }} realsecret',
+            'PASSWORD=$(printf prefix; printf private-suffix)',
+            '"PASSWORD": prefix;part=private-suffix',
+        ):
+            with self.subTest(trailing=trailing):
+                self.assertFalse(mod.certify(trailing))
+                redacted = mod.redact_assignments(trailing)
+                self.assertNotIn('realsecret', redacted)
+                self.assertNotIn('private-suffix', redacted)
+                self.assertTrue(mod.certify(redacted), redacted)
+
+        long_secret_words = 'PASSWORD=inert-secret ' + 'word ' * 1500
+        self.assertFalse(mod.certify(long_secret_words))
+        redacted_long_secret = mod.redact_assignments(long_secret_words)
+        self.assertNotIn('inert-secret', redacted_long_secret)
+        self.assertTrue(mod.certify(redacted_long_secret))
+
+        long_plus_concat = 'PASSWORD="a"' + ' + "b"' * 1500
+        self.assertFalse(mod.certify(long_plus_concat))
+        self.assertEqual(mod.redact_assignments(long_plus_concat), 'PASSWORD=[REDACTED]')
+
+        long_adj_concat = 'PASSWORD="[REDACTED]"' + ' "b"' * 1500
+        self.assertFalse(mod.certify(long_adj_concat))
+        self.assertEqual(mod.redact_assignments(long_adj_concat), 'PASSWORD=[REDACTED]')
+
 
 if __name__ == '__main__':
     unittest.main()

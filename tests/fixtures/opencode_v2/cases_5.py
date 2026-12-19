@@ -176,12 +176,15 @@ build_provider_env opencode || exit
             self.env.update(ANTHROPIC_API_KEY="claude-fixture", CLAUDE_SDK_API_KEY="sdk-fixture")
             for provider in ("claude", "claude-opus", "claude-sonnet", "claude-sdk", "claude-agent"):
                 with self.subTest(provider=provider):
+                    if provider in ("claude-sdk", "claude-agent"):
+                        cred_check = '[[ -z "${ANTHROPIC_API_KEY+x}" ]] && [[ "$CLAUDE_SDK_API_KEY" == sdk-fixture ]]'
+                    else:
+                        cred_check = '[[ "$ANTHROPIC_API_KEY" == claude-fixture ]] && [[ -z "${CLAUDE_SDK_API_KEY+x}" ]]'
                     isolated = self.shell(f'''source scripts/lib/provider-routing.sh
 build_provider_env {provider} || exit
 "${{PROVIDER_ENV_ARRAY[@]}}" bash -c '
     [[ -z "${{MISTRAL_API_KEY+x}}" ]] &&
-    [[ "$ANTHROPIC_API_KEY" == claude-fixture ]] &&
-    [[ "$CLAUDE_SDK_API_KEY" == sdk-fixture ]]'
+    {cred_check}'
 child_rc=$?
 [[ "$MISTRAL_API_KEY" == fixture ]] || exit 69
 exit "$child_rc"
@@ -197,24 +200,34 @@ build_provider_env vibe || exit
     def test_forwarded_mistral_key_is_absent_from_unrelated_children(self):
             """Default CLI and shell-function routes must enforce the same boundary."""
             self.env.update(MISTRAL_API_KEY="mistral-fixture", QWEN_API_KEY="qwen-fixture",
+                            COPILOT_GITHUB_TOKEN="copilot-fixture",
                             PERPLEXITY_API_KEY="perplexity-fixture",
                             OPENROUTER_API_KEY="openrouter-fixture",
                             ORCAROUTER_API_KEY="orcarouter-fixture",
-                            KEENABLE_API_KEY="search-fixture")
-            for provider in ("qwen", "qwen:vendor/model", "copilot", "ollama",
-                             "perplexity", "openrouter", "orcarouter"):
+                            KEENABLE_API_KEY="search-fixture",
+                            UNRELATED_SETTING="preserved")
+            provider_checks = (
+                ("qwen", '[[ "$QWEN_API_KEY" == qwen-fixture ]] && [[ -z "${COPILOT_GITHUB_TOKEN+x}" ]]'),
+                ("qwen:vendor/model", '[[ "$QWEN_API_KEY" == qwen-fixture ]] && [[ -z "${COPILOT_GITHUB_TOKEN+x}" ]]'),
+                ("copilot", '[[ "$COPILOT_GITHUB_TOKEN" == copilot-fixture ]] && [[ -z "${QWEN_API_KEY+x}" ]]'),
+                ("ollama", '[[ "$UNRELATED_SETTING" == preserved ]] && [[ -z "${QWEN_API_KEY+x}" && -z "${COPILOT_GITHUB_TOKEN+x}" ]]'),
+                ("perplexity", '[[ "$PERPLEXITY_API_KEY" == perplexity-fixture ]]'),
+                ("openrouter", '[[ "$OPENROUTER_API_KEY" == openrouter-fixture ]]'),
+                ("orcarouter", '[[ "$ORCAROUTER_API_KEY" == orcarouter-fixture ]]'),
+            )
+            for provider, own_check in provider_checks:
                 with self.subTest(provider=provider):
                     result = self.shell(f'''source scripts/lib/provider-routing.sh
 build_provider_env {provider} || exit
 assert_child_env() {{
     [[ -z "${{MISTRAL_API_KEY+x}}" && -z "${{KEENABLE_API_KEY+x}}" ]] &&
-    [[ "$QWEN_API_KEY" == qwen-fixture ]]
+    {own_check}
 }}
 case {provider} in
     perplexity|openrouter|orcarouter) "${{PROVIDER_ENV_ARRAY[@]}}" assert_child_env ;;
     *) "${{PROVIDER_ENV_ARRAY[@]}}" bash -c '
         [[ -z "${{MISTRAL_API_KEY+x}}" && -z "${{KEENABLE_API_KEY+x}}" ]] &&
-        [[ "$QWEN_API_KEY" == qwen-fixture ]]' ;;
+        {own_check}' ;;
 esac
 child_rc=$?
 [[ "$MISTRAL_API_KEY" == mistral-fixture && "$KEENABLE_API_KEY" == search-fixture ]] || exit 69

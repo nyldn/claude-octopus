@@ -34,21 +34,27 @@ max_tokens="${OCTOPUS_CLAUDE_SDK_MAX_TOKENS:-32768}"
 
 # Run one dispatch attempt against the given model. Prefers the Agent SDK CLI,
 # falls back to headless claude. Returns 69 when neither CLI exists.
+# Exports ANTHROPIC_API_KEY inside a subshell before exec so the key never
+# appears in any child process argv (/proc/<pid>/cmdline).
 _sdk_run() {
     local run_model="$1"
     if command -v claude-agent &>/dev/null; then
-        env -u CLAUDECODE -u CLAUDE_CODE_CHILD_SESSION -u CLAUDE_CODE_SESSION_ID \
-            -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_EXECPATH \
-            "ANTHROPIC_API_KEY=${CLAUDE_SDK_API_KEY}" \
-            claude-agent --print --model "$run_model" --max-tokens "$max_tokens" <<<"$prompt"
+        (
+            unset CLAUDECODE CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_SESSION_ID \
+                  CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_EXECPATH
+            export "ANTHROPIC_API_KEY=${CLAUDE_SDK_API_KEY}"
+            exec claude-agent --print --model "$run_model" --max-tokens "$max_tokens" <<<"$prompt"
+        )
         return $?
     fi
     if command -v claude &>/dev/null; then
-        env -u CLAUDECODE -u CLAUDE_CODE_CHILD_SESSION -u CLAUDE_CODE_SESSION_ID \
-            -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_EXECPATH \
-            "ANTHROPIC_API_KEY=${CLAUDE_SDK_API_KEY}" \
-            "CLAUDE_CODE_MAX_OUTPUT_TOKENS=${max_tokens}" \
-            claude --print --model "$run_model" <<<"$prompt"
+        (
+            unset CLAUDECODE CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_SESSION_ID \
+                  CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_EXECPATH
+            export "ANTHROPIC_API_KEY=${CLAUDE_SDK_API_KEY}"
+            export "CLAUDE_CODE_MAX_OUTPUT_TOKENS=${max_tokens}"
+            exec claude --print --model "$run_model" <<<"$prompt"
+        )
         return $?
     fi
     echo "claude-sdk-exec: neither claude-agent (Agent SDK) nor claude CLI found in PATH" >&2

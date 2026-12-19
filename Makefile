@@ -1,5 +1,9 @@
 .PHONY: test test-deps test-smoke test-unit test-unit-deep test-symlink-sensitive test-integration test-live test-root test-coverage test-all test-plugin-name validate-plugin-assembly clean-tests help sync sync-check ci-quick ci-changed ci-local
 
+# Default local unit test concurrency to detected CPU cores capped at 4
+# (explicit OCTO_TEST_JOBS=N overrides this).
+OCTO_TEST_JOBS ?= $(shell n=$$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2); if [ "$$n" -gt 4 ]; then echo 4; elif [ "$$n" -lt 1 ]; then echo 1; else echo "$$n"; fi)
+
 # Default: smoke + unit (fast feedback)
 test: test-smoke test-unit
 
@@ -12,7 +16,11 @@ test-native-evals:
 test-deps:
 	@command -v node >/dev/null 2>&1 || { echo "Contributor test suite requires Node.js >= 22.15.0 (>= 23.7.0 / >= 24) (node not found). Direct launcher npm run test:node requires Node.js >= 18.17.0." >&2; exit 2; }
 	@NODE_OPTIONS= node -e 'const [M,m]=process.versions.node.split(".").map(p=>Number.parseInt(p,10)); if (!((M===22&&m>=15)||(M===23&&m>=7)||M>=24)) { console.error("Contributor test suite requires Node.js >= 22.15.0 (>= 23.7.0 / >= 24) for typed node:test case reporting (found " + process.versions.node + "). Direct launcher npm run test:node requires Node.js >= 18.17.0."); process.exit(2); }'
-	@npm --prefix mcp-server install --ignore-scripts --no-audit --no-fund --package-lock=false
+	@if [ -f mcp-server/package-lock.json ]; then \
+		npm --prefix mcp-server ci --ignore-scripts --no-audit --no-fund; \
+	else \
+		npm --prefix mcp-server install --ignore-scripts --no-audit --no-fund --package-lock=false; \
+	fi
 
 # Regenerate ALL derived artifacts (run after changing commands/skills/agents or plugin.json)
 # See RELEASING.md step 3 for the artifact-to-generator map.
@@ -61,8 +69,8 @@ test-smoke: test-plugin-name
 
 # Core hermetic unit suite used for fast feedback and the normal CI lane.
 test-unit:
-	@echo "Running core unit tests..."
-	@./tests/run-all.sh unit --exclude=unit/test-council-command.sh
+	@echo "Running core unit tests (jobs=$(OCTO_TEST_JOBS))..."
+	@./tests/run-all.sh unit --jobs=$(OCTO_TEST_JOBS) --exclude=unit/test-council-command.sh
 
 # Complete hermetic unit suite, including the slower council contract.
 test-unit-deep:

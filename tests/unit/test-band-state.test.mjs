@@ -880,3 +880,34 @@ test('PR #1681 review regressions: tilde expansion, snapshot newline fallback, o
     const elapsedMs = Number(process.hrtime.bigint() - started) / 1e6;
     assert.ok(elapsedMs < 200, `trailing LF strip took ${elapsedMs}ms`);
 });
+
+test('workflow activation applies 24-hour expiry rule matching hook-activation.sh', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    const sessionFile = path.join(dir, 'session.json');
+    write(sessionFile, { current_phase: 'tangle', status: 'in_progress', host_session_id: 'abc' });
+
+    // Exactly 86400s old is still active (strictly > 86400 expires).
+    const exactBoundary = new Date(NOW - 86400 * 1000);
+    fs.utimesSync(sessionFile, exactBoundary, exactBoundary);
+    assert.equal(collect(dir, home, { sessionId: 'abc' }).workflow.active, true, '86400s boundary stays active');
+
+    // 86401s old is expired -> inactive by default.
+    const expiredTime = new Date(NOW - 86401 * 1000);
+    fs.utimesSync(sessionFile, expiredTime, expiredTime);
+    assert.equal(collect(dir, home, { sessionId: 'abc' }).workflow.active, false, '86401s session expires');
+
+    // Explicit OCTOPUS_ACTIVE_WORKFLOW override still activates an expired session.
+    assert.equal(
+        collect(dir, home, { sessionId: 'abc', env: { OCTOPUS_ACTIVE_WORKFLOW: 'true' } }).workflow.active,
+        true,
+        'explicit activation override wins over expiry',
+    );
+
+    // Timestamp lookup failure (non-finite now) preserves active behavior instead of failing closed.
+    assert.equal(
+        collectBandState({ env: {}, home, now: Number.NaN, stateDir: dir, sessionId: 'abc' }).workflow.active,
+        true,
+        'timestamp failure preserves active state',
+    );
+});

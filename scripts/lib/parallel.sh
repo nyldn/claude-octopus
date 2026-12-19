@@ -45,6 +45,31 @@ _parallel_google_seat() {
     echo "claude-sonnet"; return 0
 }
 
+# Cache git repo metadata once per parallel wave so spawning N seats does not
+# repeat 3*N git rev-parse / git status subprocesses. Always cleared after the wave.
+_parallel_prime_git_cache() {
+    local source_root="${OCTOPUS_PROJECT_DIR:-$PWD}"
+    local worktree="" sha="" dirty="not-a-git-worktree"
+    worktree="$(git -C "$source_root" rev-parse --show-toplevel 2>/dev/null || true)"
+    if [[ -n "$worktree" ]]; then
+        sha="$(git -C "$worktree" rev-parse HEAD 2>/dev/null || true)"
+        if [[ -n "$(git -C "$worktree" status --porcelain 2>/dev/null)" ]]; then
+            dirty="dirty"
+        else
+            dirty="clean"
+        fi
+    fi
+    _OCTO_WAVE_GIT_SOURCE_ROOT="$source_root"
+    _OCTO_WAVE_GIT_WORKTREE="$worktree"
+    _OCTO_WAVE_GIT_SHA="$sha"
+    _OCTO_WAVE_GIT_DIRTY_STATE="$dirty"
+    export _OCTO_WAVE_GIT_SOURCE_ROOT _OCTO_WAVE_GIT_WORKTREE _OCTO_WAVE_GIT_SHA _OCTO_WAVE_GIT_DIRTY_STATE
+}
+
+_parallel_clear_git_cache() {
+    unset _OCTO_WAVE_GIT_SOURCE_ROOT _OCTO_WAVE_GIT_WORKTREE _OCTO_WAVE_GIT_SHA _OCTO_WAVE_GIT_DIRTY_STATE
+}
+
 fan_out() {
     local prompt="$1"
     local agents=()
@@ -84,15 +109,24 @@ fan_out() {
         return 0
     fi
 
+    if declare -f octo_ensure_earned_skills_nonce >/dev/null 2>&1; then
+        octo_ensure_earned_skills_nonce >/dev/null
+    fi
+    local _fan_idx=0
     for agent in "${agents[@]}"; do
+        # Refresh wave git metadata at each seat's planning boundary so an
+        # earlier seat that mutated HEAD or dirtied the repo is never masked.
+        _parallel_prime_git_cache
         local pid
         if pid=$(spawn_agent_capture_pid "$agent" "$prompt" "${task_group}-${agent}"); then
             pids+=("$pid")
         else
             log WARN "Fan-out: failed to spawn $agent"
         fi
-        sleep 0.5
+        ((_fan_idx++)) || true
+        sleep "${OCTOPUS_FAN_OUT_STAGGER:-0.05}"
     done
+    _parallel_clear_git_cache
 
     log INFO "All agents spawned. PIDs: ${pids[*]}"
     echo ""
@@ -486,6 +520,7 @@ parallel_execute() {
         spawn_output=""
         spawn_pid_handoff=""
         outcome_dir=""
+        _parallel_clear_git_cache
         _parallel_cleanup_cron
     }
     _parallel_terminate_tracked_processes() {
@@ -721,6 +756,10 @@ parallel_execute() {
     local seen_task_ids=$'\n'
     local aggregate_task_scope='[]'
 
+    if declare -f octo_ensure_earned_skills_nonce >/dev/null 2>&1; then
+        octo_ensure_earned_skills_nonce >/dev/null
+    fi
+    _parallel_prime_git_cache
     while IFS= read -r task; do
         local task_id="" agent="" prompt="" current_sequence="$sequence"
         ((sequence++)) || true
@@ -826,6 +865,7 @@ parallel_execute() {
             continue
         fi
 
+        local _reaped_before_launch=false
         while [[ $running -ge $max_parallel ]]; do
             for i in "${!pids[@]}"; do
                 if _parallel_pid_has_finished "${pids[$i]}"; then
@@ -844,10 +884,14 @@ parallel_execute() {
                     unset 'pids[i]'
                     unset 'task_ids[i]' 'task_agents[i]' 'task_sequences[i]'
                     ((running--)) || true
+                    _reaped_before_launch=true
                 fi
             done
             [[ $running -ge $max_parallel ]] && sleep "${OCTOPUS_PARALLEL_POLL_INTERVAL:-0.2}"
         done
+        if [[ "$_reaped_before_launch" == "true" || "$running" -gt 0 ]]; then
+            _parallel_prime_git_cache
+        fi
 
         local result_slug="$agent"
         # spawn_agent normalizes this legacy alias before choosing its filename.
@@ -1000,6 +1044,7 @@ parallel_execute() {
 
         log INFO "Progress: $completed/$task_count completed, $running running"
     done < <(jq -c '.tasks[]' "$tasks_file")
+    _parallel_clear_git_cache
 
     # A real run fails when no task completes, so a dry run that would
     # dispatch nothing fails too.
@@ -1132,6 +1177,9 @@ Output as a simple numbered list. Task: $main_prompt"
     local agents=("codex" "$(_parallel_google_seat)")
     local pids=()
 
+    if declare -f octo_ensure_earned_skills_nonce >/dev/null 2>&1; then
+        octo_ensure_earned_skills_nonce >/dev/null
+    fi
     while IFS= read -r line; do
         [[ -z "$line" ]] && continue
         [[ "$line" =~ ^[0-9]+[\.\)] ]] || continue
@@ -1140,6 +1188,8 @@ Output as a simple numbered list. Task: $main_prompt"
         subtask=$(echo "$line" | sed 's/^[0-9]*[\.\)]\s*//')
         local agent="${agents[$((subtask_num % ${#agents[@]}))]}"
 
+        # Refresh wave git metadata at each subtask's planning boundary.
+        _parallel_prime_git_cache
         local pid
         if pid=$(spawn_agent_capture_pid "$agent" "$subtask" "${task_group}-subtask-${subtask_num}"); then
             pids+=("$pid")
@@ -1148,6 +1198,7 @@ Output as a simple numbered list. Task: $main_prompt"
         fi
         ((subtask_num++)) || true
     done < "$decompose_result"
+    _parallel_clear_git_cache
 
     log INFO "Spawned $subtask_num subtask agents"
 

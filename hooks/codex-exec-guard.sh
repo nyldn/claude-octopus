@@ -1,7 +1,7 @@
 #!/bin/bash
 # Native Windows has no supported Octopus runtime.
-case "$(uname -s 2>/dev/null)" in
-    MINGW*|MSYS*|CYGWIN*) exit 0 ;;
+case "${OSTYPE:-}" in
+    mingw*|msys*|cygwin*|win32*) exit 0 ;;
 esac
 # Provider CLI guard — blocks unsafe direct non-interactive provider dispatch.
 # PreToolUse hook on Bash. Returns block decision with correction message.
@@ -25,13 +25,437 @@ trap _octo_hook_exit EXIT
 INPUT=$(cat 2>/dev/null || true)
 [[ -z "$INPUT" ]] && exit 0
 
-# Extract command
-if command -v jq &>/dev/null; then
-    COMMAND=$(echo "$INPUT" | jq -r '.tool_input.command // ""' 2>/dev/null || echo "")
-else
-    COMMAND=$(echo "$INPUT" | grep -o '"command":"[^"]*"' | head -1 | cut -d'"' -f4)
+# Fast linear-time JSON extraction + shell segmentation for large payloads (>1 KB)
+# to avoid Bash O(N^2) ${source:i:1} indexing on multi-kilobyte commands.
+_OCTO_FAST_SEGMENTS=""
+_OCTO_USED_FAST_SCANNER=0
+_OCTO_FAST_RC=0
+if [[ "${#INPUT}" -gt 1024 ]]; then
+    if command -v python3 >/dev/null 2>&1; then
+        _OCTO_USED_FAST_SCANNER=1
+        _OCTO_FAST_SEGMENTS=$(printf '%s' "$INPUT" | python3 -I -c '
+import json, sys
+
+sys.setrecursionlimit(max(sys.getrecursionlimit(), 4000))
+if hasattr(sys.stdout, "reconfigure"):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
+try:
+    raw = sys.stdin.buffer.read()
+    if not raw or not raw.strip():
+        sys.exit(0)
+    data = json.loads(raw.decode("utf-8"))
+except BaseException:
+    sys.stdout.write("__OCTO_SCAN_FAIL__\n")
+    sys.exit(0)
+
+if not isinstance(data, dict):
+    sys.exit(0)
+ti = data.get("tool_input")
+cmd = ti.get("command") if isinstance(ti, dict) else None
+if not isinstance(cmd, str) or not cmd:
+    sys.exit(0)
+
+SEPS = frozenset(" \t;&|(){}\n")
+PLAIN_SEPS = frozenset(";&|(){}\n")
+HD_DELIM_SEPS = frozenset(" \t;&|<>()")
+TARGETS = ("codex", "qwen", "gemini")
+
+def heredoc_spec(line):
+    state = "plain"
+    escaped = False
+    n = len(line)
+    for i in range(n):
+        ch = line[i]
+        if escaped:
+            escaped = False
+            continue
+        if state == "single":
+            if ch == "\x27":
+                state = "plain"
+        elif state == "double":
+            if ch == "\"":
+                state = "plain"
+            elif ch == "\\":
+                escaped = True
+        else:
+            if ch == "\x27":
+                state = "single"
+            elif ch == "\"":
+                state = "double"
+            elif ch == "\\":
+                escaped = True
+            elif ch == "#":
+                if i == 0 or line[i - 1] in (" ", "\t"):
+                    return None
+            elif ch == "<":
+                if i + 1 >= n or line[i + 1] != "<":
+                    continue
+                j = i + 2
+                strip_tabs = False
+                if j < n and line[j] == "-":
+                    strip_tabs = True
+                    j += 1
+                while j < n and line[j] in (" ", "\t"):
+                    j += 1
+                if j >= n:
+                    return None
+                q = line[j]
+                quoted = False
+                delim_chars = []
+                if q in ("\x27", "\""):
+                    quoted = True
+                    j += 1
+                    while j < n and line[j] != q:
+                        delim_chars.append(line[j])
+                        j += 1
+                    if j >= n:
+                        return None
+                else:
+                    while j < n and line[j] not in HD_DELIM_SEPS:
+                        delim_chars.append(line[j])
+                        j += 1
+                if not delim_chars:
+                    return None
+                return ("".join(delim_chars), strip_tabs, quoted)
+    return None
+
+def strip_quoted_heredocs(src):
+    lines = src.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    out = []
+    delimiter = ""
+    strip_tabs = False
+    quoted = False
+    for line in lines:
+        if delimiter:
+            cand = line.lstrip("\t") if strip_tabs else line
+            if cand == delimiter:
+                delimiter = ""
+                strip_tabs = False
+                quoted = False
+            out.append("" if quoted else line)
+            continue
+        out.append(line)
+        spec = heredoc_spec(line)
+        if spec is not None:
+            delimiter, strip_tabs, quoted = spec
+    return "\n".join(out)
+
+def command_sub_end(src, start):
+    state = "plain"
+    escaped = False
+    depth = 1
+    i = start
+    n = len(src)
+    while i < n:
+        ch = src[i]
+        if escaped:
+            escaped = False
+            i += 1
+            continue
+        if state == "single":
+            if ch == "\x27":
+                state = "plain"
+        elif state == "double":
+            if ch == "\"":
+                state = "plain"
+            elif ch == "\\":
+                escaped = True
+            elif ch == "$" and i + 1 < n and src[i + 1] == "(":
+                depth += 1
+                i += 1
+        elif state == "backtick":
+            if ch == "`":
+                state = "plain"
+            elif ch == "\\":
+                escaped = True
+        else:
+            if ch == "\x27":
+                state = "single"
+            elif ch == "\"":
+                state = "double"
+            elif ch == "`":
+                state = "backtick"
+            elif ch == "\\":
+                escaped = True
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    return i
+        i += 1
+    return -1
+
+def backtick_end(src, start):
+    escaped = False
+    for i in range(start, len(src)):
+        ch = src[i]
+        if escaped:
+            escaped = False
+        elif ch == "\\":
+            escaped = True
+        elif ch == "`":
+            return i
+    return -1
+
+def emit(seg_chars):
+    if not seg_chars:
+        return
+    seg = "".join(seg_chars)
+    for t in TARGETS:
+        if t in seg:
+            sys.stdout.write(seg + "\n")
+            return
+
+def scan(src):
+    src = strip_quoted_heredocs(src)
+    seg_chars = []
+    state = "plain"
+    escaped = False
+    i = 0
+    n = len(src)
+    while i < n:
+        ch = src[i]
+        if escaped:
+            if ch == "\n":
+                pass
+            elif ch in SEPS:
+                seg_chars.append("_")
+            else:
+                seg_chars.append(ch)
+            escaped = False
+            i += 1
+            continue
+        if state != "single" and ch == "$" and i + 1 < n and src[i + 1] == "(":
+            end = command_sub_end(src, i + 2)
+            if end >= 0:
+                emit(seg_chars)
+                scan(src[i + 2:end])
+                seg_chars.append("_")
+                i = end + 1
+                continue
+        if state != "single" and ch == "`":
+            end = backtick_end(src, i + 1)
+            if end >= 0:
+                emit(seg_chars)
+                scan(src[i + 1:end])
+                seg_chars.append("_")
+                i = end + 1
+                continue
+        if state == "single":
+            if ch == "\x27":
+                state = "plain"
+            elif ch in SEPS:
+                seg_chars.append("_")
+            else:
+                seg_chars.append(ch)
+        elif state == "double":
+            if ch == "\"":
+                state = "plain"
+            elif ch == "\\":
+                escaped = True
+            elif ch in SEPS:
+                seg_chars.append("_")
+            else:
+                seg_chars.append(ch)
+        else:
+            if ch == "\x27":
+                state = "single"
+            elif ch == "\"":
+                state = "double"
+            elif ch == "\\":
+                escaped = True
+            elif ch in PLAIN_SEPS:
+                emit(seg_chars)
+                seg_chars = []
+            else:
+                seg_chars.append(ch)
+        i += 1
+    emit(seg_chars)
+
+try:
+    scan(cmd)
+except BaseException:
+    sys.stdout.write("__OCTO_SCAN_FAIL__\n")
+' 2>/dev/null) || _OCTO_FAST_RC=$?
+        if [[ "$_OCTO_FAST_RC" -ne 0 ]]; then
+            _OCTO_FAST_SEGMENTS="__OCTO_SCAN_FAIL__"
+        fi
+    elif command -v node >/dev/null 2>&1; then
+        _OCTO_USED_FAST_SCANNER=1
+        _OCTO_FAST_SEGMENTS=$(printf '%s' "$INPUT" | node -e '
+const fs = require("fs");
+let data;
+try {
+    const raw = fs.readFileSync(0);
+    if (!raw.length) process.exit(0);
+    const decoded = new TextDecoder("utf-8", { fatal: true }).decode(raw);
+    if (!decoded.trim()) process.exit(0);
+    data = JSON.parse(decoded);
+} catch {
+    process.stdout.write("__OCTO_SCAN_FAIL__\n");
+    process.exit(0);
+}
+const cmd = data && typeof data === "object" && data.tool_input && typeof data.tool_input === "object" && typeof data.tool_input.command === "string" ? data.tool_input.command : "";
+if (!cmd) process.exit(0);
+const SEPS = new Set([" ", "\t", ";", "&", "|", "(", ")", "{", "}", "\n"]);
+const PLAIN_SEPS = new Set([";", "&", "|", "(", ")", "{", "}", "\n"]);
+const HD_DELIM_SEPS = new Set([" ", "\t", ";", "&", "|", "<", ">", "(", ")"]);
+function heredocSpec(line) {
+    let state = "plain", escaped = false;
+    for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (escaped) { escaped = false; continue; }
+        if (state === "single") { if (ch === "\x27") state = "plain"; }
+        else if (state === "double") { if (ch === "\"") state = "plain"; else if (ch === "\\") escaped = true; }
+        else {
+            if (ch === "\x27") state = "single";
+            else if (ch === "\"") state = "double";
+            else if (ch === "\\") escaped = true;
+            else if (ch === "#") { if (i === 0 || line[i - 1] === " " || line[i - 1] === "\t") return null; }
+            else if (ch === "<") {
+                if (line[i + 1] !== "<") continue;
+                let j = i + 2, stripTabs = false, quoted = false, delim = "";
+                if (line[j] === "-") { stripTabs = true; j++; }
+                while (line[j] === " " || line[j] === "\t") j++;
+                if (j >= line.length) return null;
+                const q = line[j];
+                if (q === "\x27" || q === "\"") {
+                    quoted = true; j++;
+                    while (j < line.length && line[j] !== q) { delim += line[j]; j++; }
+                    if (j >= line.length) return null;
+                } else {
+                    while (j < line.length && !HD_DELIM_SEPS.has(line[j])) { delim += line[j]; j++; }
+                }
+                if (!delim) return null;
+                return [delim, stripTabs, quoted];
+            }
+        }
+    }
+    return null;
+}
+function stripQuotedHeredocs(src) {
+    const lines = src.split("\n");
+    if (lines.length && lines[lines.length - 1] === "") lines.pop();
+    const out = [];
+    let delim = "", stripTabs = false, quoted = false;
+    for (const line of lines) {
+        if (delim) {
+            const cand = stripTabs ? line.replace(/^\t+/, "") : line;
+            if (cand === delim) { delim = ""; stripTabs = false; quoted = false; }
+            out.push(quoted ? "" : line);
+            continue;
+        }
+        out.push(line);
+        const spec = heredocSpec(line);
+        if (spec) [delim, stripTabs, quoted] = spec;
+    }
+    return out.join("\n");
+}
+function cmdSubEnd(src, start) {
+    let state = "plain", escaped = false, depth = 1;
+    for (let i = start; i < src.length; i++) {
+        const ch = src[i];
+        if (escaped) { escaped = false; continue; }
+        if (state === "single") { if (ch === "\x27") state = "plain"; }
+        else if (state === "double") {
+            if (ch === "\"") state = "plain";
+            else if (ch === "\\") escaped = true;
+            else if (ch === "$" && src[i + 1] === "(") { depth++; i++; }
+        } else if (state === "backtick") {
+            if (ch === "`") state = "plain";
+            else if (ch === "\\") escaped = true;
+        } else {
+            if (ch === "\x27") state = "single";
+            else if (ch === "\"") state = "double";
+            else if (ch === "`") state = "backtick";
+            else if (ch === "\\") escaped = true;
+            else if (ch === "(") depth++;
+            else if (ch === ")") { depth--; if (depth === 0) return i; }
+        }
+    }
+    return -1;
+}
+function backtickEnd(src, start) {
+    let escaped = false;
+    for (let i = start; i < src.length; i++) {
+        const ch = src[i];
+        if (escaped) escaped = false;
+        else if (ch === "\\") escaped = true;
+        else if (ch === "`") return i;
+    }
+    return -1;
+}
+function emit(seg) {
+    if (seg && (seg.includes("codex") || seg.includes("qwen") || seg.includes("gemini"))) {
+        process.stdout.write(seg + "\n");
+    }
+}
+function scan(src) {
+    src = stripQuotedHeredocs(src);
+    let seg = "", state = "plain", escaped = false;
+    for (let i = 0; i < src.length; i++) {
+        const ch = src[i];
+        if (escaped) {
+            if (ch === "\n") {}
+            else if (SEPS.has(ch)) seg += "_";
+            else seg += ch;
+            escaped = false;
+            continue;
+        }
+        if (state !== "single" && ch === "$" && src[i + 1] === "(") {
+            const end = cmdSubEnd(src, i + 2);
+            if (end >= 0) { emit(seg); scan(src.slice(i + 2, end)); seg += "_"; i = end; continue; }
+        }
+        if (state !== "single" && ch === "`") {
+            const end = backtickEnd(src, i + 1);
+            if (end >= 0) { emit(seg); scan(src.slice(i + 1, end)); seg += "_"; i = end; continue; }
+        }
+        if (state === "single") {
+            if (ch === "\x27") state = "plain";
+            else seg += SEPS.has(ch) ? "_" : ch;
+        } else if (state === "double") {
+            if (ch === "\"") state = "plain";
+            else if (ch === "\\") escaped = true;
+            else seg += SEPS.has(ch) ? "_" : ch;
+        } else {
+            if (ch === "\x27") state = "single";
+            else if (ch === "\"") state = "double";
+            else if (ch === "\\") escaped = true;
+            else if (PLAIN_SEPS.has(ch)) { emit(seg); seg = ""; }
+            else seg += ch;
+        }
+    }
+    emit(seg);
+}
+try {
+    scan(cmd);
+} catch {
+    process.stdout.write("__OCTO_SCAN_FAIL__\n");
+}
+' 2>/dev/null) || _OCTO_FAST_RC=$?
+        if [[ "$_OCTO_FAST_RC" -ne 0 ]]; then
+            _OCTO_FAST_SEGMENTS="__OCTO_SCAN_FAIL__"
+        fi
+    fi
 fi
-[[ -z "$COMMAND" ]] && exit 0
+
+# Extract command for the pure-Bash path when fast scanner was not used
+COMMAND=""
+if [[ "$_OCTO_USED_FAST_SCANNER" -eq 0 ]]; then
+    if command -v jq &>/dev/null; then
+        COMMAND=$(printf '%s' "$INPUT" | jq -r '.tool_input.command // ""' 2>/dev/null || echo "")
+    else
+        COMMAND=$(printf '%s' "$INPUT" | grep -o '"command":"[^"]*"' | head -1 | cut -d'"' -f4)
+    fi
+    [[ -z "$COMMAND" ]] && exit 0
+fi
 
 # Find the closing parenthesis for a $(...) command substitution. Parentheses
 # inside quotes/backticks do not close the substitution; nested substitutions
@@ -315,9 +739,11 @@ _octo_command_segments() {
     printf '%s\n' "$segment"
 }
 
+_OCTO_DETECTED_PROVIDER=""
 _octo_segment_provider() {
     local segment="$1" token="" provider="" first_arg=""
     local saw_env="false" saw_command="false" saw_exec="false"
+    _OCTO_DETECTED_PROVIDER=""
 
     # Shell word splitting is intentional here; glob expansion is not.
     set -f
@@ -395,7 +821,7 @@ _octo_segment_provider() {
                     return 1
                     ;;
             esac
-            printf '%s\n' "$provider"
+            _OCTO_DETECTED_PROVIDER="$provider"
             return 0
             ;;
         codex)
@@ -425,7 +851,7 @@ _octo_segment_provider() {
                 esac
                 shift
             done
-            printf '%s\n' "$provider"
+            _OCTO_DETECTED_PROVIDER="$provider"
             return 0
             ;;
     esac
@@ -434,11 +860,39 @@ _octo_segment_provider() {
 }
 
 DIRECT_PROVIDER=""
-while IFS= read -r segment; do
-    if DIRECT_PROVIDER=$(_octo_segment_provider "$segment"); then
-        break
+if [[ "$_OCTO_USED_FAST_SCANNER" -eq 1 ]]; then
+    case $'\n'"$_OCTO_FAST_SEGMENTS"$'\n' in
+        *$'\n__OCTO_SCAN_FAIL__\n'*)
+            cat <<'BLOCK'
+{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"BLOCKED: direct provider CLI guard scanner could not safely parse the Bash command payload (fail-closed)."}}
+BLOCK
+            exit 0
+            ;;
+    esac
+    if [[ -n "$_OCTO_FAST_SEGMENTS" ]]; then
+        while IFS= read -r segment; do
+            case "$segment" in
+                *codex*|*qwen*|*gemini*)
+                    if _octo_segment_provider "$segment"; then
+                        DIRECT_PROVIDER="$_OCTO_DETECTED_PROVIDER"
+                        break
+                    fi
+                    ;;
+            esac
+        done <<< "$_OCTO_FAST_SEGMENTS"
     fi
-done < <(_octo_command_segments "$COMMAND")
+else
+    while IFS= read -r segment; do
+        case "$segment" in
+            *codex*|*qwen*|*gemini*)
+                if _octo_segment_provider "$segment"; then
+                    DIRECT_PROVIDER="$_OCTO_DETECTED_PROVIDER"
+                    break
+                fi
+                ;;
+        esac
+    done < <(_octo_command_segments "$COMMAND")
+fi
 
 if [[ "$DIRECT_PROVIDER" == "codex" ]]; then
     cat <<'BLOCK'

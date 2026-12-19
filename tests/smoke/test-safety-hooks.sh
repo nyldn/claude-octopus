@@ -393,7 +393,7 @@ matches = [
 raise SystemExit(
     0
     if len(matches) == 1
-    and matches[0][0] == "Bash|Edit|Write"
+    and matches[0][0] == ".*"
     and matches[0][1].get("onFailure") == "block"
     else 1
 )
@@ -401,7 +401,7 @@ PY
     then
         test_pass
     else
-        test_fail "guard.sh missing, invalid, or not registered in claude-hooks.json on Bash|Edit|Write with onFailure=block"
+        test_fail "guard.sh missing, invalid, or not registered in claude-hooks.json on .* with onFailure=block"
     fi
 }
 

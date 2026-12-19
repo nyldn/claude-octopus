@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Native Windows has no supported Octopus runtime.
-case "$OSTYPE" in
-    mingw*|msys*|cygwin*) exit 0 ;;
+case "${OSTYPE:-}" in
+    mingw*|msys*|cygwin*|win32*) exit 0 ;;
 esac
 # SessionStart Dispatcher — Consolidated hook runner (Phase 1 E1)
 # Single registered SessionStart entry for Claude Code:
@@ -448,10 +448,51 @@ if [[ "$HAD_VERSION_SETUP" == true && -f "${PLUGIN_ROOT}/.claude-plugin/plugin.j
     fi
 fi
 
-# 7. hooks/plugin-update-advisory.sh (only after first run)
+# 7. hooks/plugin-update-advisory.sh (only after first run; skip when cached advisory is fresh and plugin version matches)
 if [[ "$HAD_UPDATE_SETUP" == true && -x "${HOOKS_DIR}/plugin-update-advisory.sh" ]]; then
-    _out="$(_ssd_run_child 5 "${HOOKS_DIR}/plugin-update-advisory.sh" 2>/dev/null || true)"
-    _ssd_record_output "$_out"
+    _ssd_run_update_adv=true
+    _ua_file="${UPDATE_STATE_DIR}/update-advisory.json"
+    _ua_text=""
+    if [[ -r "$_ua_file" ]] && _ssd_read_file "$_ua_file" _ua_text; then
+        _ua_cur="${_v_cur:-}"
+        if [[ -z "$_ua_cur" && -r "${PLUGIN_ROOT}/.claude-plugin/plugin.json" ]]; then
+            _ua_manifest=""
+            if _ssd_read_file "${PLUGIN_ROOT}/.claude-plugin/plugin.json" _ua_manifest; then
+                _ua_cur="$(_ssd_extract_json_string_after_key "$_ua_manifest" "version" 2>/dev/null || true)"
+            fi
+        fi
+        _ua_fp="$(_ssd_extract_json_string_after_key "$_ua_text" "fingerprint" 2>/dev/null || true)"
+        _ua_loaded="${_ua_fp%%|*}"
+        _ua_notified=""
+        _ua_notified_re='"notified_at"[[:space:]]*:[[:space:]]*([0-9]+)'
+        if [[ "$_ua_text" =~ $_ua_notified_re ]]; then
+            _ua_notified="${BASH_REMATCH[1]}"
+        fi
+        _ua_cooldown="${OCTOPUS_UPDATE_ADVISORY_COOLDOWN:-2592000}"
+        [[ "$_ua_cooldown" =~ ^[0-9]+$ ]] || _ua_cooldown=2592000
+        _ua_now="${OCTOPUS_UPDATE_NOW:-}"
+        if [[ -z "$_ua_now" ]]; then
+            printf -v _ua_now '%(%s)T' -1 2>/dev/null || _ua_now=""
+            if [[ ! "$_ua_now" =~ ^[0-9]+$ ]]; then
+                _ua_now="$(date +%s 2>/dev/null || true)"
+            fi
+        fi
+        if [[ -n "$_ua_cur" && -n "$_ua_loaded" && "$_ua_loaded" == "$_ua_cur" \
+              && "$_ua_notified" =~ ^[0-9]+$ && "$_ua_now" =~ ^[0-9]+$ \
+              && $(( _ua_now - _ua_notified )) -ge 0 \
+              && $(( _ua_now - _ua_notified )) -lt "$_ua_cooldown" ]]; then
+            _ua_claude_dir="${OCTOPUS_CLAUDE_DIR:-${HOME}/.claude}"
+            if [[ ! "${_ua_claude_dir}/plugins/installed_plugins.json" -nt "$_ua_file" \
+                  && ! "${_ua_claude_dir}/plugins/known_marketplaces.json" -nt "$_ua_file" \
+                  && ! "${_ua_claude_dir}/plugins/marketplaces/nyldn-plugins/.claude-plugin/marketplace.json" -nt "$_ua_file" ]]; then
+                _ssd_run_update_adv=false
+            fi
+        fi
+    fi
+    if [[ "$_ssd_run_update_adv" == true ]]; then
+        _out="$(_ssd_run_child 5 "${HOOKS_DIR}/plugin-update-advisory.sh" 2>/dev/null || true)"
+        _ssd_record_output "$_out"
+    fi
 fi
 
 # 8. hooks/fable5-inject.sh (pure-Bash env gate)

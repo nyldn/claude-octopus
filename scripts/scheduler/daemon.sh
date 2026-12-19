@@ -182,7 +182,11 @@ daemon_tick() {
                 local reason
                 reason=$(echo "$policy_result" | jq -r '.reason // "unknown"')
                 daemon_log "Job $job_id blocked by policy: $reason"
-                append_event "{\"event\":\"job_blocked\",\"job_id\":\"${job_id}\",\"reason\":\"${reason}\",\"timestamp\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
+                append_event "$(jq -cn \
+                    --arg job_id "$job_id" \
+                    --arg reason "$reason" \
+                    --arg timestamp "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+                    '{event:"job_blocked",job_id:$job_id,reason:$reason,timestamp:$timestamp}')"
                 continue
             fi
 

@@ -3,12 +3,22 @@
 # Extracted from orchestrate.sh — v9.7.5
 # Hardened in v9.7.8: timeout, HTTP status handling, 429 retry, dedup
 
+# Emit a curl --config line for a Bearer token so API keys never appear in argv.
+_octo_curl_bearer_config() {
+    local token="$1"
+    token="${token//$'\r'/}"
+    token="${token//$'\n'/}"
+    token="${token//\\/\\\\}"
+    token="${token//\"/\\\"}"
+    printf 'header = "Authorization: Bearer %s"\n' "$token"
+}
+
 # OpenRouter model-specific agent wrapper (v8.11.0, hardened v9.7.8)
 # Used by openrouter-glm5, openrouter-kimi, openrouter-deepseek
 # First arg is the fixed model ID, remaining args are prompt/task/complexity/output
 # Features: --max-time 60, HTTP status code handling (429 retry w/ Retry-After,
 #           502/503/524 error reporting)
-openrouter_execute_model() {
+openrouter_execute_model() (
     local model="$1"
     local prompt="$2"
     local task_type="${3:-general}"
@@ -42,9 +52,19 @@ openrouter_execute_model() {
 EOF
 )
 
-    # Temporary file for response headers (needed for Retry-After parsing)
-    local header_file
-    header_file=$(mktemp "${TMPDIR:-/tmp}/octo-or-headers.XXXXXX")
+    # Temporary files for response headers (Retry-After) and request payload (0600)
+    local header_file payload_file
+    header_file=$(umask 077 && mktemp "${TMPDIR:-/tmp}/octo-or-headers.XXXXXX") || return 1
+    payload_file=$(umask 077 && mktemp "${TMPDIR:-/tmp}/octo-or-payload.XXXXXX") || {
+        rm -f "$header_file"
+        return 1
+    }
+    # Save the quoted paths now. Bash 3.2 can unwind function locals before EXIT.
+    # shellcheck disable=SC2064
+    trap "$(printf 'rm -f -- %q %q' "$header_file" "$payload_file")" EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    printf '%s' "$payload" > "$payload_file"
 
     local raw_response http_code response
     local attempt=0
@@ -55,14 +75,15 @@ EOF
             --max-time 60 \
             -w "%{http_code}" \
             -D "$header_file" \
-            -H "Authorization: Bearer ${OPENROUTER_API_KEY}" \
+            --config - \
             -H "Content-Type: application/json" \
             -H "Connection: keep-alive" \
             -H "HTTP-Referer: https://github.com/nyldn/claude-octopus" \
             -H "X-Title: Claude Octopus" \
-            -d "$payload") || {
+            --data-binary "@${payload_file}" \
+            <<< "$(_octo_curl_bearer_config "${OPENROUTER_API_KEY}")") || {
             log ERROR "OpenRouter curl failed (timeout or network error, model=$model)"
-            rm -f "$header_file"
+            rm -f "$header_file" "$payload_file"
             return 1
         }
 
@@ -75,7 +96,7 @@ EOF
             429)
                 if (( attempt + 1 >= max_attempts )); then
                     log ERROR "OpenRouter rate limited (429) after retry (model=$model)"
-                    rm -f "$header_file"
+                    rm -f "$header_file" "$payload_file"
                     return 1
                 fi
                 # Parse Retry-After header (seconds); default to 5s if absent
@@ -92,23 +113,23 @@ EOF
                 ;;
             502)
                 log ERROR "OpenRouter bad gateway (502) — upstream provider down (model=$model)"
-                rm -f "$header_file"
+                rm -f "$header_file" "$payload_file"
                 return 1
                 ;;
             503)
                 log ERROR "OpenRouter service unavailable (503) — model may be overloaded (model=$model)"
-                rm -f "$header_file"
+                rm -f "$header_file" "$payload_file"
                 return 1
                 ;;
             524)
                 log ERROR "OpenRouter timeout (524) — upstream request took too long (model=$model)"
-                rm -f "$header_file"
+                rm -f "$header_file" "$payload_file"
                 return 1
                 ;;
             *)
                 if [[ "${http_code:0:1}" != "2" ]]; then
                     log ERROR "OpenRouter HTTP $http_code (model=$model)"
-                    rm -f "$header_file"
+                    rm -f "$header_file" "$payload_file"
                     return 1
                 fi
                 break ;;
@@ -116,7 +137,7 @@ EOF
         (( ++attempt ))
     done
 
-    rm -f "$header_file"
+    rm -f "$header_file" "$payload_file"
 
     # Extract content from OpenAI-compatible nested path .choices[0].message.content.
     # `json_extract` only reads top-level keys, so it silently returned empty and the
@@ -142,7 +163,7 @@ EOF
             echo "$result"
         fi
     fi
-}
+)
 
 # OpenRouter agent wrapper for spawn_agent compatibility (v9.7.8: delegates to openrouter_execute_model)
 # Resolves model from task_type/complexity, then calls the core implementation
@@ -210,14 +231,19 @@ orcarouter_execute_model() (
 EOF
 )
 
-    # Temporary file for response headers (needed for Retry-After parsing)
-    local header_file
-    header_file=$(mktemp "${TMPDIR:-/tmp}/octo-orca-headers.XXXXXX") || return 1
-    # Save the quoted path now. Bash 3.2 can unwind function locals before EXIT.
+    # Temporary files for response headers (Retry-After) and request payload (0600)
+    local header_file payload_file
+    header_file=$(umask 077 && mktemp "${TMPDIR:-/tmp}/octo-orca-headers.XXXXXX") || return 1
+    payload_file=$(umask 077 && mktemp "${TMPDIR:-/tmp}/octo-orca-payload.XXXXXX") || {
+        rm -f "$header_file"
+        return 1
+    }
+    # Save the quoted paths now. Bash 3.2 can unwind function locals before EXIT.
     # shellcheck disable=SC2064
-    trap "$(printf 'rm -f -- %q' "$header_file")" EXIT
+    trap "$(printf 'rm -f -- %q %q' "$header_file" "$payload_file")" EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
+    printf '%s' "$payload" > "$payload_file"
 
     local raw_response http_code response
     local attempt=0
@@ -228,12 +254,13 @@ EOF
             --max-time 60 \
             -w "%{http_code}" \
             -D "$header_file" \
-            -H "Authorization: Bearer ${ORCAROUTER_API_KEY}" \
+            --config - \
             -H "Content-Type: application/json" \
             -H "Connection: keep-alive" \
             -H "HTTP-Referer: https://github.com/nyldn/claude-octopus" \
             -H "X-Title: Claude Octopus" \
-            -d "$payload") || {
+            --data-binary "@${payload_file}" \
+            <<< "$(_octo_curl_bearer_config "${ORCAROUTER_API_KEY}")") || {
             log ERROR "OrcaRouter curl failed (timeout or network error, model=$model)"
             return 1
         }
@@ -362,7 +389,7 @@ orcarouter_execute() {
 #   Perplexity's remote code sandbox as well as web and finance search.
 # ═══════════════════════════════════════════════════════════════════════════════
 
-perplexity_execute() {
+perplexity_execute() (
     local model="$1"
     local prompt="$2"
     local output_file="${3:-}"
@@ -424,17 +451,28 @@ perplexity_execute() {
 EOF
 )
 
+    local payload_file
+    payload_file=$(umask 077 && mktemp "${TMPDIR:-/tmp}/octo-ppx-payload.XXXXXX") || return 1
+    # Save the quoted path now. Bash 3.2 can unwind function locals before EXIT.
+    # shellcheck disable=SC2064
+    trap "$(printf 'rm -f -- %q' "$payload_file")" EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    printf '%s' "$payload" > "$payload_file"
+
     local response curl_exit=0
     # -sS: silent progress but keep curl errors on stderr so the spawn error log
     # captures them; --max-time bounds hung connections. A failed or empty
     # request previously fell through silently and produced an empty result
     # file with "(no output captured)" and no actionable error (bug 260609).
     response=$(curl -sS --max-time "${OCTOPUS_PERPLEXITY_TIMEOUT:-120}" -X POST "https://api.perplexity.ai/v1/agent" \
-        -H "Authorization: Bearer ${PERPLEXITY_API_KEY}" \
+        --config - \
         -H "Content-Type: application/json" \
         -H "X-Pplx-Integration: claude-octopus" \
         -H "Connection: keep-alive" \
-        -d "$payload") || curl_exit=$?
+        --data-binary "@${payload_file}" \
+        <<< "$(_octo_curl_bearer_config "${PERPLEXITY_API_KEY}")") || curl_exit=$?
+    rm -f "$payload_file"
     if [[ $curl_exit -ne 0 ]]; then
         log ERROR "Perplexity request failed (curl exit ${curl_exit}, model=$model)"
         return 1
@@ -522,4 +560,4 @@ ${citations}"
             echo "$result"
         fi
     fi
-}
+)

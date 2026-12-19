@@ -134,7 +134,7 @@ SH
     cat > "$E2E/agy-bin/agy" <<SH
 #!/usr/bin/env bash
 if [[ "\${1:-}" == --version ]]; then
-    printf '%s\n' 'agy 0.3.0'
+    printf '%s\n' 'agy 1.1.12'
     exit 0
 fi
 while (( \$# > 0 )); do
