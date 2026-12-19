@@ -249,16 +249,18 @@ _factory_scenario_lines() {
                     fence = fence_marker(content, 0)
                     same_item = (paragraph_indent == fence_indent && list_depth == enclosing_depth)
                     same_paragraph = same_item && !in_quoted_paragraph
-                    example = (fence != "" || (!same_paragraph && content ~ /^    /))
+                    example = (fence != "")
                     if (!example && !pending_empty_item) {
                         html_end = html_terminator(content, !same_paragraph)
                         html_indent = fence_indent
                         if (html_end == "") {
-                            if (list_depth && quoted_paragraph(content, fence_indent, list_depth == enclosing_depth)) {
+                            if (quoted_paragraph(content, fence_indent, list_depth == enclosing_depth)) {
                                 # An unmarked continuation can still belong to
-                                # a quoted paragraph inside this list item.
+                                # a quoted paragraph in the current container.
                                 next_paragraph_indent = fence_indent
                                 next_quoted_paragraph = 1
+                            } else if (!same_paragraph && content ~ /^    /) {
+                                example = 1
                             } else if (paragraph_text(content, same_paragraph, same_paragraph))
                                 next_paragraph_indent = fence_indent
                         } else {
@@ -267,7 +269,7 @@ _factory_scenario_lines() {
                             if (html_ended(content, html_end)) html_end = ""
                         }
                     }
-                    if (example || pending_empty_item || !list_depth) quote_depth = 0
+                    if (example || pending_empty_item) quote_depth = 0
                 }
             }
             paragraph_indent = next_paragraph_indent

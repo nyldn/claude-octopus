@@ -2341,7 +2341,7 @@ for absent_score in missing empty; do
 done
 
 for example_case in example-only example-and-real indented-code indented-code-and-real indented-paragraph \
-    new-item-ordered-fence list-fence ordered-fence nested-fence list-outdent \
+    indented-quote-paragraph indented-code-after-quote new-item-ordered-fence list-fence ordered-fence nested-fence list-outdent \
     list-continuation list-continuation-closed parent-list-continuation root-after-list \
     tab-body tab-marker tab-nested thematic-break thematic-break-unclosed \
     nested-thematic-break indented-first-block empty-item empty-item-continuation \
@@ -2379,6 +2379,11 @@ for example_case in example-only example-and-real indented-code indented-code-an
                 indented-paragraph)
                     printf '%s\n' 'Rubric:' '    behavior_coverage: 0.2' \
                         '    constraint_adherence: 0.4' '    quality: 0.6'
+                    return ;;
+                indented-quote-paragraph|indented-code-after-quote)
+                    printf '%s\n' '> Rubric:'
+                    if [[ "$example_case" == indented-code-after-quote ]]; then printf '\n'; fi
+                    printf '%s\n' '    behavior_coverage: 0.2' '    constraint_adherence: 0.4' '    quality: 0.6'
                     return ;;
                 new-item-ordered-fence)
                     printf '%s\n' '- Intro' '- 2. ~~~text' '     behavior_coverage: 1' \
@@ -2596,7 +2601,7 @@ for example_case in example-only example-and-real indented-code indented-code-an
         }
         rc=0
         result=$(score_satisfaction . 0.90 1 2>errors) || rc=$?
-        if [[ "$example_case" == example-only || "$example_case" == indented-code ||
+        if [[ "$example_case" == example-only || "$example_case" == indented-code || "$example_case" == indented-code-after-quote ||
             "$example_case" == new-item-ordered-fence || "$example_case" == root-after-list ||
             "$example_case" == ordered-indented-sibling ||
             "$example_case" == link-reference-invalid-tail || "$example_case" == link-reference-in-paragraph ||
