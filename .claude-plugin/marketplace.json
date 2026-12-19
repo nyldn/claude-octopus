@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "nyldn plugins for Claude Code workflows.",
-    "version": "11.36.2"
+    "version": "11.37.0"
   },
   "plugins": [
     {
@@ -15,8 +15,8 @@
         "source": "url",
         "url": "https://github.com/nyldn/claude-octopus.git"
       },
-      "description": "v11.36.2 - Security hardening across scheduler confinement, cross-provider credential isolation, prompt fencing, and hot-path guard/boot/cache/cost optimization. 31 personas, 49 commands, 64 skills. Run /octo:setup.",
-      "version": "11.36.2",
+      "description": "v11.37.0 - Phase 4 Node 20+ ESM runtime, native Windows safety guard, parallel council seats, MCP server hardening, and 15K-LOC debt cleanup. 31 personas, 49 commands, 64 skills. Run /octo:setup.",
+      "version": "11.37.0",
       "author": {
         "name": "nyldn",
         "url": "https://github.com/nyldn"
