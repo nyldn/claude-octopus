@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [11.37.0] - 2026-12-19
+
+### Added
+
+- Phase 4 zero-dependency Node 20+ ESM runtime foundation (`runtime/`, `bin/octopus.cmd`) with native Windows safety guard (`runtime/hooks/guard.mjs`) and required `Windows Node Runtime` CI gate. ([#1744](https://github.com/nyldn/claude-octopus/pull/1744))
+- Parallel council seat execution (default concurrency 4 while honoring explicit `-p`/`MAX_PARALLEL`) and clean-Round-1 review verification short-circuiting. ([#1744](https://github.com/nyldn/claude-octopus/pull/1744))
+- Single-pass SHA-256 checkpointing in `scripts/band-state.mjs`, `$.clock.after` trailing refresh debouncing in `hooks/band/register.tsx`, and MCP server 16 MB streaming + process-group termination + CRLF-safe skill cache. ([#1744](https://github.com/nyldn/claude-octopus/pull/1744))
+
+### Changed
+
+- Tagged Dark Factory `[experimental]` (frozen pending post-`v12.0.0` Node ESM migration) and unified Cursor/MCP integration docs. ([#1744](https://github.com/nyldn/claude-octopus/pull/1744))
+
+### Removed
+
+- Removed abandoned `scripts/token-extraction/` subsystem (~14.7K LOC) and dead `hooks/statusline-auto-repair.sh`. ([#1744](https://github.com/nyldn/claude-octopus/pull/1744))
+
 ## [11.36.2] - 2026-12-19
 
 ### Changed
