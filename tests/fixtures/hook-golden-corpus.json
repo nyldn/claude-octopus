@@ -2,7 +2,7 @@
   "schema_version": 1,
   "description": "Golden-input hook corpus covering all 11 registered Claude hook entries across all 10 events in hooks/claude-hooks.json. Safety cases enforce PreToolUse decision and reason/stdout substring parity across Phase 1 consolidation and Phase 4 Node porting.",
   "expected_entries": [
-    "PreToolUse::Bash|Edit|Write::\"${CLAUDE_PLUGIN_ROOT}/hooks/guard.sh\"::",
+    "PreToolUse::.*::\"${CLAUDE_PLUGIN_ROOT}/hooks/guard.sh\"::",
     "PreToolUse::EnterPlanMode::\"${CLAUDE_PLUGIN_ROOT}/hooks/plan-mode-interceptor.sh\"::",
     "PostToolUse::Bash|Agent|Write|Edit|Read|WebFetch|Grep|TaskUpdate::\"${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-dispatch.sh\"::",
     "SessionStart::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/session-start-dispatch.sh\"::",
@@ -224,7 +224,7 @@
         }
       },
       "expected": {
-        "decision": "block",
+        "decision": "deny",
         "reason_includes": ["job file not found"]
       }
     },

@@ -119,6 +119,12 @@ _BLOCKED_COMMAND_PATTERNS = [
     # Reading credential stores
     (r'(/etc/(shadow|sudoers)|\.ssh/id_[a-z0-9]+|\.aws/credentials|\.netrc|\.git-credentials)',
      "reading a credential file"),
+    # Environment / shell secret dumping
+    (r'(^|[|;&(\s])printenv(\s|$|[|;&)>])', "dumping environment variables"),
+    (r'(^|[|;&(]\s*)env(?:\s+(?:-0|--null)\b)?(?:\s*($|[|;&)>]))', "dumping environment variables"),
+    (r'(^|[|;&(]\s*)set(?:\s*($|[|;&)>]))', "dumping shell variables"),
+    (r'(^|[|;&(]\s*)(?:export|declare)\s+-p(?:\s|$|[|;&)>])', "dumping shell variables"),
+    (r'(^|[|;&(]\s*)export(?:\s*($|[|;&)>]))', "dumping shell variables"),
     # Disk / device level writes
     (r'\b(mkfs|dd)\b[^|;&]*\bof=/dev/', "raw device write"),
     # Whole-history rewrites and forced pushes to a remote
@@ -137,6 +143,28 @@ def command_is_blocked(cmd: str):
     return None
 
 
+_SCRUB_ENV_KEYS = set()
+
+
+def _is_sensitive_env_key(name: str) -> bool:
+    if name in _SCRUB_ENV_KEYS:
+        return True
+    upper = name.upper()
+    return (
+        upper.endswith("_API_KEY")
+        or upper.endswith("_TOKEN")
+        or "_SECRET" in upper
+        or "_CREDENTIAL" in upper
+        or upper.startswith("AWS_")
+        or upper in {"API_KEY", "TOKEN", "SECRET", "CREDENTIAL"}
+    )
+
+
+def _sanitized_child_env() -> dict:
+    """Return a copy of os.environ with API keys, tokens, secrets, and AWS creds removed."""
+    return {k: v for k, v in os.environ.items() if not _is_sensitive_env_key(k)}
+
+
 def run_bounded_process(command, cwd: Path, timeout: float, *, shell: bool, output_limit: int):
     """Run one owned process group while retaining only a bounded output tail."""
     grace = env_float("OPENAI_COMPAT_COMMAND_KILL_GRACE", 0.5, minimum=0.05)
@@ -146,6 +174,7 @@ def run_bounded_process(command, cwd: Path, timeout: float, *, shell: bool, outp
         timeout,
         shell=shell,
         output_limit=output_limit,
+        env=_sanitized_child_env(),
         kill_grace=grace,
     )
 
@@ -434,6 +463,8 @@ def main() -> int:
     key = os.environ.get(key_env)
     if not key or (custom is not None and not key.strip()):
         print(f"ERROR: missing {key_env}", file=sys.stderr); return 2
+    _SCRUB_ENV_KEYS.clear()
+    _SCRUB_ENV_KEYS.add(key_env)
     max_tokens = env_int("OPENAI_COMPAT_MAX_TOKENS", 0, 0)
     request_timeout = env_float("OPENAI_COMPAT_REQUEST_TIMEOUT", 60.0)
     max_retries = env_int("OPENAI_COMPAT_MAX_RETRIES", 3, 1)

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Native Windows has no supported Octopus runtime.
-case "$(uname -s 2>/dev/null)" in
-    MINGW*|MSYS*|CYGWIN*) exit 0 ;;
+case "${OSTYPE:-}" in
+    mingw*|msys*|cygwin*|win32*) exit 0 ;;
 esac
 # SubagentStop Dispatcher — Consolidated hook runner (Phase 1 E6)
 # Single registered SubagentStop entry for Claude Code:
@@ -104,15 +104,34 @@ except subprocess.TimeoutExpired:
     CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "$@"
 }
 
-# 1. Run subagent-stop-gate.sh FIRST so lock contention in capture can never skip
-#    strict-mode blocking or usage logging, and flush its output immediately.
-_gate_rc=0
-if [[ -x "${HOOKS_DIR}/subagent-stop-gate.sh" ]]; then
-    printf '%s' "$STDIN_DATA" | _sub_run_child 4 "${HOOKS_DIR}/subagent-stop-gate.sh" || _gate_rc=$?
-fi
+_sub_session_json_maybe_active() {
+    local sf="${WORKSPACE_DIR}/session.json"
+    [[ -r "$sf" ]] || return 1
+    local content=""
+    IFS= read -r -d '' content < "$sf" || true
+    [[ -n "$content" ]] || return 1
+    if [[ "$content" != *'\u'* ]]; then
+        local _active_re='"(status|workflow_status|phase_status)"[[:space:]]*:[[:space:]]*"(in_progress|active|running|started)"'
+        [[ "$content" =~ $_active_re ]] || return 1
+        local _done_re='"(current_phase|phase)"[[:space:]]*:[[:space:]]*"(complete|completed|finished|done)"'
+        [[ "$content" =~ $_done_re ]] && return 1
+    fi
+    local _mtime="" _now=""
+    case "${OSTYPE:-}" in
+        darwin*|*bsd*) _mtime="$(stat -f '%m' "$sf" 2>/dev/null || true)" ;;
+        *) _mtime="$(stat -c '%Y' -- "$sf" 2>/dev/null || true)" ;;
+    esac
+    printf -v _now '%(%s)T' -1 2>/dev/null || _now=""
+    if [[ ! "$_now" =~ ^[0-9]+$ ]]; then
+        _now="$(date +%s 2>/dev/null || true)"
+    fi
+    if [[ "$_mtime" =~ ^[0-9]+$ && "$_now" =~ ^[0-9]+$ ]]; then
+        (( _now - _mtime > 86400 )) && return 1
+    fi
+    return 0
+}
 
-# 2. Capture subagent output only when agent-teams instruction JSONs actually exist,
-#    bounded strictly within the remaining SubagentStop hook budget.
+# Check whether agent-teams instruction JSONs exist (pure Bash glob, zero spawns).
 _has_team_json=false
 if [[ -d "$TEAMS_DIR" ]]; then
     for _tf in "$TEAMS_DIR"/*.json; do
@@ -122,6 +141,35 @@ if [[ -d "$TEAMS_DIR" ]]; then
         fi
     done
 fi
+
+# Skip spawning python3 in subagent-stop-gate.sh when STRICT=false, MIN_QUALITY=0,
+# and not inside an active Octopus workflow.
+_run_gate=false
+if [[ "${OCTOPUS_SUBAGENT_GATE_STRICT:-false}" == "true" ]]; then
+    _run_gate=true
+elif [[ -n "${OCTOPUS_SUBAGENT_MIN_QUALITY:-}" && "${OCTOPUS_SUBAGENT_MIN_QUALITY:-0}" != "0" ]]; then
+    _run_gate=true
+elif [[ "$_has_team_json" == true \
+     || -n "${OCTOPUS_WORKFLOW_PHASE:-}" \
+     || -n "${OCTOPUS_ACTIVE_SKILL:-}" \
+     || -f "${WORKSPACE_DIR}/.octo/pre-compact-snapshot.json" ]]; then
+    _run_gate=true
+else
+    case "${OCTOPUS_ACTIVE_WORKFLOW:-}" in
+        1|true|on|yes) _run_gate=true ;;
+        *) _sub_session_json_maybe_active && _run_gate=true ;;
+    esac
+fi
+
+# 1. Run subagent-stop-gate.sh FIRST so lock contention in capture can never skip
+#    strict-mode blocking or usage logging, and flush its output immediately.
+_gate_rc=0
+if [[ "$_run_gate" == true && -x "${HOOKS_DIR}/subagent-stop-gate.sh" ]]; then
+    printf '%s' "$STDIN_DATA" | _sub_run_child 4 "${HOOKS_DIR}/subagent-stop-gate.sh" || _gate_rc=$?
+fi
+
+# 2. Capture subagent output only when agent-teams instruction JSONs actually exist,
+#    bounded strictly within the remaining SubagentStop hook budget.
 if [[ "$_has_team_json" == true && -x "${HOOKS_DIR}/subagent-result-capture.sh" ]]; then
     _cap_lock_wait="${OCTO_LOCK_WAIT_SECS:-2}"
     case "$_cap_lock_wait" in

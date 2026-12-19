@@ -31,7 +31,7 @@ if [[ "$_octo_early_command" == "council" && "${OCTOPUS_COUNCIL_ACTIVE:-}" == "1
     exit 2
 fi
 case "$_octo_early_command" in
-    guide|doctor|capabilities|cache-check|check-cache|security-audit|repair|handoff|profile|install-state)
+    guide|doctor|capabilities|cache-check|check-cache|security-audit|repair|handoff|profile|install-state|agent-summary|summary|cost|usage|cost-json|cost-csv)
         OCTOPUS_EARLY_ARTIFACT_READ_ONLY=true
         ;;
     explain|status)
@@ -84,31 +84,14 @@ if [[ "$_octo_orchestrator_source" == "${0}" && "$_octo_early_index" -eq 0 ]]; t
     _octo_early_tail=("${_octo_early_args[@]:1}")
     case "$_octo_early_command" in
         help|-h|--help)
-            source "${SCRIPT_DIR}/lib/usage-help.sh"
-            octopus_help_colors
-            octopus_help_defaults
-            if [[ "$_octo_early_command" == help ]]; then
-                usage "${_octo_early_tail[@]}"
-            else
-                usage "$@"
-            fi
-            ;;
+            source "${SCRIPT_DIR}/lib/usage-help.sh"; octopus_help_colors; octopus_help_defaults
+            [[ "$_octo_early_command" == help ]] && usage "${_octo_early_tail[@]}" || usage "$@" ;;
         guide) exec python3 "${SCRIPT_DIR}/guide.py" "${_octo_early_tail[@]}" ;;
         auto)
-            if [[ "${#_octo_early_tail[@]}" -eq 1 ]]; then
-                case "${_octo_early_tail[0]}" in
-                    help|list|commands|capabilities|options|workflows)
-                        exec python3 "${SCRIPT_DIR}/guide.py" list ;;
-                esac
-            fi
-            ;;
+            [[ "${#_octo_early_tail[@]}" -eq 1 ]] && case "${_octo_early_tail[0]}" in help|list|commands|capabilities|options|workflows) exec python3 "${SCRIPT_DIR}/guide.py" list ;; esac ;;
         doctor)
-            if [[ -z "${OCTOPUS_STATE_PROJECT_ROOT:-}" ]]; then
-                resolve_orchestrator_project_root
-                export OCTOPUS_STATE_PROJECT_ROOT="$PROJECT_ROOT"
-            fi
-            exec bash "${SCRIPT_DIR}/doctor.sh" "${_octo_early_tail[@]}"
-            ;;
+            [[ -z "${OCTOPUS_STATE_PROJECT_ROOT:-}" ]] && { resolve_orchestrator_project_root; export OCTOPUS_STATE_PROJECT_ROOT="$PROJECT_ROOT"; }
+            exec bash "${SCRIPT_DIR}/doctor.sh" "${_octo_early_tail[@]}" ;;
         capabilities) exec bash "${SCRIPT_DIR}/capabilities.sh" "${_octo_early_tail[@]}" ;;
         cache-check|check-cache) exec bash "${SCRIPT_DIR}/cache-check.sh" "${_octo_early_tail[@]}" ;;
         security-audit) exec bash "${SCRIPT_DIR}/security-audit.sh" "${_octo_early_tail[@]}" ;;
@@ -119,19 +102,23 @@ if [[ "$_octo_orchestrator_source" == "${0}" && "$_octo_early_index" -eq 0 ]]; t
             # shellcheck source=lib/lifecycle.sh
             source "${SCRIPT_DIR}/lib/lifecycle.sh"
             case "${_octo_early_tail[0]:-show}" in
-                record)
-                    [[ "${#_octo_early_tail[@]}" -eq 1 ]] || { printf 'Usage: %s install-state [show|record]\n' "$(basename "$0")" >&2; exit 2; }
-                    octo_lifecycle_record_install
-                    printf 'Install state recorded at %s\n' "$OCTO_LIFECYCLE_STATE_FILE"
-                    ;;
-                show|status|--json)
-                    [[ "${#_octo_early_tail[@]}" -le 1 ]] || { printf 'Usage: %s install-state [show|record]\n' "$(basename "$0")" >&2; exit 2; }
-                    octo_lifecycle_state_json
-                    ;;
+                record) [[ "${#_octo_early_tail[@]}" -eq 1 ]] || { printf 'Usage: %s install-state [show|record]\n' "$(basename "$0")" >&2; exit 2; }; octo_lifecycle_record_install; printf 'Install state recorded at %s\n' "$OCTO_LIFECYCLE_STATE_FILE" ;;
+                show|status|--json) [[ "${#_octo_early_tail[@]}" -le 1 ]] || { printf 'Usage: %s install-state [show|record]\n' "$(basename "$0")" >&2; exit 2; }; octo_lifecycle_state_json ;;
                 *) printf 'Unknown install-state action: %s\n' "${_octo_early_tail[0]}" >&2; exit 2 ;;
             esac
-            exit 0
-            ;;
+            exit 0 ;;
+        agent-summary|summary)
+            _octo_defer_workflow_state_paths=true; source "${SCRIPT_DIR}/lib/host-runtime.sh"; OCTOPUS_HOST="$(octo_detect_host_runtime "$PLUGIN_DIR")"
+            source "${SCRIPT_DIR}/state-manager.sh"; source "${SCRIPT_DIR}/lib/validation.sh"
+            WORKSPACE_DIR="$(resolve_octopus_workspace)"; [[ -z "${CLAUDE_PLUGIN_DATA:-}" && -n "${CLAUDE_OCTOPUS_WORKSPACE:-}" ]] && { WORKSPACE_DIR="$(validate_workspace_path "$WORKSPACE_DIR")" || exit 1; }
+            source "${SCRIPT_DIR}/lib/session-id.sh" 2>/dev/null || true; CLAUDE_CODE_SESSION="$(octo_resolve_session_id "" 2>/dev/null || true)"; source "${SCRIPT_DIR}/lib/error-tracking.sh"
+            render_agent_summary; exit $? ;;
+        cost|usage|cost-json|cost-csv)
+            _octo_defer_workflow_state_paths=true; source "${SCRIPT_DIR}/state-manager.sh"; source "${SCRIPT_DIR}/lib/validation.sh"
+            WORKSPACE_DIR="$(resolve_octopus_workspace)"; [[ -z "${CLAUDE_PLUGIN_DATA:-}" && -n "${CLAUDE_OCTOPUS_WORKSPACE:-}" ]] && { WORKSPACE_DIR="$(validate_workspace_path "$WORKSPACE_DIR")" || exit 1; }
+            source "${SCRIPT_DIR}/lib/cost.sh"; USAGE_FILE="${WORKSPACE_DIR}/usage-session.json"
+            case "$_octo_early_command" in cost-json) _c_fmt=json ;; cost-csv) _c_fmt=csv ;; *) _c_fmt="${_octo_early_tail[0]:-table}" ;; esac
+            generate_usage_report "$_c_fmt"; exit $? ;;
     esac
     unset _octo_early_tail
 fi
@@ -2342,8 +2329,8 @@ fi
 # MAIN EXECUTION ENTRY POINT
 # ═══════════════════════════════════════════════════════════════════════════════
 if [[ "$_octo_orchestrator_source" == "${0}" ]]; then
-    # Cleanup old progress files (v7.16.0)
-    cleanup_old_progress_files 2>/dev/null || true
+    # Cleanup old progress files (v7.16.0) — skip on read-only artifact commands
+    [[ "$OCTOPUS_ARTIFACT_READ_ONLY" != "true" ]] && { cleanup_old_progress_files 2>/dev/null || true; }
 
     # Handle autonomy mode aliases
     if [[ "$AUTONOMY_MODE" == "loop-until-approved" ]]; then

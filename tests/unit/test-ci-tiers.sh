@@ -117,6 +117,7 @@ command = re.search(r'^        run: (python3 tests/helpers/run-ci-step.py .+)$',
 run_shard_step = re.search(r'^      - name: Run full unit shard\n(.*?)(?=^      - name:|\Z)', job, re.M | re.S)[1]
 assert re.search(r'^          SHARD_INDEX: \$\{\{ matrix.shard_index \}\}$', run_shard_step, re.M)
 assert re.search(r'^          SHARD_COUNT: \$\{\{ matrix.shard_count \}\}$', run_shard_step, re.M)
+assert re.search(r"^          JOBS: \$\{\{ matrix\.os == 'ubuntu-latest' && 4 \|\| 3 \}\}$", run_shard_step, re.M)
 assert '${{' not in command, 'pass workflow expressions through the environment'
 for lane in ('unit-focused', 'unit-full'):
     lane_job = re.search(r'^  ' + lane + r':\n(.*?)(?=^  [\w-]+:|\Z)', workflow, re.M | re.S)[1]
@@ -147,10 +148,15 @@ for os_name in oses:
     assert sorted(index for index, _ in os_lanes) == list(range(count)), (os_name, os_lanes)
     selected = []
     for index, count in os_lanes:
-        parts = shlex.split(command.replace('$SHARD_INDEX', str(index)).replace('$SHARD_COUNT', str(count)))
+        expected_jobs = '4' if os_name == 'ubuntu-latest' else '3'
+        parts = shlex.split(
+            command.replace('$SHARD_INDEX', str(index))
+                   .replace('$SHARD_COUNT', str(count))
+                   .replace('$JOBS', expected_jobs)
+        )
         runner_command = parts[parts.index('--') + 1:]
         assert runner_command[:2] == ['./tests/run-all.sh', 'unit'], runner_command
-        assert '--jobs=2' in runner_command, runner_command
+        assert f'--jobs={expected_jobs}' in runner_command, runner_command
         args = runner_command[1:]
         subset = suites(args)
         assert subset, (os_name, index)

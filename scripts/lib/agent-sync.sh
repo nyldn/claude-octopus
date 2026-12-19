@@ -34,6 +34,9 @@ fi
 
 fleet_dispatch_begin() {
     export OCTOPUS_FORCE_LEGACY_DISPATCH=true
+    if declare -f octo_ensure_earned_skills_nonce >/dev/null 2>&1; then
+        octo_ensure_earned_skills_nonce >/dev/null
+    fi
 }
 
 quota_watcher_kill_sync_dispatch() {
@@ -1050,13 +1053,11 @@ _octopus_shell_owns_job() {
 
 # Run a synchronous agent in a strictly consultative context.
 #
-# Council seats and pre-implementation design reviews are advisory. Native
-# read-only sandboxing is not portable across all Codex runtimes (notably
-# Landlock-restricted hosts), so advisory agents run with the functional
-# danger-full-access mode inside a private disposable workspace. Relative-path
+# Council seats and pre-implementation design reviews are advisory. Consultative
+# Codex runs default to read-only sandboxing inside a private disposable
+# workspace (overridable via OCTOPUS_CONSULTATIVE_CODEX_SANDBOX only when an
+# operator explicitly opts in for Landlock-restricted hosts). Relative-path
 # writes made during normal advisory work are discarded with that workspace.
-# This is mutation isolation for accidental workspace edits, not a security
-# boundary against deliberate access to absolute paths outside the workspace.
 _octopus_run_agent_sync_consultative_impl() (
     local old_security_set="${OCTOPUS_SECURITY_V870+x}"
     local old_security="${OCTOPUS_SECURITY_V870:-}"
@@ -1140,7 +1141,7 @@ This copy intentionally contains no Git control-plane metadata. Inspect the copi
     unset OCTOPUS_SECURITY_V870
     unset OCTOPUS_AGY_SANDBOX
     unset CLAUDE_OCTOPUS_AUTONOMY
-    export OCTOPUS_CODEX_SANDBOX="danger-full-access"
+    export OCTOPUS_CODEX_SANDBOX="${OCTOPUS_CONSULTATIVE_CODEX_SANDBOX:-read-only}"
 
     agent_output_file="$temp_root/agent-output"
     set -m
@@ -1646,7 +1647,7 @@ ${provider_ctx}"
     _progress_task_id="$_sync_seat_id"
     local _estimated_cost="0.000000"
     if type estimate_agent_call_cost >/dev/null 2>&1; then
-        _estimated_cost=$(estimate_agent_call_cost "$agent_type" "$model" "$enhanced_prompt")
+        _estimated_cost=$(estimate_agent_call_cost "$agent_type" "$model" "$enhanced_prompt" "${role:-none}")
     fi
     run_contract_transition "$_sync_seat_id" starting \
         "resolved_provider=$_contract_provider" "resolved_model=$model" \

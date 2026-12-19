@@ -97,7 +97,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Check vendored dependencies against upstream releases
         env:
@@ -111,7 +111,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Verify Codex and portable skills are up to date
         run: |
@@ -160,7 +160,9 @@ jobs:
 
       - name: Install ShellCheck
         run: |
-          sudo apt-get install -y shellcheck
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get install -y shellcheck
+          fi
           # Print the version: the runner's ShellCheck can be older than a
           # contributor's local build and emit codes local runs never show
           # (SC2120 did exactly that). When CI flags something you cannot
@@ -245,6 +247,7 @@ jobs:
           fi
 
       - name: Verify generated artifacts
+        if: matrix.os == 'ubuntu-latest'
         run: make sync-check
 
       - name: Run smoke tests
@@ -374,7 +377,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install adapter test dependencies
         env:
@@ -396,7 +399,8 @@ jobs:
         env:
           SHARD_INDEX: ${{ matrix.shard_index }}
           SHARD_COUNT: ${{ matrix.shard_count }}
-        run: python3 tests/helpers/run-ci-step.py --timeout=1200 --log "$RUNNER_TEMP/octopus-ci-output/unit.log" -- ./tests/run-all.sh unit --jobs=2 --shard-index="$SHARD_INDEX" --shard-count="$SHARD_COUNT"
+          JOBS: ${{ matrix.os == 'ubuntu-latest' && 4 || 3 }}
+        run: python3 tests/helpers/run-ci-step.py --timeout=1200 --log "$RUNNER_TEMP/octopus-ci-output/unit.log" -- ./tests/run-all.sh unit --jobs="$JOBS" --shard-index="$SHARD_INDEX" --shard-count="$SHARD_COUNT"
 
       - name: Upload test results
         if: always()
@@ -434,7 +438,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install adapter test dependencies
         run: |
@@ -511,7 +515,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Run integration tests
         run: make test-integration

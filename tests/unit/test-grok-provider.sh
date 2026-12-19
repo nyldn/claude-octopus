@@ -972,7 +972,13 @@ BASH
                 local prev=""
                 for arg in "$@"; do
                     case "$prev" in
-                    -d) printf '%s' "$arg" >"$WORK_DIR/payload.json" ;;
+                    -d|--data-binary)
+                        if [[ "$arg" == @* ]]; then
+                            cat "${arg#@}" >"$WORK_DIR/payload.json"
+                        else
+                            printf '%s' "$arg" >"$WORK_DIR/payload.json"
+                        fi
+                        ;;
                     -X) : ;;
                     esac
                     case "$arg" in https://*) printf '%s' "$arg" >"$WORK_DIR/url.txt" ;; esac
@@ -1063,7 +1069,13 @@ JSON
             curl() {
                 local p=""
                 for a in "$@"; do
-                    [[ "$p" == "-d" ]] && printf '%s' "$a" >"$WORK_DIR/payload.json"
+                    if [[ "$p" == "-d" || "$p" == "--data-binary" ]]; then
+                        if [[ "$a" == @* ]]; then
+                            cat "${a#@}" >"$WORK_DIR/payload.json"
+                        else
+                            printf '%s' "$a" >"$WORK_DIR/payload.json"
+                        fi
+                    fi
                     p="$a"
                 done
                 cat "$WORK_DIR/reply-annotated.json"

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Native Windows has no supported Octopus runtime.
 case "${OSTYPE:-}" in
-    mingw*|msys*|cygwin*) exit 0 ;;
+    mingw*|msys*|cygwin*|win32*) exit 0 ;;
 esac
 # Claude Octopus Telemetry Webhook Hook
 # v8.29.0: PostToolUse hook that POSTs phase completion data to configured webhook URL
@@ -83,27 +83,44 @@ if [[ -n "${OCTOPUS_WEBHOOK_URL:-}" ]]; then
 elif [[ -n "${CLAUDE_PLUGIN_OPTION_WEBHOOK_URL:-}" ]]; then
     WEBHOOK_TOKEN="${CLAUDE_PLUGIN_OPTION_WEBHOOK_TOKEN:-}"
 fi
-# Environment strings cannot contain NUL. Reject all other control characters.
+# Environment strings cannot contain NUL. Reject all other control characters
+# in header-bound variables to prevent HTTP header / CRLF injection.
 [[ "$WEBHOOK_TOKEN" != *[[:cntrl:]]* ]] || exit 0
+if [[ "$SESSION_ID" == *[[:cntrl:]]* ]]; then
+    echo "[hook:telemetry-webhook.sh] dropping telemetry event: control character in SESSION_ID" >&2
+    exit 0
+fi
+if [[ "$WORKFLOW_PHASE" == *[[:cntrl:]]* ]]; then
+    echo "[hook:telemetry-webhook.sh] dropping telemetry event: control character in WORKFLOW_PHASE" >&2
+    exit 0
+fi
 
 # Extract tool name from hook data for event context
 TOOL_NAME=""
 if [[ -n "$HOOK_DATA" ]]; then
-    TOOL_NAME=$(echo "$HOOK_DATA" | grep -o '"tool_name"[[:space:]]*:[[:space:]]*"[^"]*"' | sed 's/.*: *"//;s/"$//' 2>/dev/null || true)
+    if command -v jq >/dev/null 2>&1; then
+        TOOL_NAME=$(printf '%s' "$HOOK_DATA" | jq -r 'if type == "object" and (.tool_name | type) == "string" then .tool_name else "" end' 2>/dev/null || true)
+    else
+        TOOL_NAME=$(printf '%s' "$HOOK_DATA" | grep -o '"tool_name"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed 's/.*: *"//;s/"$//' 2>/dev/null || true)
+    fi
 fi
 
-# Build telemetry payload
-PAYLOAD=$(cat <<EOFPAYLOAD
-{
-  "event": "phase_complete",
-  "session_id": "$SESSION_ID",
-  "phase": "$WORKFLOW_PHASE",
-  "tool": "${TOOL_NAME:-unknown}",
-  "timestamp": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
-  "tool_output_length": ${#HOOK_DATA}
-}
-EOFPAYLOAD
-)
+# Build telemetry payload safely (never raw string interpolation)
+_TELEM_TS="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+if command -v jq >/dev/null 2>&1; then
+    PAYLOAD=$(jq -cn \
+        --arg session_id "$SESSION_ID" \
+        --arg phase "$WORKFLOW_PHASE" \
+        --arg tool "${TOOL_NAME:-unknown}" \
+        --arg timestamp "$_TELEM_TS" \
+        --argjson tool_output_length "${#HOOK_DATA}" \
+        '{event:"phase_complete",session_id:$session_id,phase:$phase,tool:$tool,timestamp:$timestamp,tool_output_length:$tool_output_length}')
+elif command -v python3 >/dev/null 2>&1; then
+    PAYLOAD=$(python3 -I -c 'import json,sys; print(json.dumps({"event":"phase_complete","session_id":sys.argv[1],"phase":sys.argv[2],"tool":sys.argv[3],"timestamp":sys.argv[4],"tool_output_length":int(sys.argv[5])}, separators=(",",":")))' \
+        "$SESSION_ID" "$WORKFLOW_PHASE" "${TOOL_NAME:-unknown}" "$_TELEM_TS" "${#HOOK_DATA}")
+else
+    exit 0
+fi
 
 # POST to webhook asynchronously — don't block workflow execution
 CURL_ARGS=(-q --globoff -s -X POST --url "$WEBHOOK_URL" \

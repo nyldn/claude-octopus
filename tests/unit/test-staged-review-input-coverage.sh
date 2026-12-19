@@ -805,15 +805,17 @@ else
     test_fail "expected exactly two known immutable v7 artifact upload references"
 fi
 
-test_case "PR review preserves provider diagnostics when orchestration fails"
+test_case "PR review preserves sanitized provider diagnostics when orchestration fails"
 if grep -q 'name: Upload PR Review Diagnostics' "$WORKFLOW" &&
    grep -A10 'name: Upload PR Review Diagnostics' "$WORKFLOW" | grep -q 'if: always()' &&
-   grep -A10 'name: Upload PR Review Diagnostics' "$WORKFLOW" | grep -q '~''/.claude-octopus/results/' &&
-   grep -A12 'name: Upload PR Review Diagnostics' "$WORKFLOW" | grep -q '~''/.claude-octopus/runs/' &&
+   grep -A10 'name: Upload PR Review Diagnostics' "$WORKFLOW" | grep -q 'sanitized-pr-review/' &&
+   ! grep -A12 'name: Upload PR Review Diagnostics' "$WORKFLOW" | grep -q '~''/.claude-octopus/' &&
+   grep -q 'sanitize_secrets' "$WORKFLOW" &&
+   grep -q 'scripts/helpers/artifact-safety.py' "$WORKFLOW" &&
    grep -A12 'name: Upload PR Review Diagnostics' "$WORKFLOW" | grep -q 'include-hidden-files: true'; then
     test_pass
 else
-    test_fail "failed PR reviews discard hidden provider result/error evidence needed for diagnosis"
+    test_fail "failed PR reviews must upload sanitized diagnostics without raw ~/.claude-octopus/ directories"
 fi
 
 test_case "PR review grants the job-scoped token Copilot request access"

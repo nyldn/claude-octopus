@@ -100,6 +100,12 @@ _octo_host_version_output() (
         "$total_timeout" "$term_timeout" "$kill_grace" "$1" --version </dev/null
 )
 
+_octo_cc_bin_stat() {
+    local bin_path="$1"
+    [[ -n "$bin_path" && -e "$bin_path" ]] || return 1
+    stat -Lc '%y:%s:%i' "$bin_path" 2>/dev/null || stat -Lf '%Fm:%z:%i' "$bin_path" 2>/dev/null || stat -Lf '%m:%z:%i' "$bin_path" 2>/dev/null || return 1
+}
+
 detect_claude_code_version() {
     _octo_host_version_probe_attempted=false
     # v9.16.0: Non-Claude hosts skip CC version detection entirely.
@@ -146,11 +152,45 @@ detect_claude_code_version() {
             return 1
         fi
     fi
-    if command -v claude &>/dev/null; then
+
+    local _cc_cache_enabled=false _cc_cache_file="" _cc_cache_hit=false _cc_cache_dirty=false
+    local _cc_bin_path="" _cc_bin_stat="" _cc_now="" _cc_ttl="${OCTOPUS_VERSION_CACHE_TTL:-3600}"
+    local _cc_cached_effort_bin="" _cc_cached_effort_stat="" _cc_cached_effort_mode=""
+    local _cc_cached_effort_probed="false" _cc_cached_effort_flag="false"
+    if [[ "$OCTOPUS_HOST" != "factory" && "${OCTOPUS_DISABLE_VERSION_CACHE:-false}" != "true" && -z "${OCTOPUS_TEST_VERSION:-}" ]] &&
+       command -v claude &>/dev/null; then
+        _cc_bin_path="$(command -v claude 2>/dev/null || true)"
+        _cc_bin_stat="$(_octo_cc_bin_stat "$_cc_bin_path" 2>/dev/null || true)"
+        if [[ -n "$_cc_bin_path" && -n "$_cc_bin_stat" && "$_cc_bin_path" != *"|"* && "$_cc_bin_stat" != *"|"* ]]; then
+            _cc_cache_enabled=true
+            _cc_cache_file="${TMPDIR:-/tmp}/octo-cc-ver-${UID:-$(id -u)}.cache"
+            _cc_now="$(date +%s)"
+            if [[ -f "$_cc_cache_file" && ! -L "$_cc_cache_file" && -O "$_cc_cache_file" ]]; then
+                local _c_ts="" _c_path="" _c_stat="" _c_ver="" _c_eb="" _c_es="" _c_em="" _c_ep="" _c_ef=""
+                IFS='|' read -r _c_ts _c_path _c_stat _c_ver _c_eb _c_es _c_em _c_ep _c_ef < "$_cc_cache_file" 2>/dev/null || true
+                if [[ "$_c_ts" =~ ^[0-9]+$ && "$_cc_ttl" =~ ^[0-9]+$ ]] &&
+                   (( _cc_now >= _c_ts && (_cc_now - _c_ts) <= _cc_ttl )) &&
+                   [[ "$_c_path" == "$_cc_bin_path" && "$_c_stat" == "$_cc_bin_stat" ]] &&
+                   [[ "$_c_ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+                    CLAUDE_CODE_VERSION="$_c_ver"
+                    _octo_host_version_probe_attempted=true
+                    _cc_cache_hit=true
+                    _cc_cached_effort_bin="$_c_eb"
+                    _cc_cached_effort_stat="$_c_es"
+                    _cc_cached_effort_mode="$_c_em"
+                    _cc_cached_effort_probed="${_c_ep:-false}"
+                    _cc_cached_effort_flag="${_c_ef:-false}"
+                fi
+            fi
+        fi
+    fi
+
+    if [[ "$_cc_cache_hit" != "true" ]] && command -v claude &>/dev/null; then
         # Get version from Claude CLI
         _octo_host_version_probe_attempted=true
         _host_version_output="$(_octo_host_version_output claude 2>/dev/null)" || return $?
         CLAUDE_CODE_VERSION=$(grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+' <<< "$_host_version_output") || CLAUDE_CODE_VERSION=""
+        _cc_cache_dirty=true
     fi
 
     if [[ -z "$CLAUDE_CODE_VERSION" ]]; then
@@ -162,20 +202,66 @@ detect_claude_code_version() {
     # the spawned CLI's --effort argv flag. Probe the configured executable's
     # help once during capability detection so dispatch never guesses.
     SUPPORTS_EFFORT_CLI_FLAG=false
-    local -a _claude_capability_cmd
+    local -a _claude_capability_cmd=()
     local _claude_capability_help="" _claude_capability_timeout
+    local _cc_effort_bin="" _cc_effort_stat="" _cc_effort_args="" _cc_effort_mode="" _cc_effort_probed="false"
     read -r -a _claude_capability_cmd <<< "${OCTOPUS_CLAUDE_BIN:-claude}"
-    if ! _octo_skip_discovery_probes &&
-       [[ "${#_claude_capability_cmd[@]}" -gt 0 ]] &&
-       command -v "${_claude_capability_cmd[0]}" >/dev/null 2>&1; then
-        _claude_capability_timeout="$(_octo_bare_probe_timeout "${OCTOPUS_BARE_PROBE_TIMEOUT:-5}")"
-        _claude_capability_help="$(unset MISTRAL_API_KEY || exit 1
-            _octo_run_bare_probe_with_timeout \
-            "$_claude_capability_timeout" "$_claude_capability_timeout" 0 \
-            "${_claude_capability_cmd[@]}" --help 2>/dev/null || true)"
-        if grep -c -- '--effort' <<< "$_claude_capability_help" >/dev/null 2>&1; then
-            SUPPORTS_EFFORT_CLI_FLAG=true
+    if [[ "${#_claude_capability_cmd[@]}" -gt 0 ]]; then
+        _cc_effort_bin="$(command -v "${_claude_capability_cmd[0]}" 2>/dev/null || true)"
+        if [[ -n "$_cc_effort_bin" ]]; then
+            _cc_effort_stat="$(_octo_cc_bin_stat "$_cc_effort_bin" 2>/dev/null || true)"
         fi
+        if [[ "${#_claude_capability_cmd[@]}" -gt 1 ]]; then
+            _cc_effort_args="${_claude_capability_cmd[*]:1}"
+        fi
+    fi
+    _cc_effort_mode="${OCTOPUS_HOST:-claude}:${_cc_effort_args}"
+    if ! _octo_skip_discovery_probes &&
+       [[ "${#_claude_capability_cmd[@]}" -gt 0 && -n "$_cc_effort_bin" ]]; then
+        if [[ "$_cc_cache_hit" == "true" && "$_cc_cached_effort_probed" == "true" &&
+              -n "$_cc_effort_stat" &&
+              "$_cc_cached_effort_bin" == "$_cc_effort_bin" &&
+              "$_cc_cached_effort_stat" == "$_cc_effort_stat" &&
+              "$_cc_cached_effort_mode" == "$_cc_effort_mode" ]]; then
+            SUPPORTS_EFFORT_CLI_FLAG="$_cc_cached_effort_flag"
+            _cc_effort_probed="true"
+        else
+            local _claude_help_rc=0
+            _claude_capability_timeout="$(_octo_bare_probe_timeout "${OCTOPUS_BARE_PROBE_TIMEOUT:-5}")"
+            _claude_capability_help="$(unset MISTRAL_API_KEY || exit 1
+                _octo_run_bare_probe_with_timeout \
+                "$_claude_capability_timeout" "$_claude_capability_timeout" 0 \
+                "${_claude_capability_cmd[@]}" --help 2>/dev/null)" || _claude_help_rc=$?
+            if [[ "$_claude_help_rc" -eq 0 ]]; then
+                if grep -c -- '--effort' <<< "$_claude_capability_help" >/dev/null 2>&1; then
+                    SUPPORTS_EFFORT_CLI_FLAG=true
+                fi
+                _cc_effort_probed="true"
+                _cc_cache_dirty=true
+            fi
+        fi
+    fi
+
+    # Persist user-private version/capability cache (0600) on miss or updated probe.
+    # Auth-dependent probes (such as --bare) are intentionally excluded from this cache.
+    if [[ "$_cc_cache_enabled" == "true" && "$_cc_cache_dirty" == "true" && -n "$_cc_cache_file" &&
+          "$_cc_effort_bin" != *"|"* && "$_cc_effort_stat" != *"|"* &&
+          "$_cc_effort_mode" != *"|"* && "$_cc_effort_mode" != *$'\n'* ]]; then
+        (
+            umask 077
+            _cc_cache_dir="$(dirname "$_cc_cache_file")"
+            _cc_tmp="$(mktemp "${_cc_cache_dir}/.octo-cc-ver.XXXXXX")" || exit 1
+            if printf '%s|%s|%s|%s|%s|%s|%s|%s|%s\n' \
+                "${_cc_now:-$(date +%s)}" "$_cc_bin_path" "$_cc_bin_stat" \
+                "$CLAUDE_CODE_VERSION" "$_cc_effort_bin" "$_cc_effort_stat" \
+                "$_cc_effort_mode" "$_cc_effort_probed" "$SUPPORTS_EFFORT_CLI_FLAG" \
+                > "$_cc_tmp" && mv -f "$_cc_tmp" "$_cc_cache_file"; then
+                exit 0
+            else
+                rm -f "$_cc_tmp" 2>/dev/null || true
+                exit 1
+            fi
+        ) 2>/dev/null || true
     fi
 
     # Check for v2.1.12+ features (bash wildcards, basic task management)
@@ -662,7 +748,7 @@ detect_claude_code_version() {
     # Skips hooks/LSP/plugin sync when running claude -p subprocesses, reducing latency.
     # CC v2.1.114 regression (#288): --bare breaks subprocess auth on some installs,
     # causing "Not logged in" exits with exit code 0. Runtime-probe before enabling,
-    # and honour OCTOPUS_DISABLE_BARE=1 opt-out.
+    # and honour OCTOPUS_DISABLE_BARE=1 opt-out. Never cache auth-dependent state.
     _BARE_OPT=""
     if [[ "$SUPPORTS_BARE_FLAG" == "true" && "${OCTOPUS_DISABLE_BARE:-0}" != "1" ]]; then
         # Quick bounded auth probe: a CLI waiting on Keychain, auth, or hooks
@@ -1259,9 +1345,15 @@ execute_openrouter() {
 EOF
 )
 
+    # SEC-5: Pass bearer credential via stdin curl config instead of process argv
+    local _openrouter_auth_escaped
+    _openrouter_auth_escaped="${OPENROUTER_API_KEY//\\/\\\\}"
+    _openrouter_auth_escaped="${_openrouter_auth_escaped//\"/\\\"}"
+
     local response
-    response=$(curl -s -X POST "https://openrouter.ai/api/v1/chat/completions" \
-        -H "Authorization: Bearer ${OPENROUTER_API_KEY}" \
+    response=$(printf 'header = "Authorization: Bearer %s"\n' "$_openrouter_auth_escaped" | \
+        curl -s -X POST "https://openrouter.ai/api/v1/chat/completions" \
+        --config - \
         -H "Content-Type: application/json" \
         -H "Connection: keep-alive" \
         -H "HTTP-Referer: https://github.com/nyldn/claude-octopus" \

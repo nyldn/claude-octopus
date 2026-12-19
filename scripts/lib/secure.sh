@@ -6,10 +6,22 @@
 [[ -n "${_OCTOPUS_SECURE_LOADED:-}" ]] && return 0
 _OCTOPUS_SECURE_LOADED=true
 
+# Generate/reuse a per-session 16-char hex nonce for earned-skills fencing so
+# static prompt prefix bytes stay cache-identical across calls in one session.
+octo_ensure_earned_skills_nonce() {
+    if [[ -z "${OCTOPUS_EARNED_SKILLS_NONCE:-}" || ! "${OCTOPUS_EARNED_SKILLS_NONCE}" =~ ^[0-9a-fA-F]{16,}$ ]]; then
+        OCTOPUS_EARNED_SKILLS_NONCE=$(head -c 8 /dev/urandom 2>/dev/null | od -An -tx1 | tr -d ' \n' 2>/dev/null) || \
+            OCTOPUS_EARNED_SKILLS_NONCE=$(printf '%04x%04x%04x%04x' "$RANDOM" "$RANDOM" "$RANDOM" "$RANDOM")
+        export OCTOPUS_EARNED_SKILLS_NONCE
+    fi
+}
+
 # v8.41.0: Anti-injection nonce wrapper for untrusted content
 # Wraps external/file-sourced content in random boundary tokens to prevent
 # prompt injection from memory files, earned skills, or provider history.
 # The nonce is a random hex string that cannot be predicted or forged.
+# For earned-skills only, an optional session-stable OCTOPUS_EARNED_SKILLS_NONCE
+# is honored to keep static prompt prefixes cache-identical within a session.
 # This is purely internal — users never see the nonces.
 # Args: $1=content, $2=label (e.g. "memory", "earned-skills")
 # Returns: content wrapped in nonce boundaries
@@ -19,10 +31,14 @@ sanitize_external_content() {
 
     [[ -z "$content" ]] && return
 
-    # Generate random 16-char hex nonce
+    # Generate random 16-char hex nonce (or reuse session nonce for earned-skills only)
     # Fallback uses $RANDOM^3 + epoch because BSD `date +%s%N` returns a literal N on macOS
     local nonce
-    nonce=$(head -c 8 /dev/urandom 2>/dev/null | od -An -tx1 | tr -d ' \n' 2>/dev/null) || nonce="${RANDOM}${RANDOM}${RANDOM}$(date +%s)"
+    if [[ "$label" == "earned-skills" && -n "${OCTOPUS_EARNED_SKILLS_NONCE:-}" && "${OCTOPUS_EARNED_SKILLS_NONCE}" =~ ^[0-9a-fA-F]{16,}$ ]]; then
+        nonce="$OCTOPUS_EARNED_SKILLS_NONCE"
+    else
+        nonce=$(head -c 8 /dev/urandom 2>/dev/null | od -An -tx1 | tr -d ' \n' 2>/dev/null) || nonce="${RANDOM}${RANDOM}${RANDOM}$(date +%s)"
+    fi
 
     printf '%s\n' "<!-- BEGIN-UNTRUSTED:${label}:${nonce} -->
 ${content}
@@ -99,13 +115,48 @@ sanitize_secrets() {
     local text="${1-}"
 
     # Accept a text argument or stdin so callers can redact before truncating.
+    # L-1: Portable POSIX awk pass redacts both single-line and multi-line PEM
+    # private key blocks (and unterminated BEGIN blocks) before single-line sed.
     {
         if (( $# )); then
-            echo "$text"
+            printf '%s\n' "$text"
         else
             cat
         fi
-    } | sed -E \
+    } | awk '
+        BEGIN { in_key = 0 }
+        {
+            line = $0
+            if (in_key) {
+                if (match(line, /-----END[A-Z0-9 ]*PRIVATE KEY-----/)) {
+                    in_key = 0
+                    rest = substr(line, RSTART + RLENGTH)
+                    if (rest != "") {
+                        line = rest
+                    } else {
+                        next
+                    }
+                } else {
+                    next
+                }
+            }
+            out = ""
+            while (match(line, /-----BEGIN[A-Z0-9 ]*PRIVATE KEY-----/)) {
+                out = out substr(line, 1, RSTART - 1) "[REDACTED-PRIVATE-KEY]"
+                after_begin = substr(line, RSTART + RLENGTH)
+                if (match(after_begin, /-----END[A-Z0-9 ]*PRIVATE KEY-----/)) {
+                    line = substr(after_begin, RSTART + RLENGTH)
+                } else {
+                    in_key = 1
+                    line = ""
+                    break
+                }
+            }
+            if (out != "" || !in_key) {
+                print out line
+            }
+        }
+    ' | sed -E \
         -e 's/sk-[A-Za-z0-9_-]{20,}/[REDACTED-API-KEY]/g' \
         -e 's/AKIA[A-Z0-9]{16}/[REDACTED-AWS-KEY]/g' \
         -e 's/ASIA[A-Z0-9]{16}/[REDACTED-AWS-KEY]/g' \
@@ -124,7 +175,6 @@ sanitize_secrets() {
         -e 's/([Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn]:[[:space:]]*[Bb][Aa][Ss][Ii][Cc][[:space:]]{1,})[A-Za-z0-9+\/=]{1,}/\1[REDACTED-BASIC]/g' \
         -e 's#([Bb][Aa][Ss][Ii][Cc][[:space:]]+)([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{4}|[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)([^A-Za-z0-9+/=]|$)#\1[REDACTED-BASIC]\4#g' \
         -e 's/eyJ[A-Za-z0-9_-]*\.eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*/[REDACTED-JWT]/g' \
-        -e 's/-----BEGIN[A-Z ]*PRIVATE KEY-----[^-]*-----END[A-Z ]*PRIVATE KEY-----/[REDACTED-PRIVATE-KEY]/g' \
         -e 's|postgres://[^[:space:]]*|[REDACTED-CONNECTION-STRING]|g' \
         -e 's|mysql://[^[:space:]]*|[REDACTED-CONNECTION-STRING]|g' \
         -e 's|mongodb://[^[:space:]]*|[REDACTED-CONNECTION-STRING]|g' \

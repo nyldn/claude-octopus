@@ -55,17 +55,33 @@ octo_spawn_contract_plan() {
     contract_model="$(octo_agent_spec_contract_model "$agent_type" "$model")" || return 74
     seat_id="$(octo_spawn_contract_seat_id "$task_id")"
     source_root="${OCTOPUS_PROJECT_DIR:-$PWD}"
-    worktree="$(git -C "$source_root" rev-parse --show-toplevel 2>/dev/null || true)"
-    if [[ -n "$worktree" ]]; then
-        source_sha="$(git -C "$worktree" rev-parse HEAD 2>/dev/null || true)"
-        if [[ -n "$(git -C "$worktree" status --porcelain 2>/dev/null)" ]]; then
-            if [[ "${OCTOPUS_ALLOW_DIRTY_SOURCE:-0}" == "1" ]]; then
-                source_dirty="dirty-allowed"
+    if [[ -n "${_OCTO_WAVE_GIT_SOURCE_ROOT:-}" && "${_OCTO_WAVE_GIT_SOURCE_ROOT}" == "$source_root" ]]; then
+        worktree="${_OCTO_WAVE_GIT_WORKTREE:-}"
+        source_sha="${_OCTO_WAVE_GIT_SHA:-}"
+        case "${_OCTO_WAVE_GIT_DIRTY_STATE:-not-a-git-worktree}" in
+            dirty)
+                if [[ "${OCTOPUS_ALLOW_DIRTY_SOURCE:-0}" == "1" ]]; then
+                    source_dirty="dirty-allowed"
+                else
+                    source_dirty="dirty-blocked"
+                fi
+                ;;
+            clean) source_dirty="clean" ;;
+            *) source_dirty="not-a-git-worktree" ;;
+        esac
+    else
+        worktree="$(git -C "$source_root" rev-parse --show-toplevel 2>/dev/null || true)"
+        if [[ -n "$worktree" ]]; then
+            source_sha="$(git -C "$worktree" rev-parse HEAD 2>/dev/null || true)"
+            if [[ -n "$(git -C "$worktree" status --porcelain 2>/dev/null)" ]]; then
+                if [[ "${OCTOPUS_ALLOW_DIRTY_SOURCE:-0}" == "1" ]]; then
+                    source_dirty="dirty-allowed"
+                else
+                    source_dirty="dirty-blocked"
+                fi
             else
-                source_dirty="dirty-blocked"
+                source_dirty="clean"
             fi
-        else
-            source_dirty="clean"
         fi
     fi
 
@@ -1060,58 +1076,35 @@ spawn_agent() {
     # Cache-aligned prompt structure: stable prefix first, variable suffix last
     # This enables Claude's cached-token discount on repeated prefix content
     #
-    # STABLE PREFIX (identical across calls for same agent/role):
-    #   1. Persona pack override (if any)
-    #   2. Persona definition + task framing (apply_persona)
+    # STABLE PREFIX (identical across calls for same agent/role, strictly BEFORE **Task:**):
+    #   1. Engineering methods (prepended at top of prefix via octo_with_engineering_methods)
+    #   2. Persona pack override (if any) + Tool policy + Persona definition
     #   3. Agent skill context (deterministic per agent type)
-    #   4. Earned project skills (stable within a project session)
+    #   4. Earned project skills (stable within a project session, session-stable nonce)
     #   5. Search spiral guard (static text, researcher role only)
     #
-    # VARIABLE SUFFIX (changes per call):
-    #   6. Checkpoint context (crash-recovery, ephemeral)
-    #   7. Memory context (session-specific warm start)
-    #   8. Provider history (per-provider learning, changes each run)
-    #   9. Heuristic context (past-run file patterns)
+    # VARIABLE TASK & SUFFIX (changes per call):
+    #   6. **Task:** $prompt
+    #   7. Checkpoint context (crash-recovery, ephemeral)
+    #   8. Memory context (session-specific warm start)
+    #   9. Provider history (per-provider learning, changes each run)
+    #  10. Heuristic context (past-run file patterns)
     # ═══════════════════════════════════════════════════════════════════════════
 
     # ── STABLE PREFIX ─────────────────────────────────────────────────────────
-
-    # Apply persona to prompt (v8.53.0: pass curated_name for readonly frontmatter check)
-    local enhanced_prompt
-    enhanced_prompt=$(apply_persona "$role" "$prompt" "false" "${curated_name_early:-}")
-
-    # v8.21.0: Check for persona pack override
-    if [[ "$role" != advisor ]] && type get_persona_override_content &>/dev/null 2>&1 && [[ "${OCTOPUS_PERSONA_PACKS:-auto}" != "off" ]]; then
-        local pack_persona
-        pack_persona=$(get_persona_override_content "${curated_name_early:-${curated_name:-$agent_type}}" 2>/dev/null)
-        if [[ -n "$pack_persona" ]]; then
-            enhanced_prompt="${pack_persona}
-
----
-
-${enhanced_prompt}"
-            log "INFO" "Applied persona pack override for: $agent_type"
-        fi
-    fi
+    local _static_prefix_extra=""
 
     # v8.2.0: Load agent skill context if available (STABLE — deterministic per agent type)
+    # Reuse curated_name_early instead of re-invoking select_curated_agent.
     # NOTE: enforce_context_budget() moved AFTER all injections (v8.10.0 Issue #25)
-    if [[ "$curated_routing" == "true" ]]; then
-        local curated_agent=""
-        curated_agent=$(select_curated_agent "$prompt" "$phase") || true
-        if [[ -n "$curated_agent" ]]; then
-            local skill_context
-            skill_context=$(build_skill_context "$curated_agent")
-            if [[ -n "$skill_context" ]]; then
-                # v9.15: Skill context in stable prefix for prompt cache alignment
-                enhanced_prompt="${enhanced_prompt}
-
----
-
-## Agent Skill Context
+    if [[ "$curated_routing" == "true" && -n "$curated_name_early" ]]; then
+        local skill_context
+        skill_context=$(build_skill_context "$curated_name_early")
+        if [[ -n "$skill_context" ]]; then
+            # v9.15: Skill context in stable prefix strictly before **Task:** for prompt cache alignment
+            _static_prefix_extra="## Agent Skill Context
 ${skill_context}"
-                log "DEBUG" "Injected skill context for agent: $curated_agent"
-            fi
+            log "DEBUG" "Injected skill context for agent: $curated_name_early"
         fi
     fi
 
@@ -1123,22 +1116,44 @@ ${skill_context}"
         if [[ ${#earned_skills_ctx} -gt 1500 ]]; then
             earned_skills_ctx="${earned_skills_ctx:0:1500}..."
         fi
-        # v8.41.0: Wrap file-sourced earned skills in anti-injection nonce
+        # v8.41.0: Wrap file-sourced earned skills in session-stable anti-injection nonce
+        if declare -f octo_ensure_earned_skills_nonce >/dev/null 2>&1; then
+            octo_ensure_earned_skills_nonce >/dev/null
+        fi
         earned_skills_ctx=$(sanitize_external_content "$earned_skills_ctx" "earned-skills")
-        enhanced_prompt="${enhanced_prompt}
+        _static_prefix_extra="${_static_prefix_extra:+${_static_prefix_extra}
 
 ---
 
-## Earned Project Skills
+}## Earned Project Skills
 ${earned_skills_ctx}"
         log "DEBUG" "Injected earned skills context (${#earned_skills_ctx} chars)"
     fi
 
     # v9.3.0: Search spiral guard for researcher role (STABLE — static boilerplate)
     if [[ "$role" == "researcher" ]]; then
-        enhanced_prompt="${enhanced_prompt}
+        local _spiral_guard="IMPORTANT: If you find yourself searching or grepping more than 3 times in a row without reading files or writing analysis, STOP searching. Consolidate what you've found so far and write your analysis. More searching rarely improves the output — synthesis does."
+        _static_prefix_extra="${_static_prefix_extra:+${_static_prefix_extra}
 
-IMPORTANT: If you find yourself searching or grepping more than 3 times in a row without reading files or writing analysis, STOP searching. Consolidate what you've found so far and write your analysis. More searching rarely improves the output — synthesis does."
+}${_spiral_guard}"
+    fi
+
+    # Apply persona + static prefix sections strictly before **Task:** (v8.53.0: pass curated_name for readonly frontmatter check)
+    local enhanced_prompt
+    enhanced_prompt=$(apply_persona "$role" "$prompt" "false" "${curated_name_early:-}" "$_static_prefix_extra")
+
+    # v8.21.0: Check for persona pack override
+    if [[ "$role" != advisor ]] && type get_persona_override_content &>/dev/null 2>&1 && [[ "${OCTOPUS_PERSONA_PACKS:-auto}" != "off" ]]; then
+        local pack_persona
+        pack_persona=$(get_persona_override_content "${curated_name_early:-$agent_type}" 2>/dev/null)
+        if [[ -n "$pack_persona" ]]; then
+            enhanced_prompt="${pack_persona}
+
+---
+
+${enhanced_prompt}"
+            log "INFO" "Applied persona pack override for: $agent_type"
+        fi
     fi
 
     # ── VARIABLE SUFFIX ───────────────────────────────────────────────────────
@@ -1155,39 +1170,37 @@ ${checkpoint_ctx}"
     fi
 
     # v8.2.0: Log enhanced agent fields + v8.5: Inject memory context (VARIABLE)
-    if [[ "$curated_routing" == "true" ]]; then
-        local curated_name
-        curated_name=$(select_curated_agent "$prompt" "$phase") || true
-        if [[ -n "$curated_name" ]]; then
-            # v8.6.0: Export persona name for domain-specific gate scripts
-            export OCTOPUS_AGENT_PERSONA="${curated_name}"
+    # Reuse curated_name_early instead of calling select_curated_agent a 3rd time.
+    if [[ "$curated_routing" == "true" && -n "$curated_name_early" ]]; then
+        local curated_name="$curated_name_early"
+        # v8.6.0: Export persona name for domain-specific gate scripts
+        export OCTOPUS_AGENT_PERSONA="${curated_name}"
 
-            local agent_mem agent_perm
-            agent_mem=$(get_agent_memory "$curated_name")
-            agent_perm=$(get_agent_permission_mode "$curated_name")
-            log "DEBUG" "Agent fields: memory=$agent_mem, permissionMode=$agent_perm"
+        local agent_mem agent_perm
+        agent_mem=$(get_agent_memory "$curated_name")
+        agent_perm=$(get_agent_permission_mode "$curated_name")
+        log "DEBUG" "Agent fields: memory=$agent_mem, permissionMode=$agent_perm"
 
-            # v8.5: Cross-memory warm start - inject memory context into prompt
-            # v8.26: Skip when native auto-memory handles project/user scope (v2.1.59+)
-            local _skip_mem=false
-            if [[ "$SUPPORTS_NATIVE_AUTO_MEMORY" == "true" && "$agent_mem" != "local" && "$agent_mem" != "none" ]]; then
-                _skip_mem=true
-                log "DEBUG" "Skipping Octopus memory injection for $curated_name (scope=$agent_mem, native auto-memory active)"
-            fi
-            if [[ "$_skip_mem" != "true" && -n "$agent_mem" && "$agent_mem" != "none" ]]; then
-                local memory_context
-                memory_context=$(build_memory_context "$agent_mem")
-                if [[ -n "$memory_context" ]]; then
-                    # v8.41.0: Wrap file-sourced memory in anti-injection nonce
-                    memory_context=$(sanitize_external_content "$memory_context" "memory")
-                    enhanced_prompt="${enhanced_prompt}
+        # v8.5: Cross-memory warm start - inject memory context into prompt
+        # v8.26: Skip when native auto-memory handles project/user scope (v2.1.59+)
+        local _skip_mem=false
+        if [[ "$SUPPORTS_NATIVE_AUTO_MEMORY" == "true" && "$agent_mem" != "local" && "$agent_mem" != "none" ]]; then
+            _skip_mem=true
+            log "DEBUG" "Skipping Octopus memory injection for $curated_name (scope=$agent_mem, native auto-memory active)"
+        fi
+        if [[ "$_skip_mem" != "true" && -n "$agent_mem" && "$agent_mem" != "none" ]]; then
+            local memory_context
+            memory_context=$(build_memory_context "$agent_mem")
+            if [[ -n "$memory_context" ]]; then
+                # v8.41.0: Wrap file-sourced memory in anti-injection nonce
+                memory_context=$(sanitize_external_content "$memory_context" "memory")
+                enhanced_prompt="${enhanced_prompt}
 
 ---
 
 ## Previous Context (from ${agent_mem} memory)
 ${memory_context}"
-                    log "INFO" "Injected ${agent_mem} memory context (${#memory_context} chars) for agent: $curated_name"
-                fi
+                log "INFO" "Injected ${agent_mem} memory context (${#memory_context} chars) for agent: $curated_name"
             fi
         fi
     fi
@@ -1381,7 +1394,7 @@ ${heuristic_ctx}"
 
     local _estimated_cost="0.000000"
     if type estimate_agent_call_cost >/dev/null 2>&1; then
-        _estimated_cost=$(estimate_agent_call_cost "$agent_type" "$model" "$enhanced_prompt")
+        _estimated_cost=$(estimate_agent_call_cost "$agent_type" "$model" "$enhanced_prompt" "${role:-none}")
     fi
     if ! octo_spawn_contract_resolve "$_contract_seat_id" "$agent_type" "$model" \
         "${effort_level:-${OCTOPUS_RESOLVED_EFFORT:-${OCTOPUS_REQUESTED_EFFORT:-}}}" \
@@ -2575,6 +2588,12 @@ spawn_agent_capture_pid() {
     fi
     if [[ "${OCTOPUS_SPAWN_PID_HANDOFF_FD:-}" == "9" ]]; then
         printf 'capture-file:%s\n' "$pid_file" >&9
+    fi
+
+    # Initialize session-stable earned-skills nonce in the parent shell BEFORE
+    # backgrounding spawn_agent so sibling workers inherit identical prefix bytes.
+    if declare -f octo_ensure_earned_skills_nonce >/dev/null 2>&1; then
+        octo_ensure_earned_skills_nonce >/dev/null
     fi
 
     local report_prelaunch_refusal=false
