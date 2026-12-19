@@ -81,7 +81,7 @@ Frontier AI models will remain individually overconfident for the foreseeable fu
 - GitHub stars: 4,558
 - GitHub forks: 423
 - Local CI parity: `make ci-local` runs the same smoke, unit, and integration suites as CI
-- Version: 11.37.0 (active release cadence)
+- Version: 12.0.0 (active release cadence)
 - Runtimes supported: Claude Code, Codex CLI, Command Code CLI, Cursor (native plugin & MCP), Antigravity CLI
 
 **Measured Impact:**
