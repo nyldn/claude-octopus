@@ -1,7 +1,7 @@
 {
   "name": "claude-octopus",
   "displayName": "Claude Octopus",
-  "description": "Multi-LLM orchestration \u2014 up to 8 providers check each other's work. Research, build, review, and ship with consensus gates.",
+  "description": "Multi-LLM orchestration \u2014 up to 12 external provider integrations check each other's work. Research, build, review, and ship with consensus gates.",
   "version": "11.36.2",
   "author": {
     "name": "nyldn"

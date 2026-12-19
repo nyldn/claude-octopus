@@ -11,6 +11,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const MAX_READ_BYTES = 2 * 1024 * 1024;
+export const USAGE_CHECKPOINT_FILENAME = 'band-usage-checkpoint.json';
+const CHECKPOINT_FINGERPRINT_BYTES = 64;
 const PROVIDER_ID = /^[A-Za-z0-9._-]{1,64}$/;
 const TERMINAL_STATES = new Set(['completed', 'failed', 'cancelled', 'timeout']);
 const RUNNING_STATUSES = new Set(['in_progress', 'active', 'running', 'started']);
@@ -414,6 +416,473 @@ function addSpend(byProvider, agent, cost, tokens, calls = 1) {
 }
 
 /**
+ * @typedef {{ agent: string | null, state: string | null, timestamp: string | null, seq: number, total_tokens: number | null, cost_usd: number | null }} UsageRecord
+ * @typedef {{
+ *   lineCount: number,
+ *   totals: { cost: number, calls: number, tokens: number, byProvider: Map<string, ProviderSpend> },
+ *   pending: Map<string, UsageRecord>,
+ *   terminalIds: Set<string>,
+ *   providerLast: Map<string, UsageRecord>,
+ * }} UsageAccumulator
+ */
+
+/** @returns {UsageAccumulator} */
+function createUsageAccumulator() {
+    return {
+        lineCount: 0,
+        totals: { cost: 0, calls: 0, tokens: 0, byProvider: new Map() },
+        pending: new Map(),
+        terminalIds: new Set(),
+        providerLast: new Map(),
+    };
+}
+
+/**
+ * Shallow-clone an accumulator for folding an uncommitted trailing line.
+ * @param {UsageAccumulator} acc
+ * @returns {UsageAccumulator}
+ */
+function cloneUsageAccumulator(acc) {
+    /** @type {Map<string, ProviderSpend>} */
+    const byProvider = new Map();
+    for (const [id, row] of acc.totals.byProvider) byProvider.set(id, { ...row });
+    /** @type {Map<string, UsageRecord>} */
+    const pending = new Map();
+    for (const [id, rec] of acc.pending) pending.set(id, { ...rec });
+    /** @type {Map<string, UsageRecord>} */
+    const providerLast = new Map();
+    for (const [id, rec] of acc.providerLast) providerLast.set(id, { ...rec });
+    return {
+        lineCount: acc.lineCount,
+        totals: { cost: acc.totals.cost, calls: acc.totals.calls, tokens: acc.totals.tokens, byProvider },
+        pending,
+        terminalIds: new Set(acc.terminalIds),
+        providerLast,
+    };
+}
+
+/**
+ * Fold a finalized (terminal or legacy) usage record into accumulator totals.
+ * @param {UsageAccumulator} acc
+ * @param {UsageRecord} record
+ */
+function commitUsageRecord(acc, record) {
+    acc.totals.cost += record.cost_usd ?? 0;
+    acc.totals.calls = saturate(acc.totals.calls + 1);
+    acc.totals.tokens = saturate(acc.totals.tokens + count(record.total_tokens));
+    addSpend(acc.totals.byProvider, record.agent, record.cost_usd, record.total_tokens);
+    if (record.agent && TERMINAL_STATES.has(record.state ?? '') && record.state !== 'cancelled') {
+        acc.providerLast.set(record.agent, { ...record });
+    }
+}
+
+/**
+ * Fold one decoded ledger line into an accumulator, matching reconcileUsageLog().
+ * @param {UsageAccumulator} acc
+ * @param {string | null} raw
+ * @param {number} lineIndex
+ */
+function foldUsageLine(acc, raw, lineIndex) {
+    if (raw === null) return;
+    const line = raw.trim();
+    if (!line) return;
+    if (!line.startsWith('{')) {
+        const fields = line.split('|');
+        if (!isLegacyRow(fields, line)) return;
+        commitUsageRecord(acc, {
+            agent: str(fields[1]), state: 'legacy', timestamp: str(fields[0]), seq: lineIndex,
+            total_tokens: nonNegative(fields[7]), cost_usd: nonNegative(fields[8]),
+        });
+        return;
+    }
+    /** @type {any} */
+    let event;
+    try { event = JSON.parse(line); } catch { return; }
+    const callId = event && event.schema === 'octopus/usage-event-v2' ? str(event.call_id) : null;
+    if (!callId) return;
+    if (acc.terminalIds.has(callId)) return;
+    const usage = event.usage && typeof event.usage === 'object' ? event.usage : {};
+    /** @type {UsageRecord} */
+    const incoming = {
+        agent: str(event.agent), state: str(event.state), timestamp: str(event.timestamp), seq: lineIndex,
+        total_tokens: nonNegative(usage.total), cost_usd: nonNegative(event.cost_usd),
+    };
+    const isTerminal = TERMINAL_STATES.has(incoming.state ?? '');
+    const current = acc.pending.get(callId);
+    if (!current) {
+        if (isTerminal) {
+            acc.terminalIds.add(callId);
+            commitUsageRecord(acc, incoming);
+        } else {
+            acc.pending.set(callId, incoming);
+        }
+    } else if (isTerminal) {
+        current.state = incoming.state;
+        current.seq = lineIndex;
+        current.timestamp = incoming.timestamp ?? current.timestamp;
+        if (incoming.agent) current.agent = incoming.agent;
+        if (incoming.state === 'completed') {
+            current.total_tokens = incoming.total_tokens;
+            current.cost_usd = incoming.cost_usd;
+        } else {
+            if (incoming.total_tokens !== null) current.total_tokens = incoming.total_tokens;
+            if (incoming.cost_usd !== null) current.cost_usd = incoming.cost_usd;
+        }
+        acc.pending.delete(callId);
+        acc.terminalIds.add(callId);
+        commitUsageRecord(acc, current);
+    }
+}
+
+/**
+ * Fold newline-terminated complete UTF-8 lines from `bytes` into `acc`.
+ * @param {UsageAccumulator} acc
+ * @param {Uint8Array} bytes
+ */
+function foldCompleteUsageBytes(acc, bytes) {
+    if (bytes.length === 0) return;
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    let start = 0;
+    while (start < bytes.length) {
+        const end = bytes.indexOf(0x0a, start);
+        if (end === -1) break;
+        /** @type {string | null} */
+        let decoded = null;
+        try { decoded = decoder.decode(bytes.subarray(start, end)); } catch { decoded = null; }
+        foldUsageLine(acc, decoded, acc.lineCount);
+        acc.lineCount += 1;
+        start = end + 1;
+    }
+}
+
+/**
+ * Materialize spend totals and provider records from finalized + pending calls.
+ * @param {UsageAccumulator} acc
+ */
+function materializeUsageAccumulator(acc) {
+    /** @type {Map<string, ProviderSpend>} */
+    const byProvider = new Map();
+    for (const [id, row] of acc.totals.byProvider) byProvider.set(id, { ...row });
+    let cost = acc.totals.cost;
+    let calls = acc.totals.calls;
+    let tokens = acc.totals.tokens;
+    for (const record of acc.pending.values()) {
+        cost += record.cost_usd ?? 0;
+        calls = saturate(calls + 1);
+        tokens = saturate(tokens + count(record.total_tokens));
+        addSpend(byProvider, record.agent, record.cost_usd, record.total_tokens);
+    }
+    return {
+        totals: { cost, calls, tokens, byProvider },
+        records: [...acc.providerLast.values()],
+    };
+}
+
+/**
+ * Read exact byte slice from `fd` at `position`.
+ * @param {number} fd
+ * @param {number} position
+ * @param {number} length
+ * @returns {Buffer | null}
+ */
+function readFdSlice(fd, position, length) {
+    if (length === 0) return Buffer.alloc(0);
+    const buf = Buffer.alloc(length);
+    let offset = 0;
+    while (offset < length) {
+        const n = fs.readSync(fd, buf, offset, length - offset, position + offset);
+        if (n === 0) return null;
+        offset += n;
+    }
+    return buf;
+}
+
+/**
+ * Compute head/tail hex boundary fingerprint up to `offset` bytes so in-place
+ * overwrites on the same inode invalidate the incremental checkpoint.
+ * @param {number} fd
+ * @param {number} offset
+ * @returns {{ headHex: string, tailHex: string } | null}
+ */
+function readBoundaryFingerprint(fd, offset) {
+    if (offset === 0) return { headHex: '', tailHex: '' };
+    const headLen = Math.min(CHECKPOINT_FINGERPRINT_BYTES, offset);
+    const tailLen = Math.min(CHECKPOINT_FINGERPRINT_BYTES, offset);
+    const head = readFdSlice(fd, 0, headLen);
+    if (!head) return null;
+    const tail = tailLen === headLen && offset <= CHECKPOINT_FINGERPRINT_BYTES
+        ? head
+        : readFdSlice(fd, offset - tailLen, tailLen);
+    if (!tail) return null;
+    return { headHex: head.toString('hex'), tailHex: tail.toString('hex') };
+}
+
+/**
+ * Validate a serialized usage record from a checkpoint.
+ * @param {unknown} value
+ * @returns {UsageRecord | null}
+ */
+function parseCheckpointRecord(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const rec = /** @type {Record<string, unknown>} */ (value);
+    if (!Number.isSafeInteger(rec.seq) || /** @type {number} */ (rec.seq) < 0) return null;
+    const totalTokens = rec.total_tokens === null ? null : nonNegative(rec.total_tokens);
+    if (rec.total_tokens !== null && totalTokens === null) return null;
+    const costUsd = rec.cost_usd === null ? null : nonNegative(rec.cost_usd);
+    if (rec.cost_usd !== null && costUsd === null) return null;
+    return {
+        agent: rec.agent === null ? null : str(rec.agent),
+        state: rec.state === null ? null : str(rec.state),
+        timestamp: rec.timestamp === null ? null : str(rec.timestamp),
+        seq: /** @type {number} */ (rec.seq),
+        total_tokens: totalTokens,
+        cost_usd: costUsd,
+    };
+}
+
+/**
+ * Load and validate a per-session usage checkpoint if it matches `fdStat`.
+ * @param {string} dir
+ * @param {string} logPath
+ * @param {number} fd
+ * @param {fs.Stats} fdStat
+ * @returns {{ acc: UsageAccumulator, offset: number, mtimeMs: number, unchanged: boolean } | null}
+ */
+function loadUsageCheckpoint(dir, logPath, fd, fdStat) {
+    const raw = parseObject(readStateFile(dir, USAGE_CHECKPOINT_FILENAME));
+    if (!raw || raw.version !== 1 || raw.logPath !== logPath) return null;
+    if (raw.dev !== fdStat.dev || raw.ino !== fdStat.ino) return null;
+    if (!Number.isSafeInteger(raw.offset) || raw.offset < 0 || raw.offset > fdStat.size) return null;
+    if (!Number.isSafeInteger(raw.lineCount) || raw.lineCount < 0) return null;
+    if (typeof raw.mtimeMs !== 'number' || !Number.isFinite(raw.mtimeMs)) return null;
+    if (typeof raw.headHex !== 'string' || typeof raw.tailHex !== 'string') return null;
+    if (!raw.totals || typeof raw.totals !== 'object' || Array.isArray(raw.totals)) return null;
+    if (!Array.isArray(raw.totals.byProvider) || !Array.isArray(raw.calls)
+        || !Array.isArray(raw.terminalCallIds) || !Array.isArray(raw.providerLast)) {
+        return null;
+    }
+
+    const totalCost = nonNegative(raw.totals.cost);
+    const totalCalls = Number.isSafeInteger(raw.totals.calls) && raw.totals.calls >= 0 ? raw.totals.calls : null;
+    const totalTokens = Number.isSafeInteger(raw.totals.tokens) && raw.totals.tokens >= 0 ? raw.totals.tokens : null;
+    if (totalCost === null || totalCalls === null || totalTokens === null) return null;
+
+    const acc = createUsageAccumulator();
+    acc.lineCount = raw.lineCount;
+    acc.totals.cost = totalCost;
+    acc.totals.calls = totalCalls;
+    acc.totals.tokens = totalTokens;
+
+    for (const entry of raw.totals.byProvider) {
+        if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string' || !PROVIDER_ID.test(entry[0])) return null;
+        const row = entry[1];
+        if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
+        const rowCost = nonNegative(row.cost_usd);
+        if (rowCost === null || !Number.isSafeInteger(row.calls) || row.calls < 0
+            || !Number.isSafeInteger(row.tokens) || row.tokens < 0) return null;
+        acc.totals.byProvider.set(entry[0], { cost_usd: rowCost, calls: row.calls, tokens: row.tokens });
+    }
+    for (const entry of raw.calls) {
+        if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string' || entry[0] === '') return null;
+        const parsed = parseCheckpointRecord(entry[1]);
+        if (!parsed) return null;
+        acc.pending.set(entry[0], parsed);
+    }
+    for (const id of raw.terminalCallIds) {
+        if (typeof id !== 'string' || id === '') return null;
+        acc.terminalIds.add(id);
+    }
+    for (const entry of raw.providerLast) {
+        if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string' || entry[0] === '') return null;
+        const parsed = parseCheckpointRecord(entry[1]);
+        if (!parsed) return null;
+        acc.providerLast.set(entry[0], parsed);
+    }
+
+    if (fdStat.size === raw.offset && fdStat.mtimeMs === raw.mtimeMs) {
+        return { acc, offset: raw.offset, mtimeMs: raw.mtimeMs, unchanged: true };
+    }
+    const fingerprint = readBoundaryFingerprint(fd, raw.offset);
+    if (!fingerprint || fingerprint.headHex !== raw.headHex || fingerprint.tailHex !== raw.tailHex) {
+        return null;
+    }
+    return { acc, offset: raw.offset, mtimeMs: raw.mtimeMs, unchanged: false };
+}
+
+/**
+ * Atomically persist the usage checkpoint with mode 0600, refusing symlinks
+ * and silently ignoring read-only or non-writable directories.
+ * @param {string} dir
+ * @param {string} logPath
+ * @param {number} fd
+ * @param {fs.Stats} fdStat
+ * @param {number} committedOffset
+ * @param {UsageAccumulator} acc
+ */
+function writeUsageCheckpoint(dir, logPath, fd, fdStat, committedOffset, acc) {
+    if (!stateDirsReal(dir, USAGE_CHECKPOINT_FILENAME)) return;
+    if (!Number.isFinite(acc.totals.cost)) return;
+    for (const row of acc.totals.byProvider.values()) {
+        if (!Number.isFinite(row.cost_usd)) return;
+    }
+    const resolvedDir = path.resolve(dir);
+    const cpPath = path.join(resolvedDir, USAGE_CHECKPOINT_FILENAME);
+    try {
+        const existing = fs.lstatSync(cpPath);
+        if (!existing.isFile()) return;
+    } catch (err) {
+        if (/** @type {NodeJS.ErrnoException} */ (err)?.code !== 'ENOENT') return;
+    }
+    const fingerprint = readBoundaryFingerprint(fd, committedOffset);
+    if (!fingerprint) return;
+    const payload = JSON.stringify({
+        version: 1,
+        logPath,
+        dev: fdStat.dev,
+        ino: fdStat.ino,
+        mtimeMs: fdStat.mtimeMs,
+        offset: committedOffset,
+        lineCount: acc.lineCount,
+        headHex: fingerprint.headHex,
+        tailHex: fingerprint.tailHex,
+        totals: {
+            cost: acc.totals.cost,
+            calls: acc.totals.calls,
+            tokens: acc.totals.tokens,
+            byProvider: [...acc.totals.byProvider.entries()],
+        },
+        calls: [...acc.pending.entries()],
+        terminalCallIds: [...acc.terminalIds],
+        providerLast: [...acc.providerLast.entries()],
+    });
+    if (Buffer.byteLength(payload, 'utf8') > MAX_READ_BYTES) return;
+
+    const tmpPath = path.join(
+        resolvedDir,
+        `.${USAGE_CHECKPOINT_FILENAME}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`,
+    );
+    /** @type {number | undefined} */
+    let tmpFd;
+    try {
+        const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0);
+        tmpFd = fs.openSync(tmpPath, flags, 0o600);
+        fs.writeFileSync(tmpFd, payload, 'utf8');
+        fs.closeSync(tmpFd);
+        tmpFd = undefined;
+        fs.chmodSync(tmpPath, 0o600);
+        try {
+            const targetStat = fs.lstatSync(cpPath);
+            if (!targetStat.isFile()) {
+                fs.unlinkSync(tmpPath);
+                return;
+            }
+        } catch (err) {
+            if (/** @type {NodeJS.ErrnoException} */ (err)?.code !== 'ENOENT') {
+                fs.unlinkSync(tmpPath);
+                return;
+            }
+        }
+        fs.renameSync(tmpPath, cpPath);
+    } catch {
+        if (tmpFd !== undefined) {
+            try { fs.closeSync(tmpFd); } catch { /* ignore */ }
+        }
+        try { fs.unlinkSync(tmpPath); } catch { /* ignore */ }
+    }
+}
+
+/**
+ * Incrementally read and reconcile `usage-session.json.log` using a per-session
+ * checkpoint so append-only updates read only bytes `[cp.offset, stat.size)`.
+ * Falls back cleanly to a full scan on rotation, truncation, overwrite, or corrupt
+ * checkpoint, and never fails when the state directory is read-only.
+ * @param {string} dir
+ * @returns {{
+ *   ledgerCoverage: 'complete' | 'absent' | 'unavailable',
+ *   candidate: { totals: { cost: number, calls: number, tokens: number, byProvider: Map<string, ProviderSpend> }, source: string, records: UsageRecord[] } | null,
+ * }}
+ */
+function readUsageLogIncremental(dir) {
+    if (!stateDirsReal(dir, 'usage-session.json.log')) {
+        return { ledgerCoverage: 'absent', candidate: null };
+    }
+    const logPath = path.join(path.resolve(dir), 'usage-session.json.log');
+    /** @type {number | undefined} */
+    let fd;
+    try {
+        const stat = fs.lstatSync(logPath);
+        if (!stat.isFile()) return { ledgerCoverage: 'absent', candidate: null };
+        if (stat.size > MAX_READ_BYTES) return { ledgerCoverage: 'unavailable', candidate: null };
+        const flags = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | (fs.constants.O_NOFOLLOW ?? 0);
+        fd = fs.openSync(logPath, flags);
+        const fdStat = fs.fstatSync(fd);
+        if (!fdStat.isFile() || fdStat.dev !== stat.dev || fdStat.ino !== stat.ino) {
+            return { ledgerCoverage: 'absent', candidate: null };
+        }
+        if (fdStat.size > MAX_READ_BYTES) return { ledgerCoverage: 'unavailable', candidate: null };
+
+        const checkpoint = loadUsageCheckpoint(dir, logPath, fd, fdStat);
+        if (checkpoint && checkpoint.unchanged) {
+            const view = materializeUsageAccumulator(checkpoint.acc);
+            return {
+                ledgerCoverage: 'complete',
+                candidate: view.totals.calls > 0
+                    ? { totals: view.totals, source: 'usage-session.json.log', records: view.records }
+                    : null,
+            };
+        }
+
+        const startOffset = checkpoint ? checkpoint.offset : 0;
+        const acc = checkpoint ? checkpoint.acc : createUsageAccumulator();
+        const maxRemaining = MAX_READ_BYTES - startOffset;
+        const deltaBuf = Buffer.alloc(maxRemaining + 1);
+        let deltaLen = 0;
+        while (deltaLen < deltaBuf.length) {
+            const n = fs.readSync(fd, deltaBuf, deltaLen, deltaBuf.length - deltaLen, startOffset + deltaLen);
+            if (n === 0) break;
+            deltaLen += n;
+        }
+        if (deltaLen > maxRemaining) return { ledgerCoverage: 'unavailable', candidate: null };
+
+        const delta = deltaBuf.subarray(0, deltaLen);
+        const lastLf = delta.lastIndexOf(0x0a);
+        const completeBytes = lastLf >= 0 ? delta.subarray(0, lastLf + 1) : Buffer.alloc(0);
+        const tailBytes = lastLf >= 0 ? delta.subarray(lastLf + 1) : delta;
+
+        foldCompleteUsageBytes(acc, completeBytes);
+        const committedOffset = startOffset + completeBytes.length;
+
+        if (fdStat.size > 0 && (!checkpoint || committedOffset !== checkpoint.offset || fdStat.mtimeMs !== checkpoint.mtimeMs)) {
+            writeUsageCheckpoint(dir, logPath, fd, fdStat, committedOffset, acc);
+        }
+
+        let effectiveAcc = acc;
+        if (tailBytes.length > 0) {
+            effectiveAcc = cloneUsageAccumulator(acc);
+            const decoder = new TextDecoder('utf-8', { fatal: true });
+            /** @type {string | null} */
+            let decoded = null;
+            try { decoded = decoder.decode(tailBytes); } catch { decoded = null; }
+            foldUsageLine(effectiveAcc, decoded, effectiveAcc.lineCount);
+        }
+
+        const view = materializeUsageAccumulator(effectiveAcc);
+        return {
+            ledgerCoverage: 'complete',
+            candidate: view.totals.calls > 0
+                ? { totals: view.totals, source: 'usage-session.json.log', records: view.records }
+                : null,
+        };
+    } catch {
+        return { ledgerCoverage: 'absent', candidate: null };
+    } finally {
+        if (fd !== undefined) {
+            try { fs.closeSync(fd); } catch { /* already closed */ }
+        }
+    }
+}
+
+/**
  * Spend sources in one state directory, most detailed first, plus ledger read coverage.
  * @param {string} dir
  * @returns {{
@@ -423,22 +892,8 @@ function addSpend(byProvider, agent, cost, tokens, calls = 1) {
  */
 function spendCandidates(dir) {
     const candidates = [];
-    const { file: log, oversized: oversizedLog } = readStateFileStatus(dir, 'usage-session.json.log');
-    /** @type {'complete' | 'absent' | 'unavailable'} */
-    const ledgerCoverage = oversizedLog ? 'unavailable' : log ? 'complete' : 'absent';
-    const records = log ? reconcileUsageLog(log.bytes) : [];
-    if (records.length) {
-        /** @type {Map<string, ProviderSpend>} */
-        const byProvider = new Map();
-        let cost = 0;
-        let tokens = 0;
-        for (const record of records) {
-            cost += record.cost_usd ?? 0;
-            tokens = saturate(tokens + count(record.total_tokens));
-            addSpend(byProvider, record.agent, record.cost_usd, record.total_tokens);
-        }
-        candidates.push({ totals: { cost, calls: records.length, tokens, byProvider }, source: 'usage-session.json.log', records });
-    }
+    const { ledgerCoverage, candidate: logCandidate } = readUsageLogIncremental(dir);
+    if (logCandidate) candidates.push(logCandidate);
     const usage = parseObject(readStateFile(dir, 'usage-session.json'));
     if (usage) {
         /** @type {Map<string, ProviderSpend>} */

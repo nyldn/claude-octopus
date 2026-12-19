@@ -98,12 +98,12 @@ octo_require_supported_workflow_host() {
     local command_arg="${2:-}"
     octo_is_windows_git_bash || return 0
     case "$command_name" in
-        ""|-h|--help|help|guide|doctor|capabilities|cache-check|check-cache|security-audit|repair|handoff|profile|install-state)
+        ""|-h|--help|help|version|state-path|root|adapt|band-state|statusline|guide|doctor|capabilities|cache-check|check-cache|security-audit|repair|handoff|profile|install-state)
             return 0 ;;
         explain|status)
             [[ "$command_arg" == "--run" ]] && return 0 ;;
     esac
-    printf '%s\n' "ERROR: Native Windows is unsupported. Run Claude Octopus inside WSL." >&2
+    printf '%s\n' "ERROR: Native Windows is unsupported for Bash-only workflows. Run Claude Octopus inside WSL or Git Bash, or use a Node-supported command (version, state-path, profile, install-state, cache-check, repair, doctor, adapt, band-state, statusline)." >&2
     return 78
 }
 

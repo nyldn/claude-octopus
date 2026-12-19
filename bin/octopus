@@ -38,6 +38,51 @@ _octo_bin_real_dir="$(CDPATH='' cd -P -- "$(dirname "$_octo_bin_src")" && pwd -P
 SCRIPT_DIR="$(CDPATH='' cd -P -- "${_octo_bin_real_dir}/.." && pwd -P)"
 ORCHESTRATE="${SCRIPT_DIR}/scripts/orchestrate.sh"
 
+case "${1:-}" in
+    install-state|profile|repair|cache-check|version|state-path|doctor)
+        _octo_route_node=false
+        case "${OCTOPUS_RUNTIME:-auto}" in
+            bash) ;;
+            node) _octo_route_node=true ;;
+            auto)
+                if [[ "$1" != doctor ]] || [[ -n "${MSYSTEM:-}" || "${OSTYPE:-}" == msys* || "${OSTYPE:-}" == cygwin* ]]; then
+                    _octo_route_node=true
+                fi
+                ;;
+            *) printf 'Invalid OCTOPUS_RUNTIME: %s (expected auto, node, or bash)\n' "$OCTOPUS_RUNTIME" >&2; exit 2 ;;
+        esac
+        if [[ "$_octo_route_node" == true ]]; then
+            if [[ -f "${SCRIPT_DIR}/runtime/cli.mjs" ]] && command -v node >/dev/null 2>&1 &&
+                _octo_version="$(node --version 2>/dev/null)" &&
+                [[ "$_octo_version" =~ ^v([0-9]+)\. ]] && (( 10#${BASH_REMATCH[1]} >= 20 )); then
+                if [[ "$1" == state-path ]]; then
+                    export OCTOPUS_STATE_PROJECT_ROOT="$PWD"
+                fi
+                # Match orchestrate.sh: bin/octopus pins PLUGIN_DIR to its own checkout.
+                export PLUGIN_DIR="$SCRIPT_DIR"
+                # Git Bash and Cygwin can use a different home than the
+                # native Windows login. Preserve the shell's namespace.
+                if [[ -n "${MSYSTEM:-}" || "${OSTYPE:-}" == msys* || "${OSTYPE:-}" == cygwin* ]]; then
+                    if [[ -n "${HOME:-}" ]] && _octo_bash_home="$(cygpath -am -- "$HOME")" && [[ -n "$_octo_bash_home" ]]; then
+                        export OCTOPUS_BASH_HOME="$_octo_bash_home"
+                        exec node "${SCRIPT_DIR}/runtime/cli.mjs" "$@"
+                    fi
+                    if [[ "${OCTOPUS_RUNTIME:-auto}" == node ]]; then
+                        printf '%s\n' 'Unable to convert the shell home to a Windows path for Node.' >&2
+                        exit 1
+                    fi
+                else
+                    exec node "${SCRIPT_DIR}/runtime/cli.mjs" "$@"
+                fi
+            fi
+            if [[ "${OCTOPUS_RUNTIME:-auto}" == node ]]; then
+                printf '%s\n' 'Install Node.js 20+ and verify runtime/cli.mjs, or set OCTOPUS_RUNTIME=bash.' >&2
+                exit 1
+            fi
+        fi
+        ;;
+esac
+
 case "${1:-help}" in
     root)
         shift
@@ -56,7 +101,7 @@ case "${1:-help}" in
                 ;;
         esac
         if [[ -r "${SCRIPT_DIR}/scripts/lib/host-runtime.sh" ]]; then
-            # shellcheck source=../scripts/lib/host-runtime.sh
+            # shellcheck source=../scripts/lib/host-runtime.sh disable=SC1091
             source "${SCRIPT_DIR}/scripts/lib/host-runtime.sh"
             octo_resolve_plugin_root "$SCRIPT_DIR"
         else
@@ -71,7 +116,7 @@ case "${1:-help}" in
         fi
         _octo_adapt_root="$SCRIPT_DIR"
         if [[ -r "${SCRIPT_DIR}/scripts/lib/host-runtime.sh" ]]; then
-            # shellcheck source=../scripts/lib/host-runtime.sh
+            # shellcheck source=../scripts/lib/host-runtime.sh disable=SC1091
             source "${SCRIPT_DIR}/scripts/lib/host-runtime.sh"
             _octo_adapt_root="$(octo_resolve_plugin_root "$SCRIPT_DIR" || printf '%s' "$SCRIPT_DIR")"
         fi

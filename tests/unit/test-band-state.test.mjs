@@ -911,3 +911,151 @@ test('workflow activation applies 24-hour expiry rule matching hook-activation.s
         'timestamp failure preserves active state',
     );
 });
+
+test('incremental usage checkpoint matches full parse across appends, transitions, and incomplete lines', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    const log = path.join(dir, 'usage-session.json.log');
+    const cpPath = path.join(dir, 'band-usage-checkpoint.json');
+
+    // Initial write: one pending reservation + one completed call + one legacy row (all newline-terminated).
+    const chunk1 = [
+        ledgerEvent('r1', 'reserved', 'codex', 5, 500, '2026-12-13T10:00:00Z'),
+        ledgerEvent('c1', 'completed', 'gemini', 0.25, 400, '2026-12-13T10:01:00Z'),
+        '2026-12-13T10:02:00Z|claude|opus|probe|legacy|1|2|300|0.1|5',
+        '',
+    ].join('\n');
+    write(log, chunk1);
+
+    const state1 = collect(dir, home);
+    assertValid(state1);
+    assert.equal(state1.spend.source, 'usage-session.json.log');
+    assert.equal(state1.spend.total_calls, 3);
+    assert.equal(state1.spend.total_cost_usd, 5.35);
+    assert.equal(state1.spend.total_tokens, 1200);
+    assert.ok(fs.existsSync(cpPath), 'checkpoint should be persisted');
+    if (process.platform !== 'win32') {
+        assert.equal(fs.lstatSync(cpPath).mode & 0o777, 0o600, 'checkpoint must be mode 0600');
+    }
+    const cp1 = JSON.parse(fs.readFileSync(cpPath, 'utf8'));
+    assert.equal(cp1.offset, Buffer.byteLength(chunk1, 'utf8'));
+    assert.equal(cp1.ino, fs.statSync(log).ino);
+
+    // Append across checkpoint boundary: resolve r1 (replacing estimate), duplicate c1 (ignored), add new failed call + incomplete trailing line.
+    const chunk2Complete = [
+        ledgerEvent('r1', 'completed', 'codex', 0.4, 800, '2026-12-13T10:05:00Z'),
+        ledgerEvent('c1', 'failed', 'gemini', 99, 99999, '2026-12-13T10:06:00Z'),
+        ledgerEvent('f1', 'failed', 'codex', 0.05, 50, '2026-12-13T10:07:00Z'),
+        '',
+    ].join('\n');
+    const partialTail = ledgerEvent('tail', 'completed', 'agy', 0.15, 200, '2026-12-13T10:08:00Z');
+    fs.appendFileSync(log, chunk2Complete + partialTail);
+
+    const state2 = collect(dir, home);
+    assertValid(state2);
+    // Parity check against fresh full scan in an isolated directory (no checkpoint).
+    const freshDir = tmp(t);
+    fs.copyFileSync(log, path.join(freshDir, 'usage-session.json.log'));
+    const freshState = collect(freshDir, home);
+    assert.deepEqual(state2.spend, freshState.spend);
+    assert.deepEqual(state2.providers, freshState.providers);
+
+    // Checkpoint offset stops at the last complete newline (does not swallow partialTail).
+    const cp2 = JSON.parse(fs.readFileSync(cpPath, 'utf8'));
+    assert.equal(cp2.offset, Buffer.byteLength(chunk1 + chunk2Complete, 'utf8'));
+
+    // Finish partialTail with newline and append one more event.
+    const chunk3 = '\n' + ledgerEvent('c2', 'completed', 'codex', 0.1, 100, '2026-12-13T10:09:00Z') + '\n';
+    fs.appendFileSync(log, chunk3);
+    const state3 = collect(dir, home);
+    const freshDir3 = tmp(t);
+    fs.copyFileSync(log, path.join(freshDir3, 'usage-session.json.log'));
+    const freshState3 = collect(freshDir3, home);
+    assert.deepEqual(state3.spend, freshState3.spend);
+    assert.deepEqual(state3.providers, freshState3.providers);
+    assert.equal(JSON.parse(fs.readFileSync(cpPath, 'utf8')).offset, fs.statSync(log).size);
+});
+
+test('incremental checkpoint recovers seamlessly from rotation, truncation, overwrite, and corruption', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    const log = path.join(dir, 'usage-session.json.log');
+    const cpPath = path.join(dir, 'band-usage-checkpoint.json');
+
+    write(log, [
+        ledgerEvent('a1', 'completed', 'codex', 1.0, 100, '2026-12-13T10:00:00Z'),
+        ledgerEvent('a2', 'completed', 'gemini', 2.0, 200, '2026-12-13T10:01:00Z'),
+        '',
+    ].join('\n'));
+    assert.equal(collect(dir, home).spend.total_cost_usd, 3.0);
+
+    // 1. Corrupt checkpoint JSON -> full scan and refresh.
+    fs.writeFileSync(cpPath, '{corrupt json');
+    assert.equal(collect(dir, home).spend.total_cost_usd, 3.0);
+    assert.equal(JSON.parse(fs.readFileSync(cpPath, 'utf8')).offset, fs.statSync(log).size);
+
+    // 2. Truncation (size < cp.offset) -> full scan and refresh.
+    const smaller = ledgerEvent('b1', 'completed', 'claude', 0.5, 50, '2026-12-13T11:00:00Z') + '\n';
+    fs.writeFileSync(log, smaller);
+    let state = collect(dir, home);
+    assert.equal(state.spend.total_cost_usd, 0.5);
+    assert.equal(state.spend.total_calls, 1);
+    assert.equal(JSON.parse(fs.readFileSync(cpPath, 'utf8')).offset, Buffer.byteLength(smaller, 'utf8'));
+
+    // 3. In-place overwrite with larger size on same inode -> fingerprint catches it and full-scans.
+    const largerSameInode = [
+        ledgerEvent('c1', 'completed', 'codex', 4.0, 400, '2026-12-13T11:10:00Z'),
+        ledgerEvent('c2', 'completed', 'codex', 1.5, 150, '2026-12-13T11:11:00Z'),
+        '',
+    ].join('\n');
+    fs.writeFileSync(log, largerSameInode);
+    state = collect(dir, home);
+    assert.equal(state.spend.total_cost_usd, 5.5);
+    assert.equal(state.spend.total_calls, 2);
+
+    // 4. Rotation (unlink + recreate with new inode) -> full scan and refresh.
+    fs.unlinkSync(log);
+    const rotated = ledgerEvent('d1', 'completed', 'agy', 0.75, 75, '2026-12-13T12:00:00Z') + '\n';
+    fs.writeFileSync(log, rotated);
+    state = collect(dir, home);
+    assert.equal(state.spend.total_cost_usd, 0.75);
+    assert.equal(state.spend.total_calls, 1);
+    assert.equal(JSON.parse(fs.readFileSync(cpPath, 'utf8')).ino, fs.statSync(log).ino);
+});
+
+test('checkpoint rejects symlinks and degrades safely in read-only state directories', { skip: process.platform === 'win32' }, t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    const outside = tmp(t);
+    const log = path.join(dir, 'usage-session.json.log');
+    const cpPath = path.join(dir, 'band-usage-checkpoint.json');
+    const outsideTarget = path.join(outside, 'victim.json');
+
+    write(outsideTarget, '{"sentinel":"untouched"}');
+    write(log, ledgerEvent('s1', 'completed', 'codex', 1.25, 100, '2026-12-13T10:00:00Z') + '\n');
+    fs.symlinkSync(outsideTarget, cpPath);
+
+    // Must ignore the symlinked checkpoint and never overwrite the symlink target.
+    const state = collect(dir, home);
+    assertValid(state);
+    assert.equal(state.spend.total_cost_usd, 1.25);
+    assert.equal(fs.lstatSync(cpPath).isSymbolicLink(), true, 'symlink must not be replaced');
+    assert.equal(fs.readFileSync(outsideTarget, 'utf8'), '{"sentinel":"untouched"}');
+
+    // Read-only state directory: band-state --json must succeed without throwing.
+    const roDir = tmp(t);
+    write(path.join(roDir, 'usage-session.json.log'), ledgerEvent('r1', 'completed', 'claude', 0.8, 80, '2026-12-13T10:00:00Z') + '\n');
+    fs.chmodSync(roDir, 0o500);
+    try {
+        const roRes = spawnSync(process.execPath, [SCRIPT, '--json', '--state-dir', roDir], {
+            encoding: 'utf8', env: cleanEnv({ HOME: home }),
+        });
+        assert.equal(roRes.status, 0, roRes.stderr);
+        const roState = JSON.parse(roRes.stdout);
+        assertValid(roState);
+        assert.equal(roState.spend.total_cost_usd, 0.8);
+        assert.equal(fs.existsSync(path.join(roDir, 'band-usage-checkpoint.json')), false);
+    } finally {
+        fs.chmodSync(roDir, 0o700);
+    }
+});

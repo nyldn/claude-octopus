@@ -1,0 +1,566 @@
+// @ts-check
+import fs from 'node:fs';
+import path from 'node:path';
+import {canonicalRealpath, detectHostRuntime, installedRoot, invalidWindowsRuntimeFile} from './host-runtime.mjs';
+import {childPath, codexHome, homeDir, isWindows, stateRoot} from './platform.mjs';
+import {hookProfile, profile, version} from './config.mjs';
+import {receiptPath, snapshot} from './install-state.mjs';
+import {readJson} from './json-store.mjs';
+import {stableStatus, validateRoot} from './plugin-root.mjs';
+import {detectAllProviders, resolveExecutable} from './provider-detect.mjs';
+
+const VALID_CATEGORIES = new Set([
+  'providers', 'companions', 'auth', 'config', 'updates', 'state',
+  'smoke', 'hooks', 'scheduler', 'skills', 'conflicts', 'agents',
+  'recurrence', 'cache', 'installation',
+]);
+
+const PASS_ROOT_DETAIL = 'manifest, runtime, and typed references are valid';
+
+/**
+ * @typedef {'pass' | 'warn' | 'fail' | 'info'} CheckStatus
+ * @typedef {{ name: string, category: string, status: CheckStatus, message: string, detail: string }} DoctorCheck
+ * @typedef {{
+ *   schema_version: '10.0',
+ *   summary: { passed: number, warnings: number, failures: number, info: number, total: number, exit_code: number },
+ *   results: DoctorCheck[],
+ * }} DoctorReport
+ */
+
+/** @param {string} [host] */
+function normalizeHostId(host) {
+  if (!host) return '';
+  const lowered = host.trim().toLowerCase().replaceAll('_', '-');
+  /** @type {Record<string, string>} */
+  const aliases = {
+    claude: 'claude-code',
+    'claude-code': 'claude-code',
+    codex: 'codex',
+    'codex-cli': 'codex',
+    cursor: 'cursor',
+    factory: 'factory',
+    'factory-droid': 'factory',
+    droid: 'factory',
+    opencode: 'opencode',
+    kilo: 'opencode',
+    'opencode-kilo': 'opencode',
+    copilot: 'copilot-cli',
+    'copilot-cli': 'copilot-cli',
+    'github-copilot': 'copilot-cli',
+    'github-copilot-cli': 'copilot-cli',
+    gemini: 'gemini-cli',
+    'gemini-cli': 'gemini-cli',
+    qwen: 'qwen-code',
+    'qwen-code': 'qwen-code',
+    devin: 'devin',
+    pi: 'pi',
+    omp: 'pi',
+    'pi-omp': 'pi',
+    windsurf: 'windsurf',
+    cline: 'cline',
+    antigravity: 'antigravity',
+    agy: 'antigravity',
+    goose: 'goose',
+    kiro: 'kiro',
+    zed: 'zed',
+    amp: 'amp',
+    junie: 'junie',
+    jules: 'jules',
+  };
+  return aliases[lowered] || '';
+}
+
+function doctorUsage() {
+  return [
+    'Usage: octopus doctor [CATEGORY] [--host <host>] [--verbose] [--json] [--live]',
+    '',
+    'Categories:',
+    '  providers companions auth config updates state smoke hooks scheduler',
+    '  skills conflicts agents recurrence cache installation',
+    '',
+    'Options:',
+    '  --host <host>  Inspect adapter readiness for a specific host',
+    '  -v, --verbose  Include details for passing checks',
+    '  --json         Emit the Doctor 2.0 JSON contract (schema_version 10.0)',
+    '  --live         Run bounded live provider CLI version probes',
+    '  -h, --help     Show this help',
+  ].join('\n');
+}
+
+/**
+ * Pure read-only diagnostics runner. Performs zero filesystem writes.
+ *
+ * @param {{
+ *   category?: string,
+ *   hostFilter?: string,
+ *   live?: boolean,
+ *   env?: NodeJS.ProcessEnv,
+ *   platform?: string,
+ *   nodeVersion?: string,
+ * }} [options]
+ * @returns {DoctorReport}
+ */
+export function runDoctor(options = {}) {
+  const env = options.env || process.env;
+  const platform = options.platform || process.platform;
+  const nodeVersion = options.nodeVersion || process.versions.node;
+  const categoryFilter = options.category || '';
+  const live = Boolean(options.live);
+  const win = isWindows(platform);
+
+  /** @type {DoctorCheck[]} */
+  const results = [];
+  /** @param {string} name @param {string} category @param {CheckStatus} status @param {string} message @param {string} [detail] */
+  const add = (name, category, status, message, detail = '') => {
+    if (categoryFilter && category !== categoryFilter) return;
+    results.push({name, category, status, message, detail});
+  };
+
+  const snap = snapshot(env);
+  const pluginRoot = snap.plugin_root;
+  const stableRoot = snap.stable_root;
+  const detectedHost = env.OCTOPUS_HOST || detectHostRuntime(installedRoot, env);
+
+  // ── installation ────────────────────────────────────────────────────────
+  if (!categoryFilter || categoryFilter === 'installation') {
+    const rootValidation = validateRoot(pluginRoot, detectedHost, platform);
+    add(
+      'plugin-root',
+      'installation',
+      rootValidation === PASS_ROOT_DETAIL ? 'pass' : 'fail',
+      rootValidation === PASS_ROOT_DETAIL ? `Plugin root valid: ${pluginRoot}` : `Plugin root invalid: ${rootValidation}`,
+      pluginRoot,
+    );
+
+    const ver = snap.plugin_version || version(pluginRoot);
+    add(
+      'plugin-version',
+      'installation',
+      ver && ver !== 'unknown' ? 'pass' : 'warn',
+      ver && ver !== 'unknown' ? `Claude Octopus v${ver}` : 'Plugin version could not be determined',
+      `Manifest root: ${pluginRoot}`,
+    );
+
+    add(
+      'host-runtime',
+      'installation',
+      'pass',
+      `Detected host runtime: ${detectedHost}`,
+      `platform=${platform}, runtime=node`,
+    );
+
+    const sStatus = stableStatus(pluginRoot, stableRoot, detectedHost, platform);
+    if (sStatus === 'ok' || sStatus === 'shim') {
+      add('stable-plugin-root', 'installation', 'pass', `Stable plugin root resolves (${sStatus})`, stableRoot);
+    } else if (sStatus === 'missing') {
+      add('stable-plugin-root', 'installation', 'info', 'Stable plugin root not yet created', `Run: octopus repair --apply (${stableRoot})`);
+    } else {
+      add('stable-plugin-root', 'installation', 'warn', `Stable plugin root status: ${sStatus}`, `Run: octopus repair --apply (${stableRoot})`);
+    }
+
+    const rPath = receiptPath(env);
+    let receipt = null;
+    try { receipt = readJson(rPath); } catch {}
+    if (!receipt) {
+      add('install-state', 'installation', 'info', 'Install state receipt absent', rPath);
+    } else {
+      const recorded = receipt?.hosts && typeof receipt.hosts === 'object' ? receipt.hosts[snap.host] : null;
+      const isCurrent = receipt?.schema === 2 && recorded &&
+        Object.entries(snap).every(([k, v]) => recorded[k] === v);
+      add(
+        'install-state',
+        'installation',
+        isCurrent ? 'pass' : 'warn',
+        isCurrent ? `Install state current for ${snap.host}` : `Install state stale or mismatched for ${snap.host}`,
+        rPath,
+      );
+    }
+
+    // Native Windows compatibility readiness
+    const major = Number(nodeVersion.split('.')[0]);
+    const resolvedRoot = canonicalRealpath(pluginRoot) || pluginRoot;
+    const missingWinFile = resolvedRoot ? invalidWindowsRuntimeFile(resolvedRoot) : 'runtime/cli.mjs';
+    const hasCmdLauncher = Boolean(resolvedRoot && fs.existsSync(path.join(resolvedRoot, 'bin', 'octopus.cmd')));
+    const hasGuardMjs = Boolean(resolvedRoot && fs.existsSync(path.join(resolvedRoot, 'runtime', 'hooks', 'guard.mjs')));
+    if (major >= 20 && !missingWinFile && hasCmdLauncher && hasGuardMjs) {
+      add(
+        'windows-readiness',
+        'installation',
+        'pass',
+        'Native Windows Node 20+ runtime and safety guard ready',
+        `node=v${nodeVersion}, launcher=bin/octopus.cmd, guard=runtime/hooks/guard.mjs`,
+      );
+    } else {
+      const issues = [];
+      if (major < 20) issues.push(`Node v${nodeVersion} < 20`);
+      if (missingWinFile) issues.push(`missing ${missingWinFile}`);
+      if (!hasCmdLauncher) issues.push('missing bin/octopus.cmd');
+      if (!hasGuardMjs) issues.push('missing runtime/hooks/guard.mjs');
+      add(
+        'windows-readiness',
+        'installation',
+        win ? 'fail' : 'warn',
+        `Windows compatibility incomplete: ${issues.join(', ')}`,
+        resolvedRoot,
+      );
+    }
+
+    if (options.hostFilter) {
+      add(
+        'host-adapter',
+        'installation',
+        'info',
+        `Host filter selected: ${options.hostFilter}`,
+        'Use octopus adapt <host> --dry-run to inspect host adapter files',
+      );
+    }
+  }
+
+  // ── config (core runtime & system tools) ────────────────────────────────
+  if (!categoryFilter || categoryFilter === 'config') {
+    const major = Number(nodeVersion.split('.')[0]);
+    add(
+      'node-runtime',
+      'config',
+      major >= 20 ? 'pass' : 'fail',
+      major >= 20 ? `Node.js v${nodeVersion} meets >=20 requirement` : `Node.js v${nodeVersion} is below required >=20`,
+      process.execPath,
+    );
+
+    const bashPath = resolveExecutable('bash', {env, platform, includeWellKnown: false});
+    add(
+      'bash-cli',
+      'config',
+      bashPath ? 'pass' : win ? 'info' : 'warn',
+      bashPath ? `Bash available: ${bashPath}` : win ? 'Bash not on PATH (Node runtime handles core commands natively)' : 'Bash not found on PATH',
+      bashPath || 'Install Git Bash or WSL for Bash-only workflows',
+    );
+
+    const gitPath = resolveExecutable('git', {env, platform});
+    add(
+      'git-cli',
+      'config',
+      gitPath ? 'pass' : 'warn',
+      gitPath ? `Git available: ${gitPath}` : 'Git not found on PATH',
+      gitPath || 'Install Git for repository context and state-path hashing',
+    );
+
+    const jqPath = resolveExecutable('jq', {env, platform});
+    add(
+      'jq-cli',
+      'config',
+      jqPath ? 'pass' : win ? 'info' : 'warn',
+      jqPath ? `jq available: ${jqPath}` : win ? 'jq not found (optional under Node runtime)' : 'jq not found on PATH',
+      jqPath || 'Node runtime parses JSON natively without jq',
+    );
+
+    add(
+      'context-profile',
+      'config',
+      'pass',
+      `Context profile: ${profile(env)} (hooks: ${hookProfile(env)})`,
+      `host=${detectedHost}`,
+    );
+  }
+
+  // ── providers ───────────────────────────────────────────────────────────
+  if (!categoryFilter || categoryFilter === 'providers') {
+    const detected = detectAllProviders({
+      env,
+      platform,
+      probeVersion: live,
+      timeoutMs: 3000,
+    });
+    for (const item of detected) {
+      const checkName = item.id === 'cursor-agent' || item.id === 'ollama'
+        ? item.id
+        : `${item.id}-cli`;
+      if (item.found) {
+        const verSuffix = item.version ? ` (v${item.version})` : '';
+        add(
+          checkName,
+          'providers',
+          'pass',
+          `${item.label} available${verSuffix}`,
+          item.path,
+        );
+      } else {
+        add(
+          checkName,
+          'providers',
+          'info',
+          `${item.label} not installed`,
+          `Binary '${item.binary}' not found on PATH`,
+        );
+      }
+    }
+  }
+
+  // ── cache ───────────────────────────────────────────────────────────────
+  if (!categoryFilter || categoryFilter === 'cache') {
+    /** @type {Array<[string, string]>} */
+    const cacheDirs = [
+      ['claude', env.OCTOPUS_CLAUDE_CACHE_DIR || childPath(homeDir(env, platform), '.claude/plugins/cache/nyldn-plugins/octo', platform)],
+      ['codex', env.OCTOPUS_CODEX_CACHE_DIR || childPath(codexHome(env, platform), 'plugins/cache/nyldn-plugins/claude-octopus', platform)],
+    ];
+    for (const [hostName, cacheDir] of cacheDirs) {
+      const realDir = canonicalRealpath(cacheDir);
+      if (!realDir) {
+        add(`cache-${hostName}`, 'cache', 'info', `${hostName} plugin cache absent`, cacheDir);
+        continue;
+      }
+      /** @type {string[]} */
+      let versions = [];
+      try {
+        versions = fs.readdirSync(realDir, {withFileTypes: true})
+          .filter(e => e.isDirectory() && /^\d+\.\d+\.\d+$/.test(e.name))
+          .map(e => e.name)
+          .sort((a, b) => a.localeCompare(b, 'en', {numeric: true}));
+      } catch {}
+      if (!versions.length) {
+        add(`cache-${hostName}`, 'cache', 'info', `${hostName} plugin cache has no versions`, cacheDir);
+        continue;
+      }
+      const newest = versions[versions.length - 1];
+      const detail = validateRoot(path.join(realDir, newest), hostName, platform);
+      add(
+        `cache-${hostName}`,
+        'cache',
+        detail === PASS_ROOT_DETAIL ? 'pass' : 'fail',
+        detail === PASS_ROOT_DETAIL
+          ? `${hostName} newest cached version v${newest} is valid (${versions.length} cached)`
+          : `${hostName} cached version v${newest} failed validation: ${detail}`,
+        path.join(cacheDir, newest),
+      );
+    }
+  }
+
+  // ── hooks ───────────────────────────────────────────────────────────────
+  if (!categoryFilter || categoryFilter === 'hooks') {
+    const hooksFile = path.join(pluginRoot, 'hooks', 'claude-hooks.json');
+    let hooksData = null;
+    try {
+      hooksData = JSON.parse(fs.readFileSync(hooksFile, 'utf8'));
+    } catch {}
+    if (!hooksData || typeof hooksData !== 'object' || !hooksData.hooks || typeof hooksData.hooks !== 'object') {
+      add('hooks-manifest', 'hooks', 'fail', 'hooks/claude-hooks.json is missing or invalid JSON', hooksFile);
+    } else {
+      const eventCount = Object.keys(hooksData.hooks).length;
+      add('hooks-manifest', 'hooks', 'pass', `Hook manifest valid (${eventCount} events registered)`, hooksFile);
+
+      const preToolEntries = Array.isArray(hooksData.hooks.PreToolUse) ? hooksData.hooks.PreToolUse : [];
+      const guardEntry = preToolEntries
+        .flatMap((/** @type {{ hooks?: unknown[] }} */ g) => Array.isArray(g.hooks) ? g.hooks : [])
+        .find((/** @type {any} */ h) => typeof h?.command === 'string' && h.command.includes('guard.sh'));
+      if (!guardEntry) {
+        add('windows-safety-guard', 'hooks', 'fail', 'PreToolUse guard.sh hook entry missing', hooksFile);
+      } else {
+        const hasBlock = guardEntry.onFailure === 'block';
+        const hasWinGuard = typeof guardEntry.commandWindows === 'string' &&
+          guardEntry.commandWindows.includes('runtime/hooks/guard.mjs');
+        const guardExists = fs.existsSync(path.join(pluginRoot, 'runtime', 'hooks', 'guard.mjs'));
+        if (hasBlock && hasWinGuard && guardExists) {
+          add(
+            'windows-safety-guard',
+            'hooks',
+            'pass',
+            'PreToolUse safety guard enforces fail-closed Node runtime on Windows',
+            guardEntry.commandWindows,
+          );
+        } else {
+          add(
+            'windows-safety-guard',
+            'hooks',
+            'fail',
+            'PreToolUse safety guard is missing fail-closed Windows commandWindows wiring',
+            `onFailure=${String(guardEntry.onFailure)}, commandWindows=${String(guardEntry.commandWindows)}`,
+          );
+        }
+      }
+    }
+  }
+
+  // ── state ───────────────────────────────────────────────────────────────
+  if (!categoryFilter || categoryFilter === 'state') {
+    const workspaceDir = env.CLAUDE_PLUGIN_DATA || env.CLAUDE_OCTOPUS_WORKSPACE ||
+      stateRoot(env, platform);
+    try {
+      const stat = fs.statSync(workspaceDir, {throwIfNoEntry: false});
+      if (!stat) {
+        const parentDir = path.dirname(workspaceDir);
+        let parentWritable = false;
+        try {
+          fs.accessSync(parentDir, fs.constants.W_OK);
+          parentWritable = true;
+        } catch {}
+        add(
+          'state-directory',
+          'state',
+          parentWritable ? 'info' : 'warn',
+          parentWritable ? 'State directory does not exist yet (parent writable)' : 'State directory absent and parent not writable',
+          workspaceDir,
+        );
+      } else if (!stat.isDirectory()) {
+        add('state-directory', 'state', 'fail', 'State path exists but is not a directory', workspaceDir);
+      } else {
+        let writable = false;
+        try {
+          fs.accessSync(workspaceDir, fs.constants.W_OK);
+          writable = true;
+        } catch {}
+        add(
+          'state-directory',
+          'state',
+          writable ? 'pass' : 'fail',
+          writable ? 'State directory accessible and writable' : 'State directory is not writable',
+          workspaceDir,
+        );
+      }
+    } catch (error) {
+      add(
+        'state-directory',
+        'state',
+        'fail',
+        'State directory check failed',
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+  }
+
+  let passed = 0;
+  let warnings = 0;
+  let failures = 0;
+  let info = 0;
+  for (const row of results) {
+    if (row.status === 'pass') passed++;
+    else if (row.status === 'warn') warnings++;
+    else if (row.status === 'fail') failures++;
+    else info++;
+  }
+  const exit_code = failures > 0 ? 1 : 0;
+
+  return {
+    schema_version: '10.0',
+    summary: {passed, warnings, failures, info, total: results.length, exit_code},
+    results,
+  };
+}
+
+/**
+ * Format a human-readable doctor summary.
+ * @param {DoctorReport} report
+ * @param {boolean} [verbose]
+ */
+export function formatDoctorHuman(report, verbose = false) {
+  const lines = [
+    '═══════════════════════════════════════════════════════════',
+    '  Claude Octopus Doctor (Node runtime)',
+    '═══════════════════════════════════════════════════════════',
+  ];
+  const icons = {pass: '✓', warn: '!', fail: '✗', info: 'i'};
+  for (const row of report.results) {
+    lines.push(`  [${icons[row.status] || 'i'}] (${row.category}) ${row.name}: ${row.message}`);
+    if ((verbose || row.status === 'fail' || row.status === 'warn') && row.detail) {
+      lines.push(`      ${row.detail}`);
+    }
+  }
+  const s = report.summary;
+  lines.push('');
+  lines.push(`Summary: ${s.passed} passed, ${s.warnings} warnings, ${s.failures} failures, ${s.info} info (${s.total} total)`);
+  return lines.join('\n');
+}
+
+/**
+ * CLI entry point for `octopus doctor`.
+ * @param {string[]} args
+ * @param {NodeJS.ProcessEnv} [env]
+ * @param {string} [platform]
+ */
+export function doctor(args, env = process.env, platform = process.platform) {
+  let category = '';
+  let hostFilter = '';
+  let verbose = false;
+  let jsonOutput = false;
+  let live = false;
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--help' || arg === '-h') {
+      console.log(doctorUsage());
+      return 0;
+    }
+    if (arg === '--json') {
+      jsonOutput = true;
+      continue;
+    }
+    if (arg === '--verbose' || arg === '-v') {
+      verbose = true;
+      continue;
+    }
+    if (arg === '--live') {
+      live = true;
+      verbose = true;
+      continue;
+    }
+    if (arg === '--host') {
+      const next = args[++i];
+      if (!next || next.startsWith('-')) {
+        console.error('Missing value for --host');
+        console.error(doctorUsage());
+        return 2;
+      }
+      hostFilter = next;
+      continue;
+    }
+    if (arg.startsWith('--host=')) {
+      hostFilter = arg.slice('--host='.length);
+      if (!hostFilter) {
+        console.error('Missing value for --host');
+        console.error(doctorUsage());
+        return 2;
+      }
+      continue;
+    }
+    if (arg.startsWith('-')) {
+      console.error('Unknown doctor option: ' + arg);
+      console.error(doctorUsage());
+      return 2;
+    }
+    if (!VALID_CATEGORIES.has(arg)) {
+      console.error('Unknown doctor category: ' + arg);
+      console.error(doctorUsage());
+      return 2;
+    }
+    if (category) {
+      console.error(`Only one doctor category may be selected (got ${category} and ${arg}).`);
+      console.error(doctorUsage());
+      return 2;
+    }
+    category = arg;
+  }
+
+  let normalizedHost = '';
+  if (hostFilter) {
+    normalizedHost = normalizeHostId(hostFilter);
+    if (!normalizedHost) {
+      console.error('Unknown doctor host: ' + hostFilter);
+      console.error('Run "octopus adapt --list" to see supported hosts.');
+      return 2;
+    }
+  }
+
+  const report = runDoctor({
+    category,
+    hostFilter: normalizedHost,
+    live,
+    env,
+    platform,
+  });
+
+  if (jsonOutput) {
+    console.log(JSON.stringify(report));
+  } else {
+    console.log(formatDoctorHuman(report, verbose));
+  }
+  return report.summary.exit_code;
+}

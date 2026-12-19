@@ -26,11 +26,10 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { spawn } from "node:child_process";
 import { resolve, dirname, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { readFile, readdir } from "node:fs/promises";
+import { readFile, readdir, stat } from "node:fs/promises";
 import {
   isDirectExecution,
   loadProviderEnvAllowlist,
@@ -39,12 +38,16 @@ import {
   validateProjectRoot,
 } from "../../shared/adapter-runtime.mjs";
 
-const execFileAsync = promisify(execFile);
-
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = resolve(__dirname, "../..");
 const ORCHESTRATE_SH = resolve(PLUGIN_ROOT, "scripts/orchestrate.sh");
+const DEFAULT_SKILLS_DIR = resolve(PLUGIN_ROOT, "skills");
 const PROVIDER_ENV_ALLOWLIST = loadProviderEnvAllowlist(PLUGIN_ROOT);
+
+export const MAX_CAPTURE_BYTES = 16 * 1024 * 1024; // 16 MB per stream
+const DEFAULT_TIMEOUT_MS = 300_000;
+const DEFAULT_KILL_GRACE_MS = 5_000;
+const DEFAULT_HEARTBEAT_INTERVAL_MS = 5_000;
 
 // --- IDE Context State ---
 
@@ -70,21 +73,249 @@ const MAX_SELECTION_LENGTH = 50_000; // 50KB max for editor selection
 
 // --- Helpers ---
 
+export interface SpawnOrchestrateOptions {
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  timeout?: number;
+  maxBufferBytes?: number;
+  killGraceMs?: number;
+  heartbeatIntervalMs?: number;
+  signal?: AbortSignal;
+  onProgress?: (progress: number, message: string) => void | Promise<void>;
+}
+
+export type OrchestrateExecutor = (
+  file: string,
+  args: string[],
+  options: SpawnOrchestrateOptions
+) => Promise<{ stdout: string; stderr: string }>;
+
+export interface ToolHandlerExtra {
+  signal?: AbortSignal;
+  _meta?: { progressToken?: string | number };
+  sendNotification?: (notification: {
+    method: string;
+    params?: Record<string, unknown>;
+  }) => Promise<void>;
+}
+
+function formatLimitNotice(maxBytes: number): string {
+  const label =
+    maxBytes >= 1024 * 1024 && maxBytes % (1024 * 1024) === 0
+      ? `${maxBytes / (1024 * 1024)} MB`
+      : `${maxBytes} bytes`;
+  return `\n\n[Output truncated: exceeded ${label} capture limit]`;
+}
+
+/**
+ * Spawn a subprocess with bounded streaming capture (default 16 MB per stream),
+ * optional progress heartbeats, and SIGTERM -> SIGKILL timeout/abort cleanup.
+ */
+export function spawnOrchestrate(
+  file: string,
+  args: string[],
+  options: SpawnOrchestrateOptions = {}
+): Promise<{ stdout: string; stderr: string }> {
+  const maxBytes = options.maxBufferBytes ?? MAX_CAPTURE_BYTES;
+  const timeoutMs = options.timeout ?? DEFAULT_TIMEOUT_MS;
+  const killGraceMs = options.killGraceMs ?? DEFAULT_KILL_GRACE_MS;
+  const heartbeatIntervalMs = options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
+
+  return new Promise((resolvePromise, rejectPromise) => {
+    let settled = false;
+    let timedOut = false;
+    let aborted = false;
+
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    let stdoutTruncated = false;
+    let stderrTruncated = false;
+
+    let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
+    let heartbeatCount = 0;
+
+    const child = spawn(file, args, {
+      cwd: options.cwd,
+      env: options.env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    const cleanup = () => {
+      if (timeoutTimer !== undefined) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = undefined;
+      }
+      if (killTimer !== undefined) {
+        clearTimeout(killTimer);
+        killTimer = undefined;
+      }
+      if (heartbeatTimer !== undefined) {
+        clearInterval(heartbeatTimer);
+        heartbeatTimer = undefined;
+      }
+      if (options.signal) {
+        options.signal.removeEventListener("abort", onAbort);
+      }
+    };
+
+    const terminateChild = () => {
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        return;
+      }
+      if (killTimer === undefined) {
+        killTimer = setTimeout(() => {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            // already exited
+          }
+        }, killGraceMs);
+        killTimer.unref?.();
+      }
+    };
+
+    const onAbort = () => {
+      aborted = true;
+      terminateChild();
+    };
+
+    if (options.signal) {
+      if (options.signal.aborted) {
+        onAbort();
+      } else {
+        options.signal.addEventListener("abort", onAbort, { once: true });
+      }
+    }
+
+    if (timeoutMs > 0) {
+      timeoutTimer = setTimeout(() => {
+        timedOut = true;
+        terminateChild();
+      }, timeoutMs);
+      timeoutTimer.unref?.();
+    }
+
+    if (options.onProgress && heartbeatIntervalMs > 0) {
+      heartbeatTimer = setInterval(() => {
+        heartbeatCount += 1;
+        try {
+          const maybePromise = options.onProgress?.(
+            heartbeatCount,
+            `Running (${heartbeatCount * Math.round(heartbeatIntervalMs / 1000)}s elapsed)...`
+          );
+          if (maybePromise && typeof (maybePromise as Promise<void>).catch === "function") {
+            (maybePromise as Promise<void>).catch(() => {});
+          }
+        } catch {
+          // ignore notification delivery errors
+        }
+      }, heartbeatIntervalMs);
+      heartbeatTimer.unref?.();
+    }
+
+    const collectChunk = (
+      chunk: Buffer,
+      chunks: Buffer[],
+      currentBytes: number,
+      alreadyTruncated: boolean
+    ): { bytes: number; truncated: boolean } => {
+      if (alreadyTruncated) return { bytes: currentBytes, truncated: true };
+      const remaining = maxBytes - currentBytes;
+      if (chunk.length <= remaining) {
+        chunks.push(chunk);
+        return { bytes: currentBytes + chunk.length, truncated: false };
+      }
+      if (remaining > 0) {
+        chunks.push(chunk.subarray(0, remaining));
+      }
+      return { bytes: maxBytes, truncated: true };
+    };
+
+    child.stdout?.on("data", (chunk: Buffer | string) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      const next = collectChunk(buf, stdoutChunks, stdoutBytes, stdoutTruncated);
+      stdoutBytes = next.bytes;
+      stdoutTruncated = next.truncated;
+    });
+
+    child.stderr?.on("data", (chunk: Buffer | string) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      const next = collectChunk(buf, stderrChunks, stderrBytes, stderrTruncated);
+      stderrBytes = next.bytes;
+      stderrTruncated = next.truncated;
+    });
+
+    child.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      rejectPromise(err);
+    });
+
+    child.on("close", (code, signal) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+
+      let stdout = Buffer.concat(stdoutChunks).toString("utf8");
+      let stderr = Buffer.concat(stderrChunks).toString("utf8");
+      if (stdoutTruncated) stdout += formatLimitNotice(maxBytes);
+      if (stderrTruncated) stderr += formatLimitNotice(maxBytes);
+
+      if (timedOut) {
+        rejectPromise(new Error(`Command timed out after ${timeoutMs}ms${stderr ? `: ${stderr.slice(0, 500)}` : ""}`));
+        return;
+      }
+      if (aborted) {
+        rejectPromise(new Error("Command aborted by client"));
+        return;
+      }
+      if (code !== 0) {
+        const reason = signal ? `signal ${signal}` : `exit code ${code}`;
+        const detail = (stderr || stdout).trim().slice(0, 1000);
+        rejectPromise(new Error(detail ? `Command failed (${reason}): ${detail}` : `Command failed (${reason})`));
+        return;
+      }
+      resolvePromise({ stdout, stderr });
+    });
+  });
+}
+
 export async function runOrchestrate(
   command: string,
   prompt: string,
   projectRoot: string,
   flags: string[] = [],
   postFlags: string[] = [],
-  executor: typeof execFileAsync = execFileAsync
+  executor: OrchestrateExecutor = spawnOrchestrate,
+  extra?: ToolHandlerExtra
 ): Promise<{ text: string; isError: boolean }> {
   // Global flags MUST come before the command; subcommand flags go after
   const args = [...flags, command, ...postFlags, prompt];
+  const progressToken = extra?._meta?.progressToken;
+  const onProgress =
+    progressToken !== undefined && extra?.sendNotification
+      ? (progress: number, message: string) =>
+          extra.sendNotification!({
+            method: "notifications/progress",
+            params: { progressToken, progress, message: `octopus ${command}: ${message}` },
+          })
+      : undefined;
+
   try {
     const effectiveProjectRoot = await validateProjectRoot(projectRoot);
     const { stdout, stderr } = await executor(ORCHESTRATE_SH, args, {
       cwd: effectiveProjectRoot,
-      timeout: 300_000,
+      timeout: DEFAULT_TIMEOUT_MS,
+      maxBufferBytes: MAX_CAPTURE_BYTES,
+      signal: extra?.signal,
+      onProgress,
       env: {
         // Security: only forward required env vars, not the full process.env
         PATH: process.env.PATH,
@@ -124,49 +355,138 @@ interface SkillMeta {
   file: string;
 }
 
-async function findSkillFiles(directory: string): Promise<string[]> {
+interface SkillCacheEntry {
+  rootMtimeMs: number;
+  watchedMtimes: Array<{ path: string; mtimeMs: number; size: number }>;
+  skills: SkillMeta[];
+}
+
+const skillMetadataCache = new Map<string, SkillCacheEntry>();
+let skillCacheHits = 0;
+let skillCacheMisses = 0;
+
+export function clearSkillMetadataCache(): void {
+  skillMetadataCache.clear();
+  skillCacheHits = 0;
+  skillCacheMisses = 0;
+}
+
+export function getSkillMetadataCacheStats(): { hits: number; misses: number } {
+  return { hits: skillCacheHits, misses: skillCacheMisses };
+}
+
+async function findSkillFilesAndDirs(
+  directory: string
+): Promise<{ files: string[]; dirs: string[] }> {
   let entries;
   try {
     entries = await readdir(directory, { withFileTypes: true });
   } catch {
+    return { files: [], dirs: [] };
+  }
+
+  const sorted = entries.sort((a, b) => a.name.localeCompare(b.name));
+  const subResults = await Promise.all(
+    sorted.map(async (entry) => {
+      const fullPath = resolve(directory, entry.name);
+      if (entry.isDirectory()) {
+        const sub = await findSkillFilesAndDirs(fullPath);
+        return { files: sub.files, dirs: [fullPath, ...sub.dirs] };
+      }
+      if (entry.isFile() && entry.name === "SKILL.md") {
+        return { files: [fullPath], dirs: [] };
+      }
+      return { files: [], dirs: [] };
+    })
+  );
+
+  const files: string[] = [];
+  const dirs: string[] = [];
+  for (const res of subResults) {
+    files.push(...res.files);
+    dirs.push(...res.dirs);
+  }
+  return { files, dirs };
+}
+
+async function isSkillCacheValid(
+  targetDir: string,
+  entry: SkillCacheEntry
+): Promise<boolean> {
+  try {
+    const rootStat = await stat(targetDir);
+    if (rootStat.mtimeMs !== entry.rootMtimeMs) return false;
+    const checks = await Promise.all(
+      entry.watchedMtimes.map(async (item) => {
+        try {
+          const st = await stat(item.path);
+          return st.mtimeMs === item.mtimeMs && st.size === item.size;
+        } catch {
+          return false;
+        }
+      })
+    );
+    return checks.every(Boolean);
+  } catch {
+    return false;
+  }
+}
+
+export async function loadSkillMetadata(
+  skillsDir: string = DEFAULT_SKILLS_DIR
+): Promise<SkillMeta[]> {
+  const targetDir = resolve(skillsDir);
+  const cached = skillMetadataCache.get(targetDir);
+  if (cached && (await isSkillCacheValid(targetDir, cached))) {
+    skillCacheHits += 1;
+    return cached.skills.map((s) => ({ ...s }));
+  }
+
+  skillCacheMisses += 1;
+  let rootMtimeMs = 0;
+  try {
+    rootMtimeMs = (await stat(targetDir)).mtimeMs;
+  } catch {
     return [];
   }
 
-  const files: string[] = [];
-  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-    const path = resolve(directory, entry.name);
-    if (entry.isDirectory()) {
-      files.push(...(await findSkillFiles(path)));
-    } else if (entry.isFile() && entry.name === "SKILL.md") {
-      files.push(path);
-    }
-  }
-  return files;
-}
+  const { files, dirs } = await findSkillFilesAndDirs(targetDir);
+  const relativeBase = targetDir === DEFAULT_SKILLS_DIR ? PLUGIN_ROOT : targetDir;
 
-export async function loadSkillMetadata(): Promise<SkillMeta[]> {
-  const files = await findSkillFiles(resolve(PLUGIN_ROOT, "skills"));
+  const [parsed, watchedStats] = await Promise.all([
+    Promise.all(
+      files.map(async (file): Promise<SkillMeta | null> => {
+        const content = await readFile(file, "utf-8");
+        const frontmatterMatch = content.match(/^---\n([\s\S]*?)\n---/);
+        if (!frontmatterMatch) return null;
 
-  const skills: SkillMeta[] = [];
+        const fm = frontmatterMatch[1];
+        const name =
+          fm.match(/^name:\s*(.+)$/m)?.[1]?.trim().replace(/^["']|["']$/g, "") ??
+          dirname(relative(relativeBase, file)).split("/").pop() ?? "unknown";
+        const description =
+          fm.match(/^description:\s*["']?(.+?)["']?\s*$/m)?.[1]?.trim() ??
+          "No description";
 
-  for (const file of files) {
-    const content = await readFile(file, "utf-8");
-    const frontmatterMatch = content.match(/^---\n([\s\S]*?)\n---/);
-    if (!frontmatterMatch) continue;
+        return { name, description, file: relative(relativeBase, file) };
+      })
+    ),
+    Promise.all(
+      [...dirs, ...files].map(async (itemPath) => {
+        const st = await stat(itemPath);
+        return { path: itemPath, mtimeMs: st.mtimeMs, size: st.size };
+      })
+    ),
+  ]);
 
-    const fm = frontmatterMatch[1];
-    const name =
-      fm.match(/^name:\s*(.+)$/m)?.[1]?.trim().replace(/^["']|["']$/g, "") ??
-      dirname(relative(PLUGIN_ROOT, file)).split("/").pop() ?? "unknown";
-    const description =
-      fm
-        .match(/^description:\s*["']?(.+?)["']?\s*$/m)?.[1]
-        ?.trim() ?? "No description";
+  const skills = parsed.filter((s): s is SkillMeta => s !== null);
+  skillMetadataCache.set(targetDir, {
+    rootMtimeMs,
+    watchedMtimes: watchedStats,
+    skills,
+  });
 
-    skills.push({ name, description, file: relative(PLUGIN_ROOT, file) });
-  }
-
-  return skills;
+  return skills.map((s) => ({ ...s }));
 }
 
 // --- Server Setup ---
@@ -187,8 +507,8 @@ registerTool(
   "octopus_discover",
   "Run the Discover (Probe) phase — multi-provider research using Codex and Antigravity CLIs for broad exploration of a topic.",
   { prompt: z.string().describe("The topic or question to research"), project_root: projectRootSchema },
-  async ({ prompt, project_root }: ToolParams) => {
-    const { text, isError } = await runOrchestrate("probe", prompt, project_root);
+  async ({ prompt, project_root }: ToolParams, extra?: ToolHandlerExtra) => {
+    const { text, isError } = await runOrchestrate("probe", prompt, project_root, [], [], spawnOrchestrate, extra);
     return { content: [{ type: "text" as const, text }], isError };
   }
 );
@@ -197,8 +517,8 @@ registerTool(
   "octopus_define",
   "Run the Define (Grasp) phase — consensus building on requirements, scope, and approach.",
   { prompt: z.string().describe("The requirements or scope to define"), project_root: projectRootSchema },
-  async ({ prompt, project_root }: ToolParams) => {
-    const { text, isError } = await runOrchestrate("grasp", prompt, project_root);
+  async ({ prompt, project_root }: ToolParams, extra?: ToolHandlerExtra) => {
+    const { text, isError } = await runOrchestrate("grasp", prompt, project_root, [], [], spawnOrchestrate, extra);
     return { content: [{ type: "text" as const, text }], isError };
   }
 );
@@ -216,11 +536,11 @@ registerTool(
       .default(75)
       .describe("Minimum quality score to pass (0-100)"),
   },
-  async ({ prompt, project_root, quality_threshold }: ToolParams) => {
+  async ({ prompt, project_root, quality_threshold }: ToolParams, extra?: ToolHandlerExtra) => {
     const flags = quality_threshold !== undefined && quality_threshold !== 75
       ? ["-q", `${quality_threshold}`]
       : [];
-    const { text, isError } = await runOrchestrate("tangle", prompt, project_root, flags);
+    const { text, isError } = await runOrchestrate("tangle", prompt, project_root, flags, [], spawnOrchestrate, extra);
     return { content: [{ type: "text" as const, text }], isError };
   }
 );
@@ -229,8 +549,8 @@ registerTool(
   "octopus_deliver",
   "Run the Deliver (Ink) phase — final validation, adversarial review, and delivery.",
   { prompt: z.string().describe("What to validate and deliver"), project_root: projectRootSchema },
-  async ({ prompt, project_root }: ToolParams) => {
-    const { text, isError } = await runOrchestrate("ink", prompt, project_root);
+  async ({ prompt, project_root }: ToolParams, extra?: ToolHandlerExtra) => {
+    const { text, isError } = await runOrchestrate("ink", prompt, project_root, [], [], spawnOrchestrate, extra);
     return { content: [{ type: "text" as const, text }], isError };
   }
 );
@@ -246,9 +566,9 @@ registerTool(
       .default("supervised")
       .describe("How much human oversight to apply"),
   },
-  async ({ prompt, project_root, autonomy }: ToolParams) => {
+  async ({ prompt, project_root, autonomy }: ToolParams, extra?: ToolHandlerExtra) => {
     const flags = [`--autonomy`, autonomy];
-    const { text, isError } = await runOrchestrate("embrace", prompt, project_root, flags);
+    const { text, isError } = await runOrchestrate("embrace", prompt, project_root, flags, [], spawnOrchestrate, extra);
     return { content: [{ type: "text" as const, text }], isError };
   }
 );
@@ -272,77 +592,79 @@ registerTool(
       .default("cross-critique")
       .describe("Evaluation mode: cross-critique (ACH falsification) or blinded (independent evaluation, prevents anchoring bias)"),
   },
-  async ({ question, project_root, rounds, mode }: ToolParams) => {
+  async ({ question, project_root, rounds, mode }: ToolParams, extra?: ToolHandlerExtra) => {
     // orchestrate.sh grapple parses -r/--mode AFTER the subcommand, not as global flags
     const postFlags = [`-r`, `${rounds}`, `--mode`, mode];
-    const { text, isError } = await runOrchestrate("grapple", question, project_root, [], postFlags);
+    const { text, isError } = await runOrchestrate("grapple", question, project_root, [], postFlags, spawnOrchestrate, extra);
     return { content: [{ type: "text" as const, text }], isError };
   }
 );
 
+export const COUNCIL_TOOL_SCHEMA = {
+  prompt: z.string().describe("Council task or decision"),
+  project_root: projectRootSchema,
+  goal: z
+    .enum(["advice", "decision", "plan", "implement", "review"])
+    .optional()
+    .describe("Goal mode"),
+  domain: z
+    .enum(["auto", "architecture", "product", "security", "business", "research", "docs"])
+    .optional()
+    .describe("Domain for persona selection"),
+  style: z
+    .enum(["balanced", "adversarial", "implementation", "executive", "red-team"])
+    .optional()
+    .describe("Discussion style"),
+  depth: z
+    .enum(["quick", "standard", "deep"])
+    .optional()
+    .describe("Depth preset"),
+  members: z
+    .enum(["auto", "3", "5", "7"])
+    .optional()
+    .describe("Seat count (overrides depth)"),
+  persona: z
+    .string()
+    .optional()
+    .describe("Pinned personas (comma-separated)"),
+  implement: z
+    .enum(["never", "after-approval", "plan-only"])
+    .optional()
+    .describe("Implementation gate"),
+  worktree: z
+    .enum(["auto", "on", "off"])
+    .optional()
+    .describe("Worktree mode"),
+  benchmark: z
+    .enum(["auto", "on", "off"])
+    .optional()
+    .describe("Benchmark routing mode"),
+  providers: z
+    .string()
+    .optional()
+    .describe("auto or comma-separated providers (e.g. claude,codex)"),
+  max_cost: z
+    .string()
+    .optional()
+    .describe("USD budget cap (e.g. 2.00)"),
+  dry_run: z
+    .boolean()
+    .optional()
+    .describe("Preview selection and cost without dispatch"),
+  json: z
+    .boolean()
+    .optional()
+    .describe("Output summary.json"),
+  output_dir: z
+    .string()
+    .optional()
+    .describe("Artifact output directory"),
+};
+
 registerTool(
   "octopus_council",
-  "Run a configurable multi-LLM council with personas, budget caps, synthesis, veto gates, and optional implementation handoff.",
-  {
-    prompt: z.string().describe("The task, question, or decision for the council"),
-    project_root: projectRootSchema,
-    goal: z
-      .enum(["advice", "decision", "plan", "implement", "review"])
-      .optional()
-      .describe("Council goal"),
-    domain: z
-      .enum(["auto", "architecture", "product", "security", "business", "research", "docs"])
-      .optional()
-      .describe("Domain used for persona recommendation"),
-    style: z
-      .enum(["balanced", "adversarial", "implementation", "executive", "red-team"])
-      .optional()
-      .describe("Council discussion style"),
-    depth: z
-      .enum(["quick", "standard", "deep"])
-      .optional()
-      .describe("Depth preset"),
-    members: z
-      .enum(["auto", "3", "5", "7"])
-      .optional()
-      .describe("Council size; explicit values override depth defaults"),
-    persona: z
-      .string()
-      .optional()
-      .describe("Comma-separated pinned persona names"),
-    implement: z
-      .enum(["never", "after-approval", "plan-only"])
-      .optional()
-      .describe("Implementation permission gate"),
-    worktree: z
-      .enum(["auto", "on", "off"])
-      .optional()
-      .describe("Implementation worktree preference"),
-    benchmark: z
-      .enum(["auto", "on", "off"])
-      .optional()
-      .describe("BullshitBench snapshot usage"),
-    providers: z
-      .string()
-      .optional()
-      .describe("auto or comma-separated provider list: claude,codex,agy,opencode,openrouter"),
-    max_cost: z
-      .string()
-      .optional()
-      .describe("USD decimal budget cap, for example 2.00"),
-    dry_run: z
-      .boolean()
-      .optional()
-      .describe("Preview council selection and cost without dispatching providers"),
-    json: z
-      .boolean()
-      .optional()
-      .describe("Print summary.json to stdout"),
-    output_dir: z
-      .string()
-      .optional()
-      .describe("Parent directory for council run artifacts"),
-  },
+  "Run multi-LLM council with personas, budget caps, synthesis, and veto gates.",
+  COUNCIL_TOOL_SCHEMA,
   async ({
     prompt,
     project_root,
@@ -360,7 +682,7 @@ registerTool(
     dry_run,
     json,
     output_dir,
-  }: ToolParams) => {
+  }: ToolParams, extra?: ToolHandlerExtra) => {
     const postFlags: string[] = [];
     const add = (flag: string, value: string | undefined) => {
       if (value !== undefined && value !== "") postFlags.push(flag, value);
@@ -381,42 +703,44 @@ registerTool(
     if (dry_run) postFlags.push("--dry-run");
     if (json) postFlags.push("--json");
 
-    const { text, isError } = await runOrchestrate("council", prompt, project_root, [], postFlags);
+    const { text, isError } = await runOrchestrate("council", prompt, project_root, [], postFlags, spawnOrchestrate, extra);
     return { content: [{ type: "text" as const, text }], isError };
   }
 );
 
+export const REVIEW_TOOL_SCHEMA = {
+  project_root: projectRootSchema,
+  target: z
+    .string()
+    .optional()
+    .describe("Review target: staged, working-tree, PR #, or file"),
+  focus: z
+    .array(z.enum(["correctness", "security", "performance", "architecture", "style", "tests"]))
+    .optional()
+    .describe("Focus areas (default: correctness)"),
+  provenance: z
+    .enum(["human-authored", "ai-assisted", "autonomous", "unknown"])
+    .optional()
+    .describe("Code origin (raises rigor for AI/autonomous)"),
+  autonomy: z
+    .enum(["supervised", "semi-autonomous", "autonomous"])
+    .optional()
+    .describe("Autonomy level (default: supervised)"),
+  publish: z
+    .enum(["ask", "auto", "never"])
+    .optional()
+    .describe("Inline PR comment posting (default: ask)"),
+  debate: z
+    .enum(["auto", "on", "off"])
+    .optional()
+    .describe("Debate contested findings (default: auto)"),
+};
+
 registerTool(
   "octopus_review",
-  "Run multi-LLM code review pipeline (Codex + Antigravity + Claude + Perplexity fleet). Loads REVIEW.md customization if present. Supports inline PR comment publishing.",
-  {
-    project_root: projectRootSchema,
-    target: z
-      .string()
-      .optional()
-      .describe("What to review: 'staged' (default), 'working-tree', a PR number, or a file path"),
-    focus: z
-      .array(z.enum(["correctness", "security", "performance", "architecture", "style", "tests"]))
-      .optional()
-      .describe("Review focus areas (default: correctness)"),
-    provenance: z
-      .enum(["human-authored", "ai-assisted", "autonomous", "unknown"])
-      .optional()
-      .describe("How the code was produced — triggers elevated rigor for AI/autonomous output"),
-    autonomy: z
-      .enum(["supervised", "semi-autonomous", "autonomous"])
-      .optional()
-      .describe("Review autonomy level (default: supervised)"),
-    publish: z
-      .enum(["ask", "auto", "never"])
-      .optional()
-      .describe("Whether to post findings as inline PR comments (default: ask)"),
-    debate: z
-      .enum(["auto", "on", "off"])
-      .optional()
-      .describe("Whether to debate contested findings via multi-LLM gate (default: auto)"),
-  },
-  async ({ project_root, target, focus, provenance, autonomy, publish, debate }: ToolParams) => {
+  "Run multi-LLM code review (Codex, Antigravity, Claude, Perplexity) with REVIEW.md and PR comment support.",
+  REVIEW_TOOL_SCHEMA,
+  async ({ project_root, target, focus, provenance, autonomy, publish, debate }: ToolParams, extra?: ToolHandlerExtra) => {
     // Build JSON profile and dispatch to review_run() via code-review command
     const profile = JSON.stringify({
       target: target ?? "staged",
@@ -426,7 +750,7 @@ registerTool(
       publish: publish ?? "ask",
       debate: debate ?? "auto",
     });
-    const { text, isError } = await runOrchestrate("code-review", profile, project_root);
+    const { text, isError } = await runOrchestrate("code-review", profile, project_root, [], [], spawnOrchestrate, extra);
     return { content: [{ type: "text" as const, text }], isError };
   }
 );
@@ -440,9 +764,9 @@ registerTool(
       .string()
       .describe("File path, directory, or description of what to audit"),
   },
-  async ({ project_root, target }: ToolParams) => {
+  async ({ project_root, target }: ToolParams, extra?: ToolHandlerExtra) => {
     // orchestrate.sh uses "squeeze" for security audits
-    const { text, isError } = await runOrchestrate("squeeze", target, project_root);
+    const { text, isError } = await runOrchestrate("squeeze", target, project_root, [], [], spawnOrchestrate, extra);
     return { content: [{ type: "text" as const, text }], isError };
   }
 );
@@ -543,8 +867,8 @@ registerTool(
   "octopus_status",
   "Check Claude Octopus provider availability and configuration status.",
   { project_root: projectRootSchema },
-  async ({ project_root }: ToolParams) => {
-    const { text, isError } = await runOrchestrate("status", "", project_root);
+  async ({ project_root }: ToolParams, extra?: ToolHandlerExtra) => {
+    const { text, isError } = await runOrchestrate("status", "", project_root, [], [], spawnOrchestrate, extra);
     return { content: [{ type: "text" as const, text }], isError };
   }
 );

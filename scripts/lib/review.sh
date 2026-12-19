@@ -2527,9 +2527,10 @@ ${round1_prompts[$retry_idx]}"
         return 1
     fi
 
-    # Only an intact, nonempty roster with strict empty JSON may skip models.
+    # Only an intact, nonempty roster with strict empty JSON may skip models
+    # (unless OCTOPUS_REVIEW_FORCE_VERIFY=true explicitly requests Round 2).
     local complete_empty=false current_diff
-    if [[ "${#round1_files[@]}" -gt 0 && "$round1_partial_count" -eq 0 && "$round1_parse_miss_count" -eq 0 && "$all_findings" == "[]" ]]; then
+    if [[ "${OCTOPUS_REVIEW_FORCE_VERIFY:-false}" != "true" && "${#round1_files[@]}" -gt 0 && "$round1_partial_count" -eq 0 && "$round1_parse_miss_count" -eq 0 && "$all_findings" == "[]" ]]; then
         complete_empty=true
         for f in "${round1_files[@]}"; do
             if ! review_result_completed_successfully "$f" ||
@@ -2556,7 +2557,7 @@ ${round1_prompts[$retry_idx]}"
     fi
     local verification_incomplete=false final_json synth_ok=false synthesis_provider synthesis_provider_key
     if [[ "$complete_empty" == true ]]; then
-        log INFO "review_run: complete empty Round 1; verification and synthesis require no model calls"
+        log INFO "review_run: verification short-circuited on 0 Round-1 findings; skipping Round 2/3 model calls"
         final_json=$(review_local_synthesis_json "[]" "") || return 1
     else
     # ── ROUND 2: Verification ─────────────────────────────────────────────────

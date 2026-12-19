@@ -104,6 +104,17 @@ source "${_council_lib_dir}/features.sh" 2>/dev/null || true
 source "${_council_lib_dir}/council-workers.sh"
 unset _council_lib_dir
 
+# Resolve the bounded parallel seat pool limit (default 4; 1 preserves serial).
+# Keeps MAX_PARALLEL clamping, fixture serialization, and detached-mode invariants.
+council_pool_global_limit() {
+    local limit outer
+    limit="$(council_pool_limit "${OCTOPUS_COUNCIL_MAX_PARALLEL:-4}" 4)"
+    outer="$(council_pool_limit "${MAX_PARALLEL:-$limit}" "$limit")"
+    (( outer >= limit )) || limit="$outer"
+    [[ "${OCTOPUS_COUNCIL_DETACH:-1}" == 1 && -z "${COUNCIL_FIXTURE:-}" ]] || limit=1
+    printf '%s\n' "$limit"
+}
+
 council_usage() {
     _council_ensure_defaults
     cat << EOF
@@ -5199,6 +5210,9 @@ council_run_advice_phase() {
     COUNCIL_DEADLINE_HIT="false"; COUNCIL_SEATS_DISPATCHED=0; COUNCIL_SEATS_SKIPPED=0
     if declare -f octo_ensure_earned_skills_nonce >/dev/null 2>&1; then
         octo_ensure_earned_skills_nonce >/dev/null
+    fi
+    if [[ -n "${COUNCIL_RUN_DIR:-}" ]]; then
+        mkdir -p "${COUNCIL_RUN_DIR}/responses" "${COUNCIL_RUN_DIR}/stderr" "${COUNCIL_RUN_DIR}/models" 2>/dev/null || true
     fi
     council_run_seat_pool independent-advice responses || return $?
     while IFS= read -r member; do

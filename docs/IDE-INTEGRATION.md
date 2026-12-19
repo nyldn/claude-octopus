@@ -20,7 +20,7 @@ Restart your IDE after running the script.
 
 | IDE | Support Level | Setup |
 |-----|--------------|-------|
-| **Cursor** | Native MCP | `ide-attach.sh --ide cursor` |
+| **Cursor** | Native plugin (`.cursor-plugin/`) + MCP | Cursor Marketplace or `ide-attach.sh --ide cursor` |
 | **VS Code** | Native MCP (Copilot Agent Mode) | `ide-attach.sh --ide vscode` |
 | **Zed** | Native MCP | `ide-attach.sh --ide zed` |
 | **Windsurf** | Native MCP | `ide-attach.sh --ide windsurf` |
@@ -87,7 +87,7 @@ This context is injected as environment variables (`OCTOPUS_IDE_*`) into `orches
 
 ## Manual Configuration
 
-If `ide-attach.sh` doesn't support your IDE, you can configure MCP manually.
+Build the MCP server once (`cd /path/to/claude-octopus/mcp-server && npm install && npm run build`) so `mcp-server/dist/index.js` exists, then configure your IDE to run `node /path/to/claude-octopus/mcp-server/dist/index.js`.
 
 ### VS Code
 
@@ -97,8 +97,8 @@ Create `.vscode/mcp.json` in your project:
 {
   "servers": {
     "claude-octopus": {
-      "command": "npx",
-      "args": ["tsx", "/path/to/claude-octopus/mcp-server/src/index.ts"],
+      "command": "node",
+      "args": ["/path/to/claude-octopus/mcp-server/dist/index.js"],
       "env": {
         "OPENAI_API_KEY": "${env:OPENAI_API_KEY}",
         "ANTIGRAVITY_API_KEY": "${env:ANTIGRAVITY_API_KEY}"
@@ -110,35 +110,36 @@ Create `.vscode/mcp.json` in your project:
 
 ### Cursor
 
-> **Important:** Cursor does **not** have Claude Code's plugin/slash-command system. You will not get `/octo:*` commands. Instead, Octopus runs as an MCP server exposing tools like `octopus_discover`, `octopus_review`, etc. that you invoke through Cursor's AI chat.
+Cursor ships a **native hook-free plugin adapter** (`.cursor-plugin/plugin.json`) that loads `portable-skills/`, `agents/`, and `/octo-*` commands (`.cursor-plugin/commands/`). Install from the Cursor Marketplace or load the repository directly as a local Cursor plugin.
+
+You can also attach the **standalone MCP server** (optional) to expose Octopus workflows as MCP tools (`octopus_discover`, `octopus_review`, etc.) in Cursor's AI chat.
 
 **What works in Cursor:**
-- All MCP tools (research, review, debate, security audit, etc.)
-- Multi-provider dispatch (Claude plus available providers such as Codex and Antigravity via the MCP server)
-- Editor context injection via `octopus_set_editor_context`
+- Native Cursor plugin skills (`portable-skills/`) and `/octo-*` commands (`.cursor-plugin/commands/`)
+- Optional MCP tools (research, review, debate, security audit, etc.)
+- Multi-provider dispatch (Claude plus available providers such as Codex and Antigravity)
+- Editor context injection via `octopus_set_editor_context` (MCP mode)
 
-**What doesn't work in Cursor:**
-- `/octo:*` slash commands (Claude Code plugin feature only)
-- Hooks, statusline HUD, and session state (require Claude Code's plugin runtime)
-- Discipline mode auto-invoke gates (require Claude Code hooks)
+**What requires Claude Code:**
+- Lifecycle hooks (`hooks/claude-hooks.json`), statusline HUD, and discipline auto-invoke gates (Cursor's adapter is intentionally hook-free)
 
-**Option 1: Auto-setup (recommended)**
+**Option 1: Auto-setup MCP transport (recommended)**
 
 ```bash
 git clone --depth 1 https://github.com/nyldn/claude-octopus.git ~/.cursor/claude-octopus
 cd ~/.cursor/claude-octopus && scripts/ide-attach.sh --ide cursor
 ```
 
-**Option 2: Manual config**
+**Option 2: Manual MCP config**
 
-Create `.cursor/mcp.json` in your project (per-project) or `~/.cursor/mcp.json` (global):
+Build `mcp-server/dist/index.js` (`cd ~/.cursor/claude-octopus/mcp-server && npm install && npm run build`), then create `.cursor/mcp.json` in your project (per-project) or `~/.cursor/mcp.json` (global):
 
 ```json
 {
   "mcpServers": {
     "claude-octopus": {
-      "command": "npx",
-      "args": ["tsx", "${userHome}/.cursor/claude-octopus/mcp-server/src/index.ts"],
+      "command": "node",
+      "args": ["${userHome}/.cursor/claude-octopus/mcp-server/dist/index.js"],
       "env": {
         "OPENAI_API_KEY": "${env:OPENAI_API_KEY}",
         "ANTIGRAVITY_API_KEY": "${env:ANTIGRAVITY_API_KEY}"
@@ -163,8 +164,8 @@ Add to `.zed/settings.json` in your project:
   "context_servers": {
     "claude-octopus": {
       "command": {
-        "path": "npx",
-        "args": ["tsx", "/path/to/claude-octopus/mcp-server/src/index.ts"],
+        "path": "node",
+        "args": ["/path/to/claude-octopus/mcp-server/dist/index.js"],
         "env": {
           "OPENAI_API_KEY": "${env:OPENAI_API_KEY}",
           "ANTIGRAVITY_API_KEY": "${env:ANTIGRAVITY_API_KEY}"
@@ -183,8 +184,8 @@ Install the `mcp.nvim` community plugin, then add to your config:
 require('mcp').setup({
   servers = {
     ['claude-octopus'] = {
-      command = 'npx',
-      args = { 'tsx', '/path/to/claude-octopus/mcp-server/src/index.ts' },
+      command = 'node',
+      args = { '/path/to/claude-octopus/mcp-server/dist/index.js' },
     },
   },
 })
@@ -204,7 +205,7 @@ Visual Studio 2026 supports `.mcp.json` natively via its AI integration, but Cla
      "servers": {
        "claude-octopus": {
          "command": "wsl",
-         "args": ["npx", "tsx", "/home/user/claude-octopus/mcp-server/src/index.ts"]
+         "args": ["node", "/home/user/claude-octopus/mcp-server/dist/index.js"]
        }
      }
    }
@@ -221,11 +222,11 @@ Visual Studio 2026 supports `.mcp.json` natively via its AI integration, but Cla
 ### MCP server not starting
 
 ```bash
-# Verify dependencies are installed
-cd /path/to/claude-octopus/mcp-server && npm install
+# Verify dependencies are installed and built
+cd /path/to/claude-octopus/mcp-server && npm install && npm run build
 
 # Test the server directly
-npx tsx /path/to/claude-octopus/mcp-server/src/index.ts
+node /path/to/claude-octopus/mcp-server/dist/index.js
 # Should hang waiting for stdio input (Ctrl+C to exit)
 ```
 
@@ -233,7 +234,7 @@ npx tsx /path/to/claude-octopus/mcp-server/src/index.ts
 
 - Restart the IDE after adding MCP config
 - Check that API keys are set in your environment
-- Verify the path to `index.ts` is absolute and correct
+- Verify the path to `dist/index.js` is absolute and correct
 - Check IDE logs for MCP connection errors
 
 ### Provider not available

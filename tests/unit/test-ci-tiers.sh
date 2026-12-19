@@ -447,4 +447,26 @@ for label, body, expected_rc, expected_calls in (
 PY
 then test_pass; else test_fail "conditional adapter dependency installation check failed"; fi
 
+test_case "windows-runtime lane runs pinned Node 20 tests and native Windows launcher smoke"
+if python3 - "$PROJECT_ROOT" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+root = Path(sys.argv[1])
+workflow = (root / ".github/workflows/test.yml").read_text(encoding="utf-8")
+jobs = dict(re.findall(r'^  ([\w-]+):\n(.*?)(?=^  [\w-]+:|\Z)', workflow, re.M | re.S))
+assert "windows-runtime" in jobs, "missing windows-runtime job"
+win = jobs["windows-runtime"]
+assert re.search(r'^    runs-on: windows-latest$', win, re.M), win
+assert re.search(r'uses: actions/checkout@[0-9a-f]{40}', win), "actions/checkout must be pinned by SHA"
+assert re.search(r'uses: actions/setup-node@[0-9a-f]{40}', win), "actions/setup-node must be pinned by SHA"
+assert "node-version: '20'" in win, win
+assert "tests/unit/test-runtime-core.test.mjs" in win, win
+assert "tests/unit/test-runtime-phase4.test.mjs" in win, win
+assert r'.\bin\octopus.cmd version' in win, win
+assert r'.\bin\octopus.cmd doctor --json' in win, win
+PY
+then test_pass; else test_fail "windows-runtime CI lane contract failed"; fi
+
 test_summary

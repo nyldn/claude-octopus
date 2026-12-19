@@ -172,7 +172,7 @@ validate_target() {
 
   if [[ "${target}" =~ ^https?:// ]]; then
     # URL target
-    log_info "Target is a URL: ${target}"
+    log_info "Target is a URL: ${target}" >&2
     if ! curl --output /dev/null --silent --head --fail "${target}"; then
       log_error "URL is not accessible: ${target}"
       return 1
@@ -180,7 +180,7 @@ validate_target() {
     echo "url"
   elif [[ -d "${target}" ]]; then
     # Directory target
-    log_info "Target is a directory: ${target}"
+    log_info "Target is a directory: ${target}" >&2
     if [[ ! -r "${target}" ]]; then
       log_error "Directory is not readable: ${target}"
       return 1
@@ -308,30 +308,47 @@ main() {
   log_info "🚀 Starting token extraction pipeline..."
   echo ""
 
-  # Build CLI arguments
-  local cli_args=(
-    "--project" "${TARGET}"
-    "--output" "${extraction_dir}/10_design"
-    "--formats" "json,css,markdown,typescript,tailwind,styled-components,style-dictionary,schema"
-  )
+  local ts_cli="${PLUGIN_ROOT}/scripts/token-extraction/cli.ts"
+  if [[ -f "${ts_cli}" ]] && command -v npx >/dev/null 2>&1; then
+    # Build CLI arguments
+    local cli_args=(
+      "--project" "${TARGET}"
+      "--output" "${extraction_dir}/10_design"
+      "--formats" "json,css,markdown,typescript,tailwind,styled-components,style-dictionary,schema"
+    )
 
-  # Add debate flags if enabled
-  if [[ "${WITH_DEBATE}" == "true" ]]; then
-    cli_args+=("--with-debate")
-    cli_args+=("--debate-rounds" "${DEBATE_ROUNDS}")
-  fi
+    # Add debate flags if enabled
+    if [[ "${WITH_DEBATE}" == "true" ]]; then
+      cli_args+=("--with-debate")
+      cli_args+=("--debate-rounds" "${DEBATE_ROUNDS}")
+    fi
 
-  # Execute TypeScript CLI
-  cd "${PLUGIN_ROOT}/scripts/token-extraction" || exit 1
-
-  if npx tsx cli.ts "${cli_args[@]}"; then
-    log_success "✅ Token extraction completed successfully"
+    # Execute optional standalone TypeScript CLI when present
+    if (cd "${PLUGIN_ROOT}/scripts/token-extraction" && npx tsx cli.ts "${cli_args[@]}"); then
+      log_success "✅ Token extraction completed successfully"
+    else
+      log_error "❌ Token extraction failed"
+      exit 1
+    fi
   else
-    log_error "❌ Token extraction failed"
-    exit 1
+    log_warning "Standalone TypeScript token-extraction CLI is not bundled; using built-in extraction fallback."
+    local token_manifest="${extraction_dir}/10_design/token-sources.txt"
+    if [[ "${target_type}" == "directory" ]]; then
+      find "${TARGET}" -maxdepth 4 -type f \
+        \( -name "*token*.json" -o -name "*theme*.ts" -o -name "*theme*.js" \
+           -o -name "tailwind.config.*" -o -name "*.css" -o -name "*.scss" \) \
+        ! -path "*/node_modules/*" ! -path "*/.git/*" \
+        2>/dev/null | sort > "${token_manifest}" || true
+      local found_count
+      found_count=$(wc -l < "${token_manifest}" | tr -d ' ')
+      log_info "Indexed ${found_count} candidate design-token source file(s) in ${token_manifest}"
+    else
+      : > "${token_manifest}"
+      log_info "URL target recorded in metadata.json; run '/octo:extract' in Claude Code for full design/product extraction."
+    fi
+    echo "$(date -u +"%Y-%m-%dT%H:%M:%SZ") - Built-in extraction fallback completed" >> "${extraction_dir}/90_evidence/extraction-log.md"
+    log_success "✅ Built-in extraction fallback completed"
   fi
-
-  echo ""
 
   echo ""
   log_success "✅ Extraction setup complete!"

@@ -10,6 +10,7 @@ import type { BandState } from './types'
 const band = atom({ plugin: 'octo', key: 'band' } as const, null)
 
 const RUN_TIMEOUT_MS = 5000
+const REFRESH_DEBOUNCE_MS = 250
 const BAR_CELLS = 10
 const LEDGER_COVERAGES = new Set(['complete', 'absent', 'unavailable'])
 const STATUS_COLOR: Record<string, string> = {
@@ -87,9 +88,25 @@ async function loadBandState($: EngineInterface): Promise<BandState | null> {
   }
 }
 
-async function refreshBand($: EngineInterface): Promise<void> {
-  const state = await loadBandState($)
-  await update($, band, () => state)
+type RefreshTracker = {
+  lastAt: number
+  inFlight: boolean
+}
+
+async function refreshBand($: EngineInterface, tracker?: RefreshTracker, force = false): Promise<void> {
+  const now = Date.now()
+  if (!force && tracker) {
+    if (tracker.inFlight) return
+    if (tracker.lastAt > 0 && now - tracker.lastAt < REFRESH_DEBOUNCE_MS) return
+  }
+  if (tracker) tracker.inFlight = true
+  try {
+    const state = await loadBandState($)
+    if (tracker) tracker.lastAt = Date.now()
+    await update($, band, () => state)
+  } finally {
+    if (tracker) tracker.inFlight = false
+  }
 }
 
 function money(value: number): string {
@@ -158,16 +175,17 @@ export const register: Register = (on, options) => {
   // Disabled: register nothing, so no band and no child process.
   if (!bandEnabled(options)) return
   const shown = providerFilter(options)
+  const tracker: RefreshTracker = { lastAt: 0, inFlight: false }
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)
-    await refreshBand($)
+    await refreshBand($, tracker, true)
     return started
   })
 
   on('turn.complete', async ($, e, next) => {
     const done = await next(e)
-    await refreshBand($)
+    await refreshBand($, tracker, false)
     return done
   })
 
