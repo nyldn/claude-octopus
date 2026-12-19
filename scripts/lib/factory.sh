@@ -286,6 +286,7 @@ run_holdout_tests() {
     local holdout_file="$run_dir/scenarios-holdout.md"
     local expected_spec="${3-}"
     local expected_session="${5-}"
+    local expected_scorecard="${6-}"
 
     if [[ ! -f "$holdout_file" ]]; then
         log ERROR "No holdout file found; evaluation is incomplete"
@@ -362,6 +363,11 @@ After all scenarios, output:
     # A failed provider may emit a diagnostic on stdout. Only keep successful,
     # nonempty output, and try the next provider after failures or empty results.
     # Both the holdout prompt and the evaluator reply must be complete.
+    local quality_file="$run_dir/nqs-scores.json"
+    if [[ $# -ge 6 ]] && ! _factory_quality_scorecard_matches "$quality_file" "$expected_scorecard"; then
+        log ERROR "Cannot run Factory holdout tests without the original specification quality scorecard: $quality_file"
+        return 1
+    fi
     local eval_result="" evaluator
     for evaluator in agy codex claude; do
         eval_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \
@@ -377,6 +383,10 @@ After all scenarios, output:
         fi
         if [[ $# -ge 5 ]] && ! _factory_initialized_session_matches "$run_dir/session.json" "$expected_session"; then
             log ERROR "Factory initialized session changed during holdout evaluation: $run_dir/session.json"
+            return 1
+        fi
+        if [[ $# -ge 6 ]] && ! _factory_quality_scorecard_matches "$quality_file" "$expected_scorecard"; then
+            log ERROR "Cannot continue Factory holdout evaluation without the original specification quality scorecard: $quality_file"
             return 1
         fi
         if [[ "$eval_result" == *[![:space:]]* ]]; then
@@ -747,17 +757,11 @@ Implement the specification above. Ensure all visible test scenarios pass."
         return 1
     fi
 
-    if ! _factory_quality_scorecard_matches "$quality_file" "$quality_snapshot"; then
-        log ERROR "Cannot run Factory holdout tests without the original specification quality scorecard: $quality_file"
-        unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
-        return 1
-    fi
-
     # ── Phase 5: Holdout tests ───────────────────────────────────────────
     echo ""
     echo -e "${YELLOW}[5/7]${NC} Running holdout tests (blind evaluation)..."
     local holdout_evaluation holdout_score
-    holdout_evaluation=$(run_holdout_tests "$run_dir" "$holdout_snapshot" "$spec_content" --include-reply "$initial_session") || {
+    holdout_evaluation=$(run_holdout_tests "$run_dir" "$holdout_snapshot" "$spec_content" --include-reply "$initial_session" "$quality_snapshot") || {
         local holdout_status=$?
         unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
         return "$holdout_status"
@@ -904,14 +908,8 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
             return 1
         fi
 
-        if ! _factory_quality_scorecard_matches "$quality_file" "$quality_snapshot"; then
-            log ERROR "Cannot run Factory holdout tests without the original specification quality scorecard: $quality_file"
-            unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
-            return 1
-        fi
-
         # Re-evaluate
-        holdout_evaluation=$(run_holdout_tests "$run_dir" "$holdout_snapshot" "$spec_content" --include-reply "$initial_session") || {
+        holdout_evaluation=$(run_holdout_tests "$run_dir" "$holdout_snapshot" "$spec_content" --include-reply "$initial_session" "$quality_snapshot") || {
             local holdout_status=$?
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return "$holdout_status"
