@@ -1,0 +1,850 @@
+#!/usr/bin/env node
+// @ts-check
+/**
+ * Zero-dependency repository map generator for Claude Octopus (`octo map`).
+ * Walks a repository safely, extracts structural symbols with line numbers,
+ * ranks files by focus/git-diff proximity and symbol density, packs strictly
+ * within a token budget, and wraps text output in prompt-injection delimiters.
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+export const REPO_MAP_BEGIN = '<<<OCTO_REPO_MAP_UNTRUSTED_DATA>>>';
+export const REPO_MAP_END = '<<<END_OCTO_REPO_MAP_UNTRUSTED_DATA>>>';
+export const DEFAULT_BUDGET_TOKENS = 1200;
+export const MIN_BUDGET_TOKENS = 64;
+export const MAX_BUDGET_TOKENS = 500000;
+export const CHARS_PER_TOKEN = 4;
+const MAX_FILE_BYTES = 512 * 1024;
+const MAX_SYMBOL_LEN = 120;
+const MAX_LINE_LEN = 1000;
+const MAX_SCAN_FILES = 4000;
+const MAX_SCAN_ENTRIES = 50000;
+const MAX_SCAN_MS = 5000;
+
+const SKIP_DIRS = new Set([
+    '.git',
+    'node_modules',
+    'dist',
+    'build',
+    'coverage',
+    '.next',
+    '.nuxt',
+    '.venv',
+    'venv',
+    '__pycache__',
+    'target',
+    'vendor',
+    '.claude-octopus',
+    '.cache',
+    '.turbo',
+    '.idea',
+    '.vscode',
+]);
+
+const BINARY_EXTENSIONS = new Set([
+    '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.bmp', '.tiff',
+    '.pdf', '.zip', '.tar', '.gz', '.bz2', '.xz', '.7z', '.rar',
+    '.woff', '.woff2', '.ttf', '.eot', '.otf',
+    '.mp3', '.mp4', '.wav', '.ogg', '.webm', '.mov', '.avi',
+    '.exe', '.dll', '.so', '.dylib', '.a', '.o', '.class', '.jar', '.pyc', '.wasm',
+    '.sqlite', '.db', '.bin', '.dat', '.lockb',
+]);
+
+const LANG_BY_EXT = new Map([
+    ['.js', 'javascript'],
+    ['.mjs', 'javascript'],
+    ['.cjs', 'javascript'],
+    ['.jsx', 'javascript'],
+    ['.ts', 'typescript'],
+    ['.mts', 'typescript'],
+    ['.cts', 'typescript'],
+    ['.tsx', 'typescript'],
+    ['.py', 'python'],
+    ['.sh', 'bash'],
+    ['.bash', 'bash'],
+    ['.zsh', 'bash'],
+    ['.go', 'go'],
+    ['.rs', 'rust'],
+    ['.md', 'markdown'],
+    ['.mdx', 'markdown'],
+]);
+
+const USAGE = `Usage: octopus map [options]
+
+Generate a compact, token-budgeted structural repository map.
+
+Options:
+  --root <dir>       Repository root directory (default: current working directory)
+  --focus <paths>    Comma-separated or repeatable file/path focus hints
+  --diff             Prioritize files changed in git diff / working tree
+  --budget <tokens>  Maximum output budget in tokens (${MIN_BUDGET_TOKENS}..${MAX_BUDGET_TOKENS}, default: ${DEFAULT_BUDGET_TOKENS})
+  --max-ms <ms>      Maximum directory scan duration in milliseconds (default: ${MAX_SCAN_MS})
+  --json             Emit structured JSON instead of delimited text
+  -h, --help         Show this help
+`;
+
+/**
+ * Strip prompt-injection delimiter tokens, zero-width obfuscation characters,
+ * and control characters from untrusted repository identifiers, paths, or
+ * markdown headings.
+ * @param {string} raw
+ * @param {number} [maxLen]
+ * @returns {string}
+ */
+export function sanitizeUntrustedText(raw, maxLen = MAX_SYMBOL_LEN) {
+    // Strip zero-width and soft-hyphen characters first so split delimiters cannot bypass checks.
+    let text = String(raw ?? '').replace(/[\u00ad\u200b-\u200f\u2060\ufeff]+/g, '');
+    // Loop until fixed point so nested delimiter tricks cannot re-form tokens.
+    let prev = '';
+    while (text !== prev) {
+        prev = text;
+        text = text
+            .replace(/<<<\s*END_OCTO_REPO_MAP_UNTRUSTED_DATA\s*>>>/gi, '[filtered]')
+            .replace(/<<<\s*OCTO_REPO_MAP_UNTRUSTED_DATA\s*>>>/gi, '[filtered]')
+            .replace(/OCTO_REPO_MAP_UNTRUSTED_DATA/gi, '[filtered]')
+            .replace(/END_OCTO_REPO_MAP_UNTRUSTED_DATA/gi, '[filtered]');
+    }
+    text = text
+        .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    if (text.length > maxLen) {
+        return `${text.slice(0, Math.max(1, maxLen - 3))}...`;
+    }
+    return text;
+}
+
+/**
+ * Normalize a path to POSIX forward slashes without leading `./`.
+ * @param {string} relPath
+ * @returns {string}
+ */
+function toPosix(relPath) {
+    return relPath.split(path.sep).join('/').replace(/^\.\//, '');
+}
+
+/**
+ * Detect likely binary content by checking for NUL bytes in the leading slice.
+ * @param {Buffer} buf
+ * @returns {boolean}
+ */
+function isBinaryBuffer(buf) {
+    const sampleLen = Math.min(buf.length, 4096);
+    for (let i = 0; i < sampleLen; i += 1) {
+        if (buf[i] === 0) return true;
+    }
+    return false;
+}
+
+/**
+ * Extract structural symbols with 1-based line numbers for supported languages.
+ * @param {string} content
+ * @param {string} language
+ * @returns {{ line: number, kind: string, name: string }[]}
+ */
+export function extractSymbols(content, language) {
+    const lines = content.split(/\r?\n/);
+    /** @type {{ line: number, kind: string, name: string }[]} */
+    const symbols = [];
+    const seen = new Set();
+
+    /**
+     * @param {number} line
+     * @param {string} kind
+     * @param {string} rawName
+     */
+    const push = (line, kind, rawName) => {
+        const name = sanitizeUntrustedText(rawName, MAX_SYMBOL_LEN);
+        if (!name) return;
+        const key = `${line}:${kind}:${name}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        symbols.push({ line, kind, name });
+    };
+
+    if (language === 'javascript' || language === 'typescript') {
+        for (let i = 0; i < lines.length; i += 1) {
+            const line = lines[i];
+            if (line.length > MAX_LINE_LEN) continue;
+            const ln = i + 1;
+            let m;
+            if ((m = line.match(/^\s*export\s+(?:default\s+)?(?:async\s+)?function\s*\*?\s+([A-Za-z_$][A-Za-z0-9_$]*)/))) {
+                push(ln, 'export fn', m[1]);
+            } else if ((m = line.match(/^\s*export\s+(?:default\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][A-Za-z0-9_$]*)/))) {
+                push(ln, 'export class', m[1]);
+            } else if ((m = line.match(/^\s*export\s+(interface|type|enum)\s+([A-Za-z_$][A-Za-z0-9_$]*)/))) {
+                push(ln, `export ${m[1]}`, m[2]);
+            } else if ((m = line.match(/^\s*export\s+(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=]+)?=/))) {
+                push(ln, 'export const', m[1]);
+            } else if ((m = line.match(/^(?:async\s+)?function\s*\*?\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/))) {
+                push(ln, 'fn', m[1]);
+            } else if ((m = line.match(/^(?:abstract\s+)?class\s+([A-Za-z_$][A-Za-z0-9_$]*)\b/))) {
+                push(ln, 'class', m[1]);
+            } else if ((m = line.match(/^(?:interface|type|enum)\s+([A-Za-z_$][A-Za-z0-9_$]*)\b/))) {
+                push(ln, 'type', m[1]);
+            }
+        }
+        return symbols;
+    }
+
+    if (language === 'python') {
+        for (let i = 0; i < lines.length; i += 1) {
+            const line = lines[i];
+            if (line.length > MAX_LINE_LEN) continue;
+            const ln = i + 1;
+            let m;
+            if ((m = line.match(/^(\s*)class\s+([A-Za-z_][A-Za-z0-9_]*)\b/))) {
+                push(ln, m[1].length ? 'nested class' : 'class', m[2]);
+            } else if ((m = line.match(/^(\s*)(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/))) {
+                push(ln, m[1].length ? 'method' : 'def', m[2]);
+            }
+        }
+        return symbols;
+    }
+
+    if (language === 'bash') {
+        for (let i = 0; i < lines.length; i += 1) {
+            const line = lines[i];
+            if (line.length > MAX_LINE_LEN) continue;
+            const ln = i + 1;
+            if (/^\s*#/.test(line)) continue;
+            let m;
+            if ((m = line.match(/^\s*(?:function\s+)?([A-Za-z_][A-Za-z0-9_:-]*)\s*\(\)\s*(?:\{|$)/))) {
+                push(ln, 'fn', m[1]);
+            } else if ((m = line.match(/^\s*function\s+([A-Za-z_][A-Za-z0-9_:-]*)\s*\{/))) {
+                push(ln, 'fn', m[1]);
+            }
+        }
+        return symbols;
+    }
+
+    if (language === 'go') {
+        for (let i = 0; i < lines.length; i += 1) {
+            const line = lines[i];
+            if (line.length > MAX_LINE_LEN) continue;
+            const ln = i + 1;
+            let m;
+            if ((m = line.match(/^func\s+(?:\([^)]*\)\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]*\])?\s*\(/))) {
+                const exported = /^[A-Z]/.test(m[1]);
+                push(ln, exported ? 'pub fn' : 'fn', m[1]);
+            } else if ((m = line.match(/^type\s+([A-Za-z_][A-Za-z0-9_]*)\s+(struct|interface)\b/))) {
+                const exported = /^[A-Z]/.test(m[1]);
+                push(ln, exported ? `pub ${m[2]}` : m[2], m[1]);
+            }
+        }
+        return symbols;
+    }
+
+    if (language === 'rust') {
+        for (let i = 0; i < lines.length; i += 1) {
+            const line = lines[i];
+            if (line.length > MAX_LINE_LEN) continue;
+            const ln = i + 1;
+            let m;
+            if ((m = line.match(/^\s*(pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\b/))) {
+                push(ln, m[1] ? 'pub fn' : 'fn', m[2]);
+            } else if ((m = line.match(/^\s*(pub(?:\([^)]*\))?\s+)?(struct|enum|trait)\s+([A-Za-z_][A-Za-z0-9_]*)\b/))) {
+                push(ln, m[1] ? `pub ${m[2]}` : m[2], m[3]);
+            } else if ((m = line.match(/^\s*impl(?:<[^>]*>)?\s+([A-Za-z_][^{]*)\{/))) {
+                push(ln, 'impl', m[1].trim());
+            }
+        }
+        return symbols;
+    }
+
+    if (language === 'markdown') {
+        let inFence = false;
+        let fenceChar = '';
+        for (let i = 0; i < lines.length; i += 1) {
+            const line = lines[i];
+            if (line.length > MAX_LINE_LEN) continue;
+            const fenceMatch = line.match(/^\s*(`{3,}|~{3,})/);
+            if (fenceMatch) {
+                const ch = fenceMatch[1][0];
+                if (!inFence) {
+                    inFence = true;
+                    fenceChar = ch;
+                } else if (ch === fenceChar) {
+                    inFence = false;
+                    fenceChar = '';
+                }
+                continue;
+            }
+            if (inFence) continue;
+            const m = line.match(/^#{1,2}\s+(\S.*)$/);
+            if (m) {
+                const level = line.startsWith('##') ? 'h2' : 'h1';
+                // Strip trailing whitespace and closing ATX '#' in linear time (no nested quantifiers).
+                let rawHeading = m[1];
+                let end = rawHeading.length;
+                while (end > 0 && (rawHeading[end - 1] === ' ' || rawHeading[end - 1] === '\t')) end -= 1;
+                while (end > 0 && rawHeading[end - 1] === '#') end -= 1;
+                while (end > 0 && (rawHeading[end - 1] === ' ' || rawHeading[end - 1] === '\t')) end -= 1;
+                const heading = rawHeading.slice(0, end);
+                if (heading) push(i + 1, level, heading);
+            }
+        }
+        return symbols;
+    }
+
+    return symbols;
+}
+
+/**
+ * Discover changed files in git diff / working tree relative to root.
+ * Uses `--relative` and NUL-delimited `-z` output so subdirectory `--root`
+ * invocations and non-ASCII filenames match scanned relative paths identically.
+ * Fails gracefully with an empty set outside a git repository.
+ * @param {string} root
+ * @returns {Set<string>}
+ */
+function getGitDiffFiles(root) {
+    /** @type {Set<string>} */
+    const files = new Set();
+    const commands = [
+        ['diff', '--relative', '--name-only', '-z'],
+        ['diff', '--cached', '--relative', '--name-only', '-z'],
+        ['ls-files', '--others', '--exclude-standard', '-z'],
+    ];
+    for (const gitArgs of commands) {
+        const res = spawnSync('git', ['-C', root, ...gitArgs], {
+            encoding: 'utf8',
+            shell: false,
+            timeout: 5000,
+        });
+        if (res.status !== 0 || !res.stdout) continue;
+        for (const rawEntry of res.stdout.split('\0')) {
+            if (!rawEntry) continue;
+            const norm = toPosix(rawEntry);
+            if (norm) files.add(norm);
+        }
+    }
+    return files;
+}
+
+/**
+ * Inspect and extract symbols from a single candidate file strictly inside
+ * `canonicalRoot`, refusing symlinks in any path segment, ignored dirs,
+ * binary content, or oversized files.
+ * @param {string} canonicalRoot
+ * @param {string} fullPath
+ * @returns {{ path: string, language: string, mtimeMs: number, symbols: { line: number, kind: string, name: string }[] } | null}
+ */
+function inspectCandidateFile(canonicalRoot, fullPath) {
+    let stat;
+    try {
+        stat = fs.lstatSync(fullPath);
+    } catch {
+        return null;
+    }
+    if (stat.isSymbolicLink() || !stat.isFile()) return null;
+    if (stat.size === 0 || stat.size > MAX_FILE_BYTES) return null;
+
+    const ext = path.extname(fullPath).toLowerCase();
+    if (BINARY_EXTENSIONS.has(ext)) return null;
+    const language = LANG_BY_EXT.get(ext);
+    if (!language) return null;
+
+    // Ensure canonical path stays strictly under canonicalRoot.
+    let realFile;
+    try {
+        realFile = fs.realpathSync(fullPath);
+    } catch {
+        return null;
+    }
+    if (realFile !== canonicalRoot && !realFile.startsWith(`${canonicalRoot}${path.sep}`)) {
+        return null;
+    }
+
+    let buf;
+    try {
+        buf = fs.readFileSync(fullPath);
+    } catch {
+        return null;
+    }
+    if (isBinaryBuffer(buf)) return null;
+
+    const relPath = sanitizeUntrustedText(toPosix(path.relative(canonicalRoot, fullPath)), 260);
+    if (!relPath) return null;
+
+    const symbols = extractSymbols(buf.toString('utf8'), language);
+    return {
+        path: relPath,
+        language,
+        mtimeMs: stat.mtimeMs,
+        symbols,
+    };
+}
+
+/**
+ * Verify that every path segment from `canonicalRoot` down to `relPath` is a
+ * real (non-symlink) directory/file and does not enter skipped directories.
+ * @param {string} canonicalRoot
+ * @param {string} relPath
+ * @returns {string | null}
+ */
+function resolveSafePriorityFile(canonicalRoot, relPath) {
+    const clean = toPosix(relPath).replace(/^\/+/, '').replace(/\/+$/, '');
+    if (!clean) return null;
+    const parts = clean.split('/');
+    let cur = canonicalRoot;
+    for (let i = 0; i < parts.length; i += 1) {
+        const part = parts[i];
+        if (!part || part === '.' || part === '..') return null;
+        if (i < parts.length - 1) {
+            if (SKIP_DIRS.has(part)) return null;
+            if (part.startsWith('.') && part !== '.github') return null;
+        }
+        cur = path.join(cur, part);
+        let st;
+        try {
+            st = fs.lstatSync(cur);
+        } catch {
+            return null;
+        }
+        if (st.isSymbolicLink()) return null;
+        if (i < parts.length - 1 && !st.isDirectory()) return null;
+    }
+    return cur;
+}
+
+/**
+ * Safely walk a repository root, reserving priority slots for explicit focus
+ * and diff files before filling remaining capacity under strict file, entry,
+ * and wall-clock bounds.
+ * @param {string} canonicalRoot
+ * @param {{
+ *   maxFiles: number,
+ *   maxEntries: number,
+ *   maxMs: number,
+ *   priorityPaths?: string[],
+ * }} limits
+ * @returns {{ files: { path: string, language: string, mtimeMs: number, symbols: { line: number, kind: string, name: string }[] }[], scanTruncated: boolean }}
+ */
+function scanRepository(canonicalRoot, limits) {
+    const { maxFiles, maxEntries, maxMs, priorityPaths = [] } = limits;
+    /** @type {{ path: string, language: string, mtimeMs: number, symbols: { line: number, kind: string, name: string }[] }[]} */
+    const results = [];
+    /** @type {Set<string>} */
+    const seenPaths = new Set();
+    let visitedEntries = 0;
+    let scanTruncated = false;
+    const deadline = Date.now() + maxMs;
+
+    // Reserve priority slots for explicit --focus / --diff files first so huge
+    // repositories hitting walk bounds never drop requested target files, while
+    // still charging every priority check against maxEntries and maxMs bounds.
+    for (const rel of priorityPaths) {
+        if (results.length >= maxFiles || visitedEntries >= maxEntries || Date.now() >= deadline) {
+            scanTruncated = true;
+            break;
+        }
+        visitedEntries += 1;
+        const safePath = resolveSafePriorityFile(canonicalRoot, rel);
+        if (!safePath) continue;
+        const inspected = inspectCandidateFile(canonicalRoot, safePath);
+        if (!inspected || seenPaths.has(inspected.path)) continue;
+        seenPaths.add(inspected.path);
+        results.push(inspected);
+    }
+
+    const stack = [canonicalRoot];
+
+    while (stack.length > 0) {
+        if (results.length >= maxFiles || visitedEntries >= maxEntries || Date.now() >= deadline) {
+            scanTruncated = true;
+            break;
+        }
+        const currentDir = /** @type {string} */ (stack.pop());
+        /** @type {fs.Dirent[]} */
+        let entries;
+        try {
+            entries = fs.readdirSync(currentDir, { withFileTypes: true });
+        } catch {
+            continue;
+        }
+        entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+
+        /** @type {string[]} */
+        const subdirs = [];
+        for (const entry of entries) {
+            if (results.length >= maxFiles || visitedEntries >= maxEntries || Date.now() >= deadline) {
+                scanTruncated = true;
+                break;
+            }
+            visitedEntries += 1;
+            const fullPath = path.join(currentDir, entry.name);
+            let stat;
+            try {
+                stat = fs.lstatSync(fullPath);
+            } catch {
+                continue;
+            }
+            // Never follow symlinks (prevents escaping canonicalRoot or cycles).
+            if (stat.isSymbolicLink()) continue;
+
+            if (stat.isDirectory()) {
+                if (SKIP_DIRS.has(entry.name)) continue;
+                if (entry.name.startsWith('.') && entry.name !== '.github') continue;
+                subdirs.push(fullPath);
+                continue;
+            }
+            if (!stat.isFile()) continue;
+
+            const candidateRel = sanitizeUntrustedText(toPosix(path.relative(canonicalRoot, fullPath)), 260);
+            if (!candidateRel || seenPaths.has(candidateRel)) continue;
+
+            const inspected = inspectCandidateFile(canonicalRoot, fullPath);
+            if (!inspected) continue;
+            seenPaths.add(inspected.path);
+            results.push(inspected);
+        }
+
+        if (scanTruncated) break;
+
+        // Push subdirectories in reverse order so lexicographically earlier dirs pop first.
+        for (let i = subdirs.length - 1; i >= 0; i -= 1) {
+            stack.push(subdirs[i]);
+        }
+    }
+
+    return { files: results, scanTruncated };
+}
+
+/**
+ * Normalize focus patterns from string or string array (supporting CSV).
+ * @param {string | string[] | undefined} rawFocus
+ * @returns {string[]}
+ */
+function normalizeFocusList(rawFocus) {
+    if (!rawFocus) return [];
+    const list = Array.isArray(rawFocus) ? rawFocus : [rawFocus];
+    /** @type {string[]} */
+    const out = [];
+    for (const item of list) {
+        for (const piece of String(item).split(',')) {
+            const norm = toPosix(piece.trim()).replace(/^\/+/, '').replace(/\/+$/, '');
+            if (norm) out.push(norm);
+        }
+    }
+    return [...new Set(out)];
+}
+
+/**
+ * Generate a ranked, token-budgeted structural repository map.
+ * @param {{
+ *   root?: string,
+ *   focus?: string | string[],
+ *   diff?: boolean,
+ *   budget?: number,
+ *   maxFiles?: number,
+ *   maxEntries?: number,
+ *   maxMs?: number,
+ * }} [options]
+ */
+export function generateRepoMap(options = {}) {
+    const rawRoot = options.root ? path.resolve(options.root) : process.cwd();
+    const canonicalRoot = fs.realpathSync(rawRoot);
+    const stat = fs.statSync(canonicalRoot);
+    if (!stat.isDirectory()) {
+        throw new Error(`Repo map root is not a directory: ${rawRoot}`);
+    }
+
+    let budget = DEFAULT_BUDGET_TOKENS;
+    if (options.budget !== undefined) {
+        if (!Number.isSafeInteger(options.budget) || options.budget < MIN_BUDGET_TOKENS || options.budget > MAX_BUDGET_TOKENS) {
+            throw new RangeError(`--budget must be an integer between ${MIN_BUDGET_TOKENS} and ${MAX_BUDGET_TOKENS} (got: ${options.budget})`);
+        }
+        budget = options.budget;
+    }
+    const maxFiles = Number.isInteger(options.maxFiles) && /** @type {number} */ (options.maxFiles) > 0
+        ? /** @type {number} */ (options.maxFiles)
+        : MAX_SCAN_FILES;
+    const maxEntries = Number.isInteger(options.maxEntries) && /** @type {number} */ (options.maxEntries) > 0
+        ? /** @type {number} */ (options.maxEntries)
+        : MAX_SCAN_ENTRIES;
+    const maxMs = Number.isInteger(options.maxMs) && /** @type {number} */ (options.maxMs) > 0
+        ? /** @type {number} */ (options.maxMs)
+        : MAX_SCAN_MS;
+    const focusList = normalizeFocusList(options.focus);
+    const diffSet = options.diff ? getGitDiffFiles(canonicalRoot) : new Set();
+
+    const { files: scanned, scanTruncated } = scanRepository(canonicalRoot, {
+        maxFiles,
+        maxEntries,
+        maxMs,
+        priorityPaths: [...new Set([...focusList, ...diffSet])],
+    });
+
+    // Collect priority directories from focus + diff for proximity scoring.
+    /** @type {Set<string>} */
+    const priorityDirs = new Set();
+    /** @type {Set<string>} */
+    const priorityTopDirs = new Set();
+    for (const p of [...focusList, ...diffSet]) {
+        const dir = path.posix.dirname(p);
+        if (dir && dir !== '.') priorityDirs.add(dir);
+        const top = p.split('/')[0];
+        if (top && p.includes('/')) priorityTopDirs.add(top);
+    }
+
+    let minMtime = Infinity;
+    let maxMtime = -Infinity;
+    for (const f of scanned) {
+        if (f.mtimeMs < minMtime) minMtime = f.mtimeMs;
+        if (f.mtimeMs > maxMtime) maxMtime = f.mtimeMs;
+    }
+    const mtimeSpan = maxMtime > minMtime ? maxMtime - minMtime : 0;
+
+    const ranked = scanned.map((file) => {
+        let score = 0;
+        /** @type {string[]} */
+        const reasons = [];
+
+        const exactFocus = focusList.some((f) => file.path === f);
+        const partialFocus = !exactFocus && focusList.some((f) =>
+            file.path.startsWith(`${f}/`)
+            || file.path.endsWith(`/${f}`)
+            || path.posix.basename(file.path) === f
+            || file.path.includes(f));
+        if (exactFocus) {
+            score += 1000;
+            reasons.push('focus');
+        } else if (partialFocus) {
+            score += 500;
+            reasons.push('focus-match');
+        }
+
+        if (diffSet.has(file.path)) {
+            score += 700;
+            reasons.push('diff');
+        }
+
+        const dir = path.posix.dirname(file.path);
+        const topDir = file.path.split('/')[0];
+        if (priorityDirs.has(dir)) {
+            score += 200;
+            if (!reasons.length) reasons.push('nearby');
+        } else if (file.path.includes('/') && priorityTopDirs.has(topDir)) {
+            score += 80;
+        }
+
+        score += Math.min(120, file.symbols.length * 10);
+        if (mtimeSpan > 0) {
+            score += Math.round(((file.mtimeMs - minMtime) / mtimeSpan) * 20);
+        }
+
+        return {
+            path: file.path,
+            language: file.language,
+            score,
+            reasons,
+            symbols: file.symbols,
+        };
+    });
+
+    ranked.sort((a, b) => (b.score - a.score) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+
+    const maxChars = budget * CHARS_PER_TOKEN;
+    const headerBase = `# Repo Map (budget: ${budget} tokens, scanned: ${scanned.length} files)`;
+    const envelopeOverhead = REPO_MAP_BEGIN.length + 1 + headerBase.length + 1 + 1 + REPO_MAP_END.length;
+    const bodyCharLimit = Math.max(0, maxChars - envelopeOverhead);
+
+    /** @type {string[]} */
+    const bodyLines = [];
+    let bodyChars = 0;
+    let truncated = false;
+    let symbolsIncluded = 0;
+    /** @type {{ path: string, language: string, score: number, reasons: string[], symbols: { line: number, kind: string, name: string }[] }[]} */
+    const includedEntries = [];
+
+    for (const entry of ranked) {
+        const tag = entry.reasons.length ? ` [${entry.reasons.join(',')}]` : '';
+        const fileLine = `${entry.path}${tag}`;
+        const fileLineCost = fileLine.length + 1;
+        if (bodyChars + fileLineCost > bodyCharLimit) {
+            truncated = true;
+            break;
+        }
+
+        bodyLines.push(fileLine);
+        bodyChars += fileLineCost;
+
+        /** @type {{ line: number, kind: string, name: string }[]} */
+        const packedSymbols = [];
+        for (const sym of entry.symbols) {
+            const symLine = `  L${sym.line}: ${sym.kind} ${sym.name}`;
+            const symCost = symLine.length + 1;
+            if (bodyChars + symCost > bodyCharLimit) {
+                truncated = true;
+                break;
+            }
+            bodyLines.push(symLine);
+            bodyChars += symCost;
+            packedSymbols.push(sym);
+            symbolsIncluded += 1;
+        }
+
+        includedEntries.push({
+            path: entry.path,
+            language: entry.language,
+            score: entry.score,
+            reasons: entry.reasons,
+            symbols: packedSymbols,
+        });
+    }
+
+    if (includedEntries.length < ranked.length) {
+        truncated = true;
+    }
+
+    const bodyText = bodyLines.length > 0 ? `${bodyLines.join('\n')}\n` : '';
+    let text = `${REPO_MAP_BEGIN}\n${headerBase}\n${bodyText}${REPO_MAP_END}`;
+    // Hard safety cap: never exceed maxChars unless maxChars is smaller than the minimal delimiters.
+    if (text.length > maxChars && maxChars >= REPO_MAP_BEGIN.length + REPO_MAP_END.length + 2) {
+        const innerMax = maxChars - REPO_MAP_BEGIN.length - REPO_MAP_END.length - 2;
+        const trimmedInner = `${headerBase}\n${bodyText}`.slice(0, innerMax).replace(/\n$/, '');
+        text = `${REPO_MAP_BEGIN}\n${trimmedInner}\n${REPO_MAP_END}`;
+        truncated = true;
+    }
+
+    return {
+        root: canonicalRoot,
+        budget_tokens: budget,
+        estimated_tokens: Math.ceil(text.length / CHARS_PER_TOKEN),
+        char_count: text.length,
+        files_scanned: scanned.length,
+        files_included: includedEntries.length,
+        symbols_included: symbolsIncluded,
+        truncated,
+        scan_truncated: scanTruncated,
+        focus: focusList,
+        diff_files: [...diffSet].sort(),
+        entries: includedEntries,
+        text,
+    };
+}
+
+/**
+ * Parse CLI arguments for `octo map`.
+ * @param {string[]} argv
+ */
+export function parseMapArgs(argv) {
+    /** @type {{ root: string | null, focus: string[], diff: boolean, budget: number, maxMs: number, json: boolean, help: boolean }} */
+    const opts = {
+        root: null,
+        focus: [],
+        diff: false,
+        budget: DEFAULT_BUDGET_TOKENS,
+        maxMs: MAX_SCAN_MS,
+        json: false,
+        help: false,
+    };
+
+    for (let i = 0; i < argv.length; i += 1) {
+        const arg = argv[i];
+        const eq = arg.startsWith('--') ? arg.indexOf('=') : -1;
+        const name = eq > 0 ? arg.slice(0, eq) : arg;
+
+        if (arg === '-h' || arg === '--help') {
+            opts.help = true;
+        } else if (arg === '--diff') {
+            opts.diff = true;
+        } else if (arg === '--json') {
+            opts.json = true;
+        } else if (name === '--root' || name === '--focus' || name === '--budget' || name === '--max-ms') {
+            const inline = eq > 0;
+            const value = inline ? arg.slice(eq + 1) : argv[i + 1];
+            if (value === undefined || value === '' || (!inline && value.startsWith('-'))) {
+                return { ok: false, error: `${name} requires a value` };
+            }
+            if (!inline) i += 1;
+            if (name === '--root') {
+                opts.root = value;
+            } else if (name === '--focus') {
+                opts.focus.push(value);
+            } else if (name === '--budget') {
+                if (!/^[1-9][0-9]*$/.test(value)) {
+                    return { ok: false, error: `--budget must be an integer between ${MIN_BUDGET_TOKENS} and ${MAX_BUDGET_TOKENS} (got: ${value})` };
+                }
+                const parsedBudget = Number(value);
+                if (!Number.isSafeInteger(parsedBudget) || parsedBudget < MIN_BUDGET_TOKENS || parsedBudget > MAX_BUDGET_TOKENS) {
+                    return { ok: false, error: `--budget must be between ${MIN_BUDGET_TOKENS} and ${MAX_BUDGET_TOKENS} (got: ${value})` };
+                }
+                opts.budget = parsedBudget;
+            } else if (name === '--max-ms') {
+                if (!/^[1-9][0-9]*$/.test(value)) {
+                    return { ok: false, error: `--max-ms must be a positive integer (got: ${value})` };
+                }
+                const parsedMs = Number(value);
+                if (!Number.isSafeInteger(parsedMs) || parsedMs < 1 || parsedMs > 60000) {
+                    return { ok: false, error: `--max-ms must be between 1 and 60000 (got: ${value})` };
+                }
+                opts.maxMs = parsedMs;
+            }
+        } else {
+            return { ok: false, error: `unknown option: ${arg}` };
+        }
+    }
+
+    return { ok: true, options: opts };
+}
+
+/**
+ * CLI runner for `octo map`.
+ * @param {string[]} argv
+ * @param {NodeJS.ProcessEnv} [env]
+ * @param {{ stdout?: (s: string) => void, stderr?: (s: string) => void }} [io]
+ * @returns {number}
+ */
+export function runMapCli(argv, env = process.env, io = {}) {
+    const out = io.stdout ?? ((s) => { process.stdout.write(s); });
+    const err = io.stderr ?? ((s) => { process.stderr.write(s); });
+
+    const parsed = parseMapArgs(argv);
+    if (!parsed.ok) {
+        err(`octopus map: ${parsed.error}\n${USAGE}`);
+        return 2;
+    }
+    if (parsed.options.help) {
+        out(USAGE);
+        return 0;
+    }
+
+    try {
+        const defaultRoot = env.OCTOPUS_MAP_ROOT || process.cwd();
+        const result = generateRepoMap({
+            root: parsed.options.root ?? defaultRoot,
+            focus: parsed.options.focus,
+            diff: parsed.options.diff,
+            budget: parsed.options.budget,
+            maxMs: parsed.options.maxMs,
+        });
+        if (parsed.options.json) {
+            out(`${JSON.stringify(result, null, 2)}\n`);
+        } else {
+            out(`${result.text}\n`);
+        }
+        return 0;
+    } catch (error) {
+        err(`octopus map: ${error instanceof Error ? error.message : String(error)}\n`);
+        return 1;
+    }
+}
+
+function isDirectEntrypoint() {
+    if (!process.argv[1]) return false;
+    try {
+        return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+    } catch {
+        return path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+    }
+}
+
+if (isDirectEntrypoint()) {
+    process.exitCode = runMapCli(process.argv.slice(2), process.env);
+}

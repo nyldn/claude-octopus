@@ -36,4 +36,4 @@ These options are instructions to the host workflow, not flags for
 Defaults: target 95/100, five improvement rounds, 30 minutes, 14 external model
 calls. Stop when any limit is reached or two rounds make no verified progress.
 An explicit user budget overrides the defaults. Validate options before edits
-or provider calls. `/octo:ladder` is an alias for this workflow.
+or provider calls. (Replaces the retired `ladder` alias.)

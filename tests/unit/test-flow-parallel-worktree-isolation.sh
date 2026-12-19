@@ -48,10 +48,19 @@ SKILL_FILES=(
     "$PROJECT_ROOT/codex-skills/flow-parallel/SKILL.md"
 )
 
+# Helper: return SKILL.md plus sibling references/reference.md if present.
+skill_bundle_files() {
+    local skill="$1"
+    local ref
+    ref="$(dirname "$skill")/references/reference.md"
+    printf '%s\n' "$skill"
+    [[ -f "$ref" ]] && printf '%s\n' "$ref"
+}
+
 # Run the shipped validation block in a fresh shell for each artifact.
 for skill in "${SKILL_FILES[@]}"; do
     gate="$TEST_TMP_DIR/wbs-gate.sh"
-    awk '/^# Validate WBS was created$/{grab=1} grab && /^```$/{exit} grab' "$skill" > "$gate"
+    awk '/^# Validate WBS was created$/{grab=1} grab && /^```$/{exit} grab' $(skill_bundle_files "$skill") > "$gate"
     fixture="$TEST_TMP_DIR/wbs"
     mkdir -p "$fixture/.octo/parallel"
     wbs="$fixture/.octo/parallel/wbs.json"
@@ -149,7 +158,7 @@ done
 # Step 5 must fail in a plain shell before the workflow launches workers.
 for skill in "${SKILL_FILES[@]}"; do
     gate="$TEST_TMP_DIR/instructions-gate.sh"
-    awk '/^# Read the declared IDs so gaps in numbering do not change which workers are checked\.$/{grab=1} grab && /^```$/{exit} grab' "$skill" > "$gate"
+    awk '/^# Read the declared IDs so gaps in numbering do not change which workers are checked\.$/{grab=1} grab && /^```$/{exit} grab' $(skill_bundle_files "$skill") > "$gate"
     for state in missing-wbs malformed-wbs empty-packages missing-instructions missing-launch complete sparse-complete sparse-missing-launch; do
         test_case "${skill#"$PROJECT_ROOT"/} instruction validation with $state"
         fixture="$TEST_TMP_DIR/instructions-$state"
@@ -196,7 +205,7 @@ extract_launch_template() {
     # Read the authored heredoc so the test exercises the shipped launcher.
     awk '/^cat > "\.octo\/parallel\/WP-N\/launch\.sh" << .LAUNCHEOF.$/ {grab=1; next}
          grab && /^LAUNCHEOF$/ {exit}
-         grab {print}' "$1"
+         grab {print}' $(skill_bundle_files "$1")
 }
 
 render_launch() {
@@ -338,7 +347,7 @@ done
 test_case "one frozen base survives ref advancement between worker launches"
 for index in "${!SKILL_FILES[@]}"; do
     skill="${SKILL_FILES[$index]}"
-    freeze="$(awk '/^# Freeze the selected base once/ {grab=1} grab && /^```$/ {exit} grab {print}' "$skill")"
+    freeze="$(awk '/^# Freeze the selected base once/ {grab=1} grab && /^```$/ {exit} grab {print}' $(skill_bundle_files "$skill"))"
     frozen="$(cd "$FIXTURE" && BASE_REF=main bash -eu -c "$freeze")"
     frozen="${frozen#BASE_COMMIT=}"
     if [[ "$frozen" != "$(git -C "$FIXTURE" rev-parse main)" ]]; then
@@ -643,7 +652,9 @@ successful_plans = ('success', 'late success', 'legacy wave default', 'plan repl
 worker_exit_cases = ('worker exits without marker', 'worker fails after marker')
 sibling_cases = ('launcher failure cancels sibling', 'reported failure cancels sibling')
 for tree in ('.claude/skills', 'skills', 'codex-skills'):
-    text = (root / tree / 'flow-parallel/SKILL.md').read_text()
+    skill_dir = root / tree / 'flow-parallel'
+    ref_file = skill_dir / 'references/reference.md'
+    text = (ref_file if ref_file.is_file() else skill_dir / 'SKILL.md').read_text()
     section = text.split('**Wave-based launch sequence:**', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
     for scenario in ('success', 'failed', 'missing status', 'invalid status',

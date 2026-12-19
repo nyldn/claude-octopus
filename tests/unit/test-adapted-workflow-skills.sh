@@ -1256,11 +1256,14 @@ smart_router() {
         fail "updated date is valid ISO date" "invalid or missing frontmatter updated: '$router_updated'"
     fi
 
-    # ── legacy octo.md exists and redirects to auto ──────────────────────────────
+    # ── legacy octo.md retired in v12.0.0 in favor of /octo:auto ─────────────────
 
-    [[ -f "$LEGACY_MD" ]] && pass "legacy octo.md exists" || fail "legacy octo.md exists" "file not found"
-    assert_file_matches "$LEGACY_MD" "Legacy.*Redirect" "legacy octo.md is a redirect"
-    assert_file_matches "$LEGACY_MD" "octo:auto" "legacy octo.md references /octo:auto"
+    [[ ! -e "$LEGACY_MD" ]] && pass "legacy octo.md retired in v12" || fail "legacy octo.md retired in v12" "file still exists"
+    if jq -e '.removed_in_v12.octo.destination == "auto" and .removed_in_v12.octo.replacement == "/octo:auto"' "$PROJECT_ROOT/config/command-compatibility.json" >/dev/null; then
+        pass "retired octo mapping points to /octo:auto"
+    else
+        fail "retired octo mapping points to /octo:auto" "missing removed_in_v12.octo entry"
+    fi
 
     # ── EXECUTION CONTRACT structure ──────────────────────────────────────────────
 

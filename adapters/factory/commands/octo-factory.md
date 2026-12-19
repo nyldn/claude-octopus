@@ -1,9 +1,11 @@
 ---
-description: "[advanced] Dark Factory Mode - Spec-in, software-out autonomous pipeline"
+description: "[experimental] Dark Factory Mode - Spec-in, software-out autonomous pipeline"
 disable-model-invocation: true
 ---
 
-# Factory - Dark Factory Mode (v8.25.0)
+# Factory - Dark Factory Mode `[experimental]` (v8.25.0)
+
+> **[experimental]** Dark Factory's Bash engine is frozen pending Node ESM migration post-`v12.0.0`. Existing Dark Factory pipelines remain runnable for experimentation; active runtime development is focused on core Double Diamond workflows (embrace, council, and review).
 
 ## INSTRUCTIONS FOR CLAUDE
 

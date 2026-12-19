@@ -1,6 +1,8 @@
 ---
 name: flow-spec
 description: "NLSpec authoring — use when you need a structured specification from multi-AI research and consensus"
+metadata:
+  short-description: "Write a specification with testable acceptance criteria"
 disable-model-invocation: true
 ---
 

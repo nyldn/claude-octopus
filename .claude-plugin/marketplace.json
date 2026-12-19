@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "nyldn plugins for Claude Code workflows.",
-    "version": "11.36.2"
+    "version": "12.0.0"
   },
   "plugins": [
     {
@@ -15,8 +15,8 @@
         "source": "url",
         "url": "https://github.com/nyldn/claude-octopus.git"
       },
-      "description": "v11.36.2 - Security hardening across scheduler confinement, cross-provider credential isolation, prompt fencing, and hot-path guard/boot/cache/cost optimization. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
-      "version": "11.36.2",
+      "description": "v12.0.0 - Structural codebase mapping (octopus map), OctoBench 24-task consensus harness, turnkey GitHub PR consensus gate, @nyldn/octopus installer with hook-free starter, and 10-command core surface trim. 31 personas, 49 commands, 64 skills. Run /octo:setup.",
+      "version": "12.0.0",
       "author": {
         "name": "nyldn",
         "url": "https://github.com/nyldn"

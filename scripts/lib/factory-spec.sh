@@ -607,6 +607,8 @@ score_satisfaction() {
     local satisfaction_target="$2"
     local session_file="$run_dir/session.json"
     local expected_session="${5-}"
+    local quality_file="$run_dir/nqs-scores.json"
+    local expected_scorecard="${6-}"
 
     log INFO "Scoring satisfaction against target: $satisfaction_target"
 
@@ -645,6 +647,10 @@ score_satisfaction() {
         return 1
     fi
 
+    if [[ $# -ge 6 ]] && ! _factory_quality_scorecard_matches "$quality_file" "$expected_scorecard"; then
+        log ERROR "Cannot start Factory satisfaction scoring without the original specification quality scorecard: $quality_file"
+        return 1
+    fi
     # Multi-provider satisfaction scoring
     local scoring_prompt="You are evaluating whether an implementation satisfies its original specification.
 
@@ -677,6 +683,10 @@ justification: <2-3 sentences>"
         fi
         if [[ $# -ge 5 ]] && ! _factory_initialized_session_matches "$session_file" "$expected_session"; then
             log ERROR "Factory initialized session changed during satisfaction scoring: $session_file"
+            return 1
+        fi
+        if [[ $# -ge 6 ]] && ! _factory_quality_scorecard_matches "$quality_file" "$expected_scorecard"; then
+            log ERROR "Factory specification quality scorecard changed during satisfaction scoring: $quality_file"
             return 1
         fi
         if [[ "$evaluator_status" -eq 65 ]]; then
@@ -743,6 +753,10 @@ justification: <2-3 sentences>"
 }"
     if [[ $# -ge 5 ]] && ! _factory_initialized_session_matches "$session_file" "$expected_session"; then
         log ERROR "Factory initialized session changed before satisfaction scorecard publication: $session_file"
+        return 1
+    fi
+    if [[ $# -ge 6 ]] && ! _factory_quality_scorecard_matches "$quality_file" "$expected_scorecard"; then
+        log ERROR "Factory specification quality scorecard changed before satisfaction scorecard publication: $quality_file"
         return 1
     fi
     if ! _factory_publish_json "$run_dir/satisfaction-scores.json" "$scorecard"; then

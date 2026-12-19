@@ -554,15 +554,6 @@ for src in src_files:
         )
         if n != 1:
             raise SystemExit("ERROR: octo-refine.md skill reference not found")
-    elif src.name == "octo-ladder.md":
-        text, n = re.subn(
-            r"Read `skills/skill-refine/SKILL\.md` from .*? when unset, and execute it with \$ARGUMENTS\.",
-            lambda _m: f"Read {refine_ref}\nand execute it with $ARGUMENTS.",
-            text,
-            flags=re.S,
-        )
-        if n != 1:
-            raise SystemExit("ERROR: octo-ladder.md skill reference not found")
     elif src.name == "octo-design-ui-ux.md":
         text = require_replace(
             text,
@@ -593,7 +584,7 @@ for src in src_files:
         text = require_replace(
             text,
             "Recommend only commands present in the returned catalog.",
-            "Recommend only commands present in the returned catalog, translating `/octo:octo` to `/octo` and other runtime `/octo:<name>` labels to Factory's `/octo-<name>` command syntax before showing them.",
+            "Recommend only commands present in the returned catalog, translating runtime `/octo:<name>` labels to Factory's `/octo-<name>` command syntax before showing them.",
             src.name,
         )
     elif src.name == "octo-plan.md":
@@ -619,8 +610,6 @@ for src in src_files:
             lambda _m: f'"{runtime_root}/scripts/helpers/octo-model-config.sh"',
             text,
         )
-    elif src.name == "octo.md":
-        text = require_replace(text, f"{runtime_root}/commands/auto.md", f"{package_root}/commands/octo-auto.md", src.name)
     elif src.name == "octo-multi.md":
         text = require_replace(text, "[TRIGGERS.md](../../docs/TRIGGERS.md)", "[OCTOPUS.md](../portable/OCTOPUS.md)", src.name)
     elif src.name in ("octo-careful.md", "octo-freeze.md", "octo-unfreeze.md", "octo-guard.md"):

@@ -36,6 +36,7 @@ eggs/
 .eggs/
 lib/
 !scripts/lib/
+!runtime/lib/
 lib64/
 parts/
 sdist/

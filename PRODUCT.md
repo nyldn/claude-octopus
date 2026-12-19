@@ -41,14 +41,14 @@ Claude Octopus is a **multi-runtime orchestration plugin** with three architectu
 | **Workflow engine** (`skills/`) | Structures every task into Discover → Define → Develop → Deliver with quality gates | Stops ad-hoc "just ask Claude" from shipping low-confidence output |
 | **Consensus layer** | 75% gate: flags disagreements across providers before code is finalized | The actual blind-spot catcher — surfaces the 1-in-5 case where Claude was wrong |
 
-56 slash commands, 64 skills, and 31 specialized personas provide explicit escalation entrypoints. Installation alone activates none of them.
+49 slash commands, 64 skills, and 31 specialized personas provide explicit escalation entrypoints. Installation alone activates none of them.
 
 ## Core Value Propositions
 
 - **Blind spot elimination:** Any model can be wrong; 12 external integrations rarely agree on the same wrong answer
 - **Zero-friction escalation:** Claude-native for ordinary tasks, Octopus for anything that deserves a second opinion
 - **Five providers can cost nothing extra when you already have access:** Codex (OAuth), Antigravity CLI, Copilot (GitHub subscription), Cursor CLI (Cursor subscription), and Ollama (local) — Qwen now requires API-key or Coding-Plan auth, while Perplexity and OpenRouter are metered
-- **Dark Factory autonomy:** Spec in, software out — full Discover→Define→Develop→Deliver pipeline without step-by-step prompting
+- **Dark Factory autonomy (`[experimental]`):** Spec in, software out — full Discover→Define→Develop→Deliver pipeline without step-by-step prompting *(Bash engine frozen pending Node ESM migration post-`v12.0.0`)*
 - **Opinionated four-phase methodology:** Infrastructure plus the workflow that uses it correctly
 
 ## Design Principles
@@ -81,8 +81,8 @@ Frontier AI models will remain individually overconfident for the foreseeable fu
 - GitHub stars: 4,558
 - GitHub forks: 423
 - Local CI parity: `make ci-local` runs the same smoke, unit, and integration suites as CI
-- Version: 11.36.2 (active release cadence)
-- Runtimes supported: Claude Code, Codex CLI, Command Code CLI, Cursor (MCP), Antigravity CLI
+- Version: 12.0.0 (active release cadence)
+- Runtimes supported: Claude Code, Codex CLI, Command Code CLI, Cursor (native plugin & MCP), Antigravity CLI
 
 **Measured Impact:**
 - 75% consensus gate: quantifiable disagreement detection before production

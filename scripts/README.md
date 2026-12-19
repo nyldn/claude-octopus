@@ -21,7 +21,6 @@ outputs. This index groups the existing script paths by their role.
 | [`lib/`](lib/) | Sourced Bash modules for dispatch, providers, workflows, safety and accounting |
 | [`helpers/`](helpers/) | Standalone helpers called by those modules or skill contracts |
 | [`extract/`](extract/) | Content extraction orchestration |
-| [`token-extraction/`](token-extraction/) | Provider-specific usage parsing and its fixtures; see its [README](token-extraction/README.md) |
 
 Follow the caller's path when changing a helper. Public commands and skills may
 invoke it directly, so a file move needs a reference audit and the relevant

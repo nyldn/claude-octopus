@@ -1,6 +1,8 @@
 ---
 name: model-cost-compare
 description: "Starter: compare model costs for a described task — maps task shape to the cheapest adequate seat and shows the price spread"
+metadata:
+  short-description: "Starter: compare model costs for a described task"
 disable-model-invocation: true
 ---
 

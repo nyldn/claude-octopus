@@ -1,6 +1,8 @@
 ---
 name: octopus-architecture
 description: "Review system architecture, simplify boundaries, or compare interface designs from repository evidence"
+metadata:
+  short-description: "Compare system designs and simplify component boundaries"
 disable-model-invocation: true
 ---
 

@@ -1,6 +1,8 @@
 ---
 name: skill-cost-projections
 description: "Project remaining workflow cost from per-phase averages — warns on budget ceiling overruns"
+metadata:
+  short-description: "Estimate remaining workflow cost from recorded usage"
 disable-model-invocation: true
 ---
 

@@ -117,6 +117,55 @@ ui_short_description() {
     printf '%s...\n' "$prefix"
 }
 
+codex_concise_description() {
+    local description="$1"
+    local explicit_short="${2:-}"
+    local max_len="${3:-90}"
+
+    CODEX_DESC_RAW="$description" CODEX_SHORT_RAW="$explicit_short" CODEX_DESC_MAX="$max_len" python3 - <<'PY'
+import os
+import re
+import sys
+
+def norm(val: str) -> str:
+    return re.sub(r"\s+", " ", val).strip()
+
+max_len = int(os.environ.get("CODEX_DESC_MAX", "90"))
+explicit = norm(os.environ.get("CODEX_SHORT_RAW", ""))
+text = explicit if explicit else norm(os.environ.get("CODEX_DESC_RAW", ""))
+
+if len(text) <= max_len:
+    sys.stdout.write(text)
+    raise SystemExit(0)
+
+# Prefer a clean clause or sentence boundary when it keeps meaningful detail.
+for sep in (". ", " — ", " - ", "; "):
+    idx = text.find(sep)
+    while idx != -1:
+        next_idx = text.find(sep, idx + len(sep))
+        if next_idx != -1 and next_idx <= max_len:
+            idx = next_idx
+        else:
+            break
+    if 30 <= idx <= max_len:
+        candidate = text[:idx].rstrip(" ,;:-—(")
+        if 25 <= len(candidate) <= max_len:
+            sys.stdout.write(candidate)
+            raise SystemExit(0)
+
+limit = max_len - 3
+prefix = text[:limit]
+next_char = text[limit:limit + 1]
+if next_char and not next_char.isspace():
+    if " " in prefix:
+        prefix = prefix.rsplit(" ", 1)[0]
+prefix = prefix.rstrip(" ,;:-—(")
+if not prefix:
+    prefix = text[:limit].rstrip()
+sys.stdout.write(f"{prefix}...")
+PY
+}
+
 compat_alias_for() {
     local name="$1"
     case "$name" in
@@ -628,13 +677,8 @@ portable_host_preamble() {
     local pkg_rel="${3:-../../}"
     cat <<PREAMBLE || return 1
 
-> **Host: Portable Agent Skill:** This skill is adapted from Claude Octopus for host-neutral Agent Skills runtimes.
-> Before the first helper call or any read of an \`\${OCTO_ROOT}\` path, resolve the absolute Octopus root by checking these candidates in order and selecting the first directory whose \`scripts/orchestrate.sh\` is a regular executable file, whose \`.claude-plugin/plugin.json\` declares \`"name": "octo"\`, and that also contains every helper script, required library, template, phase or rubric reference document, or vendored asset required by this skill (for example \`scripts/helpers/check-providers.sh\`, \`scripts/helpers/setup-state.py\`, \`scripts/helpers/readiness-contract.py\`, \`scripts/safe-gh-comment.sh\`, \`scripts/refinement-pair.py\`, \`config/templates/ISSUES.md.template\`, \`portable-skills/skill-refine/references/phase-2.md\`, or \`vendors/ui-ux-pro-max-skill/src/ui-ux-pro-max/scripts/search.py\`), with executable permission on any helper script this skill invokes directly: \`OCTOPUS_PLUGIN_ROOT\`; an existing \`OCTO_ROOT\`; \`CLAUDE_PLUGIN_ROOT\`; this loaded skill's ancestor directory containing \`config/adapters.json\`; \`CODEX_PLUGIN_ROOT\`; the output of \`octopus root\` when \`octopus\` is on \`PATH\` and the command exits 0 (discard its output when it fails); \`~/.claude-octopus/plugin\`; then Claude Code's plugin cache (\`~/.claude/plugins/cache/nyldn-plugins/octo/<version>\`, \`~/Library/Application Support/Claude/.../nyldn-plugins/octo/<version>\` on macOS, \`\${XDG_DATA_HOME:-\$HOME/.local/share}/Claude/.../nyldn-plugins/octo/<version>\` on Linux, and \`\${LOCALAPPDATA}/Claude/.../nyldn-plugins/octo/<version>\` on Windows). Skip any candidate that is unset or missing a required file, manifest, or executable permission and continue to the next; if no candidate satisfies all requirements, stop, report the missing required file or asset and its remediation (reinstall Claude Octopus or set \`OCTOPUS_PLUGIN_ROOT\`), and do not use an incomplete runtime. Canonicalize the verified path to an absolute path, \`export OCTO_ROOT\` (or pass \`OCTO_ROOT\` explicitly to child shells), and invoke workflows via \`"\${OCTO_ROOT}/scripts/orchestrate.sh"\` or direct helpers under \`"\${OCTO_ROOT}/scripts/"\` as instructed below. Do not infer the root from the user's project, and re-bind/export \`OCTO_ROOT\` for every independent tool call.
-> Hook-free hosts do not run Claude Code \`PostToolUse\` quality gates automatically; run required verification checks explicitly and report which checks ran.
-> Use the active host's shell, file, and subagent tools. Do not claim a provider, model, or host subagent is available until the current session exposes it.
-> Claude-native tool examples in skill prose are prompt templates to adapt, not literal call signatures. If a required check or tool is unavailable or unauthorized, report that it did not run and stop the affected completion step. Never claim a skipped check passed.
-> Attribute commits only to actual contributors; do not copy fixed model attribution trailers from examples.
-> For host tool equivalents and portable CLI entrypoints, see \`${blocks_rel}portable-host-adapter.md\` and \`${pkg_rel}portable/OCTOPUS.md\` (both relative to this skill directory; \`portable/OCTOPUS.md\` at the package root).
+> **Host: Portable Agent Skill** — Follow \`${pkg_rel}portable/OCTOPUS.md\` (package root \`portable/OCTOPUS.md\`) and \`${blocks_rel}portable-host-adapter.md\` for full runtime root discovery, host tool mappings, and hook-free safety rules.
+> Resolve and \`export OCTO_ROOT\` to a verified Octopus runtime containing executable \`scripts/orchestrate.sh\` and required helpers (such as \`scripts/helpers/check-providers.sh\`) before calling any \`\${OCTO_ROOT}\` path; do not infer the root from the project directory or claim unavailable providers/checks ran.
 
 PREAMBLE
     if [[ -n "$skill_id" ]]; then
@@ -702,7 +746,44 @@ When a generated skill references a host tool, use the active host equivalent:
 Provider and model availability must be checked at runtime. If `OCTO_ALLOWED_PROVIDERS` is set, treat providers outside that list as unavailable even when installed. If a skill names a provider that is missing or disallowed in the current session, mark it unavailable and continue only with available providers.
 
 Portable hosts do not run Claude Code `PostToolUse` hooks; invoke explicit CLI checks (for example `"${OCTO_ROOT}/scripts/orchestrate.sh"` or `bash "${OCTO_ROOT}/scripts/security-audit.sh"`) directly instead of assuming automatic hook gates. On hosts without a background subagent tool, execute required verification steps sequentially in the current session and report any check that could not run.
+
+## Runtime Root Discovery
+
+Before the first helper call or read under `${OCTO_ROOT}`, check candidates in order and pick the first directory whose `scripts/orchestrate.sh` is an executable regular file, whose `.claude-plugin/plugin.json` declares `"name": "octo"`, and that contains every helper script, library, template, reference doc, or vendored asset required by the skill:
+
+1. `OCTOPUS_PLUGIN_ROOT`, then an existing `OCTO_ROOT`, then `CLAUDE_PLUGIN_ROOT`
+2. This loaded skill's ancestor directory containing `config/adapters.json`
+3. `CODEX_PLUGIN_ROOT`
+4. Output of `octopus root` (only when `octopus` is on `PATH` and exits 0)
+5. `~/.claude-octopus/plugin`, then Claude Code's plugin cache (`nyldn-plugins/octo/<version>`)
+
+Canonicalize the verified directory to an absolute path, `export OCTO_ROOT` for each shell invocation, and stop with remediation instructions if no candidate satisfies all required files. Never infer the root from the user's project directory, and attribute commits only to actual contributors.
 EOF
+}
+
+copy_skill_references() {
+    local source_file="$1"
+    local dest_dir="$2"
+    local host="$3"
+    local blocks_rel="${4:-../../blocks/}"
+    local src_refs
+    src_refs="$(dirname "$source_file")/references"
+    [[ -d "$src_refs" ]] || return 0
+
+    local ref_file rel_ref out_file
+    while IFS= read -r ref_file; do
+        [[ -f "$ref_file" ]] || continue
+        rel_ref="${ref_file#"$src_refs/"}"
+        out_file="$dest_dir/references/$rel_ref"
+        mkdir -p "$(dirname "$out_file")" || return 1
+        if [[ "$host" == "codex" && "$ref_file" == *.md ]]; then
+            adapt_host_context_for_codex < "$ref_file" > "$out_file" || return 1
+        elif [[ "$host" == "portable" && "$ref_file" == *.md ]]; then
+            adapt_host_context_for_portable "$blocks_rel" < "$ref_file" > "$out_file" || return 1
+        else
+            cp "$ref_file" "$out_file" || return 1
+        fi
+    done < <(find "$src_refs" -type f | LC_ALL=C sort)
 }
 
 write_portable_skill() {
@@ -727,6 +808,7 @@ write_portable_skill() {
         portable_host_preamble "$skill_name" "$blocks_rel" "$pkg_rel" || return 1
         adapt_body_for_portable "$file" "$blocks_rel" || return 1
     } > "$skill_dir/SKILL.md" || return 1
+    copy_skill_references "$file" "$skill_dir" portable "../${blocks_rel}" || return 1
 }
 
 # --- Host adaptation preamble ---
@@ -780,9 +862,10 @@ write_skill() {
     local codex_desc="$4"
     local codex_display_name="${5:-}"
     local codex_short_desc="${6:-}"
-    local disable_model short_length quoted_desc quoted_display quoted_short
+    local disable_model short_length codex_meta_short quoted_desc quoted_meta_short quoted_display quoted_short
     disable_model="$(extract_field "$file" "disable-model-invocation")" || return 1
 
+    local explicit_short_desc="$codex_short_desc"
     if [[ -z "$codex_display_name" ]]; then
         codex_display_name="$(display_name "$codex_name")" || return 1
     fi
@@ -798,7 +881,11 @@ write_skill() {
         return 1
     fi
 
+    codex_desc="$(normalize_single_line "$codex_desc")" || return 1
+    codex_desc="$(truncate "$codex_desc" 1024)" || return 1
+    codex_meta_short="$(codex_concise_description "$codex_desc" "$explicit_short_desc" 90)" || return 1
     quoted_desc="$(yaml_quote "$codex_desc")" || return 1
+    quoted_meta_short="$(yaml_quote "$codex_meta_short")" || return 1
     quoted_display="$(yaml_quote "$codex_display_name")" || return 1
     quoted_short="$(yaml_quote "$codex_short_desc")" || return 1
     mkdir -p "$skill_dir" || return 1
@@ -806,6 +893,7 @@ write_skill() {
     {
         printf '%s\n' '---' "name: $codex_name" || return 1
         printf 'description: %s\n' "$quoted_desc" || return 1
+        printf 'metadata:\n  short-description: %s\n' "$quoted_meta_short" || return 1
         if [[ -n "$disable_model" ]]; then
             printf 'disable-model-invocation: %s\n' "$disable_model" || return 1
         fi
@@ -813,6 +901,7 @@ write_skill() {
         host_preamble "$codex_name" || return 1
         adapt_body_for_codex "$file" || return 1
     } > "$skill_dir/SKILL.md" || return 1
+    copy_skill_references "$file" "$skill_dir" codex || return 1
 
     mkdir -p "$skill_dir/agents" || return 1
     {
@@ -1415,8 +1504,11 @@ prepare_target_dir() {
             while IFS= read -r file; do
                 if [[ "$(basename "$file")" == SKILL.md ]]; then
                     local source="$NATIVE_OUTPUT_DIR/${file#"$target_dir/"}"
+                    local preserved_short=""
+                    preserved_short="$(extract_field "$source" "codex_short_description")" || preserved_short=""
                     write_skill "$source" "$(dirname "$file")" \
-                        "$(extract_field "$source" name)" "$(extract_field "$source" description)"
+                        "$(extract_field "$source" name)" "$(extract_field "$source" description)" \
+                        "$(extract_field "$source" codex_display_name)" "$preserved_short"
                     # Preserve authored interface labels and explicit-invocation policy.
                     if [[ -f "$(dirname "$source")/agents/openai.yaml" ]]; then
                         cp "$(dirname "$source")/agents/openai.yaml" "$(dirname "$file")/agents/openai.yaml"
@@ -1489,6 +1581,7 @@ write_native_skill() {
        source_has_enforced_execution "$file" && ! body_has_enforcement "$file"; then
         generated_enforcement_block "Claude Code" | sed '${/^$/d;}' >> "$target/SKILL.md"
     fi
+    copy_skill_references "$file" "$target" native || return 1
 }
 
 # --- Main ---
@@ -1648,7 +1741,6 @@ main() {
 
             local codex_short_desc
             codex_short_desc=$(extract_field "$file" "codex_short_description")
-            [[ -n "$codex_short_desc" ]] || codex_short_desc="$(ui_short_description "$description" "$codex_display_name")"
 
             write_native_skill "$file" "$native_target/$codex_name" "$codex_name"
             write_skill "$file" "$target_dir/$codex_name" "$codex_name" "$codex_desc" "$codex_display_name" "$codex_short_desc" || return 1
@@ -1689,7 +1781,6 @@ main() {
 
                 local alias_short_desc
                 alias_short_desc=$(extract_field "$file" "codex_alias_short_description")
-                [[ -n "$alias_short_desc" ]] || alias_short_desc="$(ui_short_description "$alias_desc" "$alias_display_name")"
 
                 write_native_skill "$file" "$native_target/$alias_name" "$alias_name"
                 write_skill "$file" "$target_dir/$alias_name" "$alias_name" "$alias_desc" "$alias_display_name" "$alias_short_desc" || return 1

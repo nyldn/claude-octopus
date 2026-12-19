@@ -256,15 +256,16 @@ PY
         test_fail "Copilot adapters still advertise automatic delegation:$bad"
     fi
 
-    test_case "statusline repair does not install a statusline for ordinary users"
+    test_case "SessionStart does not install a statusline for ordinary users"
     status_home="$TEST_TMP_DIR/statusline-default-off"
     mkdir -p "$status_home/.claude"
     printf '{}\n' > "$status_home/.claude/settings.json"
-    HOME="$status_home" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" "$PROJECT_ROOT/hooks/statusline-auto-repair.sh"
-    if [[ ! -e "$status_home/.claude-octopus/statusline.sh" ]]; then
+    printf '{"session_id":"statusline-default-off"}\n' | \
+        HOME="$status_home" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" "$PROJECT_ROOT/hooks/session-start-dispatch.sh" >/dev/null
+    if [[ ! -e "$PROJECT_ROOT/hooks/statusline-auto-repair.sh" && ! -e "$status_home/.claude-octopus/statusline.sh" ]]; then
         test_pass
     else
-        test_fail "SessionStart installed an unrequested Octopus statusline"
+        test_fail "SessionStart installed an unrequested Octopus statusline or orphan auto-repair hook remains"
     fi
 
     test_case "inactive hook defense paths stay below the latency ceiling"
@@ -390,23 +391,45 @@ auto_router_hooks_cases() {
     fi
 
     test_case "deprecated commands emit title and deprecation notice while continuing execution"
+    dep_root="$(mktemp -d "$TEST_TMP_DIR/dep-fixture-XXXXXX")"
     dep_home="$(mktemp -d "$TEST_TMP_DIR/home-dep-XXXXXX")"
-    mkdir -p "$dep_home/.claude-octopus"
+    mkdir -p "$dep_root/commands" "$dep_root/config" "$dep_root/hooks" "$dep_home/.claude-octopus"
+    ln -s "$PROJECT_ROOT/hooks/user-prompt-submit.sh" "$dep_root/hooks/user-prompt-submit.sh"
+    printf -- '---\ndescription: "Legacy budget"\n---\n' > "$dep_root/commands/budget-mode.md"
+    printf -- '---\ndescription: "Legacy ladder"\n---\n' > "$dep_root/commands/ladder.md"
+    printf -- '---\ndescription: "Legacy dev"\n---\n' > "$dep_root/commands/dev.md"
+    printf -- '---\ndescription: "Legacy costs"\n---\n' > "$dep_root/commands/costs.md"
+    printf -- '---\ndescription: "Model config"\n---\n' > "$dep_root/commands/model-config.md"
+    printf -- '---\ndescription: "Refine"\n---\n' > "$dep_root/commands/refine.md"
+    printf -- '---\ndescription: "KM"\n---\n' > "$dep_root/commands/km.md"
+    printf -- '---\ndescription: "Usage"\n---\n' > "$dep_root/commands/usage.md"
+    cat > "$dep_root/config/command-compatibility.json" <<'JSON'
+{
+  "schema_version": 2,
+  "minimum_removal_version": "12.2.0",
+  "entries": [
+    {"command": "budget-mode", "destination": "model-config", "replacement": "/octo:model-config cost-mode budget", "arguments": {"cost_mode": "budget"}, "removal_version": "12.2.0"},
+    {"command": "ladder", "destination": "refine", "replacement": "/octo:refine", "arguments": {}, "removal_version": "12.2.0"},
+    {"command": "dev", "destination": "km", "replacement": "/octo:km off", "arguments": {"mode": "off"}, "removal_version": "12.2.0"},
+    {"command": "costs", "destination": "usage", "replacement": "/octo:usage --view costs", "arguments": {"view": "costs"}, "removal_version": "12.2.0"}
+  ],
+  "aliases": {}
+}
+JSON
     first_dep="$(printf '%s\n' '{"hook_event_name":"UserPromptSubmit","session_id":"dep-sess","cwd":"/tmp","prompt":"/octo:budget-mode"}' \
-        | HOME="$dep_home" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" OCTOPUS_AUTO_ROUTER_MODE=off "$HOOK")"
+        | HOME="$dep_home" CLAUDE_PLUGIN_ROOT="$dep_root" OCTOPUS_AUTO_ROUTER_MODE=off "$HOOK")"
     second_dep="$(printf '%s\n' '{"hook_event_name":"UserPromptSubmit","session_id":"dep-sess","cwd":"/tmp","prompt":"/octo:ladder plan.md"}' \
-        | HOME="$dep_home" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" OCTOPUS_AUTO_ROUTER_MODE=off "$HOOK")"
+        | HOME="$dep_home" CLAUDE_PLUGIN_ROOT="$dep_root" OCTOPUS_AUTO_ROUTER_MODE=off "$HOOK")"
     notitle_dep="$(printf '%s\n' '{"hook_event_name":"UserPromptSubmit","session_id":"dep-sess-notitle","cwd":"/tmp","prompt":"/octo:dev"}' \
-        | HOME="$dep_home" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" OCTOPUS_AUTO_ROUTER_MODE=off OCTOPUS_AUTO_TITLE=false "$HOOK")"
+        | HOME="$dep_home" CLAUDE_PLUGIN_ROOT="$dep_root" OCTOPUS_AUTO_ROUTER_MODE=off OCTOPUS_AUTO_TITLE=false "$HOOK")"
     mixed_dep="$(printf '%s\n' '{"hook_event_name":"UserPromptSubmit","session_id":"dep-sess-mixed","cwd":"/tmp","prompt":"/octo:BUDGET-MODE"}' \
-        | HOME="$dep_home" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" OCTOPUS_AUTO_ROUTER_MODE=off "$HOOK")"
+        | HOME="$dep_home" CLAUDE_PLUGIN_ROOT="$dep_root" OCTOPUS_AUTO_ROUTER_MODE=off "$HOOK")"
     dispatch_dep="$(printf '%s\n' '{"hook_event_name":"UserPromptSubmit","session_id":"dep-sess-2","cwd":"/tmp","prompt":"/octo:costs"}' \
-        | HOME="$dep_home" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" OCTOPUS_AUTO_ROUTER_MODE=off "$PROJECT_ROOT/hooks/user-prompt-dispatch.sh")"
-    budget_removal="$(jq -r '.entries[] | select(.command == "budget-mode") | .removal_version' "$PROJECT_ROOT/config/command-compatibility.json")"
-    if [[ -n "$budget_removal" ]] && jq -e --arg rem "v${budget_removal}" '
+        | HOME="$dep_home" CLAUDE_PLUGIN_ROOT="$dep_root" OCTOPUS_AUTO_ROUTER_MODE=off "$PROJECT_ROOT/hooks/user-prompt-dispatch.sh")"
+    if jq -e '
         .hookSpecificOutput.sessionTitle == "Octopus: /octo:budget-mode"
         and (.hookSpecificOutput.additionalContext | contains("/octo:budget-mode is deprecated in favor of /octo:model-config cost-mode budget"))
-        and (.hookSpecificOutput.additionalContext | contains($rem))
+        and (.hookSpecificOutput.additionalContext | contains("v12.2.0"))
     ' <<<"$first_dep" >/dev/null 2>&1 \
         && jq -e '
         (.hookSpecificOutput.sessionTitle == null)
