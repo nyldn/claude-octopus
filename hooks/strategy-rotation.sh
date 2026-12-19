@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# Native Windows has no supported Octopus runtime.
+case "${OSTYPE:-}" in
+    mingw*|msys*|cygwin*|win32*) exit 0 ;;
+esac
 # Claude Octopus — Strategy Rotation Hook
 # PostToolUse hook that tracks consecutive tool failures and injects
 # a strategy rotation prompt when the same tool keeps failing.
@@ -34,6 +38,7 @@ if command -v timeout &>/dev/null; then
 else
     INPUT=$(cat 2>/dev/null) || true
 fi
+[[ -z "$INPUT" ]] && exit 0
 
 # ── Session identification ───────────────────────────────────────────
 if declare -f octo_resolve_session_id >/dev/null 2>&1; then
@@ -44,145 +49,110 @@ fi
 STATE_FILE="/tmp/octopus-failures-${SESSION}.json"
 THRESHOLD="${OCTO_STRATEGY_ROTATION_THRESHOLD:-2}"
 
-# ── Detect tool name from hook input ─────────────────────────────────
-TOOL_NAME=""
-if [[ -n "$INPUT" ]]; then
-    # Try jq first for reliable JSON parsing
-    if command -v jq &>/dev/null; then
-        TOOL_NAME=$(printf '%s' "$INPUT" | jq -r '.tool_name // .tool // empty' 2>/dev/null) || true
-    fi
-    # Fallback: grep for tool name patterns
-    if [[ -z "$TOOL_NAME" ]]; then
-        if printf '%s' "$INPUT" | grep -qi '"tool_name"[[:space:]]*:[[:space:]]*"bash"' 2>/dev/null; then
-            TOOL_NAME="Bash"
-        elif printf '%s' "$INPUT" | grep -qi '"tool_name"[[:space:]]*:[[:space:]]*"edit"' 2>/dev/null; then
-            TOOL_NAME="Edit"
-        elif printf '%s' "$INPUT" | grep -qi '"tool_name"[[:space:]]*:[[:space:]]*"write"' 2>/dev/null; then
-            TOOL_NAME="Write"
-        elif printf '%s' "$INPUT" | grep -qi '"tool"[[:space:]]*:[[:space:]]*"bash"' 2>/dev/null; then
-            TOOL_NAME="Bash"
-        elif printf '%s' "$INPUT" | grep -qi '"tool"[[:space:]]*:[[:space:]]*"edit"' 2>/dev/null; then
-            TOOL_NAME="Edit"
-        elif printf '%s' "$INPUT" | grep -qi '"tool"[[:space:]]*:[[:space:]]*"write"' 2>/dev/null; then
-            TOOL_NAME="Write"
-        fi
-    fi
-fi
-
-# Normalize tool name to lowercase key (avoid ${,,} for macOS bash 3 compat)
+# ── Detect tool name + failure in a single jq pass (or fallback) ─────
 TOOL_KEY=""
-TOOL_LOWER=$(printf '%s' "$TOOL_NAME" | tr '[:upper:]' '[:lower:]')
-case "$TOOL_LOWER" in
-    bash)  TOOL_KEY="bash" ;;
-    edit)  TOOL_KEY="edit" ;;
-    write) TOOL_KEY="write" ;;
-    *)     exit 0 ;;  # Not a tracked tool
-esac
-
-# ── Detect failure ───────────────────────────────────────────────────
 IS_FAILURE=false
 ERROR_SNIPPET=""
+HAS_JQ=false
+command -v jq &>/dev/null && HAS_JQ=true
 
-if [[ -n "$INPUT" ]]; then
-    if command -v jq &>/dev/null; then
-        # For Bash tool: check exit_code field
-        EXIT_CODE=$(printf '%s' "$INPUT" | jq -r '.exit_code // .exitCode // empty' 2>/dev/null) || true
-        if [[ -n "$EXIT_CODE" && "$EXIT_CODE" != "0" && "$EXIT_CODE" != "null" ]]; then
-            IS_FAILURE=true
-            ERROR_SNIPPET="exit code ${EXIT_CODE}"
-        fi
+if [[ "$HAS_JQ" == true ]]; then
+    # Single jq invocation extracts tracked tool key, failure flag, and error snippet
+    _jq_parsed=$(printf '%s' "$INPUT" | jq -r '
+        if type == "object" then
+            ((.tool_name // .tool // "") | tostring | ascii_downcase) as $t
+            | if ($t == "bash" or $t == "edit" or $t == "write") then
+                ((.exit_code // .exitCode) as $ec
+                 | if ($ec != null and ($ec | tostring) != "" and ($ec | tostring) != "0") then
+                     [$t, "true", ("exit code " + ($ec | tostring))]
+                   else
+                     ((.result // .output // .error // "") | tostring) as $res
+                     | if ($res != "" and ($res | test("(^|\n)(error:|FAIL:)|failed to |command not found|permission denied|no such file|syntax error"; "i"))) then
+                         [$t, "true", ($res[0:200] | gsub("[\r\n\t]"; " "))]
+                       elif (.error != null and .error != false and .error != "") then
+                         [$t, "true", ((.error | tostring)[0:200] | gsub("[\r\n\t]"; " "))]
+                       else
+                         [$t, "false", ""]
+                       end
+                   end)
+                | join("\t")
+              else
+                empty
+              end
+        else
+            empty
+        end
+    ' 2>/dev/null) || _jq_parsed=""
 
-        # For all tools: check for error/failed in result
-        if [[ "$IS_FAILURE" != "true" ]]; then
-            RESULT_TEXT=$(printf '%s' "$INPUT" | jq -r '.result // .output // .error // empty' 2>/dev/null) || true
-            if [[ -n "$RESULT_TEXT" ]]; then
-                # Conservative: only match clear error indicators, not warnings
-                if printf '%s' "$RESULT_TEXT" | grep -qiE '^error:|^FAIL:|failed to |command not found|permission denied|no such file|syntax error' 2>/dev/null; then
-                    IS_FAILURE=true
-                    ERROR_SNIPPET=$(printf '%s' "$RESULT_TEXT" | head -c 200)
-                fi
-            fi
-        fi
+    if [[ -n "$_jq_parsed" ]]; then
+        IFS=$'\t' read -r TOOL_KEY IS_FAILURE ERROR_SNIPPET <<< "$_jq_parsed"
+    fi
+fi
 
-        # Check explicit error field
-        if [[ "$IS_FAILURE" != "true" ]]; then
-            HAS_ERROR=$(printf '%s' "$INPUT" | jq -r 'if .error then "yes" else "no" end' 2>/dev/null) || HAS_ERROR="no"
-            if [[ "$HAS_ERROR" == "yes" ]]; then
-                IS_FAILURE=true
-                ERROR_SNIPPET=$(printf '%s' "$INPUT" | jq -r '.error' 2>/dev/null | head -c 200) || true
-            fi
-        fi
+# Fallback detection if jq is absent or input was not valid JSON
+if [[ -z "$TOOL_KEY" ]]; then
+    if [[ "$HAS_JQ" == true ]] && printf '%s' "$INPUT" | jq -e 'type == "object"' >/dev/null 2>&1; then
+        # Valid JSON object, but not a tracked tool (bash/edit/write)
+        exit 0
+    fi
+    if printf '%s' "$INPUT" | grep -qiE '"(tool_name|tool)"[[:space:]]*:[[:space:]]*"bash"' 2>/dev/null; then
+        TOOL_KEY="bash"
+    elif printf '%s' "$INPUT" | grep -qiE '"(tool_name|tool)"[[:space:]]*:[[:space:]]*"edit"' 2>/dev/null; then
+        TOOL_KEY="edit"
+    elif printf '%s' "$INPUT" | grep -qiE '"(tool_name|tool)"[[:space:]]*:[[:space:]]*"write"' 2>/dev/null; then
+        TOOL_KEY="write"
     else
-        # No jq: basic pattern matching for failures
-        if printf '%s' "$INPUT" | grep -qiE '"exit_code"[[:space:]]*:[[:space:]]*[1-9]' 2>/dev/null; then
-            IS_FAILURE=true
-            ERROR_SNIPPET="non-zero exit code"
-        elif printf '%s' "$INPUT" | grep -qiE '"error"[[:space:]]*:' 2>/dev/null; then
-            IS_FAILURE=true
-            ERROR_SNIPPET="error in result"
-        fi
+        exit 0
+    fi
+    if printf '%s' "$INPUT" | grep -qiE '"exit_code"[[:space:]]*:[[:space:]]*[1-9]' 2>/dev/null; then
+        IS_FAILURE=true
+        ERROR_SNIPPET="non-zero exit code"
+    elif printf '%s' "$INPUT" | grep -qiE '"error"[[:space:]]*:' 2>/dev/null; then
+        IS_FAILURE=true
+        ERROR_SNIPPET="error in result"
     fi
 fi
 
-# ── Load current state ──────────────────────────────────────────────
-# State format: {"bash":{"consecutive":N,"last_error":"..."},...}
-STATE="{}"
-if [[ -f "$STATE_FILE" ]] && command -v jq &>/dev/null; then
-    STATE=$(cat "$STATE_FILE" 2>/dev/null) || STATE="{}"
-    [[ -z "$STATE" ]] && STATE="{}"
-fi
+# ── Load, update, write state and read consecutive count in 1 jq call ─
+CONSECUTIVE=0
+if [[ "$HAS_JQ" == true ]]; then
+    _state_in="{}"
+    [[ -f "$STATE_FILE" ]] && _state_in=$(cat "$STATE_FILE" 2>/dev/null || echo "{}")
+    [[ -z "$_state_in" ]] && _state_in="{}"
 
-# Ensure STATE is valid JSON
-if command -v jq &>/dev/null; then
-    if ! printf '%s' "$STATE" | jq empty 2>/dev/null; then
-        STATE="{}"
+    _jq_state_out=$(printf '%s' "$_state_in" | jq -r -R -s \
+        --arg key "$TOOL_KEY" \
+        --arg is_fail "$IS_FAILURE" \
+        --arg err "$ERROR_SNIPPET" '
+        (try fromjson catch {}) | (if type == "object" then . else {} end)
+        | if $is_fail == "true" then
+            ((.[$key].consecutive // 0) | if type == "number" then . + 1 else 1 end) as $next
+            | .[$key] = {"consecutive": $next, "last_error": $err}
+          else
+            .[$key] = {"consecutive": 0, "last_error": ""}
+          end
+        | ((.[$key].consecutive | tostring) + "\n" + tojson)
+    ' 2>/dev/null) || _jq_state_out=""
+
+    if [[ -n "$_jq_state_out" ]]; then
+        CONSECUTIVE="${_jq_state_out%%$'\n'*}"
+        STATE="${_jq_state_out#*$'\n'}"
+        [[ "$CONSECUTIVE" =~ ^[0-9]+$ ]] || CONSECUTIVE=0
+        [[ -n "$STATE" ]] && printf '%s' "$STATE" > "$STATE_FILE" 2>/dev/null || true
     fi
-fi
-
-# ── Update state ────────────────────────────────────────────────────
-if command -v jq &>/dev/null; then
-    if [[ "$IS_FAILURE" == "true" ]]; then
-        # Increment consecutive count
-        CURRENT=$(printf '%s' "$STATE" | jq -r ".${TOOL_KEY}.consecutive // 0" 2>/dev/null) || CURRENT=0
-        NEW_COUNT=$((CURRENT + 1))
-        SAFE_ERROR=$(printf '%s' "$ERROR_SNIPPET" | jq -Rs '.' 2>/dev/null) || SAFE_ERROR='""'
-        STATE=$(printf '%s' "$STATE" | jq \
-            --arg key "$TOOL_KEY" \
-            --argjson count "$NEW_COUNT" \
-            --argjson err "$SAFE_ERROR" \
-            '.[$key] = {"consecutive": $count, "last_error": $err}' 2>/dev/null) || true
-    else
-        # Reset on success
-        STATE=$(printf '%s' "$STATE" | jq \
-            --arg key "$TOOL_KEY" \
-            '.[$key] = {"consecutive": 0, "last_error": ""}' 2>/dev/null) || true
-    fi
-
-    # Write state back
-    printf '%s' "$STATE" > "$STATE_FILE" 2>/dev/null || true
 else
     # Without jq, use a simpler counter file per tool
     COUNTER_FILE="/tmp/octopus-failures-${SESSION}-${TOOL_KEY}.count"
     if [[ "$IS_FAILURE" == "true" ]]; then
         CURRENT=0
         [[ -f "$COUNTER_FILE" ]] && CURRENT=$(cat "$COUNTER_FILE" 2>/dev/null) || CURRENT=0
-        [[ -z "$CURRENT" ]] && CURRENT=0
-        NEW_COUNT=$((CURRENT + 1))
-        printf '%s' "$NEW_COUNT" > "$COUNTER_FILE" 2>/dev/null || true
+        [[ "$CURRENT" =~ ^[0-9]+$ ]] || CURRENT=0
+        CONSECUTIVE=$((CURRENT + 1))
+        printf '%s' "$CONSECUTIVE" > "$COUNTER_FILE" 2>/dev/null || true
     else
         printf '0' > "$COUNTER_FILE" 2>/dev/null || true
         exit 0
     fi
-fi
-
-# ── Check threshold ─────────────────────────────────────────────────
-CONSECUTIVE=0
-if command -v jq &>/dev/null; then
-    CONSECUTIVE=$(printf '%s' "$STATE" | jq -r ".${TOOL_KEY}.consecutive // 0" 2>/dev/null) || CONSECUTIVE=0
-else
-    COUNTER_FILE="/tmp/octopus-failures-${SESSION}-${TOOL_KEY}.count"
-    [[ -f "$COUNTER_FILE" ]] && CONSECUTIVE=$(cat "$COUNTER_FILE" 2>/dev/null) || CONSECUTIVE=0
-    [[ -z "$CONSECUTIVE" ]] && CONSECUTIVE=0
 fi
 
 # Only emit rotation guidance when threshold is met

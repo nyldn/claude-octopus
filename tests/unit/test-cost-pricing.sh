@@ -77,15 +77,26 @@ else
   test_fail "actual component price did not replace the reservation"
 fi
 
-test_case "unknown cache tariff is never silently billed as uncached input"
+test_case "known cache tariff prices cached input tokens at provider multiplier"
 cached_id="$(record_agent_start codex-api gpt-5.6-sol x pricing)"
 record_agent_call codex-api gpt-5.6-sol x pricing reviewer 0 "$cached_id"
 record_agent_complete "$cached_id" codex-api gpt-5.6-sol "" pricing 30 0 1 10 10 10 0 0
 report="$(generate_usage_json)"
-if jq -e --arg id "$cached_id" '.calls[] | select(.call_id == $id) | .cost_usd == null' >/dev/null <<<"$report"; then
+if jq -e --arg id "$cached_id" '.calls[] | select(.call_id == $id) | .cost_usd == 0.000375 and .cost_status == "actual"' >/dev/null <<<"$report"; then
   test_pass
 else
-  test_fail "unknown cached-token tariff was fabricated"
+  test_fail "known cached-token tariff was not computed accurately: $report"
+fi
+
+test_case "unknown cache tariff is never silently billed as uncached input"
+unknown_cached_id="$(record_agent_start mystery-api mystery-model x pricing)"
+record_agent_call mystery-api mystery-model x pricing reviewer 0 "$unknown_cached_id"
+record_agent_complete "$unknown_cached_id" mystery-api mystery-model "" pricing 30 0 1 10 10 10 0 0
+report="$(generate_usage_json)"
+if jq -e --arg id "$unknown_cached_id" '.calls[] | select(.call_id == $id) | .cost_usd == null and .cost_status == "unknown-cache-tariff"' >/dev/null <<<"$report"; then
+  test_pass
+else
+  test_fail "unknown cached-token tariff was fabricated: $report"
 fi
 
 test_case "shut-down o3-pro pins keep their tariff and context but are never automatic"
@@ -314,7 +325,9 @@ for provider in grok-agent copilot cursor-agent-preview; do
         if [[ "$provider" == grok-agent ]]; then
             expected_actual=0.915
             expected_estimate=9.900000
-            expected_workflow=9.9000
+            # Reviewer role caps estimated output at min(input/2, 4096):
+            # (300000 * 3 + 4096 * 15) / 1e6 = 0.96144 -> 0.9614
+            expected_workflow=0.9614
         fi
         reservation="$(
             estimate_tokens() { echo 300000; }

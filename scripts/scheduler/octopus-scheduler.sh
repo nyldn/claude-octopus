@@ -164,6 +164,10 @@ cmd_add() {
         echo -e "${RED}ERROR:${NC} Job must have an 'id' field" >&2
         exit 1
     fi
+    if [[ ! "$id" =~ ^[A-Za-z0-9._-]+$ ]] || [[ "$id" == "." || "$id" == ".." || "$id" == *".."* ]]; then
+        echo -e "${RED}ERROR:${NC} Invalid job ID '$id': must match ^[A-Za-z0-9._-]+$ and not contain '..'" >&2
+        exit 1
+    fi
     if [[ -z "$workflow" ]]; then
         echo -e "${RED}ERROR:${NC} Job must have a 'task.workflow' field" >&2
         exit 1

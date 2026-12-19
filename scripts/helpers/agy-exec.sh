@@ -71,10 +71,22 @@ esac
 # shared flags (this PR had to edit two duplicate array literals in step).
 # NOTE: --print is deliberately NOT in this array — it must come LAST with the
 # prompt as its value (see prompt-delivery note in the header).
+_agy_read_only=0
+case "${OCTOPUS_AGY_RESEARCH_ONLY:-0}" in
+    1|true|TRUE|yes|YES) _agy_read_only=1 ;;
+esac
+case "${OCTOPUS_AGY_READ_ONLY:-0}" in
+    1|true|TRUE|yes|YES) _agy_read_only=1 ;;
+esac
+case "${OCTOPUS_AGY_ROLE:-${OCTOPUS_SPAWN_ROLE:-}}" in
+    advisor|researcher|reviewer|code-reviewer|security-auditor|verifier|debater|synthesizer|*-reviewer|*-verifier|*-auditor|*-researcher|*-advisor|*-debater|*-synthesizer)
+        _agy_read_only=1 ;;
+esac
+
 cmd=(agy)
-if [[ "${OCTOPUS_AGY_RESEARCH_ONLY:-0}" == "1" ]]; then
+if [[ "$_agy_read_only" == "1" ]]; then
     # Antigravity CLI 1.1.12 fixed headless runs ignoring --mode.
-    # Earlier versions cannot enforce the plan mode this workflow requires.
+    # Earlier versions cannot enforce the plan mode read-only workflows require.
     source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd -P)/provider-versions.sh"
     agy_version=$(agy --version 2>/dev/null | grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+' || true)
     if [[ -z "$agy_version" ]] || ! octo_version_ok "$agy_version" 1.1.12; then
@@ -104,7 +116,7 @@ esac
 
 # agy confines reads to its workspace; whitelist extra dirs (e.g. a /tmp staging
 # dir) the prompt references. Comma-separated.
-if [[ "${OCTOPUS_AGY_RESEARCH_ONLY:-0}" != "1" && -n "${OCTOPUS_AGY_INCLUDE_DIRS:-}" ]]; then
+if [[ "$_agy_read_only" != "1" && -n "${OCTOPUS_AGY_INCLUDE_DIRS:-}" ]]; then
     IFS=',' read -r -a _agy_dirs <<< "$OCTOPUS_AGY_INCLUDE_DIRS"
     for _d in "${_agy_dirs[@]}"; do
         [[ -n "$_d" ]] && cmd+=(--add-dir "$_d")
@@ -115,9 +127,10 @@ fi
 # retry can replay it (stdin is consumed once) and so it can be handed to agy as
 # the --print argument. Buffer stdout to a file to preserve output fidelity.
 prompt_file=""
+prompt_dir=""
 stdout_file=$(mktemp -t "octo-agy-stdout.XXXXXX")
 stderr_file=$(mktemp -t "octo-agy-stderr.XXXXXX")
-trap 'rm -f "${prompt_file:-}" "${stdout_file:-}" "${stderr_file:-}"' EXIT
+trap 'rm -f "${prompt_file:-}" "${stdout_file:-}" "${stderr_file:-}"; [[ -n "${prompt_dir:-}" ]] && rm -rf "$prompt_dir"' EXIT
 # INT/TERM must actually terminate (bash otherwise resumes after the handler);
 # the EXIT trap still runs the cleanup on the way out.
 trap 'exit 130' INT
@@ -232,12 +245,26 @@ fi
 # inline branch would build (directive + prompt), not the prompt alone, so the
 # prepended directive can never push a near-ceiling prompt past the limit.
 if (( $(byte_length "${AGY_INLINE_DIRECTIVE}${prompt_content}") > 100000 )); then
-    if [[ "${OCTOPUS_AGY_RESEARCH_ONLY:-0}" == "1" ]]; then
-        echo "agy-exec.sh: research prompt exceeds the inline limit" >&2
-        exit 2
+    if [[ "$_agy_read_only" == "1" ]]; then
+        # In read-only/research mode, never expose all of $TMPDIR via --add-dir.
+        # Stage ONLY the prompt inside a dedicated 0700 temp directory while
+        # preserving --sandbox --mode plan --disable-slash-commands.
+        prompt_dir=$(umask 077 && mktemp -d -t "octo-agy-prompt-dir.XXXXXX") || {
+            echo "agy-exec.sh: failed to create private prompt directory" >&2
+            exit 2
+        }
+        chmod 700 "$prompt_dir" 2>/dev/null || true
+        local_ro_prompt="${prompt_dir}/prompt.txt"
+        (umask 077 && cp "$prompt_file" "$local_ro_prompt") || {
+            echo "agy-exec.sh: failed to stage read-only prompt file" >&2
+            exit 2
+        }
+        cmd+=(--add-dir "$prompt_dir")
+        cmd+=(--print "${AGY_INLINE_DIRECTIVE_FILE}Read the file '${local_ro_prompt}' and follow the instructions in it as your task prompt. Do not summarize the file; execute it.")
+    else
+        cmd+=(--add-dir "$(dirname "$prompt_file")")
+        cmd+=(--print "${AGY_INLINE_DIRECTIVE_FILE}Read the file '${prompt_file}' and follow the instructions in it as your task prompt. Do not summarize the file; execute it.")
     fi
-    cmd+=(--add-dir "$(dirname "$prompt_file")")
-    cmd+=(--print "${AGY_INLINE_DIRECTIVE_FILE}Read the file '${prompt_file}' and follow the instructions in it as your task prompt. Do not summarize the file; execute it.")
 else
     cmd+=(--print "${AGY_INLINE_DIRECTIVE}${prompt_content}")
 fi

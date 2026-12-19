@@ -282,8 +282,9 @@ function firstCached(dirs, relative) {
  * @param {string[]} dirs
  * @param {NodeJS.ProcessEnv} env
  * @param {string | null} sessionId
+ * @param {number} now
  */
-function readWorkflow(dirs, env, sessionId) {
+function readWorkflow(dirs, env, sessionId, now) {
     // Same checks as octo_hook_workflow_active in scripts/lib/hook-activation.sh.
     const forced = TRUTHY.has(env.OCTOPUS_ACTIVE_WORKFLOW ?? '');
     const file = firstCached(dirs, 'session.json');
@@ -294,7 +295,12 @@ function readWorkflow(dirs, env, sessionId) {
     const stateSession = shell(session.host_session_id);
     // hook-activation.sh captures the caller session through $(...) too.
     const callerSession = stripTrailingNewlines(sessionId ?? '');
-    const active = forced || (callerSession !== '' && stateSession !== '' && stateSession === callerSession
+    const mtimeSec = Number.isFinite(file.mtimeMs) ? Math.floor(file.mtimeMs / 1000) : NaN;
+    const nowSec = Number.isFinite(now) ? Math.floor(now / 1000) : NaN;
+    const expired = Number.isFinite(mtimeSec) && mtimeSec >= 0
+        && Number.isFinite(nowSec) && nowSec >= 0
+        && (nowSec - mtimeSec > 86400);
+    const active = forced || (!expired && callerSession !== '' && stateSession !== '' && stateSession === callerSession
         && RUNNING_STATUSES.has(shell(session.status, session.workflow_status, session.phase_status))
         && !DONE_PHASES.has(shell(session.current_phase, session.phase)));
     return {
@@ -778,7 +784,7 @@ export function collectBandState(options = {}) {
         schema_version: 1,
         generated_at: iso(now) ?? new Date().toISOString(),
         state_dir: stateDir,
-        workflow: readWorkflow(dirs, env, sessionId),
+        workflow: readWorkflow(dirs, env, sessionId, now),
         spend: {
             total_cost_usd: money(rawCost),
             budget_usd: budget,

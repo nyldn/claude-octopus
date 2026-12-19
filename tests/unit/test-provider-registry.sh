@@ -602,7 +602,9 @@ group_provider_registry_contracts() {
 
     test_case "environment builder has a safe generic fallback"
     env_body=$(sed -n '/^_octo_build_provider_env_impl() {/,/^}/p' "$PROJECT_ROOT/scripts/lib/provider-routing.sh")
-    if grep -q 'Other providers: no isolation needed' <<<"$env_body" && grep -A2 'Other providers: no isolation needed' <<<"$env_body" | grep -q 'return 0'; then
+    if grep -q 'Other providers: strip foreign provider credentials by default' <<<"$env_body" &&
+       grep -A8 'Other providers: strip foreign provider credentials by default' <<<"$env_body" | grep -q '_octo_unset_foreign_provider_creds' &&
+       grep -A8 'Other providers: strip foreign provider credentials by default' <<<"$env_body" | grep -q 'return 0'; then
         test_pass
     else
         test_fail "generic provider environment fallback missing"

@@ -1,23 +1,21 @@
 #!/usr/bin/env bash
 # Native Windows has no supported Octopus runtime.
-case "$(uname -s 2>/dev/null)" in
-    MINGW*|MSYS*|CYGWIN*) exit 0 ;;
+case "${OSTYPE:-}" in
+    mingw*|msys*|cygwin*|win32*) exit 0 ;;
 esac
 # Claude Octopus PreToolUse Safety Guard (E3, onFailure: block)
 #
 # Single isolated failure domain for all blocking PreToolUse safety gates:
-#   1. Scheduler security gate (when OCTOPUS_JOB_ID is set) [Bash]
+#   1. Scheduler security gate (when OCTOPUS_JOB_ID is set) [Bash, Edit, Write, apply_patch, Read]
 #   2. Direct provider CLI guard (codex, qwen, gemini) [Bash]
 #   3. Freeze mode boundary guard (Edit, Write, apply_patch)
 #   4. Careful mode destructive Bash guard [Bash]
 #   5. Provider routing validator (orchestrate.sh advisory) [Bash]
 #
-# Beyond the shared uname -s Windows-inert header above, dormant hot paths
-# (ordinary Bash/Edit/Write calls without active safety state or matching
-# triggers) use pure Bash built-ins and avoid spawning python3, jq, grep, sed,
-# awk, timeout, or cat. On pipes, built-in read -d '' reads byte-by-byte with a
-# 7s fail-closed cap (suitable for typical <1.5 MB hook payloads; Phase 4 ports
-# this hook to Node ESM).
+# Dormant hot paths (ordinary Bash/Edit/Write/Read calls without active safety
+# state or matching triggers) avoid spawning python3, jq, grep, sed, or awk,
+# and read stdin linearly via timeout+tr so 100KB+ payloads stay <25ms while
+# still failing closed on timeouts and raw NUL bytes.
 set -euo pipefail
 # EXIT trap emits diagnostic stderr only on non-zero exit so Claude Code never
 # reports a silent hook failure (issue #313).
@@ -31,25 +29,42 @@ case "$_octo_guard_src" in
     *) _HOOK_DIR="$(pwd)" ;;
 esac
 
-# Read stdin once using Bash built-in read (zero external spawns).
-# With -d '', clean EOF returns 1; status 0 means a raw NUL byte stopped
-# reading early. On Bash 4+, a timeout returns >128; on Bash 3.2 (macOS
-# /bin/bash), a timed-out read also returns 1 and discards partial input, so we
-# check elapsed SECONDS as well. Fail closed with exit 2 on any non-EOF read.
+# Read stdin linearly via timeout+tr (mapping raw NUL bytes to SOH \001 so they
+# survive command substitution and trigger fail-closed exit 2), with a safe
+# Bash built-in fallback when timeout/gtimeout is unavailable.
 INPUT=""
 if [[ ! -t 0 ]]; then
     _octo_read_timeout=7
-    _octo_read_start="$SECONDS"
     _octo_read_rc=0
-    IFS= read -r -t "$_octo_read_timeout" -d '' INPUT || _octo_read_rc=$?
-    if [[ "$_octo_read_rc" -eq 0 ]]; then
+    if command -v timeout >/dev/null 2>&1; then
+        INPUT=$(LC_ALL=C timeout "$_octo_read_timeout" tr '\0' '\001') || _octo_read_rc=$?
+    elif command -v gtimeout >/dev/null 2>&1; then
+        INPUT=$(LC_ALL=C gtimeout "$_octo_read_timeout" tr '\0' '\001') || _octo_read_rc=$?
+    else
+        _octo_read_start="$SECONDS"
+        IFS= read -r -t "$_octo_read_timeout" -d '' INPUT || _octo_read_rc=$?
+        if [[ "$_octo_read_rc" -eq 0 ]]; then
+            echo "[hook:guard.sh] stdin contained a NUL byte; blocking fail-closed" >&2
+            exit 2
+        elif [[ "$_octo_read_rc" -ne 1 ]]; then
+            echo "[hook:guard.sh] stdin read did not reach clean EOF (rc=${_octo_read_rc}); blocking fail-closed" >&2
+            exit 2
+        elif (( SECONDS - _octo_read_start >= _octo_read_timeout - 1 )); then
+            echo "[hook:guard.sh] stdin read timed out after ${_octo_read_timeout}s; blocking fail-closed" >&2
+            exit 2
+        fi
+        _octo_read_rc=0
+    fi
+    if [[ "$_octo_read_rc" -ne 0 ]]; then
+        if [[ "$_octo_read_rc" -eq 124 || "$_octo_read_rc" -eq 137 ]]; then
+            echo "[hook:guard.sh] stdin read timed out after ${_octo_read_timeout}s; blocking fail-closed" >&2
+        else
+            echo "[hook:guard.sh] stdin read failed (rc=${_octo_read_rc}); blocking fail-closed" >&2
+        fi
+        exit 2
+    fi
+    if [[ "$INPUT" == *$'\001'* ]]; then
         echo "[hook:guard.sh] stdin contained a NUL byte; blocking fail-closed" >&2
-        exit 2
-    elif [[ "$_octo_read_rc" -ne 1 ]]; then
-        echo "[hook:guard.sh] stdin read did not reach clean EOF (rc=${_octo_read_rc}); blocking fail-closed" >&2
-        exit 2
-    elif (( SECONDS - _octo_read_start >= _octo_read_timeout - 1 )); then
-        echo "[hook:guard.sh] stdin read timed out after ${_octo_read_timeout}s; blocking fail-closed" >&2
         exit 2
     fi
 fi
@@ -78,9 +93,10 @@ _octo_guard_resolve_sid() {
     esac
 
     if [[ -z "$sid" && ( "$INPUT" == *'"session_id"'* || "$INPUT" == *'\u'* ) ]]; then
-        local pat='"session_id"[[:space:]]*:[[:space:]]*"([^"\\]+)"'
         local rest="${INPUT#*'"session_id"'}"
-        if [[ "$INPUT" != *'\u'* && "$rest" != *'"session_id"'* && "$INPUT" =~ $pat ]]; then
+        local slice="${rest:0:128}"
+        local pat='^[[:space:]]*:[[:space:]]*"([^"\\]+)"'
+        if [[ "$INPUT" != *'\u'* && "$rest" != *'"session_id"'* && "$slice" =~ $pat ]]; then
             sid="${BASH_REMATCH[1]}"
         else
             # Escaped or repeated session_id key: defer to session-id.sh (jq).
@@ -95,6 +111,7 @@ _octo_guard_resolve_sid() {
 }
 
 # Resolve tool_name without spawning external tools on the unambiguous path.
+# Uses a 128-byte slice after "tool_name" so large payloads avoid full-buffer regex scans.
 # Leaves _GUARD_TOOL empty on malformed JSON or ambiguous payloads so callers
 # can disambiguate with jq only when a gate is actually active.
 _GUARD_TOOL=""
@@ -102,8 +119,9 @@ _GUARD_TOOL_RESOLVED=0
 _octo_guard_resolve_tool_fast() {
     if [[ "$INPUT" == *'"tool_name"'* ]]; then
         local rest="${INPUT#*'"tool_name"'}"
-        local pat='"tool_name"[[:space:]]*:[[:space:]]*"([^"\\]+)"'
-        if [[ "$INPUT" != *'\u'* && "$rest" != *'"tool_name"'* && "$INPUT" =~ $pat ]]; then
+        local slice="${rest:0:128}"
+        local pat='^[[:space:]]*:[[:space:]]*"([^"\\]+)"'
+        if [[ "$INPUT" != *'\u'* && "$rest" != *'"tool_name"'* && "$slice" =~ $pat ]]; then
             _GUARD_TOOL="${BASH_REMATCH[1]}"
             _GUARD_TOOL_RESOLVED=1
         fi
@@ -150,8 +168,25 @@ _octo_guard_check() {
     fi
 }
 
+# Use C locale for byte-oriented Bash glob/regex screening on large payloads,
+# then restore before delegating to child hooks.
+_octo_had_lc_all=0
+_octo_saved_lc_all=""
+if [[ -n "${LC_ALL+x}" ]]; then
+    _octo_had_lc_all=1
+    _octo_saved_lc_all="$LC_ALL"
+fi
+LC_ALL=C
+
+_octo_guard_restore_locale() {
+    if [[ "$_octo_had_lc_all" -eq 1 ]]; then
+        LC_ALL="$_octo_saved_lc_all"
+    else
+        unset LC_ALL
+    fi
+}
+
 _octo_guard_resolve_sid
-_octo_guard_resolve_tool_fast
 
 _FREEZE_ACTIVE=0
 if [[ "${OCTO_FREEZE_MODE:-on}" != "off" && -f "/tmp/octopus-freeze-${_GUARD_SID}.txt" ]]; then
@@ -171,35 +206,52 @@ if [[ "$_FREEZE_ACTIVE" -eq 0 && "$_CAREFUL_ACTIVE" -eq 0 && -z "${OCTOPUS_JOB_I
     fi
 fi
 
+_octo_guard_resolve_tool_fast
+
+# Pure-Bash dormant fast exit for all non-Bash tools when no scheduled job,
+# freeze, or careful mode is active (even if stdin happens to contain "command").
+if [[ "$_FREEZE_ACTIVE" -eq 0 && "$_CAREFUL_ACTIVE" -eq 0 && -z "${OCTOPUS_JOB_ID:-}" && "$_GUARD_TOOL_RESOLVED" -eq 1 && "$_GUARD_TOOL" != "Bash" ]]; then
+    exit 0
+fi
+
+# Zero-cost dormant fast exit for Read when no scheduled job is active.
+if [[ -z "${OCTOPUS_JOB_ID:-}" && "$_GUARD_TOOL_RESOLVED" -eq 1 && "$_GUARD_TOOL" == "Read" ]]; then
+    exit 0
+fi
+
+_octo_guard_restore_locale
+
 # Disambiguate tool_name with jq only when needed (repeated tool_name or \u).
 if [[ "$_GUARD_TOOL_RESOLVED" -eq 0 ]]; then
     _octo_guard_resolve_tool_jq
 fi
 
 _IS_EDIT_TOOL=0
+_IS_BASH_OR_UNKNOWN=0
 case "$_GUARD_TOOL" in
     Edit|Write|apply_patch) _IS_EDIT_TOOL=1 ;;
+    Bash|"") _IS_BASH_OR_UNKNOWN=1 ;;
 esac
 
 # Run blocking checks before prompt/advisory checks. Scheduler runs before
 # provider checks so a stalling provider delegate cannot starve a scheduled job's
 # security policy within the shared hook timeout.
 
-# 1. Scheduler security gate (Bash or malformed JSON when OCTOPUS_JOB_ID is set,
-# preserving origin/main scope).
-if [[ -n "${OCTOPUS_JOB_ID:-}" && "$_IS_EDIT_TOOL" -eq 0 ]]; then
+# 1. Scheduler security gate (all tools and malformed JSON whenever OCTOPUS_JOB_ID is set).
+if [[ -n "${OCTOPUS_JOB_ID:-}" ]]; then
     _octo_guard_check "$_HOOK_DIR/scheduler-security-gate.sh"
 fi
 
-# 2. Direct provider CLI guard (Bash only; always deny when triggered).
+# 2. Direct provider CLI guard (Bash or malformed JSON only; always deny when triggered).
 # Avoid quadratic Bash parameter substitutions on non-Bash tools or large
-# payloads (>8 KB); delegate large Bash payloads directly to jq-backed guard.
+# payloads (>8 KB); delegate large Bash payloads directly to codex-exec-guard.sh
+# (which uses a fast single-pass linear scanner on large commands).
 # Strip JSON double-backslash pairs (\\) BEFORE \n/\r so shell-escaped letters
 # like qwe\n (JSON qwe\\n) or gemi\ni (JSON gemi\\ni) keep their letters while
 # backslash-newline continuations (JSON \\\n) still join cleanly.
 _octo_stripped=""
 _octo_stripped_ready=0
-if [[ "$_IS_EDIT_TOOL" -eq 0 ]]; then
+if [[ "$_IS_BASH_OR_UNKNOWN" -eq 1 ]]; then
     if [[ "$INPUT" == *'"command"'* || "$INPUT" == *'\u'* ]]; then
         if [[ "${#INPUT}" -gt 8192 || "$INPUT" == *'\u'* ]]; then
             _octo_guard_check "$_HOOK_DIR/codex-exec-guard.sh"
@@ -226,14 +278,14 @@ if [[ "$_IS_EDIT_TOOL" -eq 0 ]]; then
 fi
 
 # 3. Freeze mode boundary guard (Edit/Write/apply_patch or malformed JSON; never
-# blocks Bash so /octo:unfreeze recovery stays reachable if Python is unavailable).
-if [[ "$_FREEZE_ACTIVE" -eq 1 && "$_GUARD_TOOL" != "Bash" ]]; then
+# blocks Bash, Read, or non-edit tools so /octo:unfreeze recovery and inspection stay reachable).
+if [[ "$_FREEZE_ACTIVE" -eq 1 && ( "$_IS_EDIT_TOOL" -eq 1 || -z "$_GUARD_TOOL" ) ]]; then
     _octo_guard_check "$_HOOK_DIR/freeze-check.sh"
 fi
 
 # 4. Careful mode destructive Bash guard (Bash or malformed JSON; never blocks
-# Edit/Write if Python is unavailable).
-if [[ "$_CAREFUL_ACTIVE" -eq 1 && "$_IS_EDIT_TOOL" -eq 0 ]]; then
+# non-Bash tools if Python is unavailable).
+if [[ "$_CAREFUL_ACTIVE" -eq 1 && "$_IS_BASH_OR_UNKNOWN" -eq 1 ]]; then
     _octo_guard_check "$_HOOK_DIR/careful-check.sh"
 fi
 
@@ -247,7 +299,7 @@ if [[ "$_GUARD_FAILED_RC" -ne 0 ]]; then
 fi
 
 # 5. Provider routing validator (Bash advisory stdout for orchestrate.sh).
-if [[ "$_IS_EDIT_TOOL" -eq 0 ]]; then
+if [[ "$_IS_BASH_OR_UNKNOWN" -eq 1 ]]; then
     if [[ "$INPUT" == *'"command"'* || "$INPUT" == *'\u'* ]]; then
         _octo_run_routing=0
         if [[ "$_octo_stripped_ready" -eq 1 ]]; then

@@ -1031,17 +1031,19 @@ test_live_readiness_litellm_probe_status() {
 }
 
 test_probe_litellm_uses_proxy_models_endpoint() {
-    test_case "octo_provider_probe: litellm probes GET <LITELLM_BASE_URL>/v1/models with the key"
+    test_case "octo_provider_probe: litellm probes GET <LITELLM_BASE_URL>/v1/models with key via stdin config"
     local workspace; workspace="$(mktemp -d)"
     local mock_bin; mock_bin="$(mktemp -d)"
     cat > "$mock_bin/curl" << 'MOCK'
 #!/bin/bash
 printf '%s\n' "$@" > "$CURL_ARGS_FILE"
+cat > "$CURL_STDIN_FILE"
 echo -n 200
 MOCK
     chmod +x "$mock_bin/curl"
     local exit_code=0
     CURL_ARGS_FILE="$workspace/args" \
+    CURL_STDIN_FILE="$workspace/stdin" \
     WORKSPACE_DIR="$workspace" \
     LITELLM_API_KEY="sk-proxy" \
     LITELLM_BASE_URL="https://gw.example.com/litellm/" \
@@ -1053,11 +1055,13 @@ MOCK
     ' _ "$PROJECT_ROOT" || exit_code=$?
     if [[ "$exit_code" -eq 0 ]] &&
        grep -qxF "https://gw.example.com/litellm/v1/models" "$workspace/args" &&
-       grep -qxF "Authorization: Bearer sk-proxy" "$workspace/args" &&
+       grep -qxF -- "--config" "$workspace/args" &&
+       ! grep -Fq "sk-proxy" "$workspace/args" &&
+       grep -Fq 'header = "Authorization: Bearer sk-proxy"' "$workspace/stdin" &&
        ! grep -qxF litellm "$workspace/state/.provider-quota-dead" 2>/dev/null; then
         test_pass
     else
-        test_fail "unexpected probe: exit=${exit_code} args=$(tr '\n' ' ' < "$workspace/args" 2>/dev/null)"
+        test_fail "unexpected probe: exit=${exit_code} args=$(tr '\n' ' ' < "$workspace/args" 2>/dev/null) stdin=$(tr '\n' ' ' < "$workspace/stdin" 2>/dev/null)"
     fi
     rm -rf "$workspace" "$mock_bin"
 }

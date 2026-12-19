@@ -13,13 +13,17 @@ ALLOWED_WORKFLOWS="probe grasp tangle ink embrace squeeze grapple"
 # Flags that must never appear in scheduled jobs
 DENY_FLAGS="--dangerously-skip-permissions --no-verify --force-delete"
 
+_policy_deny() {
+    jq -cn --arg reason "$1" '{allowed:false,reason:$reason}'
+}
+
 # Check all policies for a job. Returns 0 if allowed, 1 if denied.
 # On denial, prints JSON reason to stdout.
 policy_check() {
     local job_file="$1"
 
     if ! jq empty "$job_file" 2>/dev/null; then
-        echo '{"allowed":false,"reason":"Invalid job JSON"}'
+        _policy_deny "Invalid job JSON"
         return 1
     fi
 
@@ -36,11 +40,11 @@ policy_check() {
 # Kill switch: KILL_ALL or PAUSE_ALL
 policy_check_kill_switches() {
     if [[ -f "${SWITCHES_DIR}/KILL_ALL" ]]; then
-        echo '{"allowed":false,"reason":"KILL_ALL switch is active. Remove ~/.claude-octopus/scheduler/switches/KILL_ALL to resume."}'
+        _policy_deny "KILL_ALL switch is active. Remove ~/.claude-octopus/scheduler/switches/KILL_ALL to resume."
         return 1
     fi
     if [[ -f "${SWITCHES_DIR}/PAUSE_ALL" ]]; then
-        echo '{"allowed":false,"reason":"PAUSE_ALL switch is active. Remove ~/.claude-octopus/scheduler/switches/PAUSE_ALL to resume."}'
+        _policy_deny "PAUSE_ALL switch is active. Remove ~/.claude-octopus/scheduler/switches/PAUSE_ALL to resume."
         return 1
     fi
     return 0
@@ -53,7 +57,7 @@ policy_check_workflow() {
     workflow=$(jq -r '.task.workflow // ""' "$job_file")
 
     if [[ -z "$workflow" ]]; then
-        echo '{"allowed":false,"reason":"Job has no task.workflow defined"}'
+        _policy_deny "Job has no task.workflow defined"
         return 1
     fi
 
@@ -67,7 +71,7 @@ policy_check_workflow() {
     done
 
     if ! $allowed; then
-        echo "{\"allowed\":false,\"reason\":\"Workflow '$workflow' is not in the allowlist: $ALLOWED_WORKFLOWS\"}"
+        _policy_deny "Workflow '${workflow}' is not in the allowlist: ${ALLOWED_WORKFLOWS}"
         return 1
     fi
 
@@ -81,58 +85,52 @@ policy_check_workspace() {
     workspace=$(jq -r '.execution.workspace // ""' "$job_file")
 
     if [[ -z "$workspace" ]]; then
-        echo '{"allowed":false,"reason":"Job has no execution.workspace defined"}'
+        _policy_deny "Job has no execution.workspace defined"
         return 1
     fi
 
     # Block path traversal
     if [[ "$workspace" == *".."* ]]; then
-        echo '{"allowed":false,"reason":"Workspace path contains .."}'
+        _policy_deny "Workspace path contains .."
         return 1
     fi
 
     # Block root path
     if [[ "$workspace" == "/" ]]; then
-        echo '{"allowed":false,"reason":"Workspace cannot be root (/)"}'
+        _policy_deny "Workspace cannot be root (/)"
         return 1
     fi
 
     # Must be absolute path
     if [[ "$workspace" != /* ]]; then
-        echo '{"allowed":false,"reason":"Workspace must be an absolute path"}'
+        _policy_deny "Workspace must be an absolute path"
         return 1
     fi
 
     # Must exist
     if [[ ! -d "$workspace" ]]; then
-        echo "{\"allowed\":false,\"reason\":\"Workspace directory does not exist: $workspace\"}"
+        _policy_deny "Workspace directory does not exist: ${workspace}"
         return 1
     fi
 
     return 0
 }
 
-# Security: reject dangerous flags in any field
+# Security: reject dangerous flags in any field outside .security.deny_flags
 policy_check_security() {
     local job_file="$1"
-    local content
-    content=$(cat "$job_file")
+    local stripped_content
+    stripped_content=$(jq -c 'del(.security.deny_flags)' "$job_file" 2>/dev/null) || {
+        _policy_deny "Failed to inspect job JSON for security policy"
+        return 1
+    }
 
-    # Check deny_flags from the job definition itself
-    local job_deny_flags
-    job_deny_flags=$(jq -r '.security.deny_flags[]? // empty' "$job_file" 2>/dev/null)
-
-    # Check the full job content for any denied flag
+    # Check the entire job definition (excluding .security.deny_flags) for any denied flag
     local flag
     for flag in $DENY_FLAGS; do
-        if echo "$content" | grep -qF -- "$flag"; then
-            # It's in deny_flags list itself (which is expected), skip those
-            local in_denylist
-            in_denylist=$(jq -r --arg f "$flag" '.security.deny_flags[]? | select(. == $f)' "$job_file" 2>/dev/null)
-            if [[ -z "$in_denylist" ]]; then
-                echo "{\"allowed\":false,\"reason\":\"Job contains denied flag: $flag\"}"
-                return 1
-            fi
+        if printf '%s' "$stripped_content" | grep -qF -- "$flag"; then
+            _policy_deny "Job contains denied flag: ${flag}"
+            return 1
         fi
     done
 
@@ -141,7 +139,7 @@ policy_check_security() {
     prompt=$(jq -r '.task.prompt // ""' "$job_file")
     for flag in $DENY_FLAGS; do
         if [[ "$prompt" == *"$flag"* ]]; then
-            echo "{\"allowed\":false,\"reason\":\"Job prompt contains denied flag: $flag\"}"
+            _policy_deny "Job prompt contains denied flag: ${flag}"
             return 1
         fi
     done
@@ -170,7 +168,7 @@ policy_check_budget() {
     ')
 
     if [[ "$over" == "yes" ]]; then
-        echo "{\"allowed\":false,\"reason\":\"Daily budget exhausted: \$${daily_spend} spent of \$${max_per_day} limit\"}"
+        _policy_deny "Daily budget exhausted: \$${daily_spend} spent of \$${max_per_day} limit"
         return 1
     fi
 
