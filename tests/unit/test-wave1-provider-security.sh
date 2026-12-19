@@ -590,19 +590,21 @@ MOCK
 chmod +x "$sec6_react/bin/gh"
 if HOME="$sec6_react/home" PATH="$sec6_react/bin:$PATH" bash -c '
     set -euo pipefail
-    # Source reactions.sh functions by stripping its final CLI entrypoint dispatch
-    eval "$(sed "/^case \"\${1:-}\" in/,\$d" "$1/scripts/reactions.sh")"
+    source "$1/scripts/reactions.sh"
     _action_forward_logs "agent-test" "42" >/dev/null
     _action_forward_comments "agent-test" "42" >/dev/null
-    ci_file="$(ls "$HOME/.claude-octopus/agents/reactions/inbox/agent-test"/ci-failure-*.md | head -n1)"
-    rev_file="$(ls "$HOME/.claude-octopus/agents/reactions/inbox/agent-test"/review-comments-*.md | head -n1)"
-    grep -qE "<!-- BEGIN-UNTRUSTED:ci-logs:[0-9a-f]{16} -->" "$ci_file"
-    grep -qE "<!-- END-UNTRUSTED:ci-logs:[0-9a-f]{16} -->" "$ci_file"
-    grep -qE "<!-- BEGIN-UNTRUSTED:pr-review-comments:[0-9a-f]{16} -->" "$rev_file"
-    grep -qE "<!-- END-UNTRUSTED:pr-review-comments:[0-9a-f]{16} -->" "$rev_file"
-    n1="$(sed -n -E "s/.*BEGIN-UNTRUSTED:ci-logs:([0-9a-f]{16}).*/\1/p" "$ci_file" | head -n1)"
-    n2="$(sed -n -E "s/.*BEGIN-UNTRUSTED:pr-review-comments:([0-9a-f]{16}).*/\1/p" "$rev_file" | head -n1)"
-    [[ -n "$n1" && -n "$n2" && "$n1" != "$n2" ]]
+    ci_files=("$HOME/.claude-octopus/agents/reactions/inbox/agent-test"/ci-failure-*.md)
+    rev_files=("$HOME/.claude-octopus/agents/reactions/inbox/agent-test"/review-comments-*.md)
+    ci_file="${ci_files[0]}"
+    rev_file="${rev_files[0]}"
+    [[ -f "$ci_file" && -f "$rev_file" ]] || { echo "FAIL missing inbox files: ci=$ci_file rev=$rev_file" >&2; exit 1; }
+    grep -qE "<!-- BEGIN-UNTRUSTED:ci-logs:[0-9a-f]{16} -->" "$ci_file" || { echo "FAIL ci BEGIN missing" >&2; cat "$ci_file" >&2; exit 1; }
+    grep -qE "<!-- END-UNTRUSTED:ci-logs:[0-9a-f]{16} -->" "$ci_file" || { echo "FAIL ci END missing" >&2; exit 1; }
+    grep -qE "<!-- BEGIN-UNTRUSTED:pr-review-comments:[0-9a-f]{16} -->" "$rev_file" || { echo "FAIL rev BEGIN missing" >&2; cat "$rev_file" >&2; exit 1; }
+    grep -qE "<!-- END-UNTRUSTED:pr-review-comments:[0-9a-f]{16} -->" "$rev_file" || { echo "FAIL rev END missing" >&2; exit 1; }
+    n1="$(sed -n -E "s/.*BEGIN-UNTRUSTED:ci-logs:([0-9a-f]{16}).*/\1/p" "$ci_file")"
+    n2="$(sed -n -E "s/.*BEGIN-UNTRUSTED:pr-review-comments:([0-9a-f]{16}).*/\1/p" "$rev_file")"
+    [[ -n "$n1" && -n "$n2" && "$n1" != "$n2" ]] || { echo "FAIL nonces invalid: n1=$n1 n2=$n2" >&2; exit 1; }
 ' _ "$PROJECT_ROOT"; then
     test_pass
 else
@@ -674,6 +676,65 @@ if ! grep -Fq '/tmp/octo-ollama-pull-$$' "$PROJECT_ROOT/scripts/helpers/ollama-p
     test_pass
 else
     test_fail "Ollama helpers did not fail closed on mktemp failure"
+fi
+
+test_case "SEC-6: build_provider_env forwards advisor role to agy-exec.sh even when OCTOPUS_AGY_RESEARCH_ONLY and OCTOPUS_AGY_ROLE are unset"
+if bash -c '
+    set -euo pipefail
+    unset OCTOPUS_AGY_RESEARCH_ONLY OCTOPUS_AGY_READ_ONLY OCTOPUS_AGY_ROLE OCTOPUS_SPAWN_ROLE
+    source "$1/scripts/lib/provider-routing.sh"
+    build_provider_env agy default advisor
+    printf "%s\n" "${PROVIDER_ENV_ARRAY[@]}" | grep -Fxq "OCTOPUS_AGY_ROLE=advisor"
+    build_provider_env agy default none
+    ! printf "%s\n" "${PROVIDER_ENV_ARRAY[@]}" | grep -q "^OCTOPUS_AGY_ROLE="
+' _ "$PROJECT_ROOT"; then
+    test_pass
+else
+    test_fail "build_provider_env did not forward advisor role (or leaked role=none) to agy"
+fi
+
+test_case "SEC-2: openai-compatible-agent.py scrubs DOCKER_AUTH_CONFIG and DATABASE_PASSWORD while keeping PATH"
+if DOCKER_AUTH_CONFIG="supersecret" DATABASE_PASSWORD="dbsecret" python3 -I - "$PROJECT_ROOT/scripts/helpers/openai-compatible-agent.py" <<'PY'; then
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("oca", sys.argv[1])
+mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+env = mod._sanitized_child_env()
+assert "DOCKER_AUTH_CONFIG" not in env, "DOCKER_AUTH_CONFIG leaked"
+assert "DATABASE_PASSWORD" not in env, "DATABASE_PASSWORD leaked"
+assert "PATH" in env, "PATH was wrongly stripped"
+PY
+    test_pass
+else
+    test_fail "openai-compatible-agent.py did not scrub password/auth-config env vars cleanly"
+fi
+
+test_case "SEC-2: provider-routing.sh strips OCTOPUS_WEBHOOK_TOKEN from child environments"
+if bash -c '
+    set -euo pipefail
+    source "$1/scripts/lib/provider-routing.sh"
+    PROVIDER_ENV_ARRAY=()
+    _octo_unset_foreign_provider_creds
+    printf "%s\n" "${PROVIDER_ENV_ARRAY[@]}" | grep -Fxq "OCTOPUS_WEBHOOK_TOKEN"
+' _ "$PROJECT_ROOT"; then
+    test_pass
+else
+    test_fail "provider-routing.sh did not strip OCTOPUS_WEBHOOK_TOKEN"
+fi
+
+test_case "SEC-5: execute_openrouter rejects CR/LF in OPENROUTER_API_KEY before invoking curl"
+if bash -c '
+    set -euo pipefail
+    source "$1/scripts/lib/providers.sh"
+    log() { :; }
+    curl() { echo "CURL_SHOULD_NOT_RUN" >&2; return 99; }
+    OPENROUTER_API_KEY="$(printf "example-or-key\nurl = \"file:///etc/hostname\"")"
+    rc=0
+    execute_openrouter "hello" "general" 1 2>/dev/null || rc=$?
+    [[ "$rc" -eq 1 ]]
+' _ "$PROJECT_ROOT"; then
+    test_pass
+else
+    test_fail "execute_openrouter did not reject CR/LF in OPENROUTER_API_KEY"
 fi
 
 test_summary

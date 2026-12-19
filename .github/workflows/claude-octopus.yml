@@ -125,14 +125,26 @@ jobs:
             source ./scripts/lib/secure.sh
             while IFS= read -r -d '' f; do
               rel="${f#"${HOME}/.claude-octopus/results/"}"
-              mkdir -p "sanitized-octopus-results/$(dirname "$rel")"
-              sanitize_secrets < "$f" | python3 -I -c '
+              dst="sanitized-octopus-results/$rel"
+              mkdir -p "$(dirname "$dst")"
+              tmp="$(mktemp)"
+              if sanitize_secrets < "$f" | python3 -I -c '
           import importlib.util, re, sys
           spec = importlib.util.spec_from_file_location("artifact_safety", "scripts/helpers/artifact-safety.py")
           mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
           text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", sys.stdin.read())
-          sys.stdout.write(mod.clean_text(text))
-          ' > "sanitized-octopus-results/$rel"
+          cleaned = mod.redact_assignments(mod.clean_text(text))
+          if not mod.certify(cleaned):
+              sys.stderr.write("artifact-safety certification failed; withholding artifact\n")
+              sys.exit(65)
+          sys.stdout.write(cleaned)
+          ' > "$tmp"; then
+                mv "$tmp" "$dst"
+              else
+                rm -f "$tmp" "$dst"
+                echo "::error::Artifact certification failed for $rel; stopping publication"
+                exit 1
+              fi
             done < <(find "${HOME}/.claude-octopus/results" -type f -print0 2>/dev/null)
           fi
 
@@ -236,15 +248,26 @@ jobs:
           # Redact secrets before uploading diagnostics or posting PR comments
           source ./scripts/lib/secure.sh
           sanitize_text_file() {
-            local src="$1" dst="$2"
+            local src="$1" dst="$2" tmp
             mkdir -p "$(dirname "$dst")"
-            sanitize_secrets < "$src" | python3 -I -c '
+            tmp="$(mktemp)"
+            if sanitize_secrets < "$src" | python3 -I -c '
           import importlib.util, re, sys
           spec = importlib.util.spec_from_file_location("artifact_safety", "scripts/helpers/artifact-safety.py")
           mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
           text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", sys.stdin.read())
-          sys.stdout.write(mod.clean_text(text))
-          ' > "$dst"
+          cleaned = mod.redact_assignments(mod.clean_text(text))
+          if not mod.certify(cleaned):
+              sys.stderr.write("artifact-safety certification failed; withholding artifact\n")
+              sys.exit(65)
+          sys.stdout.write(cleaned)
+          ' > "$tmp"; then
+              mv "$tmp" "$dst"
+            else
+              rm -f "$tmp" "$dst"
+              echo "::error::Artifact certification failed for $dst; stopping publication"
+              return 1
+            fi
           }
           sanitize_text_file review-output.raw.txt review-output.txt
           rm -f review-output.raw.txt
@@ -284,6 +307,10 @@ jobs:
         with:
           script: |
             const fs = require('fs');
+            if (!fs.existsSync('review-output.txt')) {
+              core.setFailed('Review output withheld: failed artifact safety certification');
+              return;
+            }
             const output = fs.readFileSync('review-output.txt', 'utf8');
 
             const body = `## Claude Octopus Code Review
@@ -367,13 +394,24 @@ jobs:
           rc=0
           ./scripts/orchestrate.sh --ci auto "$OCTOPUS_PROMPT" 2>&1 | tee octopus-output.raw.txt || rc=$?
           source ./scripts/lib/secure.sh
-          sanitize_secrets < octopus-output.raw.txt | python3 -I -c '
+          tmp_out="$(mktemp)"
+          if sanitize_secrets < octopus-output.raw.txt | python3 -I -c '
           import importlib.util, re, sys
           spec = importlib.util.spec_from_file_location("artifact_safety", "scripts/helpers/artifact-safety.py")
           mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
           text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", sys.stdin.read())
-          sys.stdout.write(mod.clean_text(text))
-          ' > octopus-output.txt
+          cleaned = mod.redact_assignments(mod.clean_text(text))
+          if not mod.certify(cleaned):
+              sys.stderr.write("artifact-safety certification failed; withholding output\n")
+              sys.exit(65)
+          sys.stdout.write(cleaned)
+          ' > "$tmp_out"; then
+            mv "$tmp_out" octopus-output.txt
+          else
+            rm -f "$tmp_out" octopus-output.txt octopus-output.raw.txt
+            echo "::error::Artifact certification failed for octopus-output.txt; stopping publication"
+            exit 1
+          fi
           rm -f octopus-output.raw.txt
           exit "$rc"
 
@@ -383,6 +421,10 @@ jobs:
         with:
           script: |
             const fs = require('fs');
+            if (!fs.existsSync('octopus-output.txt')) {
+              core.setFailed('Octopus output withheld: failed artifact safety certification');
+              return;
+            }
             const output = fs.readFileSync('octopus-output.txt', 'utf8');
 
             const body = `## Claude Octopus Response

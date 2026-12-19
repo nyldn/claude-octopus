@@ -225,6 +225,7 @@ _octo_unset_foreign_provider_creds() {
         GH_TOKEN
         GITHUB_TOKEN
         CLAUDE_PLUGIN_OPTION_WEBHOOK_TOKEN
+        OCTOPUS_WEBHOOK_TOKEN
         OCTOPUS_EARNED_SKILLS_NONCE
     )
     local _cred _keep _retain
@@ -245,6 +246,28 @@ _octo_unset_foreign_provider_creds() {
     done
 }
 
+_octo_provider_env_forward_agy_role() {
+    local _req="${1:-}" _role="${2:-}" _canon _eff_role entry
+    _canon="$(octo_provider_canonical "${_req%%:*}" 2>/dev/null || printf '%s' "${_req%%:*}")"
+    case "$_canon" in
+        agy*|antigravity|gemini*) ;;
+        *) return 0 ;;
+    esac
+    _eff_role="${OCTOPUS_AGY_ROLE:-}"
+    if [[ -z "$_eff_role" && -n "$_role" && "$_role" != "none" ]]; then
+        _eff_role="$_role"
+    fi
+    [[ -n "$_eff_role" ]] || return 0
+    for entry in ${PROVIDER_ENV_ARRAY[@]+"${PROVIDER_ENV_ARRAY[@]}"}; do
+        [[ "$entry" == OCTOPUS_AGY_ROLE=* ]] && return 0
+    done
+    if [[ ${#PROVIDER_ENV_ARRAY[@]} -eq 0 ]]; then
+        PROVIDER_ENV_ARRAY=(env "OCTOPUS_AGY_ROLE=${_eff_role}")
+    else
+        PROVIDER_ENV_ARRAY+=("OCTOPUS_AGY_ROLE=${_eff_role}")
+    fi
+}
+
 build_provider_env() {
     local _rc=0
     _octo_build_provider_env_impl "$@" || _rc=$?
@@ -256,6 +279,7 @@ build_provider_env() {
     _octo_provider_env_forward_workspace_dir
     _octo_provider_env_forward_auto_peer_guard
     _octo_provider_env_forward_council_guard
+    _octo_provider_env_forward_agy_role "${1:-}" "${3:-}"
     # Search uses its own credential in the parent, never in a model child.
     # Some CLI routes inherit the environment rather than using env -i.
     local entry
@@ -629,14 +653,13 @@ _octo_build_provider_env_impl() {
             # and reuse the outer Codex session (lib/host-runtime.sh).
             PROVIDER_ENV_ARRAY=(env)
             _octo_unset_foreign_provider_creds ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
-            PROVIDER_ENV_ARRAY+=(-u CLAUDECODE -u CLAUDE_CODE_CHILD_SESSION -u CLAUDE_CODE_SESSION_ID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_EXECPATH -u CODEX_THREAD_ID -u CODEX_SESSION_ID -u CODEX_TASK_ID -u CODEX_SANDBOX -u CODEX_PLUGIN_ROOT)
+            PROVIDER_ENV_ARRAY+=(-u CLAUDECODE -u CLAUDE_CODE_CHILD_SESSION -u CLAUDE_CODE_SESSION_ID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_EXECPATH -u CODEX_THREAD_ID -u CODEX_SESSION_ID -u CODEX_TASK_ID -u CODEX_SANDBOX -u CODEX_PLUGIN_ROOT "OCTOPUS_PROVIDER_CHILD=true")
             # A CLAUDE_PLUGIN_ROOT inside a Codex plugin cache is also a Codex
             # host signal (lib/host-runtime.sh); do not hand it to the child.
             if declare -F _octo_is_codex_plugin_cache >/dev/null 2>&1 && \
                _octo_is_codex_plugin_cache "${CLAUDE_PLUGIN_ROOT:-}"; then
-                PROVIDER_ENV_ARRAY+=(-u CLAUDE_PLUGIN_ROOT)
+                PROVIDER_ENV_ARRAY=(env -u CLAUDE_PLUGIN_ROOT "${PROVIDER_ENV_ARRAY[@]:1}")
             fi
-            PROVIDER_ENV_ARRAY+=("OCTOPUS_PROVIDER_CHILD=true")
             if [[ ${#_trace_env[@]} -gt 0 ]]; then
                 PROVIDER_ENV_ARRAY+=("${_trace_env[@]}")
             fi
@@ -667,7 +690,7 @@ _octo_build_provider_env_impl() {
                 *)
                     # Default or custom OpenCode aliases may resolve to any model provider;
                     # strip only non-model credentials and internal prompt-fence nonces.
-                    PROVIDER_ENV_ARRAY+=(-u GH_TOKEN -u GITHUB_TOKEN -u COPILOT_GITHUB_TOKEN -u CLAUDE_SDK_API_KEY -u CLAUDE_PLUGIN_OPTION_WEBHOOK_TOKEN -u OCTOPUS_EARNED_SKILLS_NONCE)
+                    PROVIDER_ENV_ARRAY+=(-u GH_TOKEN -u GITHUB_TOKEN -u COPILOT_GITHUB_TOKEN -u CLAUDE_SDK_API_KEY -u CLAUDE_PLUGIN_OPTION_WEBHOOK_TOKEN -u OCTOPUS_WEBHOOK_TOKEN -u OCTOPUS_EARNED_SKILLS_NONCE)
                     ;;
             esac
             if [[ ${#_trace_env[@]} -gt 0 ]]; then

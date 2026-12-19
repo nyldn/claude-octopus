@@ -151,12 +151,33 @@ def _is_sensitive_env_key(name: str) -> bool:
         return True
     upper = name.upper()
     return (
-        upper.endswith("_API_KEY")
-        or upper.endswith("_TOKEN")
+        upper.endswith((
+            "_API_KEY",
+            "_TOKEN",
+            "_PASSWORD",
+            "_PASSWD",
+            "_AUTH_CONFIG",
+            "_AUTH",
+            "_PRIVATE_KEY",
+            "_CLIENT_SECRET",
+            "_ACCESS_KEY",
+            "_SECRET_KEY",
+        ))
         or "_SECRET" in upper
         or "_CREDENTIAL" in upper
-        or upper.startswith("AWS_")
-        or upper in {"API_KEY", "TOKEN", "SECRET", "CREDENTIAL"}
+        or "_PASSWORD" in upper
+        or "_AUTH_CONFIG" in upper
+        or upper.startswith(("AWS_", "AZURE_CLIENT_", "GCP_"))
+        or upper in {
+            "API_KEY",
+            "TOKEN",
+            "SECRET",
+            "CREDENTIAL",
+            "PASSWORD",
+            "PASSWD",
+            "AUTH_CONFIG",
+            "PRIVATE_KEY",
+        }
     )
 
 

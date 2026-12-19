@@ -161,11 +161,90 @@ else
     esac
 fi
 
+# Pure-Bash usage logger for dormant completions (zero python3/jq/grep/sed/awk spawns)
+# Keeps /octo:usage subagent-usage.jsonl populated even when strict gate checks are skipped.
+_sub_json_escape() {
+    local _s="$1"
+    _s="${_s//\\/\\\\}"
+    _s="${_s//\"/\\\"}"
+    _s="${_s//$'\n'/\\n}"
+    _s="${_s//$'\r'/\\r}"
+    _s="${_s//$'\t'/\\t}"
+    printf '%s' "$_s"
+}
+
+_sub_json_extract_raw() {
+    local _raw="$1" _key="$2"
+    local _re="\"${_key}\"[[:space:]]*:[[:space:]]*\"(([^\"\\\\]|\\\\.)*)\""
+    if [[ "$_raw" =~ $_re ]]; then
+        printf '%s' "${BASH_REMATCH[1]}"
+    fi
+}
+
+_sub_log_usage_fast() {
+    local _raw="$1"
+    [[ "$_raw" == *"{"* ]] || return 0
+    local _agent_id _agent_type _model _msg _chars _est_tokens _provider _ts _skill _phase _usage_dir
+    _agent_id="$(_sub_json_extract_raw "$_raw" "agent_id")"
+    _agent_type="$(_sub_json_extract_raw "$_raw" "agent_type")"
+    _model="$(_sub_json_extract_raw "$_raw" "model")"
+    [[ -n "$_model" ]] || _model="$(_sub_json_extract_raw "$_raw" "agent_model")"
+    if [[ -z "$_model" ]]; then
+        _model="$(_sub_json_escape "${OCTOPUS_RESOLVED_MODEL:-${OCTOPUS_MODEL:-}}")"
+    fi
+    _msg="$(_sub_json_extract_raw "$_raw" "last_assistant_message")"
+    _chars="${#_msg}"
+    if (( _chars > 0 )); then
+        _est_tokens=$(( _chars / 4 ))
+        (( _est_tokens < 1 )) && _est_tokens=1
+    else
+        _est_tokens=0
+    fi
+    case "$_agent_type" in
+        [Cc][Oo][Dd][Ee][Xx]*) _provider="codex" ;;
+        [Gg][Ee][Mm][Ii][Nn][Ii]*|[Aa][Gg][Yy]*|[Aa][Nn][Tt][Ii][Gg][Rr][Aa][Vv][Ii][Tt][Yy]*) _provider="agy" ;;
+        [Cc][Ll][Aa][Uu][Dd][Ee]-[Ss][Dd][Kk]*) _provider="claude-sdk" ;;
+        [Cc][Ll][Aa][Uu][Dd][Ee]*) _provider="claude" ;;
+        [Oo][Pp][Ee][Nn][Rr][Oo][Uu][Tt][Ee][Rr]*) _provider="openrouter" ;;
+        [Aa][Tt][Ll][Aa][Ss][Cc][Ll][Oo][Uu][Dd]*) _provider="atlascloud" ;;
+        [Cc][Hh][Ee][Aa][Pp][Ee][Rr][Ii][Nn][Ff][Ee][Rr][Ee][Nn][Cc][Ee]*) _provider="cheaperinference" ;;
+        [Uu][Bb][Ee][Rr][Ll][Ll][Mm]*) _provider="uberllm" ;;
+        [Aa][Pp][Ii]-[Rr][Oo][Uu][Tt][Ee]*) _provider="api-route" ;;
+        [Ll][Ii][Tt][Ee][Ll][Ll][Mm]*) _provider="litellm" ;;
+        [Oo][Pp][Ee][Nn][Aa][Ii]-*) _provider="openai-compatible-agent" ;;
+        [Pp][Ee][Rr][Pp][Ll][Ee][Xx][Ii][Tt][Yy]*) _provider="perplexity" ;;
+        [Qq][Ww][Ee][Nn]*) _provider="qwen" ;;
+        [Cc][Uu][Rr][Ss][Oo][Rr]-[Aa][Gg][Ee][Nn][Tt]*) _provider="cursor-agent" ;;
+        [Gg][Rr][Oo][Kk]*) _provider="grok" ;;
+        [Oo][Pp][Ee][Nn][Cc][Oo][Dd][Ee]*) _provider="opencode" ;;
+        [Oo][Ll][Ll][Aa][Mm][Aa]*) _provider="ollama" ;;
+        [Cc][Oo][Pp][Ii][Ll][Oo][Tt]*) _provider="copilot" ;;
+        [Vv][Ii][Bb][Ee]*) _provider="vibe" ;;
+        *) _provider="claude" ;;
+    esac
+    _ts=""
+    TZ=UTC printf -v _ts '%(%Y-%m-%dT%H:%M:%SZ)T' -1 2>/dev/null || _ts=""
+    [[ -n "$_ts" ]] || _ts="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '1970-01-01T00:00:00Z')"
+    _skill="$(_sub_json_escape "${OCTOPUS_ACTIVE_SKILL:-}")"
+    _phase="$(_sub_json_escape "${OCTOPUS_WORKFLOW_PHASE:-}")"
+    _usage_dir="${WORKSPACE_DIR}/usage"
+    (
+        mkdir -p "$_usage_dir" 2>/dev/null || exit 0
+        printf '{"ts":"%s","source":"subagent-stop-dispatch","agent_id":"%s","agent_type":"%s","provider":"%s","model":"%s","skill":"%s","phase":"%s","chars_out":%d,"est_tokens_out":%d,"quality":null}\n' \
+            "$_ts" "$_agent_id" "$_agent_type" "$_provider" "$_model" "$_skill" "$_phase" "$_chars" "$_est_tokens" \
+            >> "${_usage_dir}/subagent-usage.jsonl"
+    ) 2>/dev/null || true
+}
+
 # 1. Run subagent-stop-gate.sh FIRST so lock contention in capture can never skip
 #    strict-mode blocking or usage logging, and flush its output immediately.
+#    When optional quality/strict checks are skipped, still record the usage row
+#    in pure Bash so /octo:usage sees ordinary completions without spawning python3.
 _gate_rc=0
 if [[ "$_run_gate" == true && -x "${HOOKS_DIR}/subagent-stop-gate.sh" ]]; then
     printf '%s' "$STDIN_DATA" | _sub_run_child 4 "${HOOKS_DIR}/subagent-stop-gate.sh" || _gate_rc=$?
+else
+    _sub_log_usage_fast "$STDIN_DATA"
 fi
 
 # 2. Capture subagent output only when agent-teams instruction JSONs actually exist,

@@ -1687,6 +1687,7 @@ test_council_dispatch_strips_blocked_env_but_sets_disposable_mode() {
 
     if ! (
         cd "$source_dir" || exit 1
+        unset OCTOPUS_CONSULTATIVE_CODEX_SANDBOX
         OCTOPUS_SECURITY_V870=false \
         OCTOPUS_AGY_SANDBOX=unsafe \
         OCTOPUS_CODEX_SANDBOX=caller-danger \

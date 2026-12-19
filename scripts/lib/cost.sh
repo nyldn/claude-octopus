@@ -525,6 +525,20 @@ display_workflow_cost_estimate() {
     esac
 }
 
+_octo_usage_unique_suffix() {
+    local suffix=""
+    if [[ -r /dev/urandom ]] && command -v od >/dev/null 2>&1; then
+        suffix="$(od -An -N6 -tx1 /dev/urandom 2>/dev/null | tr -d '[:space:]')"
+    fi
+    if [[ -z "$suffix" ]] && command -v uuidgen >/dev/null 2>&1; then
+        suffix="$(uuidgen 2>/dev/null | tr -d '-\n' | cut -c1-12)"
+    fi
+    if [[ -z "$suffix" ]]; then
+        suffix="${BASHPID:-$$}-${RANDOM}"
+    fi
+    printf '%s\n' "$suffix"
+}
+
 # Record an agent call (append to usage tracking)
 record_agent_call() {
     local agent_type="$1"
@@ -533,7 +547,7 @@ record_agent_call() {
     local phase="${4:-unknown}"
     local role="${5:-none}"
     local duration_ms="${6:-0}"
-    local call_id="${7:-call-$(date +%s)-$$-${RANDOM}}"
+    local call_id="${7:-call-$(date +%s)-$$-$(_octo_usage_unique_suffix)}"
 
     # Skip if dry run
     [[ "$DRY_RUN" == "true" ]] && return 0
@@ -617,7 +631,7 @@ record_agent_start() {
     local model="$2"
     local prompt="$3"
     local phase="${4:-unknown}"
-    local metrics_id="m-$(date +%s)-$$-${RANDOM}"
+    local metrics_id="m-$(date +%s)-$$-$(_octo_usage_unique_suffix)"
     if [[ "${DRY_RUN:-false}" == "true" ]]; then
         echo "$metrics_id"
         return 0

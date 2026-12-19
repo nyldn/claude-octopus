@@ -12,9 +12,11 @@
 # Events: ci_failed, changes_requested, approved, stuck, review_pending, merged
 # Actions: forward_logs, forward_comments, notify, escalate, auto_merge
 
-set -eo pipefail
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    set -eo pipefail
+fi
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 REGISTRY="${SCRIPT_DIR}/agent-registry.sh"
 REACTIONS_DIR="${HOME}/.claude-octopus/agents/reactions"
 CONFIG_OVERRIDE=".octo/reactions.conf"
@@ -32,9 +34,9 @@ _reactions_fence_untrusted() {
         return 0
     fi
     local nonce
-    nonce=$(head -c 8 /dev/urandom 2>/dev/null | od -An -tx1 | tr -d ' \n' 2>/dev/null) || nonce=""
-    if [[ -z "$nonce" ]]; then
-        nonce=$(printf '%04x%04x%08x' "$RANDOM" "$RANDOM" "$(date +%s 2>/dev/null || echo 0)")
+    nonce=$(head -c 8 /dev/urandom 2>/dev/null | od -An -tx1 | tr -d '[:space:]' 2>/dev/null) || nonce=""
+    if [[ ! "$nonce" =~ ^[0-9a-f]{16}$ ]]; then
+        nonce=$(printf '%04x%04x%04x%04x' "$RANDOM" "$RANDOM" "$RANDOM" "$RANDOM")
     fi
     printf '%s\n' "<!-- BEGIN-UNTRUSTED:${label}:${nonce} -->
 ${content}
@@ -649,6 +651,7 @@ cmd_reset() {
 
 # ─── Main Dispatcher ─────────────────────────────────────────────────────────
 
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
 case "${1:-}" in
     react)     shift; cmd_react "$@" ;;
     check)     shift; cmd_check "$@" ;;
@@ -676,3 +679,4 @@ EOF
         exit 1
         ;;
 esac
+fi

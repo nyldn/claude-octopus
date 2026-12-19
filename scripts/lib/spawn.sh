@@ -1121,21 +1121,20 @@ ${skill_context}"
             octo_ensure_earned_skills_nonce >/dev/null
         fi
         earned_skills_ctx=$(sanitize_external_content "$earned_skills_ctx" "earned-skills")
-        _static_prefix_extra="${_static_prefix_extra:+${_static_prefix_extra}
-
----
-
-}## Earned Project Skills
-${earned_skills_ctx}"
+        if [[ -n "$_static_prefix_extra" ]]; then
+            _static_prefix_extra="${_static_prefix_extra}"$'\n\n---\n\n'
+        fi
+        _static_prefix_extra="${_static_prefix_extra}## Earned Project Skills"$'\n'"${earned_skills_ctx}"
         log "DEBUG" "Injected earned skills context (${#earned_skills_ctx} chars)"
     fi
 
     # v9.3.0: Search spiral guard for researcher role (STABLE — static boilerplate)
     if [[ "$role" == "researcher" ]]; then
         local _spiral_guard="IMPORTANT: If you find yourself searching or grepping more than 3 times in a row without reading files or writing analysis, STOP searching. Consolidate what you've found so far and write your analysis. More searching rarely improves the output — synthesis does."
-        _static_prefix_extra="${_static_prefix_extra:+${_static_prefix_extra}
-
-}${_spiral_guard}"
+        if [[ -n "$_static_prefix_extra" ]]; then
+            _static_prefix_extra="${_static_prefix_extra}"$'\n\n'
+        fi
+        _static_prefix_extra="${_static_prefix_extra}${_spiral_guard}"
     fi
 
     # Apply persona + static prefix sections strictly before **Task:** (v8.53.0: pass curated_name for readonly frontmatter check)
@@ -1498,7 +1497,7 @@ ${heuristic_ctx}"
     case "$agent_type" in
         cursor-agent*|copilot*|qwen*) _plan_append_empty_prompt=true ;;
     esac
-    if ! build_provider_env "$agent_type" "$model"; then
+    if ! build_provider_env "$agent_type" "$model" "${role:-}"; then
         octo_spawn_contract_finish "$_contract_seat_id" failed "" "" \
             "Provider environment construction failed" 74 "" >/dev/null 2>&1 || true
         return 74

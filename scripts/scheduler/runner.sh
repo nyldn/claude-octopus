@@ -37,6 +37,10 @@ runner_execute() {
     local start_time end_time exit_code=0 final_cost=0
 
     job_id=$(jq -r '.id' "$job_file")
+    if [[ ! "$job_id" =~ ^[A-Za-z0-9._-]+$ ]] || [[ "$job_id" == "." || "$job_id" == ".." || "$job_id" == *".."* ]]; then
+        echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] ERROR: Incompatible job ID '${job_id}' in ${job_file}; migrate the job ID to match ^[A-Za-z0-9._-]+$ (without '..') before dispatching" >&2
+        return 1
+    fi
     workflow=$(jq -r '.task.workflow' "$job_file")
     prompt=$(jq -r '.task.prompt' "$job_file")
     workspace=$(jq -r '.execution.workspace' "$job_file")

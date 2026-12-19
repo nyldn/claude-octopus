@@ -112,14 +112,18 @@ fan_out() {
     if declare -f octo_ensure_earned_skills_nonce >/dev/null 2>&1; then
         octo_ensure_earned_skills_nonce >/dev/null
     fi
-    _parallel_prime_git_cache
+    local _fan_idx=0
     for agent in "${agents[@]}"; do
+        # Refresh wave git metadata at each seat's planning boundary so an
+        # earlier seat that mutated HEAD or dirtied the repo is never masked.
+        _parallel_prime_git_cache
         local pid
         if pid=$(spawn_agent_capture_pid "$agent" "$prompt" "${task_group}-${agent}"); then
             pids+=("$pid")
         else
             log WARN "Fan-out: failed to spawn $agent"
         fi
+        ((_fan_idx++)) || true
         sleep "${OCTOPUS_FAN_OUT_STAGGER:-0.05}"
     done
     _parallel_clear_git_cache
@@ -885,7 +889,7 @@ parallel_execute() {
             done
             [[ $running -ge $max_parallel ]] && sleep "${OCTOPUS_PARALLEL_POLL_INTERVAL:-0.2}"
         done
-        if [[ "$_reaped_before_launch" == "true" ]]; then
+        if [[ "$_reaped_before_launch" == "true" || "$running" -gt 0 ]]; then
             _parallel_prime_git_cache
         fi
 
@@ -1176,7 +1180,6 @@ Output as a simple numbered list. Task: $main_prompt"
     if declare -f octo_ensure_earned_skills_nonce >/dev/null 2>&1; then
         octo_ensure_earned_skills_nonce >/dev/null
     fi
-    _parallel_prime_git_cache
     while IFS= read -r line; do
         [[ -z "$line" ]] && continue
         [[ "$line" =~ ^[0-9]+[\.\)] ]] || continue
@@ -1185,6 +1188,8 @@ Output as a simple numbered list. Task: $main_prompt"
         subtask=$(echo "$line" | sed 's/^[0-9]*[\.\)]\s*//')
         local agent="${agents[$((subtask_num % ${#agents[@]}))]}"
 
+        # Refresh wave git metadata at each subtask's planning boundary.
+        _parallel_prime_git_cache
         local pid
         if pid=$(spawn_agent_capture_pid "$agent" "$subtask" "${task_group}-subtask-${subtask_num}"); then
             pids+=("$pid")

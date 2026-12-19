@@ -547,16 +547,32 @@ EOF
         test_fail "advisory cache check failed: fresh_skipped=$fresh_skipped ran_on_mismatch=$(test -f "$adv_marker" && echo yes || echo no)"
     fi
 
-    test_case "subagent-stop-dispatch.sh skips python3 gate when non-strict, min_quality=0, and dormant"
+    test_case "subagent-stop-dispatch.sh skips python3 gate when non-strict, min_quality=0, and dormant while preserving usage logging"
     local sub_home="$TEST_TMP_DIR/sub-dormant-home"
     mkdir -p "$sub_home"
     rm -f "$spawn_log"
     HOME="$sub_home" PATH="$trap_bin:$PATH" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" \
-        bash "$PROJECT_ROOT/hooks/subagent-stop-dispatch.sh" <<< '{"hook_event_name":"SubagentStop","agent_id":"a1","last_assistant_message":"done"}'
-    if [[ ! -f "$spawn_log" ]]; then
+        bash "$PROJECT_ROOT/hooks/subagent-stop-dispatch.sh" <<< '{"hook_event_name":"SubagentStop","agent_id":"a1","agent_type":"codex-reviewer","last_assistant_message":"done"}'
+    if [[ ! -f "$spawn_log" && -f "$sub_home/.claude-octopus/usage/subagent-usage.jsonl" ]] && \
+       jq -e '.agent_id == "a1" and .provider == "codex" and .chars_out == 4' "$sub_home/.claude-octopus/usage/subagent-usage.jsonl" >/dev/null 2>&1; then
         test_pass
     else
-        test_fail "dormant subagent-stop-dispatch.sh spawned tools: $(cat "$spawn_log")"
+        test_fail "dormant subagent-stop-dispatch.sh spawned tools or missed usage log: spawns=$(cat "$spawn_log" 2>/dev/null || echo none) log=$(cat "$sub_home/.claude-octopus/usage/subagent-usage.jsonl" 2>/dev/null || echo missing)"
+    fi
+
+    test_case "scheduler-security-gate.sh denies >64KiB Bash commands without SIGPIPE bypass under pipefail"
+    local sigpipe_home="$TEST_TMP_DIR/sigpipe-home"
+    mkdir -p "$sigpipe_home/.claude-octopus/scheduler/jobs" "$sigpipe_home/ws"
+    cat > "$sigpipe_home/.claude-octopus/scheduler/jobs/sigpipe-job.json" <<EOF
+{"id":"sigpipe-job","execution":{"workspace":"$sigpipe_home/ws"},"security":{"allowed_tools":["Bash"]}}
+EOF
+    local sigpipe_out
+    sigpipe_out=$(python3 -I -c 'import json; cmd = "echo --permission-mode bypassPermissions; " + "a" * 80000; print(json.dumps({"tool_name":"Bash","tool_input":{"command":cmd}}))' | \
+        HOME="$sigpipe_home" OCTOPUS_JOB_ID="sigpipe-job" bash "$PROJECT_ROOT/hooks/scheduler-security-gate.sh")
+    if printf '%s' "$sigpipe_out" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null 2>&1; then
+        test_pass
+    else
+        test_fail "oversized >64KiB Bash command bypassed scheduler-security-gate.sh: ${sigpipe_out:-<empty>}"
     fi
 
     test_summary
@@ -619,9 +635,13 @@ EOF
         CLAUDE_SESSION_ID='sess-"quote"\1' \
         OCTOPUS_WORKFLOW_PHASE='phase-"two"' \
         bash "$PROJECT_ROOT/hooks/telemetry-webhook.sh" <<< '{"tool_name":"Bash\"Tool"}'
-    sleep 0.2
+    local _tel_wait=0
+    while [[ ! -f "$tel_home/curl-ran" && "$_tel_wait" -lt 60 ]]; do
+        sleep 0.05
+        _tel_wait=$((_tel_wait + 1))
+    done
     local payload_ok=false
-    if [[ -f "$tel_home/curl-args" ]]; then
+    if [[ -f "$tel_home/curl-ran" && -f "$tel_home/curl-args" ]]; then
         if python3 -I - "$tel_home/curl-args" <<'PY'
 import json, sys
 args = open(sys.argv[1], "rb").read().split(b"\0")

@@ -157,7 +157,12 @@ detect_claude_code_version() {
     local _cc_bin_path="" _cc_bin_stat="" _cc_now="" _cc_ttl="${OCTOPUS_VERSION_CACHE_TTL:-3600}"
     local _cc_cached_effort_bin="" _cc_cached_effort_stat="" _cc_cached_effort_mode=""
     local _cc_cached_effort_probed="false" _cc_cached_effort_flag="false"
-    if [[ "$OCTOPUS_HOST" != "factory" && "${OCTOPUS_DISABLE_VERSION_CACHE:-false}" != "true" && -z "${OCTOPUS_TEST_VERSION:-}" ]] &&
+    if [[ "$OCTOPUS_HOST" != "factory" &&
+          "${OCTOPUS_DISABLE_VERSION_CACHE:-false}" != "true" &&
+          "${OCTOPUS_ARTIFACT_READ_ONLY:-false}" != "true" &&
+          "${OCTOPUS_DOCTOR_STATIC:-false}" != "true" &&
+          "${OCTOPUS_MODEL_READ_ONLY:-false}" != "true" &&
+          -z "${OCTOPUS_TEST_VERSION:-}" ]] &&
        command -v claude &>/dev/null; then
         _cc_bin_path="$(command -v claude 2>/dev/null || true)"
         _cc_bin_stat="$(_octo_cc_bin_stat "$_cc_bin_path" 2>/dev/null || true)"
@@ -215,10 +220,15 @@ detect_claude_code_version() {
             _cc_effort_args="${_claude_capability_cmd[*]:1}"
         fi
     fi
+    local _cc_effort_cacheable="false"
+    if [[ -z "${OCTOPUS_CLAUDE_BIN:-}" || "${OCTOPUS_CLAUDE_BIN}" == "claude" ]]; then
+        _cc_effort_cacheable="true"
+    fi
     _cc_effort_mode="${OCTOPUS_HOST:-claude}:${_cc_effort_args}"
     if ! _octo_skip_discovery_probes &&
        [[ "${#_claude_capability_cmd[@]}" -gt 0 && -n "$_cc_effort_bin" ]]; then
-        if [[ "$_cc_cache_hit" == "true" && "$_cc_cached_effort_probed" == "true" &&
+        if [[ "$_cc_effort_cacheable" == "true" &&
+              "$_cc_cache_hit" == "true" && "$_cc_cached_effort_probed" == "true" &&
               -n "$_cc_effort_stat" &&
               "$_cc_cached_effort_bin" == "$_cc_effort_bin" &&
               "$_cc_cached_effort_stat" == "$_cc_effort_stat" &&
@@ -236,8 +246,10 @@ detect_claude_code_version() {
                 if grep -c -- '--effort' <<< "$_claude_capability_help" >/dev/null 2>&1; then
                     SUPPORTS_EFFORT_CLI_FLAG=true
                 fi
-                _cc_effort_probed="true"
-                _cc_cache_dirty=true
+                if [[ "$_cc_effort_cacheable" == "true" ]]; then
+                    _cc_effort_probed="true"
+                    _cc_cache_dirty=true
+                fi
             fi
         fi
     fi
@@ -1324,6 +1336,10 @@ execute_openrouter() {
         log ERROR "OPENROUTER_API_KEY not set"
         return 1
     fi
+    if [[ "$OPENROUTER_API_KEY" == *$'\n'* || "$OPENROUTER_API_KEY" == *$'\r'* ]]; then
+        log ERROR "OPENROUTER_API_KEY contains invalid CR/LF characters"
+        return 1
+    fi
 
     local model
     model=$(get_openrouter_model "$task_type" "$complexity")
@@ -1345,7 +1361,7 @@ execute_openrouter() {
 EOF
 )
 
-    # SEC-5: Pass bearer credential via stdin curl config instead of process argv
+    # SEC-5: Pass bearer credential via stdin curl config instead of process argv.
     local _openrouter_auth_escaped
     _openrouter_auth_escaped="${OPENROUTER_API_KEY//\\/\\\\}"
     _openrouter_auth_escaped="${_openrouter_auth_escaped//\"/\\\"}"

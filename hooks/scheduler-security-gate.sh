@@ -158,10 +158,10 @@ _sched_normalize_cmd() {
 _sched_is_destructive_rm() {
     local cmd="$1"
     local rf_flags='(-[A-Za-z]*[rR][A-Za-z]*f[A-Za-z]*|-[A-Za-z]*f[A-Za-z]*[rR][A-Za-z]*|(-[A-Za-z]*[rR][A-Za-z]*|--recursive)[[:space:]]+([^;&|]*[[:space:]])?(-[A-Za-z]*f[A-Za-z]*|--force)|(-[A-Za-z]*f[A-Za-z]*|--force)[[:space:]]+([^;&|]*[[:space:]])?(-[A-Za-z]*[rR][A-Za-z]*|--recursive))'
-    if printf '%s' "$cmd" | grep -qE "(^|[[:space:];&|(\`/])rm[[:space:]]+([^;&|]*[[:space:]])?${rf_flags}[[:space:]]+[^;&|]*(/|~|\\\$HOME|\\\$\\{HOME\\})"; then
+    if printf '%s' "$cmd" | grep -cE "(^|[[:space:];&|(\`/])rm[[:space:]]+([^;&|]*[[:space:]])?${rf_flags}[[:space:]]+[^;&|]*(/|~|\\\$HOME|\\\$\\{HOME\\})" >/dev/null; then
         return 0
     fi
-    if printf '%s' "$cmd" | grep -qE "(^|[[:space:];&|(\`/])xargs([[:space:]]+[^;&|]*)?[[:space:]/]rm[[:space:]]+([^;&|]*[[:space:]])?${rf_flags}([[:space:];&|)\`]|$)"; then
+    if printf '%s' "$cmd" | grep -cE "(^|[[:space:];&|(\`/])xargs([[:space:]]+[^;&|]*)?[[:space:]/]rm[[:space:]]+([^;&|]*[[:space:]])?${rf_flags}([[:space:];&|)\`]|$)" >/dev/null; then
         return 0
     fi
     return 1
@@ -208,17 +208,17 @@ if [[ "$TOOL_NAME" == "Bash" ]]; then
     NORM_COMMAND=$(_sched_normalize_cmd "$COMMAND")
 
     # Block --dangerously-skip-permissions in any form (including quote/backslash-split)
-    if printf '%s' "$NORM_COMMAND" | grep -qiE 'dangerously[[:space:]._-]*skip[[:space:]._-]*permissions'; then
+    if printf '%s' "$NORM_COMMAND" | grep -ciE 'dangerously[[:space:]._-]*skip[[:space:]._-]*permissions' >/dev/null; then
         _sched_deny "Scheduler security gate: --dangerously-skip-permissions is prohibited in scheduled jobs"
     fi
 
     # Block --permission-mode bypassPermissions in any form (including quote/backslash-split)
-    if printf '%s' "$NORM_COMMAND" | grep -qiE 'permission[[:space:]._-]*mode[[:space:]=]+bypass[[:space:]._-]*permissions'; then
+    if printf '%s' "$NORM_COMMAND" | grep -ciE 'permission[[:space:]._-]*mode[[:space:]=]+bypass[[:space:]._-]*permissions' >/dev/null; then
         _sched_deny "Scheduler security gate: --permission-mode bypassPermissions is prohibited in scheduled jobs"
     fi
 
     # Block Bash commands referencing .claude-octopus/scheduler (prevents self-escalation via job file tampering)
-    if printf '%s' "$NORM_COMMAND" | grep -qiE '\.claude-octopus/scheduler'; then
+    if printf '%s' "$NORM_COMMAND" | grep -ciE '\.claude-octopus/scheduler' >/dev/null; then
         _sched_deny "Scheduler security gate: Bash access to .claude-octopus/scheduler is prohibited in scheduled jobs"
     fi
 

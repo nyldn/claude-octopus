@@ -49,6 +49,25 @@ def policy_prose(match):
     return bool(pattern and re.fullmatch(pattern, value, re.I))
 
 
+def redact_assignments(text):
+    """Redact generic credential assignments matched by ASSIGNMENT (keeping policy prose and placeholders)."""
+    def _replace(match):
+        if policy_prose(match):
+            return match.group(0)
+        tail = match.group(2).strip()
+        if tail:
+            if tail.startswith(('"', "'")):
+                quote = tail[0]
+                end = tail.find(quote, 1)
+                if end >= 0 and placeholder(tail[1:end]):
+                    return match.group(0)
+            elif placeholder(tail.split(' #', 1)[0].rstrip(',}')):
+                return match.group(0)
+        head = match.group(0)[:match.start(2) - match.start(0)]
+        return f'{head}[REDACTED]'
+    return ASSIGNMENT.sub(_replace, text)
+
+
 def clean_text(text):
     """Return a redacted copy. Call certify afterwards; redaction is not proof."""
     text = PRIVATE_KEY.sub('[REDACTED-PRIVATE-KEY]', text)

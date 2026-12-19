@@ -117,7 +117,15 @@ if [[ "$_octo_orchestrator_source" == "${0}" && "$_octo_early_index" -eq 0 ]]; t
             _octo_defer_workflow_state_paths=true; source "${SCRIPT_DIR}/state-manager.sh"; source "${SCRIPT_DIR}/lib/validation.sh"
             WORKSPACE_DIR="$(resolve_octopus_workspace)"; [[ -z "${CLAUDE_PLUGIN_DATA:-}" && -n "${CLAUDE_OCTOPUS_WORKSPACE:-}" ]] && { WORKSPACE_DIR="$(validate_workspace_path "$WORKSPACE_DIR")" || exit 1; }
             source "${SCRIPT_DIR}/lib/cost.sh"; USAGE_FILE="${WORKSPACE_DIR}/usage-session.json"
-            case "$_octo_early_command" in cost-json) _c_fmt=json ;; cost-csv) _c_fmt=csv ;; *) _c_fmt="${_octo_early_tail[0]:-table}" ;; esac
+            _c_pos=(); _c_i=0
+            while [[ $_c_i -lt ${#_octo_early_tail[@]} ]]; do
+                case "${_octo_early_tail[$_c_i]}" in
+                    -n|--dry-run|--debug|-v|--verbose|-Q|--quick|-P|--premium|--cost-first|--quality-first|--openrouter-nitro|--openrouter-floor) _c_i=$((_c_i + 1)) ;;
+                    --tier|--provider) [[ $((_c_i + 1)) -lt ${#_octo_early_tail[@]} ]] && _c_i=$((_c_i + 2)) || { _c_pos+=("${_octo_early_tail[$_c_i]}"); _c_i=$((_c_i + 1)); } ;;
+                    *) _c_pos+=("${_octo_early_tail[$_c_i]}"); _c_i=$((_c_i + 1)) ;;
+                esac
+            done
+            case "$_octo_early_command" in cost-json) _c_fmt=json ;; cost-csv) _c_fmt=csv ;; *) _c_fmt="${_c_pos[0]:-table}" ;; esac
             generate_usage_report "$_c_fmt"; exit $? ;;
     esac
     unset _octo_early_tail

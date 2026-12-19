@@ -62,6 +62,7 @@ run_agent_sync() {
 cd "$SOURCE_ROOT"
 
 test_case "consultative dispatch defaults to read-only codex sandbox inside a disposable workspace"
+unset OCTOPUS_CONSULTATIVE_CODEX_SANDBOX
 export OCTOPUS_SECURITY_V870="enabled"
 export OCTOPUS_AGY_SANDBOX="off"
 export OCTOPUS_CODEX_SANDBOX="workspace-write"

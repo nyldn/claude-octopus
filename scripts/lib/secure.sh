@@ -37,7 +37,10 @@ sanitize_external_content() {
     if [[ "$label" == "earned-skills" && -n "${OCTOPUS_EARNED_SKILLS_NONCE:-}" && "${OCTOPUS_EARNED_SKILLS_NONCE}" =~ ^[0-9a-fA-F]{16,}$ ]]; then
         nonce="$OCTOPUS_EARNED_SKILLS_NONCE"
     else
-        nonce=$(head -c 8 /dev/urandom 2>/dev/null | od -An -tx1 | tr -d ' \n' 2>/dev/null) || nonce="${RANDOM}${RANDOM}${RANDOM}$(date +%s)"
+        nonce=$(head -c 8 /dev/urandom 2>/dev/null | od -An -tx1 | tr -d '[:space:]' 2>/dev/null) || nonce=""
+        if [[ ! "$nonce" =~ ^[0-9a-f]{16}$ ]]; then
+            nonce=$(printf '%04x%04x%04x%04x' "$RANDOM" "$RANDOM" "$RANDOM" "$RANDOM")
+        fi
     fi
 
     printf '%s\n' "<!-- BEGIN-UNTRUSTED:${label}:${nonce} -->
@@ -116,7 +119,8 @@ sanitize_secrets() {
 
     # Accept a text argument or stdin so callers can redact before truncating.
     # L-1: Portable POSIX awk pass redacts both single-line and multi-line PEM
-    # private key blocks (and unterminated BEGIN blocks) before single-line sed.
+    # -----BEGIN ... PRIVATE KEY----- blocks -> [REDACTED-PRIVATE-KEY]
+    # (including unterminated BEGIN blocks) before single-line sed.
     {
         if (( $# )); then
             printf '%s\n' "$text"

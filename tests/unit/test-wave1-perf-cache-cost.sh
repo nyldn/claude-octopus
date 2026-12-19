@@ -75,53 +75,42 @@ if (
     PATH="$cc_dir/bin2:$PATH" detect_claude_code_version >/dev/null 2>&1
     [[ "$CLAUDE_CODE_VERSION" == "2.1.351" && "$SUPPORTS_EFFORT_CLI_FLAG" == "false" ]] || exit 6
 
-    # In-place wrapper replacement (same path, same claude binary) MUST invalidate effort cache
-    # and persist the updated effort capability.
+    # Configured OCTOPUS_CLAUDE_BIN wrappers must always be reprobed so changing a
+    # wrapper's backend (via PATH or replacement) is never masked by a stale cache.
+    mkdir -p "$cc_dir/backend-yes" "$cc_dir/backend-no"
+    cat > "$cc_dir/backend-yes/real-cli" <<'BE1'
+#!/usr/bin/env bash
+echo "usage: real-cli --effort high"
+BE1
+    cat > "$cc_dir/backend-no/real-cli" <<'BE2'
+#!/usr/bin/env bash
+echo "usage: real-cli basic"
+BE2
     cat > "$cc_dir/wrapper" <<'WRAP1'
 #!/usr/bin/env bash
-echo wrap1 >> "$CC_HITS_FILE"
-case "${1:-}" in
-  --help) echo "usage: wrapper --effort high" ;;
-  *) echo "ok" ;;
-esac
+echo wrap >> "$CC_HITS_FILE"
+exec real-cli "$@"
 WRAP1
-    chmod +x "$cc_dir/wrapper"
+    chmod +x "$cc_dir/backend-yes/real-cli" "$cc_dir/backend-no/real-cli" "$cc_dir/wrapper"
     CLAUDE_CODE_VERSION=""
     SUPPORTS_EFFORT_CLI_FLAG=false
-    PATH="$cc_dir/bin1:$PATH" OCTOPUS_CLAUDE_BIN="$cc_dir/wrapper" detect_claude_code_version >/dev/null 2>&1
+    PATH="$cc_dir/bin1:$cc_dir/backend-yes:$PATH" OCTOPUS_CLAUDE_BIN="$cc_dir/wrapper" detect_claude_code_version >/dev/null 2>&1
     [[ "$SUPPORTS_EFFORT_CLI_FLAG" == "true" ]] || exit 7
     hits_after_wrap1=$(wc -l < "$cc_hits" | tr -d ' ')
-    # Warm hit with same wrapper must not re-run wrapper --help
+    # Switching PATH-resolved backend to one without --effort MUST reprobe and return false
+    CLAUDE_CODE_VERSION=""
+    SUPPORTS_EFFORT_CLI_FLAG=true
+    PATH="$cc_dir/bin1:$cc_dir/backend-no:$PATH" OCTOPUS_CLAUDE_BIN="$cc_dir/wrapper" detect_claude_code_version >/dev/null 2>&1
+    [[ "$SUPPORTS_EFFORT_CLI_FLAG" == "false" ]] || exit 8
+    hits_after_wrap2=$(wc -l < "$cc_hits" | tr -d ' ')
+    (( hits_after_wrap2 > hits_after_wrap1 )) || exit 9
+    # Switching back to --effort-capable backend MUST reprobe and return true
     CLAUDE_CODE_VERSION=""
     SUPPORTS_EFFORT_CLI_FLAG=false
-    PATH="$cc_dir/bin1:$PATH" OCTOPUS_CLAUDE_BIN="$cc_dir/wrapper" detect_claude_code_version >/dev/null 2>&1
-    [[ "$SUPPORTS_EFFORT_CLI_FLAG" == "true" ]] || exit 8
-    [[ "$(wc -l < "$cc_hits" | tr -d ' ')" == "$hits_after_wrap1" ]] || exit 9
+    PATH="$cc_dir/bin1:$cc_dir/backend-yes:$PATH" OCTOPUS_CLAUDE_BIN="$cc_dir/wrapper" detect_claude_code_version >/dev/null 2>&1
+    [[ "$SUPPORTS_EFFORT_CLI_FLAG" == "true" ]] || exit 10
 
-    # Replace wrapper in-place (now without --effort) -> MUST invalidate & persist false
-    cat > "$cc_dir/wrapper" <<'WRAP2'
-#!/usr/bin/env bash
-echo wrap2 >> "$CC_HITS_FILE"
-case "${1:-}" in
-  --help) echo "usage: wrapper no-effort-flag" ;;
-  *) echo "ok" ;;
-esac
-WRAP2
-    chmod +x "$cc_dir/wrapper"
-    CLAUDE_CODE_VERSION=""
-    SUPPORTS_EFFORT_CLI_FLAG=true
-    PATH="$cc_dir/bin1:$PATH" OCTOPUS_CLAUDE_BIN="$cc_dir/wrapper" detect_claude_code_version >/dev/null 2>&1
-    [[ "$SUPPORTS_EFFORT_CLI_FLAG" == "false" ]] || exit 10
-    hits_after_wrap2=$(wc -l < "$cc_hits" | tr -d ' ')
-    (( hits_after_wrap2 > hits_after_wrap1 )) || exit 11
-    # Subsequent warm call sees persisted false without re-probing wrapper
-    CLAUDE_CODE_VERSION=""
-    SUPPORTS_EFFORT_CLI_FLAG=true
-    PATH="$cc_dir/bin1:$PATH" OCTOPUS_CLAUDE_BIN="$cc_dir/wrapper" detect_claude_code_version >/dev/null 2>&1
-    [[ "$SUPPORTS_EFFORT_CLI_FLAG" == "false" ]] || exit 12
-    [[ "$(wc -l < "$cc_hits" | tr -d ' ')" == "$hits_after_wrap2" ]] || exit 13
-
-    # Changing effective args on OCTOPUS_CLAUDE_BIN must also invalidate effort cache
+    # Changing effective args on OCTOPUS_CLAUDE_BIN must also reflect live capabilities
     cat > "$cc_dir/argwrap" <<'WRAP3'
 #!/usr/bin/env bash
 if [[ "${1:-}" == "--enable-effort" ]]; then
@@ -710,19 +699,44 @@ else
     test_fail "parallel.sh stagger or wave git cache missing"
 fi
 
+test_case "record_agent_start generates unique metrics IDs across subshells even when RANDOM seed repeats"
+if (
+    WORKSPACE_DIR="$TEST_TMP_DIR/cost-uid-ws"
+    mkdir -p "$WORKSPACE_DIR"
+    source "$PROJECT_ROOT/scripts/lib/cost.sh"
+    # shellcheck disable=SC2034
+    DRY_RUN=false
+    RANDOM=42
+    id1="$(record_agent_start codex-api gpt-5.6-sol x uid)"
+    RANDOM=42
+    id2="$(record_agent_start codex-api gpt-5.6-sol x uid)"
+    RANDOM=42
+    id3="$(record_agent_start codex-api gpt-5.6-sol x uid)"
+    [[ -n "$id1" && "$id1" != "$id2" && "$id2" != "$id3" && "$id1" != "$id3" ]]
+); then
+    test_pass
+else
+    test_fail "record_agent_start produced duplicate metrics IDs with repeated RANDOM seed"
+fi
+
 test_case "parallel_execute refreshes wave git metadata across MAX_PARALLEL=1 batches after commits/dirty changes"
 pgit_dir="$TEST_TMP_DIR/parallel-git-refresh"
 pgit_repo="$pgit_dir/repo"
 pgit_ws="$pgit_dir/ws"
 pgit_obs="$pgit_dir/obs"
 mkdir -p "$pgit_repo" "$pgit_ws/results" "$pgit_ws/.octo/agents" "$pgit_obs"
-git -C "$pgit_repo" init -q
-git -C "$pgit_repo" config user.email "test@example.com"
-git -C "$pgit_repo" config user.name "Test User"
-printf 'v1\n' > "$pgit_repo/file.txt"
-git -C "$pgit_repo" add file.txt
-git -C "$pgit_repo" commit -q -m "initial"
-sha1="$(git -C "$pgit_repo" rev-parse HEAD)"
+(
+    export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+    git -C "$pgit_repo" init -q
+    git -C "$pgit_repo" config user.email "test@example.com"
+    git -C "$pgit_repo" config user.name "Test User"
+    git -C "$pgit_repo" config commit.gpgsign false
+    git -C "$pgit_repo" config core.hooksPath /dev/null
+    printf 'v1\n' > "$pgit_repo/file.txt"
+    git -C "$pgit_repo" add file.txt
+    git -C "$pgit_repo" commit -q -m "initial"
+)
+sha1="$(GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$pgit_repo" rev-parse HEAD)"
 cat > "$pgit_dir/tasks.json" <<'EOF'
 {
   "tasks": [
@@ -732,6 +746,7 @@ cat > "$pgit_dir/tasks.json" <<'EOF'
 }
 EOF
 if (
+    export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
     export WORKSPACE_DIR="$pgit_ws"
     export RESULTS_DIR="$pgit_ws/results"
     export OCTOPUS_PROJECT_DIR="$pgit_repo"
