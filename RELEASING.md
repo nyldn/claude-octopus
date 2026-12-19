@@ -209,7 +209,9 @@ publish `@nyldn/octopus` to npm with provenance attestation
    `dry_run=false`), it strictly requires `github.ref_type == 'tag'` and
    `github.ref_name == v<package.json version>`, failing closed on any branch
    ref or version mismatch. GitHub prereleases or SemVer prerelease versions
-   (containing `-`) automatically publish with `--tag next` instead of `latest`.
+   (containing `-`) automatically publish with `--tag next` instead of `latest`
+   (during `workflow_dispatch` recovery, the workflow queries the GitHub Releases
+   API for the tag's `prerelease` flag and fails closed if unavailable).
 2. **Pre-publish verification:** Runs
    `node --test tests/unit/test-wave3-brand-install-docs.test.mjs` and
    `npm pack --dry-run` before publishing.
@@ -250,8 +252,11 @@ as desired), bind the workflow once on npmjs.com, and ensure the initial
 3. Save the binding. Run a manual `dry_run=true` dispatch first to verify
    tarball contents, manifest tests, and the publication plan — note that
    `dry_run=true` does **not** authenticate to npm or attest OIDC Trusted
-   Publishing. Confirm OIDC end-to-end on an actual attested tagged release
-   (or tagged prerelease published under `--tag next`) and verify the resulting
-   npm provenance attestation (`npm audit signatures` or the package's
-   Provenance badge on npmjs.com). Once OIDC Trusted Publishing is confirmed,
-   no long-lived `NPM_TOKEN` secret is needed.
+   Publishing. Confirm OIDC end-to-end on a live tagged publish (a tagged
+   release or a tagged prerelease published under `--tag next`) with the
+   `NPM_TOKEN` secret **absent/unset** — a configured `NPM_TOKEN` can also
+   produce npm provenance and would mask a misconfigured Trusted Publisher
+   binding. Verify the resulting npm provenance attestation (`npm audit
+   signatures` or the package's Provenance badge on npmjs.com). Once OIDC
+   Trusted Publishing is confirmed, keep `NPM_TOKEN` unset so no long-lived
+   registry token is needed.

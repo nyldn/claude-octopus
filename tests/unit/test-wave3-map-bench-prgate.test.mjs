@@ -368,7 +368,7 @@ test('OctoBench --stub, --rescore, and --render-svg are deterministic, honest, a
     assert.equal(liveRescored.provenance.mode, 'self-reported-live');
     assert.equal(liveRescored.provenance.reproducible, false);
     assert.equal(liveRescored.provenance.summary_drift_detected, false);
-    const checkedInSvg = fs.readFileSync(path.join(ROOT, 'assets', 'octobench-hero.svg'), 'utf8');
+    const checkedInSvg = fs.readFileSync(path.join(ROOT, 'assets', 'octobench-hero.svg'), 'utf8').replace(/\r\n/g, '\n');
     assert.equal(checkedInSvg, renderHeroSvg(liveRescored));
     assert.ok(checkedInSvg.includes('SELF-REPORTED LIVE RUN (UNVERIFIED)'));
     assert.ok(checkedInSvg.includes('verified_live=false'));

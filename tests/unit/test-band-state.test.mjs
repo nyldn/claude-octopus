@@ -1222,3 +1222,95 @@ test('out-of-order call completions preserve reconcileUsageLog accumulation orde
     assert.deepEqual(warmState.spend, coldState.spend);
     assert.deepEqual(warmState.providers, coldState.providers);
 });
+
+test('consensus_basis preserves sequential-chain vs parallel-independent in JSON, schema, and status band formatting', t => {
+    const home = tmp(t);
+
+    // 1. sequential-chain review artifact: preserved in consensus.basis and rendered distinctly from parallel consensus.
+    const chainDir = tmp(t);
+    write(path.join(chainDir, 'review-latest.json'), {
+        session_id: 'sess-chain',
+        run_id: 'review-chain-1',
+        generated_at: '2026-12-13T11:50:00Z',
+        source: 'review',
+        consensus: {
+            agreeing: 3,
+            total: 3,
+            agreement_ratio: 1,
+            consensus_level: 'confirmed',
+            consensus_score: 0.9,
+            consensus_basis: 'sequential-chain',
+        },
+    });
+    const chainState = collect(chainDir, home, { sessionId: 'sess-chain' });
+    assertValid(chainState);
+    assert.equal(chainState.consensus?.basis, 'sequential-chain');
+    const chainSummary = formatSummary(chainState);
+    assert.match(chainSummary, /\| chain confirmed \(100%\)$/);
+    assert.doesNotMatch(chainSummary, /\| consensus confirmed/);
+
+    // 2. parallel-independent review artifact: preserved in consensus.basis and keeps exact existing display.
+    const parallelDir = tmp(t);
+    write(path.join(parallelDir, 'review-latest.json'), {
+        session_id: 'sess-par',
+        run_id: 'review-par-1',
+        generated_at: '2026-12-13T11:50:00Z',
+        source: 'review',
+        consensus: {
+            agreeing: 3,
+            total: 3,
+            agreement_ratio: 1,
+            consensus_level: 'confirmed',
+            consensus_score: 0.9,
+            consensus_basis: 'parallel-independent',
+        },
+    });
+    const parallelState = collect(parallelDir, home, { sessionId: 'sess-par' });
+    assertValid(parallelState);
+    assert.equal(parallelState.consensus?.basis, 'parallel-independent');
+    const parallelSummary = formatSummary(parallelState);
+    assert.match(parallelSummary, /\| consensus confirmed \(100%\)$/);
+    assert.notEqual(chainSummary, parallelSummary);
+
+    // 3. Older artifact without consensus_basis omits basis and keeps exact existing display.
+    const legacyDir = tmp(t);
+    write(path.join(legacyDir, 'review-latest.json'), {
+        session_id: 'sess-legacy',
+        run_id: 'review-legacy-1',
+        generated_at: '2026-12-13T11:50:00Z',
+        source: 'review',
+        consensus: {
+            agreeing: 3,
+            total: 3,
+            agreement_ratio: 1,
+            consensus_level: 'confirmed',
+            consensus_score: 0.9,
+        },
+    });
+    const legacyState = collect(legacyDir, home, { sessionId: 'sess-legacy' });
+    assertValid(legacyState);
+    assert.equal(Object.hasOwn(legacyState.consensus, 'basis'), false);
+    assert.match(formatSummary(legacyState), /\| consensus confirmed \(100%\)$/);
+
+    // 4. Schema rejects invalid consensus.basis values and unrecognized artifact basis values are omitted safely.
+    assert.ok(
+        validateBandState({ ...chainState, consensus: { ...chainState.consensus, basis: 'invalid-basis' } }, SCHEMA).length > 0,
+    );
+    const badBasisDir = tmp(t);
+    write(path.join(badBasisDir, 'review-latest.json'), {
+        generated_at: '2026-12-13T11:50:00Z',
+        source: 'review',
+        consensus: {
+            agreeing: 2,
+            total: 2,
+            agreement_ratio: 1,
+            consensus_level: 'confirmed',
+            consensus_score: 0.85,
+            consensus_basis: 'unknown-mode',
+        },
+    });
+    const badBasisState = collect(badBasisDir, home);
+    assertValid(badBasisState);
+    assert.equal(Object.hasOwn(badBasisState.consensus, 'basis'), false);
+    assert.match(formatSummary(badBasisState), /\| consensus confirmed \(100%\)$/);
+});

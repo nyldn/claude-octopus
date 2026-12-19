@@ -106,6 +106,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           DRY_RUN: ${{ inputs.dry_run }}
           RELEASE_PRERELEASE: ${{ github.event.release.prerelease }}
+          GH_TOKEN: ${{ github.token }}
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
@@ -114,6 +115,19 @@ jobs:
           is_dry_run="false"
           if [[ "$EVENT_NAME" == "workflow_dispatch" && "$DRY_RUN" == "true" ]]; then
             is_dry_run="true"
+          fi
+
+          release_prerelease="${RELEASE_PRERELEASE:-}"
+          if [[ "$EVENT_NAME" == "workflow_dispatch" && "$is_dry_run" == "false" ]]; then
+            if ! release_prerelease="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${GITHUB_REF_NAME}" --jq '.prerelease')"; then
+              echo "::error::Failed to query GitHub Release metadata for tag '${GITHUB_REF_NAME}' in '${GITHUB_REPOSITORY}' (a published GitHub Release is required for workflow_dispatch recovery)."
+              exit 1
+            fi
+            if [[ "$release_prerelease" != "true" && "$release_prerelease" != "false" ]]; then
+              echo "::error::Unexpected GitHub Release prerelease value for tag '${GITHUB_REF_NAME}': '${release_prerelease}' (expected 'true' or 'false')."
+              exit 1
+            fi
+            echo "Resolved GitHub Release prerelease=${release_prerelease} for tag ${GITHUB_REF_NAME}."
           fi
 
           if [[ -z "${NODE_AUTH_TOKEN:-}" ]]; then
@@ -125,9 +139,12 @@ jobs:
 
           publish_args=(--provenance --access public)
 
-          if [[ "$RELEASE_PRERELEASE" == "true" || "${pkg_version%%+*}" == *-* ]]; then
+          if [[ "$release_prerelease" == "true" || "${pkg_version%%+*}" == *-* ]]; then
             publish_args+=(--tag next)
             echo "Prerelease version or GitHub prerelease detected; publishing under npm dist-tag 'next'."
+          else
+            publish_args+=(--tag latest)
+            echo "Stable release detected; publishing under npm dist-tag 'latest'."
           fi
 
           if [[ "$is_dry_run" == "true" ]]; then

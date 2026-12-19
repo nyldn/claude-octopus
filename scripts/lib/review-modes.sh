@@ -260,18 +260,19 @@ _octo_review_strip_assigned_files_delimiters() {
     printf '%s' "$text"
 }
 
-# Renders a filename unambiguously: plain if free of \n, \t, \r, \;
-# otherwise JSON string encoded so newline-containing filenames never collide
-# with literal \n filenames and never create phantom summary rows or tab splits.
+# Renders a filename unambiguously: plain if free of \n, \t, \r, \, <<<, >>>;
+# otherwise JSON string encoded with < escaped as \u003c and > as \u003e so
+# fence tokens and control characters stay reversible without altering paths
+# or colliding with literal fence markers.
 _octo_review_render_filename() {
     local name="${1-}"
     local nl=$'\n' tab=$'\t' cr=$'\r' bs=$'\\'
     case "$name" in
-        *"$nl"*|*"$tab"*|*"$cr"*|*"$bs"*)
+        *"$nl"*|*"$tab"*|*"$cr"*|*"$bs"*|*"<<<"*|*">>>"*)
             if command -v python3 >/dev/null 2>&1; then
-                python3 -c 'import json, sys; sys.stdout.write(json.dumps(sys.argv[1], ensure_ascii=False))' "$name"
+                python3 -c 'import json, sys; sys.stdout.write(json.dumps(sys.argv[1], ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e"))' "$name"
             elif command -v jq >/dev/null 2>&1; then
-                jq -jn --arg s "$name" '$s | @json'
+                jq -jn --arg s "$name" '$s | @json | gsub("<"; "\\u003c") | gsub(">"; "\\u003e")'
             else
                 local out="$name"
                 out="${out//\\/\\\\}"
@@ -279,6 +280,8 @@ _octo_review_render_filename() {
                 out="${out//$nl/\\n}"
                 out="${out//$tab/\\t}"
                 out="${out//$cr/\\r}"
+                out="${out//</\\u003c}"
+                out="${out//>/\\u003e}"
                 printf '"%s"' "$out"
             fi
             ;;
@@ -302,13 +305,25 @@ _octo_review_diff_inspect_json() {
 import codecs, importlib.util, json, os, re, sys
 
 helper_path = sys.argv[1]
+DIFF_PREFIXES = ("a/", "b/", "c/", "i/", "w/", "o/")
 
 def fallback_git_path(value):
     if value.startswith(b"\"") and value.endswith(b"\""):
         value = codecs.escape_decode(value[1:-1])[0]
     return value.decode("utf-8", "surrogateescape")
 
-def fallback_block_path(block):
+if helper_path and os.path.isfile(helper_path):
+    spec = importlib.util.spec_from_file_location("rdf", helper_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    git_path = mod.git_path
+else:
+    git_path = fallback_git_path
+
+def strip_diff_prefix(path):
+    return path[2:] if path.startswith(DIFF_PREFIXES) else path
+
+def block_path(block):
     header = block.split(b"\n", 1)[0]
     if header.startswith(b"diff --git "):
         header = header[11:]
@@ -319,40 +334,30 @@ def fallback_block_path(block):
         if line.startswith((b"@@", b"GIT binary patch", b"Binary files ")):
             break
         if line.startswith((b"rename to ", b"copy to ")):
-            return fallback_git_path(line.split(b" to ", 1)[1])
+            return git_path(line.split(b" to ", 1)[1])
         if line.startswith(b"--- "):
             original = line[4:].split(b"\t", 1)[0]
         if line.startswith(b"+++ "):
             destination = line[4:].split(b"\t", 1)[0]
     if header[middle:middle + 1] == b" " and header[:middle] == header[middle + 1:]:
-        return fallback_git_path(header[:middle])
+        return git_path(header[:middle])
     value = original if destination == b"/dev/null" else destination
     if value:
-        path = fallback_git_path(value)
-        return path[2:] if path.startswith(("a/", "b/")) else None
+        path = git_path(value)
+        return path[2:] if path.startswith(DIFF_PREFIXES) else None
     quoted = re.fullmatch(rb"(\"(?:\\.|[^\"\\])*\") (.+)", header)
     if quoted:
-        left, right = (fallback_git_path(v) for v in quoted.groups())
-        return right[2:] if left.startswith("a/") and right.startswith("b/") else None
+        left, right = (git_path(v) for v in quoted.groups())
+        return right[2:] if left.startswith(DIFF_PREFIXES) and right.startswith(DIFF_PREFIXES) else None
     candidates = []
-    for sep in re.finditer(rb" (?=b/|\")", header):
-        left = fallback_git_path(header[:sep.start()])
-        right = fallback_git_path(header[sep.end():])
-        if left.startswith("a/") and right.startswith("b/"):
+    for sep in re.finditer(rb" (?=(?:[abciwo]/|\"))", header):
+        left = git_path(header[:sep.start()])
+        right = git_path(header[sep.end():])
+        if left.startswith(DIFF_PREFIXES) and right.startswith(DIFF_PREFIXES):
             if left[2:] == right[2:]:
                 return right[2:]
             candidates.append(right[2:])
     return candidates[0] if len(candidates) == 1 else None
-
-if helper_path and os.path.isfile(helper_path):
-    spec = importlib.util.spec_from_file_location("rdf", helper_path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    git_path = mod.git_path
-    block_path = mod.block_path
-else:
-    git_path = fallback_git_path
-    block_path = fallback_block_path
 
 data = sys.stdin.buffer.read()
 order = []
@@ -381,15 +386,24 @@ for blk in blocks:
         for sub in subblocks:
             if not sub:
                 continue
-            p = None
+            orig = dest = None
             for ln in sub.splitlines():
-                if ln.startswith(b"+++ "):
-                    cand = git_path(ln[4:].split(b"\t", 1)[0])
-                    if cand.startswith("b/"):
-                        cand = cand[2:]
-                    if cand and cand != "/dev/null":
-                        p = cand
-                        break
+                if ln.startswith(b"@@"):
+                    break
+                if orig is None and ln.startswith(b"--- "):
+                    orig = git_path(ln[4:].split(b"\t", 1)[0])
+                elif dest is None and ln.startswith(b"+++ "):
+                    dest = git_path(ln[4:].split(b"\t", 1)[0])
+                    break
+            if dest == "/dev/null":
+                cand = orig
+            elif dest:
+                cand = dest
+            else:
+                cand = None
+            if not cand or cand == "/dev/null":
+                continue
+            p = strip_diff_prefix(cand)
             if not p:
                 continue
             diff_bin = bool(re.search(rb"(?m)^(?:Binary files .* differ|GIT binary patch)\r?$", sub))
@@ -425,8 +439,9 @@ sys.stdout.write("\n")
                 }
                 return out
             }
-            function strip_ab(p) {
-                if (substr(p, 1, 2) == "a/" || substr(p, 1, 2) == "b/") return substr(p, 3)
+            function strip_prefix(p,    pfx) {
+                pfx = substr(p, 1, 2)
+                if (pfx == "a/" || pfx == "b/" || pfx == "c/" || pfx == "i/" || pfx == "w/" || pfx == "o/") return substr(p, 3)
                 return p
             }
             function unquote_git(s,    inner, out, i, c, n) {
@@ -453,6 +468,10 @@ sys.stdout.write("\n")
             }
             function flush_block(    p) {
                 if (!in_block) return
+                if (!is_git_block && blk_dst == "") {
+                    in_block = 0; is_git_block = 0; in_hunk = 0; blk_hdr = ""; blk_src = ""; blk_dst = ""; blk_rename = ""; blk_bin = 0; blk_bytes = 0
+                    return
+                }
                 p = blk_rename != "" ? blk_rename : (blk_dst != "" && blk_dst != "/dev/null" ? blk_dst : (blk_src != "" && blk_src != "/dev/null" ? blk_src : blk_hdr))
                 if (p != "" && p != "/dev/null") {
                     if (!(p in seen)) {
@@ -467,42 +486,55 @@ sys.stdout.write("\n")
                         sizes[p] += blk_bytes
                     }
                 }
-                in_block = 0; blk_hdr = ""; blk_src = ""; blk_dst = ""; blk_rename = ""; blk_bin = 0; blk_bytes = 0
+                in_block = 0; is_git_block = 0; in_hunk = 0; blk_hdr = ""; blk_src = ""; blk_dst = ""; blk_rename = ""; blk_bin = 0; blk_bytes = 0
             }
             /^diff --git / {
                 flush_block()
                 in_block = 1
+                is_git_block = 1
+                in_hunk = 0
                 blk_bytes = length($0) + 1
                 line = $0
                 sub(/\r$/, "", line)
                 sub(/^diff --git /, "", line)
-                if (match(line, / b\//)) {
-                    blk_hdr = unquote_git(substr(line, RSTART + 3))
+                mid = int(length(line) / 2)
+                if (length(line) % 2 == 1 && substr(line, mid + 1, 1) == " " && substr(line, 1, mid) == substr(line, mid + 2)) {
+                    blk_hdr = unquote_git(substr(line, 1, mid))
+                } else if (match(line, / "[abciwo]\//)) {
+                    blk_hdr = strip_prefix(unquote_git(substr(line, RSTART + 1)))
+                } else if (match(line, / [abciwo]\//)) {
+                    blk_hdr = strip_prefix(unquote_git(substr(line, RSTART + 1)))
                 }
                 next
             }
-            /^--- / && !in_block {
+            /^--- / && (!in_block || (!is_git_block && blk_dst != "")) {
                 flush_block()
                 in_block = 1
+                is_git_block = 0
+                in_hunk = 0
                 blk_bytes = length($0) + 1
                 line = substr($0, 5); sub(/\t.*/, "", line); sub(/\r$/, "", line)
-                blk_src = strip_ab(unquote_git(line))
+                blk_src = strip_prefix(unquote_git(line))
                 next
             }
             in_block {
                 blk_bytes += length($0) + 1
                 line = $0; sub(/\r$/, "", line)
-                if (line ~ /^Binary files .* differ$/ || line ~ /^GIT binary patch$/) {
+                if (line ~ /^@@/) {
+                    in_hunk = 1
+                } else if (line ~ /^Binary files .* differ$/ || line ~ /^GIT binary patch$/) {
                     blk_bin = 1
-                } else if (line ~ /^rename to / || line ~ /^copy to /) {
-                    sub(/^(rename|copy) to /, "", line)
-                    blk_rename = unquote_git(line)
-                } else if (line ~ /^--- /) {
-                    sub(/^--- /, "", line); sub(/\t.*/, "", line)
-                    blk_src = strip_ab(unquote_git(line))
-                } else if (line ~ /^\+\+\+ /) {
-                    sub(/^\+\+\+ /, "", line); sub(/\t.*/, "", line)
-                    blk_dst = strip_ab(unquote_git(line))
+                } else if (!in_hunk) {
+                    if (line ~ /^rename to / || line ~ /^copy to /) {
+                        sub(/^(rename|copy) to /, "", line)
+                        blk_rename = unquote_git(line)
+                    } else if (line ~ /^--- / && blk_src == "") {
+                        sub(/^--- /, "", line); sub(/\t.*/, "", line)
+                        blk_src = strip_prefix(unquote_git(line))
+                    } else if (line ~ /^\+\+\+ / && blk_dst == "") {
+                        sub(/^\+\+\+ /, "", line); sub(/\t.*/, "", line)
+                        blk_dst = strip_prefix(unquote_git(line))
+                    }
                 }
             }
             END {
@@ -531,16 +563,30 @@ for item in json.load(sys.stdin):
 '
         return 0
     fi
+    if command -v jq >/dev/null 2>&1; then
+        _octo_review_diff_inspect_json "$diff_text" "$base_dir" | jq -r '.[] | select(.binary | not) | .path'
+        return 0
+    fi
     printf '%s\n' "$diff_text" | LC_ALL=C awk '
-        /^\+\+\+ b\// {
-            sub(/\t.*/, "")
-            p = substr($0, 7)
+        function strip_pfx(p,    pfx) {
+            pfx = substr(p, 1, 2)
+            if (pfx == "a/" || pfx == "b/" || pfx == "c/" || pfx == "i/" || pfx == "w/" || pfx == "o/") return substr(p, 3)
+            return p
+        }
+        /^--- / {
+            line = substr($0, 5); sub(/\t.*/, "", line); sub(/\r$/, "", line)
+            last_src = strip_pfx(line)
+            next
+        }
+        /^\+\+\+ / {
+            line = substr($0, 5); sub(/\t.*/, "", line); sub(/\r$/, "", line)
+            p = (line == "/dev/null") ? last_src : strip_pfx(line)
             if (p != "" && p != "/dev/null" && !seen[p]++) print p
             next
         }
-        /^diff --git a\/.* b\// {
-            line = $0
-            sub(/^diff --git a\/.* b\//, "", line)
+        /^diff --git [abciwo]\/.* [abciwo]\// {
+            line = $0; sub(/\r$/, "", line)
+            sub(/^diff --git [abciwo]\/.* [abciwo]\//, "", line)
             if (line != "" && line != "/dev/null" && !seen[line]++) print line
         }
     '
@@ -887,6 +933,7 @@ octo_review_modes_init_from_profile() {
     shift || true
 
     local args=()
+    local has_divide="false" has_chain="false" has_challenge="false"
     local p_divide="" p_chain="" p_challenge="" p_order=""
     if command -v jq >/dev/null 2>&1 && [[ -n "$profile_json" ]]; then
         local _type_err=""
@@ -918,19 +965,24 @@ octo_review_modes_init_from_profile() {
             octo_review_modes_reset
             return 2
         fi
+        has_divide="$(printf '%s' "$profile_json" | jq -r 'if (type == "object" and has("divide")) then "true" else "false" end' 2>/dev/null || echo false)"
+        has_chain="$(printf '%s' "$profile_json" | jq -r 'if (type == "object" and has("chain")) then "true" else "false" end' 2>/dev/null || echo false)"
+        has_challenge="$(printf '%s' "$profile_json" | jq -r 'if (type == "object" and (has("chainChallenge") or has("chain_challenge"))) then "true" else "false" end' 2>/dev/null || echo false)"
         p_divide="$(printf '%s' "$profile_json" | jq -r '.divide // empty' 2>/dev/null || true)"
-        p_chain="$(printf '%s' "$profile_json" | jq -r 'if .chain == true then "true" else "" end' 2>/dev/null || true)"
-        p_challenge="$(printf '%s' "$profile_json" | jq -r 'if (.chainChallenge == true or .chain_challenge == true) then "true" else "" end' 2>/dev/null || true)"
+        p_chain="$(printf '%s' "$profile_json" | jq -r 'if .chain == true then "true" elif .chain == false then "false" else "" end' 2>/dev/null || true)"
+        p_challenge="$(printf '%s' "$profile_json" | jq -r 'if (.chainChallenge == true or .chain_challenge == true) then "true" elif (has("chainChallenge") or has("chain_challenge")) then "false" else "" end' 2>/dev/null || true)"
         p_order="$(printf '%s' "$profile_json" | jq -r '(.chainOrder // .chain_order // empty) | if type=="array" then join(",") else tostring end' 2>/dev/null || true)"
     fi
 
-    [[ -z "$p_divide" && -n "${OCTOPUS_REVIEW_DIVIDE:-}" ]] && p_divide="$OCTOPUS_REVIEW_DIVIDE"
-    if [[ -z "$p_chain" ]]; then
+    if [[ "$has_divide" != "true" && -z "$p_divide" && -n "${OCTOPUS_REVIEW_DIVIDE:-}" ]]; then
+        p_divide="$OCTOPUS_REVIEW_DIVIDE"
+    fi
+    if [[ "$has_chain" != "true" ]]; then
         case "${OCTOPUS_REVIEW_CHAIN:-}" in
             1|true|TRUE|yes|YES) p_chain="true" ;;
         esac
     fi
-    if [[ -z "$p_challenge" ]]; then
+    if [[ "$has_challenge" != "true" ]]; then
         case "${OCTOPUS_REVIEW_CHAIN_CHALLENGE:-}" in
             1|true|TRUE|yes|YES) p_challenge="true" ;;
         esac
@@ -946,11 +998,25 @@ octo_review_modes_init_from_profile() {
     fi
 
     if [[ "${#args[@]}" -gt 0 ]]; then
-        octo_review_modes_parse "${args[@]}"
+        octo_review_modes_parse "${args[@]}" || return $?
     else
         octo_review_modes_reset
-        return 0
     fi
+
+    if [[ "${#OCTO_REVIEW_MODES_REST[@]}" -gt 0 ]]; then
+        local _leftover
+        for _leftover in "${OCTO_REVIEW_MODES_REST[@]}"; do
+            case "$_leftover" in
+                ""|--dry-run|-n) continue ;;
+                *)
+                    printf 'octo_review_modes_init_from_profile: Unknown review argument: %s\n' "$_leftover" >&2
+                    octo_review_modes_reset
+                    return 2
+                    ;;
+            esac
+        done
+    fi
+    return 0
 }
 
 octo_review_modes_is_chain() {
@@ -980,14 +1046,15 @@ octo_review_divide_files() {
 
 # Usage: octo_review_divide_files_prompt <provider> <files_us_or_lines>
 # Splits on Unit Separator (\x1f) or newline — NEVER on commas!
-# Fences assigned file list inside <<<ASSIGNED_FILES>>>...<<<END_ASSIGNED_FILES>>>.
+# Fences assigned file list inside <<<ASSIGNED_FILES>>>...<<<END_ASSIGNED_FILES>>>
+# and reversibly JSON-encodes any path containing fence tokens or control chars.
 octo_review_divide_files_prompt() {
     local provider="${1-}"
     local files_raw="${2-}"
     [[ -n "$files_raw" ]] || return 0
 
     local us=$'\x1f'
-    local body="" item sanitized rendered
+    local body="" item rendered
     local rest="$files_raw"
     if [[ "$rest" == *"$us"* ]]; then
         while [[ -n "$rest" ]]; do
@@ -996,8 +1063,7 @@ octo_review_divide_files_prompt() {
                 *)       item="$rest"; rest="" ;;
             esac
             [[ -n "$item" ]] || continue
-            sanitized="$(_octo_review_strip_assigned_files_delimiters "$item")"
-            rendered="$(_octo_review_render_filename "$sanitized")"
+            rendered="$(_octo_review_render_filename "$item")"
             body="${body:+$body$'\n'}- ${rendered}"
         done
     else
@@ -1005,14 +1071,12 @@ octo_review_divide_files_prompt() {
         while IFS= read -r item; do
             item="${item%"$cr"}"
             [[ -n "$item" ]] || continue
-            sanitized="$(_octo_review_strip_assigned_files_delimiters "$item")"
-            rendered="$(_octo_review_render_filename "$sanitized")"
+            rendered="$(_octo_review_render_filename "$item")"
             body="${body:+$body$'\n'}- ${rendered}"
         done <<EOF
 $rest
 EOF
     fi
-    body="$(_octo_review_strip_assigned_files_delimiters "$body")"
     [[ -n "$body" ]] || return 0
 
     printf 'DIVIDE MODE (files) — Assigned scope for %s:\n' "$provider"
@@ -1034,15 +1098,14 @@ files = json.load(sys.stdin)
 out = []
 for f in files:
     s = str(f)
-    if any(ch in s for ch in ("\n", "\t", "\r", "\\")):
-        s = json.dumps(s, ensure_ascii=False)
+    if any(ch in s for ch in ("\n", "\t", "\r", "\\")) or "<<<" in s or ">>>" in s:
+        s = json.dumps(s, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e")
     out.append("- " + s)
 sys.stdout.write("\n".join(out))
 ' 2>/dev/null || true)"
     elif command -v jq >/dev/null 2>&1; then
-        body="$(printf '%s' "$files_json" | jq -r '.[] | "- " + (if test("[\n\t\r\\\\]") then @json else . end)' 2>/dev/null || true)"
+        body="$(printf '%s' "$files_json" | jq -r '.[] | "- " + (if test("[\n\t\r\\\\]|<<<|>>>") then (@json | gsub("<"; "\\u003c") | gsub(">"; "\\u003e")) else . end)' 2>/dev/null || true)"
     fi
-    body="$(_octo_review_strip_assigned_files_delimiters "$body")"
     [[ -n "$body" ]] || return 0
 
     printf 'DIVIDE MODE (files) — Assigned scope for %s:\n' "$provider"
@@ -1252,8 +1315,9 @@ EOF
 # Usage: octo_review_chain_order <available_providers_csv> [override_order_csv]
 # Orders ALL available entries by preferred order (override -> --chain-order ->
 # OCTOPUS_REVIEW_CHAIN_ORDER -> claude,codex,agy), adding EVERY matching entry
-# (never deduplicating!) and appending all remaining entries in input order
-# (never dropping providers not in chainOrder!).
+# (never deduplicating!), reserving seats that have an exact match to a later
+# explicit entry in chainOrder before family matching, and appending all
+# remaining entries in input order (never dropping providers not in chainOrder!).
 octo_review_chain_order() {
     local available_csv="${1-}"
     local override_csv="${2-}"
@@ -1276,12 +1340,22 @@ EOF
         return 0
     fi
 
+    local desired_list=() desired_lower=()
+    while IFS= read -r item; do
+        if [[ -n "$item" ]]; then
+            desired_list+=("$item")
+            desired_lower+=("$(_octo_review_modes_lower "$item")")
+        fi
+    done <<EOF
+$(_octo_review_modes_split_csv_unique "$desired_csv")
+EOF
+
     local result=""
     local used=","
-    local want want_lower want_canon a a_lower a_canon idx
-    while IFS= read -r want; do
-        [[ -n "$want" ]] || continue
-        want_lower="$(_octo_review_modes_lower "$want")"
+    local want_idx=0 want want_lower want_canon a a_lower a_canon idx later_idx reserved
+    while [[ "$want_idx" -lt "${#desired_list[@]}" ]]; do
+        want="${desired_list[$want_idx]}"
+        want_lower="${desired_lower[$want_idx]}"
         want_canon="$(_octo_review_modes_canonical_provider "$want")"
 
         # Exact case-insensitive matches first (all matching entries in order)
@@ -1299,23 +1373,34 @@ EOF
             idx=$((idx + 1))
         done
 
-        # Canonical family matches next (e.g. claude -> claude-sonnet, agy -> gemini)
+        # Canonical family matches next (skipping entries reserved by a later explicit token)
         idx=0
         while [[ "$idx" -lt "${#avail_list[@]}" ]]; do
             case "$used" in
                 *",$idx,"*) idx=$((idx + 1)); continue ;;
             esac
             a="${avail_list[$idx]}"
+            a_lower="$(_octo_review_modes_lower "$a")"
             a_canon="$(_octo_review_modes_canonical_provider "$a")"
             if [[ "$a_canon" == "$want_canon" ]]; then
-                used="${used}${idx},"
-                result="${result:+${result},}${a}"
+                reserved="false"
+                later_idx=$((want_idx + 1))
+                while [[ "$later_idx" -lt "${#desired_lower[@]}" ]]; do
+                    if [[ "${desired_lower[$later_idx]}" == "$a_lower" ]]; then
+                        reserved="true"
+                        break
+                    fi
+                    later_idx=$((later_idx + 1))
+                done
+                if [[ "$reserved" == "false" ]]; then
+                    used="${used}${idx},"
+                    result="${result:+${result},}${a}"
+                fi
             fi
             idx=$((idx + 1))
         done
-    done <<EOF
-$(_octo_review_modes_split_csv_unique "$desired_csv")
-EOF
+        want_idx=$((want_idx + 1))
+    done
 
     # Append ALL remaining entries deterministically in input order (zero drops!)
     idx=0
@@ -1334,6 +1419,7 @@ EOF
 }
 
 # Orders resolved seat indices (0..N-1) by chainOrder without deduplicating or dropping seats.
+# Reserves seats with an exact match to a later explicit chainOrder token before family matching.
 _octo_review_chain_order_seat_indices() {
     local override_csv="${1-}"
     local total="${#OCTO_REVIEW_SEAT_AGENTS[@]}"
@@ -1344,11 +1430,21 @@ _octo_review_chain_order_seat_indices() {
     [[ -z "$desired_csv" ]] && desired_csv="${OCTOPUS_REVIEW_CHAIN_ORDER:-}"
     [[ -z "$desired_csv" ]] && desired_csv="claude,codex,agy"
 
+    local desired_list=() desired_lower=() item
+    while IFS= read -r item; do
+        if [[ -n "$item" ]]; then
+            desired_list+=("$item")
+            desired_lower+=("$(_octo_review_modes_lower "$item")")
+        fi
+    done <<EOF
+$(_octo_review_modes_split_csv_unique "$desired_csv")
+EOF
+
     local used=","
-    local want want_lower want_canon idx a a_lower a_canon
-    while IFS= read -r want; do
-        [[ -n "$want" ]] || continue
-        want_lower="$(_octo_review_modes_lower "$want")"
+    local want_idx=0 want want_lower want_canon idx a a_lower a_canon later_idx reserved
+    while [[ "$want_idx" -lt "${#desired_list[@]}" ]]; do
+        want="${desired_list[$want_idx]}"
+        want_lower="${desired_lower[$want_idx]}"
         want_canon="$(_octo_review_modes_canonical_provider "$want")"
 
         idx=0
@@ -1371,16 +1467,27 @@ _octo_review_chain_order_seat_indices() {
                 *",$idx,"*) idx=$((idx + 1)); continue ;;
             esac
             a="${OCTO_REVIEW_SEAT_AGENTS[$idx]}"
+            a_lower="$(_octo_review_modes_lower "$a")"
             a_canon="$(_octo_review_modes_canonical_provider "$a")"
             if [[ "$a_canon" == "$want_canon" ]]; then
-                used="${used}${idx},"
-                printf '%d\n' "$idx"
+                reserved="false"
+                later_idx=$((want_idx + 1))
+                while [[ "$later_idx" -lt "${#desired_lower[@]}" ]]; do
+                    if [[ "${desired_lower[$later_idx]}" == "$a_lower" ]]; then
+                        reserved="true"
+                        break
+                    fi
+                    later_idx=$((later_idx + 1))
+                done
+                if [[ "$reserved" == "false" ]]; then
+                    used="${used}${idx},"
+                    printf '%d\n' "$idx"
+                fi
             fi
             idx=$((idx + 1))
         done
-    done <<EOF
-$(_octo_review_modes_split_csv_unique "$desired_csv")
-EOF
+        want_idx=$((want_idx + 1))
+    done
 
     idx=0
     while [[ "$idx" -lt "$total" ]]; do
@@ -1393,6 +1500,145 @@ EOF
         esac
         idx=$((idx + 1))
     done
+}
+
+# Packs prior_stage_headers[] and prior_stage_texts[] into a bounded handoff
+# using latest-stage-first budget allocation (reverse-recency order), emitting
+# an explicit omission note for any earlier stages that did not fit.
+# Populates:
+#   _OCTO_CHAIN_HANDOFF_TEXT
+#   _OCTO_CHAIN_HANDOFF_INCLUDED_TEXTS=()
+#   _OCTO_CHAIN_HANDOFF_OMITTED_TEXTS=()
+_octo_review_chain_pack_handoff() {
+    local max_chars="${1:-8000}"
+    _OCTO_CHAIN_HANDOFF_TEXT=""
+    _OCTO_CHAIN_HANDOFF_INCLUDED_TEXTS=()
+    _OCTO_CHAIN_HANDOFF_OMITTED_TEXTS=()
+
+    local count="${#prior_stage_headers[@]}"
+    [[ "$count" -gt 0 ]] || return 0
+
+    local nl=$'\n'
+    local blocks=() bodies=()
+    local i=0 body
+    while [[ "$i" -lt "$count" ]]; do
+        body="$(_octo_review_strip_chain_delimiters "${prior_stage_texts[$i]}")"
+        body="$(printf '%s' "$body" | LC_ALL=C awk '
+            /^[[:space:]]*$/ { blank++; if (blank <= 1) print ""; next }
+            { blank = 0; print }
+        ')"
+        bodies+=("$body")
+        blocks+=("[${prior_stage_headers[$i]}]${nl}${body}")
+        i=$((i + 1))
+    done
+
+    local full=""
+    i=0
+    while [[ "$i" -lt "$count" ]]; do
+        full="${full:+${full}${nl}${nl}}${blocks[$i]}"
+        i=$((i + 1))
+    done
+    if [[ "${#full}" -le "$max_chars" ]]; then
+        _OCTO_CHAIN_HANDOFF_TEXT="$(_octo_review_strip_chain_delimiters "$full")"
+        i=0
+        while [[ "$i" -lt "$count" ]]; do
+            _OCTO_CHAIN_HANDOFF_INCLUDED_TEXTS+=("${bodies[$i]}")
+            i=$((i + 1))
+        done
+        return 0
+    fi
+
+    local trunc_marker="...[truncated]"
+    if [[ "$count" -eq 1 ]]; then
+        local keep=$((max_chars - ${#trunc_marker}))
+        [[ "$keep" -lt 0 ]] && keep=0
+        local clipped="${blocks[0]:0:$keep}${trunc_marker}"
+        _OCTO_CHAIN_HANDOFF_TEXT="$(_octo_review_strip_chain_delimiters "$clipped")"
+        local hdr_prefix="[${prior_stage_headers[0]}]${nl}"
+        local clipped_body="${clipped#"$hdr_prefix"}"
+        _OCTO_CHAIN_HANDOFF_INCLUDED_TEXTS+=("$clipped_body")
+        return 0
+    fi
+
+    local latest=$((count - 1))
+    local omitted_labels="" j=0
+    while [[ "$j" -lt "$latest" ]]; do
+        omitted_labels="${omitted_labels:+${omitted_labels}, }${prior_stage_headers[$j]}"
+        j=$((j + 1))
+    done
+    local note="[Omitted earlier stages due to char cap: ${omitted_labels}]"
+    local prefix="${note}${nl}${nl}"
+
+    if [[ $(( ${#prefix} + ${#blocks[$latest]} )) -le "$max_chars" ]]; then
+        local tail="${blocks[$latest]}"
+        local first_included="$latest"
+        i=$((latest - 1))
+        while [[ "$i" -ge 0 ]]; do
+            local rem_note="" rem_prefix=""
+            if [[ "$i" -gt 0 ]]; then
+                local rem_labels=""
+                j=0
+                while [[ "$j" -lt "$i" ]]; do
+                    rem_labels="${rem_labels:+${rem_labels}, }${prior_stage_headers[$j]}"
+                    j=$((j + 1))
+                done
+                rem_note="[Omitted earlier stages due to char cap: ${rem_labels}]"
+                rem_prefix="${rem_note}${nl}${nl}"
+            fi
+            local cand="${rem_prefix}${blocks[$i]}${nl}${nl}${tail}"
+            if [[ "${#cand}" -le "$max_chars" ]]; then
+                tail="${blocks[$i]}${nl}${nl}${tail}"
+                first_included="$i"
+                note="$rem_note"
+                prefix="$rem_prefix"
+            else
+                break
+            fi
+            i=$((i - 1))
+        done
+        _OCTO_CHAIN_HANDOFF_TEXT="$(_octo_review_strip_chain_delimiters "${prefix}${tail}")"
+        i=0
+        while [[ "$i" -lt "$first_included" ]]; do
+            _OCTO_CHAIN_HANDOFF_OMITTED_TEXTS+=("${bodies[$i]}")
+            i=$((i + 1))
+        done
+        i="$first_included"
+        while [[ "$i" -lt "$count" ]]; do
+            _OCTO_CHAIN_HANDOFF_INCLUDED_TEXTS+=("${bodies[$i]}")
+            i=$((i + 1))
+        done
+        return 0
+    fi
+
+    local min_latest=$((max_chars / 2))
+    [[ "$min_latest" -lt 32 ]] && min_latest=32
+    local max_note=$((max_chars - min_latest - 2))
+    [[ "$max_note" -lt 0 ]] && max_note=0
+    if [[ "${#note}" -gt "$max_note" ]]; then
+        if [[ "$max_note" -ge 20 ]]; then
+            note="${note:0:$((max_note - 4))}...]"
+        else
+            note=""
+        fi
+    fi
+    prefix="${note:+${note}${nl}${nl}}"
+    local avail=$((max_chars - ${#prefix}))
+    local latest_blk="${blocks[$latest]}"
+    if [[ "${#latest_blk}" -gt "$avail" ]]; then
+        local keep=$((avail - ${#trunc_marker}))
+        [[ "$keep" -lt 0 ]] && keep=0
+        latest_blk="${latest_blk:0:$keep}${trunc_marker}"
+    fi
+    _OCTO_CHAIN_HANDOFF_TEXT="$(_octo_review_strip_chain_delimiters "${prefix}${latest_blk}")"
+    i=0
+    while [[ "$i" -lt "$latest" ]]; do
+        _OCTO_CHAIN_HANDOFF_OMITTED_TEXTS+=("${bodies[$i]}")
+        i=$((i + 1))
+    done
+    local hdr_prefix="[${prior_stage_headers[$latest]}]${nl}"
+    local clipped_body="${latest_blk#"$hdr_prefix"}"
+    _OCTO_CHAIN_HANDOFF_INCLUDED_TEXTS+=("$clipped_body")
+    return 0
 }
 
 # Usage: octo_review_chain_build_prompt <base_prompt> <step_index> <provider> [prior_provider] [prior_findings] [challenge_mode]
@@ -1433,11 +1679,40 @@ octo_review_chain_build_prompt() {
         { blank = 0; print }
     ')"
 
-    local trunc_marker="...[truncated]"
     if [[ "${#sanitized}" -gt "$max_chars" ]]; then
-        local keep=$((max_chars - ${#trunc_marker}))
-        [[ "$keep" -lt 0 ]] && keep=0
-        sanitized="${sanitized:0:$keep}${trunc_marker}"
+        # Split multi-stage handoffs into [Stage N - ...] blocks and pack latest-stage-first
+        local prior_stage_headers=() prior_stage_texts=()
+        local _cur_hdr="" _cur_body="" _line _nl=$'\n' _cr=$'\r'
+        while IFS= read -r _line; do
+            _line="${_line%"$_cr"}"
+            if [[ "$_line" =~ ^\[Stage\ [0-9]+\ -\ .+\]$ ]]; then
+                if [[ -n "$_cur_hdr" ]]; then
+                    prior_stage_headers+=("$_cur_hdr")
+                    prior_stage_texts+=("$_cur_body")
+                fi
+                _cur_hdr="${_line#\[}"
+                _cur_hdr="${_cur_hdr%\]}"
+                _cur_body=""
+            elif [[ -n "$_cur_hdr" ]]; then
+                _cur_body="${_cur_body:+${_cur_body}${_nl}}${_line}"
+            fi
+        done <<EOF
+$sanitized
+EOF
+        if [[ -n "$_cur_hdr" ]]; then
+            prior_stage_headers+=("$_cur_hdr")
+            prior_stage_texts+=("$_cur_body")
+        fi
+
+        if [[ "${#prior_stage_headers[@]}" -ge 2 ]]; then
+            _octo_review_chain_pack_handoff "$max_chars"
+            sanitized="$_OCTO_CHAIN_HANDOFF_TEXT"
+        else
+            local trunc_marker="...[truncated]"
+            local keep=$((max_chars - ${#trunc_marker}))
+            [[ "$keep" -lt 0 ]] && keep=0
+            sanitized="${sanitized:0:$keep}${trunc_marker}"
+        fi
     fi
 
     # 3. Re-run fixed-point strip after truncation for defense in depth
@@ -1461,8 +1736,12 @@ octo_review_chain_build_prompt() {
     printf '%s\n' "$base_prompt"
 }
 
-# Returns 0 if a chain stage output actually contains findings (JSON .findings | length > 0
-# or non-empty non-trivial findings text); returns 1 when empty or {"findings": []}.
+# Returns 0 ONLY if output_text contains parseable findings:
+#   - Structured JSON with .findings | length > 0, .issues | length > 0, or a non-empty
+#     finding array, OR
+#   - Explicit structured finding lines (e.g. SEVERITY: ..., - [CRITICAL|HIGH|MEDIUM|LOW] ...,
+#     CRITICAL:/HIGH:/MEDIUM:/LOW:/NORMAL:/NIT: ..., Finding ...: ...).
+# Arbitrary prose (e.g. "Verify the return value before using it.") returns 1.
 _octo_review_chain_output_has_findings() {
     local output_text="${1-}"
     local trimmed
@@ -1477,6 +1756,23 @@ text = sys.stdin.read().strip()
 if not text:
     sys.exit(1)
 
+FINDING_KEYS = {"file", "title", "severity", "detail", "message", "description", "id", "finding_id", "line"}
+
+def json_has_findings(obj):
+    if isinstance(obj, dict):
+        for key in ("findings", "issues"):
+            val = obj.get(key)
+            if isinstance(val, list):
+                return any(
+                    (isinstance(item, dict) and len(item) > 0) or
+                    (isinstance(item, str) and bool(item.strip()))
+                    for item in val
+                )
+        return False
+    if isinstance(obj, list):
+        return any(isinstance(item, dict) and bool(FINDING_KEYS.intersection(item.keys())) for item in obj)
+    return False
+
 m = re.fullmatch(r"\x60\x60\x60[a-zA-Z0-9_-]*\s*\n(.*?)\n\x60\x60\x60", text, flags=re.S)
 candidate = m.group(1).strip() if m else text
 
@@ -1486,25 +1782,29 @@ except Exception:
     obj = None
 
 if obj is not None:
-    if isinstance(obj, dict):
-        if isinstance(obj.get("findings"), list):
-            sys.exit(0 if len(obj["findings"]) > 0 else 1)
-        if isinstance(obj.get("issues"), list):
-            sys.exit(0 if len(obj["issues"]) > 0 else 1)
-        if not obj:
-            sys.exit(1)
-        meta_keys = {"verdict", "disposition", "chain_verdict", "status", "summary", "notes"}
-        if set(obj.keys()).issubset(meta_keys):
-            sys.exit(1)
-        sys.exit(0)
-    if isinstance(obj, list):
-        sys.exit(0 if len(obj) > 0 else 1)
-    sys.exit(1)
+    sys.exit(0 if json_has_findings(obj) else 1)
 
-norm = re.sub(r"[.!?\s]+$", "", text.lower()).strip()
-if norm in ("", "none", "no findings", "no issues", "no issues found", "lgtm", "clean", "ok", "[]", "{}"):
-    sys.exit(1)
-sys.exit(0)
+# Check embedded fenced JSON blocks if present
+for fm in re.finditer(r"\x60\x60\x60(?:json)?\s*\n(.*?)\n\x60\x60\x60", text, flags=re.S | re.I):
+    try:
+        fobj = json.loads(fm.group(1).strip())
+    except Exception:
+        continue
+    if json_has_findings(fobj):
+        sys.exit(0)
+
+# Strict structured finding line patterns (never arbitrary prose)
+STRUCTURED_PATTERNS = (
+    re.compile(r"^[ \t]*(?:[-*][ \t]*)?\[(?:CRITICAL|HIGH|MEDIUM|LOW|NORMAL|NIT|PRE-EXISTING|BLOCKER|MAJOR|MINOR|WARNING|ERROR)\][ \t]*(?:[:|-][ \t]*)?\S", re.I),
+    re.compile(r"^[ \t]*(?:[-*][ \t]*)?(?:CRITICAL|HIGH|MEDIUM|LOW|NORMAL|NIT|PRE-EXISTING|BLOCKER|MAJOR|MINOR)[ \t]*:[ \t]*\S", re.I),
+    re.compile(r"^[ \t]*(?:[-*][ \t]*)?SEVERITY[ \t]*:[ \t]*(?:CRITICAL|HIGH|MEDIUM|LOW|NORMAL|NIT|PRE-EXISTING|BLOCKER|MAJOR|MINOR)\b", re.I),
+    re.compile(r"^[ \t]*(?:[-*][ \t]*)?FINDING(?:[ \t]+#?[0-9A-Za-z_-]+)?[ \t]*:[ \t]*\S", re.I),
+)
+for line in text.splitlines():
+    if any(pat.match(line) for pat in STRUCTURED_PATTERNS):
+        sys.exit(0)
+
+sys.exit(1)
 '
         return $?
     fi
@@ -1515,9 +1815,9 @@ sys.exit(0)
             if type == "object" then
                 if (.findings | type) == "array" then (if (.findings | length) > 0 then "yes" else "no" end)
                 elif (.issues | type) == "array" then (if (.issues | length) > 0 then "yes" else "no" end)
-                elif (keys | length) == 0 then "no"
-                else "yes" end
-            elif type == "array" then (if length > 0 then "yes" else "no" end)
+                else "no" end
+            elif type == "array" then
+                (if ([.[] | select(type == "object" and (has("file") or has("title") or has("severity") or has("detail") or has("message") or has("id")))] | length) > 0 then "yes" else "no" end)
             else "no" end
         ' 2>/dev/null || true)"
         if [[ "$jq_has" == "yes" ]]; then
@@ -1527,17 +1827,193 @@ sys.exit(0)
         fi
     fi
 
-    local low
-    low="$(_octo_review_modes_lower "$trimmed")"
-    case "$low" in
-        ""|"none"|"none."|"no findings"|"no findings."|"no issues"|"no issues."|"no issues found"|"no issues found."|"lgtm"|"lgtm."|"clean"|"ok"|"[]"|"{"*"}" )
-            if [[ "$low" == "{"*"}" && "$low" != *'"findings":[]'* && "$low" != *'"findings": []'* && "$low" != "{}" ]]; then
-                return 0
-            fi
-            return 1
-            ;;
-    esac
-    return 0
+    if printf '%s\n' "$trimmed" | grep -Eiq '^[[:space:]]*([-*][[:space:]]*)?(\[(CRITICAL|HIGH|MEDIUM|LOW|NORMAL|NIT|PRE-EXISTING|BLOCKER|MAJOR|MINOR|WARNING|ERROR)\][[:space:]]*([:|-][[:space:]]*)?[^[:space:]]|(CRITICAL|HIGH|MEDIUM|LOW|NORMAL|NIT|PRE-EXISTING|BLOCKER|MAJOR|MINOR)[[:space:]]*:[[:space:]]*[^[:space:]]|SEVERITY[[:space:]]*:[[:space:]]*(CRITICAL|HIGH|MEDIUM|LOW|NORMAL|NIT|PRE-EXISTING|BLOCKER|MAJOR|MINOR)|FINDING([[:space:]]+#?[0-9A-Za-z_-]+)?[[:space:]]*:[[:space:]]*[^[:space:]])'; then
+        return 0
+    fi
+    return 1
+}
+
+# Verifies that a "confirmed" verdict from stage_findings is backed by parseable
+# findings actually present in _OCTO_CHAIN_HANDOFF_INCLUDED_TEXTS and does NOT
+# reference a finding omitted in _OCTO_CHAIN_HANDOFF_OMITTED_TEXTS.
+# Returns 0 if confirmed is valid, 1 if it must be downgraded to reviewed.
+_octo_review_chain_verify_confirmed_target() {
+    local stage_findings="${1-}"
+    local n_inc="${#_OCTO_CHAIN_HANDOFF_INCLUDED_TEXTS[@]}"
+    local n_omm="${#_OCTO_CHAIN_HANDOFF_OMITTED_TEXTS[@]}"
+    [[ "$n_inc" -gt 0 ]] || return 1
+
+    if command -v python3 >/dev/null 2>&1; then
+        {
+            printf '%s\0' "$stage_findings"
+            local _vi=0
+            while [[ "$_vi" -lt "$n_inc" ]]; do
+                printf '%s\0' "${_OCTO_CHAIN_HANDOFF_INCLUDED_TEXTS[$_vi]}"
+                _vi=$((_vi + 1))
+            done
+            _vi=0
+            while [[ "$_vi" -lt "$n_omm" ]]; do
+                printf '%s\0' "${_OCTO_CHAIN_HANDOFF_OMITTED_TEXTS[$_vi]}"
+                _vi=$((_vi + 1))
+            done
+        } | python3 -c '
+import json, re, sys
+
+n_inc = int(sys.argv[1])
+n_omm = int(sys.argv[2])
+raw = sys.stdin.buffer.read().split(b"\x00")
+parts = [p.decode("utf-8", "replace") for p in raw[:1 + n_inc + n_omm]]
+cur_text = parts[0] if parts else ""
+inc_texts = parts[1:1 + n_inc]
+omm_texts = parts[1 + n_inc:1 + n_inc + n_omm]
+
+FINDING_KEYS = {"file", "title", "severity", "detail", "message", "description", "id", "finding_id", "line"}
+ID_KEYS = ("id", "finding_id", "findingId", "target_id", "targetId", "confirmed_id", "confirmedId", "ref")
+ID_LIST_KEYS = ("finding_ids", "findingIds", "target_ids", "targetIds", "confirmed_ids", "confirmedIds", "refs")
+STRUCTURED_PATTERNS = (
+    re.compile(r"^[ \t]*(?:[-*][ \t]*)?\[(?:CRITICAL|HIGH|MEDIUM|LOW|NORMAL|NIT|PRE-EXISTING|BLOCKER|MAJOR|MINOR|WARNING|ERROR)\][ \t]*(?:[:|-][ \t]*)?\S", re.I),
+    re.compile(r"^[ \t]*(?:[-*][ \t]*)?(?:CRITICAL|HIGH|MEDIUM|LOW|NORMAL|NIT|PRE-EXISTING|BLOCKER|MAJOR|MINOR)[ \t]*:[ \t]*\S", re.I),
+    re.compile(r"^[ \t]*(?:[-*][ \t]*)?SEVERITY[ \t]*:[ \t]*(?:CRITICAL|HIGH|MEDIUM|LOW|NORMAL|NIT|PRE-EXISTING|BLOCKER|MAJOR|MINOR)\b", re.I),
+    re.compile(r"^[ \t]*(?:[-*][ \t]*)?FINDING(?:[ \t]+#?[0-9A-Za-z_-]+)?[ \t]*:[ \t]*\S", re.I),
+)
+FINDING_ID_LINE_RE = re.compile(r"^[ \t]*(?:[-*][ \t]*)?FINDING[ \t]+#?([0-9A-Za-z_-]+)[ \t]*:", re.I)
+
+def parse_json_obj(text):
+    t = text.strip()
+    if not t:
+        return None
+    m = re.fullmatch(r"\x60\x60\x60[a-zA-Z0-9_-]*\s*\n(.*?)\n\x60\x60\x60", t, flags=re.S)
+    cand = m.group(1).strip() if m else t
+    try:
+        return json.loads(cand)
+    except Exception:
+        pass
+    for fm in re.finditer(r"\x60\x60\x60(?:json)?\s*\n(.*?)\n\x60\x60\x60", t, flags=re.S | re.I):
+        try:
+            return json.loads(fm.group(1).strip())
+        except Exception:
+            continue
+    return None
+
+def collect_stage_findings(texts):
+    has_any = False
+    ids = set()
+    file_lines = set()
+    files = set()
+    for text in texts:
+        obj = parse_json_obj(text)
+        if obj is not None:
+            items = []
+            if isinstance(obj, dict):
+                for k in ("findings", "issues"):
+                    if isinstance(obj.get(k), list):
+                        items.extend(obj[k])
+            elif isinstance(obj, list):
+                items = [x for x in obj if isinstance(x, dict) and FINDING_KEYS.intersection(x.keys())]
+            for item in items:
+                if isinstance(item, dict) and len(item) > 0:
+                    has_any = True
+                    for ik in ("id", "finding_id", "findingId"):
+                        v = item.get(ik)
+                        if isinstance(v, (str, int)) and str(v).strip():
+                            ids.add(str(v).strip().lower())
+                    f = item.get("file")
+                    ln = item.get("line")
+                    if isinstance(f, str) and f.strip():
+                        fn = f.strip()
+                        files.add(fn)
+                        if isinstance(ln, int):
+                            file_lines.add((fn, ln))
+                elif isinstance(item, str) and item.strip():
+                    has_any = True
+        else:
+            for line in text.splitlines():
+                if any(pat.match(line) for pat in STRUCTURED_PATTERNS):
+                    has_any = True
+                fm = FINDING_ID_LINE_RE.match(line)
+                if fm:
+                    ids.add(fm.group(1).strip().lower())
+    return has_any, ids, file_lines, files
+
+inc_has, inc_ids, inc_fl, inc_files = collect_stage_findings(inc_texts)
+_, omm_ids, omm_fl, omm_files = collect_stage_findings(omm_texts)
+
+if not inc_has:
+    sys.exit(1)
+
+cur_obj = parse_json_obj(cur_text)
+ref_ids = set()
+conf_fl = set()
+conf_files = set()
+
+if isinstance(cur_obj, dict):
+    top_v = " ".join(str(cur_obj.get("verdict") or cur_obj.get("disposition") or cur_obj.get("chain_verdict") or "").strip().lower().split())
+    top_conf = top_v in ("confirmed", "confirm")
+    for k in ID_KEYS:
+        v = cur_obj.get(k)
+        if isinstance(v, (str, int)) and str(v).strip():
+            ref_ids.add(str(v).strip().lower())
+    for k in ID_LIST_KEYS:
+        vals = cur_obj.get(k)
+        if isinstance(vals, list):
+            for v in vals:
+                if isinstance(v, (str, int)) and str(v).strip():
+                    ref_ids.add(str(v).strip().lower())
+    findings = cur_obj.get("findings")
+    if isinstance(findings, list):
+        for item in findings:
+            if not isinstance(item, dict):
+                continue
+            iv = " ".join(str(item.get("verdict") or item.get("disposition") or item.get("chain_verdict") or "").strip().lower().split())
+            if top_conf or iv in ("confirmed", "confirm"):
+                for k in ID_KEYS:
+                    v = item.get(k)
+                    if isinstance(v, (str, int)) and str(v).strip():
+                        ref_ids.add(str(v).strip().lower())
+                f = item.get("file")
+                ln = item.get("line")
+                if isinstance(f, str) and f.strip():
+                    fn = f.strip()
+                    conf_files.add(fn)
+                    if isinstance(ln, int):
+                        conf_fl.add((fn, ln))
+
+if ref_ids:
+    if any((rid in omm_ids and rid not in inc_ids) for rid in ref_ids):
+        sys.exit(1)
+    if (inc_ids or omm_ids) and not any(rid in inc_ids for rid in ref_ids):
+        sys.exit(1)
+
+if omm_texts and (conf_fl or conf_files):
+    if conf_fl and any((fl in omm_fl and fl not in inc_fl) for fl in conf_fl):
+        sys.exit(1)
+    if conf_fl and not any(fl in inc_fl for fl in conf_fl) and any((f in omm_files and f not in inc_files) for f in conf_files):
+        sys.exit(1)
+    if not conf_fl and conf_files and any((f in omm_files and f not in inc_files) for f in conf_files) and not any(f in inc_files for f in conf_files):
+        sys.exit(1)
+
+if cur_obj is None and omm_ids:
+    low = cur_text.lower()
+    mentions_omm = any(re.search(r"(?<![0-9a-z_-])" + re.escape(oid) + r"(?![0-9a-z_-])", low) for oid in omm_ids if oid not in inc_ids)
+    mentions_inc = any(re.search(r"(?<![0-9a-z_-])" + re.escape(iid) + r"(?![0-9a-z_-])", low) for iid in inc_ids)
+    if mentions_omm and not mentions_inc:
+        sys.exit(1)
+
+sys.exit(0)
+' "$n_inc" "$n_omm"
+        return $?
+    fi
+
+    # Python-free fallback: require at least one included stage to have parseable findings
+    local _fi=0 _inc_ok="false"
+    while [[ "$_fi" -lt "$n_inc" ]]; do
+        if _octo_review_chain_output_has_findings "${_OCTO_CHAIN_HANDOFF_INCLUDED_TEXTS[$_fi]}"; then
+            _inc_ok="true"
+            break
+        fi
+        _fi=$((_fi + 1))
+    done
+    [[ "$_inc_ok" == "true" ]]
 }
 
 # Classifies a succeeding subsequent chain stage's output into:
@@ -2284,6 +2760,52 @@ ${agent_prompt_base}"
     return 0
 }
 
+# Cleans up Round 1 dispatch state and review artifacts on dispatch error.
+# Restores OCTOPUS_AGY_RESEARCH_ONLY, ends fleet dispatch guard, writes failure
+# findings JSON, finalizes proof packet (if active), removes provider_status_file,
+# and returns the original non-zero dispatch exit code.
+octo_review_modes_abort_dispatch() {
+    local rc="${1:-1}"
+    local old_agy_set="${2-}"
+    local old_agy_val="${3-}"
+    local findings_file="${4-}"
+    local proof_dir="${5-}"
+    local provider_status_file="${6-}"
+
+    if [[ -n "$old_agy_set" ]]; then
+        export OCTOPUS_AGY_RESEARCH_ONLY="$old_agy_val"
+    else
+        unset OCTOPUS_AGY_RESEARCH_ONLY
+    fi
+    if declare -F fleet_dispatch_end >/dev/null 2>&1; then
+        fleet_dispatch_end
+    fi
+
+    local summary="Round 1 review dispatch failed with status ${rc}."
+    if declare -F log >/dev/null 2>&1; then
+        log ERROR "review_run: ${summary}"
+    fi
+    if [[ -n "$findings_file" ]]; then
+        printf '{"findings":[],"warning":"%s"}\n' "$summary" > "$findings_file" 2>/dev/null || true
+    fi
+    if [[ -n "$proof_dir" ]]; then
+        if [[ -n "$findings_file" ]] && declare -F octo_proof_artifact >/dev/null 2>&1; then
+            octo_proof_artifact "$proof_dir" "review-findings" "$findings_file" "round 1 review dispatch failed"
+        fi
+        if [[ -n "$provider_status_file" ]] && declare -F octo_proof_capture_provider_status >/dev/null 2>&1; then
+            octo_proof_capture_provider_status "$proof_dir" "$provider_status_file"
+        fi
+        if declare -F octo_proof_finalize >/dev/null 2>&1; then
+            octo_proof_finalize "$proof_dir" "fail" "$summary"
+        fi
+        echo "Proof packet: $proof_dir"
+    fi
+    if [[ -n "$provider_status_file" ]]; then
+        rm -f "$provider_status_file"
+    fi
+    return "$rc"
+}
+
 # Dispatches Round 1 sequentially in --chain / --chain-challenge mode.
 # Resolves all seats ONCE, preserves every seat (zero drops, zero dedup), tracks actual
 # per-stage outcomes/verdicts, and populates review_run()'s round1_* arrays.
@@ -2313,11 +2835,18 @@ octo_review_modes_dispatch_chain() {
 $(_octo_review_chain_order_seat_indices)
 EOF
 
+    local max_chars="${OCTOPUS_REVIEW_CHAIN_MAX_CHARS:-8000}"
+    case "$max_chars" in
+        ''|*[!0-9]*) max_chars=8000 ;;
+    esac
+    max_chars=$((10#$max_chars))
+    [[ "$max_chars" -lt 64 ]] && max_chars=64
+
     local step_index=0
     local has_prior_ran="false"
-    local prior_has_findings="false"
     local prior_provider=""
-    local prior_findings=""
+    local prior_stage_headers=()
+    local prior_stage_texts=()
     local chain_labels_csv=""
     local oi=0 seat_idx agent_type role specialty seat_label
     while [[ "$oi" -lt "${#ordered_indices[@]}" ]]; do
@@ -2337,9 +2866,21 @@ EOF
         local stage_base="You are the ${role} specialist. Focus on: ${specialty}.
 
 ${agent_prompt_base}"
-        local step_prompt
+        local step_prompt stage_handoff_has_findings="false"
+        _OCTO_CHAIN_HANDOFF_TEXT=""
+        _OCTO_CHAIN_HANDOFF_INCLUDED_TEXTS=()
+        _OCTO_CHAIN_HANDOFF_OMITTED_TEXTS=()
         if [[ "$has_prior_ran" == "true" ]]; then
-            step_prompt="$(octo_review_chain_build_prompt "$stage_base" "$step_index" "$seat_label" "$prior_provider" "$prior_findings" "$OCTO_REVIEW_CHAIN_CHALLENGE")"
+            _octo_review_chain_pack_handoff "$max_chars"
+            local _hi=0
+            while [[ "$_hi" -lt "${#_OCTO_CHAIN_HANDOFF_INCLUDED_TEXTS[@]}" ]]; do
+                if _octo_review_chain_output_has_findings "${_OCTO_CHAIN_HANDOFF_INCLUDED_TEXTS[$_hi]}"; then
+                    stage_handoff_has_findings="true"
+                    break
+                fi
+                _hi=$((_hi + 1))
+            done
+            step_prompt="$(octo_review_chain_build_prompt "$stage_base" "$step_index" "$seat_label" "$prior_provider" "$_OCTO_CHAIN_HANDOFF_TEXT" "$OCTO_REVIEW_CHAIN_CHALLENGE")"
         else
             step_prompt="$(octo_review_chain_build_prompt "$stage_base" 1 "$seat_label" "" "" "$OCTO_REVIEW_CHAIN_CHALLENGE")"
         fi
@@ -2380,7 +2921,22 @@ ${agent_prompt_base}"
         round1_pids+=("")
 
         if [[ "$spawn_ok" == "true" ]]; then
-            review_wait_for_result_status "$result_file" "$step_pid" "Round 1 chain stage ${step_index} (${agent_type}/${role})" "$RESULTS_DIR" "$stall_window" "$poll_secs" || true
+            local _wait_rc=0
+            REVIEW_WAIT_STATUS=""
+            review_wait_for_result_status "$result_file" "$step_pid" "Round 1 chain stage ${step_index} (${agent_type}/${role})" "$RESULTS_DIR" "$stall_window" "$poll_secs" || _wait_rc=$?
+            if [[ "$_wait_rc" -ne 0 || "${REVIEW_WAIT_STATUS:-}" == "unverified_stop" ]]; then
+                if declare -F log >/dev/null 2>&1; then
+                    log ERROR "review_run: chain stage ${step_index} (${agent_type}/${role}) stop could not be verified (${OCTO_PROCESS_CLEANUP_RESULT:-unverified}); halting chain to prevent concurrent execution"
+                fi
+                OCTO_REVIEW_CHAIN_STAGE_LABELS+=("$seat_label")
+                OCTO_REVIEW_CHAIN_STAGE_AGENTS+=("$agent_type")
+                OCTO_REVIEW_CHAIN_STAGE_ROLES+=("$role")
+                OCTO_REVIEW_CHAIN_STAGE_OUTCOMES+=("failed")
+                OCTO_REVIEW_CHAIN_STAGE_VERDICTS+=("failed")
+                OCTO_REVIEW_ACTIVE_CHAIN_ORDER="$chain_labels_csv"
+                [[ "$_wait_rc" -ne 0 ]] && return "$_wait_rc"
+                return 75
+            fi
             if _octo_review_chain_result_succeeded "$result_file"; then
                 local stage_findings=""
                 if declare -F review_extract_output_text >/dev/null 2>&1; then
@@ -2394,17 +2950,15 @@ ${agent_prompt_base}"
                     if [[ "$has_prior_ran" != "true" ]]; then
                         stage_verdict="initial"
                     else
-                        stage_verdict="$(_octo_review_chain_classify_stage_verdict "$stage_findings" "$prior_has_findings")"
+                        stage_verdict="$(_octo_review_chain_classify_stage_verdict "$stage_findings" "$stage_handoff_has_findings")"
+                        if [[ "$stage_verdict" == "confirmed" ]]; then
+                            if ! _octo_review_chain_verify_confirmed_target "$stage_findings"; then
+                                stage_verdict="reviewed"
+                            fi
+                        fi
                     fi
-                    if _octo_review_chain_output_has_findings "$stage_findings"; then
-                        prior_has_findings="true"
-                    fi
-                    local nl=$'\n'
-                    if [[ -n "$prior_findings" ]]; then
-                        prior_findings="${prior_findings}${nl}${nl}[Stage ${step_index} - ${seat_label}]${nl}${stage_findings}"
-                    else
-                        prior_findings="[Stage ${step_index} - ${seat_label}]${nl}${stage_findings}"
-                    fi
+                    prior_stage_headers+=("Stage ${step_index} - ${seat_label}")
+                    prior_stage_texts+=("$stage_findings")
                     prior_provider="${prior_provider:+${prior_provider} -> }${seat_label}"
                     has_prior_ran="true"
                 fi

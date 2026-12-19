@@ -91,7 +91,8 @@ Upstream `openai/plugins` indexes third-party plugins in `.agents/plugins/market
   "name": "claude-octopus",
   "source": {
     "source": "url",
-    "url": "https://github.com/nyldn/claude-octopus.git"
+    "url": "https://github.com/nyldn/claude-octopus.git",
+    "ref": "v12.0.0"
   },
   "policy": {
     "installation": "AVAILABLE",
@@ -104,7 +105,7 @@ Upstream `openai/plugins` indexes third-party plugins in `.agents/plugins/market
 }
 ```
 
-When targeting a subdirectory layout, switch `"source": "url"` to `"source": "git-subdir"` and include `"path": "<relative-plugin-dir>"`.
+Pin `"ref"` to a reviewed release tag (for example, `"v12.0.0"`) or commit SHA so catalog entries resolve an immutable release rather than a moving branch. When targeting a subdirectory layout, switch `"source": "url"` to `"source": "git-subdir"` and include `"path": "<relative-plugin-dir>"`.
 
 ### Pre-Submission Checklist
 - [ ] `.codex-plugin/plugin.json` preserves `"name": "claude-octopus"` and omits `"hooks"`.

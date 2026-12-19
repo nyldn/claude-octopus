@@ -121,7 +121,7 @@ export function computeConsensus(agreeing, total, maxConfidence, thresholdPct = 
  */
 export function loadCorpus(corpusPath = DEFAULT_CORPUS_PATH) {
     const resolved = path.resolve(corpusPath);
-    const raw = fs.readFileSync(resolved, 'utf8');
+    const raw = fs.readFileSync(resolved, 'utf8').replace(/\r\n/g, '\n');
     const corpus = JSON.parse(raw);
     const sha256 = crypto.createHash('sha256').update(raw, 'utf8').digest('hex');
     return { corpus, sha256, path: resolved };
