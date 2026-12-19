@@ -1077,7 +1077,7 @@ test('incremental checkpoint invalidates on same-size interior overwrite and int
     assert.equal(appendedState.spend.by_provider.agy.cost_usd, 4);
 });
 
-test('checkpoint rejects symlinks and degrades safely in read-only state directories', { skip: process.platform === 'win32' }, t => {
+test('checkpoint rejects symlinks and degrades safely in read-only state directories', { skip: process.platform === 'win32' }, async t => {
     const home = tmp(t);
     const dir = tmp(t);
     const outside = tmp(t);
@@ -1096,22 +1096,37 @@ test('checkpoint rejects symlinks and degrades safely in read-only state directo
     assert.equal(fs.lstatSync(cpPath).isSymbolicLink(), true, 'symlink must not be replaced');
     assert.equal(fs.readFileSync(outsideTarget, 'utf8'), '{"sentinel":"untouched"}');
 
-    // Read-only state directory: band-state --json must succeed without throwing.
-    const roDir = tmp(t);
-    write(path.join(roDir, 'usage-session.json.log'), ledgerEvent('r1', 'completed', 'claude', 0.8, 80, '2026-12-13T10:00:00Z') + '\n');
-    fs.chmodSync(roDir, 0o500);
-    try {
-        const roRes = spawnSync(process.execPath, [SCRIPT, '--json', '--state-dir', roDir], {
-            encoding: 'utf8', env: cleanEnv({ HOME: home }),
-        });
-        assert.equal(roRes.status, 0, roRes.stderr);
-        const roState = JSON.parse(roRes.stdout);
-        assertValid(roState);
-        assert.equal(roState.spend.total_cost_usd, 0.8);
-        assert.equal(fs.existsSync(path.join(roDir, 'band-usage-checkpoint.json')), false);
-    } finally {
-        fs.chmodSync(roDir, 0o700);
-    }
+    // Read-only state directory: probe that mode 0500 actually denies file
+    // creation (root / CAP_DAC_OVERRIDE runners bypass DAC checks).
+    await t.test('read-only state directory skips checkpoint without throwing', sub => {
+        const roDir = tmp(sub);
+        write(path.join(roDir, 'usage-session.json.log'), ledgerEvent('r1', 'completed', 'claude', 0.8, 80, '2026-12-13T10:00:00Z') + '\n');
+        fs.chmodSync(roDir, 0o500);
+        try {
+            const probePath = path.join(roDir, '.write-probe');
+            let deniesWrites = false;
+            try {
+                fs.writeFileSync(probePath, '');
+                fs.unlinkSync(probePath);
+            } catch {
+                deniesWrites = true;
+            }
+            if (!deniesWrites) {
+                sub.skip('runner allows writes inside mode 0500 directory (e.g., CAP_DAC_OVERRIDE)');
+                return;
+            }
+            const roRes = spawnSync(process.execPath, [SCRIPT, '--json', '--state-dir', roDir], {
+                encoding: 'utf8', env: cleanEnv({ HOME: home }),
+            });
+            assert.equal(roRes.status, 0, roRes.stderr);
+            const roState = JSON.parse(roRes.stdout);
+            assertValid(roState);
+            assert.equal(roState.spend.total_cost_usd, 0.8);
+            assert.equal(fs.existsSync(path.join(roDir, 'band-usage-checkpoint.json')), false);
+        } finally {
+            fs.chmodSync(roDir, 0o700);
+        }
+    });
 });
 
 test('checkpoint detects same-size same-mtime overwrite even after >100ms and updates single-pass append hash cleanly', t => {
@@ -1163,4 +1178,47 @@ test('checkpoint detects same-size same-mtime overwrite even after >100ms and up
     assert.equal(cp3.offset, fs.statSync(log).size);
     const expectedHash = crypto.createHash('sha256').update(fs.readFileSync(log)).digest('hex');
     assert.equal(cp3.prefixHash, expectedHash, 'single-pass append must persist exact SHA-256 of committed bytes');
+});
+
+test('out-of-order call completions preserve reconcileUsageLog accumulation order and budget_status at limit', t => {
+    const home = tmp(t);
+    const coldDir = tmp(t);
+    const warmDir = tmp(t);
+
+    // Reserve A first, complete B ($0.06) and C ($0.86), then complete A ($0.08).
+    // In IEEE-754: 0.08 + 0.06 + 0.86 === 1 (over $1 budget),
+    // whereas 0.06 + 0.86 + 0.08 === 0.9999999999999999 (would downgrade to warning).
+    const reserveA = ledgerEvent('call-A', 'reserved', 'codex', 0.5, 500, '2026-12-13T10:00:00Z');
+    const completeB = ledgerEvent('call-B', 'completed', 'claude', 0.06, 60, '2026-12-13T10:00:01Z');
+    const completeC = ledgerEvent('call-C', 'completed', 'gemini', 0.86, 860, '2026-12-13T10:00:02Z');
+    const completeA = ledgerEvent('call-A', 'completed', 'codex', 0.08, 80, '2026-12-13T10:00:03Z');
+    const fullLog = `${[reserveA, completeB, completeC, completeA].join('\n')}\n`;
+
+    // Ground truth from reconcileUsageLog().
+    const expectedRawCost = reconcileUsageLog(fullLog).reduce((sum, rec) => sum + (rec.cost_usd ?? 0), 0);
+    assert.equal(expectedRawCost, 1);
+    assert.equal(budgetStatus(expectedRawCost, 1), 'over');
+
+    // Cold full scan through incremental accumulator.
+    write(path.join(coldDir, 'usage-session.json.log'), fullLog);
+    const coldState = collect(coldDir, home, { env: { OCTOPUS_MAX_COST_USD: '1' } });
+    assertValid(coldState);
+    assert.equal(coldState.spend.total_cost_usd, 1);
+    assert.equal(coldState.spend.budget_status, 'over', 'cold scan must match reconcileUsageLog accumulation order');
+
+    // Warm checkpoint across the out-of-order completion boundary.
+    const warmLog = path.join(warmDir, 'usage-session.json.log');
+    write(warmLog, `${[reserveA, completeB, completeC].join('\n')}\n`);
+    const midState = collect(warmDir, home, { env: { OCTOPUS_MAX_COST_USD: '1' } });
+    assertValid(midState);
+    assert.equal(midState.spend.total_calls, 3);
+    assert.equal(midState.spend.budget_status, 'over');
+
+    fs.appendFileSync(warmLog, `${completeA}\n`);
+    const warmState = collect(warmDir, home, { env: { OCTOPUS_MAX_COST_USD: '1' } });
+    assertValid(warmState);
+    assert.equal(warmState.spend.total_cost_usd, 1);
+    assert.equal(warmState.spend.budget_status, 'over', 'warm checkpoint must match reconcileUsageLog accumulation order');
+    assert.deepEqual(warmState.spend, coldState.spend);
+    assert.deepEqual(warmState.providers, coldState.providers);
 });

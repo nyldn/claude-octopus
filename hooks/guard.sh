@@ -1,8 +1,41 @@
 #!/usr/bin/env bash
-# Native Windows has no supported Octopus runtime.
+# On native Windows shells (Git Bash / MSYS / Cygwin), Claude Code ignores
+# commandWindows and invokes hooks/guard.sh directly. Delegate fail-closed to
+# runtime/hooks/guard.mjs so PreToolUse safety enforcement runs on both Claude
+# Code and Codex (which executes commandWindows directly without Git Bash).
+_octo_is_win_shell=0
 case "${OSTYPE:-}" in
-    mingw*|msys*|cygwin*|win32*) exit 0 ;;
+    mingw*|msys*|cygwin*|win32*) _octo_is_win_shell=1 ;;
+    *) [[ -n "${MSYSTEM:-}" ]] && _octo_is_win_shell=1 ;;
 esac
+if [[ "$_octo_is_win_shell" -eq 1 ]]; then
+    _octo_win_src="${BASH_SOURCE[0]}"
+    case "$_octo_win_src" in
+        */*) _octo_win_dir="$(cd "${_octo_win_src%/*}/." && pwd)" ;;
+        *) _octo_win_dir="$(pwd)" ;;
+    esac
+    _octo_win_guard="${_octo_win_dir}/../runtime/hooks/guard.mjs"
+    if [[ ! -f "$_octo_win_guard" ]]; then
+        echo "[hook:guard.sh] runtime/hooks/guard.mjs missing; blocking fail-closed" >&2
+        exit 2
+    fi
+    if ! command -v node >/dev/null 2>&1; then
+        echo "[hook:guard.sh] Node.js 20+ is required on PATH for Windows PreToolUse safety guard; blocking fail-closed" >&2
+        exit 2
+    fi
+    if command -v cygpath >/dev/null 2>&1; then
+        _octo_win_guard="$(cygpath -am -- "$_octo_win_guard" 2>/dev/null || printf '%s' "$_octo_win_guard")"
+        if [[ -n "${OCTOPUS_GUARD_STATE_DIR:-}" && "${OCTOPUS_GUARD_STATE_DIR}" == /* ]]; then
+            OCTOPUS_GUARD_STATE_DIR="$(cygpath -am -- "$OCTOPUS_GUARD_STATE_DIR" 2>/dev/null || printf '%s' "$OCTOPUS_GUARD_STATE_DIR")"
+            export OCTOPUS_GUARD_STATE_DIR
+        fi
+        if [[ -z "${OCTOPUS_BASH_HOME:-}" && -n "${HOME:-}" ]]; then
+            _octo_win_home="$(cygpath -am -- "$HOME" 2>/dev/null || true)"
+            [[ -n "$_octo_win_home" ]] && export OCTOPUS_BASH_HOME="$_octo_win_home"
+        fi
+    fi
+    exec node "$_octo_win_guard"
+fi
 # Claude Octopus PreToolUse Safety Guard (E3, onFailure: block)
 #
 # Single isolated failure domain for all blocking PreToolUse safety gates:
@@ -188,7 +221,21 @@ _octo_guard_restore_locale() {
 
 _octo_guard_resolve_sid
 
-_GUARD_STATE_DIR="${OCTOPUS_GUARD_STATE_DIR:-/tmp}"
+if [[ -n "${OCTOPUS_GUARD_STATE_DIR:-}" ]]; then
+    _GUARD_STATE_DIR="$OCTOPUS_GUARD_STATE_DIR"
+elif [[ -d /tmp ]]; then
+    _GUARD_STATE_DIR="/tmp"
+else
+    if [[ -r "$_HOOK_DIR/../scripts/lib/session-id.sh" ]]; then
+        # shellcheck source=../scripts/lib/session-id.sh disable=SC1091
+        source "$_HOOK_DIR/../scripts/lib/session-id.sh" 2>/dev/null || true
+    fi
+    if declare -f octo_guard_state_dir >/dev/null 2>&1; then
+        _GUARD_STATE_DIR="$(octo_guard_state_dir)"
+    else
+        _GUARD_STATE_DIR="${TMPDIR:-/tmp}"
+    fi
+fi
 while [[ "$_GUARD_STATE_DIR" != "/" && "$_GUARD_STATE_DIR" == */ ]]; do
     _GUARD_STATE_DIR="${_GUARD_STATE_DIR%/}"
 done

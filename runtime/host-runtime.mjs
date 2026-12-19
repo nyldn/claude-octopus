@@ -103,13 +103,17 @@ function hostPath(value) {
 
 export const WINDOWS_ROUTED_COMMAND_FILES = Object.freeze([
   'scripts/adapt.mjs',
+  'scripts/generate-compatibility-table.mjs',
+  'config/adapters.json',
   'scripts/band-state.mjs',
   'scripts/statusline-migrate.mjs',
 ]);
 
 /**
  * Return any missing or uncontained Node-routed Windows command entrypoints
- * (`scripts/adapt.mjs`, `scripts/band-state.mjs`, `scripts/statusline-migrate.mjs`).
+ * and their required dependencies (`scripts/adapt.mjs`,
+ * `scripts/generate-compatibility-table.mjs`, `config/adapters.json`,
+ * `scripts/band-state.mjs`, `scripts/statusline-migrate.mjs`).
  * @param {string} root
  * @returns {string[]}
  */

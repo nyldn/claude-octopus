@@ -81,6 +81,9 @@ export function spawnOrchestrate(file, args, options = {}) {
         let timedOut = false;
         let aborted = false;
         let childClosed = false;
+        let childExited = false;
+        let terminating = false;
+        let killEscalated = false;
         const stdoutChunks = [];
         const stderrChunks = [];
         let stdoutBytes = 0;
@@ -89,6 +92,8 @@ export function spawnOrchestrate(file, args, options = {}) {
         let stderrTruncated = false;
         let timeoutTimer;
         let killTimer;
+        let groupPollTimer;
+        let pipeCleanupTimer;
         let heartbeatTimer;
         let heartbeatCount = 0;
         const child = spawn(file, args, {
@@ -106,14 +111,22 @@ export function spawnOrchestrate(file, args, options = {}) {
                 return err?.code !== "ESRCH";
             }
         };
-        const cleanup = (preserveKillTimer = false) => {
+        const clearAllTimers = () => {
             if (timeoutTimer !== undefined) {
                 clearTimeout(timeoutTimer);
                 timeoutTimer = undefined;
             }
-            if (!preserveKillTimer && killTimer !== undefined) {
+            if (killTimer !== undefined) {
                 clearTimeout(killTimer);
                 killTimer = undefined;
+            }
+            if (groupPollTimer !== undefined) {
+                clearInterval(groupPollTimer);
+                groupPollTimer = undefined;
+            }
+            if (pipeCleanupTimer !== undefined) {
+                clearTimeout(pipeCleanupTimer);
+                pipeCleanupTimer = undefined;
             }
             if (heartbeatTimer !== undefined) {
                 clearInterval(heartbeatTimer);
@@ -123,8 +136,41 @@ export function spawnOrchestrate(file, args, options = {}) {
                 options.signal.removeEventListener("abort", onAbort);
             }
         };
+        const buildOutput = () => {
+            let stdout = Buffer.concat(stdoutChunks).toString("utf8");
+            let stderr = Buffer.concat(stderrChunks).toString("utf8");
+            if (stdoutTruncated)
+                stdout += formatLimitNotice(maxBytes);
+            if (stderrTruncated)
+                stderr += formatLimitNotice(maxBytes);
+            return { stdout, stderr };
+        };
+        const settleTermination = () => {
+            if (settled)
+                return;
+            settled = true;
+            clearAllTimers();
+            // Stop waiting on inherited pipes still held open by detached descendants.
+            child.stdout?.destroy();
+            child.stderr?.destroy();
+            const { stderr } = buildOutput();
+            if (timedOut) {
+                rejectPromise(new Error(`Command timed out after ${timeoutMs}ms${stderr ? `: ${stderr.slice(0, 500)}` : ""}`));
+                return;
+            }
+            rejectPromise(new Error("Command aborted by client"));
+        };
+        const pipeCleanupGraceMs = Math.min(250, Math.max(50, killGraceMs));
+        const schedulePipeCleanup = (delayMs) => {
+            if (settled || pipeCleanupTimer !== undefined)
+                return;
+            pipeCleanupTimer = setTimeout(() => {
+                pipeCleanupTimer = undefined;
+                settleTermination();
+            }, Math.max(0, delayMs));
+        };
         const fallbackDirectKill = (sig) => {
-            if (childClosed)
+            if (childClosed || childExited)
                 return;
             try {
                 child.kill(sig);
@@ -135,7 +181,7 @@ export function spawnOrchestrate(file, args, options = {}) {
         };
         const signalTree = (sig) => {
             if (process.platform === "win32") {
-                if (child.pid !== undefined && !childClosed) {
+                if (child.pid !== undefined && !childClosed && !childExited) {
                     try {
                         const killer = spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
                             stdio: "ignore",
@@ -166,20 +212,79 @@ export function spawnOrchestrate(file, args, options = {}) {
                 }
                 catch {
                     // Process group may already be gone; only fall back to direct child kill
-                    // if the direct child has not closed yet.
+                    // if the direct child has not exited yet.
                 }
             }
             fallbackDirectKill(sig);
         };
-        const terminateChild = () => {
-            signalTree("SIGTERM");
-            if (killTimer === undefined && process.platform !== "win32") {
-                killTimer = setTimeout(() => {
-                    killTimer = undefined;
-                    signalTree("SIGKILL");
-                }, Math.max(0, killGraceMs));
-                killTimer.unref?.();
+        const waitForGroupOrEscalation = () => {
+            if (settled)
+                return;
+            if (!useProcessGroup || child.pid === undefined || !isProcessGroupAlive(child.pid)) {
+                settleTermination();
+                return;
             }
+            if (killEscalated) {
+                settleTermination();
+                return;
+            }
+            if (killTimer === undefined) {
+                killEscalated = true;
+                signalTree("SIGKILL");
+                settleTermination();
+                return;
+            }
+            // Keep killTimer referenced while polling briefly so we reject immediately
+            // once the remaining process group exits, or after SIGKILL escalation runs.
+            if (groupPollTimer === undefined) {
+                groupPollTimer = setInterval(() => {
+                    if (settled) {
+                        if (groupPollTimer !== undefined) {
+                            clearInterval(groupPollTimer);
+                            groupPollTimer = undefined;
+                        }
+                        return;
+                    }
+                    if (child.pid === undefined || !isProcessGroupAlive(child.pid)) {
+                        settleTermination();
+                    }
+                }, 25);
+                groupPollTimer.unref?.();
+            }
+        };
+        const terminateChild = () => {
+            if (settled || terminating)
+                return;
+            terminating = true;
+            if (timeoutTimer !== undefined) {
+                clearTimeout(timeoutTimer);
+                timeoutTimer = undefined;
+            }
+            if (heartbeatTimer !== undefined) {
+                clearInterval(heartbeatTimer);
+                heartbeatTimer = undefined;
+            }
+            signalTree("SIGTERM");
+            if (process.platform === "win32") {
+                schedulePipeCleanup(Math.max(250, killGraceMs));
+                return;
+            }
+            if (childExited && (!useProcessGroup || child.pid === undefined || !isProcessGroupAlive(child.pid))) {
+                schedulePipeCleanup(pipeCleanupGraceMs);
+                return;
+            }
+            // Keep killTimer referenced so pending SIGKILL escalation survives shutdown.
+            killTimer = setTimeout(() => {
+                killTimer = undefined;
+                killEscalated = true;
+                signalTree("SIGKILL");
+                if (childClosed) {
+                    settleTermination();
+                }
+                else {
+                    schedulePipeCleanup(pipeCleanupGraceMs);
+                }
+            }, Math.max(0, killGraceMs));
         };
         const onAbort = () => {
             aborted = true;
@@ -245,36 +350,51 @@ export function spawnOrchestrate(file, args, options = {}) {
                 return;
             settled = true;
             childClosed = true;
-            cleanup(false);
+            childExited = true;
+            clearAllTimers();
             rejectPromise(err);
+        });
+        child.on("exit", () => {
+            childExited = true;
+            if (settled || (!timedOut && !aborted))
+                return;
+            if (useProcessGroup && child.pid !== undefined) {
+                if (!isProcessGroupAlive(child.pid)) {
+                    // Process group is already gone; cancel pending SIGKILL escalation
+                    // and bound how long we wait for inherited output pipes to close.
+                    if (killTimer !== undefined) {
+                        clearTimeout(killTimer);
+                        killTimer = undefined;
+                    }
+                    schedulePipeCleanup(pipeCleanupGraceMs);
+                }
+            }
+            else {
+                schedulePipeCleanup(pipeCleanupGraceMs);
+            }
         });
         child.on("close", (code, signal) => {
             if (settled)
                 return;
-            settled = true;
             childClosed = true;
-            const keepKillEscalation = (timedOut || aborted) &&
-                useProcessGroup &&
-                child.pid !== undefined &&
-                isProcessGroupAlive(child.pid);
-            cleanup(keepKillEscalation);
-            if (keepKillEscalation && killTimer === undefined) {
-                signalTree("SIGKILL");
-            }
-            let stdout = Buffer.concat(stdoutChunks).toString("utf8");
-            let stderr = Buffer.concat(stderrChunks).toString("utf8");
-            if (stdoutTruncated)
-                stdout += formatLimitNotice(maxBytes);
-            if (stderrTruncated)
-                stderr += formatLimitNotice(maxBytes);
-            if (timedOut) {
-                rejectPromise(new Error(`Command timed out after ${timeoutMs}ms${stderr ? `: ${stderr.slice(0, 500)}` : ""}`));
+            if (timedOut || aborted) {
+                if (timeoutTimer !== undefined) {
+                    clearTimeout(timeoutTimer);
+                    timeoutTimer = undefined;
+                }
+                if (heartbeatTimer !== undefined) {
+                    clearInterval(heartbeatTimer);
+                    heartbeatTimer = undefined;
+                }
+                if (options.signal) {
+                    options.signal.removeEventListener("abort", onAbort);
+                }
+                waitForGroupOrEscalation();
                 return;
             }
-            if (aborted) {
-                rejectPromise(new Error("Command aborted by client"));
-                return;
-            }
+            settled = true;
+            clearAllTimers();
+            const { stdout, stderr } = buildOutput();
             if (code !== 0) {
                 const reason = signal ? `signal ${signal}` : `exit code ${code}`;
                 const detail = (stderr || stdout).trim().slice(0, 1000);
@@ -343,80 +463,130 @@ export function clearSkillMetadataCache() {
 export function getSkillMetadataCacheStats() {
     return { hits: skillCacheHits, misses: skillCacheMisses };
 }
-async function findSkillFilesAndDirs(directory) {
+async function findSkillFilesAndDirs(directory, includeSelf = false) {
+    // Capture directory metadata BEFORE listing its entries so a concurrent add
+    // after readdir cannot be paired with a newer stat and cached as stale data.
+    let preStat;
+    try {
+        preStat = await stat(directory);
+    }
+    catch (err) {
+        if (err?.code === "ENOENT") {
+            return { files: [], dirStats: [], complete: false, vanished: true };
+        }
+        throw err;
+    }
     let entries;
     try {
         entries = await readdir(directory, { withFileTypes: true });
     }
-    catch {
-        return { files: [], dirs: [] };
+    catch (err) {
+        const vanished = err?.code === "ENOENT";
+        return { files: [], dirStats: [], complete: false, vanished };
     }
     const sorted = entries.sort((a, b) => a.name.localeCompare(b.name));
     const subResults = await Promise.all(sorted.map(async (entry) => {
         const fullPath = resolve(directory, entry.name);
         if (entry.isDirectory()) {
-            const sub = await findSkillFilesAndDirs(fullPath);
-            return { files: sub.files, dirs: [fullPath, ...sub.dirs] };
+            return findSkillFilesAndDirs(fullPath, true);
         }
         if (entry.isFile() && entry.name === "SKILL.md") {
-            return { files: [fullPath], dirs: [] };
+            return { files: [fullPath], dirStats: [], complete: true, vanished: false };
         }
-        return { files: [], dirs: [] };
+        return { files: [], dirStats: [], complete: true, vanished: false };
     }));
     const files = [];
-    const dirs = [];
+    const dirStats = includeSelf
+        ? [{ path: directory, mtimeMs: preStat.mtimeMs, size: preStat.size }]
+        : [];
+    let complete = true;
+    let vanished = false;
     for (const res of subResults) {
         files.push(...res.files);
-        dirs.push(...res.dirs);
+        dirStats.push(...res.dirStats);
+        if (!res.complete)
+            complete = false;
+        if (res.vanished)
+            vanished = true;
     }
-    return { files, dirs };
+    return { files, dirStats, complete, vanished };
+}
+async function verifySkillSnapshot(targetDir, entry) {
+    let rootStat;
+    try {
+        rootStat = await stat(targetDir);
+    }
+    catch (err) {
+        if (err?.code === "ENOENT")
+            return "vanished";
+        throw err;
+    }
+    if (rootStat.mtimeMs !== entry.rootMtimeMs || rootStat.size !== entry.rootSize) {
+        return "changed";
+    }
+    const results = await Promise.all(entry.watchedMtimes.map(async (item) => {
+        try {
+            const st = await stat(item.path);
+            return st.mtimeMs === item.mtimeMs && st.size === item.size ? "valid" : "changed";
+        }
+        catch (err) {
+            if (err?.code === "ENOENT")
+                return "vanished";
+            throw err;
+        }
+    }));
+    if (results.includes("vanished"))
+        return "vanished";
+    if (results.includes("changed"))
+        return "changed";
+    return "valid";
 }
 async function isSkillCacheValid(targetDir, entry) {
     try {
-        const rootStat = await stat(targetDir);
-        if (rootStat.mtimeMs !== entry.rootMtimeMs)
-            return false;
-        const checks = await Promise.all(entry.watchedMtimes.map(async (item) => {
-            try {
-                const st = await stat(item.path);
-                return st.mtimeMs === item.mtimeMs && st.size === item.size;
-            }
-            catch {
-                return false;
-            }
-        }));
-        return checks.every(Boolean);
+        return (await verifySkillSnapshot(targetDir, entry)) === "valid";
     }
     catch {
         return false;
     }
 }
-export async function loadSkillMetadata(skillsDir = DEFAULT_SKILLS_DIR) {
-    const targetDir = resolve(skillsDir);
-    const cached = skillMetadataCache.get(targetDir);
-    if (cached && (await isSkillCacheValid(targetDir, cached))) {
-        skillCacheHits += 1;
-        return cached.skills.map((s) => ({ ...s }));
-    }
-    skillCacheMisses += 1;
-    let rootMtimeMs = 0;
+async function scanSkillMetadataOnce(targetDir, relativeBase) {
+    let rootStat;
     try {
-        rootMtimeMs = (await stat(targetDir)).mtimeMs;
+        rootStat = await stat(targetDir);
     }
     catch {
-        return [];
+        return { skills: [], cacheEntry: null, vanished: false };
     }
-    const { files, dirs } = await findSkillFilesAndDirs(targetDir);
-    const relativeBase = targetDir === DEFAULT_SKILLS_DIR ? PLUGIN_ROOT : targetDir;
-    // Snapshot directory and file metadata BEFORE reading file contents so a
-    // concurrent edit during readFile can never be paired with a newer stat and
-    // cached as stale data (eliminates the TOCTOU cache race).
-    const watchedStats = await Promise.all([...dirs, ...files].map(async (itemPath) => {
-        const st = await stat(itemPath);
-        return { path: itemPath, mtimeMs: st.mtimeMs, size: st.size };
-    }));
-    const parsed = await Promise.all(files.map(async (file) => {
-        const content = await readFile(file, "utf-8");
+    const discovery = await findSkillFilesAndDirs(targetDir, false);
+    let complete = discovery.complete;
+    let vanished = discovery.vanished;
+    const fileStats = [];
+    const parsed = await Promise.all(discovery.files.map(async (file) => {
+        let fileStat;
+        try {
+            fileStat = await stat(file);
+        }
+        catch (err) {
+            if (err?.code === "ENOENT") {
+                complete = false;
+                vanished = true;
+                return null;
+            }
+            throw err;
+        }
+        let content;
+        try {
+            content = await readFile(file, "utf-8");
+        }
+        catch (err) {
+            if (err?.code === "ENOENT") {
+                complete = false;
+                vanished = true;
+                return null;
+            }
+            throw err;
+        }
+        fileStats.push({ path: file, mtimeMs: fileStat.mtimeMs, size: fileStat.size });
         const normalized = content.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
         const frontmatterMatch = normalized.match(/^---\n([\s\S]*?)\n---(?:\n|$)/);
         if (!frontmatterMatch)
@@ -429,12 +599,41 @@ export async function loadSkillMetadata(skillsDir = DEFAULT_SKILLS_DIR) {
         return { name, description, file: relative(relativeBase, file) };
     }));
     const skills = parsed.filter((s) => s !== null);
-    skillMetadataCache.set(targetDir, {
-        rootMtimeMs,
-        watchedMtimes: watchedStats,
+    if (!complete) {
+        return { skills, cacheEntry: null, vanished };
+    }
+    const candidateEntry = {
+        rootMtimeMs: rootStat.mtimeMs,
+        rootSize: rootStat.size,
+        watchedMtimes: [...discovery.dirStats, ...fileStats],
         skills,
-    });
-    return skills.map((s) => ({ ...s }));
+    };
+    // Recheck the pre-scan snapshot before committing the cache entry so neither
+    // a concurrent directory modification nor a vanished nested path can be cached.
+    const snapshotState = await verifySkillSnapshot(targetDir, candidateEntry);
+    if (snapshotState === "valid") {
+        return { skills, cacheEntry: candidateEntry, vanished: false };
+    }
+    return { skills, cacheEntry: null, vanished: snapshotState === "vanished" };
+}
+export async function loadSkillMetadata(skillsDir = DEFAULT_SKILLS_DIR) {
+    const targetDir = resolve(skillsDir);
+    const cached = skillMetadataCache.get(targetDir);
+    if (cached && (await isSkillCacheValid(targetDir, cached))) {
+        skillCacheHits += 1;
+        return cached.skills.map((s) => ({ ...s }));
+    }
+    skillCacheMisses += 1;
+    const relativeBase = targetDir === DEFAULT_SKILLS_DIR ? PLUGIN_ROOT : targetDir;
+    let scan = await scanSkillMetadataOnce(targetDir, relativeBase);
+    if (scan.vanished) {
+        // Retry discovery once when a watched path vanished concurrently with ENOENT.
+        scan = await scanSkillMetadataOnce(targetDir, relativeBase);
+    }
+    if (scan.cacheEntry) {
+        skillMetadataCache.set(targetDir, scan.cacheEntry);
+    }
+    return scan.skills.map((s) => ({ ...s }));
 }
 // --- Server Setup ---
 const server = new McpServer({

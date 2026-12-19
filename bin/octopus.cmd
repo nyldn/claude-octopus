@@ -9,5 +9,6 @@ call node -e "process.exit(Number(process.versions.node.split('.')[0]) >= 20 ? 0
   echo Error: octopus requires Node.js 20 or newer. 1>&2
   exit /b 1
 )
+for %%I in ("%~dp0..") do set "PLUGIN_DIR=%%~fI"
 node "%~dp0..\runtime\cli.mjs" %*
 exit /b %ERRORLEVEL%

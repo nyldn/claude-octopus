@@ -2528,9 +2528,10 @@ ${round1_prompts[$retry_idx]}"
     fi
 
     # Only an intact, nonempty roster with strict empty JSON may skip models
-    # (unless OCTOPUS_REVIEW_FORCE_VERIFY=true explicitly requests Round 2).
+    # (unless OCTOPUS_REVIEW_FORCE_VERIFY=true or
+    # OCTOPUS_REVIEW_SKIP_CLEAN_VERIFICATION=false explicitly requests Round 2).
     local complete_empty=false current_diff
-    if [[ "${OCTOPUS_REVIEW_FORCE_VERIFY:-false}" != "true" && "${#round1_files[@]}" -gt 0 && "$round1_partial_count" -eq 0 && "$round1_parse_miss_count" -eq 0 && "$all_findings" == "[]" ]]; then
+    if [[ "${OCTOPUS_REVIEW_FORCE_VERIFY:-false}" != "true" && "${OCTOPUS_REVIEW_SKIP_CLEAN_VERIFICATION:-true}" != "false" && "${#round1_files[@]}" -gt 0 && "$round1_partial_count" -eq 0 && "$round1_parse_miss_count" -eq 0 && "$all_findings" == "[]" ]]; then
         complete_empty=true
         for f in "${round1_files[@]}"; do
             if ! review_result_completed_successfully "$f" ||

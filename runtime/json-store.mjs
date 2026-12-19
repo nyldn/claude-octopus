@@ -234,7 +234,10 @@ function recoverInterruptedFallbackClaim(lock, owner) {
       try { fs.unlinkSync(sidecar); } catch {}
       continue;
     }
-    const reclaiming = sidecar + '.reclaiming-' + owner;
+    // Rename atomically to a valid sidecar owned by this reclaimer's PID so
+    // recovery evidence remains recognizable (and protected while alive) even
+    // if this process exits before creating the owner marker inside lock.
+    const reclaiming = claimSidecarPath(lock, owner);
     try { fs.renameSync(sidecar, reclaiming); }
     catch { continue; }
     let consumed = false;
@@ -288,14 +291,15 @@ function takeOver(lock, owner) {
   }
 }
 
-/** @param {string} lock @param {string} owner */
-function publishClaim(lock, owner) {
+/** @param {string} lock @param {string} owner @param {string[]} [cleanupPaths] */
+function publishClaim(lock, owner, cleanupPaths) {
   const staging = fs.mkdtempSync(path.join(path.dirname(lock), '.octo-claim-'));
+  let movedStaging = false;
   try {
     fs.mkdirSync(path.join(staging,owner),{mode:0o700});
     if (process.platform === 'win32') {
       // Windows refuses to replace a directory with a directory rename.
-      try { fs.renameSync(staging,lock); }
+      try { fs.renameSync(staging,lock); movedStaging = true; }
       catch (error) {
         if (errorCode(error) === 'EEXIST' || fs.lstatSync(lock,{throwIfNoEntry:false})?.isDirectory()) return false;
         throw error;
@@ -305,8 +309,11 @@ function publishClaim(lock, owner) {
     // The POSIX receipt path shares the existing lifecycle Python prerequisite.
     // Ordinary rename can overwrite an empty lock belonging to a Bash creator.
     try {
-      try { return publishPosixEntry(staging, lock); }
-      catch (cause) {
+      try {
+        const published = publishPosixEntry(staging, lock);
+        if (published) movedStaging = true;
+        return published;
+      } catch (cause) {
         if (errorCode(cause) !== 'ENOTSUP') throw cause;
         return claimWithMkdir(lock,owner);
       }
@@ -316,18 +323,24 @@ function publishClaim(lock, owner) {
       throw Object.assign(Error('Cannot publish the receipt lock: ' + detail, {cause}), {exitCode:6});
     }
   } finally {
-    fs.rmSync(staging,{recursive:true,force:true});
+    if (!movedStaging) {
+      try { fs.rmSync(staging,{recursive:true,force:true}); }
+      catch {
+        if (cleanupPaths) cleanupPaths.push(staging);
+        else console.error('Lock claim staging directory could not be removed: ' + staging);
+      }
+    }
   }
 }
 
-/** @param {string} lock */
-function acquire(lock) {
+/** @param {string} lock @param {string[]} [cleanupPaths] */
+function acquire(lock, cleanupPaths) {
   // Match Bash _octo_lifecycle_lock's owner-<host>-<pid> name so both runtimes
   // can reclaim each other's crashed locks without stealing an in-progress lock.
   const owner = ownerPrefix + process.pid;
   const marker = path.join(lock, owner);
   for (let attempt = 0; ; attempt++) {
-    if (!fs.lstatSync(lock,{throwIfNoEntry:false}) && publishClaim(lock,owner)) return marker;
+    if (!fs.lstatSync(lock,{throwIfNoEntry:false}) && publishClaim(lock,owner,cleanupPaths)) return marker;
     if (takeOver(lock, owner)) return marker;
     // Existing Bash locks may still have an owner in the process of publishing.
     if (attempt >= 100) throw Object.assign(Error('JSON store is locked: ' + lock), {exitCode: 6});
@@ -395,7 +408,7 @@ function replaceText(file, change, io, boundary, suffix, cleanupPaths) {
   const lock = target + suffix;
   let temp = '';
   let committed = false;
-  const marker = acquire(lock);
+  const marker = acquire(lock, cleanupPaths);
   const claim = fs.lstatSync(marker, {bigint:true});
   function ownsLock() {
     const current = fs.lstatSync(marker, {bigint:true, throwIfNoEntry:false});
@@ -437,24 +450,27 @@ function replaceText(file, change, io, boundary, suffix, cleanupPaths) {
   } finally {
     try { if (temp) fs.unlinkSync(temp); }
     finally {
-      if (ownsLock()) {
-        const retired = path.join(path.dirname(lock), '.octo-lock-' + process.pid + '-' + randomUUID());
-        let released = false;
-        try { fs.renameSync(lock, retired); released = true; }
-        catch (cause) {
-          const release = Object.assign(Error('Cannot release JSON store lock: ' + lock, {cause}), {exitCode:6});
-          const info = {lockReleaseError:release.message};
-          if (!(failure instanceof Error)) {
-            throw Object.assign(release,info,{committedPath:committed ? target : undefined});
-          }
-          Object.assign(failure,info);
-          failure.cause ??= release;
+      let retired = '';
+      let released = false;
+      try {
+        if (ownsLock()) {
+          retired = path.join(path.dirname(lock), '.octo-lock-' + process.pid + '-' + randomUUID());
+          fs.renameSync(lock, retired);
+          released = true;
         }
-        try { if (released) fs.rmSync(retired, {recursive:true, force:true}); }
-        catch (error) {
-          if (cleanupPaths) cleanupPaths.push(retired);
-          else console.error('Retired JSON store lock could not be removed: ' + retired);
+      } catch (cause) {
+        const release = Object.assign(Error('Cannot release JSON store lock: ' + lock, {cause}), {exitCode:6});
+        const info = {lockReleaseError:release.message};
+        if (!(failure instanceof Error)) {
+          throw Object.assign(release,info,{committedPath:committed ? target : undefined});
         }
+        Object.assign(failure,info);
+        failure.cause ??= release;
+      }
+      try { if (released) fs.rmSync(retired, {recursive:true, force:true}); }
+      catch (error) {
+        if (cleanupPaths) cleanupPaths.push(retired);
+        else console.error('Retired JSON store lock could not be removed: ' + retired);
       }
     }
   }

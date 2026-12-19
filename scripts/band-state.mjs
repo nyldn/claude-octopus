@@ -462,6 +462,29 @@ function cloneUsageAccumulator(acc) {
 }
 
 /**
+ * Whether a record is finalized (legacy row or terminal v2 event) and eligible
+ * to be committed once no earlier pending call remains ahead of it.
+ * @param {UsageRecord} record
+ */
+function isFinalizedRecord(record) {
+    return record.state === 'legacy' || TERMINAL_STATES.has(record.state ?? '');
+}
+
+/**
+ * Record the latest terminal non-cancelled outcome per provider by sequence order.
+ * @param {UsageAccumulator} acc
+ * @param {UsageRecord} record
+ */
+function recordProviderLast(acc, record) {
+    if (record.agent && TERMINAL_STATES.has(record.state ?? '') && record.state !== 'cancelled') {
+        const prev = acc.providerLast.get(record.agent);
+        if (!prev || record.seq >= prev.seq) {
+            acc.providerLast.set(record.agent, { ...record });
+        }
+    }
+}
+
+/**
  * Fold a finalized (terminal or legacy) usage record into accumulator totals.
  * @param {UsageAccumulator} acc
  * @param {UsageRecord} record
@@ -471,8 +494,20 @@ function commitUsageRecord(acc, record) {
     acc.totals.calls = saturate(acc.totals.calls + 1);
     acc.totals.tokens = saturate(acc.totals.tokens + count(record.total_tokens));
     addSpend(acc.totals.byProvider, record.agent, record.cost_usd, record.total_tokens);
-    if (record.agent && TERMINAL_STATES.has(record.state ?? '') && record.state !== 'cancelled') {
-        acc.providerLast.set(record.agent, { ...record });
+    recordProviderLast(acc, record);
+}
+
+/**
+ * Flush finalized records from the head of `acc.pending` in first-seen order
+ * until the earliest still-pending call is reached, preserving reconcileUsageLog
+ * floating-point accumulation order across out-of-order completions.
+ * @param {UsageAccumulator} acc
+ */
+function flushOrderedRecords(acc) {
+    for (const [id, record] of acc.pending) {
+        if (!isFinalizedRecord(record)) break;
+        acc.pending.delete(id);
+        commitUsageRecord(acc, record);
     }
 }
 
@@ -489,10 +524,15 @@ function foldUsageLine(acc, raw, lineIndex) {
     if (!line.startsWith('{')) {
         const fields = line.split('|');
         if (!isLegacyRow(fields, line)) return;
-        commitUsageRecord(acc, {
+        const legacyRecord = {
             agent: str(fields[1]), state: 'legacy', timestamp: str(fields[0]), seq: lineIndex,
             total_tokens: nonNegative(fields[7]), cost_usd: nonNegative(fields[8]),
-        });
+        };
+        if (acc.pending.size === 0) {
+            commitUsageRecord(acc, legacyRecord);
+        } else {
+            acc.pending.set(`legacy-row-${lineIndex + 1}`, legacyRecord);
+        }
         return;
     }
     /** @type {any} */
@@ -512,7 +552,12 @@ function foldUsageLine(acc, raw, lineIndex) {
     if (!current) {
         if (isTerminal) {
             acc.terminalIds.add(callId);
-            commitUsageRecord(acc, incoming);
+            recordProviderLast(acc, incoming);
+            if (acc.pending.size === 0) {
+                commitUsageRecord(acc, incoming);
+            } else {
+                acc.pending.set(callId, incoming);
+            }
         } else {
             acc.pending.set(callId, incoming);
         }
@@ -528,9 +573,9 @@ function foldUsageLine(acc, raw, lineIndex) {
             if (incoming.total_tokens !== null) current.total_tokens = incoming.total_tokens;
             if (incoming.cost_usd !== null) current.cost_usd = incoming.cost_usd;
         }
-        acc.pending.delete(callId);
         acc.terminalIds.add(callId);
-        commitUsageRecord(acc, current);
+        recordProviderLast(acc, current);
+        flushOrderedRecords(acc);
     }
 }
 

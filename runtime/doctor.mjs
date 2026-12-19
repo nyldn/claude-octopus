@@ -13,7 +13,7 @@ import {hookProfile, profile, version} from './config.mjs';
 import {receiptPath, snapshot} from './install-state.mjs';
 import {readJson} from './json-store.mjs';
 import {stableStatus, validateRoot} from './plugin-root.mjs';
-import {detectAllProviders, resolveExecutable} from './provider-detect.mjs';
+import {detectAllProviders, probeVersion, resolveExecutable} from './provider-detect.mjs';
 
 export const SUPPORTED_NODE_CATEGORIES = Object.freeze([
   'installation', 'config', 'providers', 'cache', 'hooks', 'state',
@@ -118,9 +118,11 @@ function validateHostAdapter(pluginRoot, rawHost) {
   const requiredDirs = [];
 
   let adapterRecord = null;
-  if (contained(resolvedRoot, 'config/adapters.json', 'file')) {
+  const hasAdaptersRegistry = contained(resolvedRoot, 'config/adapters.json', 'file');
+  if (hasAdaptersRegistry) {
     try {
-      const parsed = JSON.parse(fs.readFileSync(path.join(resolvedRoot, 'config/adapters.json'), 'utf8'));
+      const raw = fs.readFileSync(path.join(resolvedRoot, 'config/adapters.json'), 'utf8').replace(/^\uFEFF/, '');
+      const parsed = JSON.parse(raw);
       if (parsed && Array.isArray(parsed.adapters)) {
         adapterRecord = parsed.adapters.find((/** @type {any} */ entry) => entry?.id === normalizedHost) || null;
       }
@@ -157,7 +159,13 @@ function validateHostAdapter(pluginRoot, rawHost) {
       requiredFiles.push(...fallback.files);
       requiredDirs.push(...fallback.dirs);
     } else {
-      requiredFiles.push('config/adapters.json');
+      return {
+        status: 'fail',
+        message: hasAdaptersRegistry
+          ? `Host adapter '${normalizedHost}' validation failed: missing registry record in config/adapters.json`
+          : `Host adapter '${normalizedHost}' validation failed: missing config/adapters.json`,
+        detail: path.join(resolvedRoot, 'config/adapters.json'),
+      };
     }
   }
 
@@ -246,6 +254,12 @@ export function runDoctor(options = {}) {
     throw Error(
       `Unsupported doctor category in Node runtime: ${categoryFilter}. ` +
       `Supported categories: ${SUPPORTED_NODE_CATEGORIES.join(', ')}`,
+    );
+  }
+  if (options.hostFilter && categoryFilter && categoryFilter !== 'installation') {
+    throw Error(
+      `--host cannot be combined with doctor category '${categoryFilter}'. ` +
+      `Select 'installation' or omit the category to validate host adapter '${options.hostFilter}'.`,
     );
   }
   const live = Boolean(options.live);
@@ -496,16 +510,55 @@ export function runDoctor(options = {}) {
     try {
       hooksData = JSON.parse(fs.readFileSync(hooksFile, 'utf8'));
     } catch {}
-    if (!hooksData || typeof hooksData !== 'object' || !hooksData.hooks || typeof hooksData.hooks !== 'object') {
+    if (
+      !hooksData ||
+      typeof hooksData !== 'object' ||
+      Array.isArray(hooksData) ||
+      !hooksData.hooks ||
+      typeof hooksData.hooks !== 'object' ||
+      Array.isArray(hooksData.hooks)
+    ) {
       add('hooks-manifest', 'hooks', 'fail', 'hooks/claude-hooks.json is missing or invalid JSON', hooksFile);
     } else {
-      const eventCount = Object.keys(hooksData.hooks).length;
-      add('hooks-manifest', 'hooks', 'pass', `Hook manifest valid (${eventCount} events registered)`, hooksFile);
+      const eventEntries = Object.entries(hooksData.hooks);
+      /** @type {string[]} */
+      const invalidGroups = [];
+      for (const [eventName, groups] of eventEntries) {
+        if (!Array.isArray(groups)) {
+          invalidGroups.push(`${eventName} (expected array)`);
+          continue;
+        }
+        for (let idx = 0; idx < groups.length; idx++) {
+          const group = groups[idx];
+          if (!group || typeof group !== 'object' || Array.isArray(group) || !Array.isArray(group.hooks)) {
+            invalidGroups.push(`${eventName}[${idx}]`);
+          } else if (group.hooks.some((/** @type {unknown} */ entry) => !entry || typeof entry !== 'object' || Array.isArray(entry))) {
+            invalidGroups.push(`${eventName}[${idx}].hooks`);
+          }
+        }
+      }
+
+      if (invalidGroups.length > 0) {
+        add(
+          'hooks-manifest',
+          'hooks',
+          'fail',
+          `Hook manifest contains malformed hook group(s): ${invalidGroups.join(', ')}`,
+          hooksFile,
+        );
+      } else {
+        const eventCount = eventEntries.length;
+        add('hooks-manifest', 'hooks', 'pass', `Hook manifest valid (${eventCount} events registered)`, hooksFile);
+      }
 
       const preToolEntries = Array.isArray(hooksData.hooks.PreToolUse) ? hooksData.hooks.PreToolUse : [];
       const guardEntry = preToolEntries
-        .flatMap((/** @type {{ hooks?: unknown[] }} */ g) => Array.isArray(g.hooks) ? g.hooks : [])
-        .find((/** @type {any} */ h) => typeof h?.command === 'string' && h.command.includes('guard.sh'));
+        .flatMap((/** @type {unknown} */ g) =>
+          g && typeof g === 'object' && !Array.isArray(g) && Array.isArray(/** @type {{ hooks?: unknown[] }} */ (g).hooks)
+            ? /** @type {{ hooks: unknown[] }} */ (g).hooks
+            : [],
+        )
+        .find((/** @type {any} */ h) => h && typeof h === 'object' && typeof h.command === 'string' && h.command.includes('guard.sh'));
       if (!guardEntry) {
         add('windows-safety-guard', 'hooks', 'fail', 'PreToolUse guard.sh hook entry missing', hooksFile);
       } else {
@@ -513,8 +566,6 @@ export function runDoctor(options = {}) {
         const hasWinGuard = typeof guardEntry.commandWindows === 'string' &&
           guardEntry.commandWindows.includes('runtime/hooks/guard.mjs');
         const guardExists = fs.existsSync(path.join(pluginRoot, 'runtime', 'hooks', 'guard.mjs'));
-        const nodeMajor = Number(nodeVersion.split('.')[0]);
-        const nodeVersionOk = Number.isFinite(nodeMajor) && nodeMajor >= 20;
         // Restrict lookup to PATH only: Claude Code's commandWindows invokes bare `node`.
         const nodePath = resolveExecutable('node', {env, platform, includeWellKnown: false});
         if (!hasBlock || !hasWinGuard || !guardExists) {
@@ -525,25 +576,89 @@ export function runDoctor(options = {}) {
             'PreToolUse safety guard is missing fail-closed Windows commandWindows wiring',
             `onFailure=${String(guardEntry.onFailure)}, commandWindows=${String(guardEntry.commandWindows)}, guardExists=${String(guardExists)}`,
           );
-        } else if (!nodePath || !nodeVersionOk) {
-          const reason = !nodePath
-            ? 'node executable not found on PATH'
-            : `Node.js v${nodeVersion} is below required >=20`;
+        } else if (!nodePath) {
           add(
             'windows-safety-guard',
             'hooks',
             'fail',
-            `PreToolUse Windows safety guard cannot run: ${reason}`,
+            'PreToolUse Windows safety guard cannot run: node executable not found on PATH',
             `Install Node.js 20+ on PATH so commandWindows (${guardEntry.commandWindows}) can execute`,
           );
         } else {
-          add(
-            'windows-safety-guard',
-            'hooks',
-            'pass',
-            'PreToolUse safety guard enforces fail-closed Node runtime on Windows',
-            `${guardEntry.commandWindows} (node=${nodePath}, v${nodeVersion})`,
+          // Verify the version of the PATH-resolved `node` interpreter that the hook will invoke.
+          const resolvedNodeReal = canonicalRealpath(nodePath);
+          const currentExecReal = canonicalRealpath(process.execPath);
+          const sameInterpreter = Boolean(
+            resolvedNodeReal &&
+            currentExecReal &&
+            win === isWindows(process.platform) &&
+            (isWindows(process.platform)
+              ? resolvedNodeReal.toLowerCase() === currentExecReal.toLowerCase()
+              : resolvedNodeReal === currentExecReal),
           );
+
+          if (sameInterpreter) {
+            const nodeMajor = Number(nodeVersion.split('.')[0]);
+            const nodeVersionOk = Number.isFinite(nodeMajor) && nodeMajor >= 20;
+            if (!nodeVersionOk) {
+              add(
+                'windows-safety-guard',
+                'hooks',
+                'fail',
+                `PreToolUse Windows safety guard cannot run: Node.js v${nodeVersion} is below required >=20`,
+                `Install Node.js 20+ on PATH so commandWindows (${guardEntry.commandWindows}) can execute`,
+              );
+            } else {
+              add(
+                'windows-safety-guard',
+                'hooks',
+                'pass',
+                'PreToolUse safety guard enforces fail-closed Node runtime on Windows',
+                `${guardEntry.commandWindows} (node=${nodePath}, v${nodeVersion})`,
+              );
+            }
+          } else if (live) {
+            const probed = probeVersion(nodePath, {
+              args: ['--version'],
+              timeoutMs: 3000,
+              env,
+              platform,
+            });
+            const probedMajor = probed.ok && probed.version ? Number(probed.version.split('.')[0]) : NaN;
+            if (!probed.ok || !Number.isFinite(probedMajor)) {
+              add(
+                'windows-safety-guard',
+                'hooks',
+                'fail',
+                `PreToolUse Windows safety guard cannot run: unable to verify Node.js version at ${nodePath}`,
+                probed.error || `Node probe returned unparseable output: ${probed.raw || '(empty)'}`,
+              );
+            } else if (probedMajor < 20) {
+              add(
+                'windows-safety-guard',
+                'hooks',
+                'fail',
+                `PreToolUse Windows safety guard cannot run: Node.js v${probed.version} on PATH is below required >=20`,
+                `Upgrade Node.js at ${nodePath} to 20+ so commandWindows (${guardEntry.commandWindows}) can execute`,
+              );
+            } else {
+              add(
+                'windows-safety-guard',
+                'hooks',
+                'pass',
+                'PreToolUse safety guard enforces fail-closed Node runtime on Windows',
+                `${guardEntry.commandWindows} (node=${nodePath}, v${probed.version})`,
+              );
+            }
+          } else {
+            add(
+              'windows-safety-guard',
+              'hooks',
+              'warn',
+              'PreToolUse Windows safety guard Node executable on PATH is unverified (differs from running Node runtime)',
+              `${guardEntry.commandWindows} (PATH node=${nodePath}; run with --live to verify Node.js >=20)`,
+            );
+          }
         }
       }
     }
@@ -759,6 +874,14 @@ export function doctor(args, env = process.env, platform = process.platform) {
     if (!normalizedHost) {
       console.error('Unknown doctor host: ' + hostFilter);
       console.error('Run "octopus adapt --list" to see supported hosts.');
+      return 2;
+    }
+    if (category && category !== 'installation') {
+      console.error(
+        `--host cannot be combined with category '${category}'. ` +
+        `Select category 'installation' or omit the category to validate host adapter '${normalizedHost}'.`,
+      );
+      console.error(doctorUsage());
       return 2;
     }
   }

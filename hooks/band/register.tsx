@@ -98,11 +98,13 @@ async function loadBandState($: EngineInterface): Promise<BandState | null> {
   }
 }
 
+type ClockTimer = { cancel(): void }
+
 type RefreshTracker = {
   lastAt: number
   inFlight: boolean
   pending: boolean
-  timer: ReturnType<typeof setTimeout> | null
+  timer: ClockTimer | null
   latestShell?: EngineInterface | null
 }
 
@@ -118,21 +120,20 @@ async function refreshBand($: EngineInterface, tracker?: RefreshTracker, force =
       tracker.pending = true
       if (tracker.timer === null) {
         const delay = Math.max(0, REFRESH_DEBOUNCE_MS - (now - tracker.lastAt))
-        tracker.timer = setTimeout(() => {
+        tracker.timer = $.clock.after(delay, () => {
           tracker.timer = null
           if (!tracker.pending || tracker.inFlight) return
           tracker.pending = false
-          const latestShell = tracker.latestShell ?? $
-          void refreshBand(latestShell, tracker, true)
-        }, delay)
-        if (typeof tracker.timer === 'object' && tracker.timer !== null && 'unref' in tracker.timer) {
-          ;(tracker.timer as { unref?: () => void }).unref?.()
-        }
+          const latestShell = tracker.latestShell
+          if (latestShell) {
+            void refreshBand(latestShell, tracker, true)
+          }
+        })
       }
       return
     }
     if (tracker.timer !== null) {
-      clearTimeout(tracker.timer)
+      tracker.timer.cancel()
       tracker.timer = null
     }
     tracker.pending = false
@@ -150,7 +151,7 @@ async function refreshBand($: EngineInterface, tracker?: RefreshTracker, force =
       if (tracker.pending) {
         tracker.pending = false
         if (tracker.timer !== null) {
-          clearTimeout(tracker.timer)
+          tracker.timer.cancel()
           tracker.timer = null
         }
         runTrailing = true

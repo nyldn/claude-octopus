@@ -1,9 +1,8 @@
-import test from 'node:test';
+import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { register as registerModuleHooks } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
     USAGE_CHECKPOINT_FILENAME,
@@ -17,15 +16,25 @@ const MCP_DIST = path.join(MCP_DIR, 'dist', 'index.js');
 const MCP_PKG = JSON.parse(fs.readFileSync(path.join(MCP_DIR, 'package.json'), 'utf8'));
 const REGISTER_TSX = path.join(ROOT, 'hooks', 'band', 'register.tsx');
 const NOW = Date.parse('2026-12-19T10:00:00Z');
+const NODE_MAJOR = Number.parseInt(process.versions.node.split('.')[0], 10);
+const SUPPORTS_MCP_RUNTIME = Number.isFinite(NODE_MAJOR) && NODE_MAJOR >= 20;
+const MCP_RUNTIME_SKIP = SUPPORTS_MCP_RUNTIME
+    ? false
+    : `MCP server requires Node.js >= 20 (found ${process.versions.node}); band-state cases still run on Node 18.17+`;
 
 // When mcp-server/node_modules is cleaned (as required in git worktrees), provide
 // lightweight ESM stubs for @modelcontextprotocol/sdk and zod so tests still execute
 // the real compiled mcp-server/dist/index.js module end-to-end.
+// Loaded lazily on Node >= 20 only so `npm run test:node` stays compatible with Node 18.17+.
 let mcpModulePromise;
 async function loadMcpModule() {
+    if (!SUPPORTS_MCP_RUNTIME) {
+        throw new Error(`MCP runtime tests require Node.js >= 20 (found ${process.versions.node})`);
+    }
     if (!mcpModulePromise) {
         mcpModulePromise = (async () => {
             if (!fs.existsSync(path.join(MCP_DIR, 'node_modules'))) {
+                const { register: registerModuleHooks } = await import('node:module');
                 const hookSource = `
 export async function resolve(specifier, context, nextResolve) {
   if (specifier === '@modelcontextprotocol/sdk/server/mcp.js') {
@@ -151,15 +160,18 @@ test('band-state incremental checkpoint maintains exact parity across 200+ appen
     assert.equal(cp2.calls.length, 0, 'all pending calls resolved');
 });
 
-test('hooks/band/register.tsx debounces rapid turn.complete refreshes while forcing session.start', () => {
+test('hooks/band/register.tsx debounces rapid turn.complete refreshes with $.clock.after while forcing session.start', () => {
     const src = fs.readFileSync(REGISTER_TSX, 'utf8');
     assert.match(src, /const REFRESH_DEBOUNCE_MS\s*=\s*250\b/);
     assert.match(src, /await refreshBand\(\$, tracker, true\)/, 'session.start should force refresh');
     assert.match(src, /await refreshBand\(\$, tracker, false\)/, 'turn.complete should use debounced refresh');
     assert.match(src, /now - tracker\.lastAt < REFRESH_DEBOUNCE_MS/);
+    assert.match(src, /\$\.clock\.after\(/, 'debounced refresh must use Mod $.clock.after');
+    assert.match(src, /tracker\.timer\.cancel\(\)/, 'pending Mod timer must be cancelled via .cancel()');
+    assert.doesNotMatch(src, /\bsetTimeout\b|\bclearTimeout\b/, 'hooks module must not depend on Node timer globals');
 });
 
-test('hooks/band/register.tsx coalesces trailing refreshes without dropping final turn.complete and supports Windows node invocation', async () => {
+test('hooks/band/register.tsx coalesces trailing refreshes via $.clock.after without dropping final turn.complete and supports Windows node invocation', async () => {
     const src = fs.readFileSync(REGISTER_TSX, 'utf8');
 
     // Extract bandStateCommand and refreshBand from register.tsx and execute behaviorally.
@@ -171,13 +183,28 @@ test('hooks/band/register.tsx coalesces trailing refreshes without dropping fina
     const bandCmdJs = bandCmdMatch[0]
         .replace('function bandStateCommand(root: string, platform?: string): string[]', 'function bandStateCommand(root, platform)');
     const refreshJs = refreshMatch[0]
-        .replace('async function refreshBand($: EngineInterface, tracker?: RefreshTracker, force = false): Promise<void>', 'async function refreshBand($, tracker, force = false)')
-        .replace('(tracker.timer as { unref?: () => void }).unref?.()', 'tracker.timer.unref?.()');
+        .replace('async function refreshBand($: EngineInterface, tracker?: RefreshTracker, force = false): Promise<void>', 'async function refreshBand($, tracker, force = false)');
 
     const factory = new Function(
         'REFRESH_DEBOUNCE_MS', 'loadBandState', 'update', 'band',
         `${bandCmdJs}\n${refreshJs}\nreturn { bandStateCommand, refreshBand };`
     );
+
+    const makeShell = (id, clockTracker) => ({
+        id,
+        clock: {
+            after(delayMs, fn) {
+                clockTracker.scheduled.push(delayMs);
+                const handle = setTimeout(fn, delayMs);
+                return {
+                    cancel() {
+                        clockTracker.cancelled += 1;
+                        clearTimeout(handle);
+                    },
+                };
+            },
+        },
+    });
 
     // 1. Verify Windows vs POSIX invocation paths.
     const { bandStateCommand } = factory(40, async () => null, async () => {}, 'band');
@@ -194,11 +221,12 @@ test('hooks/band/register.tsx coalesces trailing refreshes without dropping fina
         ['/opt/octo/bin/octopus', 'band-state', '--json']
     );
 
-    // 2. Verify trailing refresh during debounce window (no dropped final turn.complete)
+    // 2. Verify trailing refresh during debounce window via $.clock.after (no dropped final turn.complete)
     // and verify the trailing callback uses the freshest $ handle (latestShell).
     let version = 0;
     const observed = [];
     const seenShells = [];
+    const clockStats = { scheduled: [], cancelled: 0 };
     const { refreshBand: debouncedRefresh } = factory(
         50,
         async (shell) => {
@@ -210,17 +238,18 @@ test('hooks/band/register.tsx coalesces trailing refreshes without dropping fina
     );
     const tracker1 = { lastAt: 0, inFlight: false, pending: false, timer: null, latestShell: null };
     version = 1;
-    await debouncedRefresh({ id: 'shell-1' }, tracker1, true);
+    await debouncedRefresh(makeShell('shell-1', clockStats), tracker1, true);
     assert.deepEqual(observed, [{ id: 'shell-1', version: 1 }]);
 
     // Rapid burst inside the 50ms debounce window with distinct $ handles: final state is version 4 / shell-4.
     version = 2;
-    await debouncedRefresh({ id: 'shell-2' }, tracker1, false);
+    await debouncedRefresh(makeShell('shell-2', clockStats), tracker1, false);
     version = 3;
-    await debouncedRefresh({ id: 'shell-3' }, tracker1, false);
+    await debouncedRefresh(makeShell('shell-3', clockStats), tracker1, false);
     version = 4;
-    await debouncedRefresh({ id: 'shell-4' }, tracker1, false);
+    await debouncedRefresh(makeShell('shell-4', clockStats), tracker1, false);
     assert.equal(observed.length, 1, 'burst within debounce window should coalesce');
+    assert.equal(clockStats.scheduled.length, 1, 'burst should schedule exactly one $.clock.after timer');
 
     await new Promise((r) => setTimeout(r, 110));
     assert.deepEqual(
@@ -229,6 +258,17 @@ test('hooks/band/register.tsx coalesces trailing refreshes without dropping fina
         'trailing refresh must deliver the final state using the latest $ handle'
     );
     assert.deepEqual(seenShells, ['shell-1', 'shell-4']);
+
+    // Forced refresh while a debounced $.clock.after timer is pending must cancel it.
+    version = 5;
+    await debouncedRefresh(makeShell('shell-5', clockStats), tracker1, true);
+    version = 6;
+    await debouncedRefresh(makeShell('shell-6', clockStats), tracker1, false);
+    assert.ok(tracker1.timer !== null, 'pending timer should exist inside debounce window');
+    version = 7;
+    await debouncedRefresh(makeShell('shell-7', clockStats), tracker1, true);
+    assert.equal(clockStats.cancelled, 1, 'forced refresh must call timer.cancel()');
+    assert.equal(tracker1.timer, null);
 
     // 3. Verify trailing refresh when a new event arrives while another refresh is inFlight.
     let inFlightVersion = 10;
@@ -249,12 +289,12 @@ test('hooks/band/register.tsx coalesces trailing refreshes without dropping fina
         'band'
     );
     const tracker2 = { lastAt: 0, inFlight: false, pending: false, timer: null, latestShell: null };
-    const firstPromise = inFlightRefresh({ id: 's-10' }, tracker2, true);
+    const firstPromise = inFlightRefresh(makeShell('s-10', clockStats), tracker2, true);
     // While first load is still inFlight, two turn.complete events arrive with newer handles.
     inFlightVersion = 11;
-    await inFlightRefresh({ id: 's-11' }, tracker2, false);
+    await inFlightRefresh(makeShell('s-11', clockStats), tracker2, false);
     inFlightVersion = 12;
-    await inFlightRefresh({ id: 's-12' }, tracker2, false);
+    await inFlightRefresh(makeShell('s-12', clockStats), tracker2, false);
     assert.equal(tracker2.pending, true);
 
     releaseFirst();
@@ -267,7 +307,7 @@ test('hooks/band/register.tsx coalesces trailing refreshes without dropping fina
 });
 
 // ---------------------------------------------------------------------------
-// 2. MCP Server Package & Schema Tightening
+// 2. MCP Server Package Metadata (Node >= 18.17 static check)
 // ---------------------------------------------------------------------------
 
 test('mcp-server package.json, check-node-version.js, and dist/index.js require Node >=20', () => {
@@ -279,6 +319,12 @@ test('mcp-server package.json, check-node-version.js, and dist/index.js require 
     assert.match(distSrc, /NODE_MAJOR < 20/);
     assert.match(distSrc, /Claude Octopus MCP server requires Node\.js >= 20/);
 });
+
+// ---------------------------------------------------------------------------
+// 3. MCP Server Runtime Cases (Node >= 20; gated before importing dist/index.js)
+// ---------------------------------------------------------------------------
+
+describe('MCP server runtime (Node >= 20)', { skip: MCP_RUNTIME_SKIP }, () => {
 
 test('mcp-server/dist/index.js tightens octopus_council and octopus_review descriptions without changing param names', async () => {
     const mcp = await loadMcpModule();
@@ -608,3 +654,104 @@ test('loadSkillMetadata parses CRLF (\\r\\n) SKILL.md frontmatter and fallback d
     assert.ok(fallbackSkill, 'CRLF skill without explicit name should use parent directory basename');
     assert.equal(fallbackSkill.description, 'Fallback directory name');
 });
+
+test('spawnOrchestrate bounds pipe wait when a detached descendant outside the process group holds stdout open', { skip: process.platform === 'win32' }, async t => {
+    const mcp = await loadMcpModule();
+    const dir = makeTmp(t);
+    const detachedPidFile = path.join(dir, 'detached.pid');
+
+    const parentScript = `
+      const { spawn } = require('node:child_process');
+      const fs = require('node:fs');
+      const detached = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], {
+        detached: true,
+        stdio: ['ignore', process.stdout, process.stderr],
+      });
+      fs.writeFileSync(${JSON.stringify(detachedPidFile)}, String(detached.pid));
+      detached.unref();
+      setTimeout(() => {}, 30000);
+    `;
+
+    let detachedPid = null;
+    t.after(() => {
+        if (detachedPid) {
+            try { process.kill(-detachedPid, 'SIGKILL'); } catch { /* ignore */ }
+            try { process.kill(detachedPid, 'SIGKILL'); } catch { /* ignore */ }
+        }
+    });
+
+    const startedAt = Date.now();
+    const runPromise = mcp.spawnOrchestrate(
+        process.execPath,
+        ['-e', parentScript],
+        { timeout: 150, killGraceMs: 100 }
+    );
+
+    const deadline = Date.now() + 5000;
+    while (!fs.existsSync(detachedPidFile) && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.ok(fs.existsSync(detachedPidFile), 'detached descendant PID file should be written');
+    detachedPid = Number(fs.readFileSync(detachedPidFile, 'utf8').trim());
+    assert.ok(Number.isInteger(detachedPid) && detachedPid > 1);
+
+    await assert.rejects(() => runPromise, /Command timed out after 150ms/);
+    const elapsedMs = Date.now() - startedAt;
+    assert.ok(elapsedMs < 3000, `expected bounded pipe cleanup after timeout, took ${elapsedMs}ms`);
+});
+
+test('loadSkillMetadata skips caching unreadable directories while caching valid empty directories', { skip: process.platform === 'win32' }, async t => {
+    const mcp = await loadMcpModule();
+
+    // 1. Valid empty directory IS cacheable.
+    const emptyRoot = makeTmp(t);
+    fs.mkdirSync(path.join(emptyRoot, 'empty-sub'), { recursive: true });
+    mcp.clearSkillMetadataCache();
+    assert.deepEqual(await mcp.loadSkillMetadata(emptyRoot), []);
+    assert.deepEqual(await mcp.loadSkillMetadata(emptyRoot), []);
+    assert.deepEqual(mcp.getSkillMetadataCacheStats(), { hits: 1, misses: 1 });
+
+    // 2. Unreadable directory (mode 0111 -> stat succeeds, readdir EACCES) must NOT be cached.
+    const root = makeTmp(t);
+    const hiddenDir = path.join(root, 'hidden-skill');
+    fs.mkdirSync(hiddenDir, { recursive: true });
+    fs.writeFileSync(
+        path.join(hiddenDir, 'SKILL.md'),
+        '---\nname: recovered-skill\ndescription: "Recovered after chmod"\n---\n'
+    );
+    fs.chmodSync(hiddenDir, 0o111);
+    t.after(() => {
+        try { fs.chmodSync(hiddenDir, 0o700); } catch { /* ignore */ }
+    });
+
+    // Probe whether the runner actually enforces mode 0111 on readdir (root/CAP_DAC_OVERRIDE bypasses).
+    let deniesReaddir = false;
+    try {
+        fs.readdirSync(hiddenDir);
+    } catch {
+        deniesReaddir = true;
+    }
+    if (!deniesReaddir) {
+        t.skip('runner bypasses mode 0111 directory read restrictions (e.g., CAP_DAC_OVERRIDE)');
+        return;
+    }
+
+    mcp.clearSkillMetadataCache();
+    const partial = await mcp.loadSkillMetadata(root);
+    assert.deepEqual(partial, []);
+    assert.deepEqual(mcp.getSkillMetadataCacheStats(), { hits: 0, misses: 1 });
+
+    // Restore read permission without changing directory mtime/size: must not serve stale empty cache.
+    fs.chmodSync(hiddenDir, 0o700);
+    const recovered = await mcp.loadSkillMetadata(root);
+    assert.equal(recovered.length, 1);
+    assert.equal(recovered[0].name, 'recovered-skill');
+    assert.deepEqual(mcp.getSkillMetadataCacheStats(), { hits: 0, misses: 2 });
+
+    // Now complete -> subsequent call hits cache.
+    const cachedAfterRecovery = await mcp.loadSkillMetadata(root);
+    assert.deepEqual(cachedAfterRecovery, recovered);
+    assert.deepEqual(mcp.getSkillMetadataCacheStats(), { hits: 1, misses: 2 });
+});
+
+}); // end describe('MCP server runtime (Node >= 20)')

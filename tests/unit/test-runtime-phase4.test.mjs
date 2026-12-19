@@ -20,10 +20,13 @@ import {readJson, updateJson} from '../../runtime/json-store.mjs';
 import {
   buildMinimalProbeEnv,
   detectAllProviders,
+  detectAllProvidersAsync,
   detectProvider,
+  detectProviderAsync,
   parsePathExt,
   parseVersionOutput,
   probeVersion,
+  probeVersionAsync,
   resolveExecutable,
 } from '../../runtime/provider-detect.mjs';
 import {
@@ -50,7 +53,7 @@ const IS_WIN = process.platform === 'win32';
 
 /** @param {test.TestContext} t */
 function makeTmpDir(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-phase4-'));
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'octo-phase4-')));
   t.after?.(() => fs.rmSync(dir, {recursive: true, force: true}));
   return dir;
 }
@@ -468,7 +471,7 @@ test('doctor emits schema_version 10.0 JSON with zero side effects on HOME and T
     USERPROFILE: home,
     TMPDIR: tmp,
     TEMP: tmp,
-    PATH: process.env.PATH,
+    PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH || ''}`,
     OCTOPUS_HOST: 'standalone',
     CLAUDE_PLUGIN_ROOT: installedRoot,
   };
@@ -569,7 +572,13 @@ test('doctor live probe failure, windows-safety-guard node checks, and unified W
 
   const oldNodeReport = runDoctor({
     category: 'hooks',
-    env: {HOME: home, USERPROFILE: home, PATH: process.env.PATH, OCTOPUS_HOST: 'standalone', CLAUDE_PLUGIN_ROOT: installedRoot},
+    env: {
+      HOME: home,
+      USERPROFILE: home,
+      PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH || ''}`,
+      OCTOPUS_HOST: 'standalone',
+      CLAUDE_PLUGIN_ROOT: installedRoot,
+    },
     nodeVersion: '18.20.0',
   });
   const oldNodeCheck = oldNodeReport.results.find(r => r.name === 'windows-safety-guard');
@@ -1203,9 +1212,13 @@ test('host-runtime reports missing Node-routed Windows commands and doctor refle
   assert.deepEqual(missingAll.missingCommandFiles, [...WINDOWS_ROUTED_COMMAND_FILES]);
   assert.deepEqual(missingWindowsCommandFiles(root), [...WINDOWS_ROUTED_COMMAND_FILES]);
 
-  // Copy 2 of 3 and verify the remaining missing command is still flagged.
-  fs.copyFileSync(path.join(installedRoot, 'scripts', 'adapt.mjs'), path.join(root, 'scripts', 'adapt.mjs'));
-  fs.copyFileSync(path.join(installedRoot, 'scripts', 'band-state.mjs'), path.join(root, 'scripts', 'band-state.mjs'));
+  // Copy all required Windows command files except statusline-migrate.mjs and verify the remaining file is flagged.
+  for (const rel of WINDOWS_ROUTED_COMMAND_FILES) {
+    if (rel === 'scripts/statusline-migrate.mjs') continue;
+    const dst = path.join(root, ...rel.split('/'));
+    fs.mkdirSync(path.dirname(dst), {recursive: true});
+    fs.copyFileSync(path.join(installedRoot, ...rel.split('/')), dst);
+  }
   const missingOne = getHostRuntimeDiagnostic(root, {OCTOPUS_HOST: 'standalone'}, 'win32');
   assert.equal(missingOne.windowsReady, false);
   assert.deepEqual(missingOne.missingCommandFiles, ['scripts/statusline-migrate.mjs']);
@@ -1220,7 +1233,7 @@ test('host-runtime reports missing Node-routed Windows commands and doctor refle
   assert.equal(winReadyCheck?.status, 'fail');
   assert.match(winReadyCheck?.message || '', /scripts\/statusline-migrate\.mjs/);
 
-  // Adding the third command restores readiness.
+  // Adding the remaining required command file restores readiness.
   fs.copyFileSync(path.join(installedRoot, 'scripts', 'statusline-migrate.mjs'), path.join(root, 'scripts', 'statusline-migrate.mjs'));
   assert.equal(getHostRuntimeDiagnostic(root, {OCTOPUS_HOST: 'standalone'}, 'win32').windowsReady, true);
 });
@@ -1259,4 +1272,414 @@ test('json-store preserves recovery sidecar when owner directory creation fails 
   assert.equal(readJson(file).recoveredAfterEnospc, true);
   assert.equal(fs.existsSync(lock), false);
   assert.equal(fs.existsSync(sidecar), false);
+});
+
+// ── 7. Wave 2 CodeRabbit Group B regressions (Threads 05, 06, 07, 16, 17, 26, 28, 29, 30) ──
+
+test('doctor rejects --host combined with non-installation categories (Thread #5)', t => {
+  const dir = makeTmpDir(t);
+  const env = {
+    HOME: dir,
+    USERPROFILE: dir,
+    PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH || ''}`,
+    OCTOPUS_HOST: 'standalone',
+    CLAUDE_PLUGIN_ROOT: installedRoot,
+  };
+
+  /** @type {string[]} */
+  const errs = [];
+  const errMock = t.mock?.method ? t.mock.method(console, 'error', (/** @type {unknown} */ msg) => { errs.push(String(msg)); }) : null;
+  const logMock = t.mock?.method ? t.mock.method(console, 'log', () => {}) : null;
+
+  assert.equal(doctor(['hooks', '--host', 'cursor', '--json'], env), 2);
+  assert.equal(doctor(['--category', 'config', '--host=cursor'], env), 2);
+  if (errMock) {
+    assert.ok(errs.some(msg => msg.includes('installation')), errs.join('\n'));
+  }
+
+  assert.throws(
+    () => runDoctor({category: 'hooks', hostFilter: 'cursor', env}),
+    /installation/,
+  );
+
+  // Valid combinations still run host-adapter validation.
+  const installReport = runDoctor({category: 'installation', hostFilter: 'cursor', env});
+  assert.equal(installReport.results.find(r => r.name === 'host-adapter')?.status, 'pass');
+  assert.equal(doctor(['installation', '--host', 'cursor', '--json'], env), 0);
+  assert.equal(doctor(['--host', 'cursor', '--json'], env), 0);
+
+  logMock?.mock.restore();
+  errMock?.mock.restore();
+});
+
+test('doctor reports malformed PreToolUse hook groups without throwing and emits --json (Thread #6)', t => {
+  const dir = makeTmpDir(t);
+  const root = path.join(dir, 'plugin');
+  fs.mkdirSync(path.join(root, '.claude-plugin'), {recursive: true});
+  fs.mkdirSync(path.join(root, 'hooks'), {recursive: true});
+  fs.mkdirSync(path.join(root, 'runtime', 'hooks'), {recursive: true});
+  fs.writeFileSync(path.join(root, '.claude-plugin', 'plugin.json'), '{"version":"1.0.0"}\n');
+  fs.writeFileSync(path.join(root, 'runtime', 'hooks', 'guard.mjs'), '// guard\n');
+  fs.writeFileSync(
+    path.join(root, 'hooks', 'claude-hooks.json'),
+    JSON.stringify({hooks: {PreToolUse: [null, {matcher: '.*'}]}}),
+  );
+
+  const env = {
+    HOME: dir,
+    USERPROFILE: dir,
+    PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH || ''}`,
+    OCTOPUS_HOST: 'standalone',
+    CLAUDE_PLUGIN_ROOT: root,
+  };
+
+  const report = runDoctor({category: 'hooks', env});
+  const manifestCheck = report.results.find(r => r.name === 'hooks-manifest');
+  assert.equal(manifestCheck?.status, 'fail');
+  assert.match(manifestCheck?.message || '', /malformed hook group/i);
+  assert.match(manifestCheck?.message || '', /PreToolUse\[0\]/);
+  assert.equal(report.summary.exit_code, 1);
+
+  /** @type {string[]} */
+  const logs = [];
+  const logMock = t.mock?.method ? t.mock.method(console, 'log', (/** @type {unknown} */ msg) => { logs.push(String(msg)); }) : null;
+  const rc = doctor(['hooks', '--json'], env);
+  assert.equal(rc, 1);
+  if (logMock) {
+    const parsed = JSON.parse(logs.at(-1) || '{}');
+    assert.equal(parsed.schema_version, '10.0');
+    assert.equal(parsed.results.find((/** @type {any} */ r) => r.name === 'hooks-manifest')?.status, 'fail');
+    logMock.mock.restore();
+  }
+});
+
+test('doctor verifies PATH-resolved node version for windows-safety-guard instead of assuming Doctor version (Thread #7)', t => {
+  const dir = makeTmpDir(t);
+  const oldBin = path.join(dir, 'old-node-bin');
+  const newBin = path.join(dir, 'new-node-bin');
+  fs.mkdirSync(oldBin, {recursive: true});
+  fs.mkdirSync(newBin, {recursive: true});
+
+  if (IS_WIN) {
+    fs.writeFileSync(path.join(oldBin, 'node.cmd'), '@echo off\r\necho v18.20.0\r\n');
+    fs.writeFileSync(path.join(newBin, 'node.cmd'), '@echo off\r\necho v22.9.0\r\n');
+  } else {
+    fs.writeFileSync(path.join(oldBin, 'node'), '#!/bin/sh\necho v18.20.0\n', {mode: 0o755});
+    fs.writeFileSync(path.join(newBin, 'node'), '#!/bin/sh\necho v22.9.0\n', {mode: 0o755});
+  }
+
+  const baseEnv = {
+    HOME: dir,
+    USERPROFILE: dir,
+    ComSpec: process.env.ComSpec,
+    SystemRoot: process.env.SystemRoot,
+    PATHEXT: process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD',
+    OCTOPUS_HOST: 'standalone',
+    CLAUDE_PLUGIN_ROOT: installedRoot,
+  };
+
+  // Non-live: PATH selects a different executable than process.execPath -> unverified warn, never pass claiming Doctor's v22.
+  const staticDifferent = runDoctor({
+    category: 'hooks',
+    live: false,
+    nodeVersion: '22.10.0',
+    env: {...baseEnv, PATH: oldBin},
+  });
+  const staticGuard = staticDifferent.results.find(r => r.name === 'windows-safety-guard');
+  assert.equal(staticGuard?.status, 'warn');
+  assert.match(staticGuard?.message || '', /unverified/i);
+  assert.doesNotMatch(staticGuard?.detail || '', /v22\.10\.0/);
+
+  // Live: probes PATH's node -> catches Node 18 as fail and verifies Node 22.9.0 as pass.
+  const liveOld = runDoctor({
+    category: 'hooks',
+    live: true,
+    nodeVersion: '22.10.0',
+    env: {...baseEnv, PATH: oldBin},
+  });
+  const liveOldGuard = liveOld.results.find(r => r.name === 'windows-safety-guard');
+  assert.equal(liveOldGuard?.status, 'fail');
+  assert.match(liveOldGuard?.message || '', /v18\.20\.0/);
+  assert.match(liveOldGuard?.message || '', /below required >=20/);
+
+  const liveNew = runDoctor({
+    category: 'hooks',
+    live: true,
+    nodeVersion: '22.10.0',
+    env: {...baseEnv, PATH: newBin},
+  });
+  const liveNewGuard = liveNew.results.find(r => r.name === 'windows-safety-guard');
+  assert.equal(liveNewGuard?.status, 'pass');
+  assert.match(liveNewGuard?.detail || '', /v22\.9\.0/);
+});
+
+test('doctor --host fails when required adapters.json record is missing for hosts without static fallback (Thread #26)', t => {
+  const dir = makeTmpDir(t);
+  const root = path.join(dir, 'incomplete-root');
+  fs.mkdirSync(path.join(root, '.claude-plugin'), {recursive: true});
+  fs.mkdirSync(path.join(root, 'config'), {recursive: true});
+  fs.mkdirSync(path.join(root, 'hooks'), {recursive: true});
+  fs.mkdirSync(path.join(root, 'skills'), {recursive: true});
+  fs.writeFileSync(path.join(root, '.claude-plugin', 'plugin.json'), '{"version":"1.0.0"}\n');
+  fs.writeFileSync(path.join(root, 'hooks', 'claude-hooks.json'), '{"hooks":{}}\n');
+  // Valid JSON object, but omits the windsurf adapter record.
+  fs.writeFileSync(path.join(root, 'config', 'adapters.json'), JSON.stringify({schema_version: 1, adapters: []}));
+
+  const env = {
+    HOME: dir,
+    USERPROFILE: dir,
+    PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH || ''}`,
+    OCTOPUS_HOST: 'standalone',
+    CLAUDE_PLUGIN_ROOT: root,
+  };
+
+  const windsurfReport = runDoctor({category: 'installation', hostFilter: 'windsurf', env});
+  const windsurfCheck = windsurfReport.results.find(r => r.name === 'host-adapter');
+  assert.equal(windsurfCheck?.status, 'fail');
+  assert.match(windsurfCheck?.message || '', /missing registry record/i);
+  assert.equal(windsurfReport.summary.exit_code, 1);
+
+  // Hosts with static fallback still run explicit file checks even when adapters.json omits them.
+  const claudeReport = runDoctor({category: 'installation', hostFilter: 'claude', env});
+  assert.equal(claudeReport.results.find(r => r.name === 'host-adapter')?.status, 'pass');
+
+  const cursorReport = runDoctor({category: 'installation', hostFilter: 'cursor', env});
+  const cursorCheck = cursorReport.results.find(r => r.name === 'host-adapter');
+  assert.equal(cursorCheck?.status, 'fail');
+  assert.match(cursorCheck?.message || '', /\.cursor-plugin\/plugin\.json/);
+
+  // Complete repository has the windsurf record and portable/OCTOPUS.md -> passes.
+  const validWindsurf = runDoctor({
+    category: 'installation',
+    hostFilter: 'windsurf',
+    env: {...env, CLAUDE_PLUGIN_ROOT: installedRoot},
+  });
+  assert.equal(validWindsurf.results.find(r => r.name === 'host-adapter')?.status, 'pass');
+});
+
+test('process-runner resolves relative Windows command paths and PATH entries against options.cwd (Thread #16)', t => {
+  const dir = makeTmpDir(t);
+  const parentDir = path.join(dir, 'parent');
+  const childDir = path.join(dir, 'child');
+  fs.mkdirSync(path.join(parentDir, 'bin'), {recursive: true});
+  fs.mkdirSync(path.join(childDir, 'bin'), {recursive: true});
+
+  // Parent has bin/tool.exe while requested child cwd has bin/tool.cmd.
+  const parentExe = path.join(parentDir, 'bin', 'tool.exe');
+  const childCmd = path.join(childDir, 'bin', 'tool.cmd');
+  const absExe = path.join(dir, 'abs-tool.exe');
+  fs.writeFileSync(parentExe, 'MZ');
+  fs.writeFileSync(childCmd, '@echo off\r\necho child\r\n');
+  fs.writeFileSync(absExe, 'MZ');
+
+  const origCwd = process.cwd();
+  process.chdir(parentDir);
+  t.after?.(() => process.chdir(origCwd));
+
+  const winEnv = {PATH: 'bin', PATHEXT: '.EXE;.CMD', ComSpec: 'C:\\Windows\\System32\\cmd.exe'};
+
+  // Bare command resolved via relative PATH='bin' against childDir selects child/bin/tool.cmd (ComSpec branch).
+  const specViaPath = prepareSpawnSpec('tool', ['--ok'], {platform: 'win32', env: winEnv, cwd: childDir});
+  assert.equal(specViaPath.file, 'C:\\Windows\\System32\\cmd.exe');
+  assert.equal(specViaPath.windowsVerbatimArguments, true);
+  assert.ok(specViaPath.args[4].includes(childCmd), `expected child .cmd in ${specViaPath.args[4]}`);
+
+  // Relative command path 'bin\\tool' resolved against childDir also selects child/bin/tool.cmd.
+  const specViaRelCmd = prepareSpawnSpec('bin\\tool', ['--ok'], {platform: 'win32', env: {PATHEXT: '.EXE;.CMD', ComSpec: 'C:\\Windows\\System32\\cmd.exe'}, cwd: childDir});
+  assert.equal(specViaRelCmd.file, 'C:\\Windows\\System32\\cmd.exe');
+  assert.equal(specViaRelCmd.windowsVerbatimArguments, true);
+  assert.ok(specViaRelCmd.args[4].includes(childCmd), `expected child .cmd in ${specViaRelCmd.args[4]}`);
+
+  // When cwd is parentDir, it selects parent/bin/tool.exe (native executable branch).
+  const specParent = prepareSpawnSpec('tool', ['--ok'], {platform: 'win32', env: winEnv, cwd: parentDir});
+  assert.equal(specParent.file, parentExe);
+  assert.equal(specParent.windowsVerbatimArguments, false);
+
+  // Absolute command path remains unchanged regardless of cwd.
+  const specAbs = prepareSpawnSpec(absExe, ['--ok'], {platform: 'win32', env: winEnv, cwd: childDir});
+  assert.equal(specAbs.file, absExe);
+  assert.equal(specAbs.windowsVerbatimArguments, false);
+});
+
+test('runProcess checks pre-aborted AbortSignal before spawning and preserves post-start abort (Thread #17)', async t => {
+  const dir = makeTmpDir(t);
+  const marker = path.join(dir, 'should-not-exist.txt');
+
+  // Pre-aborted signal must not spawn the child at all.
+  const preAborted = new AbortController();
+  preAborted.abort();
+  const preRes = await runProcess(
+    process.execPath,
+    ['-e', 'require("fs").writeFileSync(process.argv[1], "ran")', marker],
+    {signal: preAborted.signal, timeoutMs: 5000},
+  );
+  assert.equal(preRes.pid, undefined);
+  assert.equal(preRes.timedOut, true);
+  assert.equal(preRes.timeoutReason, 'abort');
+  assert.equal(preRes.exitCode, null);
+  assert.equal(preRes.signal, null);
+  assert.equal(fs.existsSync(marker), false);
+
+  // Abort after startup terminates the running child with a numeric PID.
+  const liveAbort = new AbortController();
+  const timer = setTimeout(() => liveAbort.abort(), 100);
+  t.after?.(() => clearTimeout(timer));
+  const postRes = await runProcess(
+    process.execPath,
+    ['-e', 'setTimeout(() => {}, 10000);'],
+    {signal: liveAbort.signal, timeoutMs: 5000, killGraceMs: 40, cleanupDeadlineMs: 120},
+  );
+  assert.equal(typeof postRes.pid, 'number');
+  assert.equal(postRes.timedOut, true);
+  assert.equal(postRes.timeoutReason, 'abort');
+});
+
+test('runProcess cleanup deadline reports only observed exit code/signal without fabricating SIGKILL (Thread #28)', {skip: IS_WIN}, async () => {
+  // Case 1: child exits cleanly with code 0, while a detached descendant holds stdout open past cleanup deadline.
+  const cleanExitRes = await runProcess(
+    process.execPath,
+    [
+      '-e',
+      'const {spawn} = require("child_process");' +
+      'const gc = spawn(process.execPath, ["-e", "setTimeout(() => {}, 1500)"], {detached: true, stdio: ["ignore", 1, 2]});' +
+      'gc.unref();' +
+      'process.exit(0);',
+    ],
+    {timeoutMs: 120, killGraceMs: 40, cleanupDeadlineMs: 80},
+  );
+  assert.equal(cleanExitRes.timedOut, true);
+  assert.equal(cleanExitRes.timeoutReason, 'wall');
+  assert.equal(cleanExitRes.exitCode, 0);
+  assert.equal(cleanExitRes.signal, null);
+
+  // Case 2: child ignores SIGTERM and has not exited before cleanupDeadlineMs fires -> both exitCode and signal stay null.
+  const noExitRes = await runProcess(
+    process.execPath,
+    ['-e', 'process.on("SIGTERM", () => {}); setTimeout(() => {}, 5000);'],
+    {timeoutMs: 120, killGraceMs: 5000, cleanupDeadlineMs: 80},
+  );
+  assert.equal(noExitRes.timedOut, true);
+  assert.equal(noExitRes.timeoutReason, 'wall');
+  assert.equal(noExitRes.exitCode, null);
+  assert.equal(noExitRes.signal, null);
+});
+
+test('provider-detect preserves explicit relative executable paths as absolute paths (Thread #29)', {skip: IS_WIN}, t => {
+  const dir = makeTmpDir(t);
+  const localDir = path.join(dir, 'local');
+  const pathDir = path.join(dir, 'other-path');
+  fs.mkdirSync(localDir, {recursive: true});
+  fs.mkdirSync(pathDir, {recursive: true});
+
+  const localCodex = path.join(localDir, 'codex');
+  const pathCodex = path.join(pathDir, 'codex');
+  fs.writeFileSync(localCodex, '#!/bin/sh\necho "codex 9.8.7"\n', {mode: 0o755});
+  fs.writeFileSync(pathCodex, '#!/bin/sh\necho "codex 1.0.0"\n', {mode: 0o755});
+
+  const env = {PATH: pathDir, HOME: dir};
+  const resolved = resolveExecutable('./codex', {cwd: localDir, env, platform: 'linux', includeWellKnown: false});
+  assert.equal(resolved, localCodex);
+  assert.equal(path.isAbsolute(resolved), true);
+
+  // Live probe must execute the local ./codex (9.8.7), NOT the one on PATH (1.0.0).
+  const detected = detectProvider('./codex', {
+    cwd: localDir,
+    env,
+    platform: 'linux',
+    includeWellKnown: false,
+    probeVersion: true,
+  });
+  assert.equal(detected.found, true);
+  assert.equal(detected.path, localCodex);
+  assert.equal(detected.versionOk, true);
+  assert.equal(detected.version, '9.8.7');
+});
+
+test('provider-detect enforces hard probe deadlines on SIGTERM-trapping children while preserving minimal env (Thread #30)', {skip: IS_WIN}, async t => {
+  const dir = makeTmpDir(t);
+  const binDir = path.join(dir, 'bin');
+  fs.mkdirSync(binDir, {recursive: true});
+
+  const trappedCli = path.join(binDir, 'codex');
+  fs.writeFileSync(
+    trappedCli,
+    `#!${process.execPath}\nprocess.on('SIGTERM', () => {});\nsetTimeout(() => console.log('codex 9.9.9'), 2500);\n`,
+    {mode: 0o755},
+  );
+
+  const envProbeCli = path.join(binDir, 'qwen');
+  fs.writeFileSync(
+    envProbeCli,
+    `#!${process.execPath}\nif (process.env.OPENAI_API_KEY || process.env.OCTOPUS_EARNED_SKILLS_NONCE) process.exit(42);\nconsole.log('qwen 3.4.5');\n`,
+    {mode: 0o755},
+  );
+
+  const env = {
+    PATH: binDir,
+    HOME: dir,
+    OPENAI_API_KEY: 'sk-must-not-leak',
+    OCTOPUS_EARNED_SKILLS_NONCE: 'nonce-must-not-leak',
+  };
+
+  // Async live probe kills SIGTERM-trapping child well before its 2500ms timer.
+  const t0 = Date.now();
+  const asyncTimeout = await probeVersionAsync(trappedCli, {
+    env,
+    platform: 'linux',
+    timeoutMs: 200,
+    killGraceMs: 40,
+    cleanupDeadlineMs: 80,
+  });
+  const asyncElapsed = Date.now() - t0;
+  assert.equal(asyncTimeout.ok, false);
+  assert.equal(asyncTimeout.timedOut, true);
+  assert.equal(asyncTimeout.exitCode, 124);
+  assert.ok(asyncElapsed < 1500, `async probe waited past deadline (${asyncElapsed}ms)`);
+
+  // Synchronous live probe (used by doctor providers --live) also enforces the deadline.
+  const t1 = Date.now();
+  const syncTimeout = probeVersion(trappedCli, {
+    env,
+    platform: 'linux',
+    timeoutMs: 200,
+    killGraceMs: 40,
+    cleanupDeadlineMs: 80,
+  });
+  const syncElapsed = Date.now() - t1;
+  assert.equal(syncTimeout.ok, false);
+  assert.equal(syncTimeout.timedOut, true);
+  assert.equal(syncTimeout.exitCode, 124);
+  assert.ok(syncElapsed < 1500, `sync probe waited past deadline (${syncElapsed}ms)`);
+
+  // Minimal env is preserved and successful probes still parse versions in both sync & async APIs.
+  const okAsync = await detectProviderAsync('qwen', {env, platform: 'linux', includeWellKnown: false, probeVersion: true});
+  assert.equal(okAsync.found, true);
+  assert.equal(okAsync.versionOk, true);
+  assert.equal(okAsync.version, '3.4.5');
+
+  const allSync = detectAllProviders({
+    providers: ['codex', 'qwen'],
+    env,
+    platform: 'linux',
+    includeWellKnown: false,
+    probeVersion: true,
+    timeoutMs: 200,
+    killGraceMs: 40,
+    cleanupDeadlineMs: 80,
+  });
+  assert.equal(allSync[0].found, true);
+  assert.equal(allSync[0].versionOk, false);
+  assert.equal(allSync[1].found, true);
+  assert.equal(allSync[1].versionOk, true);
+  assert.equal(allSync[1].version, '3.4.5');
+
+  const allAsync = await detectAllProvidersAsync({
+    providers: ['qwen'],
+    env,
+    platform: 'linux',
+    includeWellKnown: false,
+    probeVersion: true,
+  });
+  assert.equal(allAsync[0].versionOk, true);
+  assert.equal(allAsync[0].version, '3.4.5');
 });

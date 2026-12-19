@@ -307,13 +307,22 @@ main() {
   echo ""
 
   local token_manifest="${extraction_dir}/10_design/token-sources.txt"
-  find "${TARGET}" -maxdepth 4 -type f \
+  local raw_manifest="${token_manifest}.raw"
+  local find_status=0
+  find -H "${TARGET}" -maxdepth 4 -type f \
     \( -name "*token*.json" -o -name "*theme*.ts" -o -name "*theme*.js" \
        -o -name "tailwind.config.*" -o -name "*.css" -o -name "*.scss" \) \
     ! -path "*/node_modules/*" ! -path "*/.git/*" \
-    2>/dev/null | sort > "${token_manifest}" || true
+    > "${raw_manifest}" || find_status=$?
+  sort "${raw_manifest}" > "${token_manifest}"
+  rm -f "${raw_manifest}"
   local found_count
   found_count=$(wc -l < "${token_manifest}" | tr -d ' ')
+  if [[ "${find_status}" -ne 0 ]]; then
+    log_error "Design-token scan failed (find exited ${find_status}); indexed ${found_count} partial candidate file(s) in ${token_manifest}"
+    echo "$(date -u +"%Y-%m-%dT%H:%M:%SZ") - Local file-index extraction incomplete (find exited ${find_status}, ${found_count} partial candidate file(s))" >> "${extraction_dir}/90_evidence/extraction-log.md"
+    return "${find_status}"
+  fi
   log_info "Indexed ${found_count} candidate design-token source file(s) in ${token_manifest}"
   echo "$(date -u +"%Y-%m-%dT%H:%M:%SZ") - Local file-index extraction completed (${found_count} candidate file(s))" >> "${extraction_dir}/90_evidence/extraction-log.md"
   log_success "✅ Local file-index extraction completed"

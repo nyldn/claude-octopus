@@ -1,7 +1,7 @@
 // @ts-check
 import fs from 'node:fs';
 import path from 'node:path';
-import {canonicalRealpath, contained, invalidWindowsRuntimeFile, isValidPluginRoot} from './host-runtime.mjs';
+import {canonicalRealpath, contained, invalidWindowsRuntimeFile, isValidPluginRoot, missingWindowsCommandFiles} from './host-runtime.mjs';
 import {childPath, linkDirectory, homeDir, codexHome} from './platform.mjs';
 import {snapshot, record, receiptPath} from './install-state.mjs';
 import {readManifestSource, version} from './config.mjs';
@@ -41,6 +41,11 @@ export function validateRoot(candidate, host, platform = process.platform) {
   if (platform === 'win32') {
     const missing = invalidWindowsRuntimeFile(root);
     if (missing) return missing + ' is missing, unreadable, or outside the plugin root';
+    const missingCommands = missingWindowsCommandFiles(root);
+    if (missingCommands.length) {
+      const verb = missingCommands.length === 1 ? ' is ' : ' are ';
+      return missingCommands.join(', ') + verb + 'missing, unreadable, or outside the plugin root';
+    }
   } else if (!contained(root, 'scripts/orchestrate.sh', 'executable')) {
     return 'scripts/orchestrate.sh is missing, not executable, or outside the plugin root';
   }
@@ -237,6 +242,10 @@ export function ensureStablePluginRoot(root, stable, platform = process.platform
   if (platform === 'win32') {
     const missing = invalidWindowsRuntimeFile(target);
     if (missing) throw Error('Missing or unsafe Windows runtime file: ' + missing);
+    const missingCommands = missingWindowsCommandFiles(target);
+    if (missingCommands.length) {
+      throw Error('Missing or unsafe Windows command file(s): ' + missingCommands.join(', '));
+    }
   } else if (!isValidPluginRoot(target, platform)) throw Error('Invalid plugin target');
   // Let the OS follow symlinks before interpreting a subsequent '..'.
   const parent = path.dirname(stable);
@@ -278,7 +287,22 @@ export function ensureStablePluginRoot(root, stable, platform = process.platform
       try { publishPosixEntry(link,stablePath,true); }
       catch (cause) {
         const captured = fs.lstatSync(link,{bigint:true,throwIfNoEntry:false});
-        if (sameEntry(captured,staged)) { keepBackup = false; throw cause; }
+        if (sameEntry(captured,staged)) {
+          keepBackup = false;
+          if (['ENOENT','ENOTSUP'].includes(errorCode(cause) || '')) {
+            // When the exchange helper cannot run (e.g. python3 absent or
+            // RENAME_EXCHANGE unsupported), fall back to an atomic POSIX
+            // symlink rename without an unlink gap. POSIX rename(2) refuses
+            // to overwrite a directory with a symlink (EISDIR).
+            const recheck = fs.lstatSync(stablePath,{bigint:true,throwIfNoEntry:false});
+            if (!recheck?.isSymbolicLink() || !sameEntry(recheck,current)) {
+              throw Error('Stable path changed during repair');
+            }
+            fs.renameSync(link,stablePath);
+            return cleanupPaths;
+          }
+          throw cause;
+        }
         throw Object.assign(Error('Repair backup retained at ' + link,{cause}),{recoveryPath:link});
       }
       const captured = fs.lstatSync(link,{bigint:true,throwIfNoEntry:false});

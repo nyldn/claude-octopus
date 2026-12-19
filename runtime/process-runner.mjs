@@ -251,7 +251,7 @@ function quoteCmdArg(value) {
  *
  * @param {string} command
  * @param {string[]} [args]
- * @param {{ env?: NodeJS.ProcessEnv, platform?: string }} [options]
+ * @param {{ env?: NodeJS.ProcessEnv, platform?: string, cwd?: string }} [options]
  * @returns {{ file: string, args: string[], windowsVerbatimArguments: boolean }}
  */
 export function prepareSpawnSpec(command, args = [], options = {}) {
@@ -261,7 +261,7 @@ export function prepareSpawnSpec(command, args = [], options = {}) {
     return {file: command, args, windowsVerbatimArguments: false};
   }
 
-  const resolved = resolveExecutable(command, {env, platform, includeWellKnown: true}) || command;
+  const resolved = resolveExecutable(command, {env, platform, cwd: options.cwd, includeWellKnown: true}) || command;
   if (!/\.(?:cmd|bat)$/i.test(resolved)) {
     return {file: resolved, args, windowsVerbatimArguments: false};
   }
@@ -425,9 +425,24 @@ export function runProcess(command, args = [], options = {}) {
   const startedAt = Date.now();
 
   return new Promise((resolve, reject) => {
+    if (options.signal?.aborted) {
+      resolve({
+        exitCode: null,
+        signal: null,
+        stdout: '',
+        stderr: '',
+        timedOut: true,
+        timeoutReason: 'abort',
+        durationMs: Date.now() - startedAt,
+        pid: undefined,
+        truncated: false,
+      });
+      return;
+    }
+
     let spec;
     try {
-      spec = prepareSpawnSpec(command, args, {env, platform});
+      spec = prepareSpawnSpec(command, args, {env, platform, cwd: options.cwd});
     } catch (error) {
       reject(error);
       return;
@@ -526,7 +541,7 @@ export function runProcess(command, args = [], options = {}) {
         try { child.stdin?.destroy(); } catch {}
         try { child.stdout?.destroy(); } catch {}
         try { child.stderr?.destroy(); } catch {}
-        settleResult(observedExitCode, observedSignal || 'SIGKILL');
+        settleResult(observedExitCode, observedSignal);
       }, cleanupDeadlineMs);
       cleanupTimer.unref?.();
     };

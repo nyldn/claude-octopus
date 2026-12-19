@@ -224,7 +224,7 @@ review_short_circuit_cases() {
     RESULTS_DIR="$tmp/clean"
     rm -f "$tmp/review.log" "$tmp/round1-calls" "$tmp/downstream-calls" "$tmp/verdict"
     local rc=0
-    unset OCTOPUS_REVIEW_FORCE_VERIFY || true
+    unset OCTOPUS_REVIEW_FORCE_VERIFY OCTOPUS_REVIEW_SKIP_CLEAN_VERIFICATION || true
     review_run '{"publish":"never","history":"fresh","debate":"off"}' > "$tmp/clean.out" 2>&1 || rc=$?
     local downstream_count=0
     [[ -f "$tmp/downstream-calls" ]] && downstream_count="$(wc -l < "$tmp/downstream-calls" | tr -d ' ')"
@@ -256,6 +256,29 @@ review_short_circuit_cases() {
     rc=0
     OCTOPUS_REVIEW_FORCE_VERIFY=true review_run '{"publish":"never","history":"fresh","debate":"off"}' > "$tmp/forced.out" 2>&1 || rc=$?
     local calls=""
+    [[ -f "$tmp/downstream-calls" ]] && calls="$(cat "$tmp/downstream-calls")"
+    findings_json="$(find "$RESULTS_DIR" -maxdepth 1 -name 'review-findings-*.json' -print -quit)"
+
+    if [[ "$rc" -eq 0 ]] \
+        && grep -qx 'implementation-verifier' "$tmp/downstream-calls" 2>/dev/null \
+        && grep -q 'Changed files:' "$tmp/verifier-prompt.txt" 2>/dev/null \
+        && grep -q 'const x = 2;' "$tmp/verifier-prompt.txt" 2>/dev/null \
+        && [[ -n "$findings_json" ]] \
+        && jq -e '.findings == [] and (.warning // "") == ""' "$findings_json" >/dev/null \
+        && [[ "$(cat "$tmp/verdict" 2>/dev/null || true)" == "pass" ]]; then
+        test_pass
+    else
+        test_fail "rc=$rc calls=$calls verdict=$(cat "$tmp/verdict" 2>/dev/null || true) prompt=$(cat "$tmp/verifier-prompt.txt" 2>/dev/null || true)"
+    fi
+
+    test_case "OCTOPUS_REVIEW_SKIP_CLEAN_VERIFICATION=false bypasses short-circuit and supplies diff evidence to Round 2 verification"
+    mkdir -p "$tmp/skip-false"
+    RESULTS_DIR="$tmp/skip-false"
+    rm -f "$tmp/review.log" "$tmp/round1-calls" "$tmp/downstream-calls" "$tmp/verdict" "$tmp/verifier-prompt.txt"
+    rc=0
+    unset OCTOPUS_REVIEW_FORCE_VERIFY || true
+    OCTOPUS_REVIEW_SKIP_CLEAN_VERIFICATION=false review_run '{"publish":"never","history":"fresh","debate":"off"}' > "$tmp/skip-false.out" 2>&1 || rc=$?
+    calls=""
     [[ -f "$tmp/downstream-calls" ]] && calls="$(cat "$tmp/downstream-calls")"
     findings_json="$(find "$RESULTS_DIR" -maxdepth 1 -name 'review-findings-*.json' -print -quit)"
 

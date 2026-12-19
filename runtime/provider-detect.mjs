@@ -1,8 +1,8 @@
 // @ts-check
 import path from 'node:path';
-import {execFileSync} from 'node:child_process';
+import {MessageChannel, Worker, receiveMessageOnPort} from 'node:worker_threads';
 import {childPath, homeDir, isWindows} from './platform.mjs';
-import {isExecutablePath, prepareSpawnSpec, WINDOWS_RUNNABLE_EXTS} from './process-runner.mjs';
+import {isExecutablePath, prepareSpawnSpec, runProcess, WINDOWS_RUNNABLE_EXTS} from './process-runner.mjs';
 
 /**
  * @typedef {{
@@ -171,10 +171,13 @@ export function searchDirectories(env = process.env, platform = process.platform
  * Resolve a CLI binary across POSIX PATH or Windows PATH + PATHEXT + AppData.
  * On `win32`, only files whose extension is in `WINDOWS_RUNNABLE_EXTS`
  * (`.exe`, `.cmd`, `.bat`, `.com`) intersecting `PATHEXT` are resolved.
+ * Relative command paths and relative PATH entries are resolved against `cwd`
+ * (default `process.cwd()`), and matched files are returned as absolute paths
+ * so discovery and execution always target the same file.
  * Returns the resolved file path, or '' when not found.
  *
  * @param {string} name
- * @param {{ env?: NodeJS.ProcessEnv, platform?: string, includeWellKnown?: boolean }} [options]
+ * @param {{ env?: NodeJS.ProcessEnv, platform?: string, cwd?: string, includeWellKnown?: boolean }} [options]
  * @returns {string}
  */
 export function resolveExecutable(name, options = {}) {
@@ -188,13 +191,31 @@ export function resolveExecutable(name, options = {}) {
   const hasSep = name.includes('/') || name.includes('\\');
   const exts = parsePathExt(env, platform);
   const hasExt = win && exts.some(ext => name.toLowerCase().endsWith(ext.toLowerCase()));
+  const baseCwd = options.cwd ? path.resolve(options.cwd) : process.cwd();
+
+  /** @param {string} target */
+  const isAbsPath = target =>
+    win
+      ? (process.platform !== 'win32'
+          ? (path.isAbsolute(target) || path.win32.isAbsolute(target))
+          : path.win32.isAbsolute(target))
+      : path.posix.isAbsolute(target);
+
+  /** @param {string} rel */
+  const resolveAgainstCwd = rel =>
+    win && process.platform !== 'win32'
+      ? path.resolve(baseCwd, rel.replaceAll('\\', '/'))
+      : pathMod.resolve(baseCwd, rel);
 
   /** @param {string} dir @param {string} base */
   const probeInDir = (dir, base) => {
+    const absDir = isAbsPath(dir) ? dir : resolveAgainstCwd(dir);
     const join = (/** @type {string} */ candidate) =>
       win && process.platform !== 'win32'
-        ? path.join(dir, candidate)
-        : pathMod.join(dir, candidate);
+        ? (path.win32.isAbsolute(absDir) && !path.isAbsolute(absDir)
+            ? path.win32.join(absDir, candidate)
+            : path.join(absDir, candidate))
+        : pathMod.join(absDir, candidate);
 
     if (!win) {
       const full = join(base);
@@ -216,9 +237,14 @@ export function resolveExecutable(name, options = {}) {
   };
 
   if (hasSep) {
-    const dir = path.dirname(name);
-    const base = path.basename(name);
-    return probeInDir(dir, base);
+    if (isAbsPath(name)) {
+      const useWinPath = win && (process.platform === 'win32' || name.includes('\\') || /^[A-Za-z]:/.test(name));
+      const sepMod = useWinPath ? path.win32 : path.posix;
+      return probeInDir(sepMod.dirname(name), sepMod.basename(name));
+    }
+    const resolvedTarget = resolveAgainstCwd(name);
+    const sepMod = win && process.platform === 'win32' ? path.win32 : path.posix;
+    return probeInDir(sepMod.dirname(resolvedTarget), sepMod.basename(resolvedTarget));
   }
 
   for (const dir of searchDirectories(env, platform, includeWellKnown)) {
@@ -243,38 +269,252 @@ export function parseVersionOutput(raw) {
 }
 
 /**
- * Safely probe a CLI's version using non-shell `execFileSync`.
- * Never uses `shell: true`. On Windows `.cmd`/`.bat` files are validated for
- * absence of shell metacharacters and executed via ComSpec with `shell: false`.
+ * @typedef {{
+ *   ok: boolean,
+ *   version: string,
+ *   raw: string,
+ *   exitCode: number,
+ *   timedOut: boolean,
+ *   error: string,
+ * }} VersionProbeResult
+ */
+
+/**
+ * Compute bounded kill grace and cleanup deadline durations for a live probe.
+ * @param {number} timeoutMs
+ * @param {number} [killGraceMs]
+ * @param {number} [cleanupDeadlineMs]
+ */
+function probeDeadlines(timeoutMs, killGraceMs, cleanupDeadlineMs) {
+  const safeTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 3000;
+  const grace = killGraceMs ?? Math.min(100, Math.max(20, Math.floor(safeTimeout / 4)));
+  const cleanup = cleanupDeadlineMs ?? Math.min(200, Math.max(grace + 20, grace * 2));
+  return {timeoutMs: safeTimeout, killGraceMs: grace, cleanupDeadlineMs: cleanup};
+}
+
+/**
+ * Validate probe inputs and Windows batch launch safety before spawning.
+ * @param {string} executable
+ * @param {string[]} args
+ * @param {NodeJS.ProcessEnv} env
+ * @param {string} platform
+ * @param {string | undefined} cwd
+ * @returns {{ spec: { file: string, args: string[], windowsVerbatimArguments: boolean } } | { errorResult: VersionProbeResult }}
+ */
+function validateProbeInputs(executable, args, env, platform, cwd) {
+  if (!executable || UNSAFE_NAME_RE.test(executable)) {
+    return {
+      errorResult: {ok: false, version: '', raw: '', exitCode: 1, timedOut: false, error: 'Invalid executable path'},
+    };
+  }
+  for (const arg of args) {
+    if (typeof arg !== 'string' || UNSAFE_NAME_RE.test(arg)) {
+      return {
+        errorResult: {ok: false, version: '', raw: '', exitCode: 1, timedOut: false, error: 'Invalid probe argument'},
+      };
+    }
+  }
+  try {
+    return {spec: prepareSpawnSpec(executable, args, {env, platform, cwd})};
+  } catch (error) {
+    return {
+      errorResult: {
+        ok: false,
+        version: '',
+        raw: '',
+        exitCode: 1,
+        timedOut: false,
+        error: error instanceof Error ? error.message : 'Unsafe characters in batch path or arguments',
+      },
+    };
+  }
+}
+
+const PROBE_WORKER_SOURCE = `
+(async () => {
+  const {workerData} = await import('node:worker_threads');
+  const signalView = new Int32Array(workerData.sab);
+  try {
+    const {probeVersionAsync} = await import(workerData.providerDetectUrl);
+    const results = await Promise.all(
+      workerData.requests.map(req => probeVersionAsync(req.executable, req.options)),
+    );
+    workerData.port.postMessage({ok: true, results});
+  } catch (error) {
+    workerData.port.postMessage({
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  } finally {
+    Atomics.store(signalView, 0, 1);
+    Atomics.notify(signalView, 0);
+  }
+})();
+`;
+
+/**
+ * Execute one or more `probeVersionAsync` calls from synchronous callers using
+ * a worker thread running asynchronous `runProcess` supervision with bounded
+ * SIGTERM -> SIGKILL -> pipe-destroy cleanup.
+ *
+ * @param {Array<{
+ *   executable: string,
+ *   options: {
+ *     args?: string[],
+ *     timeoutMs?: number,
+ *     killGraceMs?: number,
+ *     cleanupDeadlineMs?: number,
+ *     env?: NodeJS.ProcessEnv,
+ *     platform?: string,
+ *     cwd?: string,
+ *   },
+ * }>} requests
+ * @returns {VersionProbeResult[]}
+ */
+function runProbeBatchSync(requests) {
+  if (!requests.length) return [];
+
+  let maxWaitMs = 0;
+  const serialized = requests.map(req => {
+    const platform = req.options.platform || process.platform;
+    const {timeoutMs, killGraceMs, cleanupDeadlineMs} = probeDeadlines(
+      req.options.timeoutMs ?? 3000,
+      req.options.killGraceMs,
+      req.options.cleanupDeadlineMs,
+    );
+    const budget = timeoutMs + cleanupDeadlineMs + 1000;
+    if (budget > maxWaitMs) maxWaitMs = budget;
+    return {
+      executable: req.executable,
+      options: {
+        args: req.options.args || ['--version'],
+        timeoutMs,
+        killGraceMs,
+        cleanupDeadlineMs,
+        env: buildMinimalProbeEnv(req.options.env || process.env, platform),
+        platform,
+        cwd: req.options.cwd,
+      },
+    };
+  });
+
+  const sab = new SharedArrayBuffer(4);
+  const signalView = new Int32Array(sab);
+  const {port1, port2} = new MessageChannel();
+  const worker = new Worker(PROBE_WORKER_SOURCE, {
+    eval: true,
+    workerData: {
+      providerDetectUrl: import.meta.url,
+      requests: serialized,
+      sab,
+      port: port2,
+    },
+    transferList: [port2],
+  });
+  worker.on('error', () => {});
+  worker.unref();
+
+  try {
+    const waitStatus = Atomics.wait(signalView, 0, 0, maxWaitMs);
+    if (waitStatus === 'timed-out') {
+      return serialized.map(req => ({
+        ok: false,
+        version: '',
+        raw: '',
+        exitCode: 124,
+        timedOut: true,
+        error: `Version probe timed out after ${req.options.timeoutMs}ms`,
+      }));
+    }
+    const received = receiveMessageOnPort(port1);
+    const payload = received?.message;
+    if (payload?.ok && Array.isArray(payload.results)) {
+      return payload.results;
+    }
+    const errMsg = payload?.error || 'Version probe worker failed';
+    return serialized.map(() => ({
+      ok: false,
+      version: '',
+      raw: '',
+      exitCode: 1,
+      timedOut: false,
+      error: errMsg,
+    }));
+  } finally {
+    port1.close();
+    worker.terminate().catch(() => {});
+  }
+}
+
+/**
+ * Safely probe a CLI's version using asynchronous process supervision
+ * (`runProcess`) with bounded SIGTERM -> SIGKILL -> pipe-destroy cleanup.
+ * Never uses `shell: true` and passes only a minimal non-secret environment.
  *
  * @param {string} executable
  * @param {{
  *   args?: string[],
  *   timeoutMs?: number,
+ *   killGraceMs?: number,
+ *   cleanupDeadlineMs?: number,
  *   env?: NodeJS.ProcessEnv,
  *   platform?: string,
- *   execFile?: typeof execFileSync,
+ *   cwd?: string,
+ *   processRunner?: typeof runProcess,
  * }} [options]
+ * @returns {Promise<VersionProbeResult>}
  */
-export function probeVersion(executable, options = {}) {
+export async function probeVersionAsync(executable, options = {}) {
   const args = options.args || ['--version'];
-  const timeout = options.timeoutMs ?? 3000;
   const env = options.env || process.env;
   const platform = options.platform || process.platform;
-  const runner = options.execFile || execFileSync;
+  const runner = options.processRunner || runProcess;
+  const {timeoutMs, killGraceMs, cleanupDeadlineMs} = probeDeadlines(
+    options.timeoutMs ?? 3000,
+    options.killGraceMs,
+    options.cleanupDeadlineMs,
+  );
 
-  if (!executable || UNSAFE_NAME_RE.test(executable)) {
-    return {ok: false, version: '', raw: '', exitCode: 1, timedOut: false, error: 'Invalid executable path'};
-  }
-  for (const arg of args) {
-    if (typeof arg !== 'string' || UNSAFE_NAME_RE.test(arg)) {
-      return {ok: false, version: '', raw: '', exitCode: 1, timedOut: false, error: 'Invalid probe argument'};
-    }
-  }
+  const validated = validateProbeInputs(executable, args, env, platform, options.cwd);
+  if ('errorResult' in validated) return validated.errorResult;
 
-  let spec;
+  const probeEnv = buildMinimalProbeEnv(env, platform);
   try {
-    spec = prepareSpawnSpec(executable, args, {env, platform});
+    const res = await runner(executable, args, {
+      cwd: options.cwd,
+      env: probeEnv,
+      isolateEnv: false,
+      platform,
+      timeoutMs,
+      killGraceMs,
+      cleanupDeadlineMs,
+      maxOutputBytes: 64 * 1024,
+    });
+    if (res.timedOut) {
+      const rawOut = [res.stdout, res.stderr].map(s => s.trim()).filter(Boolean).join('\n');
+      return {
+        ok: false,
+        version: '',
+        raw: rawOut,
+        exitCode: 124,
+        timedOut: true,
+        error: `Version probe timed out after ${timeoutMs}ms`,
+      };
+    }
+    if (res.exitCode !== 0 || res.signal) {
+      const rawOut = [res.stdout, res.stderr].map(s => s.trim()).filter(Boolean).join('\n');
+      return {
+        ok: false,
+        version: '',
+        raw: rawOut,
+        exitCode: typeof res.exitCode === 'number' ? res.exitCode : 1,
+        timedOut: false,
+        error: rawOut || `Version probe failed (${res.signal || `exit ${res.exitCode}`})`,
+      };
+    }
+    const raw = res.stdout.trim();
+    const parsed = parseVersionOutput(raw);
+    return {ok: true, version: parsed, raw, exitCode: 0, timedOut: false, error: ''};
   } catch (error) {
     return {
       ok: false,
@@ -282,57 +522,93 @@ export function probeVersion(executable, options = {}) {
       raw: '',
       exitCode: 1,
       timedOut: false,
-      error: error instanceof Error ? error.message : 'Unsafe characters in batch path or arguments',
-    };
-  }
-
-  const probeEnv = buildMinimalProbeEnv(env, platform);
-  try {
-    const out = runner(spec.file, spec.args, {
-      encoding: 'utf8',
-      timeout,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
-      windowsVerbatimArguments: spec.windowsVerbatimArguments || undefined,
-      shell: false,
-      env: probeEnv,
-    });
-    const raw = typeof out === 'string' ? out.trim() : String(out ?? '').trim();
-    const parsed = parseVersionOutput(raw);
-    return {ok: true, version: parsed, raw, exitCode: 0, timedOut: false, error: ''};
-  } catch (error) {
-    const err = /** @type {NodeJS.ErrnoException & { status?: number | null, stdout?: string | Buffer, stderr?: string | Buffer, signal?: string | null }} */ (error);
-    const timedOut = err.code === 'ETIMEDOUT' || err.signal === 'SIGTERM' || err.signal === 'SIGKILL';
-    const rawOut = [err.stdout, err.stderr]
-      .map(chunk => (typeof chunk === 'string' ? chunk : chunk ? chunk.toString('utf8') : ''))
-      .join('\n')
-      .trim();
-    const exitCode = typeof err.status === 'number' ? err.status : timedOut ? 124 : 1;
-    return {
-      ok: false,
-      version: '',
-      raw: rawOut,
-      exitCode,
-      timedOut,
-      error: err.message || 'Version probe failed',
+      error: error instanceof Error ? error.message : 'Version probe failed',
     };
   }
 }
 
 /**
- * Detect a single provider CLI and optionally probe its version.
+ * Safely probe a CLI's version with bounded asynchronous process supervision
+ * (enforcing the deadline even when the child traps SIGTERM). Never uses
+ * `shell: true` and passes only a minimal non-secret environment.
  *
- * @param {string | ProviderSpec} specOrId
+ * @param {string} executable
  * @param {{
+ *   args?: string[],
+ *   timeoutMs?: number,
+ *   killGraceMs?: number,
+ *   cleanupDeadlineMs?: number,
  *   env?: NodeJS.ProcessEnv,
  *   platform?: string,
- *   includeWellKnown?: boolean,
- *   probeVersion?: boolean,
- *   timeoutMs?: number,
- *   execFile?: typeof execFileSync,
+ *   cwd?: string,
+ *   execFile?: (file: string, args: string[], options: Record<string, unknown>) => string | Buffer,
  * }} [options]
+ * @returns {VersionProbeResult}
  */
-export function detectProvider(specOrId, options = {}) {
+export function probeVersion(executable, options = {}) {
+  const args = options.args || ['--version'];
+  const timeout = options.timeoutMs ?? 3000;
+  const env = options.env || process.env;
+  const platform = options.platform || process.platform;
+
+  const validated = validateProbeInputs(executable, args, env, platform, options.cwd);
+  if ('errorResult' in validated) return validated.errorResult;
+
+  // Support injected synchronous test doubles without spawning workers.
+  if (options.execFile) {
+    const probeEnv = buildMinimalProbeEnv(env, platform);
+    try {
+      const out = options.execFile(validated.spec.file, validated.spec.args, {
+        encoding: 'utf8',
+        timeout,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+        windowsVerbatimArguments: validated.spec.windowsVerbatimArguments || undefined,
+        shell: false,
+        env: probeEnv,
+      });
+      const raw = typeof out === 'string' ? out.trim() : String(out ?? '').trim();
+      const parsed = parseVersionOutput(raw);
+      return {ok: true, version: parsed, raw, exitCode: 0, timedOut: false, error: ''};
+    } catch (error) {
+      const err = /** @type {NodeJS.ErrnoException & { status?: number | null, stdout?: string | Buffer, stderr?: string | Buffer, signal?: string | null }} */ (error);
+      const timedOut = err.code === 'ETIMEDOUT' || err.signal === 'SIGTERM' || err.signal === 'SIGKILL';
+      const rawOut = [err.stdout, err.stderr]
+        .map(chunk => (typeof chunk === 'string' ? chunk : chunk ? chunk.toString('utf8') : ''))
+        .join('\n')
+        .trim();
+      const exitCode = typeof err.status === 'number' ? err.status : timedOut ? 124 : 1;
+      return {
+        ok: false,
+        version: '',
+        raw: rawOut,
+        exitCode,
+        timedOut,
+        error: err.message || 'Version probe failed',
+      };
+    }
+  }
+
+  return runProbeBatchSync([{
+    executable,
+    options: {
+      args,
+      timeoutMs: timeout,
+      killGraceMs: options.killGraceMs,
+      cleanupDeadlineMs: options.cleanupDeadlineMs,
+      env,
+      platform,
+      cwd: options.cwd,
+    },
+  }])[0];
+}
+
+/**
+ * Resolve a provider spec and locate its executable on disk without probing.
+ * @param {string | ProviderSpec} specOrId
+ * @param {{ env?: NodeJS.ProcessEnv, platform?: string, cwd?: string, includeWellKnown?: boolean }} [options]
+ */
+function resolveProviderBinary(specOrId, options = {}) {
   const spec = typeof specOrId === 'string'
     ? KNOWN_PROVIDERS.find(p => p.id === specOrId) || {id: specOrId, binary: specOrId, versionArgs: ['--version'], label: specOrId}
     : specOrId;
@@ -348,6 +624,27 @@ export function detectProvider(specOrId, options = {}) {
       break;
     }
   }
+  return {spec, resolvedPath, matchedBinary};
+}
+
+/**
+ * Detect a single provider CLI and optionally probe its version.
+ *
+ * @param {string | ProviderSpec} specOrId
+ * @param {{
+ *   env?: NodeJS.ProcessEnv,
+ *   platform?: string,
+ *   cwd?: string,
+ *   includeWellKnown?: boolean,
+ *   probeVersion?: boolean,
+ *   timeoutMs?: number,
+ *   killGraceMs?: number,
+ *   cleanupDeadlineMs?: number,
+ *   execFile?: (file: string, args: string[], options: Record<string, unknown>) => string | Buffer,
+ * }} [options]
+ */
+export function detectProvider(specOrId, options = {}) {
+  const {spec, resolvedPath, matchedBinary} = resolveProviderBinary(specOrId, options);
 
   let versionStr = '';
   let versionOk = false;
@@ -356,8 +653,11 @@ export function detectProvider(specOrId, options = {}) {
     const probed = probeVersion(resolvedPath, {
       args: spec.versionArgs || ['--version'],
       timeoutMs: options.timeoutMs,
+      killGraceMs: options.killGraceMs,
+      cleanupDeadlineMs: options.cleanupDeadlineMs,
       env: options.env,
       platform: options.platform,
+      cwd: options.cwd,
       execFile: options.execFile,
     });
     versionOk = probed.ok;
@@ -378,18 +678,140 @@ export function detectProvider(specOrId, options = {}) {
 }
 
 /**
+ * Asynchronously detect a single provider CLI and optionally probe its version.
+ *
+ * @param {string | ProviderSpec} specOrId
+ * @param {{
+ *   env?: NodeJS.ProcessEnv,
+ *   platform?: string,
+ *   cwd?: string,
+ *   includeWellKnown?: boolean,
+ *   probeVersion?: boolean,
+ *   timeoutMs?: number,
+ *   killGraceMs?: number,
+ *   cleanupDeadlineMs?: number,
+ *   processRunner?: typeof runProcess,
+ * }} [options]
+ */
+export async function detectProviderAsync(specOrId, options = {}) {
+  const {spec, resolvedPath, matchedBinary} = resolveProviderBinary(specOrId, options);
+
+  let versionStr = '';
+  let versionOk = false;
+  let probeError = '';
+  if (resolvedPath && options.probeVersion) {
+    const probed = await probeVersionAsync(resolvedPath, {
+      args: spec.versionArgs || ['--version'],
+      timeoutMs: options.timeoutMs,
+      killGraceMs: options.killGraceMs,
+      cleanupDeadlineMs: options.cleanupDeadlineMs,
+      env: options.env,
+      platform: options.platform,
+      cwd: options.cwd,
+      processRunner: options.processRunner,
+    });
+    versionOk = probed.ok;
+    versionStr = probed.version;
+    probeError = probed.error;
+  }
+
+  return {
+    id: spec.id,
+    label: spec.label,
+    binary: matchedBinary,
+    found: Boolean(resolvedPath),
+    path: resolvedPath,
+    version: versionStr,
+    versionOk,
+    probeError,
+  };
+}
+
+/**
  * Detect all known providers (or a specified subset).
+ * When `probeVersion: true`, probes all discovered binaries concurrently under
+ * bounded asynchronous process supervision.
+ *
  * @param {{
  *   providers?: readonly (string | ProviderSpec)[],
  *   env?: NodeJS.ProcessEnv,
  *   platform?: string,
+ *   cwd?: string,
  *   includeWellKnown?: boolean,
  *   probeVersion?: boolean,
  *   timeoutMs?: number,
- *   execFile?: typeof execFileSync,
+ *   killGraceMs?: number,
+ *   cleanupDeadlineMs?: number,
+ *   execFile?: (file: string, args: string[], options: Record<string, unknown>) => string | Buffer,
  * }} [options]
  */
 export function detectAllProviders(options = {}) {
   const list = options.providers || KNOWN_PROVIDERS;
-  return list.map(spec => detectProvider(spec, options));
+  if (!options.probeVersion || options.execFile) {
+    return list.map(spec => detectProvider(spec, options));
+  }
+
+  const resolved = list.map(specOrId => resolveProviderBinary(specOrId, options));
+  /** @type {Array<{ index: number, executable: string, options: { args: string[], timeoutMs?: number, killGraceMs?: number, cleanupDeadlineMs?: number, env?: NodeJS.ProcessEnv, platform?: string, cwd?: string } }>} */
+  const batch = [];
+  for (let i = 0; i < resolved.length; i++) {
+    const entry = resolved[i];
+    if (!entry.resolvedPath) continue;
+    batch.push({
+      index: i,
+      executable: entry.resolvedPath,
+      options: {
+        args: entry.spec.versionArgs || ['--version'],
+        timeoutMs: options.timeoutMs,
+        killGraceMs: options.killGraceMs,
+        cleanupDeadlineMs: options.cleanupDeadlineMs,
+        env: options.env,
+        platform: options.platform,
+        cwd: options.cwd,
+      },
+    });
+  }
+
+  const probedList = runProbeBatchSync(batch.map(({executable, options: reqOpts}) => ({executable, options: reqOpts})));
+  /** @type {Map<number, VersionProbeResult>} */
+  const probedByIndex = new Map();
+  for (let i = 0; i < batch.length; i++) {
+    probedByIndex.set(batch[i].index, probedList[i]);
+  }
+
+  return resolved.map((entry, idx) => {
+    const probed = probedByIndex.get(idx);
+    return {
+      id: entry.spec.id,
+      label: entry.spec.label,
+      binary: entry.matchedBinary,
+      found: Boolean(entry.resolvedPath),
+      path: entry.resolvedPath,
+      version: probed?.version || '',
+      versionOk: Boolean(probed?.ok),
+      probeError: probed?.error || '',
+    };
+  });
+}
+
+/**
+ * Asynchronously detect all known providers (or a specified subset), running
+ * live probes concurrently with bounded supervision.
+ *
+ * @param {{
+ *   providers?: readonly (string | ProviderSpec)[],
+ *   env?: NodeJS.ProcessEnv,
+ *   platform?: string,
+ *   cwd?: string,
+ *   includeWellKnown?: boolean,
+ *   probeVersion?: boolean,
+ *   timeoutMs?: number,
+ *   killGraceMs?: number,
+ *   cleanupDeadlineMs?: number,
+ *   processRunner?: typeof runProcess,
+ * }} [options]
+ */
+export function detectAllProvidersAsync(options = {}) {
+  const list = options.providers || KNOWN_PROVIDERS;
+  return Promise.all(list.map(spec => detectProviderAsync(spec, options)));
 }

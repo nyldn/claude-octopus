@@ -51,6 +51,13 @@ case "${1:-}" in
                 ;;
             *) printf 'Invalid OCTOPUS_RUNTIME: %s (expected auto, node, or bash)\n' "$OCTOPUS_RUNTIME" >&2; exit 2 ;;
         esac
+        # Git Bash / Cygwin workflows use Bash state-manager.sh (which hashes
+        # POSIX-form /c/... paths), while native Node on win32 hashes C:\...
+        # Keep the Bash launcher's state-path on state-manager.sh under MSYS/Cygwin
+        # so default, node, and bash modes resolve the same project namespace.
+        if [[ "$1" == state-path && ( -n "${MSYSTEM:-}" || "${OSTYPE:-}" == msys* || "${OSTYPE:-}" == cygwin* ) ]]; then
+            _octo_route_node=false
+        fi
         if [[ "$_octo_route_node" == true ]]; then
             if [[ -f "${SCRIPT_DIR}/runtime/cli.mjs" ]] && command -v node >/dev/null 2>&1 &&
                 _octo_version="$(node --version 2>/dev/null)" &&

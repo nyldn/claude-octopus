@@ -33,7 +33,24 @@ export function snapshot(env = process.env) {
 function object(value) { return value !== null && typeof value === 'object' && !Array.isArray(value) && !(value instanceof JsonNumber); }
 
 /** @param {unknown} schema */
-function receiptSchema(schema) { return schema instanceof JsonNumber ? Number(schema.literal) : schema; }
+function receiptSchema(schema) {
+  if (schema instanceof JsonNumber) {
+    const literal = schema.literal;
+    if (literal.startsWith('-')) return null;
+    const [mantissa, rawExp = '0'] = literal.split(/[eE]/);
+    const [whole, fraction = ''] = mantissa.split('.');
+    const noLeading = (whole + fraction).replace(/^0+/, '');
+    if (!noLeading) return 0;
+    const trimmed = noLeading.replace(/0+$/, '');
+    const trailingZeros = noLeading.length - trimmed.length;
+    const scale = BigInt(rawExp.replace(/^\+/, '')) - BigInt(fraction.length) + BigInt(trailingZeros);
+    if (scale !== 0n) return null;
+    if (trimmed === '1') return 1;
+    if (trimmed === '2') return 2;
+    return null;
+  }
+  return schema === 1 || schema === 2 ? schema : null;
+}
 
 /** @param {string[]} args @param {NodeJS.ProcessEnv} [env] */
 export function installState(args, env = process.env) {

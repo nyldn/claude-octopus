@@ -76,7 +76,17 @@ function resolveSessionId(env, data) {
   return sid || String(process.pid);
 }
 
-/** @param {string} kind @param {string} sid @param {NodeJS.ProcessEnv} env @param {string} platform */
+/**
+ * Locate a guard state marker file and distinguish confirmed missing markers
+ * (`ENOENT`/`ENOTDIR`) from inaccessible or unreadable state lookups (`EACCES`,
+ * `EPERM`, `ELOOP`, etc.).
+ *
+ * @param {string} kind
+ * @param {string} sid
+ * @param {NodeJS.ProcessEnv} env
+ * @param {string} platform
+ * @returns {{ file: string, error: string }}
+ */
 function findStateFile(kind, sid, env, platform) {
   const filename = `octopus-${kind}-${sid}.txt`;
   /** @type {string[]} */
@@ -108,12 +118,20 @@ function findStateFile(kind, sid, env, platform) {
     pushDir('/tmp');
   }
 
+  let firstError = '';
   for (const file of candidates) {
     try {
-      if (fs.statSync(file).isFile()) return file;
-    } catch {}
+      if (fs.statSync(file).isFile()) return {file, error: ''};
+    } catch (error) {
+      const code = /** @type {NodeJS.ErrnoException} */ (error)?.code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') continue;
+      if (!firstError) {
+        const msg = error instanceof Error ? error.message : String(error);
+        firstError = `cannot inspect ${kind} state (${file}): ${msg}`;
+      }
+    }
   }
-  return '';
+  return {file: '', error: firstError};
 }
 
 /**
@@ -1475,14 +1493,22 @@ export function evaluateGuard(rawInput, env = process.env, options = {}) {
   }
 
   const sid = resolveSessionId(env, data);
-  const freezeFile = env.OCTO_FREEZE_MODE !== 'off' ? findStateFile('freeze', sid, env, platform) : '';
-  const carefulFile = env.OCTO_CAREFUL_MODE !== 'off' ? findStateFile('careful', sid, env, platform) : '';
+  const freezeState = env.OCTO_FREEZE_MODE !== 'off'
+    ? findStateFile('freeze', sid, env, platform)
+    : {file: '', error: ''};
+  const carefulState = env.OCTO_CAREFUL_MODE !== 'off'
+    ? findStateFile('careful', sid, env, platform)
+    : {file: '', error: ''};
   const hasJob = Boolean(env.OCTOPUS_JOB_ID);
   const toolName = typeof data.tool_name === 'string' ? data.tool_name : '';
+  const isFreezeTool = toolName === 'Edit' || toolName === 'Write' || toolName === 'apply_patch';
+  const freezeRelevant = isFreezeTool && Boolean(freezeState.file || freezeState.error);
+  const carefulRelevant = toolName === 'Bash' && Boolean(carefulState.file || carefulState.error);
 
   // Pure zero-spawn dormant fast-exit when no safety mode or scheduler job is active
-  // and the tool is not Bash.
-  if (!hasJob && !freezeFile && !carefulFile && toolName !== 'Bash') {
+  // for this tool and the tool is not Bash. Ordinary reads remain unaffected even if
+  // a guard state directory is inaccessible.
+  if (!hasJob && !freezeRelevant && !carefulRelevant && toolName !== 'Bash') {
     return {exitCode: 0, stdout: '', stderr: ''};
   }
 
@@ -1499,15 +1525,33 @@ export function evaluateGuard(rawInput, env = process.env, options = {}) {
   }
 
   // 3. Freeze mode boundary guard (Edit/Write/apply_patch)
-  if (freezeFile) {
-    const res = checkFreezeGuard(data, freezeFile, platform);
-    if (res) return res;
+  if (isFreezeTool) {
+    if (freezeState.error) {
+      return decisionResult(
+        'deny',
+        `Safety check could not verify freeze mode state: ${freezeState.error}. ` +
+        'Fix state directory permissions or set OCTO_FREEZE_MODE=off before retrying.',
+      );
+    }
+    if (freezeState.file) {
+      const res = checkFreezeGuard(data, freezeState.file, platform);
+      if (res) return res;
+    }
   }
 
   // 4. Careful mode destructive Bash guard (Bash only)
-  if (carefulFile && toolName === 'Bash') {
-    const res = checkCarefulGuard(data, env, platform);
-    if (res) return res;
+  if (toolName === 'Bash') {
+    if (carefulState.error) {
+      return decisionResult(
+        'deny',
+        `Safety check could not verify careful mode state: ${carefulState.error}. ` +
+        'Fix state directory permissions or set OCTO_CAREFUL_MODE=off before retrying.',
+      );
+    }
+    if (carefulState.file) {
+      const res = checkCarefulGuard(data, env, platform);
+      if (res) return res;
+    }
   }
 
   return {exitCode: 0, stdout: '', stderr: ''};

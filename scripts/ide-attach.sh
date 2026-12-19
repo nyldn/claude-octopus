@@ -304,25 +304,31 @@ main() {
     return 1
   }
 
-  # Verify MCP server exists
-  if [[ ! -f "$MCP_SERVER_DIR/dist/index.js" && ! -f "$MCP_SERVER_DIR/src/index.ts" ]]; then
-    log_error "MCP server not found at $MCP_SERVER_DIR/dist/index.js"
-    log_error "Ensure you're running from the claude-octopus plugin directory"
-    return 1
-  fi
-
-  # Check node_modules and compiled entrypoint
-  if [[ ! -d "$MCP_SERVER_DIR/node_modules" ]]; then
-    if ! command -v npm &>/dev/null; then
-      log_error "npm not found. Install Node.js (>=20) to use the MCP server."
+  if [[ "$action" != "remove" ]]; then
+    # Verify MCP server exists
+    if [[ ! -f "$MCP_SERVER_DIR/dist/index.js" && ! -f "$MCP_SERVER_DIR/src/index.ts" ]]; then
+      log_error "MCP server not found at $MCP_SERVER_DIR/dist/index.js"
+      log_error "Ensure you're running from the claude-octopus plugin directory"
       return 1
     fi
-    log_info "Installing MCP server dependencies..."
-    (cd "$MCP_SERVER_DIR" && npm install --silent)
-  fi
-  if [[ ! -f "$MCP_SERVER_DIR/dist/index.js" ]]; then
-    log_info "Building MCP server..."
-    (cd "$MCP_SERVER_DIR" && npm run build --silent)
+
+    # Check node_modules and compiled entrypoint
+    if [[ ! -d "$MCP_SERVER_DIR/node_modules" ]]; then
+      if ! command -v npm &>/dev/null; then
+        log_error "npm not found. Install Node.js (>=20) to use the MCP server."
+        return 1
+      fi
+      log_info "Installing MCP server dependencies..."
+      (cd "$MCP_SERVER_DIR" && npm install --silent)
+    fi
+    if [[ ! -f "$MCP_SERVER_DIR/dist/index.js" ]]; then
+      if ! command -v npm &>/dev/null; then
+        log_error "npm not found. Install Node.js (>=20) to build the MCP server."
+        return 1
+      fi
+      log_info "Building MCP server..."
+      (cd "$MCP_SERVER_DIR" && npm run build --silent)
+    fi
   fi
 
   # Auto-detect IDE if not specified

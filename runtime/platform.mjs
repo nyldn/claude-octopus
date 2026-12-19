@@ -45,6 +45,9 @@ export function resolveStateDir(env = process.env, platform = process.platform) 
     if (override.startsWith('~/') || (isWindows(platform) && override.startsWith('~\\'))) {
       return childPath(home, override.slice(2), platform);
     }
+    if (!isWindows(platform) && override.startsWith('~')) {
+      return home + override.slice(1);
+    }
     return override;
   }
   return childPath(home, '.claude-octopus', platform);

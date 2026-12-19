@@ -84,13 +84,31 @@ def _truncate_utf8(text, max_bytes):
     return encoded[:max_bytes].decode("utf-8", errors="ignore")
 
 
+def _escape_header_path(path):
+    """Escape surrogate characters (e.g., from surrogateescape) before UTF-8 encoding."""
+    try:
+        path.encode("utf-8")
+        return path
+    except UnicodeEncodeError:
+        escaped = []
+        for ch in path:
+            code = ord(ch)
+            if 0xDC80 <= code <= 0xDCFF:
+                escaped.append(f"\\x{code - 0xDC00:02x}")
+            elif 0xD800 <= code <= 0xDFFF:
+                escaped.append(f"\\u{code:04x}")
+            else:
+                escaped.append(ch)
+        return "".join(escaped)
+
+
 def _empty_findings_evidence(diff, available_bytes):
     """Build bounded changed-file + diff excerpt context for clean-Round-1 forced verification."""
     if available_bytes <= 0 or not diff.strip():
         return ""
     blocks = [b for b in re.split(r"(?=^diff --git )", diff, flags=re.M) if b]
     changed_files = list(dict.fromkeys(
-        p for p in (block_path(b.encode("utf-8")) for b in blocks) if p
+        _escape_header_path(p) for p in (block_path(b.encode("utf-8")) for b in blocks) if p
     ))
     header = ""
     if changed_files:

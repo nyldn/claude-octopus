@@ -66,6 +66,7 @@ PY
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -125,6 +126,61 @@ class WindowsHookCommandRouting(unittest.TestCase):
             self.assertEqual(blocked.returncode, 0, blocked.stderr)
             parsed = json.loads(blocked.stdout)
             self.assertEqual(parsed["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_guard_sh_dispatches_to_guard_mjs_on_windows_shells_and_fails_closed(self):
+        guard_sh = ROOT / "hooks/guard.sh"
+        for ostype in ["msys", "mingw64", "cygwin"]:
+            with tempfile.TemporaryDirectory() as tmp:
+                home = Path(tmp) / "home"
+                home.mkdir()
+                env = {
+                    "PATH": os.environ.get("PATH", ""),
+                    "HOME": str(home),
+                    "TMPDIR": tmp,
+                    "OSTYPE": ostype,
+                    "CLAUDE_PLUGIN_ROOT": str(ROOT),
+                }
+                with self.subTest(ostype=ostype, case="deny-direct-provider"):
+                    denied = subprocess.run(
+                        ["bash", str(guard_sh)],
+                        input=json.dumps({"tool_name": "Bash", "tool_input": {"command": 'codex "hello"'}}),
+                        text=True, capture_output=True, timeout=5, env=env,
+                    )
+                    self.assertEqual(denied.returncode, 0, denied.stderr)
+                    parsed = json.loads(denied.stdout)
+                    self.assertEqual(parsed["hookSpecificOutput"]["permissionDecision"], "deny")
+                    self.assertEqual(list(home.iterdir()), [])
+
+                with self.subTest(ostype=ostype, case="dormant-read"):
+                    dormant = subprocess.run(
+                        ["bash", str(guard_sh)],
+                        input=json.dumps({"tool_name": "Read", "tool_input": {"file_path": "/tmp/a.txt"}}),
+                        text=True, capture_output=True, timeout=5, env=env,
+                    )
+                    self.assertEqual(dormant.returncode, 0, dormant.stderr)
+                    self.assertEqual(dormant.stdout, "")
+                    self.assertEqual(dormant.stderr, "")
+                    self.assertEqual(list(home.iterdir()), [])
+
+        # Missing node on PATH must fail closed with exit 2.
+        with tempfile.TemporaryDirectory() as tmp:
+            empty_bin = Path(tmp) / "empty-bin"
+            empty_bin.mkdir()
+            env = {
+                "PATH": str(empty_bin),
+                "HOME": tmp,
+                "TMPDIR": tmp,
+                "OSTYPE": "msys",
+                "CLAUDE_PLUGIN_ROOT": str(ROOT),
+            }
+            bash_bin = shutil.which("bash") or "/bin/bash"
+            missing_node = subprocess.run(
+                [bash_bin, str(guard_sh)],
+                input=json.dumps({"tool_name": "Bash", "tool_input": {"command": 'codex "hello"'}}),
+                text=True, capture_output=True, timeout=5, env=env,
+            )
+            self.assertEqual(missing_node.returncode, 2, missing_node.stderr)
+            self.assertIn("blocking fail-closed", missing_node.stderr)
 
 
 if __name__ == "__main__":

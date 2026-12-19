@@ -103,7 +103,7 @@ octo_require_supported_workflow_host() {
         explain|status)
             [[ "$command_arg" == "--run" ]] && return 0 ;;
     esac
-    printf '%s\n' "ERROR: Native Windows is unsupported for Bash-only workflows. Run Claude Octopus inside WSL or Git Bash, or use a Node-supported command (version, state-path, profile, install-state, cache-check, repair, doctor, adapt, band-state, statusline)." >&2
+    printf '%s\n' "ERROR: Native Windows is unsupported for Bash-only workflows. Run Claude Octopus inside WSL, or use a Node-supported command (version, state-path, profile, install-state, cache-check, repair, doctor, adapt, band-state, statusline)." >&2
     return 78
 }
 
