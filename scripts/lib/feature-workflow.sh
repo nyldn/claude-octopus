@@ -335,7 +335,8 @@ feature_workflow_gate() {
         local gate
         gate="$(set -o pipefail
             if [[ -n "$clarification_snapshot" ]]; then
-                jq -c '{schema_version:1,markers,umbrella}' <<< "$clarification_snapshot"
+                jq -c 'if .feature_context == false then {schema_version:1,markers:[]}
+                       else {schema_version:1,markers,umbrella} end' <<< "$clarification_snapshot"
             else
                 feature_contract clarifications --root "$FEATURE_SOURCE_ROOT" --feature "$FEATURE_SELECTED"
             fi |
@@ -394,8 +395,23 @@ feature_workflow_publish_clarifications() (
     else
         draft="$temporary/snapshot.md"
         publish_options=(--preserve-phase)
+        snapshot_options=()
+        if [[ "$operation" != answer && -z "$FEATURE_SELECTED" && "$spec_path" == spec.md ]]; then
+            snapshot_options+=(--allow-unsaved-legacy-spec)
+        fi
+        snapshot_status=0
         python3 "${_octo_feature_lib}/../helpers/feature-workflow.py" snapshot --root "$FEATURE_SOURCE_ROOT" \
-            --path "$spec_path" > "$draft" || return 1
+            --path "$spec_path" ${snapshot_options[@]+"${snapshot_options[@]}"} > "$draft" || snapshot_status=$?
+        case "$snapshot_status" in
+            0) ;;
+            3)
+                if [[ "$operation" == boundary ]]; then
+                    printf '%s\n' '{"feature_context":false,"batch":[]}'
+                fi
+                return 0
+                ;;
+            *) return 1 ;;
+        esac
     fi
     # The selected feature's committed metadata owns its decisions.
     feature_contract clarifications --root "$FEATURE_SOURCE_ROOT" --feature "$FEATURE_SELECTED" \

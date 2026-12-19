@@ -139,6 +139,32 @@ Then an artifact exists.
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(result.stdout), {'feature_context': False, 'batch': []})
 
+    def test_legacy_plan_boundaries_before_and_after_spec_publication(self):
+        self.env['OCTOPUS_FEATURE_LAYOUT'] = 'legacy'
+        (self.root / 'plan.md').write_text('Keep the public API stable.\n')
+        direct = ('source "$1"; feature_workflow_begin develop feature false; '
+                  'feature_workflow_preimplement')
+
+        def preimplement():
+            return subprocess.run(['/bin/bash', '-c', direct, '_', str(LIB)],
+                                  cwd=self.root, env=self.env, capture_output=True, text=True)
+
+        for phase in ('plan', 'develop'):
+            with self.subTest(phase=phase, spec='unsaved'):
+                self.assertEqual(self.adapter('boundary', phase), {'feature_context': False, 'batch': []})
+        result = preimplement()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        self.adapter('save', 'spec', str(self.spec), 'claude', 'unknown', 'run-legacy', '')
+        self.assertTrue(self.adapter('boundary', 'plan')['feature_context'])
+        (self.root / 'spec.md').unlink()
+        for phase in ('plan', 'develop'):
+            with self.subTest(phase=phase, spec='missing after publication'):
+                result = subprocess.run(['/bin/bash', str(ADAPTER), 'boundary', phase],
+                                        cwd=self.root, env=self.env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(preimplement().returncode, 1)
+
     def test_feature_setup_does_not_use_shared_state_after_identity_failure(self):
         workspace = Path(self.env['CLAUDE_OCTOPUS_WORKSPACE'])
         shared = workspace / 'projects' / 'feature-contract'
