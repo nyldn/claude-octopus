@@ -1,5 +1,5 @@
 ---
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-19
 ---
 
 # PRODUCT.md
@@ -77,11 +77,11 @@ Frontier AI models will remain individually overconfident for the foreseeable fu
 
 ## Evidence
 
-**Traction (as of 2026-12-17):**
+**Traction (as of 2026-12-19):**
 - GitHub stars: 4,558
 - GitHub forks: 423
 - Local CI parity: `make ci-local` runs the same smoke, unit, and integration suites as CI
-- Version: 11.36.1 (active release cadence)
+- Version: 11.36.2 (active release cadence)
 - Runtimes supported: Claude Code, Codex CLI, Command Code CLI, Cursor (MCP), Antigravity CLI
 
 **Measured Impact:**

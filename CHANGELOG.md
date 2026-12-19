@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [11.36.2] - 2026-12-19
+
+### Changed
+
+- Security hardening across scheduler confinement, cross-provider credential isolation, prompt fencing, and hot-path guard/boot/cache/cost optimization
+
 ## [11.36.1] - 2026-12-17
 
 ### Changed
