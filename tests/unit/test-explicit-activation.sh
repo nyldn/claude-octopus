@@ -256,15 +256,16 @@ PY
         test_fail "Copilot adapters still advertise automatic delegation:$bad"
     fi
 
-    test_case "statusline repair does not install a statusline for ordinary users"
+    test_case "SessionStart does not install a statusline for ordinary users"
     status_home="$TEST_TMP_DIR/statusline-default-off"
     mkdir -p "$status_home/.claude"
     printf '{}\n' > "$status_home/.claude/settings.json"
-    HOME="$status_home" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" "$PROJECT_ROOT/hooks/statusline-auto-repair.sh"
-    if [[ ! -e "$status_home/.claude-octopus/statusline.sh" ]]; then
+    printf '{"session_id":"statusline-default-off"}\n' | \
+        HOME="$status_home" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" "$PROJECT_ROOT/hooks/session-start-dispatch.sh" >/dev/null
+    if [[ ! -e "$PROJECT_ROOT/hooks/statusline-auto-repair.sh" && ! -e "$status_home/.claude-octopus/statusline.sh" ]]; then
         test_pass
     else
-        test_fail "SessionStart installed an unrequested Octopus statusline"
+        test_fail "SessionStart installed an unrequested Octopus statusline or orphan auto-repair hook remains"
     fi
 
     test_case "inactive hook defense paths stay below the latency ceiling"

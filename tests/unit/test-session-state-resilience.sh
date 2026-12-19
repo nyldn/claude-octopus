@@ -13,7 +13,7 @@ cleanup_freeze_paths() {
     [[ -f "${OCTO_FREEZE_CLEANUP_MANIFEST:-}" ]] || return 0
     while IFS= read -r path; do
         case "$path" in
-            /tmp/octopus-freeze-*.txt)
+            /tmp/octopus-freeze-*.txt|"${suite_tmp}"/*/octopus-freeze-*.txt)
                 rm -rf -- "$path" 2>/dev/null || true
                 ;;
         esac
@@ -309,8 +309,10 @@ hook = Path(sys.argv[2]) / "hooks/freeze-check.sh"
 bash = os.environ.get("BASH", "/bin/bash")
 mirrors = [".claude/skills/skill-debug/SKILL.md", "skills/skill-debug/SKILL.md"]
 
-with tempfile.TemporaryDirectory(prefix="octo-debug-freeze-test-") as tmp:
+with tempfile.TemporaryDirectory(prefix="octo-debug-freeze-test-", dir=os.environ.get("TEST_TMP_DIR")) as tmp:
     root = Path(tmp).resolve()
+    state_dir = root / "guard-state"
+    state_dir.mkdir()
     cleanup_manifest = Path(os.environ["OCTO_FREEZE_CLEANUP_MANIFEST"])
     active_worker = [None]
 
@@ -355,12 +357,13 @@ with tempfile.TemporaryDirectory(prefix="octo-debug-freeze-test-") as tmp:
                      "race-fifo", "race-symlink-fifo", "missing-python"]:
             sid = "regression-" + uuid.uuid4().hex
             legacy_sid = "legacy-" + uuid.uuid4().hex
-            state = Path("/tmp/octopus-freeze-" + sid + ".txt")
-            legacy = Path("/tmp/octopus-freeze-" + legacy_sid + ".txt")
+            state = state_dir / ("octopus-freeze-" + sid + ".txt")
+            legacy = state_dir / ("octopus-freeze-" + legacy_sid + ".txt")
             target = root / uuid.uuid4().hex
             marker = "SYNTHETIC_NONSECRET_" + sid
             env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(source), CLAUDE_CODE_SESSION_ID=sid,
-                       CLAUDE_SESSION_ID=legacy_sid, OCTOPUS_HOST="claude")
+                       CLAUDE_SESSION_ID=legacy_sid, OCTOPUS_HOST="claude",
+                       OCTOPUS_GUARD_STATE_DIR=str(state_dir))
             env.pop("CLAUDE_CODE_SESSION", None)
             for key in ("CODEX_SESSION_ID", "CODEX_TASK_ID", "CODEX_PLUGIN_ROOT", "CODEX_SANDBOX", "CODEX_HOME", "PLUGIN_ROOT"):
                 env.pop(key, None)
@@ -431,7 +434,7 @@ with tempfile.TemporaryDirectory(prefix="octo-debug-freeze-test-") as tmp:
                     start_new_session=True)
                 active_worker[0] = worker
                 try:
-                    pid_state = Path("/tmp/octopus-freeze-" + str(worker.pid) + ".txt")
+                    pid_state = state_dir / ("octopus-freeze-" + str(worker.pid) + ".txt")
                     if missing_id and (pid_state.exists() or pid_state.is_symlink()):
                         os.killpg(worker.pid, signal.SIGKILL)
                         worker.communicate()

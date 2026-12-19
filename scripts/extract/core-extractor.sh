@@ -43,29 +43,33 @@ log_error() {
 # Usage information
 usage() {
   cat <<EOF
-Usage: extract.sh <target> [options]
+Usage: core-extractor.sh <directory> [options]
 
-Extract design tokens, components, architecture, and PRDs from codebases or URLs.
+Local file-index mode: scan a local directory for candidate design-token source
+files (*token*.json, *theme*.ts/js, tailwind.config.*, *.css, *.scss) and write
+metadata.json + 10_design/token-sources.txt.
+
+For full design/product extraction, URL analysis, Storybook scaffolding, or
+multi-AI debate, run '/octo:extract' in Claude Code.
 
 Arguments:
-  target                  URL or local directory path
+  directory               Local directory path to index (URL targets are unsupported)
 
 Options:
-  --mode MODE            Extraction mode: design|product|both|auto (default: auto)
-  --depth DEPTH          Analysis depth: quick|standard|deep (default: standard)
+  --mode MODE            Recorded metadata mode: design|product|both|auto (default: auto)
+  --depth DEPTH          Recorded metadata depth: quick|standard|deep (default: standard)
   --output DIR           Output directory (default: ./octopus-extract)
-  --storybook BOOL       Generate Storybook scaffold: true|false (default: true)
-  --multi-ai MODE        Multi-AI mode: auto|force|false (default: auto)
-  --with-debate          Enable multi-AI debate for token validation
-  --debate-rounds NUM    Number of debate rounds (default: 2)
-  --ignore PATTERNS      Comma-separated glob patterns to ignore
+  --ignore PATTERNS      Comma-separated glob patterns (reserved for compatibility)
+  --multi-ai MODE        Provider availability check: auto|force|false (default: auto)
+  --storybook BOOL       Deprecated in file-index mode (use '/octo:extract' in Claude Code)
+  --with-debate          Deprecated/unsupported in file-index mode (exits with guidance)
+  --debate-rounds NUM    Deprecated in file-index mode (use '/octo:extract' in Claude Code)
   --help                 Show this help message
 
 Examples:
-  extract.sh ./my-app
-  extract.sh https://example.com --mode design --depth deep
-  extract.sh ./my-app --output ./results --multi-ai force
-  extract.sh ./my-app --with-debate --debate-rounds 2
+  core-extractor.sh ./my-app
+  core-extractor.sh ./my-app --output ./results
+  core-extractor.sh ./my-app --mode design --depth standard
 
 EOF
 }
@@ -171,23 +175,19 @@ validate_target() {
   local target="$1"
 
   if [[ "${target}" =~ ^https?:// ]]; then
-    # URL target
-    log_info "Target is a URL: ${target}"
-    if ! curl --output /dev/null --silent --head --fail "${target}"; then
-      log_error "URL is not accessible: ${target}"
-      return 1
-    fi
-    echo "url"
+    log_error "Deprecated/unsupported: URL token extraction is not supported by core-extractor.sh (local file-index mode only)."
+    log_error "Run '/octo:extract ${target}' in Claude Code for full URL design/product extraction."
+    return 2
   elif [[ -d "${target}" ]]; then
     # Directory target
-    log_info "Target is a directory: ${target}"
+    log_info "Target is a directory: ${target}" >&2
     if [[ ! -r "${target}" ]]; then
       log_error "Directory is not readable: ${target}"
       return 1
     fi
     echo "directory"
   elif [[ -f "${target}" ]]; then
-    log_error "Target is a file. Please provide a directory or URL."
+    log_error "Target is a file. Please provide a local directory."
     return 1
   else
     log_error "Target does not exist: ${target}"
@@ -247,9 +247,15 @@ main() {
   log_info "🐙 Claude Octopus - /octo:extract v${EXTRACTION_VERSION}"
   echo ""
 
-  # Validate target
+  # Validate target (exits with clear deprecation guidance on URL targets)
   local target_type
-  target_type=$(validate_target "${TARGET}") || exit 1
+  target_type=$(validate_target "${TARGET}") || exit $?
+
+  if [[ "${WITH_DEBATE}" == "true" ]]; then
+    log_error "Deprecated/unsupported: --with-debate is not supported in core-extractor.sh local file-index mode."
+    log_error "Run '/octo:extract' in Claude Code for multi-AI token validation and debate."
+    exit 2
+  fi
 
   # Check multi-AI availability
   local multi_ai_availability
@@ -273,11 +279,7 @@ main() {
 
   # Extract project name from target
   local project_name
-  if [[ "${target_type}" == "url" ]]; then
-    project_name=$(echo "${TARGET}" | sed -e 's|https\?://||' -e 's|/||g' | tr '.' '-')
-  else
-    project_name=$(basename "${TARGET}")
-  fi
+  project_name=$(basename "${TARGET}")
 
   # Setup output directory
   local extraction_dir
@@ -288,54 +290,48 @@ main() {
   generate_metadata "${extraction_dir}" "${TARGET}" "${target_type}" "${MODE}" "${DEPTH}" "${MULTI_AI}"
 
   # Log extraction start
-  echo "$(date -u +"%Y-%m-%dT%H:%M:%SZ") - Extraction started" > "${extraction_dir}/90_evidence/extraction-log.md"
+  echo "$(date -u +"%Y-%m-%dT%H:%M:%SZ") - Local file-index extraction started" > "${extraction_dir}/90_evidence/extraction-log.md"
 
   echo ""
-  log_info "📋 Extraction Configuration"
+  log_info "📋 File-Index Configuration"
   log_info "  Target: ${TARGET}"
-  log_info "  Type: ${target_type}"
+  log_info "  Type: ${target_type} (local file-index mode)"
   log_info "  Mode: ${MODE}"
   log_info "  Depth: ${DEPTH}"
   log_info "  Multi-AI: ${MULTI_AI}"
-  log_info "  Debate: ${WITH_DEBATE}"
-  if [[ "${WITH_DEBATE}" == "true" ]]; then
-    log_info "  Debate Rounds: ${DEBATE_ROUNDS}"
-  fi
   log_info "  Output: ${extraction_dir}"
   echo ""
 
-  # Run token extraction pipeline
-  log_info "🚀 Starting token extraction pipeline..."
+  # Run local design-token source file indexing
+  log_info "🚀 Indexing candidate design-token source files..."
   echo ""
 
-  # Build CLI arguments
-  local cli_args=(
-    "--project" "${TARGET}"
-    "--output" "${extraction_dir}/10_design"
-    "--formats" "json,css,markdown,typescript,tailwind,styled-components,style-dictionary,schema"
-  )
-
-  # Add debate flags if enabled
-  if [[ "${WITH_DEBATE}" == "true" ]]; then
-    cli_args+=("--with-debate")
-    cli_args+=("--debate-rounds" "${DEBATE_ROUNDS}")
+  local token_manifest="${extraction_dir}/10_design/token-sources.txt"
+  local raw_manifest="${token_manifest}.raw"
+  local find_status=0
+  find -H "${TARGET}" -maxdepth 4 \
+    \( -type d \( -name "node_modules" -o -name ".git" \) -prune \) -o \
+    \( -type f \
+       \( -name "*token*.json" -o -name "*theme*.ts" -o -name "*theme*.js" \
+          -o -name "tailwind.config.*" -o -name "*.css" -o -name "*.scss" \) \
+       -print \) \
+    > "${raw_manifest}" || find_status=$?
+  sort "${raw_manifest}" > "${token_manifest}"
+  rm -f "${raw_manifest}"
+  local found_count
+  found_count=$(wc -l < "${token_manifest}" | tr -d ' ')
+  if [[ "${find_status}" -ne 0 ]]; then
+    log_error "Design-token scan failed (find exited ${find_status}); indexed ${found_count} partial candidate file(s) in ${token_manifest}"
+    echo "$(date -u +"%Y-%m-%dT%H:%M:%SZ") - Local file-index extraction incomplete (find exited ${find_status}, ${found_count} partial candidate file(s))" >> "${extraction_dir}/90_evidence/extraction-log.md"
+    return "${find_status}"
   fi
-
-  # Execute TypeScript CLI
-  cd "${PLUGIN_ROOT}/scripts/token-extraction" || exit 1
-
-  if npx tsx cli.ts "${cli_args[@]}"; then
-    log_success "✅ Token extraction completed successfully"
-  else
-    log_error "❌ Token extraction failed"
-    exit 1
-  fi
+  log_info "Indexed ${found_count} candidate design-token source file(s) in ${token_manifest}"
+  echo "$(date -u +"%Y-%m-%dT%H:%M:%SZ") - Local file-index extraction completed (${found_count} candidate file(s))" >> "${extraction_dir}/90_evidence/extraction-log.md"
+  log_success "✅ Local file-index extraction completed"
 
   echo ""
-
-  echo ""
-  log_success "✅ Extraction setup complete!"
-  log_info "📁 Results will be saved to: ${extraction_dir}"
+  log_info "📁 Results saved to: ${extraction_dir}"
+  log_info "ℹ For full design/product extraction and debate, run '/octo:extract' in Claude Code."
   echo ""
 }
 

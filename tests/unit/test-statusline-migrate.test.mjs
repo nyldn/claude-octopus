@@ -318,33 +318,14 @@ test('install-deps install-statusline repairs settings via the migrator and keep
     assert.equal(backups(cfg).length, 1);
 });
 
-test('statusline auto-repair is gone from SessionStart and greedy sed is gone from mutators', () => {
-    const autoRepair = fs.readFileSync(path.join(ROOT, 'hooks', 'statusline-auto-repair.sh'), 'utf8');
+test('statusline auto-repair orphan is removed and greedy sed is gone from mutators', () => {
+    assert.equal(fs.existsSync(path.join(ROOT, 'hooks', 'statusline-auto-repair.sh')), false);
     const installDeps = fs.readFileSync(path.join(ROOT, 'scripts', 'install-deps.sh'), 'utf8');
     const dispatch = fs.readFileSync(path.join(ROOT, 'hooks', 'session-start-dispatch.sh'), 'utf8');
-    for (const [name, text] of [['statusline-auto-repair.sh', autoRepair], ['install-deps.sh', installDeps]]) {
-        assert.doesNotMatch(text, /\bsed\b[^\n]*plugins\/cache/, `${name} still rewrites settings with sed`);
-        assert.doesNotMatch(text, /mv "\$tmp" "\$settings"|mv "\$tmp" "\$SETTINGS"/, `${name} still replaces settings.json`);
-    }
+    assert.doesNotMatch(installDeps, /\bsed\b[^\n]*plugins\/cache/, 'install-deps.sh still rewrites settings with sed');
+    assert.doesNotMatch(installDeps, /mv "\$tmp" "\$settings"|mv "\$tmp" "\$SETTINGS"/, 'install-deps.sh still replaces settings.json');
     assert.doesNotMatch(dispatch, /_ssd_run_child[^\n]*statusline-auto-repair/);
     assert.doesNotMatch(dispatch, /^[^#\n]*statusline-auto-repair\.sh/m);
-});
-
-test('statusline-auto-repair.sh refreshes the resolver only and never touches settings.json', (t) => {
-    const home = tmpHome(t);
-    const cfg = path.join(home, 'cfg');
-    fs.mkdirSync(cfg);
-    const file = path.join(cfg, 'settings.json');
-    fs.writeFileSync(file, SINGLE_LINE);
-    const res = spawnSync('bash', [path.join(ROOT, 'hooks', 'statusline-auto-repair.sh')], {
-        env: envFor(home, { CLAUDE_CONFIG_DIR: cfg, CLAUDE_PLUGIN_ROOT: ROOT }), encoding: 'utf8', timeout: 10000,
-    });
-    assert.equal(res.status, 0, res.stderr);
-    assert.equal(fs.readFileSync(file, 'utf8'), SINGLE_LINE);
-    assert.equal(
-        fs.readFileSync(path.join(home, '.claude-octopus', 'statusline.sh'), 'utf8'),
-        fs.readFileSync(path.join(ROOT, 'hooks', 'statusline-resolver.sh'), 'utf8'),
-    );
 });
 
 // ── Round 1 review regressions ──────────────────────────────────────────────
@@ -573,41 +554,23 @@ test('CLI rejects repeated, conflicting, and flag-like option values', () => {
     assert.equal(parseArgs(['--mode=legacy']).mode, 'legacy');
 });
 
-test('auto-repair ignores Octopus paths outside statusLine and never writes through a symlink', (t) => {
-    for (const withNode of [true, false]) {
-        const home = tmpHome(t);
-        const text = JSON.stringify({ statusLine: { type: 'command', command: 'myhud' }, env: { HUD: STABLE_COMMAND } });
-        writeSettings(home, text);
-        const env = envFor(home, { CLAUDE_PLUGIN_ROOT: ROOT });
-        if (!withNode) env.PATH = '/usr/bin:/bin';
-        if (!withNode && fs.existsSync('/usr/bin/node')) continue;
-        const res = spawnSync('bash', [path.join(ROOT, 'hooks', 'statusline-auto-repair.sh')], { env, encoding: 'utf8', timeout: 10000 });
-        assert.equal(res.status, 0, res.stderr);
-        assert.equal(fs.existsSync(path.join(home, '.claude-octopus', 'statusline.sh')), false, `withNode=${withNode}`);
-    }
-
+test('install-deps refuses to write the resolver through a symlink', (t) => {
     const home = tmpHome(t);
     const file = writeSettings(home, SINGLE_LINE);
     fs.mkdirSync(path.join(home, '.claude-octopus'));
     const link = path.join(home, '.claude-octopus', 'statusline.sh');
     fs.symlinkSync(file, link);
-    const res = spawnSync('bash', [path.join(ROOT, 'hooks', 'statusline-auto-repair.sh')], {
-        env: envFor(home, { CLAUDE_PLUGIN_ROOT: ROOT }), encoding: 'utf8', timeout: 10000,
-    });
-    assert.equal(res.status, 0, res.stderr);
-    assert.equal(fs.readFileSync(file, 'utf8'), SINGLE_LINE);
-    assert.equal(fs.lstatSync(link).isSymbolicLink(), true);
 
     const inst = spawnSync('bash', [path.join(ROOT, 'scripts', 'install-deps.sh'), 'install-statusline'], {
         env: envFor(home), encoding: 'utf8', timeout: 20000,
     });
     assert.notEqual(inst.status, 0);
     assert.equal(fs.readFileSync(file, 'utf8'), SINGLE_LINE);
+    assert.equal(fs.lstatSync(link).isSymbolicLink(), true);
 });
 
 // ── Round 2 review regressions ──────────────────────────────────────────────
 
-const HOOK = path.join(ROOT, 'hooks', 'statusline-auto-repair.sh');
 const RESOLVER_SRC = path.join(ROOT, 'hooks', 'statusline-resolver.sh');
 
 test('redirections, subshells, and newlines after a comment are never Octopus-owned', (t) => {
@@ -698,65 +661,6 @@ test('removing a non-final statusLine keeps the next key indentation verbatim', 
     }
 });
 
-/** A PATH holding only the hook's tools plus the named JSON parser, or null if that parser is absent. */
-function hookPath(t, parser) {
-    const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-slm-bin-'));
-    t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
-    const tools = ['bash', 'uname', 'dirname', 'basename', 'mkdir', 'mktemp', 'cp', 'chmod', 'mv', 'diff', 'grep', 'rm'];
-    if (parser !== 'none') tools.push(parser);
-    // macOS mv lacks -T, so jq-only runs need a non-parser exact-rename backend (perl ships on macOS and Linux).
-    if (parser === 'jq') tools.push('perl');
-    for (const tool of tools) {
-        const found = tool === 'node' ? process.execPath : spawnSync('bash', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).stdout.trim();
-        if (!found) return null;
-        fs.symlinkSync(found, path.join(bin, tool));
-    }
-    return bin;
-}
-
-test('auto-repair checks only the exact top-level statusLine with Node, jq, python3, or none', async (t) => {
-    const cases = [
-        ['custom HUD with "status": "migrated"', { statusLine: { type: 'command', command: 'myhud', meta: { status: 'migrated' } } }, false],
-        ['nested statusLine under an unrelated key', { profiles: { x: { statusLine: { type: 'command', command: STABLE_COMMAND } } } }, false],
-        ['nested beside a custom HUD', { env: { statusLine: STABLE_COMMAND }, statusLine: { type: 'command', command: 'myhud' } }, false],
-        ['redirection into an Octopus-looking path', { statusLine: { type: 'command', command: 'myhud</tmp/r/hooks/octopus-statusline.sh' } }, false],
-        ['multiline top-level Octopus statusLine', { a: { b: '}' }, statusLine: { type: 'command', command: STABLE_COMMAND, padding: 0 } }, true],
-        ['space inside a quoted filename', { statusLine: { type: 'command', command: 'bash "/tmp/review/hooks/octopus-statusline.sh custom"' } }, false],
-        ['single-quoted filename with a space', { statusLine: "bash '/tmp/review/hooks/octopus-statusline.sh custom'" }, false],
-        ['quoted directory with a space', { statusLine: { type: 'command', command: 'bash "/tmp/my dir/hooks/octopus-statusline.sh"' } }, true],
-    ];
-    for (const parser of ['node', 'jq', 'python3', 'none']) {
-        await t.test(parser, (st) => {
-            const bin = hookPath(st, parser);
-            if (!bin) { st.skip(`${parser} not installed`); return; }
-            for (const [name, settings, installs] of cases) {
-                const home = tmpHome(st);
-                const text = `${JSON.stringify(settings, null, 2)}\n`;
-                const file = writeSettings(home, text);
-                const res = spawnSync(path.join(bin, 'bash'), [HOOK], {
-                    env: { HOME: home, PATH: bin, CLAUDE_PLUGIN_ROOT: ROOT }, encoding: 'utf8', timeout: 10000,
-                });
-                assert.equal(res.status, 0, `${name}: ${res.stderr}`);
-                const expected = installs && parser !== 'none';
-                assert.equal(fs.existsSync(path.join(home, '.claude-octopus', 'statusline.sh')), expected, `${parser}: ${name}`);
-                assert.equal(fs.readFileSync(file, 'utf8'), text);
-            }
-        });
-    }
-});
-
-test('auto-repair refuses a directory at the resolver destination', (t) => {
-    const home = tmpHome(t);
-    writeSettings(home, JSON.stringify({ statusLine: { type: 'command', command: STABLE_COMMAND } }));
-    const dst = path.join(home, '.claude-octopus', 'statusline.sh');
-    fs.mkdirSync(dst, { recursive: true });
-    const res = spawnSync('bash', [HOOK], { env: envFor(home, { CLAUDE_PLUGIN_ROOT: ROOT }), encoding: 'utf8', timeout: 10000 });
-    assert.equal(res.status, 0, res.stderr);
-    assert.equal(fs.statSync(dst).isDirectory(), true);
-    assert.deepEqual(fs.readdirSync(dst), []);
-    assert.deepEqual(fs.readdirSync(path.dirname(dst)), ['statusline.sh']);
-});
-
 test('install-deps installs the resolver by temp file and rename, and refuses a directory', (t) => {
     const home = tmpHome(t);
     const octo = path.join(home, '.claude-octopus');
@@ -802,52 +706,8 @@ function statusTemps(dir) {
     return fs.readdirSync(dir).filter((name) => name.startsWith('.statusline.sh.'));
 }
 
-test('the no-Node matcher splits words exactly like invokedOctopusScript', () => {
-    const fn = shellFunction(HOOK, 'command_is_octopus');
-    const corpus = [
-        STABLE_COMMAND, VERSIONED,
-        'bash "/tmp/review/hooks/octopus-statusline.sh custom"',
-        "bash '/tmp/review/hooks/octopus-statusline.sh custom'",
-        'bash "/tmp/my dir/hooks/octopus-statusline.sh"',
-        "bash '/tmp/my dir/hooks/octopus-statusline.sh' --x",
-        'bash /tmp/my\\ dir/hooks/octopus-statusline.sh',
-        'bash "/tmp/a\\"b/hooks/octopus-statusline.sh"',
-        'bash "$HOME/.claude-octopus/statusline.sh"',
-        'bash ${HOME}/.claude-octopus/statusline.sh',
-        '~/.claude-octopus/statusline.sh',
-        '"~/.claude-octopus/statusline.sh"',
-        '/.claude-octopus/statusline.sh',
-        'FOO=1 bash ~/.claude-octopus/statusline.sh',
-        '/usr/bin/env FOO=1 bash \'/opt/x/hooks/octopus-statusline.sh\'',
-        'env bash /x/hooks/octopus-statusline.sh',
-        'hooks/octopus-statusline.sh',
-        'bash /x/hooks/octopus-statusline.sh # c',
-        'bash /x/hooks/octopus-statusline.sh#c',
-        'myhud # ~/.claude-octopus/statusline.sh',
-        'bash ~/my.sh ~/.claude-octopus/statusline.sh',
-        'bash -c ~/.claude-octopus/statusline.sh',
-        'bash ~/.claude-octopus/statusline.sh; echo',
-        'bash "~/.claude-octopus/statusline.sh',
-        "bash '~/.claude-octopus/statusline.sh",
-        'bash "$(echo /x)/hooks/octopus-statusline.sh"',
-        'bash "`echo /x`/hooks/octopus-statusline.sh"',
-        'bash $(echo ~/.claude-octopus/statusline.sh)',
-        'bash /x/hooks/octopus-statusline.sh\\',
-        'myhud</tmp/r/hooks/octopus-statusline.sh',
-        '(bash /x/hooks/octopus-statusline.sh)',
-        '\tbash\t/x/hooks/octopus-statusline.sh\t',
-        '', '   ',
-    ];
-    const script = `${fn}\nfor c in "$@"; do if command_is_octopus "$c"; then echo 1; else echo 0; fi; done`;
-    const res = spawnSync('bash', ['-euo', 'pipefail', '-c', script, '_', ...corpus], { encoding: 'utf8', timeout: 10000 });
-    assert.equal(res.status, 0, res.stderr);
-    const got = res.stdout.trim().split('\n');
-    corpus.forEach((c, i) => assert.equal(got[i] === '1', invokedOctopusScript(c) !== null, JSON.stringify(c)));
-});
-
 test('octo_rename_exact never moves the temp file into a directory, in every interpreter regime', async (t) => {
     const fn = shellFunction(INSTALL_DEPS, 'octo_rename_exact');
-    assert.equal(shellFunction(HOOK, 'octo_rename_exact'), fn, 'installer and hook share one helper');
     for (const tool of ['node', 'python3', 'perl', 'mv']) {
         await t.test(tool, (st) => {
             const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-slm-bin-'));
@@ -976,19 +836,6 @@ test('a failed or raced final rename leaves no temp file and nothing inside a pl
             const dst = path.join(octo, 'statusline.sh');
             if (action === 'plant') assert.deepEqual(fs.readdirSync(dst), []);
             else assert.equal(fs.existsSync(dst), false);
-        });
-        await t.test(`auto-repair ${action}`, (st) => {
-            const home = tmpHome(st);
-            installResolver(home);
-            const octo = path.join(home, '.claude-octopus');
-            const res = spawnSync('bash', [HOOK], {
-                env: envFor(home, { CLAUDE_PLUGIN_ROOT: ROOT, PATH: renameStubPath(st, action) }), encoding: 'utf8', timeout: 10000,
-            });
-            assert.notEqual(res.status, 0);
-            assert.deepEqual(statusTemps(octo), []);
-            const dst = path.join(octo, 'statusline.sh');
-            if (action === 'plant') assert.deepEqual(fs.readdirSync(dst), []);
-            else assert.equal(fs.readFileSync(dst, 'utf8'), STUB_RESOLVER, 'stale resolver kept');
         });
     }
 });
@@ -1133,7 +980,7 @@ test('legacy repair refuses an outdated v1 resolver until install-deps refreshes
     );
 });
 
-test('tilde-prefixed CLAUDE_CONFIG_DIR works consistently across CLI, installer, check, and auto-repair', (t) => {
+test('tilde-prefixed CLAUDE_CONFIG_DIR works consistently across CLI, installer, and check', (t) => {
     const home = tmpHome(t);
     const otherCwd = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-slm-cwd-'));
     t.after(() => fs.rmSync(otherCwd, { recursive: true, force: true }));
@@ -1157,16 +1004,6 @@ test('tilde-prefixed CLAUDE_CONFIG_DIR works consistently across CLI, installer,
         cwd: otherCwd, encoding: 'utf8', timeout: 20000,
     });
     assert.match(checkRes.stdout, /settings\.json has versioned statusline path/);
-
-    const repairRes = spawnSync('bash', [HOOK], {
-        env: envFor(home, { CLAUDE_CONFIG_DIR: '~/custom-tilde', CLAUDE_PLUGIN_ROOT: ROOT }),
-        cwd: otherCwd, encoding: 'utf8', timeout: 10000,
-    });
-    assert.equal(repairRes.status, 0, repairRes.stderr);
-    assert.equal(
-        fs.readFileSync(path.join(home, '.claude-octopus', 'statusline.sh'), 'utf8'),
-        fs.readFileSync(RESOLVER_SRC, 'utf8'),
-    );
 
     const noNodeInstall = spawnSync('bash', [INSTALL_DEPS, 'install-statusline'], {
         env: envFor(home, { CLAUDE_CONFIG_DIR: '~/custom-tilde', PATH: minimalPath }),

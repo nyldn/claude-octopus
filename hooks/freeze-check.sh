@@ -36,7 +36,11 @@ fi
 if declare -f octo_session_state_file >/dev/null 2>&1; then
     STATE_FILE=$(octo_session_state_file "freeze" "txt" "$INPUT")
 else
-    STATE_FILE="/tmp/octopus-freeze-${CLAUDE_CODE_SESSION_ID:-${CLAUDE_SESSION_ID:-$$}}.txt"
+    _octo_state_dir="${OCTOPUS_GUARD_STATE_DIR:-/tmp}"
+    while [[ "$_octo_state_dir" != "/" && "$_octo_state_dir" == */ ]]; do
+        _octo_state_dir="${_octo_state_dir%/}"
+    done
+    STATE_FILE="${_octo_state_dir%/}/octopus-freeze-${CLAUDE_CODE_SESSION_ID:-${CLAUDE_SESSION_ID:-$$}}.txt"
 fi
 if [[ ! -f "$STATE_FILE" ]]; then
     : # pass-through — current hook schema treats silence as continue

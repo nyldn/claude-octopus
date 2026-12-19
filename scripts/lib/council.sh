@@ -5200,6 +5200,9 @@ council_run_advice_phase() {
     if declare -f octo_ensure_earned_skills_nonce >/dev/null 2>&1; then
         octo_ensure_earned_skills_nonce >/dev/null
     fi
+    if [[ -n "${COUNCIL_RUN_DIR:-}" ]]; then
+        mkdir -p "${COUNCIL_RUN_DIR}/responses" "${COUNCIL_RUN_DIR}/stderr" "${COUNCIL_RUN_DIR}/models" 2>/dev/null || true
+    fi
     council_run_seat_pool independent-advice responses || return $?
     while IFS= read -r member; do
         council_read_seat_fields "$member"

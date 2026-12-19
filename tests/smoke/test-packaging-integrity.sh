@@ -712,6 +712,27 @@ else
     fail "orchestrate.sh exceeds line limit" "$line_count lines (max $MAX_LINES)"
 fi
 
+# ── 1b. Displaced lib monolith line-count ratchets ────────────────
+for spec in \
+    "workflows.sh:7750" \
+    "council.sh:7100" \
+    "review.sh:3200" \
+    "spawn.sh:2800"; do
+    lib_name="${spec%%:*}"
+    lib_max="${spec##*:}"
+    lib_file="$SCRIPT_DIR/../../scripts/lib/$lib_name"
+    if [[ ! -f "$lib_file" ]]; then
+        fail "lib/$lib_name exists for monolith ratchet" "file not found"
+    else
+        lib_lines=$(wc -l < "$lib_file" | tr -d ' ')
+        if [[ "$lib_lines" -le "$lib_max" ]]; then
+            pass "lib/$lib_name line count ($lib_lines <= $lib_max)"
+        else
+            fail "lib/$lib_name exceeds line limit" "$lib_lines lines (max $lib_max)"
+        fi
+    fi
+done
+
 # ── 2. Wave 1 lib files exist and are sourced ──────────────────────
 for lib in utils.sh similarity.sh models.sh; do
     lib_path="$SCRIPT_DIR/../../scripts/lib/$lib"
