@@ -818,6 +818,11 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return 1
         fi
+        if [[ ! -f "$visible_path" ]] || ! cmp -s -- "$visible_path" <(printf '%s' "$visible_snapshot"); then
+            log ERROR "Cannot retry Factory with missing or changed saved visible scenarios: $visible_path"
+            unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
+            return 1
+        fi
         if [[ ! -f "$holdout_scenarios_path" ]] ||
            ! cmp -s -- "$holdout_scenarios_path" <(printf '%s' "$holdout_snapshot"); then
             log ERROR "Cannot retry Factory with missing or changed saved holdout scenarios: $holdout_scenarios_path"
