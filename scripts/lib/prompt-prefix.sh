@@ -99,7 +99,8 @@ octo_prompt_extract_prefix() {
     fi
 
     printf '%s' "$input" | awk -v delim="$OCTO_PROMPT_CONTEXT_DELIMITER" '
-        $0 == delim { found = 1; exit }
+        found { next }
+        $0 == delim { found = 1; next }
         { lines[++n] = $0 }
         END {
             if (found) {
@@ -290,9 +291,42 @@ octo_prompt_build_cache_aligned() {
     fi
 }
 
+# Strip a trailing "**Task:**" marker line (and its immediately preceding blank
+# lines and optional "---" divider) from a static prefix produced by apply_persona
+# when called with an empty task. Pure Bash (no forks, no pipes).
+octo_prompt_strip_trailing_task_marker() {
+    local text="${1:-}"
+    local nl=$'\n'
+
+    while [[ "$text" == *"$nl" ]]; do
+        text="${text%"$nl"}"
+    done
+
+    if [[ "$text" == "**Task:**" ]]; then
+        return 0
+    elif [[ "$text" == *"${nl}**Task:**" ]]; then
+        text="${text%"${nl}**Task:**"}"
+        while [[ "$text" == *"$nl" ]]; do
+            text="${text%"$nl"}"
+        done
+        if [[ "$text" == "---" ]]; then
+            return 0
+        elif [[ "$text" == *"${nl}---" ]]; then
+            text="${text%"${nl}---"}"
+            while [[ "$text" == *"$nl" ]]; do
+                text="${text%"$nl"}"
+            done
+        fi
+    fi
+
+    printf '%s' "$text"
+}
+
 # Re-stabilize an already-assembled persona+task prompt (such as apply_persona
-# output in spawn.sh) so the static prefix sits strictly before "## Current Context",
+# output) so the static prefix sits strictly before "## Current Context",
 # followed by "**Task:**", dynamic runtime metadata, and ephemeral context sections.
+# Markerless raw task content (no "**Task:**" line) is classified strictly as
+# dynamic (placed after "## Current Context"), never as static prefix.
 # Usage: octo_prompt_stabilize_assembled <assembled_prompt> <timestamp> <session_id> <run_id> <provider_status> [dyn_section ...]
 octo_prompt_stabilize_assembled() {
     local assembled="${1:-}"
@@ -306,16 +340,22 @@ octo_prompt_stabilize_assembled() {
         shift $#
     fi
 
+    # Pure Bash line-marker check (avoids early-exiting pipe SIGPIPE under pipefail)
+    local nl=$'\n'
     local has_task_marker=0
-    if printf '%s\n' "$assembled" | grep -Fxq '**Task:**'; then
-        has_task_marker=1
-    fi
+    case "${nl}${assembled}${nl}" in
+        *"${nl}**Task:**${nl}"*)
+            has_task_marker=1
+            ;;
+    esac
 
     local -a build_args=()
     if [[ "$has_task_marker" -eq 1 ]]; then
         local pre_part task_part
+        # Drain stdin to EOF (no early exit) so large payloads never trigger SIGPIPE
         pre_part="$(printf '%s' "$assembled" | awk '
-            $0 == "**Task:**" { found = 1; exit }
+            found { next }
+            $0 == "**Task:**" { found = 1; next }
             { lines[++n] = $0 }
             END {
                 if (found) {
@@ -343,7 +383,8 @@ octo_prompt_stabilize_assembled() {
         [[ -n "$pre_part" ]] && build_args+=(--prefix "$pre_part")
         [[ -n "$task_part" ]] && build_args+=(--task "$task_part")
     else
-        [[ -n "$assembled" ]] && build_args+=(--prefix "$assembled")
+        # Markerless raw content is dynamic task payload, never static prefix
+        [[ -n "$assembled" ]] && build_args+=(--task "$assembled")
     fi
 
     [[ -n "$ts" ]] && build_args+=(--timestamp "$ts")

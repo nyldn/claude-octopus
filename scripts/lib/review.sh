@@ -2326,59 +2326,18 @@ CRITICAL OUTPUT FORMAT: Return ONLY a valid JSON object. No markdown, no prose, 
         octo_ensure_earned_skills_nonce >/dev/null
     fi
     fleet_dispatch_begin
-    if octo_review_modes_is_chain; then octo_review_modes_dispatch_chain "$fleet" "$agent_prompt_base" "$timestamp" "$review_stall_window" "$review_poll_secs"; else octo_review_modes_prepare_round1 "$fleet" "$diff_content"
-    while IFS=: read -r agent_type role specialty; do
-        [[ -z "$agent_type" ]] && continue
-        agent_type="$(review_agent_for_seat "$agent_type" "$role")" || {
-            if [[ -n "$_old_agy_research_only_set" ]]; then export OCTOPUS_AGY_RESEARCH_ONLY="$_old_agy_research_only"; else unset OCTOPUS_AGY_RESEARCH_ONLY; fi
-            return 1
-        }
-        local task_id="review-r1-${role}-${timestamp}"
-        # Use spawn_agent's actual output path convention: ${RESULTS_DIR}/$(octo_agent_spec_slug "$agent_type")-${task_id}.md
-        local result_file
-        result_file="${RESULTS_DIR}/$(octo_agent_spec_slug "$agent_type")-${task_id}.md"
-        round1_files+=("$result_file")
-        round1_agent_types+=("$agent_type")
-        round1_roles+=("$role")
-        round1_task_ids+=("$task_id")
-
-        local agent_prompt="You are the ${role} specialist. Focus on: ${specialty}.
-
-${agent_prompt_base}"
-        agent_prompt="$(octo_review_modes_augment_prompt "$agent_type" "$agent_prompt")"; round1_prompts+=("$agent_prompt")
-
-        # spawn_agent's dry-run branch only prints a command preview, so there
-        # is no provider PID to capture. Keep it off stdin, which carries the
-        # remaining fleet.
-        if [[ "${DRY_RUN:-false}" == "true" ]]; then
-            if spawn_agent "$agent_type" "$agent_prompt" "$task_id" "$role" "review" </dev/null; then
-                ((round1_previewed++)) || true
-            else
-                log WARN "review_run: could not render a command preview for ${agent_type}/${role}; continuing with remaining fleet"
-            fi
-            continue
-        fi
-
-        # A single provider failing PID capture (e.g. a huge diff pushes prompt
-        # summarization past the wait budget) must not abort the whole round via
-        # `set -e` — that skips every remaining fleet member and leaves
-        # state.json stuck at status "running" forever (#736). Treat it the same
-        # as any other Round 1 agent that produced no result file: the existing
-        # missing-result accounting below already counts it toward
-        # round1_partial_count / _r1_failed and drives octo_proof_finalize.
-        local round1_pid=""
-        if ! round1_pid=$(spawn_agent_capture_pid "$agent_type" "$agent_prompt" "$task_id" "$role" "review"); then
-            log WARN "review_run: spawn_agent_capture_pid failed for ${agent_type}/${role}; continuing Round 1 with remaining fleet"
-            round1_pid=""
-        fi
-        round1_pids+=("$round1_pid")
-    done <<< "$fleet"
+    local _r1_dispatch_rc=0
+    if octo_review_modes_is_chain; then
+        octo_review_modes_dispatch_chain "$fleet" "$agent_prompt_base" "$timestamp" "$review_stall_window" "$review_poll_secs" || _r1_dispatch_rc=$?
+    else
+        octo_review_modes_dispatch_round1 "$fleet" "$diff_content" "$agent_prompt_base" "$timestamp" || _r1_dispatch_rc=$?
     fi
     if [[ -n "$_old_agy_research_only_set" ]]; then
         export OCTOPUS_AGY_RESEARCH_ONLY="$_old_agy_research_only"
     else
         unset OCTOPUS_AGY_RESEARCH_ONLY
     fi
+    [[ "$_r1_dispatch_rc" -eq 0 ]] || return "$_r1_dispatch_rc"
 
     if [[ -n "$proof_dir" ]]; then
         local resolved_provider_fleet_json="[]"
@@ -2543,6 +2502,7 @@ ${round1_prompts[$retry_idx]}"
         log ERROR "review_run: ALL Round 1 providers failed ($_r1_failed/$_r1_total). Review output is unreliable."
         local _r1_fail_consensus
         _r1_fail_consensus="$(review_consensus_summary_json 0 "$r1_fleet_provider_count" 0)"
+        _r1_fail_consensus="$(octo_review_modes_annotate_consensus_json "$_r1_fail_consensus")"
         jq -cn --arg warning "All $_r1_total review providers failed. No code was actually reviewed. Run octopus doctor to diagnose provider issues." --argjson consensus "$_r1_fail_consensus" '{findings:[], warning:$warning, consensus:$consensus}' > "$findings_file"
         review_write_latest_pointer "$_r1_fail_consensus" "review-${timestamp}" "$findings_file"
         if [[ -n "$proof_dir" ]]; then
@@ -2553,6 +2513,7 @@ ${round1_prompts[$retry_idx]}"
             echo "Proof packet: $proof_dir"
         fi
         render_terminal_report "$findings_file"
+        octo_review_modes_summary_if_active
         print_provider_report "$provider_status_file"
         return 1
     fi
@@ -2748,6 +2709,7 @@ Return ONLY JSON: {\"findings\": [...ranked, unchanged findings...]}"
     local _review_consensus_json
     _review_consensus_json="$(review_compute_consensus_json "$final_json" "$round1_provider_attribution" "$r1_fleet_provider_count" "$r1_ok_provider_count")"
     if [[ -n "$_review_consensus_json" ]]; then
+        _review_consensus_json="$(octo_review_modes_annotate_consensus_json "$_review_consensus_json")"
         final_json=$(printf '%s' "$final_json" | jq -c --argjson consensus "$_review_consensus_json" '. + {consensus:$consensus}' 2>/dev/null || printf '%s' "$final_json")
     fi
 
@@ -2863,7 +2825,8 @@ Return ONLY JSON: {\"findings\": [...ranked, unchanged findings...]}"
     fi
 
     # v9.0: Print provider report card — always last, impossible to miss
-    octo_review_modes_summary_if_active; print_provider_report "$provider_status_file" || return $?
+    octo_review_modes_summary_if_active
+    print_provider_report "$provider_status_file" || return $?
     [[ "$publication_failed" != true && "$verification_incomplete" != true ]]
 }
 
@@ -3186,11 +3149,12 @@ render_review_summary() {
     echo "| Nit | $nit_count |"
     echo "| Pre-existing | $preexisting_count |"
     echo ""
-    local consensus_level agreement_ratio
+    local consensus_level agreement_ratio consensus_basis
     consensus_level=$(printf '%s' "$findings_json" | jq -r '.consensus.consensus_level // empty' 2>/dev/null || true)
     agreement_ratio=$(printf '%s' "$findings_json" | jq -r '.consensus.agreement_ratio // empty' 2>/dev/null || true)
+    consensus_basis=$(printf '%s' "$findings_json" | jq -r '.consensus.consensus_basis // empty' 2>/dev/null || true)
     if [[ -n "$consensus_level" && -n "$agreement_ratio" ]]; then
-        echo "Consensus: \`${consensus_level}\` (agreement_ratio=${agreement_ratio})"
+        echo "Consensus: \`${consensus_level}\` (agreement_ratio=${agreement_ratio}${consensus_basis:+, basis=${consensus_basis}})"
         echo ""
     fi
     review_render_debate_exclusions "$findings_json"

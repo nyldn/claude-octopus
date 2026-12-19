@@ -5,7 +5,7 @@
     "mode": "self-reported-live",
     "live_api_calls": false,
     "verified_live": false,
-    "reproducible": true,
+    "reproducible": false,
     "corpus_sha256": "1ec14f8c641425d98efea58554e2ebacd7cf986afea4ac1030cb8fb29f557f62",
     "run_date_utc": "2026-12-19",
     "single_model_baseline": "claude-sonnet-5-5",

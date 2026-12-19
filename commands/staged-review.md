@@ -87,7 +87,7 @@ Pass the resolved `OCTOPUS_STAGED_REVIEW_SCOPE` (default `staged`; `working-tree
 The skill runs two stages over one admitted snapshot:
 1. **Snapshot admission + Stage 1** (Spec Compliance) — Admit the immutable snapshot for the selected scope and path before Stage 1 validation, then validate that exact snapshot against the intent contract
 2. **Gate check** — Stage 1 must pass before Stage 2 (in non-interactive mode, any `[FAIL]` or `[VIOLATED]` stops immediately with an **INCOMPLETE** report without prompting)
-3. **Stage 2** (Code Quality) — Stub detection + multi-LLM quality review over the same admitted snapshot for the selected scope (Codex for logic, Antigravity for security, Claude for architecture — synthesized into unified findings). Stage 2 also supports review distribution flags forwarded to the review pipeline: `--divide files|dimensions|auto` (partition by file size, complementary dimensions, or auto threshold) and `--chain` / `--chain-challenge` (sequential review chain with `confirmed-by` provenance and optional adversarial verification/refutation; mutually exclusive with `--divide`).
+3. **Stage 2** (Code Quality) — Stub detection + multi-LLM quality review over the same admitted snapshot for the selected scope (Codex for logic, Antigravity for security, Claude for architecture — synthesized into unified findings). Note: `--divide` (`files|dimensions|auto`) and `--chain` / `--chain-challenge` review distribution modes are supported via `/octo:review --staged` rather than `staged-review`'s Stage 2 background loop.
 4. **Combined report** — Unified verdict
 
 ### Post-Completion — Interactive Next Steps

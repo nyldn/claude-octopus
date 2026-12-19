@@ -359,11 +359,14 @@ test('OctoBench --stub, --rescore, and --render-svg are deterministic, honest, a
     assert.ok(!hostileSvg.includes('<img '));
     assert.ok(hostileSvg.includes('&lt;img src=x onerror=&quot;alert(1)&quot;&gt;'));
 
-    // Checked-in live results pass strict --rescore with zero drift and match checked-in hero SVG byte-for-byte.
+    // Checked-in live results pass strict --rescore with zero drift, reproducible=false, and match checked-in hero SVG byte-for-byte.
     const liveResultsPath = path.join(ROOT, 'benchmarks', 'octobench', 'results-live-v12.json');
     const liveRaw = JSON.parse(fs.readFileSync(liveResultsPath, 'utf8'));
+    assert.equal(liveRaw.provenance.reproducible, false);
+    assert.equal(liveRaw.provenance.summary_drift_detected, false);
     const liveRescored = rescoreResults(liveRaw);
     assert.equal(liveRescored.provenance.mode, 'self-reported-live');
+    assert.equal(liveRescored.provenance.reproducible, false);
     assert.equal(liveRescored.provenance.summary_drift_detected, false);
     const checkedInSvg = fs.readFileSync(path.join(ROOT, 'assets', 'octobench-hero.svg'), 'utf8');
     assert.equal(checkedInSvg, renderHeroSvg(liveRescored));
@@ -427,14 +430,20 @@ test('OctoBench --rescore enforces strict schema/hash/task completeness, detects
     assert.equal(rescoreResults(missingCats).provenance.summary_drift_detected, true);
 
     // 3. Honest live provenance on rescore: allowlists provenance.mode ('deterministic-stub' | 'self-reported-live'),
-    //    never lets arbitrary 'live' pass through into JSON or CLI text, and formats negative delta without '+-'.
+    //    forces reproducible=false for self-reported-live (even if input claims reproducible=true) and reproducible=true
+    //    for deterministic-stub, never lets arbitrary 'live' pass through into JSON or CLI text, and formats negative delta without '+-'.
     const claimedLive = structuredClone(stubData);
     claimedLive.provenance.mode = 'live-evaluation';
     claimedLive.provenance.live_api_calls = true;
+    claimedLive.provenance.reproducible = true;
     const rescoredLive = rescoreResults(claimedLive);
     assert.equal(rescoredLive.provenance.mode, 'self-reported-live');
     assert.equal(rescoredLive.provenance.live_api_calls, false);
     assert.equal(rescoredLive.provenance.verified_live, false);
+    assert.equal(rescoredLive.provenance.reproducible, false);
+    const stubForcedRepro = structuredClone(stubData);
+    stubForcedRepro.provenance.reproducible = false;
+    assert.equal(rescoreResults(stubForcedRepro).provenance.reproducible, true);
     const liveSvg = renderHeroSvg(rescoredLive);
     assert.ok(liveSvg.includes('SELF-REPORTED LIVE RUN (UNVERIFIED)'));
     assert.ok(liveSvg.includes('#f59e0b'));

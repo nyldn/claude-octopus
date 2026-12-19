@@ -10,7 +10,10 @@
 - **Single-model baseline:** `claude-sonnet-5-5` (blind: received only task `id`, `title`, `category`, `difficulty`, and `summary` — no rubric criteria or expected failure modes).
 - **Multi-model panel:** `claude-sonnet-5-5` + `gpt-6.2-sol` + `gemini-4-neon`, synthesized blindly by `claude-opus-5-5` (`24/24` tasks reached 3/3 core root-cause agreement; mean consensus score `0.92`).
 - **Blind dual-judge scoring:** Per-task randomized A/B order (`ab-key` withheld from judges); each criterion scored in `{0.0, 0.25, 0.5, 0.75, 1.0}` independently by `gpt-6.3-astra` and `claude-opus-5-5` and averaged.
-- **Bias & limitation note:** The synthesizer (`claude-opus-5-5`) shares a model family with one panelist (`claude-sonnet-5-5`) and one of the two judges. Per-task criterion scores are preserved in [`benchmarks/octobench/results-live-v12.json`](../benchmarks/octobench/results-live-v12.json) so anyone can audit or re-score them offline.
+- **Bias, confound & limitation note:**
+  - **Synthesizer capability confound:** `claude-opus-5-5` synthesized the 3-family panel responses while the single-model baseline was `claude-sonnet-5-5`. Part of the `+7.0` pt gain may therefore reflect Opus synthesis capacity rather than multi-family diversity alone.
+  - **Model-family overlap:** The synthesizer (`claude-opus-5-5`) shares a model family with one panelist (`claude-sonnet-5-5`) and one of the two judges.
+  - **Offline audit scope (`reproducible: false`, `verified_live: false`):** [`benchmarks/octobench/results-live-v12.json`](../benchmarks/octobench/results-live-v12.json) preserves the stored per-criterion scores so anyone can deterministically recompute weighted task, category, and overall aggregates offline via `--rescore`. Raw model transcripts and individual judge logs are not checked into git, so `--rescore` enforces `reproducible: false` and `verified_live: false`.
 
 | Category | Tasks | Single-Model (`claude-sonnet-5-5`) | Multi-Model Consensus (3 families) | Delta | Pass (`>= 80%`) |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -70,19 +73,20 @@ node benchmarks/octobench/runner.mjs --selftest
 # 2. Run the deterministic offline stub baseline and save JSON output
 node benchmarks/octobench/runner.mjs --stub --out /tmp/octobench-stub.json
 
-# 3. Independently recompute all scores from raw per-criterion records
-node benchmarks/octobench/runner.mjs --rescore /tmp/octobench-stub.json --json
+# 3. Recompute weighted scores and regenerate the checked-in live hero SVG from stored per-criterion records
+node benchmarks/octobench/runner.mjs --rescore benchmarks/octobench/results-live-v12.json --render-svg assets/octobench-hero.svg --json
 
-# 4. Regenerate the hero SVG directly from the runner
-node benchmarks/octobench/runner.mjs --stub --render-svg assets/octobench-hero.svg
+# 4. Render a separate stub baseline SVG without overwriting the checked-in live hero SVG
+node benchmarks/octobench/runner.mjs --stub --render-svg /tmp/octobench-stub.svg
 ```
 
 ## Stub Runs vs Rescored Live Captures
 
 | Property | Offline Stub Baseline (`--stub`) | Rescored External Live Capture (`--rescore`) |
 | --- | --- | --- |
-| `provenance.mode` | `"deterministic-stub-baseline"` | `"self-reported-live"` |
+| `provenance.mode` | `"deterministic-stub"` | `"self-reported-live"` |
 | `provenance.live_api_calls` | `false` | `false` (`claimed_live_api_calls: true`, `verified_live: false`) |
+| `provenance.reproducible` | `true` | `false` (enforced by `--rescore`; raw model transcripts and judge logs are external) |
 | Network / API keys required | None | Provider credentials during external capture; offline during `--rescore` |
 | SVG provenance badge | Amber `DETERMINISTIC HARNESS BASELINE (STUB)` | Amber `SELF-REPORTED LIVE RUN (UNVERIFIED)` |
 | Purpose | CI verification, scorer regression testing, chart generation | Deterministic independent audit of externally captured model runs |

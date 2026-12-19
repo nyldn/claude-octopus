@@ -22,6 +22,7 @@ jobs:
   publish:
     name: Publish @nyldn/octopus
     runs-on: ubuntu-latest
+    environment: npm-publish
     timeout-minutes: 10
     permissions:
       contents: read
@@ -41,34 +42,56 @@ jobs:
           node-version: '24'
           registry-url: 'https://registry.npmjs.org'
 
-      - name: Verify release tag matches package.json
-        if: github.event_name == 'release'
+      - name: Validate package identity and release tag gate
         env:
+          EVENT_NAME: ${{ github.event_name }}
+          DRY_RUN: ${{ inputs.dry_run }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
+          GIT_REF_TYPE: ${{ github.ref_type }}
           GIT_REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
 
           pkg_name="$(node -p "require('./package.json').name")"
           pkg_version="$(node -p "require('./package.json').version")"
-          expected_tag="v${pkg_version}"
 
           if [[ "$pkg_name" != "@nyldn/octopus" ]]; then
             echo "::error::Unexpected package name in package.json: ${pkg_name} (expected @nyldn/octopus)"
             exit 1
           fi
 
-          if [[ "$RELEASE_TAG" != "$expected_tag" ]]; then
-            echo "::error::Release tag '${RELEASE_TAG}' does not match package.json version '${pkg_version}' (expected '${expected_tag}')"
-            exit 1
+          node -e '
+            const v = process.argv[1];
+            const semverRe = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
+            if (!semverRe.test(v)) {
+              console.error(`::error::Invalid semver version in package.json: ${v}`);
+              process.exit(1);
+            }
+          ' "$pkg_version"
+
+          expected_tag="v${pkg_version}"
+          is_dry_run="false"
+          if [[ "$EVENT_NAME" == "workflow_dispatch" && "$DRY_RUN" == "true" ]]; then
+            is_dry_run="true"
           fi
 
-          if [[ -n "${GIT_REF_NAME:-}" && "$GIT_REF_NAME" != "$expected_tag" ]]; then
-            echo "::error::Checked-out ref '${GIT_REF_NAME}' does not match expected tag '${expected_tag}'"
-            exit 1
+          if [[ "$is_dry_run" == "false" ]]; then
+            if [[ "$GIT_REF_TYPE" != "tag" ]]; then
+              echo "::error::Non-dry-run publish requires a git tag ref (got ref_type='${GIT_REF_TYPE}', ref_name='${GIT_REF_NAME}')"
+              exit 1
+            fi
+            if [[ "$GIT_REF_NAME" != "$expected_tag" ]]; then
+              echo "::error::Checked-out tag '${GIT_REF_NAME}' does not match package.json version '${pkg_version}' (expected '${expected_tag}')"
+              exit 1
+            fi
+            if [[ "$EVENT_NAME" == "release" && "$RELEASE_TAG" != "$expected_tag" ]]; then
+              echo "::error::Release tag '${RELEASE_TAG}' does not match package.json version '${pkg_version}' (expected '${expected_tag}')"
+              exit 1
+            fi
+            echo "Verified ${pkg_name}@${pkg_version} matches tag ${expected_tag} for publish."
+          else
+            echo "Dry-run validated package identity ${pkg_name}@${pkg_version} on ${GIT_REF_TYPE:-unknown}:${GIT_REF_NAME:-unknown}."
           fi
-
-          echo "Verified ${pkg_name}@${pkg_version} matches release tag ${RELEASE_TAG}."
 
       - name: Verify package contract and tarball contents
         run: |
@@ -82,21 +105,34 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           DRY_RUN: ${{ inputs.dry_run }}
+          RELEASE_PRERELEASE: ${{ github.event.release.prerelease }}
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
 
+          pkg_version="$(node -p "require('./package.json').version")"
+          is_dry_run="false"
+          if [[ "$EVENT_NAME" == "workflow_dispatch" && "$DRY_RUN" == "true" ]]; then
+            is_dry_run="true"
+          fi
+
           if [[ -z "${NODE_AUTH_TOKEN:-}" ]]; then
             unset NODE_AUTH_TOKEN
-            echo "Auth mode: npm OIDC Trusted Publishing (NPM_TOKEN secret unset)"
+            echo "Configured auth: NPM_TOKEN secret unset (relying on npm OIDC Trusted Publishing during live upload)."
           else
-            echo "Auth mode: NPM_TOKEN secret"
+            echo "Configured auth: NPM_TOKEN secret configured via NODE_AUTH_TOKEN."
           fi
 
           publish_args=(--provenance --access public)
-          if [[ "$EVENT_NAME" == "workflow_dispatch" && "${DRY_RUN:-true}" == "true" ]]; then
+
+          if [[ "$RELEASE_PRERELEASE" == "true" || "${pkg_version%%+*}" == *-* ]]; then
+            publish_args+=(--tag next)
+            echo "Prerelease version or GitHub prerelease detected; publishing under npm dist-tag 'next'."
+          fi
+
+          if [[ "$is_dry_run" == "true" ]]; then
             publish_args+=(--dry-run)
-            echo "Dry-run enabled; skipping registry upload."
+            echo "Dry-run enabled; skipping registry upload (does not attest OIDC or registry authentication)."
           fi
 
           npm publish "${publish_args[@]}"

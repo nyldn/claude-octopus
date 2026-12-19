@@ -1138,20 +1138,26 @@ spawn_agent() {
         _static_prefix_extra="$(octo_prompt_sort_sections "${_static_prefix_sections[@]}")"
     fi
 
-    # Apply persona + static prefix sections strictly before **Task:** (v8.53.0: pass curated_name for readonly frontmatter check)
-    local enhanced_prompt
-    enhanced_prompt=$(apply_persona "$role" "$prompt" "false" "${curated_name_early:-}" "$_static_prefix_extra")
+    # Build static prefix via apply_persona with empty task so static prefix and
+    # dynamic task stay strictly separated without fragile marker re-detection.
+    local _static_prefix
+    _static_prefix=$(apply_persona "$role" "" "false" "${curated_name_early:-}" "$_static_prefix_extra")
+    _static_prefix="$(octo_prompt_strip_trailing_task_marker "$_static_prefix")"
 
     # v8.21.0: Check for persona pack override
     if [[ "$role" != advisor ]] && type get_persona_override_content &>/dev/null 2>&1 && [[ "${OCTOPUS_PERSONA_PACKS:-auto}" != "off" ]]; then
         local pack_persona
         pack_persona=$(get_persona_override_content "${curated_name_early:-$agent_type}" 2>/dev/null)
         if [[ -n "$pack_persona" ]]; then
-            enhanced_prompt="${pack_persona}
+            if [[ -n "$_static_prefix" ]]; then
+                _static_prefix="${pack_persona}
 
 ---
 
-${enhanced_prompt}"
+${_static_prefix}"
+            else
+                _static_prefix="${pack_persona}"
+            fi
             log "INFO" "Applied persona pack override for: $agent_type"
         fi
     fi
@@ -1209,7 +1215,7 @@ ${enhanced_prompt}"
     # v9.3.0: Inject heuristic context from past successful runs (VARIABLE)
     if [[ "${OCTOPUS_HEURISTIC_LEARNING:-on}" != "off" ]] && type build_heuristic_context &>/dev/null 2>&1; then
         local heuristic_ctx
-        heuristic_ctx=$(build_heuristic_context "$enhanced_prompt" 2>/dev/null) || true
+        heuristic_ctx=$(build_heuristic_context "$prompt" 2>/dev/null) || true
         if [[ -n "$heuristic_ctx" ]]; then
             heuristic_ctx=$(sanitize_external_content "$heuristic_ctx" "heuristics")
             _dynamic_suffix_sections+=("## File Heuristics=${heuristic_ctx}")
@@ -1217,16 +1223,27 @@ ${enhanced_prompt}"
         fi
     fi
 
-    # Stabilize final prompt: keep static prefix strictly before ## Current Context
-    # and place dynamic timestamp/session/run/provider metadata and per-call sections after.
-    local _spawn_ts _spawn_sess _spawn_run _spawn_prov_status
+    # Build final cache-aligned prompt explicitly from static prefix and dynamic task/context:
+    # - Never injects static AVAILABLE_AGENTS list as live provider availability.
+    # - Omits session ID from external provider prompts unless OCTOPUS_PROMPT_INCLUDE_SESSION_ID=true.
+    local _spawn_ts _spawn_sess="" _spawn_run
     _spawn_ts="$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || true)"
-    _spawn_sess="${OCTOPUS_SESSION_ID:-${CLAUDE_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-}}}"
+    if [[ "${OCTOPUS_PROMPT_INCLUDE_SESSION_ID:-false}" == "true" ]]; then
+        _spawn_sess="${OCTOPUS_SESSION_ID:-${CLAUDE_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-}}}"
+    fi
     _spawn_run="${OCTOPUS_RUN_ID:-}"
-    _spawn_prov_status="${AVAILABLE_AGENTS:-}"
-    enhanced_prompt="$(octo_prompt_stabilize_assembled "$enhanced_prompt" \
-        "$_spawn_ts" "$_spawn_sess" "$_spawn_run" "$_spawn_prov_status" \
-        ${_dynamic_suffix_sections[@]+"${_dynamic_suffix_sections[@]}"})"
+    local -a _prompt_build_args=()
+    [[ -n "$_static_prefix" ]] && _prompt_build_args+=(--prefix "$_static_prefix")
+    [[ -n "$prompt" ]] && _prompt_build_args+=(--task "$prompt")
+    [[ -n "$_spawn_ts" ]] && _prompt_build_args+=(--timestamp "$_spawn_ts")
+    [[ -n "$_spawn_sess" ]] && _prompt_build_args+=(--session-id "$_spawn_sess")
+    [[ -n "$_spawn_run" ]] && _prompt_build_args+=(--run-id "$_spawn_run")
+    local _dyn_sec
+    for _dyn_sec in ${_dynamic_suffix_sections[@]+"${_dynamic_suffix_sections[@]}"}; do
+        [[ -n "$_dyn_sec" ]] && _prompt_build_args+=(--dynamic-section "$_dyn_sec")
+    done
+    local enhanced_prompt
+    enhanced_prompt="$(octo_prompt_build_cache_aligned ${_prompt_build_args[@]+"${_prompt_build_args[@]}"})"
 
     if ! enhanced_prompt=$(octo_with_engineering_methods "${phase:-}" "$enhanced_prompt"); then
         octo_spawn_contract_finish "$_contract_seat_id" failed "" "" \

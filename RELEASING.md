@@ -198,45 +198,60 @@ before publishing.
 
 Published GitHub Releases automatically trigger
 [`.github/workflows/npm-publish.yml`](.github/workflows/npm-publish.yml)
-(`release: types: [published]`) to publish `@nyldn/octopus` to npm with
-provenance attestation (`npm publish --provenance --access public`):
+(`release: types: [published]`) inside the `npm-publish` GitHub Environment to
+publish `@nyldn/octopus` to npm with provenance attestation
+(`npm publish --provenance --access public`):
 
-1. **Tag and version parity gate:** On `release` events, the workflow verifies
-   that `package.json` names `@nyldn/octopus` and that the release tag matches
-   `v<package.json version>`, failing closed on any mismatch.
+1. **Package identity, tag, and prerelease gates:** On every event (`release`
+   and `workflow_dispatch`, dry-run or live), the workflow verifies that
+   `package.json` names `@nyldn/octopus` and carries a valid SemVer `version`.
+   For every non-dry-run publish (`release` or `workflow_dispatch` with
+   `dry_run=false`), it strictly requires `github.ref_type == 'tag'` and
+   `github.ref_name == v<package.json version>`, failing closed on any branch
+   ref or version mismatch. GitHub prereleases or SemVer prerelease versions
+   (containing `-`) automatically publish with `--tag next` instead of `latest`.
 2. **Pre-publish verification:** Runs
    `node --test tests/unit/test-wave3-brand-install-docs.test.mjs` and
    `npm pack --dry-run` before publishing.
-3. **Authentication (OIDC first, token fallback):** Runs with least-privilege
-   permissions (`contents: read`, `id-token: write`) on Node 24 LTS (which
-   ships npm >= 11.5.1 for OIDC Trusted Publishing). When the `NPM_TOKEN`
-   secret is unset, npm exchanges the GitHub OIDC token automatically; if
-   `secrets.NPM_TOKEN` is set, it is passed via `NODE_AUTH_TOKEN`.
+3. **Authentication (OIDC first, token fallback):** Runs in the `npm-publish`
+   GitHub Environment with least-privilege permissions (`contents: read`,
+   `id-token: write`) on Node 24 LTS (which ships npm >= 11.5.1 for OIDC
+   Trusted Publishing). When the `NPM_TOKEN` secret is unset, npm exchanges the
+   GitHub OIDC token during a live publish; if `secrets.NPM_TOKEN` is set, it
+   is passed via `NODE_AUTH_TOKEN`.
 
 ### Manual dry-run and recovery publish (`workflow_dispatch`)
 
 You can run the workflow manually from GitHub Actions or via `gh`:
 
 ```bash
-# Safe dry-run (default: dry_run=true — validates tests, pack, and publish plan)
+# Safe dry-run (default: dry_run=true — allowed on branch refs; verifies tarball
+# contents, manifest tests, and publish plan, without registry auth/upload)
 gh workflow run npm-publish.yml --ref main -f dry_run=true
 
-# Manual publish recovery against a tagged release ref (only after verifying main CI)
+# Manual publish recovery against a tagged release ref (tag vX.Y.Z required;
+# only after verifying main CI and approving the npm-publish environment gate)
 gh workflow run npm-publish.yml --ref vX.Y.Z -f dry_run=false
 ```
 
 ### One-time npmjs.com Trusted Publisher binding
 
-Before the first automated OIDC publish, bind the workflow once on npmjs.com
-(and ensure the initial `@nyldn/octopus` package exists under the `@nyldn`
-scope):
+Before the first automated OIDC publish, create the `npm-publish` GitHub
+Environment (configuring required reviewers / deployment branch or tag policies
+as desired), bind the workflow once on npmjs.com, and ensure the initial
+`@nyldn/octopus` package exists under the `@nyldn` scope:
 
 1. Open `https://www.npmjs.com/package/@nyldn/octopus/access` -> **Trusted Publisher** -> **GitHub Actions**.
 2. Configure:
    - **Organization or user:** `nyldn`
    - **Repository:** `claude-octopus`
    - **Workflow filename:** `npm-publish.yml`
-   - **Environment name:** *(leave blank unless a GitHub Environment is added to the job)*
-3. Save the binding, then verify with a manual `dry_run=true` dispatch before
-   the next release. Once OIDC Trusted Publishing is active, no long-lived
-   `NPM_TOKEN` secret is needed.
+   - **Environment name:** `npm-publish`
+3. Save the binding. Run a manual `dry_run=true` dispatch first to verify
+   tarball contents, manifest tests, and the publication plan — note that
+   `dry_run=true` does **not** authenticate to npm or attest OIDC Trusted
+   Publishing. Confirm OIDC end-to-end on an actual attested tagged release
+   (or tagged prerelease published under `--tag next`) and verify the resulting
+   npm provenance attestation (`npm audit signatures` or the package's
+   Provenance badge on npmjs.com). Once OIDC Trusted Publishing is confirmed,
+   no long-lived `NPM_TOKEN` secret is needed.

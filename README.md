@@ -21,7 +21,7 @@ Every AI model has blind spots. Claude Octopus supports twelve external provider
 
 ![OctoBench Multi-Model Consensus Benchmark](assets/octobench-hero.svg)
 
-*Live 24-task blind A/B benchmark (`claude-sonnet-5-5` + `gpt-6.2-sol` + `gemini-4-neon`, dual-judge scored: 88.1% vs 81.1%, +7.0 pts; offline `--stub` harness also included). See [docs/BENCHMARKS.md](docs/BENCHMARKS.md).*
+*Self-reported, unverified live 24-task blind A/B benchmark (`claude-sonnet-5-5` + `gpt-6.2-sol` + `gemini-4-neon`, dual-judge scored: 88.1% vs 81.1%, +7.0 pts; offline `--stub` harness also included). See [docs/BENCHMARKS.md](docs/BENCHMARKS.md).*
 
 ---
 
