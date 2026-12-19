@@ -143,18 +143,20 @@ _factory_scenario_lines() {
             }
             return quote_fence == "" && paragraph_text(line, continuing, continuing)
         }
-        function at_list_marker_offset(line, indent,    marker, level) {
+        function starts_list_sibling(line, indent,    marker, level) {
             if (!match(line, /^ *([-+*]|[0-9]+[.)])( |$)/)) return 0
             marker = substr(line, indent + 1, RLENGTH - indent)
             sub(/ $/, "", marker)
             if (length(marker) > 10) return 0
             for (level = list_depth; level > 0; level--) {
-                # A different delimiter begins a new list at the same level.
-                if (list_offsets[level] == indent) return 1
+                # A sibling marker can use up to three columns of indentation
+                # relative to the parent, before reaching the item content.
+                if (indent >= list_starts[level] && indent <= list_starts[level] + 3 &&
+                    indent < list_indents[level]) return 1
             }
             return 0
         }
-        function open_list_items(line, indent,    marker, width, padding, offset) {
+        function open_list_items(line, indent,    marker, width, padding) {
             # A thematic break takes precedence over a new list item.
             pending_empty_item = 0
             while (!thematic_break(line) && match(line, /^ ? ? ?([-+*]|[0-9]+[.)])( |$)/)) {
@@ -169,10 +171,7 @@ _factory_scenario_lines() {
                 padding = RLENGTH
                 if (indent == paragraph_indent &&
                     (length(line) == padding || marker ~ /^[0-9]/ && marker !~ /^0*1[.)]$/)) break
-                offset = indent
-                # The marker may be indented relative to its enclosing item.
-                if (width > length(marker) + 1) offset += width - length(marker) - 1
-                list_offsets[list_depth + 1] = offset
+                list_starts[list_depth + 1] = indent
                 if (length(line) == padding) {
                     # A marker alone permits content only on the next line.
                     list_indents[++list_depth] = indent + width
@@ -223,6 +222,7 @@ _factory_scenario_lines() {
                 if (index(fence_marker(substr(line, fence_indent + 1), 1), fence) == 1) fence = ""
                 example = 1
             } else if (html_end != "") {
+                example = 1
                 if (html_ended(line, html_end)) html_end = ""
             } else if (blank || line ~ /^<external-cli-output( [^>]*)? trust="untrusted">$/ ||
                        line == "</external-cli-output>") {
@@ -236,7 +236,7 @@ _factory_scenario_lines() {
                 list_indent = list_indents[enclosing_depth] + 0
                 content = substr(line, list_indent + 1)
                 if (paragraph_indent > indent && paragraph_text(content, 1, 0) &&
-                    content !~ /^ ? ? ?([-+*]|0*1[.)]) +[^ ]/ && !at_list_marker_offset(line, indent)) {
+                    content !~ /^ ? ? ?([-+*]|0{0,8}1[.)]) +[^ ]/ && !starts_list_sibling(line, indent)) {
                     # A lazy continuation keeps its original owner even on outdent.
                     next_paragraph_indent = paragraph_indent
                     next_quoted_paragraph = in_quoted_paragraph
@@ -261,6 +261,7 @@ _factory_scenario_lines() {
                             } else if (paragraph_text(content, same_paragraph, same_paragraph))
                                 next_paragraph_indent = fence_indent
                         } else {
+                            example = 1
                             quote_depth = 0
                             if (html_ended(content, html_end)) html_end = ""
                         }

@@ -320,7 +320,7 @@ if (
         grep -Fxq 'Keep \c and the trailing text.' "$case_dir/scenarios-holdout.md"
 ); then test_pass; else test_fail 'scenario evidence changed when Bash echo interpreted backslashes'; fi
 
-for fence_type in backticks tildes; do
+for fence_type in backticks tildes raw-html; do
     test_case "Factory treats scenario headings within $fence_type as example text"
     if (
         case_dir="$TEST_TMP_DIR/scenario-example-$fence_type"
@@ -330,6 +330,9 @@ for fence_type in backticks tildes; do
         if [[ "$fence_type" == backticks ]]; then fence='````'; fi
         example=$(printf '  %smarkdown\n### Scenario 88: example text\n%s\nThis shorter fence does not close the block.\n  %s' \
             "$fence" "${fence:0:3}" "$fence")
+        if [[ "$fence_type" == raw-html ]]; then
+            example=$(printf '<pre>\n%s\n</pre>' "$example")
+        fi
         run_agent_sync() {
             case "$1:$4" in
                 codex:qa-engineer)
@@ -2259,7 +2262,8 @@ for example_case in example-only example-and-real list-fence ordered-fence neste
     nested-thematic-break indented-first-block empty-item empty-item-continuation \
     setext-before-fence paragraph-before-fence padded-setext-before-fence \
     padded-paragraph-before-fence empty-item-after-heading bare-empty-item-continuation \
-    ordered-paragraph ordered-list-interrupt link-reference-empty-item link-reference-ordered-item \
+    ordered-paragraph ordered-list-interrupt ordered-indented-sibling ordered-overwide-marker \
+    link-reference-empty-item link-reference-ordered-item \
     link-reference-invalid-tail link-reference-in-paragraph \
     lazy-list-continuation mixed-list-continuation equals-list-continuation \
     list-thematic-boundary indented-list-underline deep-list-continuation deep-list-outdent \
@@ -2301,6 +2305,12 @@ for example_case in example-only example-and-real list-fence ordered-fence neste
                     printf '%s\n' '[example]: /url "title" extra' '-' '  ~~~text' '  sample payload' ;;
                 link-reference-in-paragraph)
                     printf '%s\n' 'Introductory paragraph' '[example]: /url' '-' '  ~~~text' '  sample payload' ;;
+                ordered-indented-sibling)
+                    printf '%s\n' '1. Example' ' 2. ~~~text' '    behavior_coverage: 1' \
+                        '    constraint_adherence: 1' '    quality: 1' '    ~~~'
+                    return ;;
+                ordered-overwide-marker)
+                    printf '%s\n' '- Intro' '0000000001. prose' '' '  ~~~text' '  sample' ;;
                 list-outdent)
                     printf '%s\n' '- ```text' '  behavior_coverage: 1' \
                         '  constraint_adherence: 1' '  quality: 1' ;;
@@ -2490,6 +2500,7 @@ for example_case in example-only example-and-real list-fence ordered-fence neste
         rc=0
         result=$(score_satisfaction . 0.90 1 2>errors) || rc=$?
         if [[ "$example_case" == example-only || "$example_case" == root-after-list ||
+            "$example_case" == ordered-indented-sibling ||
             "$example_case" == link-reference-invalid-tail || "$example_case" == link-reference-in-paragraph ||
             "$example_case" == ordered-sibling-fence || "$example_case" == html-standalone-opener ||
             "$example_case" == changed-ordered-delimiter || "$example_case" == changed-unordered-to-ordered ||
@@ -2505,7 +2516,8 @@ for example_case in example-only example-and-real list-fence ordered-fence neste
                 grep -Fq 'missing, duplicate or invalid dimension scores' errors
         else
             [[ "$rc" == 0 && "$result" == '0.5|FAIL' ]] &&
-                jq -e '.behavior_coverage == 0.2 and .composite == 0.5' satisfaction-scores.json >/dev/null
+                jq -e '.behavior_coverage == 0.2 and .constraint_adherence == 0.4 and
+                       .quality == 0.6 and .composite == 0.5' satisfaction-scores.json >/dev/null
         fi
     ); then test_pass; else test_fail 'fenced examples influenced Factory satisfaction'; fi
 done
