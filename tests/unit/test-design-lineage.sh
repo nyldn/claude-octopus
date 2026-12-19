@@ -122,7 +122,7 @@ assert_contains "$SKILL_CONTENT" "prior design|prior document|prior version" "re
 
 # ── Cross-session discovery ──────────────────────────────────────────────────
 
-assert_contains "$SKILL_CONTENT" "grep -li" "discovery: grep-based keyword search documented"
+assert_contains "$SKILL_CONTENT" "grep -Fli --" "discovery: literal keyword search documented"
 
 assert_contains "$SKILL_CONTENT" "head -10" "discovery: search limited to 10 results"
 
@@ -340,6 +340,31 @@ for tree in skills .claude/skills codex-skills; do
         test_pass
     else
         test_fail "a same-named checkout selected an unrelated design or shared its storage"
+    fi
+
+    test_case "$tree searches literally for punctuation and leading dashes in design keywords"
+    if (
+        export HOME="$fixture/$tree-keyword-home" USER=reviewer
+        keyword_store=$(design_store "$fixture/project" "$HOME") || exit 1
+        mkdir -p "$keyword_store" || exit 1
+        printf '%s\n' 'Use --API [v2] here.' > "$keyword_store/match.md"
+        printf '%s\n' 'Use --API v here.' > "$keyword_store/other.md"
+        for keyword in '--api [v2]' '[v2]'; do
+            recipe=${search/'KEYWORDS="auth refactor"'/"KEYWORDS=$(printf '%q' "$keyword")"}
+            hit=$(cd "$fixture/project" && bash -c "$recipe") || exit 1
+            [[ "$hit" == "$keyword_store/match.md" ]] || exit 1
+        done
+        for keyword in '' $'Use\nabsent'; do
+            recipe=${search/'KEYWORDS="auth refactor"'/"KEYWORDS=$(printf '%q' "$keyword")"}
+            rc=0
+            hit=$(cd "$fixture/project" && bash -c "$recipe" 2>"$keyword_store/errors") || rc=$?
+            [[ "$rc" == 1 && -z "$hit" ]] || exit 1
+            grep -Fq 'Enter one non-empty line of search text.' "$keyword_store/errors" || exit 1
+        done
+    ); then
+        test_pass
+    else
+        test_fail "literal keyword search missed its design or returned a different one"
     fi
 
     test_case "$tree finds a UI design from the enclosing checkout"
