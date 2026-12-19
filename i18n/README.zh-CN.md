@@ -20,11 +20,12 @@
 
 ## 快速开始
 
-通过 npm 零依赖安装器（`npx @nyldn/octopus install`）或 Claude Code 插件市场安装：
+通过 npm 持久安装 `@nyldn/octopus`（或用 `npx @nyldn/octopus install --dry-run` 预览），也可直接通过 Claude Code 插件市场安装：
 
 ```bash
-# 方式一 — 跨宿主零依赖安装器（Node 20+，默认安全预览，添加 --apply 写入稳定插件根目录）
-npx @nyldn/octopus install --host auto --apply && npx @nyldn/octopus setup
+# 方式一 — 跨宿主持久 CLI 与安装器（Node 20+）
+npm install -g @nyldn/octopus && octopus install --host auto --apply && octopus setup
+# Preview first without installing: npx @nyldn/octopus install --dry-run
 
 # 方式二 — Claude Code 插件市场（或在会话中执行 /plugin install octo@nyldn-plugins）
 claude plugin marketplace add https://github.com/nyldn/plugins.git && claude plugin install octo@nyldn-plugins
@@ -34,7 +35,7 @@ claude plugin marketplace add https://github.com/nyldn/plugins.git && claude plu
 
 - **默认静默：** 所有命令与技能均需显式触发（`/octo:*`），普通对话不会自动调用付费外部模型。
 - **原生 Windows（Node 20+）与 POSIX：** 原生支持 Linux、macOS 与 Windows（`bin/octopus.cmd` 与 Node 20+ 安全护栏），可随时运行 `octopus doctor` 与 `octopus repair --dry-run` 检查安装健康状态。
-- **零 Hook 精简起步清单：** 安全敏感团队或无 Hook 宿主可使用 [`config/starter-hook-free-manifest.json`](../config/starter-hook-free-manifest.json)（10 个核心命令、`"hooks": {}`），或执行 `npx @nyldn/octopus install --hook-free`。
+- **零 Hook 精简起步清单：** 安全敏感团队或无 Hook 宿主可使用 [`config/starter-hook-free-manifest.json`](../config/starter-hook-free-manifest.json)（10 个核心命令、`"hooks": {}`），或执行 `octopus install --hook-free --apply`（预览：`npx @nyldn/octopus install --hook-free --dry-run`）。
 
 ---
 

@@ -429,3 +429,136 @@ test('Wave 3B: validateRootResult and setup.mjs propagate root validation failur
     fs.rmSync(scratch, {recursive: true, force: true});
   }
 });
+
+test('Wave 3B: setup.mjs refuses --apply from ephemeral _npx root unless --allow-ephemeral and rejects invalid explicit env overrides', () => {
+  const scratch = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'octo-wave3-setup-r2-')));
+  try {
+    // 1. Invalid explicit OCTOPUS_PLUGIN_ROOT, CLAUDE_PLUGIN_ROOT, CODEX_PLUGIN_ROOT must NOT fall back to checkout root
+    const home1 = path.join(scratch, 'home-invalid-env');
+    fs.mkdirSync(home1, {recursive: true});
+    const bogusPath = path.join(scratch, 'does-not-exist-plugin-root');
+
+    for (const envVar of ['OCTOPUS_PLUGIN_ROOT', 'CLAUDE_PLUGIN_ROOT', 'CODEX_PLUGIN_ROOT']) {
+      const out = [];
+      const rc = runSetupCli(['--check', '--json'], {
+        HOME: home1,
+        USERPROFILE: home1,
+        PATH: '',
+        [envVar]: bogusPath,
+      }, {
+        stdout: line => out.push(line),
+        stderr: () => {},
+        includeWellKnown: false,
+      });
+      assert.equal(rc, 1, `invalid ${envVar} must exit 1`);
+      const parsed = JSON.parse(out.join('\n'));
+      assert.equal(parsed.status, 'error', `invalid ${envVar} must report status=error`);
+      assert.equal(parsed.plugin.valid, false, `invalid ${envVar} must report plugin.valid=false`);
+      assert.notEqual(parsed.plugin.root, ROOT, `invalid ${envVar} must NOT silently fall back to installedRoot`);
+      assert.match(parsed.plugin.validation_detail, new RegExp(envVar), `diagnostic must name ${envVar}`);
+      const rootStep = parsed.plan.find(step => step.id === 'plugin-root');
+      assert.equal(rootStep?.status, 'fail');
+      assert.match(rootStep?.summary || '', new RegExp(envVar));
+    }
+
+    // 2. Ephemeral _npx root: setup --apply refuses unless --allow-ephemeral is passed
+    const npxRoot = path.join(scratch, '_npx', 'ephem123', 'node_modules', '@nyldn', 'octopus');
+    fs.mkdirSync(path.join(npxRoot, '.claude-plugin'), {recursive: true});
+    fs.mkdirSync(path.join(npxRoot, 'config'), {recursive: true});
+    fs.mkdirSync(path.join(npxRoot, 'scripts'), {recursive: true});
+    fs.mkdirSync(path.join(npxRoot, 'hooks'), {recursive: true});
+    fs.cpSync(path.join(ROOT, 'runtime'), path.join(npxRoot, 'runtime'), {recursive: true});
+    for (const rel of WINDOWS_ROUTED_COMMAND_FILES) {
+      if (rel === 'config/adapters.json') continue;
+      const dst = path.join(npxRoot, rel);
+      fs.mkdirSync(path.dirname(dst), {recursive: true});
+      fs.copyFileSync(path.join(ROOT, rel), dst);
+    }
+    fs.writeFileSync(
+      path.join(npxRoot, 'config/adapters.json'),
+      JSON.stringify({
+        schema_version: 1,
+        portable_instructions: 'portable/OCTOPUS.md',
+        portable_skills_dir: 'portable-skills',
+        tiers: {1: 'Native', 2: 'Static', 3: 'Rule'},
+        adapters: [{
+          id: 'windsurf',
+          name: 'Windsurf',
+          tier: 3,
+          integration_mode: 'rule-file',
+          bundled_hooks: false,
+          hooks_manifest: null,
+          manifest_paths: [],
+          skills_dir: null,
+          target_skills_dir: null,
+          context_file: 'portable/OCTOPUS.md',
+          rule_target: {project: '.windsurf/rules/octopus.md', user: null, format: 'marker-block'},
+          invocation: 'scripts/orchestrate.sh embrace "<prompt>"',
+          implemented: true,
+          status: 'static',
+          verification_basis: null,
+          notes: 'Minimal test registry',
+        }],
+      }, null, 2) + '\n',
+    );
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+    fs.writeFileSync(
+      path.join(npxRoot, '.claude-plugin/plugin.json'),
+      JSON.stringify({name: 'octo', version: pkg.version}, null, 2),
+    );
+    fs.copyFileSync(path.join(ROOT, 'hooks/claude-hooks.json'), path.join(npxRoot, 'hooks/claude-hooks.json'));
+    fs.copyFileSync(path.join(ROOT, 'hooks/guard.sh'), path.join(npxRoot, 'hooks/guard.sh'));
+    if (process.platform !== 'win32') fs.chmodSync(path.join(npxRoot, 'hooks/guard.sh'), 0o755);
+    const orch = path.join(npxRoot, 'scripts/orchestrate.sh');
+    fs.writeFileSync(orch, '#!/usr/bin/env bash\nexit 0\n', {mode: 0o755});
+    if (process.platform !== 'win32') fs.chmodSync(orch, 0o755);
+
+    const home2 = path.join(scratch, 'home-npx');
+    fs.mkdirSync(home2, {recursive: true});
+    const stable2 = path.join(home2, '.claude-octopus', 'plugin');
+    const state2 = path.join(home2, '.claude-octopus', 'install-state.json');
+    const npxEnv = {
+      HOME: home2,
+      USERPROFILE: home2,
+      PATH: '',
+      OCTOPUS_PLUGIN_ROOT: npxRoot,
+      OCTOPUS_STABLE_PLUGIN_ROOT: stable2,
+      OCTOPUS_INSTALL_STATE_FILE: state2,
+      OCTOPUS_HOST: 'claude',
+    };
+
+    const refusedOut = [];
+    const refusedRc = runSetupCli(['--apply', '--json'], npxEnv, {
+      stdout: line => refusedOut.push(line),
+      stderr: () => {},
+      includeWellKnown: false,
+    });
+    assert.equal(refusedRc, 1, 'setup --apply must refuse ephemeral _npx root');
+    const refusedParsed = JSON.parse(refusedOut.join('\n'));
+    assert.equal(refusedParsed.status, 'error');
+    assert.equal(refusedParsed.applied.stable_root_updated, false);
+    assert.equal(refusedParsed.applied.install_state_recorded, false);
+    assert.ok(refusedParsed.applied.errors.some(e => /ephemeral/i.test(e)));
+    assert.equal(fs.existsSync(stable2), false, 'refused ephemeral setup --apply must not create stable root');
+    assert.equal(fs.existsSync(state2), false, 'refused ephemeral setup --apply must not write install-state receipt');
+
+    // Explicitly passing --allow-ephemeral allows setup --apply
+    const allowedOut = [];
+    const allowedRc = runSetupCli(['--apply', '--allow-ephemeral', '--json'], npxEnv, {
+      stdout: line => allowedOut.push(line),
+      stderr: () => {},
+      includeWellKnown: false,
+    });
+    assert.equal(allowedRc, 0, `expected --allow-ephemeral to succeed: ${allowedOut.join('\n')}`);
+    const allowedParsed = JSON.parse(allowedOut.join('\n'));
+    assert.notEqual(allowedParsed.status, 'error');
+    assert.equal(allowedParsed.applied.stable_root_updated, true);
+    assert.equal(allowedParsed.applied.install_state_recorded, true);
+    assert.equal(allowedParsed.plugin.stable_status, 'ok');
+    assert.equal(allowedParsed.install_state.current, true);
+    assert.ok(allowedParsed.applied.warnings.some(w => /allow-ephemeral/i.test(w)));
+    assert.equal(fs.realpathSync.native(stable2), fs.realpathSync.native(npxRoot));
+  } finally {
+    fs.rmSync(scratch, {recursive: true, force: true});
+  }
+});

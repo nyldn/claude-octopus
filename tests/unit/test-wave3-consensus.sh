@@ -273,19 +273,99 @@ else
     printf 'FAIL: council-latest.json was not written\n' >&2
 fi
 
-# Verify review_compute_consensus_json computes real consensus across normal/empty/degraded paths
+# Verify review_compute_consensus_json computes real consensus across normal/empty/degraded,
+# separates categories in the same 5-line bucket, averages unrounded ratios, and fails closed on malformed input
 REVIEW_CONSENSUS_TEST="$(
     set -euo pipefail
     source "${PROJECT_ROOT}/scripts/lib/review.sh"
     c_empty="$(review_compute_consensus_json '{"findings":[]}' '[]' 2 2)"
     c_normal="$(review_compute_consensus_json '{"findings":[{"file":"a.js","line":10,"confidence":0.9}]}' '[{"provider":"codex","findings":[{"file":"a.js","line":11}]},{"provider":"agy","findings":[{"file":"a.js","line":12}]}]' 2 2)"
     c_degraded="$(review_compute_consensus_json '{"findings":[{"file":"a.js","line":10,"confidence":0.8}]}' '[{"provider":"codex","findings":[{"file":"a.js","line":10}]}]' 3 1)"
-    printf '%s|%s|%s\n' \
+    c_catsep="$(review_compute_consensus_json '{"findings":[{"file":"a.js","line":10,"category":"security","confidence":0.8},{"file":"a.js","line":12,"category":"performance","confidence":0.8}]}' '[{"provider":"codex","findings":[{"file":"a.js","line":11,"category":"security"}]},{"provider":"agy","findings":[{"file":"a.js","line":12,"category":"performance"}]}]' 2 2)"
+    c_unrounded="$(review_compute_consensus_json '{"findings":[{"file":"a.js","line":10,"category":"security","confidence":0.8},{"file":"b.js","line":20,"category":"bug","confidence":0.8}]}' '[{"provider":"codex","findings":[{"file":"a.js","line":10,"category":"security"},{"file":"b.js","line":20,"category":"bug"}]},{"provider":"claude","findings":[{"file":"a.js","line":11,"category":"security"}]}]' 3 3)"
+    c_badline="$(review_compute_consensus_json '{"findings":[{"file":"a.js","line":"not-a-line"}]}' '[]' 3 3)"
+    c_badjson="$(review_compute_consensus_json '{not valid json' '[]' 3 3)"
+    printf '%s|%s|%s|%s|%s|%s|%s\n' \
         "$(printf '%s' "$c_empty" | jq -r '"\(.consensus_level):\(.agreeing)/\(.total)"')" \
         "$(printf '%s' "$c_normal" | jq -r '"\(.consensus_level):\(.agreeing)/\(.total):\(.consensus_score == 0.9)"')" \
-        "$(printf '%s' "$c_degraded" | jq -r '"\(.consensus_level):\(.agreeing)/\(.total):\(.consensus_score == 0.2667)"')"
+        "$(printf '%s' "$c_degraded" | jq -r '"\(.consensus_level):\(.agreeing)/\(.total):\(.consensus_score == 0.2667)"')" \
+        "$(printf '%s' "$c_catsep" | jq -r '"\(.agreement_ratio == 0.5)"')" \
+        "$(printf '%s' "$c_unrounded" | jq -r '"\(.agreement_ratio == 0.5):\(.consensus_score == 0.4)"')" \
+        "$(printf '%s' "$c_badline" | jq -r '"\(.level):\(.agreement_ratio):\(.consensus_score):\(.agreeing)/\(.total):\(.gate_passed)"')" \
+        "$(printf '%s' "$c_badjson" | jq -r '"\(.level):\(.agreement_ratio):\(.consensus_score):\(.agreeing)/\(.total):\(.gate_passed)"')"
 )"
-assert_eq "review_compute_consensus_json across empty/normal/degraded" "confirmed:2/2|confirmed:2/2:true|needs-verification:1/3:true" "$REVIEW_CONSENSUS_TEST"
+assert_eq "review_compute_consensus_json across empty/normal/degraded/category-sep/unrounded/malformed" \
+    "confirmed:2/2|confirmed:2/2:true|needs-verification:1/3:true|true|true:true|unverified:0:0:0/0:false|unverified:0:0:0/0:false" \
+    "$REVIEW_CONSENSUS_TEST"
+
+# Verify review_write_latest_pointer writes atomic $WORKSPACE/review-latest.json discovered by band-state.mjs
+REVIEW_WS="${TMP_REPO}/review-ws"
+mkdir -p "$REVIEW_WS"
+(
+    set -euo pipefail
+    source "${PROJECT_ROOT}/scripts/lib/review.sh"
+    WORKSPACE_DIR="$REVIEW_WS"
+    CLAUDE_CODE_SESSION_ID="sess-review-w3"
+    c_json="$(review_compute_consensus_json '{"findings":[{"file":"a.js","line":10,"category":"security","confidence":0.9}]}' '[{"provider":"codex","findings":[{"file":"a.js","line":11,"category":"security"}]},{"provider":"agy","findings":[{"file":"a.js","line":12,"category":"security"}]}]' 2 2)"
+    review_write_latest_pointer "$c_json" "review-run-42" "${REVIEW_WS}/review-findings-42.json"
+)
+if [[ -f "${REVIEW_WS}/review-latest.json" ]]; then
+    if (cd "$PROJECT_ROOT" && node --input-type=module -e '
+        import fs from "node:fs";
+        import { collectBandState, validateBandState } from "./scripts/band-state.mjs";
+        const schema = JSON.parse(fs.readFileSync("./schemas/band-state.schema.json", "utf8"));
+        const raw = JSON.parse(fs.readFileSync(process.argv[1] + "/review-latest.json", "utf8"));
+        if (raw.session_id !== "sess-review-w3" || raw.run_id !== "review-run-42" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(raw.generated_at)) {
+            console.error("bad pointer metadata", raw);
+            process.exit(1);
+        }
+        const st = collectBandState({ env: {}, home: process.argv[1], stateDir: process.argv[1], sessionId: "sess-review-w3" });
+        const errs = validateBandState(st, schema);
+        if (errs.length !== 0 || !st.consensus || st.consensus.source !== "review" || st.consensus.agreement_ratio !== 1) {
+            console.error({ errs, consensus: st.consensus });
+            process.exit(1);
+        }
+    ' "$REVIEW_WS"); then
+        PASS_COUNT=$((PASS_COUNT + 1))
+        printf 'PASS: review-latest.json discovered by band-state.mjs and passes closed schema\n'
+    else
+        FAIL_COUNT=$((FAIL_COUNT + 1))
+        printf 'FAIL: review-latest.json failed band-state discovery/schema check\n' >&2
+    fi
+else
+    FAIL_COUNT=$((FAIL_COUNT + 1))
+    printf 'FAIL: review-latest.json was not written\n' >&2
+fi
+
+# Verify review_extract_diff_focus_paths handles Git-quoted paths, renames, /dev/null, and skip patterns
+DIFF_FOCUS_OUT="$(
+    set -euo pipefail
+    source "${PROJECT_ROOT}/scripts/lib/review.sh"
+    printf '%s\n' \
+        'diff --git "a/src/caf\303\251.js" "b/src/caf\303\251.js"' \
+        '--- "a/src/caf\303\251.js"' \
+        '+++ "b/src/caf\303\251.js"' \
+        '@@ -1 +1 @@' \
+        '-old' \
+        '+new' \
+        'diff --git a/vendor/skip.js b/vendor/skip.js' \
+        '--- a/vendor/skip.js' \
+        '+++ b/vendor/skip.js' \
+        '@@ -1 +1 @@' \
+        '+skip' \
+        'diff --git a/src/removed.js b/src/removed.js' \
+        'deleted file mode 100644' \
+        '--- a/src/removed.js' \
+        '+++ /dev/null' \
+        'diff --git a/old name.js b/new name.js' \
+        'similarity index 100%' \
+        'rename from old name.js' \
+        'rename to new name.js' \
+        | review_extract_diff_focus_paths $'vendor/\n*.lock'
+)"
+assert_eq "review_extract_diff_focus_paths decodes Git-quoted UTF-8, renames, skips /dev/null and skip patterns" \
+    "src/café.js,new name.js" \
+    "$DIFF_FOCUS_OUT"
 
 printf '\nSummary: %d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [[ "$FAIL_COUNT" -eq 0 ]]

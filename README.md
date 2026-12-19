@@ -27,11 +27,12 @@ Every AI model has blind spots. Claude Octopus supports twelve external provider
 
 ## Quickstart
 
-Install via npm (`npx @nyldn/octopus install`) or directly as a Claude Code plugin:
+Install persistently via npm (`@nyldn/octopus`, or preview with `npx @nyldn/octopus install --dry-run`) or directly as a Claude Code plugin:
 
 ```bash
-# Option 1 — Zero-dep cross-host installer (Node 20+, safe preview by default; add --apply to write stable root)
-npx @nyldn/octopus install --host auto --apply && npx @nyldn/octopus setup
+# Option 1 — Persistent cross-host CLI & installer (Node 20+)
+npm install -g @nyldn/octopus && octopus install --host auto --apply && octopus setup
+# Preview first without installing: npx @nyldn/octopus install --dry-run
 
 # Option 2 — Claude Code plugin marketplace (inside Claude Code: /plugin install octo@nyldn-plugins)
 claude plugin marketplace add https://github.com/nyldn/plugins.git && claude plugin install octo@nyldn-plugins
@@ -42,7 +43,7 @@ You need **zero** external providers to start — Claude is built in, and each a
 - **Dormant by default:** Every command and skill uses explicit manual invocation (`/octo:*`). Ordinary prompts never auto-dispatch paid providers unless you opt in to natural language routing (`OCTOPUS_AUTO_ROUTER_MODE=suggest|invoke`) or call `/octo:auto`.
 - **Visual Indicators & transparency:** Launches show a 🐙 banner and provider markers (🔴 🧭 🟣 🔵) so you always know which models ran. Flags like `--dry-run`, `--verbose`, and `--quality` keep runs auditable.
 - **Native Windows (Node 20+) & POSIX:** Linux, macOS, and native Windows (`bin/octopus.cmd`, Node 20+ `runtime/hooks/guard.mjs`) run natively. Verify installation health anytime with `octopus doctor`, `octopus cache-check --json`, or `octopus repair --dry-run`.
-- **Lean hook-free starter:** Need zero shell hooks for security-conscious teams or hook-free hosts? Use [`config/starter-hook-free-manifest.json`](config/starter-hook-free-manifest.json) (10 core commands, `"hooks": {}`) or run `npx @nyldn/octopus install --hook-free`.
+- **Lean hook-free starter:** Need zero shell hooks for security-conscious teams or hook-free hosts? Use [`config/starter-hook-free-manifest.json`](config/starter-hook-free-manifest.json) (10 core commands, `"hooks": {}`) or run `octopus install --hook-free --apply` (preview: `npx @nyldn/octopus install --hook-free --dry-run`).
 - **Runtime compatibility:** Claude Code **v2.1.346+** is the minimum supported runtime; the current plugin tracks 185 Claude Code capability flags through **Claude Code v2.1.284**.
 
 <details>
@@ -64,7 +65,7 @@ You need **zero** external providers to start — Claude is built in, and each a
 Cross-check code and pull requests across Claude, Codex, and Antigravity before merge — catching logic bugs, security gaps, and edge cases any single model misses.
 
 ```bash
-/octo:review main..HEAD                     # Local multi-model adversarial diff review
+/octo:review --staged                       # Local multi-model adversarial diff review
 ```
 
 Drop the turnkey multi-model consensus gate directly into GitHub Actions so PRs require multi-family model agreement before merge — see **[docs/PR-GATE.md](docs/PR-GATE.md)**:
@@ -119,9 +120,9 @@ Octopus ships **31 specialized personas**, **49 commands**, and **64 skills** ([
 
 | CLI Command | Purpose |
 |-------------|---------|
-| `npx @nyldn/octopus install --host auto [--hook-free] [--apply]` | Cross-host setup planner and stable plugin-root installer |
+| `octopus install --host auto [--hook-free] [--apply]` | Cross-host setup planner and stable plugin-root installer (preview: `npx @nyldn/octopus install --dry-run`) |
 | `octopus map [--budget 4000]` | Generate a compact structural codebase map for multi-model context |
-| `octopus doctor [installation\|config\|updates]` | Offline diagnostics for plugin root, providers, and host state |
+| `octopus doctor [--json]` | Offline diagnostics for plugin root, providers, and host state |
 | `octopus repair --dry-run \| --apply` | Inspect or repair the stable `~/.claude-octopus/plugin` link |
 | `octopus capabilities --json` | Machine-readable provider readiness and host interface report |
 | `octopus agent-summary` | Show which providers contributed, degraded, or failed on the last run |

@@ -31,31 +31,19 @@ class InputValidationError extends Error {
 }
 
 const SEVERITY_RANK = Object.freeze({
-    low: 1,
-    nit: 1,
-    'pre-existing': 1,
     info: 1,
+    low: 1,
     medium: 2,
-    normal: 2,
-    warning: 2,
     high: 3,
-    error: 3,
     critical: 4,
-    blocker: 4,
 });
 
 const SEVERITY_CANONICAL = Object.freeze({
-    low: 'low',
-    nit: 'low',
-    'pre-existing': 'low',
     info: 'low',
+    low: 'low',
     medium: 'medium',
-    normal: 'medium',
-    warning: 'medium',
     high: 'high',
-    error: 'high',
     critical: 'critical',
-    blocker: 'critical',
 });
 
 const VALID_FAIL_SEVERITIES = new Set(['none', 'low', 'medium', 'high', 'critical']);
@@ -97,16 +85,25 @@ function clamp(n, min, max) {
 }
 
 /**
- * Normalize severity label into canonical low|medium|high|critical.
+ * Strictly validate and normalize severity label into canonical low|medium|high|critical.
+ * Supports critical, high, medium, low, info (case-insensitive); throws InputValidationError otherwise.
  * @param {unknown} raw
  * @returns {'low' | 'medium' | 'high' | 'critical'}
  */
 export function normalizeSeverity(raw) {
-    const key = String(raw ?? 'medium').trim().toLowerCase();
+    if (typeof raw !== 'string' || raw.trim().length === 0) {
+        throw new InputValidationError(
+            `Invalid finding severity: expected one of critical, high, medium, low, info (got: ${JSON.stringify(raw)})`,
+        );
+    }
+    const key = raw.trim().toLowerCase();
+    if (!Object.hasOwn(SEVERITY_CANONICAL, key)) {
+        throw new InputValidationError(
+            `Unsupported finding severity '${raw}': expected one of critical, high, medium, low, info`,
+        );
+    }
     return /** @type {'low' | 'medium' | 'high' | 'critical'} */ (
-        Object.hasOwn(SEVERITY_CANONICAL, key)
-            ? SEVERITY_CANONICAL[/** @type {keyof typeof SEVERITY_CANONICAL} */ (key)]
-            : 'medium'
+        SEVERITY_CANONICAL[/** @type {keyof typeof SEVERITY_CANONICAL} */ (key)]
     );
 }
 
@@ -154,8 +151,12 @@ const SECRET_PATTERNS = [
     { regex: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, replace: '[REDACTED_AWS_KEY]' },
     { regex: /\bAIza[0-9A-Za-z_-]{20,}\b/g, replace: '[REDACTED_API_KEY]' },
     { regex: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, replace: '[REDACTED_SLACK_TOKEN]' },
-    { regex: /"(password|passwd|api[_-]?key|token|secret|secret[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret)"\s*:\s*"(?!\[REDACTED_[A-Z_]+\])([^"]+)"/gi, replace: '"$1": "[REDACTED_SECRET]"' },
-    { regex: /(\b(?:password|passwd|token|secret|api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret)\b\s*[:=]\s*["']?)(?!\[REDACTED_[A-Z_]+\])([^\s"',;}{]+)(["']?)/gi, replace: '$1[REDACTED_SECRET]$3' },
+    { regex: /(\\"(?:password|passwd|api[_-]?key|token|secret|secret[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret)\\"\s*:\s*\\")(?!\[REDACTED_[A-Z_]+\])(?:[^"\\]|\\(?!"))+(\\")/gi, replace: '$1[REDACTED_SECRET]$2' },
+    { regex: /("(?:password|passwd|api[_-]?key|token|secret|secret[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret)"\s*:\s*")(?!\[REDACTED_[A-Z_]+\])(?:[^"\\]|\\.)+(")/gi, replace: '$1[REDACTED_SECRET]$2' },
+    { regex: /(\b(?:password|passwd|token|secret|api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret)\b\s*[:=]\s*\\")(?!\[REDACTED_[A-Z_]+\])(?:[^"\\]|\\(?!"))+(\\")/gi, replace: '$1[REDACTED_SECRET]$2' },
+    { regex: /(\b(?:password|passwd|token|secret|api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret)\b\s*[:=]\s*")(?!\[REDACTED_[A-Z_]+\])(?:[^"\\]|\\.)+(")/gi, replace: '$1[REDACTED_SECRET]$2' },
+    { regex: /(\b(?:password|passwd|token|secret|api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret)\b\s*[:=]\s*')(?!\[REDACTED_[A-Z_]+\])(?:[^'\\]|\\.)+(')/gi, replace: '$1[REDACTED_SECRET]$2' },
+    { regex: /(\b(?:password|passwd|token|secret|api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret)\b\s*[:=]\s*(?:\\?["'])?)(?!\[REDACTED_[A-Z_]+\])([^\s"',;}{\\]+)(\\?["']?)/gi, replace: '$1[REDACTED_SECRET]$3' },
 ];
 
 const REDACTION_MARKER_SPLIT = /(\[REDACTED_(?:PRIVATE_KEY|PRIVATE_KEY_HEADER|TOKEN|API_KEY|GH_TOKEN|GITLAB_TOKEN|NPM_TOKEN|JWT|AWS_KEY|SLACK_TOKEN|SECRET)\])(?!\()/g;
@@ -163,7 +164,7 @@ const REDACTION_MARKER_SPLIT = /(\[REDACTED_(?:PRIVATE_KEY|PRIVATE_KEY_HEADER|TO
 /**
  * Sanitize untrusted text before embedding in Markdown or GITHUB_STEP_SUMMARY:
  * collapses control characters/newlines to spaces, caps length, HTML-escapes
- * &, <, >, and escapes Markdown metacharacters (` * _ [ ] # |).
+ * &, <, >, and escapes backslash plus Markdown metacharacters (\ ` * _ [ ] # | ! ~ ( )).
  * @param {unknown} str
  * @param {number} [maxLen]
  * @returns {string}
@@ -183,7 +184,7 @@ export function sanitizeMarkdownText(str, maxLen = 300) {
             .replace(/&/g, '&amp;')
             .replace(/</g, '&lt;')
             .replace(/>/g, '&gt;')
-            .replace(/([`*_[\]#|])/g, '\\$1');
+            .replace(/([\\`*_[\]#|!~()])/g, '\\$1');
     }).join('');
 }
 
@@ -275,7 +276,45 @@ export function getDemoProviderReports() {
 }
 
 /**
+ * Strictly validate an individual finding object.
+ * @param {any} f
+ * @param {string} label
+ */
+function validateFinding(f, label) {
+    if (!f || typeof f !== 'object' || Array.isArray(f)) {
+        throw new InputValidationError(`Invalid finding at ${label}: expected object`);
+    }
+    if (f.title !== undefined && typeof f.title !== 'string') {
+        throw new InputValidationError(`Invalid finding at ${label}: 'title' must be a string`);
+    }
+    if (f.message !== undefined && typeof f.message !== 'string') {
+        throw new InputValidationError(`Invalid finding at ${label}: 'message' must be a string`);
+    }
+    const hasTitle = typeof f.title === 'string' && f.title.trim().length > 0;
+    const hasMessage = typeof f.message === 'string' && f.message.trim().length > 0;
+    if (!hasTitle && !hasMessage) {
+        throw new InputValidationError(`Invalid finding at ${label}: must provide a non-empty string 'title' or 'message'`);
+    }
+    normalizeSeverity(f.severity);
+    if (f.line !== undefined) {
+        if (typeof f.line !== 'number' || !Number.isSafeInteger(f.line) || f.line < 1) {
+            throw new InputValidationError(
+                `Invalid finding at ${label}: 'line' must be an integer >= 1 (got: ${JSON.stringify(f.line)})`,
+            );
+        }
+    }
+    if (f.confidence !== undefined) {
+        if (typeof f.confidence !== 'number' || !Number.isFinite(f.confidence) || f.confidence < 0 || f.confidence > 1) {
+            throw new InputValidationError(
+                `Invalid finding at ${label}: 'confidence' must be a finite number in [0, 1] (got: ${JSON.stringify(f.confidence)})`,
+            );
+        }
+    }
+}
+
+/**
  * Validate a single provider report object has `{ provider: non-empty string, findings: array }`.
+ * Normalizes provider names via `.trim().toLowerCase()`.
  * @param {any} entry
  * @param {string} label
  * @returns {{ provider: string, findings: any[] }}
@@ -291,26 +330,24 @@ function validateProviderReport(entry, label) {
         throw new InputValidationError(`Invalid report in ${label}: 'findings' must be an array`);
     }
     for (let i = 0; i < entry.findings.length; i += 1) {
-        const f = entry.findings[i];
-        if (!f || typeof f !== 'object' || Array.isArray(f)) {
-            throw new InputValidationError(`Invalid finding at ${label}.findings[${i}]: expected object`);
-        }
+        validateFinding(entry.findings[i], `${label}.findings[${i}]`);
     }
     return {
-        provider: entry.provider.trim(),
+        provider: entry.provider.trim().toLowerCase(),
         findings: entry.findings,
     };
 }
 
 /**
  * Load and strictly validate provider reports from files or directories.
- * Rejects missing paths, empty directories, invalid JSON, and arbitrary JSON
- * objects (such as package.json) with InputValidationError (exit code 2).
+ * Rejects missing paths, empty directories, invalid JSON, arbitrary JSON objects,
+ * duplicate providers in directory mode, and multi-provider bundles smuggled in a
+ * single directory file with InputValidationError (exit code 2).
  * @param {string[]} inputPaths
  */
 export function loadProviderReports(inputPaths) {
-    /** @type {string[]} */
-    const files = [];
+    /** @type {{ file: string, fromDir: boolean }[]} */
+    const fileEntries = [];
     for (const raw of inputPaths) {
         for (const piece of String(raw).split(',')) {
             const trimmed = piece.trim();
@@ -327,28 +364,46 @@ export function loadProviderReports(inputPaths) {
                     .filter((f) => f.endsWith('.json'))
                     .sort();
                 for (const name of entries) {
-                    files.push(path.join(resolved, name));
+                    fileEntries.push({ file: path.join(resolved, name), fromDir: true });
                 }
             } else if (stat.isFile()) {
-                files.push(resolved);
+                fileEntries.push({ file: resolved, fromDir: false });
             } else {
                 throw new InputValidationError(`Input path is not a regular file or directory: ${trimmed}`);
             }
         }
     }
 
-    if (files.length === 0) {
+    if (fileEntries.length === 0) {
         throw new InputValidationError('No provider report JSON files found for --input');
     }
 
     /** @type {{ provider: string, findings: any[] }[]} */
     const reports = [];
-    for (const file of files) {
+    /** @type {Set<string>} */
+    const seenDirProviders = new Set();
+    for (const { file, fromDir } of fileEntries) {
         let parsed;
         try {
             parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
         } catch (err) {
             throw new InputValidationError(`Failed to parse JSON report ${file}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        if (fromDir) {
+            if (Array.isArray(parsed) || (parsed && typeof parsed === 'object' && Array.isArray(parsed.providers))) {
+                throw new InputValidationError(
+                    `Invalid report in ${file}: directory mode requires a single { provider, findings } object per file`,
+                );
+            }
+            const validated = validateProviderReport(parsed, file);
+            if (seenDirProviders.has(validated.provider)) {
+                throw new InputValidationError(
+                    `Duplicate provider '${validated.provider}' in directory mode (${file})`,
+                );
+            }
+            seenDirProviders.add(validated.provider);
+            reports.push(validated);
+            continue;
         }
         if (Array.isArray(parsed)) {
             if (parsed.length === 0) {
@@ -420,21 +475,25 @@ export function evaluatePrConsensus(reports, options = {}) {
      * }>} */
     const groups = new Map();
 
-    for (const report of reports ?? []) {
+    for (let rIdx = 0; rIdx < (reports ?? []).length; rIdx += 1) {
+        const report = reports[rIdx];
         if (!report || typeof report !== 'object' || typeof report.provider !== 'string' || !report.provider.trim()) {
             continue;
         }
-        const provider = clean(report.provider).trim();
+        const provider = clean(report.provider).trim().toLowerCase();
         if (!provider) continue;
         providerSet.add(provider);
-        for (const f of report.findings ?? []) {
-            if (!f || typeof f !== 'object') continue;
+        const findingsList = Array.isArray(report.findings) ? report.findings : [];
+        for (let fIdx = 0; fIdx < findingsList.length; fIdx += 1) {
+            const f = findingsList[fIdx];
+            validateFinding(f, `reports[${rIdx}].findings[${fIdx}]`);
             const file = clean(f.file || 'unknown').replace(/\\/g, '/').replace(/^\.\//, '');
-            const line = Number.isInteger(f.line) && f.line > 0 ? f.line : 1;
+            const line = f.line !== undefined ? f.line : 1;
             const category = clean(f.category || 'general').trim().toLowerCase() || 'general';
             const severity = normalizeSeverity(f.severity);
             const confidence = round4(clamp(Number(f.confidence ?? 0.5), 0, 1));
-            const title = clean(f.title || 'Untitled finding').trim();
+            const rawTitle = (typeof f.title === 'string' && f.title.trim()) ? f.title : f.message;
+            const title = clean(rawTitle).trim();
             const detail = clean(f.detail || f.message || '').trim();
             const fingerprint = f.fingerprint ? clean(f.fingerprint).trim() : null;
             const lineBucket = Math.floor(line / 5);
@@ -531,19 +590,21 @@ export function evaluatePrConsensus(reports, options = {}) {
 
     const gateBlocked = insufficientCoverage || blockingFindings.length > maxBlocking;
 
-    // Overall run consensus metrics: direct floating-point average of per-finding agreement_ratio values.
+    // Overall run consensus metrics: direct unrounded floating-point average of per-finding agreeing/total ratios.
     let overallConsensus;
     if (scoredFindings.length === 0) {
         overallConsensus = computeConsensusScore(totalProviders, totalProviders, totalProviders > 0 ? 1.0 : 0.0, thresholdPct);
     } else {
-        const rawMeanRatio = scoredFindings.reduce((acc, f) => acc + f.agreement_ratio, 0) / scoredFindings.length;
-        const agreementRatio = round4(rawMeanRatio);
+        const avgRatio = totalProviders > 0
+            ? scoredFindings.reduce((acc, f) => acc + (f.agreeing / f.total), 0) / scoredFindings.length
+            : 0;
+        const agreementRatio = round4(avgRatio);
         const maxConf = round4(Math.max(...scoredFindings.map((f) => f.max_confidence)));
-        const consensusScore = round4(agreementRatio * maxConf);
+        const consensusScore = round4(avgRatio * maxConf);
         const level = totalProviders < 2
             ? 'unverified'
-            : (rawMeanRatio >= 0.5 ? 'confirmed' : 'needs-verification');
-        const gatePassed = totalProviders > 0 && (rawMeanRatio * 100 >= thresholdPct);
+            : (avgRatio >= 0.5 - 1e-12 ? 'confirmed' : 'needs-verification');
+        const gatePassed = totalProviders > 0 && (avgRatio * 100 >= thresholdPct - 1e-12);
         const meanAgreeing = Math.round(
             scoredFindings.reduce((acc, f) => acc + f.agreeing, 0) / scoredFindings.length,
         );

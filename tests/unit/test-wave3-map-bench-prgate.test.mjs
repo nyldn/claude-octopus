@@ -218,6 +218,18 @@ test('map.mjs reserves priority focus slots under walk bounds and reports scan_t
     assert.equal(mapped.entries[0].path, 'z/priority.js');
     assert.ok(mapped.entries[0].reasons.includes('focus'));
     assert.ok(mapped.text.includes('reservedFocus'));
+
+    // Priority traversal itself must obey maxEntries and set scan_truncated=true.
+    const focusMany = Array.from({ length: 10 }, (_, i) => `a/file_${String(i).padStart(2, '0')}.js`);
+    const boundedPriority = generateRepoMap({
+        root: repo,
+        focus: focusMany,
+        budget: 500,
+        maxFiles: 50,
+        maxEntries: 3,
+    });
+    assert.equal(boundedPriority.scan_truncated, true);
+    assert.ok(boundedPriority.files_scanned <= 3, `expected <= 3 scanned files, got ${boundedPriority.files_scanned}`);
 });
 
 test('map.mjs --diff matches subdirectory --root and non-ASCII filenames via -z --relative', t => {
@@ -312,7 +324,7 @@ test('OctoBench --stub, --rescore, and --render-svg are deterministic, honest, a
     );
     assert.equal(rc, 0, err);
     const stubData = JSON.parse(out);
-    assert.equal(stubData.provenance.mode, 'deterministic-stub-baseline');
+    assert.equal(stubData.provenance.mode, 'deterministic-stub');
     assert.equal(stubData.provenance.live_api_calls, false);
     assert.equal(stubData.summary.task_count, 24);
     assert.equal(stubData.summary.categories.length, 6);
@@ -385,15 +397,31 @@ test('OctoBench --rescore enforces strict schema/hash/task completeness, detects
     badConsensus.tasks[0].consensus.total = 3;
     assert.throws(() => rescoreResults(badConsensus), /agreeing must be an integer in 0\.\.total/);
 
-    // 2. Drift detection across confirmed_count, single_model_score, multi_model_score, delta.
+    // 2. Drift detection across confirmed_count, single_model_score, multi_model_score, delta, and category metrics/membership.
     for (const field of ['confirmed_count', 'single_model_score', 'multi_model_score', 'delta']) {
         const drifted = structuredClone(stubData);
         drifted.summary[field] = field === 'confirmed_count' ? 0 : 0.0001;
         const r = rescoreResults(drifted);
         assert.equal(r.provenance.summary_drift_detected, true, `expected drift detection for ${field}`);
     }
+    for (const catField of ['tasks', 'single_pass_count', 'multi_pass_count']) {
+        const catDrifted = structuredClone(stubData);
+        catDrifted.summary.categories[0][catField] += 1;
+        assert.equal(
+            rescoreResults(catDrifted).provenance.summary_drift_detected,
+            true,
+            `expected drift detection for categories[0].${catField}`,
+        );
+    }
+    const extraCat = structuredClone(stubData);
+    extraCat.summary.categories.push(structuredClone(extraCat.summary.categories[0]));
+    assert.equal(rescoreResults(extraCat).provenance.summary_drift_detected, true);
+    const missingCats = structuredClone(stubData);
+    missingCats.summary.categories = null;
+    assert.equal(rescoreResults(missingCats).provenance.summary_drift_detected, true);
 
-    // 3. Honest live provenance on rescore: never forwards live_api_calls=true; renders amber SELF-REPORTED badge.
+    // 3. Honest live provenance on rescore: allowlists provenance.mode ('deterministic-stub' | 'self-reported-live'),
+    //    never lets arbitrary 'live' pass through into JSON or CLI text, and formats negative delta without '+-'.
     const claimedLive = structuredClone(stubData);
     claimedLive.provenance.mode = 'live-evaluation';
     claimedLive.provenance.live_api_calls = true;
@@ -405,6 +433,24 @@ test('OctoBench --rescore enforces strict schema/hash/task completeness, detects
     assert.ok(liveSvg.includes('SELF-REPORTED LIVE RUN (UNVERIFIED)'));
     assert.ok(liveSvg.includes('#f59e0b'));
     assert.ok(!liveSvg.includes('LIVE MULTI-MODEL RUN'));
+
+    const arbitraryLive = structuredClone(stubData);
+    arbitraryLive.provenance.mode = 'live';
+    arbitraryLive.provenance.live_api_calls = false;
+    // Flip scores on every task so multi < single (negative delta) to test CLI sign formatting.
+    for (const task of arbitraryLive.tasks) {
+        const tmp = task.single_model;
+        task.single_model = task.multi_model_consensus;
+        task.multi_model_consensus = tmp;
+    }
+    const arbPath = path.join(dir, 'arbitrary-live-neg.json');
+    writeFile(arbPath, arbitraryLive);
+    let arbCliOut = '';
+    assert.equal(runOctoBenchCli(['--rescore', arbPath], { stdout: s => { arbCliOut += s; }, stderr: () => {} }), 0);
+    assert.ok(arbCliOut.includes('OctoBench (self-reported-live):'), `unexpected CLI mode text: ${arbCliOut}`);
+    assert.ok(!arbCliOut.includes('OctoBench (live):'));
+    assert.ok(!arbCliOut.includes('delta=+-'), `found double sign in CLI output: ${arbCliOut}`);
+    assert.match(arbCliOut, /delta=-\d+\.\d+ pts/);
 
     // 4. Combined --selftest --stub --json emits ONE valid JSON envelope { selftest, run }.
     let combinedOut = '';
@@ -440,8 +486,8 @@ test('octo-pr-gate computes formal consensus, separates tiers, and enforces fail
     assert.equal(summary.counts.minority_dissent, 2);
     assert.equal(summary.counts.blocking, 1);
     assert.equal(summary.gate.blocked, true);
-    // Direct floating-point mean of per-finding agreement_ratio: (1 + 0.3333 + 0.3333) / 3 = 0.5555.
-    assert.equal(summary.consensus.agreement_ratio, 0.5555);
+    // Exact unrounded average of per-finding agreeing/total ratios: (3/3 + 1/3 + 1/3) / 3 = 5/9 -> 0.5556.
+    assert.equal(summary.consensus.agreement_ratio, 0.5556);
 
     // Same demo passes in advisory mode (--fail-on-severity none).
     const passRc = runPrGateCli(['--demo', '--fail-on-severity', 'none', '--json'], { stdout: () => {}, stderr: () => {} });
@@ -555,6 +601,71 @@ test('octo-pr-gate fails closed on invalid/empty inputs, enforces min-providers,
 
     // 3/3 finding still blocks at --threshold 100.
     assert.equal(runPrGateCli(['--demo', '--threshold', '100', '--json'], { stdout: () => {}, stderr: () => {} }), 1);
+
+    // Strict finding validation (Codex P1-1): reject empty findings, unknown severities, invalid line/confidence with exit 2.
+    const invalidCases = [
+        { name: 'empty-finding.json', payload: { provider: 'claude', findings: [{}] } },
+        { name: 'blank-title.json', payload: { provider: 'claude', findings: [{ title: '   ', severity: 'high' }] } },
+        { name: 'unknown-sev.json', payload: { provider: 'claude', findings: [{ title: 'Bug', severity: 'urgent' }] } },
+        { name: 'missing-sev.json', payload: { provider: 'claude', findings: [{ title: 'Bug' }] } },
+        { name: 'zero-line.json', payload: { provider: 'claude', findings: [{ title: 'Bug', severity: 'low', line: 0 }] } },
+        { name: 'float-line.json', payload: { provider: 'claude', findings: [{ title: 'Bug', severity: 'low', line: 2.5 }] } },
+        { name: 'bad-conf-hi.json', payload: { provider: 'claude', findings: [{ title: 'Bug', severity: 'low', confidence: 1.2 }] } },
+        { name: 'bad-conf-str.json', payload: { provider: 'claude', findings: [{ title: 'Bug', severity: 'low', confidence: '0.8' }] } },
+    ];
+    for (const c of invalidCases) {
+        const p = path.join(dir, c.name);
+        writeFile(p, c.payload);
+        assert.equal(
+            runPrGateCli(['--input', p], { stdout: () => {}, stderr: () => {} }),
+            2,
+            `expected exit 2 for ${c.name}`,
+        );
+    }
+
+    // Valid finding with message (no title) and case-insensitive 'INFO' severity succeeds.
+    const msgOnly = evaluatePrConsensus([
+        { provider: 'claude', findings: [{ message: 'Minor style note', severity: 'INFO', line: 3, confidence: 0.7 }] },
+        { provider: 'codex', findings: [{ message: 'Minor style note', severity: 'low', line: 4, confidence: 0.8 }] },
+    ]);
+    assert.equal(msgOnly.counts.confirmed, 1);
+    assert.equal(msgOnly.confirmed[0].severity, 'low');
+
+    // Case-insensitive provider dedup: claude + Claude cannot spoof a 2-provider quorum.
+    const spoofEval = evaluatePrConsensus([
+        { provider: 'claude', findings: [{ title: 'Bug', severity: 'high' }] },
+        { provider: 'Claude', findings: [{ title: 'Bug', severity: 'high' }] },
+    ]);
+    assert.equal(spoofEval.provider_count, 1);
+    assert.equal(spoofEval.gate.reason, 'insufficient_provider_coverage');
+
+    // Directory mode rejects duplicate providers (case-insensitive) and multi-provider smuggled files with exit 2.
+    const dupDir = path.join(dir, 'dup-providers');
+    writeFile(path.join(dupDir, 'a.json'), { provider: 'claude', findings: [] });
+    writeFile(path.join(dupDir, 'b.json'), { provider: 'Claude', findings: [] });
+    assert.equal(runPrGateCli(['--input', dupDir], { stdout: () => {}, stderr: () => {} }), 2);
+
+    const smuggleDir = path.join(dir, 'smuggle');
+    writeFile(path.join(smuggleDir, 'bundle.json'), [
+        { provider: 'claude', findings: [] },
+        { provider: 'codex', findings: [] },
+    ]);
+    assert.equal(runPrGateCli(['--input', smuggleDir], { stdout: () => {}, stderr: () => {} }), 2);
+
+    // Unrounded overall threshold check: 2/3 (66.6667%) must NOT pass 66.67% threshold (even though round4 is 0.6667).
+    const twoThirdsEval6667 = evaluatePrConsensus([
+        { provider: 'claude', findings: [{ file: 'a.ts', line: 10, severity: 'medium', category: 'bug', title: 'Issue' }] },
+        { provider: 'codex', findings: [{ file: 'a.ts', line: 11, severity: 'medium', category: 'bug', title: 'Issue' }] },
+        { provider: 'gemini', findings: [] },
+    ], { thresholdPct: 66.67 });
+    assert.equal(twoThirdsEval6667.consensus.agreement_ratio, 0.6667);
+    assert.equal(twoThirdsEval6667.consensus.gate_passed, false);
+    const twoThirdsEval6666 = evaluatePrConsensus([
+        { provider: 'claude', findings: [{ file: 'a.ts', line: 10, severity: 'medium', category: 'bug', title: 'Issue' }] },
+        { provider: 'codex', findings: [{ file: 'a.ts', line: 11, severity: 'medium', category: 'bug', title: 'Issue' }] },
+        { provider: 'gemini', findings: [] },
+    ], { thresholdPct: 66.66 });
+    assert.equal(twoThirdsEval6666.consensus.gate_passed, true);
 });
 
 test('octo-pr-gate sanitizes Markdown/HTML injection and redacts extended secret patterns identically in JSON and Markdown', () => {
@@ -583,7 +694,7 @@ test('octo-pr-gate sanitizes Markdown/HTML injection and redacts extended secret
                     severity: 'high',
                     category: 'sec<img src=x>#1',
                     title: 'Hardcoded credential',
-                    detail: 'Also saw AKIAIOSFODNN7EXAMPLE and api_key="super_secret_token_value_12345"',
+                    detail: 'Also saw AKIAIOSFODNN7EXAMPLE and api_key="super_secret_token_value_12345" password = "hunter 2 secret" token=\'single quoted secret value\' {\\"token\\":\\"abcdef123456\\"} {\\"password\\":\\"escaped multi word secret\\"}',
                     confidence: 0.90,
                 },
             ],
@@ -594,7 +705,7 @@ test('octo-pr-gate sanitizes Markdown/HTML injection and redacts extended secret
     const md = renderPrGateMarkdown(evaluation);
     const serialized = JSON.stringify(evaluation) + '\n' + md;
 
-    assert.ok(evaluation.redactions_applied >= 12);
+    assert.ok(evaluation.redactions_applied >= 15);
     for (const secret of [
         'eyJhbGciOiJIUzI1NiJ9',
         'sk-ant-secretvalue1234567890',
@@ -612,6 +723,12 @@ test('octo-pr-gate sanitizes Markdown/HTML injection and redacts extended secret
         'MIIEowIBAAKCAQEA',
         'AKIAIOSFODNN7EXAMPLE',
         'super_secret_token_value_12345',
+        'hunter 2 secret',
+        '2 secret',
+        'single quoted secret value',
+        'quoted secret',
+        'abcdef123456',
+        'escaped multi word secret',
     ]) {
         assert.ok(!serialized.includes(secret), `secret leaked into output: ${secret}`);
     }
@@ -622,15 +739,21 @@ test('octo-pr-gate sanitizes Markdown/HTML injection and redacts extended secret
     assert.ok(md.includes('[REDACTED_JWT]'));
     assert.ok(md.includes('credential pattern(s) redacted'));
 
-    // HTML and Markdown injection neutralized in rendered Markdown.
+    // HTML and Markdown injection neutralized in rendered Markdown, including backslash-escape bypasses.
     assert.ok(!md.includes('<script>'));
     assert.ok(!md.includes('<img '));
     assert.ok(md.includes('&lt;script&gt;'));
     assert.ok(!md.includes('\n# Injected'));
     assert.equal(sanitizeMarkdownText('a\nb <tag> `code` *b* _i_ [x] # h | c'), 'a b &lt;tag&gt; \\`code\\` \\*b\\* \\_i\\_ \\[x\\] \\# h \\| c');
+    assert.equal(
+        sanitizeMarkdownText('\\[click me\\](https://evil.example/x)'),
+        '\\\\\\[click me\\\\\\]\\(https://evil.example/x\\)',
+    );
+    assert.equal(sanitizeMarkdownText('\\|'), '\\\\\\|');
+    assert.equal(sanitizeMarkdownText('![img](https://evil.example/x) ~strike~'), '\\!\\[img\\]\\(https://evil.example/x\\) \\~strike\\~');
 
-    // Redaction is idempotent.
-    const once = redactSecrets('password=hunter2 glpat-abcdef1234');
+    // Redaction is idempotent across quoted and escaped-JSON secrets.
+    const once = redactSecrets('password="hunter 2 secret" token=\'s p a c e\' {\\"token\\":\\"abcdef123456\\"} glpat-abcdef1234');
     assert.equal(redactSecrets(once.text).redactions, 0);
 
     const single = redactSecrets('-----BEGIN PRIVATE KEY-----');
@@ -639,6 +762,12 @@ test('octo-pr-gate sanitizes Markdown/HTML injection and redacts extended secret
 
     // Ensure demo fixture itself has 0 accidental secrets.
     assert.equal(evaluatePrConsensus(getDemoProviderReports()).redactions_applied, 0);
+
+    // Consumer docs workflow example must fail loud rather than emitting silent empty reports.
+    const prGateDocs = fs.readFileSync(path.join(ROOT, 'docs', 'PR-GATE.md'), 'utf8');
+    assert.ok(prGateDocs.includes('Replace with provider CLI review step'));
+    assert.ok(prGateDocs.includes('exit 1'));
+    assert.ok(!prGateDocs.includes('{ "provider": "claude", "findings": [] }'));
 });
 
 test('octo-pr-gate action.yml uses env bindings, cleans stale outputs, distinguishes exit 1 vs 2, and wires min-providers', () => {
@@ -704,6 +833,76 @@ test('band-state.mjs surfaces schema-valid consensus from council-latest.json an
     // Different active session_id ignores foreign session's council-latest.json.
     const otherSession = collectBandState({ env: {}, home, stateDir, sessionId: 'sess-other', now });
     assert.equal(Object.hasOwn(otherSession, 'consensus'), false);
+
+    // Active session_id skips consensus pointers with null/missing session_id.
+    const nullSessDir = makeTmp(t, 'octo-band-nullsess-');
+    writeFile(path.join(nullSessDir, 'review-latest.json'), {
+        session_id: null,
+        run_id: 'review-1',
+        generated_at: '2026-12-19T11:55:00Z',
+        source: 'review',
+        consensus: { agreeing: 2, total: 2, agreement_ratio: 1, consensus_level: 'confirmed', consensus_score: 0.9 },
+    });
+    assert.equal(readConsensus([nullSessDir], { sessionId: 'sess-alpha', now }), null);
+    assert.equal(readConsensus([nullSessDir], { now })?.source, 'review');
+
+    // Active run_id (via session.json or options) filters mismatched/missing run_id pointers.
+    const runScopedDir = makeTmp(t, 'octo-band-runid-');
+    writeFile(path.join(runScopedDir, 'session.json'), {
+        host_session_id: 'sess-run',
+        run_id: 'run-target',
+        status: 'active',
+        current_phase: 'review',
+    });
+    writeFile(path.join(runScopedDir, 'council-latest.json'), {
+        session_id: 'sess-run',
+        run_id: 'run-other',
+        generated_at: '2026-12-19T11:59:00Z',
+        source: 'council',
+        consensus: { agreeing: 3, total: 3, agreement_ratio: 1, consensus_level: 'confirmed', consensus_score: 0.95 },
+    });
+    writeFile(path.join(runScopedDir, 'review-latest.json'), {
+        session_id: 'sess-run',
+        run_id: 'run-target',
+        generated_at: '2026-12-19T11:50:00Z',
+        source: 'review',
+        consensus: { agreeing: 2, total: 3, agreement_ratio: 0.6667, consensus_level: 'confirmed', consensus_score: 0.6 },
+    });
+    const runScopedState = collectBandState({ env: {}, home, stateDir: runScopedDir, sessionId: 'sess-run', now });
+    assert.equal(runScopedState.consensus?.source, 'review');
+    assert.equal(runScopedState.consensus?.agreeing, 2);
+
+    // Scans all candidate files and picks the newest valid entry by generated_at (skipping implausible future timestamps > 5 min ahead).
+    const multiDir = makeTmp(t, 'octo-band-multi-');
+    writeFile(path.join(multiDir, 'council-latest.json'), {
+        session_id: 'sess-multi',
+        run_id: 'council-1',
+        generated_at: '2026-12-19T11:30:00Z',
+        source: 'council',
+        consensus: { agreeing: 2, total: 3, agreement_ratio: 0.6667, consensus_level: 'confirmed', consensus_score: 0.6 },
+    });
+    writeFile(path.join(multiDir, 'review-latest.json'), {
+        session_id: 'sess-multi',
+        run_id: 'review-2',
+        generated_at: '2026-12-19T11:55:00Z',
+        source: 'review',
+        consensus: { agreeing: 3, total: 3, agreement_ratio: 1, consensus_level: 'confirmed', consensus_score: 0.92 },
+    });
+    const newestWin = collectBandState({ env: {}, home, stateDir: multiDir, sessionId: 'sess-multi', now });
+    assert.equal(newestWin.consensus?.source, 'review');
+    assert.equal(newestWin.consensus?.agreement_ratio, 1);
+
+    // Implausible future timestamp (> now + 5 min) in review-latest.json is rejected, falling back to valid council-latest.json.
+    writeFile(path.join(multiDir, 'review-latest.json'), {
+        session_id: 'sess-multi',
+        run_id: 'review-future',
+        generated_at: '2026-12-19T12:10:00Z',
+        source: 'review',
+        consensus: { agreeing: 3, total: 3, agreement_ratio: 1, consensus_level: 'confirmed', consensus_score: 0.99 },
+    });
+    const futureRejected = collectBandState({ env: {}, home, stateDir: multiDir, sessionId: 'sess-multi', now });
+    assert.equal(futureRejected.consensus?.source, 'council');
+    assert.equal(futureRejected.consensus?.agreement_ratio, 0.6667);
 
     // Entries older than 24h are rejected.
     const staleDir = makeTmp(t, 'octo-band-stale-');

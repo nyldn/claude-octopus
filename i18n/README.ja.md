@@ -20,11 +20,12 @@
 
 ## クイックスタート
 
-ゼロ依存 npm インストーラー（`npx @nyldn/octopus install`）または Claude Code プラグインマーケットプレイスから導入できます。
+npm で永続インストール（`@nyldn/octopus`、または `npx @nyldn/octopus install --dry-run` で事前プレビュー）するか、Claude Code プラグインマーケットプレイスから導入できます。
 
 ```bash
-# 方法 1 — クロスホスト対応・ゼロ依存インストーラー（Node 20+、デフォルトは安全プレビュー。--apply で適用）
-npx @nyldn/octopus install --host auto --apply && npx @nyldn/octopus setup
+# 方法 1 — クロスホスト対応の永続 CLI ＆インストーラー（Node 20+）
+npm install -g @nyldn/octopus && octopus install --host auto --apply && octopus setup
+# Preview first without installing: npx @nyldn/octopus install --dry-run
 
 # 方法 2 — Claude Code プラグインマーケットプレイス（セッション内: /plugin install octo@nyldn-plugins）
 claude plugin marketplace add https://github.com/nyldn/plugins.git && claude plugin install octo@nyldn-plugins
@@ -34,7 +35,7 @@ claude plugin marketplace add https://github.com/nyldn/plugins.git && claude plu
 
 - **デフォルト休止（Dormant by default）:** すべてのコマンドとスキルは明示実行（`/octo:*`）のみで動作し、通常のプロンプトで外部プロバイダーを自動呼び出ししません。
 - **ネイティブ Windows（Node 20+）＆ POSIX 対応:** Linux、macOS、ネイティブ Windows（`bin/octopus.cmd` と Node 20+ 安全ガード）をサポート。`octopus doctor` や `octopus repair --dry-run` で状態を確認できます。
-- **フックなし軽量スターター:** シェルフックを禁止するチームやフック非対応ホスト向けに [`config/starter-hook-free-manifest.json`](../config/starter-hook-free-manifest.json)（10 コアコマンド、`"hooks": {}`）と `npx @nyldn/octopus install --hook-free` を用意しています。
+- **フックなし軽量スターター:** シェルフックを禁止するチームやフック非対応ホスト向けに [`config/starter-hook-free-manifest.json`](../config/starter-hook-free-manifest.json)（10 コアコマンド、`"hooks": {}`）と `octopus install --hook-free --apply`（プレビュー: `npx @nyldn/octopus install --hook-free --dry-run`）を用意しています。
 
 ---
 

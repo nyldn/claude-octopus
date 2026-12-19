@@ -20,6 +20,7 @@ const DONE_PHASES = new Set(['complete', 'completed', 'finished', 'done']);
 const CONSENSUS_LEVELS = new Set(['confirmed', 'needs-verification', 'unverified']);
 const CONSENSUS_SOURCES = new Set(['review', 'council']);
 const CONSENSUS_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const CONSENSUS_MAX_FUTURE_SKEW_MS = 5 * 60 * 1000;
 const CONSENSUS_SUMMARY_PATHS = [
     'council-latest.json',
     'review-latest.json',
@@ -62,7 +63,7 @@ Budget: OCTOPUS_MAX_COST_USD > CLAUDE_PLUGIN_OPTION_MAX_COST_USD > user-config.j
  * @typedef {{ id: string, status: string, source: string, updated_at: string | null }} ProviderEntry
  * @typedef {{ text: string, bytes: Buffer, mtimeMs: number }} CachedFile
  * @typedef {{ json: boolean, help: boolean, stateDir: string | null, sessionId: string | null }} CliOptions
- * @typedef {{ env?: NodeJS.ProcessEnv, home?: string, now?: number, stateDir?: string | null, sessionId?: string | null }} CollectOptions
+ * @typedef {{ env?: NodeJS.ProcessEnv, home?: string, now?: number, stateDir?: string | null, sessionId?: string | null, runId?: string | null }} CollectOptions
  */
 
 /**
@@ -1278,10 +1279,22 @@ function readProviders(dirs, env, now, usageRecords) {
 }
 
 /**
+ * Read active run_id from session.json if present (without exposing extra fields on workflow).
+ * @param {string[]} dirs
+ * @returns {string | null}
+ */
+function readActiveRunId(dirs) {
+    const session = parseObject(firstCached(dirs, 'session.json'));
+    return session ? str(session.run_id) : null;
+}
+
+/**
  * Extract validated consensus metadata matching schemas/band-state.schema.json
- * from council-latest.json and cached review/council summary files.
- * Enforces active session_id/run_id matching when present, rejects entries
- * older than 24 hours, and validates all field types and bounds strictly.
+ * from council-latest.json, review-latest.json, and cached summary files.
+ * Enforces strict active session_id/run_id matching when present (skipping
+ * missing/null or mismatched pointers), rejects entries older than 24 hours or
+ * more than 5 minutes in the future, validates all field types/bounds, and
+ * selects the newest valid matching entry across all candidates.
  * @param {string[]} dirs
  * @param {{ sessionId?: string | null, runId?: string | null, now?: number }} [options]
  * @returns {{ level: 'confirmed' | 'needs-verification' | 'unverified', agreement_ratio: number, consensus_score: number, agreeing: number, total: number, source: 'review' | 'council' } | null}
@@ -1319,24 +1332,36 @@ export function readConsensus(dirs, options = {}) {
         return 'review';
     };
 
+    /** @type {{ consensus: { level: 'confirmed' | 'needs-verification' | 'unverified', agreement_ratio: number, consensus_score: number, agreeing: number, total: number, source: 'review' | 'council' }, timestampMs: number } | null} */
+    let best = null;
+
     for (const dir of dirs) {
         for (const relPath of CONSENSUS_SUMMARY_PATHS) {
             const file = readStateFile(dir, relPath);
             const doc = parseObject(file);
             if (!file || !doc) continue;
 
-            // Match active session_id / run_id when present on both sides.
+            // Enforce strict active session_id and run_id scoping when present.
             const docSessionId = str(doc.session_id) ?? str(doc.host_session_id);
             const docRunId = str(doc.run_id);
-            if (activeSessionId && docSessionId && docSessionId !== activeSessionId) continue;
-            if (activeRunId && docRunId && docRunId !== activeRunId) continue;
+            if (activeSessionId && (!docSessionId || docSessionId !== activeSessionId)) continue;
+            if (activeRunId && (!docRunId || docRunId !== activeRunId)) continue;
 
-            // Reject stale (> 24h) or unparseable generated_at timestamps.
+            // Reject stale (> 24h), unparseable, or implausible future (> 5 min ahead) timestamps.
             const rawTimestamp = str(doc.generated_at) ?? str(doc.updated_at);
+            /** @type {number} */
+            let entryMs;
             if (rawTimestamp !== null) {
                 const parsedTs = Date.parse(rawTimestamp);
-                if (!Number.isFinite(parsedTs) || (nowMs - parsedTs > CONSENSUS_MAX_AGE_MS)) continue;
-            } else if (Number.isFinite(file.mtimeMs) && (nowMs - file.mtimeMs > CONSENSUS_MAX_AGE_MS)) {
+                if (!Number.isFinite(parsedTs)) continue;
+                if (nowMs - parsedTs > CONSENSUS_MAX_AGE_MS) continue;
+                if (parsedTs > nowMs + CONSENSUS_MAX_FUTURE_SKEW_MS) continue;
+                entryMs = parsedTs;
+            } else if (Number.isFinite(file.mtimeMs)) {
+                if (nowMs - file.mtimeMs > CONSENSUS_MAX_AGE_MS) continue;
+                if (file.mtimeMs > nowMs + CONSENSUS_MAX_FUTURE_SKEW_MS) continue;
+                entryMs = file.mtimeMs;
+            } else {
                 continue;
             }
 
@@ -1353,17 +1378,22 @@ export function readConsensus(dirs, options = {}) {
             if (agreeing > total) continue;
 
             const source = resolveSource(relPath, doc, node);
-            return {
-                level: /** @type {'confirmed' | 'needs-verification' | 'unverified'} */ (rawLevel),
-                agreement_ratio,
-                consensus_score,
-                agreeing,
-                total,
-                source,
-            };
+            if (!best || entryMs > best.timestampMs) {
+                best = {
+                    consensus: {
+                        level: /** @type {'confirmed' | 'needs-verification' | 'unverified'} */ (rawLevel),
+                        agreement_ratio,
+                        consensus_score,
+                        agreeing,
+                        total,
+                        source,
+                    },
+                    timestampMs: entryMs,
+                };
+            }
         }
     }
-    return null;
+    return best ? best.consensus : null;
 }
 
 /**
@@ -1393,7 +1423,12 @@ export function collectBandState(options = {}) {
         .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
         .map(([id, row]) => [id, { ...row, cost_usd: money(row.cost_usd) }]));
     const workflow = readWorkflow(dirs, env, sessionId, now);
-    const consensus = readConsensus(dirs, { sessionId: sessionId ?? workflow.session_id, now });
+    const activeRunId = str(options.runId) ?? str(env.OCTOPUS_RUN_ID) ?? readActiveRunId(dirs);
+    const consensus = readConsensus(dirs, {
+        sessionId: sessionId ?? workflow.session_id,
+        runId: activeRunId,
+        now,
+    });
 
     return {
         schema_version: 1,

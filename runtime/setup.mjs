@@ -15,6 +15,63 @@ import {childPath, codexHome, homeDir, isWindows} from './platform.mjs';
 import {ensureStablePluginRoot, stableStatus, validateRootResult} from './plugin-root.mjs';
 import {inspectReceipt, record, snapshot} from './install-state.mjs';
 import {detectAllProviders, resolveExecutable} from './provider-detect.mjs';
+import {isEphemeralNpxRoot, PACKAGE_NAME} from './install.mjs';
+
+/**
+ * Resolve the plugin root for `setup`, honoring explicit environment overrides
+ * (`OCTOPUS_PLUGIN_ROOT`, `CLAUDE_PLUGIN_ROOT`, `CODEX_PLUGIN_ROOT`) without
+ * silently falling back to `installedRoot` when an explicit override is
+ * nonexistent or invalid.
+ *
+ * @param {string} explicitOption
+ * @param {string} activeHost
+ * @param {NodeJS.ProcessEnv} env
+ * @param {string} platform
+ * @returns {{ root: string, valid: boolean, overrideSource: string, overrideError: string }}
+ */
+function resolveSetupPluginRoot(explicitOption, activeHost, env, platform) {
+  /** @type {{ source: string, raw: string } | null} */
+  let override = null;
+  if (typeof env.OCTOPUS_PLUGIN_ROOT === 'string' && env.OCTOPUS_PLUGIN_ROOT.length > 0) {
+    override = {source: 'OCTOPUS_PLUGIN_ROOT', raw: env.OCTOPUS_PLUGIN_ROOT};
+  } else if (typeof explicitOption === 'string' && explicitOption.length > 0) {
+    override = {source: 'pluginRoot', raw: explicitOption};
+  } else if (activeHost === 'codex' && typeof env.CODEX_PLUGIN_ROOT === 'string' && env.CODEX_PLUGIN_ROOT.length > 0) {
+    override = {source: 'CODEX_PLUGIN_ROOT', raw: env.CODEX_PLUGIN_ROOT};
+  } else if (typeof env.CLAUDE_PLUGIN_ROOT === 'string' && env.CLAUDE_PLUGIN_ROOT.length > 0) {
+    override = {source: 'CLAUDE_PLUGIN_ROOT', raw: env.CLAUDE_PLUGIN_ROOT};
+  } else if (typeof env.CODEX_PLUGIN_ROOT === 'string' && env.CODEX_PLUGIN_ROOT.length > 0) {
+    override = {source: 'CODEX_PLUGIN_ROOT', raw: env.CODEX_PLUGIN_ROOT};
+  }
+
+  if (override) {
+    const resolved = canonicalRealpath(override.raw);
+    const valid = Boolean(resolved && isValidPluginRoot(resolved, platform));
+    if (!valid) {
+      return {
+        root: resolved || override.raw,
+        valid: false,
+        overrideSource: override.source,
+        overrideError: `Invalid ${override.source} override (${override.raw}): directory does not exist or is not a valid Octopus plugin root`,
+      };
+    }
+    return {
+      root: resolved,
+      valid: true,
+      overrideSource: override.source,
+      overrideError: '',
+    };
+  }
+
+  const resolved = resolvePluginRoot('', env);
+  const valid = Boolean(resolved && isValidPluginRoot(resolved, platform));
+  return {
+    root: resolved,
+    valid,
+    overrideSource: '',
+    overrideError: '',
+  };
+}
 
 /**
  * Construct an isolated child environment that pins all plugin-root variables
@@ -225,6 +282,7 @@ export function checkHooksReadiness(root, platform = process.platform) {
  *   nodeVersion?: string,
  *   pluginRoot?: string,
  *   apply?: boolean,
+ *   allowEphemeral?: boolean,
  *   check?: boolean,
  *   nonInteractive?: boolean,
  *   includeWellKnown?: boolean,
@@ -235,21 +293,28 @@ export function runSetup(options = {}) {
   const env = options.env || process.env;
   const platform = options.platform || process.platform;
   const apply = Boolean(options.apply);
+  const allowEphemeral = Boolean(options.allowEphemeral);
   const nonInteractive = Boolean(options.nonInteractive);
   const includeWellKnown = options.includeWellKnown ?? false;
   const probeVersion = Boolean(options.probeVersion);
 
   const node = checkNodeVersion(options.nodeVersion);
   const activeHost = env.OCTOPUS_HOST || detectHostRuntime(options.pluginRoot || installedRoot, env);
-  const pluginRoot = resolvePluginRoot(options.pluginRoot || '', env);
-  const pluginRootValid = Boolean(pluginRoot && isValidPluginRoot(pluginRoot, platform));
+  const rootResolution = resolveSetupPluginRoot(options.pluginRoot || '', activeHost, env, platform);
+  const pluginRoot = rootResolution.root;
+  const pluginRootValid = rootResolution.valid;
   const version = pluginRootValid ? readPluginVersion(pluginRoot) : 'unknown';
 
   const stableRoot = env.OCTOPUS_STABLE_PLUGIN_ROOT || childPath(homeDir(env, platform), '.claude-octopus/plugin', platform);
   const stateFile = env.OCTOPUS_INSTALL_STATE_FILE || childPath(homeDir(env, platform), '.claude-octopus/install-state.json', platform);
   const rootValidation = pluginRootValid
     ? validateRootResult(pluginRoot, activeHost, platform)
-    : {ok: false, status: /** @type {'fail'} */ ('fail'), detail: 'plugin root is missing or inaccessible'};
+    : {
+        ok: false,
+        status: /** @type {'fail'} */ ('fail'),
+        detail: rootResolution.overrideError || 'plugin root is missing or inaccessible',
+      };
+  const ephemeralRoot = pluginRootValid && isEphemeralNpxRoot(pluginRoot, env, platform);
 
   const expectedSnapshot = snapshot(
     pluginRootValid
@@ -271,7 +336,7 @@ export function runSetup(options = {}) {
 
   const hosts = detectInstalledHosts({env, platform, includeWellKnown});
   const providers = detectAllProviders({env, platform, includeWellKnown, probeVersion});
-  const hooks = checkHooksReadiness(pluginRoot, platform);
+  const hooks = checkHooksReadiness(pluginRootValid ? pluginRoot : '', platform);
 
   /** @type {{ attempted: boolean, stable_root_updated: boolean, install_state_recorded: boolean, errors: string[], warnings: string[], cleanup_paths?: string[] }} */
   const applied = {
@@ -287,7 +352,15 @@ export function runSetup(options = {}) {
       applied.errors.push(`Node.js ${node.required} is required (found ${node.current})`);
     } else if (!pluginRootValid || !rootValidation.ok) {
       applied.errors.push(`Cannot apply setup: ${rootValidation.detail}`);
+    } else if (ephemeralRoot && !allowEphemeral) {
+      applied.errors.push(
+        `Refusing to --apply from ephemeral npx/npm cache (${pluginRoot}): npm may purge this cache and break the stable plugin link. ` +
+        `Install persistently via \`npm install -g ${PACKAGE_NAME}\` or \`/plugin install octo@nyldn-plugins\`, or pass --allow-ephemeral to override.`,
+      );
     } else {
+      if (ephemeralRoot && allowEphemeral) {
+        applied.warnings.push(`Proceeding with --allow-ephemeral from ephemeral cache root: ${pluginRoot}`);
+      }
       /** @type {string[]} */
       const cleanupPaths = [];
       try {
@@ -380,7 +453,7 @@ export function runSetup(options = {}) {
         ? `Plugin root verified at ${pluginRoot} (v${version})`
         : pluginRootValid
           ? `Plugin root validation failed at ${pluginRoot}: ${rootValidation.detail}`
-          : 'Reinstall Claude Octopus or set OCTOPUS_PLUGIN_ROOT',
+          : rootResolution.overrideError || 'Reinstall Claude Octopus or set OCTOPUS_PLUGIN_ROOT',
     },
     {
       id: 'hooks',
@@ -420,7 +493,11 @@ export function runSetup(options = {}) {
   /** @type {string[]} */
   const nextCommands = [];
   if (!stableReady || !receipt.current) {
-    nextCommands.push('node runtime/setup.mjs --apply');
+    nextCommands.push(
+      ephemeralRoot
+        ? `npm install -g ${PACKAGE_NAME} && octopus install --host auto --apply && octopus setup`
+        : 'node runtime/setup.mjs --apply',
+    );
   }
   if (availableProviders.length === 0) {
     nextCommands.push('/octo:setup');
@@ -516,7 +593,7 @@ export function formatSetupReport(result) {
 }
 
 const HELP_TEXT = [
-  'Usage: node runtime/setup.mjs [--check] [--json] [--non-interactive] [--apply] [--probe] [--help]',
+  'Usage: node runtime/setup.mjs [--check] [--json] [--non-interactive] [--apply] [--allow-ephemeral] [--probe] [--help]',
   '',
   'Deterministic <60-second Claude Octopus onboarding and readiness check.',
   'Read-only by default (zero writes to HOME/TMPDIR unless --apply is passed).',
@@ -524,6 +601,7 @@ const HELP_TEXT = [
   'Options:',
   '  --check            Read-only readiness inspection (default)',
   '  --apply            Link stable plugin root and record install-state receipt',
+  '  --allow-ephemeral  Allow --apply from an ephemeral npx/npm cache directory (not recommended)',
   '  --json             Emit deterministic JSON report',
   '  --non-interactive  Run without interactive prompts',
   '  --probe            Probe detected provider CLI versions',
@@ -540,6 +618,7 @@ export function parseSetupArgs(argv) {
     json: false,
     check: false,
     apply: false,
+    allowEphemeral: false,
     nonInteractive: false,
     probeVersion: false,
     help: false,
@@ -551,6 +630,7 @@ export function parseSetupArgs(argv) {
       case '--json': opts.json = true; break;
       case '--check': opts.check = true; break;
       case '--apply': opts.apply = true; break;
+      case '--allow-ephemeral': opts.allowEphemeral = true; break;
       case '--non-interactive': opts.nonInteractive = true; break;
       case '--probe': opts.probeVersion = true; break;
       case '-h':
@@ -590,6 +670,7 @@ export function runSetupCli(argv = [], env = process.env, io = {}) {
     env,
     platform: io.platform,
     apply: parsed.apply,
+    allowEphemeral: parsed.allowEphemeral,
     check: parsed.check || !parsed.apply,
     nonInteractive: parsed.nonInteractive,
     probeVersion: parsed.probeVersion,

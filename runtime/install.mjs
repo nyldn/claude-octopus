@@ -1,4 +1,5 @@
 // @ts-check
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -11,7 +12,15 @@ import {record, snapshot} from './install-state.mjs';
 export const PACKAGE_NAME = '@nyldn/octopus';
 export const SUPPORTED_HOSTS = Object.freeze(['claude', 'codex', 'cursor', 'factory', 'opencode']);
 export const VALID_HOST_OPTIONS = Object.freeze(['auto', 'all', ...SUPPORTED_HOSTS]);
+export const HOST_REQUIRED_MANIFESTS = Object.freeze({
+  claude: '.claude-plugin/plugin.json',
+  codex: '.codex-plugin/plugin.json',
+  cursor: '.cursor-plugin/plugin.json',
+  factory: 'adapters/factory/.factory-plugin/plugin.json',
+  opencode: 'opencode.json',
+});
 export const STARTER_HOOK_FREE_MANIFEST_REL = 'config/starter-hook-free-manifest.json';
+export const STARTER_SUPPORT_DIRS = Object.freeze(['scripts', 'runtime', 'config']);
 export const STARTER_LINK_DIRS = Object.freeze(['commands', 'skills', 'scripts', 'runtime', 'config']);
 
 /**
@@ -217,6 +226,70 @@ export function detectInstalledHosts(env = process.env, platform = process.platf
   return detected;
 }
 
+/**
+ * Validate a plugin root for a specific target host, verifying both
+ * `validateRootResult(root, host, platform)` and the host's required
+ * manifest/adapter file.
+ *
+ * @param {string} root
+ * @param {SupportedHost} host
+ * @param {string} platform
+ * @returns {{ host: SupportedHost, ok: boolean, manifest: string, detail: string }}
+ */
+export function validateHostTarget(root, host, platform = process.platform) {
+  const manifestRel = HOST_REQUIRED_MANIFESTS[host];
+  const realRoot = canonicalRealpath(root);
+  if (!realRoot) {
+    return {
+      host,
+      ok: false,
+      manifest: manifestRel,
+      detail: 'plugin root is missing or inaccessible',
+    };
+  }
+  const rootResult = validateRootResult(realRoot, host, platform);
+  if (!rootResult.ok) {
+    return {
+      host,
+      ok: false,
+      manifest: manifestRel,
+      detail: rootResult.detail,
+    };
+  }
+  if (!contained(realRoot, manifestRel, 'file')) {
+    return {
+      host,
+      ok: false,
+      manifest: manifestRel,
+      detail: `required host manifest ${manifestRel} is missing, unreadable, or outside the plugin root`,
+    };
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path.join(realRoot, manifestRel), 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {
+        host,
+        ok: false,
+        manifest: manifestRel,
+        detail: `required host manifest ${manifestRel} must be a JSON object`,
+      };
+    }
+  } catch {
+    return {
+      host,
+      ok: false,
+      manifest: manifestRel,
+      detail: `required host manifest ${manifestRel} is not valid JSON`,
+    };
+  }
+  return {
+    host,
+    ok: true,
+    manifest: manifestRel,
+    detail: rootResult.detail,
+  };
+}
+
 /** @param {string} root */
 function readStarterHookFreeManifest(root) {
   const realRoot = canonicalRealpath(root) || root;
@@ -227,8 +300,10 @@ function readStarterHookFreeManifest(root) {
       exists: fs.existsSync(manifestPath),
       valid: false,
       command_count: 0,
+      skill_count: 0,
       hooks_count: -1,
       commands: [],
+      skills: [],
     };
   }
   try {
@@ -239,12 +314,17 @@ function readStarterHookFreeManifest(root) {
         exists: true,
         valid: false,
         command_count: 0,
+        skill_count: 0,
         hooks_count: -1,
         commands: [],
+        skills: [],
       };
     }
     const commands = Array.isArray(parsed.commands)
       ? parsed.commands.filter(c => typeof c === 'string' && c.trim().length > 0)
+      : [];
+    const skills = Array.isArray(parsed.skills)
+      ? parsed.skills.filter(s => typeof s === 'string' && s.trim().length > 0)
       : [];
     const hooksObj = parsed.hooks && typeof parsed.hooks === 'object' && !Array.isArray(parsed.hooks)
       ? parsed.hooks
@@ -253,10 +333,12 @@ function readStarterHookFreeManifest(root) {
     return {
       path: STARTER_HOOK_FREE_MANIFEST_REL,
       exists: true,
-      valid: Boolean(hooksObj && hooksCount === 0 && commands.length > 0),
+      valid: Boolean(hooksObj && hooksCount === 0 && commands.length > 0 && skills.length > 0),
       command_count: commands.length,
+      skill_count: skills.length,
       hooks_count: hooksCount,
       commands,
+      skills,
     };
   } catch {
     return {
@@ -264,73 +346,387 @@ function readStarterHookFreeManifest(root) {
       exists: true,
       valid: false,
       command_count: 0,
+      skill_count: 0,
       hooks_count: -1,
       commands: [],
+      skills: [],
     };
   }
 }
 
 /**
- * Materialize a self-contained hook-free starter plugin directory at `starterDir`
- * with `.claude-plugin/plugin.json` copied from `config/starter-hook-free-manifest.json`
- * (`"hooks": {}`) and symlinks/junctions to `commands/`, `skills/`, `scripts/`,
- * `runtime/`, and `config/` (explicitly excluding `hooks/`).
+ * Normalize a manifest asset path (e.g. `./commands/setup.md`) and verify it
+ * stays strictly one level under `expectedDir` with no path traversal.
  *
- * @param {string} pluginRoot
- * @param {string} starterDir
- * @param {string} platform
+ * @param {string} rawRef
+ * @param {'commands' | 'skills'} expectedDir
+ * @returns {string}
  */
-function materializeHookFreeStarter(pluginRoot, starterDir, platform) {
-  const realRoot = canonicalRealpath(pluginRoot) || pluginRoot;
-  const manifestInfo = readStarterHookFreeManifest(realRoot);
+function normalizeStarterAssetRel(rawRef, expectedDir) {
+  if (typeof rawRef !== 'string') return '';
+  const trimmed = rawRef.trim().replace(/^\.\//, '').replace(/\/+$/, '');
+  if (!trimmed || /[\x00-\x1f\x7f\\:]/.test(trimmed) || path.isAbsolute(trimmed)) return '';
+  const parts = trimmed.split('/');
+  if (parts.length !== 2 || parts[0] !== expectedDir || !parts[1] || parts[1] === '.' || parts[1] === '..') {
+    return '';
+  }
+  if (expectedDir === 'commands' && !parts[1].endsWith('.md')) return '';
+  return `${expectedDir}/${parts[1]}`;
+}
+
+/**
+ * Prevalidate all source assets required to materialize the hook-free starter
+ * directory before creating any staging directory or mutating disk state.
+ *
+ * @param {string} realRoot
+ * @param {ReturnType<typeof readStarterHookFreeManifest>} manifestInfo
+ */
+function validateStarterSources(realRoot, manifestInfo) {
+  /** @type {string[]} */
+  const errors = [];
+  /** @type {string[]} */
+  const commandRels = [];
+  /** @type {string[]} */
+  const skillRels = [];
+  const seenCommands = new Set();
+  const seenSkills = new Set();
+
   if (!manifestInfo.valid) {
-    throw Error(`Starter hook-free manifest at ${STARTER_HOOK_FREE_MANIFEST_REL} is missing or invalid`);
+    errors.push(`${STARTER_HOOK_FREE_MANIFEST_REL} is missing or invalid (must be valid JSON with "hooks": {}, non-empty "commands", and non-empty "skills")`);
+    return {ok: false, errors, commandRels, skillRels};
   }
 
+  for (const rawCmd of manifestInfo.commands) {
+    const rel = normalizeStarterAssetRel(rawCmd, 'commands');
+    if (!rel) {
+      errors.push(`Invalid starter command path in manifest: ${rawCmd}`);
+      continue;
+    }
+    if (!contained(realRoot, rel, 'file')) {
+      errors.push(`Missing or uncontained starter command file: ${rel}`);
+      continue;
+    }
+    if (!seenCommands.has(rel)) {
+      seenCommands.add(rel);
+      commandRels.push(rel);
+    }
+  }
+
+  for (const rawSkill of manifestInfo.skills) {
+    const rel = normalizeStarterAssetRel(rawSkill, 'skills');
+    if (!rel) {
+      errors.push(`Invalid starter skill path in manifest: ${rawSkill}`);
+      continue;
+    }
+    if (!contained(realRoot, rel, 'directory') || !contained(realRoot, `${rel}/SKILL.md`, 'file')) {
+      errors.push(`Missing or uncontained starter skill directory: ${rel}`);
+      continue;
+    }
+    if (!seenSkills.has(rel)) {
+      seenSkills.add(rel);
+      skillRels.push(rel);
+    }
+  }
+
+  for (const dirName of STARTER_SUPPORT_DIRS) {
+    if (!contained(realRoot, dirName, 'directory')) {
+      errors.push(`Missing or uncontained starter support directory: ${dirName}/`);
+    }
+  }
+
+  return {
+    ok: errors.length === 0 && commandRels.length > 0 && skillRels.length > 0,
+    errors,
+    commandRels,
+    skillRels,
+  };
+}
+
+/**
+ * Prevalidate the destination `starterDir` for unowned or conflicting entries
+ * before writing anything to disk.
+ *
+ * @param {string} starterDir
+ * @param {string[]} commandRels
+ * @param {string[]} skillRels
+ * @param {string} platform
+ */
+function checkStarterDestinationConflicts(starterDir, commandRels, skillRels, platform) {
+  /** @type {string[]} */
+  const errors = [];
   const starterStat = fs.lstatSync(starterDir, {throwIfNoEntry: false});
-  if (starterStat && !starterStat.isDirectory()) {
-    throw Error(`Refusing to overwrite non-directory entry at ${starterDir}`);
+  if (!starterStat) return {ok: true, errors};
+  if (!starterStat.isDirectory()) {
+    errors.push(`Refusing to overwrite non-directory entry at ${starterDir}`);
+    return {ok: false, errors};
   }
 
   const hooksEntry = path.join(starterDir, 'hooks');
   if (fs.lstatSync(hooksEntry, {throwIfNoEntry: false})) {
-    throw Error(`Refusing to materialize hook-free starter: unexpected hooks entry exists at ${hooksEntry}`);
+    errors.push(`Refusing to materialize hook-free starter: unexpected hooks entry exists at ${hooksEntry}`);
   }
 
-  const pluginMetaDir = path.join(starterDir, '.claude-plugin');
-  fs.mkdirSync(pluginMetaDir, {recursive: true});
+  const allowedTopLevel = new Set(['.claude-plugin', 'commands', 'skills', ...STARTER_SUPPORT_DIRS]);
+  const allowedCommandNames = new Set(commandRels.map(rel => path.posix.basename(rel)));
+  const allowedSkillNames = new Set(skillRels.map(rel => path.posix.basename(rel)));
 
-  const manifestSrc = path.join(realRoot, STARTER_HOOK_FREE_MANIFEST_REL);
-  const manifestDst = path.join(pluginMetaDir, 'plugin.json');
-  const existingManifest = fs.lstatSync(manifestDst, {throwIfNoEntry: false});
-  if (existingManifest && existingManifest.isSymbolicLink()) {
-    fs.unlinkSync(manifestDst);
-  }
-  fs.copyFileSync(manifestSrc, manifestDst);
-
-  for (const dirName of STARTER_LINK_DIRS) {
-    const srcDir = path.join(realRoot, dirName);
-    if (!dirExists(srcDir)) continue;
-    const realSrc = canonicalRealpath(srcDir) || srcDir;
-    const dstDir = path.join(starterDir, dirName);
-    const existing = fs.lstatSync(dstDir, {throwIfNoEntry: false});
-    if (existing) {
-      if (!existing.isSymbolicLink()) {
-        throw Error(`Refusing to overwrite non-symlink entry at ${dstDir}`);
-      }
-      if (canonicalRealpath(dstDir) === realSrc) continue;
-      try { fs.unlinkSync(dstDir); } catch { fs.rmdirSync(dstDir); }
+  for (const name of fs.readdirSync(starterDir)) {
+    if (name === 'hooks') continue;
+    const entryPath = path.join(starterDir, name);
+    if (!allowedTopLevel.has(name)) {
+      errors.push(`Refusing to overwrite unexpected entry at ${entryPath}`);
+      continue;
     }
-    linkDirectory(realSrc, dstDir, platform);
+    const stat = fs.lstatSync(entryPath);
+    if (name === '.claude-plugin') {
+      if (!stat.isDirectory()) {
+        errors.push(`Refusing to overwrite non-directory entry at ${entryPath}`);
+        continue;
+      }
+      for (const metaChild of fs.readdirSync(entryPath)) {
+        const metaPath = path.join(entryPath, metaChild);
+        const metaStat = fs.lstatSync(metaPath);
+        if (metaChild !== 'plugin.json' || (!metaStat.isFile() && !metaStat.isSymbolicLink())) {
+          errors.push(`Refusing to overwrite unexpected entry at ${metaPath}`);
+        }
+      }
+    } else if (STARTER_SUPPORT_DIRS.includes(name)) {
+      if (!stat.isSymbolicLink()) {
+        errors.push(`Refusing to overwrite non-symlink entry at ${entryPath}`);
+      }
+    } else if (name === 'commands') {
+      if (stat.isSymbolicLink()) continue;
+      if (!stat.isDirectory()) {
+        errors.push(`Refusing to overwrite non-directory entry at ${entryPath}`);
+        continue;
+      }
+      for (const cmdName of fs.readdirSync(entryPath)) {
+        const cmdPath = path.join(entryPath, cmdName);
+        const cmdStat = fs.lstatSync(cmdPath);
+        const isManagedWinFile = isWindows(platform) && cmdStat.isFile() && allowedCommandNames.has(cmdName);
+        if (!cmdStat.isSymbolicLink() && !isManagedWinFile) {
+          errors.push(`Refusing to overwrite unowned entry at ${cmdPath}`);
+        } else if (!allowedCommandNames.has(cmdName)) {
+          errors.push(`Refusing to overwrite unowned entry at ${cmdPath}`);
+        }
+      }
+    } else if (name === 'skills') {
+      if (stat.isSymbolicLink()) continue;
+      if (!stat.isDirectory()) {
+        errors.push(`Refusing to overwrite non-directory entry at ${entryPath}`);
+        continue;
+      }
+      for (const skillName of fs.readdirSync(entryPath)) {
+        const skillPath = path.join(entryPath, skillName);
+        const skillStat = fs.lstatSync(skillPath);
+        if (!skillStat.isSymbolicLink() || !allowedSkillNames.has(skillName)) {
+          errors.push(`Refusing to overwrite unowned entry at ${skillPath}`);
+        }
+      }
+    }
   }
 
-  const written = JSON.parse(fs.readFileSync(manifestDst, 'utf8'));
-  if (!written || typeof written !== 'object' || !written.hooks || typeof written.hooks !== 'object' ||
-      Array.isArray(written.hooks) || Object.keys(written.hooks).length !== 0) {
-    throw Error(`Materialized starter manifest at ${manifestDst} does not declare "hooks": {}`);
+  return {ok: errors.length === 0, errors};
+}
+
+/** @param {unknown} error @returns {string | undefined} */
+function fsErrorCode(error) {
+  return error && typeof error === 'object' && 'code' in error
+    ? /** @type {{ code?: string }} */ (error).code
+    : undefined;
+}
+
+/**
+ * Link a single starter command file into the staging directory.
+ * Uses a symlink everywhere; on Windows without Developer Mode privileges,
+ * falls back to a hard link and finally a file copy.
+ *
+ * @param {string} realSrc
+ * @param {string} dst
+ * @param {string} platform
+ */
+function linkStarterFile(realSrc, dst, platform) {
+  try {
+    fs.symlinkSync(realSrc, dst, 'file');
+    return;
+  } catch (error) {
+    const code = fsErrorCode(error);
+    if (!isWindows(platform) || !['EPERM', 'EACCES', 'ENOTSUP', 'ENOSYS'].includes(code || '')) {
+      throw error;
+    }
   }
-  if (fs.lstatSync(hooksEntry, {throwIfNoEntry: false})) {
-    throw Error(`Hook-free starter directory unexpectedly contains hooks/: ${hooksEntry}`);
+  try {
+    fs.linkSync(realSrc, dst);
+  } catch (error) {
+    const code = fsErrorCode(error);
+    if (!['EXDEV', 'EPERM', 'EACCES', 'ENOTSUP', 'ENOSYS'].includes(code || '')) {
+      throw error;
+    }
+    fs.copyFileSync(realSrc, dst);
+  }
+}
+
+/**
+ * Atomically materialize a lean, self-contained hook-free starter plugin
+ * directory at `starterDir`:
+ *   - Prevalidates all required source assets and destination conflicts BEFORE
+ *     writing anything.
+ *   - Builds the complete starter inside a sibling temporary staging directory
+ *     (`.starter-hook-free.staging-<pid>-<rand>`), linking ONLY the listed core
+ *     command files into `commands/` and ONLY the listed starter skills into
+ *     `skills/`, plus `scripts/`, `runtime/`, `config/`, and
+ *     `.claude-plugin/plugin.json` copied from `config/starter-hook-free-manifest.json`
+ *     (zero `hooks/`).
+ *   - Validates the staged directory, then atomically swaps it into place,
+ *     retaining/restoring any previous starter on swap failure.
+ *
+ * @param {string} pluginRoot
+ * @param {string} starterDir
+ * @param {string} platform
+ * @param {string[]} [cleanupPaths]
+ */
+function materializeHookFreeStarter(pluginRoot, starterDir, platform, cleanupPaths = []) {
+  const realRoot = canonicalRealpath(pluginRoot) || pluginRoot;
+  const manifestInfo = readStarterHookFreeManifest(realRoot);
+  const sourceCheck = validateStarterSources(realRoot, manifestInfo);
+  if (!sourceCheck.ok) {
+    throw Error(`Cannot materialize hook-free starter: ${sourceCheck.errors.join('; ')}`);
+  }
+
+  const destCheck = checkStarterDestinationConflicts(starterDir, sourceCheck.commandRels, sourceCheck.skillRels, platform);
+  if (!destCheck.ok) {
+    throw Error(destCheck.errors.join('; '));
+  }
+
+  const parentDir = path.dirname(starterDir);
+  fs.mkdirSync(parentDir, {recursive: true, mode: 0o700});
+  const realParent = canonicalRealpath(parentDir) || parentDir;
+  const targetStarterDir = path.join(realParent, path.basename(starterDir));
+
+  const rand = crypto.randomBytes(6).toString('hex');
+  const stagingDir = path.join(realParent, `.starter-hook-free.staging-${process.pid}-${rand}`);
+  fs.mkdirSync(stagingDir, {mode: 0o700});
+
+  let stagingMoved = false;
+  let backupDir = '';
+  let backupMoved = false;
+
+  try {
+    const pluginMetaDir = path.join(stagingDir, '.claude-plugin');
+    fs.mkdirSync(pluginMetaDir, {recursive: true});
+    const manifestSrc = path.join(realRoot, STARTER_HOOK_FREE_MANIFEST_REL);
+    const manifestDst = path.join(pluginMetaDir, 'plugin.json');
+    fs.copyFileSync(manifestSrc, manifestDst);
+
+    const stagedCommandsDir = path.join(stagingDir, 'commands');
+    fs.mkdirSync(stagedCommandsDir, {recursive: true});
+    for (const cmdRel of sourceCheck.commandRels) {
+      const realSrc = canonicalRealpath(path.join(realRoot, cmdRel));
+      if (!realSrc) throw Error(`Starter command file disappeared during staging: ${cmdRel}`);
+      linkStarterFile(realSrc, path.join(stagedCommandsDir, path.posix.basename(cmdRel)), platform);
+    }
+
+    const stagedSkillsDir = path.join(stagingDir, 'skills');
+    fs.mkdirSync(stagedSkillsDir, {recursive: true});
+    for (const skillRel of sourceCheck.skillRels) {
+      const realSrc = canonicalRealpath(path.join(realRoot, skillRel));
+      if (!realSrc) throw Error(`Starter skill directory disappeared during staging: ${skillRel}`);
+      linkDirectory(realSrc, path.join(stagedSkillsDir, path.posix.basename(skillRel)), platform);
+    }
+
+    for (const dirName of STARTER_SUPPORT_DIRS) {
+      const realSrc = canonicalRealpath(path.join(realRoot, dirName));
+      if (!realSrc) throw Error(`Starter support directory disappeared during staging: ${dirName}`);
+      linkDirectory(realSrc, path.join(stagingDir, dirName), platform);
+    }
+
+    // Validate the complete staged starter before swapping into place.
+    const written = JSON.parse(fs.readFileSync(manifestDst, 'utf8'));
+    if (!written || typeof written !== 'object' || !written.hooks || typeof written.hooks !== 'object' ||
+        Array.isArray(written.hooks) || Object.keys(written.hooks).length !== 0) {
+      throw Error(`Staged starter manifest at ${manifestDst} does not declare "hooks": {}`);
+    }
+    const stagedHooks = path.join(stagingDir, 'hooks');
+    if (fs.lstatSync(stagedHooks, {throwIfNoEntry: false})) {
+      throw Error(`Staged hook-free starter unexpectedly contains hooks/: ${stagedHooks}`);
+    }
+    const stagedCmdEntries = fs.readdirSync(stagedCommandsDir);
+    if (stagedCmdEntries.length !== sourceCheck.commandRels.length) {
+      throw Error(`Staged commands/ count mismatch: expected ${sourceCheck.commandRels.length}, found ${stagedCmdEntries.length}`);
+    }
+    for (const cmdRel of sourceCheck.commandRels) {
+      if (!fs.statSync(path.join(stagedCommandsDir, path.posix.basename(cmdRel))).isFile()) {
+        throw Error(`Staged starter command is not readable: ${cmdRel}`);
+      }
+    }
+    const stagedSkillEntries = fs.readdirSync(stagedSkillsDir);
+    if (stagedSkillEntries.length !== sourceCheck.skillRels.length) {
+      throw Error(`Staged skills/ count mismatch: expected ${sourceCheck.skillRels.length}, found ${stagedSkillEntries.length}`);
+    }
+    for (const skillRel of sourceCheck.skillRels) {
+      const skillName = path.posix.basename(skillRel);
+      if (!fs.statSync(path.join(stagedSkillsDir, skillName, 'SKILL.md')).isFile()) {
+        throw Error(`Staged starter skill is missing SKILL.md: ${skillRel}`);
+      }
+    }
+    for (const dirName of STARTER_SUPPORT_DIRS) {
+      if (canonicalRealpath(path.join(stagingDir, dirName)) !== canonicalRealpath(path.join(realRoot, dirName))) {
+        throw Error(`Staged starter support directory does not resolve to source: ${dirName}`);
+      }
+    }
+
+    // Re-check destination conflicts right before swapping.
+    const finalDestCheck = checkStarterDestinationConflicts(targetStarterDir, sourceCheck.commandRels, sourceCheck.skillRels, platform);
+    if (!finalDestCheck.ok) {
+      throw Error(finalDestCheck.errors.join('; '));
+    }
+
+    const existingTarget = fs.lstatSync(targetStarterDir, {throwIfNoEntry: false});
+    if (!existingTarget) {
+      fs.renameSync(stagingDir, targetStarterDir);
+      stagingMoved = true;
+    } else {
+      backupDir = path.join(realParent, `.starter-hook-free.backup-${process.pid}-${crypto.randomBytes(6).toString('hex')}`);
+      fs.renameSync(targetStarterDir, backupDir);
+      backupMoved = true;
+      try {
+        fs.renameSync(stagingDir, targetStarterDir);
+        stagingMoved = true;
+      } catch (swapError) {
+        try {
+          if (!fs.lstatSync(targetStarterDir, {throwIfNoEntry: false})) {
+            fs.renameSync(backupDir, targetStarterDir);
+            backupMoved = false;
+          }
+        } catch (restoreError) {
+          throw Object.assign(
+            Error(`Failed to swap hook-free starter and restore previous copy (backup retained at ${backupDir}): ${restoreError instanceof Error ? restoreError.message : String(restoreError)}`, {cause: swapError}),
+            {recoveryPath: backupDir},
+          );
+        }
+        throw swapError;
+      }
+      try {
+        fs.rmSync(backupDir, {recursive: true, force: true});
+        backupMoved = false;
+      } catch {
+        cleanupPaths.push(backupDir);
+      }
+    }
+  } finally {
+    if (!stagingMoved) {
+      try { fs.rmSync(stagingDir, {recursive: true, force: true}); }
+      catch { cleanupPaths.push(stagingDir); }
+    }
+    if (backupMoved && !stagingMoved) {
+      try {
+        if (!fs.lstatSync(targetStarterDir, {throwIfNoEntry: false})) {
+          fs.renameSync(backupDir, targetStarterDir);
+        }
+      } catch {
+        cleanupPaths.push(backupDir);
+      }
+    }
   }
 }
 
@@ -518,17 +914,40 @@ export function runInstall(options = {}) {
   }
 
   const starterManifest = hookFree ? readStarterHookFreeManifest(pluginRoot) : null;
+  const starterSourceCheck = hookFree && starterManifest
+    ? validateStarterSources(pluginRoot, starterManifest)
+    : null;
+  const starterDestCheck = hookFree && starterSourceCheck?.ok
+    ? checkStarterDestinationConflicts(starterDir, starterSourceCheck.commandRels, starterSourceCheck.skillRels, platform)
+    : null;
   const ephemeralRoot = isEphemeralNpxRoot(pluginRoot, env, platform);
   if (ephemeralRoot && mode === 'dry-run') {
     warnings.push(
       `Plugin root (${pluginRoot}) is inside an ephemeral npx/npm cache. ` +
-      `Install persistently via \`npm i -g ${PACKAGE_NAME}\` or \`/plugin install octo@nyldn-plugins\` before running --apply (or pass --allow-ephemeral).`,
+      `Install persistently via \`npm install -g ${PACKAGE_NAME}\` or \`/plugin install octo@nyldn-plugins\` before running --apply (or pass --allow-ephemeral).`,
     );
   }
+  if (mode === 'dry-run' && hookFree && starterDestCheck && !starterDestCheck.ok) {
+    for (const conflict of starterDestCheck.errors) warnings.push(conflict);
+  }
 
-  const primaryHost = selectedHosts[0] || 'claude';
-  const validationHost = primaryHost === 'codex' ? 'codex' : 'claude';
-  const statusBefore = stableStatus(pluginRoot, stableRoot, validationHost, platform);
+  // Validate EVERY selected host before any mutation.
+  const hostValidations = selectedHosts.map(host => validateHostTarget(pluginRoot, host, platform));
+  const failedHostValidations = hostValidations.filter(v => !v.ok);
+  const allHostsValid = failedHostValidations.length === 0;
+
+  let statusBefore = 'invalid-target';
+  if (allHostsValid) {
+    const primaryHost = selectedHosts[0] || 'claude';
+    statusBefore = stableStatus(pluginRoot, stableRoot, primaryHost === 'codex' ? 'codex' : 'claude', platform);
+    for (const host of selectedHosts) {
+      const hostStatus = stableStatus(pluginRoot, stableRoot, host === 'codex' ? 'codex' : 'claude', platform);
+      if (hostStatus.startsWith('invalid') || hostStatus === 'inaccessible') {
+        statusBefore = hostStatus;
+        break;
+      }
+    }
+  }
   let statusAfter = statusBefore;
   let applied = false;
   let starterMaterialized = false;
@@ -539,19 +958,31 @@ export function runInstall(options = {}) {
   /** @type {string | undefined} */
   let errorDetail;
   /** @type {'ready' | 'applied' | 'blocked' | 'failed'} */
-  let result = statusBefore.startsWith('invalid') || statusBefore === 'inaccessible' ? 'blocked' : 'ready';
+  let result = !allHostsValid || statusBefore.startsWith('invalid') || statusBefore === 'inaccessible'
+    ? 'blocked'
+    : 'ready';
   let exitCode = result === 'blocked' ? 1 : 0;
 
-  if (hookFree && (!starterManifest || !starterManifest.valid)) {
+  if (!allHostsValid) {
     result = 'blocked';
     exitCode = 1;
-    errorDetail = `Cannot use --hook-free: ${STARTER_HOOK_FREE_MANIFEST_REL} is missing or invalid (must be valid JSON with "hooks": {} and non-empty "commands").`;
+    errorDetail = `Plugin root failed validation for selected host(s): ${failedHostValidations.map(v => `${v.host} (${v.detail})`).join('; ')}`;
+  } else if (hookFree && (!starterManifest || !starterManifest.valid || !starterSourceCheck?.ok)) {
+    result = 'blocked';
+    exitCode = 1;
+    errorDetail = starterSourceCheck && starterSourceCheck.errors.length > 0
+      ? `Cannot use --hook-free: ${starterSourceCheck.errors.join('; ')}`
+      : `Cannot use --hook-free: ${STARTER_HOOK_FREE_MANIFEST_REL} is missing or invalid (must be valid JSON with "hooks": {}, non-empty "commands", and non-empty "skills").`;
   } else if (mode === 'apply' && ephemeralRoot && !allowEphemeral) {
     result = 'blocked';
     exitCode = 1;
     errorDetail =
       `Refusing to --apply from ephemeral npx/npm cache (${pluginRoot}): npm may purge this cache and break the stable plugin link. ` +
       `Install persistently via \`npm i -g ${PACKAGE_NAME}\` or \`/plugin install octo@nyldn-plugins\`, or pass --allow-ephemeral to override.`;
+  } else if (mode === 'apply' && hookFree && starterDestCheck && !starterDestCheck.ok) {
+    result = 'blocked';
+    exitCode = 1;
+    errorDetail = `Cannot materialize hook-free starter: ${starterDestCheck.errors.join('; ')}`;
   } else if (mode === 'apply') {
     if (ephemeralRoot && allowEphemeral) {
       warnings.push(`Proceeding with --allow-ephemeral from ephemeral cache root: ${pluginRoot}`);
@@ -562,22 +993,34 @@ export function runInstall(options = {}) {
     } else {
       try {
         ensureStablePluginRoot(pluginRoot, stableRoot, platform, cleanupPaths);
-        statusAfter = stableStatus(pluginRoot, stableRoot, validationHost, platform);
+        const primaryHost = selectedHosts[0] || 'claude';
+        statusAfter = stableStatus(pluginRoot, stableRoot, primaryHost === 'codex' ? 'codex' : 'claude', platform);
+        for (const host of selectedHosts) {
+          const hostStatus = stableStatus(pluginRoot, stableRoot, host === 'codex' ? 'codex' : 'claude', platform);
+          if (!['ok', 'shim'].includes(hostStatus)) {
+            statusAfter = hostStatus;
+            break;
+          }
+        }
         const repairedRoot = statusAfter === 'ok' ? stableRoot : pluginRoot;
-        const postValidation = ['ok', 'shim'].includes(statusAfter)
-          ? validateRootResult(repairedRoot, validationHost, platform)
-          : {ok: false, status: /** @type {'fail'} */ ('fail'), detail: `stable root status is ${statusAfter}`};
-        if (!['ok', 'shim'].includes(statusAfter) || !postValidation.ok) {
+        const postHostValidations = ['ok', 'shim'].includes(statusAfter)
+          ? selectedHosts.map(host => validateHostTarget(repairedRoot, host, platform))
+          : [];
+        const failedPostValidations = postHostValidations.filter(v => !v.ok);
+        if (!['ok', 'shim'].includes(statusAfter) || failedPostValidations.length > 0) {
           result = 'failed';
-          errorDetail = `Stable plugin root verification failed after apply (${postValidation.detail}).`;
+          errorDetail = failedPostValidations.length > 0
+            ? `Stable plugin root verification failed after apply for host(s): ${failedPostValidations.map(v => `${v.host} (${v.detail})`).join('; ')}`
+            : `Stable plugin root verification failed after apply (stable root status is ${statusAfter}).`;
           exitCode = 1;
         } else {
           const verifiedRoot = canonicalRealpath(repairedRoot) || pluginRoot;
           if (hookFree) {
-            materializeHookFreeStarter(verifiedRoot, starterDir, platform);
+            materializeHookFreeStarter(verifiedRoot, starterDir, platform, cleanupPaths);
             starterMaterialized = true;
           }
-          for (const host of selectedHosts) {
+          const validatedHosts = postHostValidations.filter(v => v.ok).map(v => v.host);
+          for (const host of validatedHosts) {
             /** @type {NodeJS.ProcessEnv} */
             const hostEnv = {
               ...env,
@@ -631,15 +1074,21 @@ export function runInstall(options = {}) {
     }),
   );
 
+  const applyFlags = `--host ${requestedHost}${hookFree ? ' --hook-free' : ''} --apply`;
   const nextSteps = mode === 'apply'
     ? [
         'Run `octopus doctor installation` to verify the stable plugin root and install-state receipt.',
         'Run `/octo:setup` inside your host session to detect available AI providers.',
       ]
-    : [
-        `Re-run with --apply (e.g. \`npx ${PACKAGE_NAME} install --host ${requestedHost}${hookFree ? ' --hook-free' : ''} --apply\`) to create/repair the stable plugin root and record install state.`,
-        'Follow the host-specific commands above to enable Octopus in your AI coding host.',
-      ];
+    : ephemeralRoot
+      ? [
+          `Install persistently and apply: \`npm install -g ${PACKAGE_NAME} && octopus install ${applyFlags} && octopus setup\``,
+          'Follow the host-specific commands above to enable Octopus in your AI coding host.',
+        ]
+      : [
+          `Apply from this persistent checkout: \`octopus install ${applyFlags} && octopus setup\` (or install globally first: \`npm install -g ${PACKAGE_NAME} && octopus install ${applyFlags} && octopus setup\`).`,
+          'Follow the host-specific commands above to enable Octopus in your AI coding host.',
+        ];
 
   return {
     schema: 1,
@@ -649,6 +1098,7 @@ export function runInstall(options = {}) {
     requested_host: requestedHost,
     detected_hosts: detectedHosts,
     selected_hosts: selectedHosts,
+    host_validations: hostValidations,
     hook_free: hookFree,
     starter_manifest: starterManifest,
     starter_dir: hookFree ? starterDir : null,

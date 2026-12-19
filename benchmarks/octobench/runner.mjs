@@ -21,6 +21,8 @@ import { fileURLToPath } from 'node:url';
 
 export const RUNNER_VERSION = '1.0.0';
 export const EXPECTED_TASK_COUNT = 24;
+export const ALLOWED_PROVENANCE_MODES = Object.freeze(['deterministic-stub', 'self-reported-live']);
+const STUB_INPUT_MODES = new Set(['deterministic-stub', 'deterministic-stub-baseline']);
 const DEFAULT_CORPUS_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'corpus.json');
 
 const CATEGORY_LABELS = Object.freeze({
@@ -376,7 +378,7 @@ export function runStubBenchmark(corpusPath = DEFAULT_CORPUS_PATH) {
         schema_version: 'octobench/results-v1',
         runner_version: RUNNER_VERSION,
         provenance: {
-            mode: 'deterministic-stub-baseline',
+            mode: 'deterministic-stub',
             live_api_calls: false,
             reproducible: true,
             corpus_sha256: sha256,
@@ -535,26 +537,46 @@ export function rescoreResults(inputResults, corpusPath = DEFAULT_CORPUS_PATH) {
             || (origSummary.confirmed_rate !== undefined && floatDiff(origSummary.confirmed_rate, summary.confirmed_rate))
             || (origSummary.mean_agreement_ratio !== undefined && floatDiff(origSummary.mean_agreement_ratio, summary.mean_agreement_ratio))
             || (origSummary.mean_consensus_score !== undefined && floatDiff(origSummary.mean_consensus_score, summary.mean_consensus_score));
-        if (!summaryDrift && Array.isArray(origSummary.categories)) {
-            const origCatById = new Map(origSummary.categories.map((/** @type {any} */ c) => [c?.id, c]));
-            for (const cat of summary.categories) {
-                const oc = origCatById.get(cat.id);
-                if (!oc
-                    || floatDiff(oc.single_model_score, cat.single_model_score)
-                    || floatDiff(oc.multi_model_score, cat.multi_model_score)
-                    || floatDiff(oc.delta, cat.delta)) {
-                    summaryDrift = true;
-                    break;
+        if (!summaryDrift) {
+            if (!Array.isArray(origSummary.categories) || origSummary.categories.length !== summary.categories.length) {
+                summaryDrift = true;
+            } else {
+                const origCatById = new Map();
+                for (const c of origSummary.categories) {
+                    if (!c || typeof c !== 'object' || typeof c.id !== 'string' || origCatById.has(c.id)) {
+                        summaryDrift = true;
+                        break;
+                    }
+                    origCatById.set(c.id, c);
+                }
+                if (!summaryDrift) {
+                    for (const cat of summary.categories) {
+                        const oc = origCatById.get(cat.id);
+                        if (!oc
+                            || intDiff(oc.tasks, cat.tasks)
+                            || intDiff(oc.single_pass_count, cat.single_pass_count)
+                            || intDiff(oc.multi_pass_count, cat.multi_pass_count)
+                            || floatDiff(oc.single_model_score, cat.single_model_score)
+                            || floatDiff(oc.multi_model_score, cat.multi_model_score)
+                            || floatDiff(oc.delta, cat.delta)) {
+                            summaryDrift = true;
+                            break;
+                        }
+                    }
                 }
             }
         }
     }
 
-    // Never forward external live_api_calls=true as verified live on --rescore.
+    // Restrict provenance.mode strictly to allowlisted values ('deterministic-stub' | 'self-reported-live').
+    // Never forward arbitrary mode strings (e.g. 'live') or live_api_calls=true on --rescore.
+    const rawMode = typeof inputResults.provenance.mode === 'string'
+        ? inputResults.provenance.mode.trim()
+        : '';
+    const isStubMode = rawMode === '' || STUB_INPUT_MODES.has(rawMode);
     const claimedLive = inputResults.provenance.live_api_calls === true
         || inputResults.provenance.claimed_live_api_calls === true
-        || inputResults.provenance.mode === 'live-evaluation'
-        || inputResults.provenance.mode === 'self-reported-live';
+        || !isStubMode;
 
     const provenance = claimedLive
         ? {
@@ -569,7 +591,7 @@ export function rescoreResults(inputResults, corpusPath = DEFAULT_CORPUS_PATH) {
         }
         : {
             ...inputResults.provenance,
-            mode: inputResults.provenance.mode || 'deterministic-stub-baseline',
+            mode: 'deterministic-stub',
             live_api_calls: false,
             verified_live: false,
             rescored: true,
@@ -594,11 +616,12 @@ export function rescoreResults(inputResults, corpusPath = DEFAULT_CORPUS_PATH) {
  */
 export function renderHeroSvg(results) {
     const summary = results.summary;
+    const rawMode = typeof results?.provenance?.mode === 'string' ? results.provenance.mode.trim() : '';
     const isVerifiedLive = results?.provenance?.live_api_calls === true && results?.provenance?.verified_live === true;
     const isSelfReportedLive = !isVerifiedLive && (
-        results?.provenance?.mode === 'self-reported-live'
-        || results?.provenance?.claimed_live_api_calls === true
+        results?.provenance?.claimed_live_api_calls === true
         || results?.provenance?.live_api_calls === true
+        || (rawMode !== '' && !STUB_INPUT_MODES.has(rawMode))
     );
     const modeBadge = isVerifiedLive
         ? 'LIVE MULTI-MODEL RUN'
@@ -924,11 +947,13 @@ export function runOctoBenchCli(argv, io = {}) {
                     out(`OctoBench selftest PASSED (${selfReport.tasks_validated} tasks, corpus sha256=${selfReport.corpus_sha256.slice(0, 12)})\n`);
                 }
                 const s = results.summary;
+                const normalizedDelta = Math.abs(s.delta) < 1e-12 ? 0 : s.delta;
+                const deltaPrefix = normalizedDelta >= 0 ? '+' : '';
                 out(
                     `OctoBench (${results.provenance.mode}): `
                     + `multi-model=${(s.multi_model_score * 100).toFixed(1)}% `
                     + `vs single-model=${(s.single_model_score * 100).toFixed(1)}% `
-                    + `(delta=+${(s.delta * 100).toFixed(1)} pts, confirmed=${s.confirmed_count}/${s.task_count})\n`,
+                    + `(delta=${deltaPrefix}${(normalizedDelta * 100).toFixed(1)} pts, confirmed=${s.confirmed_count}/${s.task_count})\n`,
                 );
             }
         }

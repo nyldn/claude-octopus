@@ -436,12 +436,14 @@ function scanRepository(canonicalRoot, limits) {
     const deadline = Date.now() + maxMs;
 
     // Reserve priority slots for explicit --focus / --diff files first so huge
-    // repositories hitting walk bounds never drop requested target files.
+    // repositories hitting walk bounds never drop requested target files, while
+    // still charging every priority check against maxEntries and maxMs bounds.
     for (const rel of priorityPaths) {
-        if (results.length >= maxFiles) {
+        if (results.length >= maxFiles || visitedEntries >= maxEntries || Date.now() >= deadline) {
             scanTruncated = true;
             break;
         }
+        visitedEntries += 1;
         const safePath = resolveSafePriorityFile(canonicalRoot, rel);
         if (!safePath) continue;
         const inspected = inspectCandidateFile(canonicalRoot, safePath);
@@ -575,7 +577,7 @@ export function generateRepoMap(options = {}) {
         maxFiles,
         maxEntries,
         maxMs,
-        priorityPaths: [...focusList, ...diffSet],
+        priorityPaths: [...new Set([...focusList, ...diffSet])],
     });
 
     // Collect priority directories from focus + diff for proximity scoring.

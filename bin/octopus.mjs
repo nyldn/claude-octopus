@@ -58,6 +58,32 @@ const NODE_NATIVE_DISPLAY_LIST = [
 ];
 
 /**
+ * Detect whether the environment indicates Git Bash, MSYS, MinGW, or Cygwin.
+ *
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {boolean}
+ */
+export function isGitBashEnv(env = process.env) {
+  return Boolean(env.MSYSTEM || /^(msys|cygwin|mingw)/i.test(env.OSTYPE || ''));
+}
+
+/**
+ * Under Git Bash / MSYS / Cygwin, translate POSIX `HOME` via `cygpath -am -- <HOME>`
+ * so `bin/octopus.mjs` and `bin/octopus` address the exact same state directory.
+ *
+ * @param {NodeJS.ProcessEnv} [env]
+ * @param {typeof spawnSync} [spawn]
+ * @returns {string}
+ */
+export function resolveGitBashHome(env = process.env, spawn = spawnSync) {
+  if (env.OCTOPUS_BASH_HOME) return env.OCTOPUS_BASH_HOME;
+  if (!isGitBashEnv(env) || !env.HOME) return '';
+  const result = spawn('cygpath', ['-am', '--', env.HOME], {encoding: 'utf8', shell: false, env});
+  if (result.error || result.status !== 0) return '';
+  return String(result.stdout || '').trim();
+}
+
+/**
  * Cross-platform npm CLI entrypoint for `@nyldn/octopus` (`octopus` / `octo`).
  * Runs all Node-native commands directly via `runtime/cli.mjs` with zero Bash
  * dependency on both Windows and POSIX. Delegates Bash-only workflow commands
@@ -69,6 +95,7 @@ const NODE_NATIVE_DISPLAY_LIST = [
  *   env?: NodeJS.ProcessEnv,
  *   stderr?: (line: string) => void,
  *   nodeVersion?: string,
+ *   spawn?: typeof spawnSync,
  * }} [options]
  * @returns {number}
  */
@@ -77,6 +104,7 @@ export function runBinCli(args = [], options = {}) {
   const env = options.env || process.env;
   const stderr = options.stderr || (line => console.error(line));
   const nodeVersion = options.nodeVersion || process.versions.node;
+  const spawn = options.spawn || spawnSync;
   const major = Number.parseInt(String(nodeVersion || '').replace(/^v/, '').split('.')[0] || '0', 10);
 
   if (!Number.isFinite(major) || major < 20) {
@@ -84,9 +112,20 @@ export function runBinCli(args = [], options = {}) {
     return 1;
   }
 
+  const syncGitBashHome = () => {
+    const bashHome = resolveGitBashHome(env, spawn);
+    if (bashHome && !env.OCTOPUS_BASH_HOME) {
+      env.OCTOPUS_BASH_HOME = bashHome;
+    }
+    if (bashHome && env === process.env && !process.env.OCTOPUS_BASH_HOME) {
+      process.env.OCTOPUS_BASH_HOME = bashHome;
+    }
+  };
+
   const command = args[0] || 'help';
 
   if (NODE_NATIVE_COMMANDS.has(command)) {
+    syncGitBashHome();
     if (env === process.env && !process.env.PLUGIN_DIR) {
       process.env.PLUGIN_DIR = installedRoot;
     }
@@ -103,7 +142,7 @@ export function runBinCli(args = [], options = {}) {
       return 78;
     }
     const bashEntry = path.join(installedRoot, 'bin', 'octopus');
-    const result = spawnSync(bashEntry, args, {
+    const result = spawn(bashEntry, args, {
       stdio: 'inherit',
       shell: false,
       env: {PLUGIN_DIR: installedRoot, ...env},
@@ -116,6 +155,7 @@ export function runBinCli(args = [], options = {}) {
     return result.status ?? 1;
   }
 
+  syncGitBashHome();
   return main(args);
 }
 

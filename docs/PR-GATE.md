@@ -49,16 +49,16 @@ jobs:
 
       # Step 1: Run your review providers and emit one validated JSON report per
       # provider into ./pr-findings/ matching `{ "provider": "<name>", "findings": [...] }`.
-      # Replace this stub step with your provider runners (Claude, Codex, Gemini, etc.).
+      # This placeholder fails closed on purpose until wired to real provider CLIs.
       - name: Collect multi-provider review findings
         run: |
           mkdir -p ./pr-findings
-          cat > ./pr-findings/claude.json <<'JSON'
-          { "provider": "claude", "findings": [] }
-          JSON
-          cat > ./pr-findings/codex.json <<'JSON'
-          { "provider": "codex", "findings": [] }
-          JSON
+          # Example provider CLI commands (uncomment and supply API credentials in CI secrets):
+          # claude -p "Review git diff origin/${GITHUB_BASE_REF}...HEAD and emit octo-pr-gate JSON" > ./pr-findings/claude.json
+          # codex exec "Review git diff origin/${GITHUB_BASE_REF}...HEAD and emit octo-pr-gate JSON" > ./pr-findings/codex.json
+          # gemini -p "Review git diff origin/${GITHUB_BASE_REF}...HEAD and emit octo-pr-gate JSON" > ./pr-findings/gemini.json
+          echo "Replace with provider CLI review step" >&2
+          exit 1
 
       # Step 2: Evaluate formal consensus and enforce the merge gate.
       # For supply-chain security, pin to a full commit SHA instead of a mutable tag.
@@ -100,12 +100,14 @@ Place one `.json` file per provider in a directory (or pass comma-separated file
 }
 ```
 
-Supported severity labels normalize cleanly:
+Supported severity labels (case-insensitive; unknown severities exit `2`):
 
-- `critical` / `blocker` -> `critical`
-- `high` / `error` -> `high`
-- `medium` / `normal` / `warning` -> `medium`
-- `low` / `nit` / `pre-existing` / `info` -> `low`
+- `critical` -> `critical`
+- `high` -> `high`
+- `medium` -> `medium`
+- `low` / `info` -> `low`
+
+Every finding object must include a non-empty string `title` (or `message`) and a supported `severity`; optional `line` must be an integer `>= 1` and optional `confidence` must be a finite number in `[0, 1]`. In directory mode, each `.json` file must contain a single `{ provider, findings }` object with a unique case-insensitive provider name.
 
 ## Local CLI Usage
 
