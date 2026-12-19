@@ -27,7 +27,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { spawn } from "node:child_process";
-import { resolve, dirname, relative } from "node:path";
+import { resolve, dirname, relative, basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readFile, readdir, stat } from "node:fs/promises";
 import {
@@ -37,6 +37,15 @@ import {
   sanitizeAdapterError,
   validateProjectRoot,
 } from "../../shared/adapter-runtime.mjs";
+
+const NODE_MAJOR = Number(process.versions.node.split(".")[0]);
+if (!Number.isFinite(NODE_MAJOR) || NODE_MAJOR < 20) {
+  process.stderr.write(
+    `Claude Octopus MCP server requires Node.js >= 20 (found ${process.versions.node}). ` +
+      "Upgrade Node.js or the MCP server will not start.\n"
+  );
+  process.exit(1);
+}
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = resolve(__dirname, "../..");
@@ -130,6 +139,7 @@ export function spawnOrchestrate(
     let settled = false;
     let timedOut = false;
     let aborted = false;
+    let childClosed = false;
 
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
@@ -150,12 +160,21 @@ export function spawnOrchestrate(
       detached: useProcessGroup,
     });
 
-    const cleanup = () => {
+    const isProcessGroupAlive = (pid: number): boolean => {
+      try {
+        process.kill(-pid, 0);
+        return true;
+      } catch (err: unknown) {
+        return (err as NodeJS.ErrnoException)?.code !== "ESRCH";
+      }
+    };
+
+    const cleanup = (preserveKillTimer = false) => {
       if (timeoutTimer !== undefined) {
         clearTimeout(timeoutTimer);
         timeoutTimer = undefined;
       }
-      if (killTimer !== undefined) {
+      if (!preserveKillTimer && killTimer !== undefined) {
         clearTimeout(killTimer);
         killTimer = undefined;
       }
@@ -168,13 +187,30 @@ export function spawnOrchestrate(
       }
     };
 
+    const fallbackDirectKill = (sig: NodeJS.Signals) => {
+      if (childClosed) return;
+      try {
+        child.kill(sig);
+      } catch {
+        // already exited
+      }
+    };
+
     const signalTree = (sig: NodeJS.Signals) => {
       if (process.platform === "win32") {
-        if (child.pid !== undefined) {
+        if (child.pid !== undefined && !childClosed) {
           try {
             const killer = spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
               stdio: "ignore",
               windowsHide: true,
+            });
+            killer.on("error", () => {
+              fallbackDirectKill(sig);
+            });
+            killer.on("close", (code) => {
+              if (code !== 0) {
+                fallbackDirectKill("SIGKILL");
+              }
             });
             killer.unref();
             return;
@@ -182,11 +218,7 @@ export function spawnOrchestrate(
             // Fall through to direct child kill.
           }
         }
-        try {
-          child.kill(sig);
-        } catch {
-          // already exited
-        }
+        fallbackDirectKill(sig);
         return;
       }
 
@@ -195,22 +227,20 @@ export function spawnOrchestrate(
           process.kill(-child.pid, sig);
           return;
         } catch {
-          // Process group may already be gone; fall through to direct child kill.
+          // Process group may already be gone; only fall back to direct child kill
+          // if the direct child has not closed yet.
         }
       }
-      try {
-        child.kill(sig);
-      } catch {
-        // already exited
-      }
+      fallbackDirectKill(sig);
     };
 
     const terminateChild = () => {
       signalTree("SIGTERM");
       if (killTimer === undefined && process.platform !== "win32") {
         killTimer = setTimeout(() => {
+          killTimer = undefined;
           signalTree("SIGKILL");
-        }, killGraceMs);
+        }, Math.max(0, killGraceMs));
         killTimer.unref?.();
       }
     };
@@ -289,14 +319,24 @@ export function spawnOrchestrate(
     child.on("error", (err) => {
       if (settled) return;
       settled = true;
-      cleanup();
+      childClosed = true;
+      cleanup(false);
       rejectPromise(err);
     });
 
     child.on("close", (code, signal) => {
       if (settled) return;
       settled = true;
-      cleanup();
+      childClosed = true;
+      const keepKillEscalation =
+        (timedOut || aborted) &&
+        useProcessGroup &&
+        child.pid !== undefined &&
+        isProcessGroupAlive(child.pid);
+      cleanup(keepKillEscalation);
+      if (keepKillEscalation && killTimer === undefined) {
+        signalTree("SIGKILL");
+      }
 
       let stdout = Buffer.concat(stdoutChunks).toString("utf8");
       let stderr = Buffer.concat(stderrChunks).toString("utf8");
@@ -501,13 +541,14 @@ export async function loadSkillMetadata(
   const parsed = await Promise.all(
     files.map(async (file): Promise<SkillMeta | null> => {
       const content = await readFile(file, "utf-8");
-      const frontmatterMatch = content.match(/^---\n([\s\S]*?)\n---/);
+      const normalized = content.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+      const frontmatterMatch = normalized.match(/^---\n([\s\S]*?)\n---(?:\n|$)/);
       if (!frontmatterMatch) return null;
 
       const fm = frontmatterMatch[1];
       const name =
         fm.match(/^name:\s*(.+)$/m)?.[1]?.trim().replace(/^["']|["']$/g, "") ??
-        dirname(relative(relativeBase, file)).split("/").pop() ?? "unknown";
+        (basename(dirname(file)) || basename(file, ".md") || "unknown");
       const description =
         fm.match(/^description:\s*["']?(.+?)["']?\s*$/m)?.[1]?.trim() ??
         "No description";

@@ -194,31 +194,41 @@ test('hooks/band/register.tsx coalesces trailing refreshes without dropping fina
         ['/opt/octo/bin/octopus', 'band-state', '--json']
     );
 
-    // 2. Verify trailing refresh during debounce window (no dropped final turn.complete).
+    // 2. Verify trailing refresh during debounce window (no dropped final turn.complete)
+    // and verify the trailing callback uses the freshest $ handle (latestShell).
     let version = 0;
     const observed = [];
+    const seenShells = [];
     const { refreshBand: debouncedRefresh } = factory(
         50,
-        async () => ({ version }),
-        async (_$, _atom, fn) => { observed.push(fn()); },
+        async (shell) => {
+            seenShells.push(shell.id);
+            return { version };
+        },
+        async (shell, _atom, fn) => { observed.push({ id: shell.id, ...fn() }); },
         'band'
     );
-    const tracker1 = { lastAt: 0, inFlight: false, pending: false, timer: null };
+    const tracker1 = { lastAt: 0, inFlight: false, pending: false, timer: null, latestShell: null };
     version = 1;
-    await debouncedRefresh({}, tracker1, true);
-    assert.deepEqual(observed, [{ version: 1 }]);
+    await debouncedRefresh({ id: 'shell-1' }, tracker1, true);
+    assert.deepEqual(observed, [{ id: 'shell-1', version: 1 }]);
 
-    // Rapid burst inside the 50ms debounce window: final state is version 4.
+    // Rapid burst inside the 50ms debounce window with distinct $ handles: final state is version 4 / shell-4.
     version = 2;
-    await debouncedRefresh({}, tracker1, false);
+    await debouncedRefresh({ id: 'shell-2' }, tracker1, false);
     version = 3;
-    await debouncedRefresh({}, tracker1, false);
+    await debouncedRefresh({ id: 'shell-3' }, tracker1, false);
     version = 4;
-    await debouncedRefresh({}, tracker1, false);
+    await debouncedRefresh({ id: 'shell-4' }, tracker1, false);
     assert.equal(observed.length, 1, 'burst within debounce window should coalesce');
 
     await new Promise((r) => setTimeout(r, 110));
-    assert.deepEqual(observed, [{ version: 1 }, { version: 4 }], 'trailing refresh must deliver the final state');
+    assert.deepEqual(
+        observed,
+        [{ id: 'shell-1', version: 1 }, { id: 'shell-4', version: 4 }],
+        'trailing refresh must deliver the final state using the latest $ handle'
+    );
+    assert.deepEqual(seenShells, ['shell-1', 'shell-4']);
 
     // 3. Verify trailing refresh when a new event arrives while another refresh is inFlight.
     let inFlightVersion = 10;
@@ -235,24 +245,24 @@ test('hooks/band/register.tsx coalesces trailing refreshes without dropping fina
             }
             return { version: captured };
         },
-        async (_$, _atom, fn) => { inFlightObserved.push(fn()); },
+        async (shell, _atom, fn) => { inFlightObserved.push({ id: shell.id, ...fn() }); },
         'band'
     );
-    const tracker2 = { lastAt: 0, inFlight: false, pending: false, timer: null };
-    const firstPromise = inFlightRefresh({}, tracker2, true);
-    // While first load is still inFlight, two turn.complete events arrive.
+    const tracker2 = { lastAt: 0, inFlight: false, pending: false, timer: null, latestShell: null };
+    const firstPromise = inFlightRefresh({ id: 's-10' }, tracker2, true);
+    // While first load is still inFlight, two turn.complete events arrive with newer handles.
     inFlightVersion = 11;
-    await inFlightRefresh({}, tracker2, false);
+    await inFlightRefresh({ id: 's-11' }, tracker2, false);
     inFlightVersion = 12;
-    await inFlightRefresh({}, tracker2, false);
+    await inFlightRefresh({ id: 's-12' }, tracker2, false);
     assert.equal(tracker2.pending, true);
 
     releaseFirst();
     await firstPromise;
     assert.deepEqual(
         inFlightObserved,
-        [{ version: 10 }, { version: 12 }],
-        'inFlight completion must run exactly one trailing refresh capturing final state'
+        [{ id: 's-10', version: 10 }, { id: 's-12', version: 12 }],
+        'inFlight completion must run exactly one trailing refresh capturing final state and latest $ handle'
     );
 });
 
@@ -260,11 +270,14 @@ test('hooks/band/register.tsx coalesces trailing refreshes without dropping fina
 // 2. MCP Server Package & Schema Tightening
 // ---------------------------------------------------------------------------
 
-test('mcp-server package.json and check-node-version.js require Node >=20', () => {
+test('mcp-server package.json, check-node-version.js, and dist/index.js require Node >=20', () => {
     assert.equal(MCP_PKG.engines?.node, '>=20');
     const checkSrc = fs.readFileSync(path.join(MCP_DIR, 'check-node-version.js'), 'utf8');
     assert.match(checkSrc, /major < 20/);
     assert.match(checkSrc, /Node\.js >= 20/);
+    const distSrc = fs.readFileSync(MCP_DIST, 'utf8');
+    assert.match(distSrc, /NODE_MAJOR < 20/);
+    assert.match(distSrc, /Claude Octopus MCP server requires Node\.js >= 20/);
 });
 
 test('mcp-server/dist/index.js tightens octopus_council and octopus_review descriptions without changing param names', async () => {
@@ -503,4 +516,95 @@ test('loadSkillMetadata caches parallel reads in memory and invalidates on skill
     assert.ok(repoSkills1.length > 0);
     assert.deepEqual(repoSkills2, repoSkills1);
     assert.deepEqual(mcp.getSkillMetadataCacheStats(), { hits: 1, misses: 1 });
+});
+
+test('spawnOrchestrate escalates SIGKILL to process group even after direct child closes early', { skip: process.platform === 'win32' }, async t => {
+    const mcp = await loadMcpModule();
+    const dir = makeTmp(t);
+    const grandchildPidFile = path.join(dir, 'stubborn-grandchild.pid');
+
+    // Direct child exits immediately on SIGTERM, while its grandchild ignores SIGTERM
+    // and keeps running in the same process group with stdio ignored so child 'close'
+    // fires before killGraceMs elapses.
+    const grandchildScript = `
+      process.on('SIGTERM', () => {});
+      process.on('SIGINT', () => {});
+      process.on('SIGHUP', () => {});
+      require('node:fs').writeFileSync(${JSON.stringify(grandchildPidFile)}, String(process.pid));
+      setTimeout(() => {}, 30000);
+    `;
+    const parentScript = `
+      const { spawn } = require('node:child_process');
+      spawn(process.execPath, ['-e', ${JSON.stringify(grandchildScript)}], { stdio: 'ignore' });
+      process.on('SIGTERM', () => process.exit(0));
+      setTimeout(() => {}, 30000);
+    `;
+
+    const controller = new AbortController();
+    const runPromise = mcp.spawnOrchestrate(
+        process.execPath,
+        ['-e', parentScript],
+        { signal: controller.signal, timeout: 10_000, killGraceMs: 120 }
+    );
+
+    const waitDeadline = Date.now() + 5000;
+    while (!fs.existsSync(grandchildPidFile) && Date.now() < waitDeadline) {
+        await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.ok(fs.existsSync(grandchildPidFile), 'grandchild PID file must exist');
+    const gcPid = Number(fs.readFileSync(grandchildPidFile, 'utf8').trim());
+    assert.ok(Number.isInteger(gcPid) && gcPid > 1, `valid grandchild pid expected, got ${gcPid}`);
+
+    controller.abort();
+    await assert.rejects(() => runPromise, /Command aborted by client/);
+
+    let alive = true;
+    const killDeadline = Date.now() + 2000;
+    while (Date.now() < killDeadline) {
+        try {
+            process.kill(gcPid, 0);
+            await new Promise((r) => setTimeout(r, 25));
+        } catch (err) {
+            if (err && err.code === 'ESRCH') {
+                alive = false;
+                break;
+            }
+            throw err;
+        }
+    }
+    if (alive) {
+        try { process.kill(gcPid, 'SIGKILL'); } catch { /* ignore */ }
+    }
+    assert.equal(alive, false, `SIGTERM-ignoring grandchild PID ${gcPid} must be killed by process-group SIGKILL even after direct child closed`);
+});
+
+test('loadSkillMetadata parses CRLF (\\r\\n) SKILL.md frontmatter and fallback directory names', async t => {
+    const mcp = await loadMcpModule();
+    const skillsRoot = makeTmp(t);
+
+    const crlfDir = path.join(skillsRoot, 'windows-crlf-skill');
+    fs.mkdirSync(crlfDir, { recursive: true });
+    fs.writeFileSync(
+        path.join(crlfDir, 'SKILL.md'),
+        '\uFEFF---\r\nname: crlf-skill\r\ndescription: "Parsed from CRLF frontmatter"\r\n---\r\n\r\n# CRLF Skill\r\n'
+    );
+
+    const fallbackDir = path.join(skillsRoot, 'nested', 'fallback-name-skill');
+    fs.mkdirSync(fallbackDir, { recursive: true });
+    fs.writeFileSync(
+        path.join(fallbackDir, 'SKILL.md'),
+        '---\r\ndescription: Fallback directory name\r\n---\r\n\r\nBody\r\n'
+    );
+
+    mcp.clearSkillMetadataCache();
+    const skills = await mcp.loadSkillMetadata(skillsRoot);
+    assert.equal(skills.length, 2);
+
+    const crlfSkill = skills.find((s) => s.name === 'crlf-skill');
+    assert.ok(crlfSkill, 'CRLF skill with explicit name should be discovered');
+    assert.equal(crlfSkill.description, 'Parsed from CRLF frontmatter');
+
+    const fallbackSkill = skills.find((s) => s.name === 'fallback-name-skill');
+    assert.ok(fallbackSkill, 'CRLF skill without explicit name should use parent directory basename');
+    assert.equal(fallbackSkill.description, 'Fallback directory name');
 });

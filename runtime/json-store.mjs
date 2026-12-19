@@ -237,16 +237,28 @@ function recoverInterruptedFallbackClaim(lock, owner) {
     const reclaiming = sidecar + '.reclaiming-' + owner;
     try { fs.renameSync(sidecar, reclaiming); }
     catch { continue; }
+    let consumed = false;
     try {
       const current = fs.lstatSync(lock, {bigint:true, throwIfNoEntry:false});
-      if (!current?.isDirectory() || current.dev !== lockStat.dev || current.ino !== lockStat.ino) return false;
-      if (fs.readdirSync(lock).length !== 0) return false;
+      if (!current?.isDirectory() || current.dev !== lockStat.dev || current.ino !== lockStat.ino) {
+        consumed = true;
+        return false;
+      }
+      if (fs.readdirSync(lock).length !== 0) {
+        consumed = true;
+        return false;
+      }
       fs.mkdirSync(path.join(lock, owner), {mode:0o700});
+      consumed = true;
       return true;
     } catch {
+      // Restore recovery evidence when owner creation fails (e.g. ENOSPC/EACCES).
+      try { fs.renameSync(reclaiming, sidecar); } catch {}
       return false;
     } finally {
-      try { fs.unlinkSync(reclaiming); } catch {}
+      if (consumed) {
+        try { fs.unlinkSync(reclaiming); } catch {}
+      }
     }
   }
   return false;

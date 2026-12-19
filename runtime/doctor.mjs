@@ -1,7 +1,13 @@
 // @ts-check
 import fs from 'node:fs';
 import path from 'node:path';
-import {canonicalRealpath, detectHostRuntime, installedRoot, invalidWindowsRuntimeFile} from './host-runtime.mjs';
+import {
+  canonicalRealpath,
+  contained,
+  detectHostRuntime,
+  getHostRuntimeDiagnostic,
+  installedRoot,
+} from './host-runtime.mjs';
 import {childPath, codexHome, homeDir, isWindows, resolveStateDir} from './platform.mjs';
 import {hookProfile, profile, version} from './config.mjs';
 import {receiptPath, snapshot} from './install-state.mjs';
@@ -67,6 +73,138 @@ function normalizeHostId(host) {
     jules: 'jules',
   };
   return aliases[lowered] || '';
+}
+
+/** Fallback host adapter file/dir requirements when config/adapters.json is absent. */
+/** @type {Readonly<Record<string, { files: readonly string[], dirs: readonly string[] }>>} */
+const FALLBACK_HOST_ADAPTER_SPECS = Object.freeze({
+  'claude-code': {files: ['.claude-plugin/plugin.json', 'hooks/claude-hooks.json'], dirs: ['skills']},
+  codex: {files: ['.codex-plugin/plugin.json'], dirs: ['codex-skills']},
+  cursor: {files: ['.cursor-plugin/plugin.json'], dirs: []},
+  factory: {files: ['adapters/factory/.factory-plugin/plugin.json'], dirs: ['adapters/factory']},
+  opencode: {files: ['opencode.json', 'config/adapters.json'], dirs: []},
+});
+
+/**
+ * Validate host adapter manifests and required files/directories for `--host <name>`.
+ * Never blindly echoes pass; returns `fail` for unknown host IDs or missing/corrupt files.
+ *
+ * @param {string} pluginRoot
+ * @param {string} rawHost
+ * @returns {{ status: CheckStatus, message: string, detail: string }}
+ */
+function validateHostAdapter(pluginRoot, rawHost) {
+  const normalizedHost = normalizeHostId(rawHost);
+  if (!normalizedHost) {
+    return {
+      status: 'fail',
+      message: `Unknown host adapter: ${rawHost}`,
+      detail: 'Run "octopus adapt --list" to see supported hosts',
+    };
+  }
+
+  const resolvedRoot = canonicalRealpath(pluginRoot);
+  if (!resolvedRoot) {
+    return {
+      status: 'fail',
+      message: `Host adapter '${normalizedHost}' cannot be validated: plugin root is inaccessible`,
+      detail: pluginRoot,
+    };
+  }
+
+  /** @type {string[]} */
+  const requiredFiles = [];
+  /** @type {string[]} */
+  const requiredDirs = [];
+
+  let adapterRecord = null;
+  if (contained(resolvedRoot, 'config/adapters.json', 'file')) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(path.join(resolvedRoot, 'config/adapters.json'), 'utf8'));
+      if (parsed && Array.isArray(parsed.adapters)) {
+        adapterRecord = parsed.adapters.find((/** @type {any} */ entry) => entry?.id === normalizedHost) || null;
+      }
+    } catch {
+      return {
+        status: 'fail',
+        message: `Host adapter '${normalizedHost}' check failed: config/adapters.json is invalid JSON`,
+        detail: path.join(resolvedRoot, 'config/adapters.json'),
+      };
+    }
+  }
+
+  if (adapterRecord) {
+    if (Array.isArray(adapterRecord.manifest_paths)) {
+      for (const rel of adapterRecord.manifest_paths) {
+        if (typeof rel === 'string' && rel) requiredFiles.push(rel);
+      }
+    }
+    if (typeof adapterRecord.hooks_manifest === 'string' && adapterRecord.hooks_manifest) {
+      requiredFiles.push(adapterRecord.hooks_manifest);
+    }
+    if (typeof adapterRecord.context_file === 'string' && adapterRecord.context_file) {
+      requiredFiles.push(adapterRecord.context_file);
+    }
+    if (typeof adapterRecord.skills_dir === 'string' && adapterRecord.skills_dir) {
+      requiredDirs.push(adapterRecord.skills_dir);
+    }
+    if (!requiredFiles.length && !requiredDirs.length) {
+      requiredFiles.push('config/adapters.json');
+    }
+  } else {
+    const fallback = FALLBACK_HOST_ADAPTER_SPECS[normalizedHost];
+    if (fallback) {
+      requiredFiles.push(...fallback.files);
+      requiredDirs.push(...fallback.dirs);
+    } else {
+      requiredFiles.push('config/adapters.json');
+    }
+  }
+
+  /** @type {string[]} */
+  const checked = [];
+  /** @type {string[]} */
+  const issues = [];
+
+  for (const rel of requiredFiles) {
+    checked.push(rel);
+    if (!contained(resolvedRoot, rel, 'file')) {
+      issues.push(`missing file ${rel}`);
+      continue;
+    }
+    if (rel.endsWith('.json')) {
+      try {
+        const raw = fs.readFileSync(path.join(resolvedRoot, rel), 'utf8').replace(/^\uFEFF/, '');
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          issues.push(`invalid JSON object in ${rel}`);
+        }
+      } catch {
+        issues.push(`invalid JSON in ${rel}`);
+      }
+    }
+  }
+
+  for (const rel of requiredDirs) {
+    checked.push(rel);
+    if (!contained(resolvedRoot, rel, 'directory')) {
+      issues.push(`missing directory ${rel}`);
+    }
+  }
+
+  if (issues.length > 0) {
+    return {
+      status: 'fail',
+      message: `Host adapter '${normalizedHost}' validation failed: ${issues.join(', ')}`,
+      detail: resolvedRoot,
+    };
+  }
+
+  return {
+    status: 'pass',
+    message: `Host adapter '${normalizedHost}' files and manifests valid (${checked.length} checked)`,
+    detail: checked.join(', '),
+  };
 }
 
 function doctorUsage() {
@@ -183,40 +321,41 @@ export function runDoctor(options = {}) {
 
     // Native Windows compatibility readiness
     const major = Number(nodeVersion.split('.')[0]);
-    const resolvedRoot = canonicalRealpath(pluginRoot) || pluginRoot;
-    const missingWinFile = resolvedRoot ? invalidWindowsRuntimeFile(resolvedRoot) : 'runtime/cli.mjs';
-    const hasCmdLauncher = Boolean(resolvedRoot && fs.existsSync(path.join(resolvedRoot, 'bin', 'octopus.cmd')));
-    const hasGuardMjs = Boolean(resolvedRoot && fs.existsSync(path.join(resolvedRoot, 'runtime', 'hooks', 'guard.mjs')));
-    if (major >= 20 && !missingWinFile && hasCmdLauncher && hasGuardMjs) {
+    const winDiag = getHostRuntimeDiagnostic(pluginRoot, env, platform);
+    if (major >= 20 && winDiag.windowsReady) {
       add(
         'windows-readiness',
         'installation',
         'pass',
         'Native Windows Node 20+ runtime and safety guard ready',
-        `node=v${nodeVersion}, launcher=bin/octopus.cmd, guard=runtime/hooks/guard.mjs`,
+        `node=v${nodeVersion}, launcher=bin/octopus.cmd, guard=runtime/hooks/guard.mjs, commands=${winDiag.availableCommandFiles.join(',')}`,
       );
     } else {
       const issues = [];
       if (major < 20) issues.push(`Node v${nodeVersion} < 20`);
-      if (missingWinFile) issues.push(`missing ${missingWinFile}`);
-      if (!hasCmdLauncher) issues.push('missing bin/octopus.cmd');
-      if (!hasGuardMjs) issues.push('missing runtime/hooks/guard.mjs');
+      if (winDiag.missingRuntimeFile) issues.push(`missing ${winDiag.missingRuntimeFile}`);
+      if (!winDiag.hasCmdLauncher) issues.push('missing bin/octopus.cmd');
+      if (!winDiag.hasGuardMjs) issues.push('missing runtime/hooks/guard.mjs');
+      for (const cmdFile of winDiag.missingCommandFiles) {
+        issues.push(`missing ${cmdFile}`);
+      }
       add(
         'windows-readiness',
         'installation',
         win ? 'fail' : 'warn',
         `Windows compatibility incomplete: ${issues.join(', ')}`,
-        resolvedRoot,
+        winDiag.root,
       );
     }
 
     if (options.hostFilter) {
+      const adapterCheck = validateHostAdapter(pluginRoot, options.hostFilter);
       add(
         'host-adapter',
         'installation',
-        'info',
-        `Host filter selected: ${options.hostFilter}`,
-        'Use octopus adapt <host> --dry-run to inspect host adapter files',
+        adapterCheck.status,
+        adapterCheck.message,
+        adapterCheck.detail,
       );
     }
   }
@@ -376,7 +515,8 @@ export function runDoctor(options = {}) {
         const guardExists = fs.existsSync(path.join(pluginRoot, 'runtime', 'hooks', 'guard.mjs'));
         const nodeMajor = Number(nodeVersion.split('.')[0]);
         const nodeVersionOk = Number.isFinite(nodeMajor) && nodeMajor >= 20;
-        const nodePath = resolveExecutable('node', {env, platform});
+        // Restrict lookup to PATH only: Claude Code's commandWindows invokes bare `node`.
+        const nodePath = resolveExecutable('node', {env, platform, includeWellKnown: false});
         if (!hasBlock || !hasWinGuard || !guardExists) {
           add(
             'windows-safety-guard',

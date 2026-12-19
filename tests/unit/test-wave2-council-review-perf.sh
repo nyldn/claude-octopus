@@ -56,15 +56,21 @@ council_parallel_perf_cases() {
     }
 
     test_case "OCTOPUS_COUNCIL_MAX_PARALLEL defaults to 4 (including under startup MAX_PARALLEL=3) and respects explicit overrides"
-    local default_limit startup_limit explicit_low_limit serial_limit
-    default_limit="$(unset OCTOPUS_COUNCIL_MAX_PARALLEL MAX_PARALLEL; council_pool_global_limit)"
-    startup_limit="$(unset OCTOPUS_COUNCIL_MAX_PARALLEL; MAX_PARALLEL=3 council_pool_global_limit)"
-    explicit_low_limit="$(unset OCTOPUS_COUNCIL_MAX_PARALLEL; MAX_PARALLEL=2 council_pool_global_limit)"
+    local default_limit startup_limit explicit_1 explicit_2 explicit_3 explicit_4 explicit_low_limit serial_limit
+    default_limit="$(unset OCTOPUS_COUNCIL_MAX_PARALLEL MAX_PARALLEL OCTOPUS_MAX_PARALLEL_EXPLICIT; council_pool_global_limit)"
+    startup_limit="$(unset OCTOPUS_COUNCIL_MAX_PARALLEL OCTOPUS_MAX_PARALLEL_EXPLICIT; MAX_PARALLEL=3 council_pool_global_limit)"
+    explicit_1="$(unset OCTOPUS_COUNCIL_MAX_PARALLEL; OCTOPUS_MAX_PARALLEL_EXPLICIT=true MAX_PARALLEL=1 council_pool_global_limit)"
+    explicit_2="$(unset OCTOPUS_COUNCIL_MAX_PARALLEL; OCTOPUS_MAX_PARALLEL_EXPLICIT=true MAX_PARALLEL=2 council_pool_global_limit)"
+    explicit_3="$(unset OCTOPUS_COUNCIL_MAX_PARALLEL; OCTOPUS_MAX_PARALLEL_EXPLICIT=true MAX_PARALLEL=3 council_pool_global_limit)"
+    explicit_4="$(unset OCTOPUS_COUNCIL_MAX_PARALLEL; OCTOPUS_MAX_PARALLEL_EXPLICIT=true MAX_PARALLEL=4 council_pool_global_limit)"
+    explicit_low_limit="$(unset OCTOPUS_COUNCIL_MAX_PARALLEL OCTOPUS_MAX_PARALLEL_EXPLICIT; MAX_PARALLEL=2 council_pool_global_limit)"
     serial_limit="$(OCTOPUS_COUNCIL_MAX_PARALLEL=1 council_pool_global_limit)"
-    if [[ "$default_limit" == "4" && "$startup_limit" == "4" && "$explicit_low_limit" == "2" && "$serial_limit" == "1" ]]; then
+    if [[ "$default_limit" == "4" && "$startup_limit" == "4" \
+        && "$explicit_1" == "1" && "$explicit_2" == "2" && "$explicit_3" == "3" && "$explicit_4" == "4" \
+        && "$explicit_low_limit" == "2" && "$serial_limit" == "1" ]]; then
         test_pass
     else
-        test_fail "expected default=4 startup=4 low=2 serial=1, got default=$default_limit startup=$startup_limit low=$explicit_low_limit serial=$serial_limit"
+        test_fail "expected default=4 startup=4 explicit=(1,2,3,4) low=2 serial=1, got default=$default_limit startup=$startup_limit explicit=($explicit_1,$explicit_2,$explicit_3,$explicit_4) low=$explicit_low_limit serial=$serial_limit"
     fi
 
     test_case "3 stubbed 1s council seats run >=30% faster in parallel than serial with deterministic seat ordering"
@@ -236,9 +242,17 @@ review_short_circuit_cases() {
         test_fail "rc=$rc downstream_count=$downstream_count verdict=$(cat "$tmp/verdict" 2>/dev/null || true) log=$(cat "$tmp/review.log" 2>/dev/null || true)"
     fi
 
-    test_case "OCTOPUS_REVIEW_FORCE_VERIFY=true bypasses short-circuit and runs Round 2 verification"
+    test_case "OCTOPUS_REVIEW_FORCE_VERIFY=true bypasses short-circuit and supplies diff evidence to Round 2 verification"
     RESULTS_DIR="$tmp/forced"
-    rm -f "$tmp/review.log" "$tmp/round1-calls" "$tmp/downstream-calls" "$tmp/verdict"
+    rm -f "$tmp/review.log" "$tmp/round1-calls" "$tmp/downstream-calls" "$tmp/verdict" "$tmp/verifier-prompt.txt"
+    review_run_agent_sync_progress() {
+        local prompt="$2" role="$3"
+        printf '%s\n' "$role" >> "$tmp/downstream-calls"
+        if [[ "$role" == "implementation-verifier" ]]; then
+            printf '%s' "$prompt" > "$tmp/verifier-prompt.txt"
+        fi
+        printf '{"findings":[]}\n'
+    }
     rc=0
     OCTOPUS_REVIEW_FORCE_VERIFY=true review_run '{"publish":"never","history":"fresh","debate":"off"}' > "$tmp/forced.out" 2>&1 || rc=$?
     local calls=""
@@ -247,12 +261,14 @@ review_short_circuit_cases() {
 
     if [[ "$rc" -eq 0 ]] \
         && grep -qx 'implementation-verifier' "$tmp/downstream-calls" 2>/dev/null \
+        && grep -q 'Changed files:' "$tmp/verifier-prompt.txt" 2>/dev/null \
+        && grep -q 'const x = 2;' "$tmp/verifier-prompt.txt" 2>/dev/null \
         && [[ -n "$findings_json" ]] \
         && jq -e '.findings == [] and (.warning // "") == ""' "$findings_json" >/dev/null \
         && [[ "$(cat "$tmp/verdict" 2>/dev/null || true)" == "pass" ]]; then
         test_pass
     else
-        test_fail "rc=$rc calls=$calls verdict=$(cat "$tmp/verdict" 2>/dev/null || true) out=$(cat "$tmp/forced.out" 2>/dev/null || true)"
+        test_fail "rc=$rc calls=$calls verdict=$(cat "$tmp/verdict" 2>/dev/null || true) prompt=$(cat "$tmp/verifier-prompt.txt" 2>/dev/null || true)"
     fi
 
     test_summary

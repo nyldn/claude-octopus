@@ -494,24 +494,29 @@ function backtickEnd(src, start) {
 }
 
 const DIRECT_PROVIDER_WRAPPERS = new Set([
-  'sudo', 'nice', 'doas', 'xargs', 'setsid', 'stdbuf',
+  'sudo', 'nice', 'doas', 'xargs', 'setsid', 'stdbuf', 'timeout',
 ]);
 
 /** Wrapper flags that consume the following separate token as an option argument. */
 /** @type {Readonly<Record<string, ReadonlySet<string>>>} */
 const WRAPPER_ARG_FLAGS = Object.freeze({
-  sudo: new Set(['-u', '-g', '-h', '-p', '-r', '-t', '-T', '-U', '-C', '-D', '-R']),
-  nice: new Set(['-n']),
+  sudo: new Set(['-u', '--user', '-g', '--group', '-h', '--host', '-p', '--prompt', '-r', '--role', '-t', '--type', '-T', '-U', '-C', '--close-from', '-D', '-R']),
+  nice: new Set(['-n', '--adjustment']),
   doas: new Set(['-u', '-C']),
   xargs: new Set(['-I', '-L', '-n', '-P', '-s', '-E', '-d', '-a', '-R', '-J', '--max-args', '--max-procs', '--replace', '--delimiter', '--eof', '--arg-file']),
   stdbuf: new Set(['-i', '-o', '-e', '--input', '--output', '--error']),
-  env: new Set(['-u', '-C', '-S', '--unset', '--chdir', '--split-string']),
+  env: new Set(['-u', '-C', '--unset', '--chdir']),
+  exec: new Set(['-a']),
+  timeout: new Set(['-k', '--kill-after', '-s', '--signal']),
 });
 
 const SHELL_C_RUNNERS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'ash']);
 
 /**
  * Decode a single ANSI-C escape sequence starting after the backslash.
+ * Supports octal (`\NNN`), hex (`\xHH`), Unicode (`\uXXXX`, `\UXXXXXXXX`),
+ * control (`\cX`), and standard single-character escapes (`\a`, `\b`, `\e`/`\E`,
+ * `\f`, `\n`, `\r`, `\t`, `\v`).
  * @param {string} src
  * @param {number} idx
  * @returns {{ char: string, nextIdx: number }}
@@ -519,13 +524,48 @@ const SHELL_C_RUNNERS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'ash']);
 function decodeAnsiCEscape(src, idx) {
   const ch = src[idx];
   if (ch === undefined) return {char: '', nextIdx: idx};
-  if (ch === 'x' && /^[0-9a-fA-F]{2}/.test(src.slice(idx + 1, idx + 3))) {
-    const code = Number.parseInt(src.slice(idx + 1, idx + 3), 16);
-    return {char: String.fromCharCode(code), nextIdx: idx + 2};
+  if (ch >= '0' && ch <= '7') {
+    const match = /^[0-7]{1,3}/.exec(src.slice(idx, idx + 3));
+    if (match) {
+      const code = Number.parseInt(match[0], 8) & 0xff;
+      return {char: String.fromCharCode(code), nextIdx: idx + match[0].length - 1};
+    }
   }
+  if (ch === 'x') {
+    const match = /^[0-9a-fA-F]{1,2}/.exec(src.slice(idx + 1, idx + 3));
+    if (match) {
+      const code = Number.parseInt(match[0], 16);
+      return {char: String.fromCharCode(code), nextIdx: idx + match[0].length};
+    }
+  }
+  if (ch === 'u') {
+    const match = /^[0-9a-fA-F]{1,4}/.exec(src.slice(idx + 1, idx + 5));
+    if (match) {
+      const cp = Number.parseInt(match[0], 16);
+      return {char: String.fromCodePoint(cp), nextIdx: idx + match[0].length};
+    }
+  }
+  if (ch === 'U') {
+    const match = /^[0-9a-fA-F]{1,8}/.exec(src.slice(idx + 1, idx + 9));
+    if (match) {
+      const cp = Number.parseInt(match[0], 16);
+      const decoded = cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+      return {char: decoded, nextIdx: idx + match[0].length};
+    }
+  }
+  if (ch === 'c' && idx + 1 < src.length) {
+    const ctrl = src[idx + 1];
+    const code = ctrl === '?' ? 0x7f : (ctrl.toUpperCase().charCodeAt(0) ^ 0x40) & 0x7f;
+    return {char: String.fromCharCode(code), nextIdx: idx + 1};
+  }
+  if (ch === 'a') return {char: '\x07', nextIdx: idx};
+  if (ch === 'b') return {char: '\b', nextIdx: idx};
+  if (ch === 'e' || ch === 'E') return {char: '\x1b', nextIdx: idx};
+  if (ch === 'f') return {char: '\f', nextIdx: idx};
   if (ch === 'n') return {char: '\n', nextIdx: idx};
-  if (ch === 't') return {char: '\t', nextIdx: idx};
   if (ch === 'r') return {char: '\r', nextIdx: idx};
+  if (ch === 't') return {char: '\t', nextIdx: idx};
+  if (ch === 'v') return {char: '\v', nextIdx: idx};
   return {char: ch, nextIdx: idx};
 }
 
@@ -542,10 +582,17 @@ function findEffectiveCommandIndex(tokens) {
   let sawCommand = false;
   let sawExec = false;
   let activeWrapper = '';
+  let needTimeoutDuration = false;
   let i = 0;
 
   while (i < tokens.length) {
     const token = tokens[i];
+    if (needTimeoutDuration && (!activeWrapper || !token.startsWith('-'))) {
+      needTimeoutDuration = false;
+      activeWrapper = '';
+      i++;
+      continue;
+    }
     if (['nohup', 'time'].includes(token)) {
       activeWrapper = '';
       i++;
@@ -582,6 +629,7 @@ function findEffectiveCommandIndex(tokens) {
     }
     if (!token.startsWith('-') && DIRECT_PROVIDER_WRAPPERS.has(base)) {
       activeWrapper = base;
+      if (base === 'timeout') needTimeoutDuration = true;
       i++;
       continue;
     }
@@ -630,15 +678,110 @@ function findEffectiveCommandIndex(tokens) {
   return -1;
 }
 
+/** @param {string} value */
+function quotePosixArg(value) {
+  return "'" + value.replace(/'/g, "'\\''") + "'";
+}
+
 /**
- * Extract simple `bash|sh -c <payload>` command strings from a stripped shell source
- * (preserving whitespace inside quoted payloads so recursive scanning sees real tokens).
+ * Extract `env -S` / `env --split-string` payloads from a tokenized command
+ * (even when preceded by outer wrappers such as `sudo` or `timeout`).
+ * @param {string[]} tokens
+ * @returns {string[]}
+ */
+function extractEnvSplitPayloads(tokens) {
+  /** @type {string[]} */
+  const payloads = [];
+  let activeWrapper = '';
+  let needTimeoutDuration = false;
+  let i = 0;
+
+  while (i < tokens.length) {
+    const token = tokens[i];
+    if (needTimeoutDuration && (!activeWrapper || !token.startsWith('-'))) {
+      needTimeoutDuration = false;
+      activeWrapper = '';
+      i++;
+      continue;
+    }
+    if (['nohup', 'time', 'command', 'exec', 'if', 'then', 'elif', 'else', 'while', 'until', 'do', '!'].includes(token)) {
+      activeWrapper = token === 'exec' ? 'exec' : '';
+      i++;
+      continue;
+    }
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) {
+      i++;
+      continue;
+    }
+    const base = (token.split(/[/\\]/).pop() || '').replace(/\.(?:exe|cmd|bat|com)$/i, '').toLowerCase();
+    if (base === 'env') {
+      i++;
+      while (i < tokens.length && tokens[i].startsWith('-')) {
+        const opt = tokens[i];
+        if (opt === '--') break;
+        if (opt === '-S' || opt === '--split-string' || /^-[A-Za-z]*S$/.test(opt)) {
+          const splitVal = tokens[i + 1];
+          if (splitVal !== undefined) {
+            const trailing = tokens.slice(i + 2).map(quotePosixArg).join(' ');
+            payloads.push(trailing ? `env ${splitVal} ${trailing}` : `env ${splitVal}`);
+          }
+          return payloads;
+        }
+        if (opt.startsWith('--split-string=')) {
+          const splitVal = opt.slice('--split-string='.length);
+          const trailing = tokens.slice(i + 1).map(quotePosixArg).join(' ');
+          payloads.push(trailing ? `env ${splitVal} ${trailing}` : `env ${splitVal}`);
+          return payloads;
+        }
+        const attached = /^-[A-Za-z]*S(.+)$/.exec(opt);
+        if (attached) {
+          const splitVal = attached[1];
+          const trailing = tokens.slice(i + 1).map(quotePosixArg).join(' ');
+          payloads.push(trailing ? `env ${splitVal} ${trailing}` : `env ${splitVal}`);
+          return payloads;
+        }
+        i++;
+        if (WRAPPER_ARG_FLAGS.env.has(opt) && i < tokens.length) i++;
+      }
+      return payloads;
+    }
+    if (!token.startsWith('-') && DIRECT_PROVIDER_WRAPPERS.has(base)) {
+      activeWrapper = base;
+      if (base === 'timeout') needTimeoutDuration = true;
+      i++;
+      continue;
+    }
+    if (token === '--') {
+      if (activeWrapper) { activeWrapper = ''; i++; continue; }
+      break;
+    }
+    if (token.startsWith('-')) {
+      if (activeWrapper) {
+        const argFlags = WRAPPER_ARG_FLAGS[activeWrapper];
+        i++;
+        if (argFlags?.has(token) && i < tokens.length) i++;
+        continue;
+      }
+      break;
+    }
+    break;
+  }
+  return payloads;
+}
+
+/**
+ * Extract `bash|sh -c <payload>` and `env -S/--split-string <payload>` command
+ * strings from a stripped shell source (preserving whitespace inside quoted
+ * payloads so recursive scanning sees real tokens).
  * @param {string} stripped
  * @returns {string[]}
  */
 function extractShellCPayloads(stripped) {
   const lower = stripped.toLowerCase();
-  if (!lower.includes('codex') && !lower.includes('qwen') && !lower.includes('gemini')) {
+  const hasCandidateSubshell = /\b(?:env|bash|sh|zsh|dash|ksh|ash)\b/i.test(stripped);
+  if (!hasCandidateSubshell) return [];
+  if (!lower.includes('codex') && !lower.includes('qwen') && !lower.includes('gemini') &&
+      !stripped.includes("$'") && !stripped.includes('\\')) {
     return [];
   }
 
@@ -724,6 +867,9 @@ function extractShellCPayloads(stripped) {
   /** @type {string[]} */
   const payloads = [];
   for (const tokens of commands) {
+    for (const envPayload of extractEnvSplitPayloads(tokens)) {
+      payloads.push(envPayload);
+    }
     const idx = findEffectiveCommandIndex(tokens);
     if (idx < 0) continue;
     const execBase = (tokens[idx].split(/[/\\]/).pop() || '').replace(/\.(?:exe|cmd|bat|com)$/i, '').toLowerCase();
@@ -1119,21 +1265,44 @@ function isUnsafeCarefulRm(command, cwd, platform) {
   }
 
   let workingDir = canonicalizeForContainment(cwd || process.cwd(), '', platform);
-  const wrappers = new Set(['sudo', 'env', 'command', 'exec', 'nohup', 'time', 'doas', 'nice', 'setsid', 'stdbuf']);
+  const wrappers = new Set(['sudo', 'env', 'command', 'exec', 'nohup', 'time', 'doas', 'nice', 'setsid', 'stdbuf', 'timeout']);
 
   for (const {tokens, piped} of segments) {
     let idx = 0;
+    let wrapperQuery = false;
     while (idx < tokens.length) {
       const tok = tokens[idx];
       if (tok === '!' || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) { idx++; continue; }
-      const base = (tok.split(/[/\\]/).pop() || '').toLowerCase();
+      const base = (tok.split(/[/\\]/).pop() || '').replace(/\.(?:exe|cmd|bat)$/i, '').toLowerCase();
       if (wrappers.has(base)) {
+        const argFlags = WRAPPER_ARG_FLAGS[base];
         idx++;
-        while (idx < tokens.length && tokens[idx].startsWith('-')) idx++;
+        while (idx < tokens.length && tokens[idx].startsWith('-')) {
+          const opt = tokens[idx];
+          if (opt === '--') {
+            idx++;
+            break;
+          }
+          if (opt === '--help' || opt === '--version' || (base === 'command' && (opt === '-v' || opt === '-V'))) {
+            wrapperQuery = true;
+            break;
+          }
+          idx++;
+          if (argFlags?.has(opt) && idx < tokens.length) {
+            idx++;
+          }
+        }
+        if (wrapperQuery) break;
+        if (base === 'timeout' && idx < tokens.length) {
+          const duration = tokens[idx];
+          if (duration.includes('$') || duration.includes('`')) return true;
+          idx++;
+        }
         continue;
       }
       break;
     }
+    if (wrapperQuery) continue;
     const args = tokens.slice(idx);
     if (!args.length) continue;
     const execName = args[0] === '.' ? '.' : (args[0].split(/[/\\]/).pop() || '').replace(/\.(?:exe|cmd|bat)$/i, '').toLowerCase();

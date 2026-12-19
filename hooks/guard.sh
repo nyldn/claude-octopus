@@ -188,13 +188,19 @@ _octo_guard_restore_locale() {
 
 _octo_guard_resolve_sid
 
+_GUARD_STATE_DIR="${OCTOPUS_GUARD_STATE_DIR:-/tmp}"
+while [[ "$_GUARD_STATE_DIR" != "/" && "$_GUARD_STATE_DIR" == */ ]]; do
+    _GUARD_STATE_DIR="${_GUARD_STATE_DIR%/}"
+done
+_GUARD_STATE_PREFIX="${_GUARD_STATE_DIR%/}"
+
 _FREEZE_ACTIVE=0
-if [[ "${OCTO_FREEZE_MODE:-on}" != "off" && -f "/tmp/octopus-freeze-${_GUARD_SID}.txt" ]]; then
+if [[ "${OCTO_FREEZE_MODE:-on}" != "off" && -f "${_GUARD_STATE_PREFIX}/octopus-freeze-${_GUARD_SID}.txt" ]]; then
     _FREEZE_ACTIVE=1
 fi
 
 _CAREFUL_ACTIVE=0
-if [[ "${OCTO_CAREFUL_MODE:-on}" != "off" && -f "/tmp/octopus-careful-${_GUARD_SID}.txt" ]]; then
+if [[ "${OCTO_CAREFUL_MODE:-on}" != "off" && -f "${_GUARD_STATE_PREFIX}/octopus-careful-${_GUARD_SID}.txt" ]]; then
     _CAREFUL_ACTIVE=1
 fi
 

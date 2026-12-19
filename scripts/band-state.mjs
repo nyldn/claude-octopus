@@ -12,7 +12,6 @@ import { fileURLToPath } from 'node:url';
 
 export const MAX_READ_BYTES = 2 * 1024 * 1024;
 export const USAGE_CHECKPOINT_FILENAME = 'band-usage-checkpoint.json';
-const CHECKPOINT_RACY_WINDOW_MS = 100;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 const PROVIDER_ID = /^[A-Za-z0-9._-]{1,64}$/;
 const TERMINAL_STATES = new Set(['completed', 'failed', 'cancelled', 'timeout']);
@@ -580,26 +579,37 @@ function materializeUsageAccumulator(acc) {
 }
 
 /**
- * Compute SHA-256 hex digest of bytes `[0, offset)` on `fd` so any interior
- * overwrite (same-size or with append) invalidates the incremental checkpoint.
+ * Stream bytes `[0, offset)` on `fd` in a single pass, verifying the SHA-256
+ * digest against `expectedHash` and optionally priming a second hasher over
+ * the same prefix so append-only updates can hash the new committed bytes
+ * without reading `[0, offset)` a second time.
  * @param {number} fd
  * @param {number} offset
- * @returns {string | null}
+ * @param {string} expectedHash
+ * @param {boolean} primeNext
+ * @returns {{ ok: boolean, nextHash: crypto.Hash | null }}
  */
-function computePrefixHash(fd, offset) {
-    const hash = crypto.createHash('sha256');
-    if (offset === 0) return hash.digest('hex');
-    const chunkSize = Math.min(offset, 65536);
-    const buf = Buffer.allocUnsafe(chunkSize);
-    let pos = 0;
-    while (pos < offset) {
-        const toRead = Math.min(chunkSize, offset - pos);
-        const n = fs.readSync(fd, buf, 0, toRead, pos);
-        if (n === 0) return null;
-        hash.update(n === buf.length ? buf : buf.subarray(0, n));
-        pos += n;
+function verifyPrefixHash(fd, offset, expectedHash, primeNext) {
+    const oldHash = crypto.createHash('sha256');
+    const nextHash = primeNext ? crypto.createHash('sha256') : null;
+    if (offset > 0) {
+        const chunkSize = Math.min(offset, 65536);
+        const buf = Buffer.allocUnsafe(chunkSize);
+        let pos = 0;
+        while (pos < offset) {
+            const toRead = Math.min(chunkSize, offset - pos);
+            const n = fs.readSync(fd, buf, 0, toRead, pos);
+            if (n === 0) return { ok: false, nextHash: null };
+            const slice = n === buf.length ? buf : buf.subarray(0, n);
+            oldHash.update(slice);
+            if (nextHash) nextHash.update(slice);
+            pos += n;
+        }
     }
-    return hash.digest('hex');
+    if (oldHash.digest('hex') !== expectedHash) {
+        return { ok: false, nextHash: null };
+    }
+    return { ok: true, nextHash };
 }
 
 /**
@@ -627,11 +637,14 @@ function parseCheckpointRecord(value) {
 
 /**
  * Load and validate a per-session usage checkpoint if it matches `fdStat`.
+ * Always verifies `prefixHash` on both unchanged and appended files in a single
+ * streaming pass (returning a primed hasher on append so `[0, offset)` is never
+ * read twice).
  * @param {string} dir
  * @param {string} logPath
  * @param {number} fd
  * @param {fs.Stats} fdStat
- * @returns {{ acc: UsageAccumulator, offset: number, mtimeMs: number, unchanged: boolean } | null}
+ * @returns {{ acc: UsageAccumulator, offset: number, mtimeMs: number, unchanged: boolean, nextHash: crypto.Hash | null } | null}
  */
 function loadUsageCheckpoint(dir, logPath, fd, fdStat) {
     const raw = parseObject(readStateFile(dir, USAGE_CHECKPOINT_FILENAME));
@@ -689,24 +702,20 @@ function loadUsageCheckpoint(dir, logPath, fd, fdStat) {
         if (fdStat.mtimeMs !== raw.mtimeMs || fdStat.ctimeMs !== raw.ctimeMs) {
             return null;
         }
-        // Fast path 1 (unchanged): skip reading when timestamps have settled past
-        // the coarse filesystem timer tick; otherwise verify prefixHash to catch
-        // same-tick in-place overwrites.
-        const nowMs = Date.now();
-        if (Math.abs(nowMs - fdStat.mtimeMs) < CHECKPOINT_RACY_WINDOW_MS
-            || Math.abs(nowMs - fdStat.ctimeMs) < CHECKPOINT_RACY_WINDOW_MS) {
-            const prefixHash = computePrefixHash(fd, raw.offset);
-            if (!prefixHash || prefixHash !== raw.prefixHash) return null;
-        }
-        return { acc, offset: raw.offset, mtimeMs: raw.mtimeMs, unchanged: true };
+        // Always verify prefixHash on unchanged size/timestamps so delayed
+        // same-size/same-mtime overwrites or restored files never return stale totals.
+        const verified = verifyPrefixHash(fd, raw.offset, raw.prefixHash, false);
+        if (!verified.ok) return null;
+        return { acc, offset: raw.offset, mtimeMs: raw.mtimeMs, unchanged: true, nextHash: null };
     }
-    // Fast path 2 (appended): verify full committed prefix SHA-256 so any
-    // interior overwrite + append forces a full rescan.
-    const prefixHash = computePrefixHash(fd, raw.offset);
-    if (!prefixHash || prefixHash !== raw.prefixHash) {
+    // Single-pass append verification: verify committed prefix SHA-256 while
+    // priming `nextHash` with bytes `[0, raw.offset)` so writing the updated
+    // checkpoint only hashes the appended complete delta bytes.
+    const verified = verifyPrefixHash(fd, raw.offset, raw.prefixHash, true);
+    if (!verified.ok || !verified.nextHash) {
         return null;
     }
-    return { acc, offset: raw.offset, mtimeMs: raw.mtimeMs, unchanged: false };
+    return { acc, offset: raw.offset, mtimeMs: raw.mtimeMs, unchanged: false, nextHash: verified.nextHash };
 }
 
 /**
@@ -714,13 +723,14 @@ function loadUsageCheckpoint(dir, logPath, fd, fdStat) {
  * and silently ignoring read-only or non-writable directories.
  * @param {string} dir
  * @param {string} logPath
- * @param {number} fd
  * @param {fs.Stats} fdStat
  * @param {number} committedOffset
+ * @param {string} prefixHash
  * @param {UsageAccumulator} acc
  */
-function writeUsageCheckpoint(dir, logPath, fd, fdStat, committedOffset, acc) {
+function writeUsageCheckpoint(dir, logPath, fdStat, committedOffset, prefixHash, acc) {
     if (!stateDirsReal(dir, USAGE_CHECKPOINT_FILENAME)) return;
+    if (!SHA256_HEX.test(prefixHash)) return;
     if (!Number.isFinite(acc.totals.cost)) return;
     for (const row of acc.totals.byProvider.values()) {
         if (!Number.isFinite(row.cost_usd)) return;
@@ -733,8 +743,6 @@ function writeUsageCheckpoint(dir, logPath, fd, fdStat, committedOffset, acc) {
     } catch (err) {
         if (/** @type {NodeJS.ErrnoException} */ (err)?.code !== 'ENOENT') return;
     }
-    const prefixHash = computePrefixHash(fd, committedOffset);
-    if (!prefixHash) return;
     const payload = JSON.stringify({
         version: 2,
         logPath,
@@ -792,10 +800,12 @@ function writeUsageCheckpoint(dir, logPath, fd, fdStat, committedOffset, acc) {
 }
 
 /**
- * Incrementally read and reconcile `usage-session.json.log` using a per-session
- * checkpoint so append-only updates read only bytes `[cp.offset, stat.size)`.
- * Falls back cleanly to a full scan on rotation, truncation, overwrite, or corrupt
- * checkpoint, and never fails when the state directory is read-only.
+ * Read and reconcile `usage-session.json.log` using a per-session checkpoint:
+ * verifies the committed prefix SHA-256 in a single streaming pass (priming
+ * the next digest without re-reading `[0, cp.offset)`) and parses only the
+ * newly appended delta bytes `[cp.offset, stat.size)`. Falls back cleanly to a
+ * full scan on rotation, truncation, overwrite, or corrupt checkpoint, and
+ * never fails when the state directory is read-only.
  * @param {string} dir
  * @returns {{
  *   ledgerCoverage: 'complete' | 'absent' | 'unavailable',
@@ -834,6 +844,7 @@ function readUsageLogIncremental(dir) {
 
         const startOffset = checkpoint ? checkpoint.offset : 0;
         const acc = checkpoint ? checkpoint.acc : createUsageAccumulator();
+        const nextHash = checkpoint?.nextHash ?? crypto.createHash('sha256');
         const maxRemaining = MAX_READ_BYTES - startOffset;
         const deltaBuf = Buffer.alloc(maxRemaining + 1);
         let deltaLen = 0;
@@ -853,7 +864,8 @@ function readUsageLogIncremental(dir) {
         const committedOffset = startOffset + completeBytes.length;
 
         if (fdStat.size > 0 && (!checkpoint || committedOffset !== checkpoint.offset || fdStat.mtimeMs !== checkpoint.mtimeMs)) {
-            writeUsageCheckpoint(dir, logPath, fd, fdStat, committedOffset, acc);
+            if (completeBytes.length > 0) nextHash.update(completeBytes);
+            writeUsageCheckpoint(dir, logPath, fdStat, committedOffset, nextHash.digest('hex'), acc);
         }
 
         let effectiveAcc = acc;

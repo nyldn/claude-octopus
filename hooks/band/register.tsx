@@ -103,10 +103,12 @@ type RefreshTracker = {
   inFlight: boolean
   pending: boolean
   timer: ReturnType<typeof setTimeout> | null
+  latestShell?: EngineInterface | null
 }
 
 async function refreshBand($: EngineInterface, tracker?: RefreshTracker, force = false): Promise<void> {
   if (tracker) {
+    tracker.latestShell = $
     if (tracker.inFlight) {
       tracker.pending = true
       return
@@ -118,9 +120,10 @@ async function refreshBand($: EngineInterface, tracker?: RefreshTracker, force =
         const delay = Math.max(0, REFRESH_DEBOUNCE_MS - (now - tracker.lastAt))
         tracker.timer = setTimeout(() => {
           tracker.timer = null
-          if (!tracker.pending) return
+          if (!tracker.pending || tracker.inFlight) return
           tracker.pending = false
-          void refreshBand($, tracker, true)
+          const latestShell = tracker.latestShell ?? $
+          void refreshBand(latestShell, tracker, true)
         }, delay)
         if (typeof tracker.timer === 'object' && tracker.timer !== null && 'unref' in tracker.timer) {
           ;(tracker.timer as { unref?: () => void }).unref?.()
@@ -155,7 +158,8 @@ async function refreshBand($: EngineInterface, tracker?: RefreshTracker, force =
     }
   }
   if (runTrailing) {
-    await refreshBand($, tracker, true)
+    const latestShell = tracker?.latestShell ?? $
+    await refreshBand(latestShell, tracker, true)
   }
 }
 
@@ -225,7 +229,7 @@ export const register: Register = (on, options) => {
   // Disabled: register nothing, so no band and no child process.
   if (!bandEnabled(options)) return
   const shown = providerFilter(options)
-  const tracker: RefreshTracker = { lastAt: 0, inFlight: false, pending: false, timer: null }
+  const tracker: RefreshTracker = { lastAt: 0, inFlight: false, pending: false, timer: null, latestShell: null }
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)

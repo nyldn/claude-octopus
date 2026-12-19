@@ -21,24 +21,9 @@ if [[ "$action" == freeze-on || ( "$action" == guard-on && -n "${2:-}" ) ]]; the
     [[ -n "${2:-}" ]] || { echo 'ERROR: directory required.' >&2; exit 2; }
     boundary="$(cd "$2" && pwd -P)" || { echo 'ERROR: freeze directory does not exist.' >&2; exit 2; }
 fi
-# Resolve guard state directory aligned with runtime/hooks/guard.mjs:
-# 1. Explicit OCTOPUS_GUARD_STATE_DIR override
-# 2. Under MSYS/Git Bash/Cygwin on Windows: TEMP/TMP/TMPDIR (converted to Windows path when possible)
-# 3. On POSIX: /tmp when present, else ${TMPDIR:-/tmp}
-if [[ -n "${OCTOPUS_GUARD_STATE_DIR:-}" ]]; then
-    STATE_DIR="$OCTOPUS_GUARD_STATE_DIR"
-elif [[ -n "${MSYSTEM:-}" || "${OSTYPE:-}" == msys* || "${OSTYPE:-}" == cygwin* ]]; then
-    _octo_raw_tmp="${TEMP:-${TMP:-${TMPDIR:-/tmp}}}"
-    if command -v cygpath >/dev/null 2>&1; then
-        STATE_DIR="$(cygpath -am -- "$_octo_raw_tmp" 2>/dev/null || printf '%s' "$_octo_raw_tmp")"
-    else
-        STATE_DIR="$_octo_raw_tmp"
-    fi
-elif [[ -d /tmp ]]; then
-    STATE_DIR="/tmp"
-else
-    STATE_DIR="${TMPDIR:-/tmp}"
-fi
+# Resolve guard state directory aligned with runtime/hooks/guard.mjs and session-id.sh.
+STATE_DIR="$(octo_guard_state_dir)"
+_STATE_PREFIX="${STATE_DIR%/}"
 # write_state: Stage related writes and restore prior files if publication fails.
 write_state() {
     umask 077
@@ -101,9 +86,9 @@ PYREPLACE
 }
 case "$action" in
     careful-on) write_state careful active ;;
-    careful-off) rm -f "${STATE_DIR}/octopus-careful-${sid}.txt" ;;
+    careful-off) rm -f "${_STATE_PREFIX}/octopus-careful-${sid}.txt" ;;
     freeze-on) write_state freeze "$boundary" ;;
-    freeze-off) rm -f "${STATE_DIR}/octopus-freeze-${sid}.txt" ;;
+    freeze-off) rm -f "${_STATE_PREFIX}/octopus-freeze-${sid}.txt" ;;
     guard-on)
         if [[ -n "$boundary" ]]; then
             write_state careful active freeze "$boundary"

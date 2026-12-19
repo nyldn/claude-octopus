@@ -1,13 +1,52 @@
 // @ts-check
+/**
+ * Phase 4.1 zero-dependency subprocess execution substrate, staged for the
+ * Phase 4.2 provider cutover. Never invokes `shell: true`; on Windows, prompts
+ * containing shell metacharacters are delivered via stdin rather than `.cmd`/`.bat`
+ * command-line arguments, and batch shims run under `ComSpec /d /s /v:off /c`.
+ */
 import fs from 'node:fs';
 import path from 'node:path';
-import {spawn, spawnSync} from 'node:child_process';
+import {spawn} from 'node:child_process';
 import {installedRoot} from './host-runtime.mjs';
 import {isWindows} from './platform.mjs';
 import {resolveExecutable} from './provider-detect.mjs';
 
 const DEFAULT_ALLOWLIST_PATH = path.join(installedRoot, 'config', 'provider-env-allowlist.json');
 const WINDOWS_SHELL_META_RE = /[\x00-\x1f\x7f"&|<>^%]/;
+
+/** Directly runnable Windows executable extensions (explicit allowlist). */
+export const WINDOWS_RUNNABLE_EXTS = Object.freeze(['.exe', '.cmd', '.bat', '.com']);
+const WINDOWS_RUNNABLE_EXT_SET = new Set(WINDOWS_RUNNABLE_EXTS);
+
+/**
+ * Canonical executable-path classifier shared by `process-runner` and `provider-detect`.
+ * - POSIX: existing regular file with execute permission (`X_OK`).
+ * - Windows (`win32`): existing readable regular file whose extension is in
+ *   `WINDOWS_RUNNABLE_EXTS` (`.exe`, `.cmd`, `.bat`, `.com`). Never classifies
+ *   `.mjs`/`.js` scripts or extensionless files as directly runnable on `win32`.
+ *
+ * @param {string} candidate
+ * @param {string} [platform]
+ * @returns {boolean}
+ */
+export function isExecutablePath(candidate, platform = process.platform) {
+  if (!candidate || typeof candidate !== 'string') return false;
+  try {
+    const stat = fs.statSync(candidate);
+    if (!stat.isFile()) return false;
+    if (isWindows(platform)) {
+      const ext = path.extname(candidate).toLowerCase();
+      if (!WINDOWS_RUNNABLE_EXT_SET.has(ext)) return false;
+      fs.accessSync(candidate, fs.constants.R_OK);
+      return true;
+    }
+    fs.accessSync(candidate, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /** Dynamic credential-name matcher shared across env isolation paths. */
 export const DYNAMIC_CREDENTIAL_RE = /(?:_API_KEY$|_TOKEN$|_SECRET|_CREDENTIAL)/i;
@@ -188,20 +227,27 @@ function readEnvCaseInsensitive(env, key) {
 }
 
 /**
- * Quote a single token for `cmd.exe /d /s /c "..."` after shell metacharacters
- * have already been rejected.
+ * Quote a single token for `cmd.exe /d /s /v:off /c "..."` after cmd.exe
+ * metacharacters have already been rejected. Doubles any run of backslashes
+ * immediately preceding `"` or the closing `"` so trailing backslashes
+ * (e.g. `C:\Program Files\`) cannot escape the closing quote in CRT argv parsing.
+ * Delayed `!VAR!` expansion is explicitly disabled via `/v:off`.
  * @param {string} value
  */
 function quoteCmdArg(value) {
-  if (value === '' || /[\s;,=]/.test(value)) return `"${value}"`;
-  return value;
+  if (value === '') return '""';
+  if (!/[\s;,="]/.test(value)) return value;
+  const escaped = value
+    .replace(/(\\+)"/g, '$1$1\\"')
+    .replace(/(\\+)$/g, '$1$1');
+  return `"${escaped}"`;
 }
 
 /**
  * Resolve cross-platform spawn parameters without `shell: true`.
  * On Windows, resolves `.cmd`/`.bat` shims via `PATHEXT` and routes them safely
- * through ComSpec (`cmd.exe /d /s /c ...`) after rejecting cmd metacharacters so
- * npm shims execute reliably on Node 20.12.2+.
+ * through ComSpec (`cmd.exe /d /s /v:off /c ...`) after rejecting cmd metacharacters
+ * so npm shims execute reliably on Node 20.12.2+ with delayed expansion disabled.
  *
  * @param {string} command
  * @param {string[]} [args]
@@ -224,10 +270,11 @@ export function prepareSpawnSpec(command, args = [], options = {}) {
     throw Error('Unsafe characters in Windows batch command or arguments');
   }
   const comSpec = readEnvCaseInsensitive(env, 'ComSpec') || readEnvCaseInsensitive(process.env, 'ComSpec') || 'cmd.exe';
-  const cmdLine = `"${[`"${resolved}"`, ...args.map(quoteCmdArg)].join(' ')}"`;
+  const quotedResolved = `"${resolved.replace(/(\\+)$/g, '$1$1')}"`;
+  const cmdLine = `"${[quotedResolved, ...args.map(quoteCmdArg)].join(' ')}"`;
   return {
     file: comSpec,
-    args: ['/d', '/s', '/c', cmdLine],
+    args: ['/d', '/s', '/v:off', '/c', cmdLine],
     windowsVerbatimArguments: true,
   };
 }
@@ -235,14 +282,17 @@ export function prepareSpawnSpec(command, args = [], options = {}) {
 /**
  * Terminate a child process and all of its descendants cleanly across POSIX and Windows.
  * - POSIX: sends SIGTERM to `-pgid` (process group), then SIGKILL after `killGraceMs`.
- * - Windows: invokes `taskkill /PID <pid> /T /F` (tree kill).
+ * - Windows: spawns `taskkill /PID <pid> /T /F` asynchronously with `.on('error')`
+ *   and non-zero `close` checks, falling back to `fallbackKill` / `SIGKILL` on failure.
  *
  * @param {number} pid
  * @param {{
  *   platform?: string,
  *   killGraceMs?: number,
  *   killProcess?: (pid: number, signal?: NodeJS.Signals | number) => void,
- *   runTaskkill?: (args: string[]) => void,
+ *   fallbackKill?: () => void,
+ *   runTaskkill?: (args: string[]) => unknown,
+ *   spawnTaskkill?: typeof spawn,
  * }} [options]
  */
 export function terminateProcessTree(pid, options = {}) {
@@ -250,15 +300,40 @@ export function terminateProcessTree(pid, options = {}) {
   const platform = options.platform || process.platform;
   const killGraceMs = options.killGraceMs ?? 500;
   const killFn = options.killProcess || ((p, sig) => process.kill(p, sig));
+  let fallbackRan = false;
+  const runFallback = () => {
+    if (fallbackRan) return;
+    fallbackRan = true;
+    if (options.fallbackKill) {
+      try { options.fallbackKill(); } catch {}
+      return;
+    }
+    try { killFn(pid, 'SIGKILL'); } catch {}
+  };
 
   if (isWindows(platform)) {
     const args = ['/PID', String(pid), '/T', '/F'];
     if (options.runTaskkill) {
-      options.runTaskkill(args);
-    } else {
       try {
-        spawnSync('taskkill', args, {stdio: 'ignore', windowsHide: true, shell: false});
-      } catch {}
+        const res = options.runTaskkill(args);
+        if (res === false || (typeof res === 'number' && res !== 0) ||
+            (res && typeof res === 'object' && 'status' in res && /** @type {{ status?: number | null }} */ (res).status !== 0)) {
+          runFallback();
+        }
+      } catch {
+        runFallback();
+      }
+      return;
+    }
+    const spawner = options.spawnTaskkill || spawn;
+    try {
+      const killer = spawner('taskkill', args, {stdio: 'ignore', windowsHide: true, shell: false});
+      killer.on('error', () => runFallback());
+      killer.on('close', code => {
+        if (code !== 0) runFallback();
+      });
+    } catch {
+      runFallback();
     }
     return;
   }
@@ -277,9 +352,13 @@ export function terminateProcessTree(pid, options = {}) {
   signalGroup('SIGTERM');
   if (killGraceMs <= 0) {
     signalGroup('SIGKILL');
+    runFallback();
     return;
   }
-  const timer = setTimeout(() => signalGroup('SIGKILL'), killGraceMs);
+  const timer = setTimeout(() => {
+    signalGroup('SIGKILL');
+    runFallback();
+  }, killGraceMs);
   timer.unref?.();
 }
 
@@ -290,7 +369,7 @@ export function terminateProcessTree(pid, options = {}) {
  *   stdout: string,
  *   stderr: string,
  *   timedOut: boolean,
- *   timeoutReason: 'wall' | 'stall' | null,
+ *   timeoutReason: 'wall' | 'stall' | 'abort' | null,
  *   durationMs: number,
  *   pid: number | undefined,
  *   truncated: boolean,
@@ -299,8 +378,8 @@ export function terminateProcessTree(pid, options = {}) {
 
 /**
  * Execute a subprocess with zero-dep cross-platform stdin delivery, wall-clock
- * and stall timeouts, process-group/tree termination, and credential isolation.
- * Never uses `shell: true`.
+ * and stall timeouts, abort handling, bounded post-timeout cleanup, process-group/tree
+ * termination, and credential isolation. Never uses `shell: true`.
  *
  * @param {string} command
  * @param {string[]} [args]
@@ -316,8 +395,12 @@ export function terminateProcessTree(pid, options = {}) {
  *   timeoutMs?: number,
  *   stallTimeoutMs?: number,
  *   killGraceMs?: number,
+ *   cleanupDeadlineMs?: number,
  *   maxOutputBytes?: number,
+ *   signal?: AbortSignal,
  *   platform?: string,
+ *   runTaskkill?: (args: string[]) => unknown,
+ *   spawnTaskkill?: typeof spawn,
  * }} [options]
  * @returns {Promise<ProcessResult>}
  */
@@ -338,6 +421,7 @@ export function runProcess(command, args = [], options = {}) {
 
   const maxOutputBytes = options.maxOutputBytes ?? 10 * 1024 * 1024;
   const killGraceMs = options.killGraceMs ?? 500;
+  const cleanupDeadlineMs = options.cleanupDeadlineMs ?? Math.max(killGraceMs * 2, killGraceMs + 250);
   const startedAt = Date.now();
 
   return new Promise((resolve, reject) => {
@@ -368,29 +452,88 @@ export function runProcess(command, args = [], options = {}) {
     let truncated = false;
     let settled = false;
     let timedOut = false;
-    /** @type {'wall' | 'stall' | null} */
+    /** @type {'wall' | 'stall' | 'abort' | null} */
     let timeoutReason = null;
+    /** @type {number | null} */
+    let observedExitCode = null;
+    /** @type {NodeJS.Signals | null} */
+    let observedSignal = null;
 
     /** @type {ReturnType<typeof setTimeout> | null} */
     let wallTimer = null;
     /** @type {ReturnType<typeof setTimeout> | null} */
     let stallTimer = null;
+    /** @type {ReturnType<typeof setTimeout> | null} */
+    let cleanupTimer = null;
 
     const clearTimers = () => {
       if (wallTimer) { clearTimeout(wallTimer); wallTimer = null; }
       if (stallTimer) { clearTimeout(stallTimer); stallTimer = null; }
+      if (cleanupTimer) { clearTimeout(cleanupTimer); cleanupTimer = null; }
+      if (options.signal) {
+        options.signal.removeEventListener('abort', onAbort);
+      }
     };
 
-    /** @param {'wall' | 'stall'} reason */
+    /** @param {number | null} exitCode @param {NodeJS.Signals | null} signal */
+    const settleResult = (exitCode, signal) => {
+      if (settled) return;
+      settled = true;
+      clearTimers();
+      resolve({
+        exitCode,
+        signal,
+        stdout: Buffer.concat(stdoutChunks).toString('utf8'),
+        stderr: Buffer.concat(stderrChunks).toString('utf8'),
+        timedOut,
+        timeoutReason,
+        durationMs: Date.now() - startedAt,
+        pid: child.pid,
+        truncated,
+      });
+    };
+
+    const forceFallbackKill = () => {
+      try { child.kill('SIGKILL'); } catch {}
+      if (!win && child.pid) {
+        try { process.kill(-child.pid, 'SIGKILL'); } catch {}
+      }
+    };
+
+    /** @param {'wall' | 'stall' | 'abort'} reason */
     const triggerTimeout = reason => {
       if (settled || timedOut) return;
       timedOut = true;
       timeoutReason = reason;
-      clearTimers();
+      if (wallTimer) { clearTimeout(wallTimer); wallTimer = null; }
+      if (stallTimer) { clearTimeout(stallTimer); stallTimer = null; }
       if (child.pid) {
-        terminateProcessTree(child.pid, {platform, killGraceMs});
+        terminateProcessTree(child.pid, {
+          platform,
+          killGraceMs,
+          fallbackKill: forceFallbackKill,
+          runTaskkill: options.runTaskkill,
+          spawnTaskkill: options.spawnTaskkill,
+        });
+      } else {
+        forceFallbackKill();
       }
+      // Bounded final cleanup deadline: guarantee runProcess never hangs if
+      // taskkill fails or a descendant keeps stdout/stderr pipes open.
+      cleanupTimer = setTimeout(() => {
+        if (settled) return;
+        forceFallbackKill();
+        try { child.stdin?.destroy(); } catch {}
+        try { child.stdout?.destroy(); } catch {}
+        try { child.stderr?.destroy(); } catch {}
+        settleResult(observedExitCode, observedSignal || 'SIGKILL');
+      }, cleanupDeadlineMs);
+      cleanupTimer.unref?.();
     };
+
+    function onAbort() {
+      triggerTimeout('abort');
+    }
 
     const resetStallTimer = () => {
       if (!options.stallTimeoutMs || options.stallTimeoutMs <= 0) return;
@@ -404,6 +547,14 @@ export function runProcess(command, args = [], options = {}) {
       wallTimer.unref?.();
     }
     resetStallTimer();
+
+    if (options.signal) {
+      if (options.signal.aborted) {
+        triggerTimeout('abort');
+      } else {
+        options.signal.addEventListener('abort', onAbort, {once: true});
+      }
+    }
 
     child.stdout?.on('data', (/** @type {Buffer} */ chunk) => {
       resetStallTimer();
@@ -434,6 +585,11 @@ export function runProcess(command, args = [], options = {}) {
       child.stdin?.end();
     }
 
+    child.once('exit', (exitCode, signal) => {
+      observedExitCode = exitCode;
+      observedSignal = signal;
+    });
+
     child.once('error', error => {
       if (settled) return;
       settled = true;
@@ -442,20 +598,7 @@ export function runProcess(command, args = [], options = {}) {
     });
 
     child.once('close', (exitCode, signal) => {
-      if (settled) return;
-      settled = true;
-      clearTimers();
-      resolve({
-        exitCode,
-        signal,
-        stdout: Buffer.concat(stdoutChunks).toString('utf8'),
-        stderr: Buffer.concat(stderrChunks).toString('utf8'),
-        timedOut,
-        timeoutReason,
-        durationMs: Date.now() - startedAt,
-        pid: child.pid,
-        truncated,
-      });
+      settleResult(exitCode, signal);
     });
   });
 }

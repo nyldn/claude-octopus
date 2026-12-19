@@ -1113,3 +1113,54 @@ test('checkpoint rejects symlinks and degrades safely in read-only state directo
         fs.chmodSync(roDir, 0o700);
     }
 });
+
+test('checkpoint detects same-size same-mtime overwrite even after >100ms and updates single-pass append hash cleanly', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    const log = path.join(dir, 'usage-session.json.log');
+    const cpPath = path.join(dir, 'band-usage-checkpoint.json');
+
+    const lineBefore = ledgerEvent('delayed-1', 'completed', 'codex', 2, 200, '2026-12-13T10:00:00Z') + '\n';
+    const lineAfter = ledgerEvent('delayed-1', 'completed', 'codex', 9, 200, '2026-12-13T10:00:00Z') + '\n';
+    assert.equal(Buffer.byteLength(lineBefore, 'utf8'), Buffer.byteLength(lineAfter, 'utf8'));
+
+    write(log, lineBefore);
+    // Backdate mtime by 10 seconds (far past any 100ms racy window) before initial checkpoint.
+    const oldTime = new Date(Date.now() - 10_000);
+    fs.utimesSync(log, oldTime, oldTime);
+
+    const state1 = collect(dir, home);
+    assert.equal(state1.spend.total_cost_usd, 2);
+    const cp1 = JSON.parse(fs.readFileSync(cpPath, 'utf8'));
+    const statBefore = fs.statSync(log);
+
+    // Overwrite in place with exact same byte length, then restore the exact old mtime
+    // and force the checkpoint's ctimeMs to match the overwritten file's ctimeMs
+    // (simulating a delayed/restored same-size/same-timestamp file >100ms after mtime).
+    const fd = fs.openSync(log, 'r+');
+    try {
+        fs.writeSync(fd, Buffer.from(lineAfter, 'utf8'), 0, Buffer.byteLength(lineAfter, 'utf8'), 0);
+    } finally {
+        fs.closeSync(fd);
+    }
+    fs.utimesSync(log, statBefore.atime, statBefore.mtime);
+    const statAfter = fs.statSync(log);
+    cp1.mtimeMs = statAfter.mtimeMs;
+    cp1.ctimeMs = statAfter.ctimeMs;
+    fs.writeFileSync(cpPath, JSON.stringify(cp1));
+
+    const state2 = collect(dir, home);
+    assert.equal(state2.spend.total_cost_usd, 9, 'same-size same-mtime overwrite >100ms old must still be detected via prefixHash');
+
+    // Append a new line and verify single-pass prefix verification + updated checkpoint hash.
+    const appended = ledgerEvent('delayed-2', 'completed', 'gemini', 3.5, 350, '2026-12-13T10:05:00Z') + '\n';
+    fs.appendFileSync(log, appended);
+    const state3 = collect(dir, home);
+    assert.equal(state3.spend.total_cost_usd, 12.5);
+    assert.equal(state3.spend.total_calls, 2);
+
+    const cp3 = JSON.parse(fs.readFileSync(cpPath, 'utf8'));
+    assert.equal(cp3.offset, fs.statSync(log).size);
+    const expectedHash = crypto.createHash('sha256').update(fs.readFileSync(log)).digest('hex');
+    assert.equal(cp3.prefixHash, expectedHash, 'single-pass append must persist exact SHA-256 of committed bytes');
+});

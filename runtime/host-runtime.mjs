@@ -101,6 +101,63 @@ function hostPath(value) {
   return isWindows() ? value.replaceAll('\\', '/') : value;
 }
 
+export const WINDOWS_ROUTED_COMMAND_FILES = Object.freeze([
+  'scripts/adapt.mjs',
+  'scripts/band-state.mjs',
+  'scripts/statusline-migrate.mjs',
+]);
+
+/**
+ * Return any missing or uncontained Node-routed Windows command entrypoints
+ * (`scripts/adapt.mjs`, `scripts/band-state.mjs`, `scripts/statusline-migrate.mjs`).
+ * @param {string} root
+ * @returns {string[]}
+ */
+export function missingWindowsCommandFiles(root) {
+  const resolved = canonicalRealpath(root);
+  if (!resolved) return [...WINDOWS_ROUTED_COMMAND_FILES];
+  return WINDOWS_ROUTED_COMMAND_FILES.filter(file => !contained(resolved, file, 'file'));
+}
+
+/**
+ * Inspect host runtime detection and Windows Node-routed capability readiness
+ * (core `runtime/*` modules, `bin/octopus.cmd`, `runtime/hooks/guard.mjs`, and
+ * Node-routed command entrypoints `scripts/adapt.mjs`, `scripts/band-state.mjs`,
+ * `scripts/statusline-migrate.mjs`).
+ *
+ * @param {string} [root]
+ * @param {NodeJS.ProcessEnv} [env]
+ * @param {string} [platform]
+ */
+export function getHostRuntimeDiagnostic(root = installedRoot, env = process.env, platform = process.platform) {
+  const host = env.OCTOPUS_HOST || detectHostRuntime(root, env);
+  const resolvedRoot = canonicalRealpath(root);
+  const missingRuntimeFile = resolvedRoot ? (invalidWindowsRuntimeFile(resolvedRoot) || '') : 'runtime/cli.mjs';
+  const hasCmdLauncher = Boolean(resolvedRoot && contained(resolvedRoot, 'bin/octopus.cmd', 'file'));
+  const hasGuardMjs = Boolean(resolvedRoot && contained(resolvedRoot, 'runtime/hooks/guard.mjs', 'file'));
+  const missingCommandFiles = missingWindowsCommandFiles(resolvedRoot || root);
+  const availableCommandFiles = WINDOWS_ROUTED_COMMAND_FILES.filter(file => !missingCommandFiles.includes(file));
+  const windowsReady = Boolean(
+    resolvedRoot &&
+    !missingRuntimeFile &&
+    hasCmdLauncher &&
+    hasGuardMjs &&
+    missingCommandFiles.length === 0,
+  );
+
+  return {
+    host,
+    platform,
+    root: resolvedRoot || root,
+    windowsReady,
+    missingRuntimeFile,
+    hasCmdLauncher,
+    hasGuardMjs,
+    availableCommandFiles,
+    missingCommandFiles,
+  };
+}
+
 /** @param {string} [root] @param {NodeJS.ProcessEnv} [env] */
 export function detectHostRuntime(root = '', env = process.env) {
   if (env.DROID_PLUGIN_ROOT) return 'factory';

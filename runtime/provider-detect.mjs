@@ -1,8 +1,8 @@
 // @ts-check
-import fs from 'node:fs';
 import path from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {childPath, homeDir, isWindows} from './platform.mjs';
+import {isExecutablePath, prepareSpawnSpec, WINDOWS_RUNNABLE_EXTS} from './process-runner.mjs';
 
 /**
  * @typedef {{
@@ -31,7 +31,6 @@ export const KNOWN_PROVIDERS = Object.freeze([
 
 const DEFAULT_PATHEXT = ['.COM', '.EXE', '.BAT', '.CMD'];
 const UNSAFE_NAME_RE = /[\x00-\x1f\x7f]/;
-const WINDOWS_SHELL_META_RE = /[\x00-\x1f\x7f"&|<>^%]/;
 const SEMVER_LINE_RE = /v?\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?/;
 
 /** Minimal non-secret runtime/OS variables passed to live `--version` probes. */
@@ -99,7 +98,10 @@ export function parsePathExt(env = process.env, platform = process.platform) {
     .split(';')
     .map(ext => ext.trim())
     .filter(ext => ext.length > 0 && ext.startsWith('.') && !UNSAFE_NAME_RE.test(ext));
-  const list = entries.length ? entries : DEFAULT_PATHEXT;
+  const runnable = new Set(WINDOWS_RUNNABLE_EXTS);
+  const list = entries.length
+    ? entries.filter(ext => runnable.has(ext.toLowerCase()))
+    : DEFAULT_PATHEXT;
   /** @type {string[]} */
   const seen = [];
   for (const ext of list) {
@@ -166,27 +168,9 @@ export function searchDirectories(env = process.env, platform = process.platform
 }
 
 /**
- * Check if a file path exists and is executable for the target platform.
- * @param {string} candidate
- * @param {string} [platform]
- */
-function isRunnableFile(candidate, platform = process.platform) {
-  try {
-    const stat = fs.statSync(candidate);
-    if (!stat.isFile()) return false;
-    if (isWindows(platform)) {
-      fs.accessSync(candidate, fs.constants.R_OK);
-      return true;
-    }
-    fs.accessSync(candidate, fs.constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/**
  * Resolve a CLI binary across POSIX PATH or Windows PATH + PATHEXT + AppData.
+ * On `win32`, only files whose extension is in `WINDOWS_RUNNABLE_EXTS`
+ * (`.exe`, `.cmd`, `.bat`, `.com`) intersecting `PATHEXT` are resolved.
  * Returns the resolved file path, or '' when not found.
  *
  * @param {string} name
@@ -214,22 +198,21 @@ export function resolveExecutable(name, options = {}) {
 
     if (!win) {
       const full = join(base);
-      return isRunnableFile(full, platform) ? full : '';
+      return isExecutablePath(full, platform) ? full : '';
     }
     if (hasExt) {
       const full = join(base);
-      return isRunnableFile(full, platform) ? full : '';
+      return isExecutablePath(full, platform) ? full : '';
     }
-    // Check PATHEXT order (.COM, .EXE, .BAT, .CMD) plus lowercase variants on case-sensitive FS.
+    // Check PATHEXT order intersected with WINDOWS_RUNNABLE_EXTS (.COM/.EXE/.BAT/.CMD).
+    // Never fall back to extensionless or non-runnable (e.g. .mjs/.js) files on win32.
     for (const ext of exts) {
       for (const variant of [ext.toLowerCase(), ext.toUpperCase()]) {
         const full = join(base + variant);
-        if (isRunnableFile(full, platform)) return full;
+        if (isExecutablePath(full, platform)) return full;
       }
     }
-    // Also accept extensionless shims (e.g., Git Bash / Cygwin / symlinked wrappers).
-    const bare = join(base);
-    return isRunnableFile(bare, platform) ? bare : '';
+    return '';
   };
 
   if (hasSep) {
@@ -289,23 +272,28 @@ export function probeVersion(executable, options = {}) {
     }
   }
 
-  let file = executable;
-  let argv = args;
-  if (isWindows(platform) && /\.(?:cmd|bat)$/i.test(executable)) {
-    if (WINDOWS_SHELL_META_RE.test(executable) || args.some(arg => WINDOWS_SHELL_META_RE.test(arg))) {
-      return {ok: false, version: '', raw: '', exitCode: 1, timedOut: false, error: 'Unsafe characters in batch path or arguments'};
-    }
-    file = readEnvCaseInsensitive(env, 'ComSpec') || 'cmd.exe';
-    argv = ['/d', '/c', executable, ...args];
+  let spec;
+  try {
+    spec = prepareSpawnSpec(executable, args, {env, platform});
+  } catch (error) {
+    return {
+      ok: false,
+      version: '',
+      raw: '',
+      exitCode: 1,
+      timedOut: false,
+      error: error instanceof Error ? error.message : 'Unsafe characters in batch path or arguments',
+    };
   }
 
   const probeEnv = buildMinimalProbeEnv(env, platform);
   try {
-    const out = runner(file, argv, {
+    const out = runner(spec.file, spec.args, {
       encoding: 'utf8',
       timeout,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
+      windowsVerbatimArguments: spec.windowsVerbatimArguments || undefined,
       shell: false,
       env: probeEnv,
     });

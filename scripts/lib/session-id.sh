@@ -64,11 +64,43 @@ octo_resolve_session_id() {
     printf '%s\n' "$sid"
 }
 
+octo_guard_state_dir() {
+    local dir="${OCTOPUS_GUARD_STATE_DIR:-}"
+    if [[ -n "$dir" ]]; then
+        while [[ "$dir" != "/" && "$dir" == */ ]]; do
+            dir="${dir%/}"
+        done
+        printf '%s\n' "$dir"
+        return 0
+    fi
+    if [[ -n "${MSYSTEM:-}" || "${OSTYPE:-}" == msys* || "${OSTYPE:-}" == cygwin* ]]; then
+        local raw_tmp="${TEMP:-${TMP:-${TMPDIR:-/tmp}}}"
+        if command -v cygpath >/dev/null 2>&1; then
+            dir="$(cygpath -am -- "$raw_tmp" 2>/dev/null || printf '%s' "$raw_tmp")"
+        else
+            dir="$raw_tmp"
+        fi
+    elif [[ -d /tmp ]]; then
+        dir="/tmp"
+    else
+        dir="${TMPDIR:-/tmp}"
+    fi
+    while [[ "$dir" != "/" && "$dir" == */ ]]; do
+        dir="${dir%/}"
+    done
+    printf '%s\n' "$dir"
+}
+
 octo_session_state_file() {
     local name="$1"
     local extension="${2:-txt}"
     local hook_input="${3:-}"
-    local sid
+    local sid state_dir
     sid=$(octo_resolve_session_id "$$" "$hook_input" 2>/dev/null || printf '%s' "$$")
-    printf '/tmp/octopus-%s-%s.%s\n' "$name" "$sid" "$extension"
+    state_dir=$(octo_guard_state_dir)
+    if [[ "$state_dir" == "/" ]]; then
+        printf '/octopus-%s-%s.%s\n' "$name" "$sid" "$extension"
+    else
+        printf '%s/octopus-%s-%s.%s\n' "$state_dir" "$name" "$sid" "$extension"
+    fi
 }

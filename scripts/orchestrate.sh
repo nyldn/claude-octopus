@@ -290,8 +290,10 @@ source "${SCRIPT_DIR}/lib/usage-help.sh" 2>/dev/null || true
 source "${SCRIPT_DIR}/lib/smoke.sh" 2>/dev/null || true
 source "${SCRIPT_DIR}/lib/config-display.sh" 2>/dev/null || true
 source "${SCRIPT_DIR}/lib/yaml-workflow.sh" 2>/dev/null || true
+_octo_env_max_parallel="${MAX_PARALLEL:-${OCTOPUS_MAX_PARALLEL:-}}"
 source "${SCRIPT_DIR}/lib/quality.sh" 2>/dev/null || true
 octopus_help_defaults
+if [[ -n "$_octo_env_max_parallel" ]]; then MAX_PARALLEL="$_octo_env_max_parallel"; export MAX_PARALLEL OCTOPUS_MAX_PARALLEL_EXPLICIT=true; else unset OCTOPUS_MAX_PARALLEL_EXPLICIT; fi
 source "${SCRIPT_DIR}/lib/agent-utils.sh" 2>/dev/null || true
 source "${SCRIPT_DIR}/lib/memory.sh" 2>/dev/null || true
 source "${SCRIPT_DIR}/lib/session.sh" 2>/dev/null || true
@@ -2267,7 +2269,7 @@ clean_workspace() {
 # Parse options
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        -p|--parallel) MAX_PARALLEL="$2"; shift 2 ;;
+        -p|--parallel) MAX_PARALLEL="$2"; export MAX_PARALLEL OCTOPUS_MAX_PARALLEL_EXPLICIT=true; shift 2 ;;
         -t|--timeout) TIMEOUT="$2"; OCTOPUS_TIMEOUT_EXPLICIT=1; OCTOPUS_TIMEOUT_EXPLICIT_SECS="$2"; export OCTOPUS_TIMEOUT_EXPLICIT OCTOPUS_TIMEOUT_EXPLICIT_SECS; shift 2 ;;
         -v|--verbose) VERBOSE=true; shift ;;
         --debug) OCTOPUS_DEBUG=true; VERBOSE=true; shift ;;  # v7.25.0: Debug mode

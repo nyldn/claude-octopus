@@ -7,7 +7,13 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {spawn, spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {installedRoot} from '../../runtime/host-runtime.mjs';
+import {EventEmitter} from 'node:events';
+import {
+  WINDOWS_ROUTED_COMMAND_FILES,
+  getHostRuntimeDiagnostic,
+  installedRoot,
+  missingWindowsCommandFiles,
+} from '../../runtime/host-runtime.mjs';
 import {snapshot} from '../../runtime/install-state.mjs';
 import {repair} from '../../runtime/plugin-root.mjs';
 import {readJson, updateJson} from '../../runtime/json-store.mjs';
@@ -21,8 +27,10 @@ import {
   resolveExecutable,
 } from '../../runtime/provider-detect.mjs';
 import {
+  WINDOWS_RUNNABLE_EXTS,
   buildIsolatedEnv,
   isCredentialEnvKey,
+  isExecutablePath,
   loadEnvAllowlist,
   prepareSpawnSpec,
   runProcess,
@@ -36,6 +44,7 @@ import {evaluateGuard} from '../../runtime/hooks/guard.mjs';
 const BIN_OCTOPUS = fileURLToPath(new URL('../../bin/octopus', import.meta.url));
 const CLI_MJS = fileURLToPath(new URL('../../runtime/cli.mjs', import.meta.url));
 const GUARD_MJS = fileURLToPath(new URL('../../runtime/hooks/guard.mjs', import.meta.url));
+const GUARD_SH = fileURLToPath(new URL('../../hooks/guard.sh', import.meta.url));
 const GUARD_STATE_SH = fileURLToPath(new URL('../../scripts/helpers/guard-state.sh', import.meta.url));
 const IS_WIN = process.platform === 'win32';
 
@@ -212,7 +221,8 @@ test('provider-detect supports Windows PATHEXT and AppData/npm resolution withou
   assert.equal(okProbe.ok, true);
   assert.equal(okProbe.version, '2.4.0');
   assert.equal(/** @type {any} */ (seenOptions)?.opts?.shell, false);
-  assert.deepEqual(/** @type {any} */ (seenOptions)?.args, ['/d', '/c', codexCmd, '--version']);
+  assert.equal(/** @type {any} */ (seenOptions)?.opts?.windowsVerbatimArguments, true);
+  assert.deepEqual(/** @type {any} */ (seenOptions)?.args, ['/d', '/s', '/v:off', '/c', `""${codexCmd}" --version"`]);
   // Verify live --version probe env isolation strips all API keys, tokens, and nonces.
   const probeEnv = /** @type {any} */ (seenOptions)?.opts?.env;
   assert.equal(probeEnv.ComSpec, 'C:\\Windows\\System32\\cmd.exe');
@@ -404,8 +414,8 @@ test('process-runner enforces win32 case-insensitive allowlist, post-extraEnv fi
   });
   assert.equal(spec.file, 'C:\\Windows\\System32\\cmd.exe');
   assert.equal(spec.windowsVerbatimArguments, true);
-  assert.deepEqual(spec.args.slice(0, 3), ['/d', '/s', '/c']);
-  assert.ok(spec.args[3].includes(shim));
+  assert.deepEqual(spec.args.slice(0, 4), ['/d', '/s', '/v:off', '/c']);
+  assert.ok(spec.args[4].includes(shim));
   assert.throws(
     () => prepareSpawnSpec('codex', ['exec', 'bad&calc'], {
       platform: 'win32',
@@ -876,4 +886,377 @@ test('guard-state.sh activation integrates cleanly with runtime/hooks/guard.mjs 
   );
   assert.equal(JSON.parse(carefulDefault.stdout).hookSpecificOutput.permissionDecision, 'ask');
   assert.equal(spawnSync('bash', [GUARD_STATE_SH, 'careful-off'], {env: defaultEnv, encoding: 'utf8'}).status, 0);
+});
+
+// ── 6. Wave 2 Refine Round 2 regressions ────────────────────────────────────
+
+test('guard.mjs careful mode catches all 6 Windows corpus wrapper cases plus env -S, timeout, and ANSI-C escapes', t => {
+  const dir = makeTmpDir(t);
+  const sid = `win-corpus-${process.pid}-${Date.now()}`;
+  const stateDir = path.join(dir, 'state');
+  fs.mkdirSync(stateDir, {recursive: true});
+  fs.writeFileSync(path.join(stateDir, `octopus-careful-${sid}.txt`), 'active\n');
+
+  const env = {
+    HOME: dir,
+    USERPROFILE: dir,
+    OCTOPUS_GUARD_STATE_DIR: stateDir,
+    OCTOPUS_HOST: 'claude',
+    CLAUDE_CODE_SESSION_ID: sid,
+  };
+
+  /** @param {string} command @param {{ careful?: boolean, platform?: string }} [opts] */
+  const runGuard = (command, opts = {}) => {
+    const runEnv = opts.careful === false ? {...env, OCTO_CAREFUL_MODE: 'off'} : env;
+    const res = evaluateGuard(
+      JSON.stringify({tool_name: 'Bash', cwd: dir, tool_input: {command}}),
+      runEnv,
+      {platform: opts.platform || 'win32'},
+    );
+    assert.equal(res.exitCode, 0, res.stderr);
+    return res.stdout ? JSON.parse(res.stdout).hookSpecificOutput.permissionDecision : 'allow';
+  };
+
+  // All 6 previously failing Windows careful-mode corpus cases must ask (never allow).
+  const carefulCorpusCases = [
+    "printf '%s' 'rm -rf /tmp/important' | timeout 5 tcsh",
+    "printf '%s' 'rm -rf /tmp/important' | timeout 5 parallel",
+    "printf '%s' 'rm -rf /tmp/important' | timeout 5 \"$SHELL\"",
+    "printf '%s' 'rm -rf /tmp/important' | sudo -u somebody \"$SHELL\"",
+    'timeout 5 /bin/r? -rf /tmp/important',
+    String.raw`c=$(printf '\162\155'); timeout 5 "$c" -rf /tmp/important`,
+  ];
+  for (const cmd of carefulCorpusCases) {
+    assert.equal(runGuard(cmd), 'ask', `expected ask on win32 careful mode for: ${cmd}`);
+  }
+
+  // Safe wrapped careful-mode commands stay allowed.
+  assert.equal(runGuard('timeout --kill-after 1s 5 rm -rf node_modules'), 'allow');
+  assert.equal(runGuard('sudo -u somebody rm -rf node_modules'), 'allow');
+  assert.equal(runGuard('command -v rm'), 'allow');
+
+  // Direct provider CLI guard: env -S / --split-string, timeout wrapper, and ANSI-C escapes.
+  assert.equal(runGuard('env -S codex "hi"', {careful: false}), 'deny');
+  assert.equal(runGuard("env -S 'codex \"hi\"'", {careful: false}), 'deny');
+  assert.equal(runGuard('env --split-string="codex hi"', {careful: false}), 'deny');
+  assert.equal(runGuard('env --split-string codex "hi"', {careful: false}), 'deny');
+  assert.equal(runGuard('timeout 10 codex "hi"', {careful: false}), 'deny');
+  assert.equal(runGuard('timeout --kill-after 2s -s TERM 10 codex "hi"', {careful: false}), 'deny');
+  assert.equal(runGuard("timeout 10 env -S 'qwen \"hi\"'", {careful: false}), 'deny');
+  assert.equal(runGuard("$'\\143odex' \"hi\"", {careful: false}), 'deny');
+  assert.equal(runGuard("$'\\u0063odex' \"hi\"", {careful: false}), 'deny');
+  assert.equal(runGuard("$'\\U00000063odex' \"hi\"", {careful: false}), 'deny');
+  assert.equal(runGuard("bash -c $'\\143odex \"hi\"'", {careful: false}), 'deny');
+
+  // Safe env -S / timeout / inspection forms stay allowed.
+  assert.equal(runGuard('env -S codex --version', {careful: false}), 'allow');
+  assert.equal(runGuard('env -S "codex exec hi"', {careful: false}), 'allow');
+  assert.equal(runGuard('env -S "echo codex"', {careful: false}), 'allow');
+  assert.equal(runGuard('timeout 10 codex exec "hi"', {careful: false}), 'allow');
+  assert.equal(runGuard('timeout 10 codex --version', {careful: false}), 'allow');
+});
+
+test('guard-state.sh and hooks/guard.sh consistently honor OCTOPUS_GUARD_STATE_DIR on POSIX', {skip: IS_WIN}, t => {
+  const dir = makeTmpDir(t);
+  const customStateDir = path.join(dir, 'custom-guard-state');
+  const frozenDir = path.join(dir, 'frozen');
+  const outsideDir = path.join(dir, 'outside');
+  fs.mkdirSync(frozenDir, {recursive: true});
+  fs.mkdirSync(outsideDir, {recursive: true});
+
+  const sid = `posix-guard-dir-${process.pid}-${Date.now()}`;
+  const env = {
+    ...process.env,
+    OCTOPUS_HOST: 'claude',
+    CLAUDE_CODE_SESSION_ID: sid,
+    OCTOPUS_GUARD_STATE_DIR: customStateDir + '///',
+  };
+
+  const activate = spawnSync('bash', [GUARD_STATE_SH, 'guard-on', frozenDir], {env, encoding: 'utf8'});
+  assert.equal(activate.status, 0, activate.stderr);
+  assert.equal(fs.existsSync(path.join(customStateDir, `octopus-careful-${sid}.txt`)), true);
+  assert.equal(fs.existsSync(path.join(customStateDir, `octopus-freeze-${sid}.txt`)), true);
+  assert.equal(fs.existsSync(`/tmp/octopus-careful-${sid}.txt`), false);
+
+  // hooks/guard.sh must enforce careful mode using OCTOPUS_GUARD_STATE_DIR.
+  const rmCheck = spawnSync('bash', [GUARD_SH], {
+    env,
+    input: JSON.stringify({tool_name: 'Bash', cwd: dir, tool_input: {command: 'rm -rf /'}}),
+    encoding: 'utf8',
+  });
+  assert.equal(rmCheck.status, 0, rmCheck.stderr);
+  assert.equal(JSON.parse(rmCheck.stdout).hookSpecificOutput.permissionDecision, 'ask');
+
+  // hooks/guard.sh must also enforce freeze mode using OCTOPUS_GUARD_STATE_DIR.
+  const freezeCheck = spawnSync('bash', [GUARD_SH], {
+    env,
+    input: JSON.stringify({tool_name: 'Write', cwd: dir, tool_input: {file_path: path.join(outsideDir, 'escape.txt')}}),
+    encoding: 'utf8',
+  });
+  assert.equal(freezeCheck.status, 0, freezeCheck.stderr);
+  assert.equal(JSON.parse(freezeCheck.stdout).hookSpecificOutput.permissionDecision, 'deny');
+
+  // Deactivating clears state in the custom dir and restores pass-through.
+  assert.equal(spawnSync('bash', [GUARD_STATE_SH, 'careful-off'], {env, encoding: 'utf8'}).status, 0);
+  assert.equal(spawnSync('bash', [GUARD_STATE_SH, 'freeze-off'], {env, encoding: 'utf8'}).status, 0);
+  const afterOff = spawnSync('bash', [GUARD_SH], {
+    env,
+    input: JSON.stringify({tool_name: 'Bash', cwd: dir, tool_input: {command: 'rm -rf /'}}),
+    encoding: 'utf8',
+  });
+  assert.equal(afterOff.status, 0, afterOff.stderr);
+  assert.equal(afterOff.stdout, '');
+});
+
+test('process-runner settles after timeout when taskkill fails or descendant holds pipes open, and quotes trailing backslashes with /v:off', async t => {
+  const dir = makeTmpDir(t);
+
+  // 1. .cmd trailing-backslash quoting and /v:off flag in prepareSpawnSpec.
+  const npmDir = path.join(dir, 'npm');
+  fs.mkdirSync(npmDir, {recursive: true});
+  const shim = path.join(npmDir, 'codex.cmd');
+  fs.writeFileSync(shim, '@echo off\r\n');
+  const spec = prepareSpawnSpec('codex', ['C:\\Program Files\\', 'a b\\\\', 'plain\\'], {
+    platform: 'win32',
+    env: {PATH: npmDir, PATHEXT: '.CMD', ComSpec: 'C:\\Windows\\System32\\cmd.exe'},
+  });
+  assert.deepEqual(spec.args.slice(0, 4), ['/d', '/s', '/v:off', '/c']);
+  assert.equal(spec.windowsVerbatimArguments, true);
+  assert.ok(spec.args[4].includes('"C:\\Program Files\\\\"'), `expected doubled trailing backslash, got: ${spec.args[4]}`);
+  assert.ok(spec.args[4].includes('"a b\\\\\\\\"'), `expected doubled trailing backslashes, got: ${spec.args[4]}`);
+  assert.ok(spec.args[4].includes(' plain\\'), `expected unquoted plain arg, got: ${spec.args[4]}`);
+
+  // 2. terminateProcessTree falls back when taskkill emits error or exits non-zero.
+  let fallbackCount = 0;
+  terminateProcessTree(99999, {
+    platform: 'win32',
+    fallbackKill: () => { fallbackCount++; },
+    spawnTaskkill: /** @type {any} */ (() => {
+      const ee = new EventEmitter();
+      queueMicrotask(() => ee.emit('error', Object.assign(Error('ENOENT'), {code: 'ENOENT'})));
+      return ee;
+    }),
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(fallbackCount, 1);
+
+  let nonZeroFallbackCount = 0;
+  terminateProcessTree(99998, {
+    platform: 'win32',
+    fallbackKill: () => { nonZeroFallbackCount++; },
+    spawnTaskkill: /** @type {any} */ (() => {
+      const ee = new EventEmitter();
+      queueMicrotask(() => ee.emit('close', 128));
+      return ee;
+    }),
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(nonZeroFallbackCount, 1);
+
+  // 3. runProcess settles within bounded cleanup deadline even when a detached
+  //    descendant keeps stdout open after the parent exits on timeout.
+  if (!IS_WIN) {
+    const start = Date.now();
+    const res = await runProcess(
+      process.execPath,
+      [
+        '-e',
+        'const {spawn} = require("child_process");' +
+        'const gc = spawn(process.execPath, ["-e", "setTimeout(() => {}, 3000)"], {detached: true, stdio: ["ignore", 1, 2]});' +
+        'gc.unref();' +
+        'console.log("parent-ready");' +
+        'setTimeout(() => {}, 10000);',
+      ],
+      {timeoutMs: 150, killGraceMs: 40, cleanupDeadlineMs: 120},
+    );
+    const elapsed = Date.now() - start;
+    assert.equal(res.timedOut, true);
+    assert.equal(res.timeoutReason, 'wall');
+    assert.ok(elapsed < 2000, `runProcess hung waiting on open descendant pipe (${elapsed}ms)`);
+  }
+});
+
+test('provider-detect rejects .MJS in PATHEXT and extensionless files on simulated win32', t => {
+  const dir = makeTmpDir(t);
+  const binDir = path.join(dir, 'bin');
+  fs.mkdirSync(binDir, {recursive: true});
+
+  const mjsFile = path.join(binDir, 'codex.mjs');
+  const bareFile = path.join(binDir, 'codex');
+  const jsFile = path.join(binDir, 'qwen.js');
+  const exeFile = path.join(binDir, 'gemini.exe');
+  fs.writeFileSync(mjsFile, 'console.log("codex 1.0.0");\n');
+  fs.writeFileSync(bareFile, '#!/bin/sh\necho codex\n', {mode: 0o755});
+  fs.writeFileSync(jsFile, 'console.log("qwen 1.0.0");\n');
+  fs.writeFileSync(exeFile, 'MZ');
+
+  assert.deepEqual([...WINDOWS_RUNNABLE_EXTS], ['.exe', '.cmd', '.bat', '.com']);
+  assert.equal(isExecutablePath(mjsFile, 'win32'), false);
+  assert.equal(isExecutablePath(bareFile, 'win32'), false);
+  assert.equal(isExecutablePath(jsFile, 'win32'), false);
+  assert.equal(isExecutablePath(exeFile, 'win32'), true);
+
+  const env = {PATH: binDir, PATHEXT: '.MJS;.JS;.EXE;.CMD'};
+  assert.deepEqual(parsePathExt(env, 'win32'), ['.EXE', '.CMD']);
+  assert.deepEqual(parsePathExt({PATH: binDir, PATHEXT: '.MJS;.JS'}, 'win32'), []);
+
+  assert.equal(resolveExecutable('codex', {env, platform: 'win32', includeWellKnown: false}), '');
+  assert.equal(resolveExecutable('codex.mjs', {env, platform: 'win32', includeWellKnown: false}), '');
+  assert.equal(resolveExecutable('qwen', {env, platform: 'win32', includeWellKnown: false}), '');
+  const resolvedExe = resolveExecutable('gemini', {env, platform: 'win32', includeWellKnown: false});
+  assert.ok(resolvedExe.toLowerCase().endsWith('gemini.exe'), `expected gemini.exe, got ${resolvedExe}`);
+});
+
+test('doctor restricts windows-safety-guard node lookup to PATH and validates --host adapter files', t => {
+  const dir = makeTmpDir(t);
+  const home = path.join(dir, 'home');
+  const offPathBin = path.join(home, '.local', 'bin');
+  fs.mkdirSync(offPathBin, {recursive: true});
+  fs.writeFileSync(path.join(offPathBin, 'node'), '#!/bin/sh\necho v22.0.0\n', {mode: 0o755});
+  fs.writeFileSync(path.join(offPathBin, 'node.exe'), 'MZ');
+
+  // Off-PATH node in ~/.local/bin must NOT pass windows-safety-guard.
+  const emptyPath = path.join(dir, 'empty-path');
+  fs.mkdirSync(emptyPath, {recursive: true});
+  for (const plat of ['linux', 'win32']) {
+    const report = runDoctor({
+      category: 'hooks',
+      platform: plat,
+      nodeVersion: '22.0.0',
+      env: {
+        HOME: home,
+        USERPROFILE: home,
+        LOCALAPPDATA: home,
+        PATH: emptyPath,
+        OCTOPUS_HOST: 'standalone',
+        CLAUDE_PLUGIN_ROOT: installedRoot,
+      },
+    });
+    const guardCheck = report.results.find(r => r.name === 'windows-safety-guard');
+    assert.equal(guardCheck?.status, 'fail', `off-PATH node must fail on ${plat}`);
+    assert.match(guardCheck?.message || '', /node executable not found on PATH/);
+  }
+
+  // --host validates real adapter manifests/files on installedRoot.
+  for (const host of ['claude', 'codex', 'cursor', 'factory', 'opencode']) {
+    const okReport = runDoctor({
+      category: 'installation',
+      hostFilter: host,
+      env: {HOME: home, USERPROFILE: home, PATH: process.env.PATH, OCTOPUS_HOST: 'standalone', CLAUDE_PLUGIN_ROOT: installedRoot},
+    });
+    const hostCheck = okReport.results.find(r => r.name === 'host-adapter');
+    assert.equal(hostCheck?.status, 'pass', `expected host ${host} to pass: ${hostCheck?.message}`);
+  }
+
+  // Unknown host fails in runDoctor (never echoes pass/info).
+  const unknownReport = runDoctor({
+    category: 'installation',
+    hostFilter: 'nonexistent-ide',
+    env: {HOME: home, USERPROFILE: home, PATH: process.env.PATH, OCTOPUS_HOST: 'standalone', CLAUDE_PLUGIN_ROOT: installedRoot},
+  });
+  const unknownCheck = unknownReport.results.find(r => r.name === 'host-adapter');
+  assert.equal(unknownCheck?.status, 'fail');
+  assert.equal(unknownReport.summary.exit_code, 1);
+
+  // Missing adapter manifest/files fail validation for that host.
+  const brokenRoot = path.join(dir, 'broken-plugin');
+  fs.mkdirSync(path.join(brokenRoot, '.claude-plugin'), {recursive: true});
+  fs.writeFileSync(path.join(brokenRoot, '.claude-plugin', 'plugin.json'), '{"version":"1.0.0"}\n');
+  const missingHooksReport = runDoctor({
+    category: 'installation',
+    hostFilter: 'claude',
+    env: {HOME: home, USERPROFILE: home, PATH: process.env.PATH, OCTOPUS_HOST: 'standalone', CLAUDE_PLUGIN_ROOT: brokenRoot},
+  });
+  const missingHooksCheck = missingHooksReport.results.find(r => r.name === 'host-adapter');
+  assert.equal(missingHooksCheck?.status, 'fail');
+  assert.match(missingHooksCheck?.message || '', /hooks\/claude-hooks\.json/);
+
+  const missingCodexReport = runDoctor({
+    category: 'installation',
+    hostFilter: 'codex',
+    env: {HOME: home, USERPROFILE: home, PATH: process.env.PATH, OCTOPUS_HOST: 'standalone', CLAUDE_PLUGIN_ROOT: brokenRoot},
+  });
+  const missingCodexCheck = missingCodexReport.results.find(r => r.name === 'host-adapter');
+  assert.equal(missingCodexCheck?.status, 'fail');
+  assert.match(missingCodexCheck?.message || '', /\.codex-plugin\/plugin\.json/);
+});
+
+test('host-runtime reports missing Node-routed Windows commands and doctor reflects incomplete readiness', t => {
+  const dir = makeTmpDir(t);
+  const root = path.join(dir, 'plugin');
+  fs.cpSync(path.join(installedRoot, 'runtime'), path.join(root, 'runtime'), {recursive: true});
+  fs.mkdirSync(path.join(root, 'bin'), {recursive: true});
+  fs.copyFileSync(path.join(installedRoot, 'bin', 'octopus.cmd'), path.join(root, 'bin', 'octopus.cmd'));
+  fs.mkdirSync(path.join(root, '.claude-plugin'), {recursive: true});
+  fs.writeFileSync(path.join(root, '.claude-plugin', 'plugin.json'), '{"version":"1.0.0"}\n');
+  fs.mkdirSync(path.join(root, 'scripts'), {recursive: true});
+
+  // Full repo is Windows-ready with all 3 Node-routed command entrypoints.
+  const fullDiag = getHostRuntimeDiagnostic(installedRoot, {OCTOPUS_HOST: 'standalone'}, 'win32');
+  assert.equal(fullDiag.windowsReady, true);
+  assert.deepEqual(fullDiag.missingCommandFiles, []);
+  assert.deepEqual(fullDiag.availableCommandFiles, [...WINDOWS_ROUTED_COMMAND_FILES]);
+
+  // Missing all 3 command entrypoints must be reported explicitly.
+  const missingAll = getHostRuntimeDiagnostic(root, {OCTOPUS_HOST: 'standalone'}, 'win32');
+  assert.equal(missingAll.windowsReady, false);
+  assert.deepEqual(missingAll.missingCommandFiles, [...WINDOWS_ROUTED_COMMAND_FILES]);
+  assert.deepEqual(missingWindowsCommandFiles(root), [...WINDOWS_ROUTED_COMMAND_FILES]);
+
+  // Copy 2 of 3 and verify the remaining missing command is still flagged.
+  fs.copyFileSync(path.join(installedRoot, 'scripts', 'adapt.mjs'), path.join(root, 'scripts', 'adapt.mjs'));
+  fs.copyFileSync(path.join(installedRoot, 'scripts', 'band-state.mjs'), path.join(root, 'scripts', 'band-state.mjs'));
+  const missingOne = getHostRuntimeDiagnostic(root, {OCTOPUS_HOST: 'standalone'}, 'win32');
+  assert.equal(missingOne.windowsReady, false);
+  assert.deepEqual(missingOne.missingCommandFiles, ['scripts/statusline-migrate.mjs']);
+
+  const docReport = runDoctor({
+    category: 'installation',
+    platform: 'win32',
+    nodeVersion: '22.0.0',
+    env: {HOME: dir, USERPROFILE: dir, PATH: process.env.PATH, OCTOPUS_HOST: 'standalone', CLAUDE_PLUGIN_ROOT: root},
+  });
+  const winReadyCheck = docReport.results.find(r => r.name === 'windows-readiness');
+  assert.equal(winReadyCheck?.status, 'fail');
+  assert.match(winReadyCheck?.message || '', /scripts\/statusline-migrate\.mjs/);
+
+  // Adding the third command restores readiness.
+  fs.copyFileSync(path.join(installedRoot, 'scripts', 'statusline-migrate.mjs'), path.join(root, 'scripts', 'statusline-migrate.mjs'));
+  assert.equal(getHostRuntimeDiagnostic(root, {OCTOPUS_HOST: 'standalone'}, 'win32').windowsReady, true);
+});
+
+test('json-store preserves recovery sidecar when owner directory creation fails during fallback-lock recovery', {skip: IS_WIN || !test.mock?.method}, t => {
+  const dir = makeTmpDir(t);
+  const file = path.join(dir, 'state.json');
+  const lock = file + '.lock';
+  fs.mkdirSync(lock, {mode: 0o700});
+  const stat = fs.lstatSync(lock, {bigint: true});
+  const host = os.hostname().replace(/[^A-Za-z0-9._-]/g, '_');
+  const sidecar = path.join(dir, `.${path.basename(lock)}.claim-owner-${host}-2147483647`);
+  const expectedContent = `${stat.dev}:${stat.ino}\n`;
+  fs.writeFileSync(sidecar, expectedContent, {mode: 0o600});
+
+  const realMkdir = fs.mkdirSync;
+  let injected = false;
+  t.mock.method(fs, 'mkdirSync', (/** @type {any} */ target, /** @type {any} */ opts) => {
+    if (String(target).startsWith(lock + path.sep)) {
+      injected = true;
+      throw Object.assign(Error('no space left on device'), {code: 'ENOSPC'});
+    }
+    return realMkdir(target, opts);
+  });
+  t.mock.method(Atomics, 'wait', () => 'ok');
+
+  assert.throws(() => updateJson(file, () => ({recovered: true})), {exitCode: 6});
+  assert.equal(injected, true);
+  // Recovery evidence sidecar must still exist intact so a later recovery can succeed!
+  assert.equal(fs.existsSync(sidecar), true);
+  assert.equal(fs.readFileSync(sidecar, 'utf8'), expectedContent);
+
+  // Restore mkdirSync and verify a subsequent recovery succeeds using the preserved sidecar.
+  t.mock.restoreAll();
+  updateJson(file, () => ({recoveredAfterEnospc: true}));
+  assert.equal(readJson(file).recoveredAfterEnospc, true);
+  assert.equal(fs.existsSync(lock), false);
+  assert.equal(fs.existsSync(sidecar), false);
 });
