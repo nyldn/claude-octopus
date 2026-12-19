@@ -4,8 +4,13 @@ import path from 'node:path';
 import {spawn, spawnSync} from 'node:child_process';
 import {installedRoot} from './host-runtime.mjs';
 import {isWindows} from './platform.mjs';
+import {resolveExecutable} from './provider-detect.mjs';
 
 const DEFAULT_ALLOWLIST_PATH = path.join(installedRoot, 'config', 'provider-env-allowlist.json');
+const WINDOWS_SHELL_META_RE = /[\x00-\x1f\x7f"&|<>^%]/;
+
+/** Dynamic credential-name matcher shared across env isolation paths. */
+export const DYNAMIC_CREDENTIAL_RE = /(?:_API_KEY$|_TOKEN$|_SECRET|_CREDENTIAL)/i;
 
 /** Always stripped from child provider processes regardless of provider or allowlist. */
 export const ALWAYS_STRIPPED_ENV_KEYS = Object.freeze([
@@ -68,11 +73,40 @@ export function loadEnvAllowlist(allowlistPath = DEFAULT_ALLOWLIST_PATH) {
 }
 
 /**
+ * Return true when `key` represents a sensitive credential/secret variable
+ * (either in `ALWAYS_STRIPPED_ENV_KEYS`, `provider-env-allowlist.json`, or
+ * matching dynamic credential patterns `*_API_KEY`, `*_TOKEN`, `*_SECRET*`,
+ * `*_CREDENTIAL*`). Compares case-insensitively on Windows.
+ *
+ * @param {string} key
+ * @param {ReadonlySet<string>} [allowlist]
+ * @param {string} [platform]
+ * @returns {boolean}
+ */
+export function isCredentialEnvKey(key, allowlist = loadEnvAllowlist(), platform = process.platform) {
+  const win = isWindows(platform);
+  const norm = win ? key.toUpperCase() : key;
+  for (const stripped of ALWAYS_STRIPPED_ENV_KEYS) {
+    if ((win ? stripped.toUpperCase() : stripped) === norm) return true;
+  }
+  if (win) {
+    for (const entry of allowlist) {
+      if (entry.toUpperCase() === norm) return true;
+    }
+  } else if (allowlist.has(key)) {
+    return true;
+  }
+  return DYNAMIC_CREDENTIAL_RE.test(key);
+}
+
+/**
  * Build an isolated environment object for invoking a provider process:
- * - Loads `config/provider-env-allowlist.json`
- * - Strips every foreign provider credential key not allowed for `provider`
- * - Always strips `OCTOPUS_EARNED_SKILLS_NONCE` (and webhook tokens)
- * - Merges `extraEnv` after isolation (still stripping `ALWAYS_STRIPPED_ENV_KEYS`)
+ * - Merges `extraEnv` onto `baseEnv` BEFORE isolation so foreign keys in `extraEnv`
+ *   cannot bypass credential filtering
+ * - Loads `config/provider-env-allowlist.json` and strips foreign credentials plus
+ *   dynamic credential names (`*_API_KEY`, `*_TOKEN`, `*_SECRET*`, `*_CREDENTIAL*`)
+ * - Compares keys case-insensitively on Windows (`win32`)
+ * - Always strips `OCTOPUS_EARNED_SKILLS_NONCE` and webhook tokens
  *
  * @param {NodeJS.ProcessEnv} [baseEnv]
  * @param {{
@@ -81,45 +115,121 @@ export function loadEnvAllowlist(allowlistPath = DEFAULT_ALLOWLIST_PATH) {
  *   extraEnv?: Record<string, string | undefined>,
  *   preserveXdg?: boolean,
  *   allowlistPath?: string,
+ *   platform?: string,
  * }} [options]
  * @returns {NodeJS.ProcessEnv}
  */
 export function buildIsolatedEnv(baseEnv = process.env, options = {}) {
+  const platform = options.platform || process.platform;
+  const win = isWindows(platform);
+  const normKey = (/** @type {string} */ key) => (win ? key.toUpperCase() : key);
+
   const allowlist = loadEnvAllowlist(options.allowlistPath);
+  const normalizedAllowlist = new Set();
+  for (const key of allowlist) normalizedAllowlist.add(normKey(key));
+
   const preserveXdg = options.preserveXdg ?? true;
   const allowed = new Set();
 
   if (preserveXdg) {
-    for (const key of SHARED_XDG_KEYS) allowed.add(key);
+    for (const key of SHARED_XDG_KEYS) allowed.add(normKey(key));
   }
   if (options.provider) {
     const providerKeys = PROVIDER_ALLOWED_ENV_KEYS[options.provider.toLowerCase()];
     if (providerKeys) {
-      for (const key of providerKeys) allowed.add(key);
+      for (const key of providerKeys) allowed.add(normKey(key));
     }
   }
   if (options.allowedKeys) {
-    for (const key of options.allowedKeys) allowed.add(key);
+    for (const key of options.allowedKeys) allowed.add(normKey(key));
   }
 
-  const alwaysStripped = new Set(ALWAYS_STRIPPED_ENV_KEYS);
+  const alwaysStripped = new Set(ALWAYS_STRIPPED_ENV_KEYS.map(normKey));
+
   /** @type {NodeJS.ProcessEnv} */
-  const isolated = {};
+  const merged = {};
   for (const [key, value] of Object.entries(baseEnv)) {
-    if (value === undefined) continue;
-    if (alwaysStripped.has(key)) continue;
-    if (allowlist.has(key) && !allowed.has(key)) continue;
-    isolated[key] = value;
+    if (value !== undefined) merged[key] = value;
   }
-
   if (options.extraEnv) {
     for (const [key, value] of Object.entries(options.extraEnv)) {
-      if (alwaysStripped.has(key)) continue;
-      if (value === undefined) delete isolated[key];
-      else isolated[key] = value;
+      if (win) {
+        const target = key.toUpperCase();
+        for (const existing of Object.keys(merged)) {
+          if (existing.toUpperCase() === target) delete merged[existing];
+        }
+      }
+      if (value === undefined) delete merged[key];
+      else merged[key] = value;
     }
   }
+
+  /** @type {NodeJS.ProcessEnv} */
+  const isolated = {};
+  for (const [key, value] of Object.entries(merged)) {
+    if (value === undefined) continue;
+    const nk = normKey(key);
+    if (alwaysStripped.has(nk)) continue;
+    const isRestricted = normalizedAllowlist.has(nk) || DYNAMIC_CREDENTIAL_RE.test(key);
+    if (isRestricted && !allowed.has(nk)) continue;
+    isolated[key] = value;
+  }
   return isolated;
+}
+
+/** @param {NodeJS.ProcessEnv} env @param {string} key */
+function readEnvCaseInsensitive(env, key) {
+  if (env[key] !== undefined) return env[key];
+  const lower = key.toLowerCase();
+  for (const [k, v] of Object.entries(env)) {
+    if (k.toLowerCase() === lower) return v;
+  }
+  return undefined;
+}
+
+/**
+ * Quote a single token for `cmd.exe /d /s /c "..."` after shell metacharacters
+ * have already been rejected.
+ * @param {string} value
+ */
+function quoteCmdArg(value) {
+  if (value === '' || /[\s;,=]/.test(value)) return `"${value}"`;
+  return value;
+}
+
+/**
+ * Resolve cross-platform spawn parameters without `shell: true`.
+ * On Windows, resolves `.cmd`/`.bat` shims via `PATHEXT` and routes them safely
+ * through ComSpec (`cmd.exe /d /s /c ...`) after rejecting cmd metacharacters so
+ * npm shims execute reliably on Node 20.12.2+.
+ *
+ * @param {string} command
+ * @param {string[]} [args]
+ * @param {{ env?: NodeJS.ProcessEnv, platform?: string }} [options]
+ * @returns {{ file: string, args: string[], windowsVerbatimArguments: boolean }}
+ */
+export function prepareSpawnSpec(command, args = [], options = {}) {
+  const platform = options.platform || process.platform;
+  const env = options.env || process.env;
+  if (!isWindows(platform)) {
+    return {file: command, args, windowsVerbatimArguments: false};
+  }
+
+  const resolved = resolveExecutable(command, {env, platform, includeWellKnown: true}) || command;
+  if (!/\.(?:cmd|bat)$/i.test(resolved)) {
+    return {file: resolved, args, windowsVerbatimArguments: false};
+  }
+
+  if (WINDOWS_SHELL_META_RE.test(resolved) || args.some(arg => typeof arg !== 'string' || WINDOWS_SHELL_META_RE.test(arg))) {
+    throw Error('Unsafe characters in Windows batch command or arguments');
+  }
+  const comSpec = readEnvCaseInsensitive(env, 'ComSpec') || readEnvCaseInsensitive(process.env, 'ComSpec') || 'cmd.exe';
+  const cmdLine = `"${[`"${resolved}"`, ...args.map(quoteCmdArg)].join(' ')}"`;
+  return {
+    file: comSpec,
+    args: ['/d', '/s', '/c', cmdLine],
+    windowsVerbatimArguments: true,
+  };
 }
 
 /**
@@ -222,6 +332,7 @@ export function runProcess(command, args = [], options = {}) {
         allowedKeys: options.allowedEnvKeys,
         extraEnv: options.extraEnv,
         allowlistPath: options.allowlistPath,
+        platform,
       })
     : {...baseEnv, ...(options.extraEnv || {})};
 
@@ -230,12 +341,21 @@ export function runProcess(command, args = [], options = {}) {
   const startedAt = Date.now();
 
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, {
+    let spec;
+    try {
+      spec = prepareSpawnSpec(command, args, {env, platform});
+    } catch (error) {
+      reject(error);
+      return;
+    }
+
+    const child = spawn(spec.file, spec.args, {
       cwd: options.cwd,
       env,
       detached: !win,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
+      windowsVerbatimArguments: spec.windowsVerbatimArguments || undefined,
       shell: false,
     });
 
@@ -287,23 +407,21 @@ export function runProcess(command, args = [], options = {}) {
 
     child.stdout?.on('data', (/** @type {Buffer} */ chunk) => {
       resetStallTimer();
-      if (stdoutBytes < maxOutputBytes) {
-        const remaining = maxOutputBytes - stdoutBytes;
+      const remaining = maxOutputBytes - stdoutBytes;
+      if (chunk.length > remaining) truncated = true;
+      if (remaining > 0) {
         stdoutChunks.push(chunk.length > remaining ? chunk.subarray(0, remaining) : chunk);
         stdoutBytes += Math.min(chunk.length, remaining);
-      } else {
-        truncated = true;
       }
     });
 
     child.stderr?.on('data', (/** @type {Buffer} */ chunk) => {
       resetStallTimer();
-      if (stderrBytes < maxOutputBytes) {
-        const remaining = maxOutputBytes - stderrBytes;
+      const remaining = maxOutputBytes - stderrBytes;
+      if (chunk.length > remaining) truncated = true;
+      if (remaining > 0) {
         stderrChunks.push(chunk.length > remaining ? chunk.subarray(0, remaining) : chunk);
         stderrBytes += Math.min(chunk.length, remaining);
-      } else {
-        truncated = true;
       }
     });
 

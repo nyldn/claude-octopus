@@ -35,12 +35,17 @@ council_pool_limit() {
     printf '%s\n' "$((10#$value))"
 }
 
-# Resolve the pool limit within MAX_PARALLEL; fixtures and inline mode stay serial.
+# Resolve the bounded parallel seat pool limit (default 4; 1 preserves serial).
+# Only clamps to MAX_PARALLEL when MAX_PARALLEL is explicitly set below startup's
+# default of 3 or paired with an explicit OCTOPUS_COUNCIL_MAX_PARALLEL; fixtures
+# and inline mode stay serial.
 council_pool_global_limit() {
     local limit outer
-    limit="$(council_pool_limit "${OCTOPUS_COUNCIL_MAX_PARALLEL:-2}" 2)"
+    limit="$(council_pool_limit "${OCTOPUS_COUNCIL_MAX_PARALLEL:-4}" 4)"
     outer="$(council_pool_limit "${MAX_PARALLEL:-$limit}" "$limit")"
-    (( outer >= limit )) || limit="$outer"
+    if [[ -n "${OCTOPUS_COUNCIL_MAX_PARALLEL:-}" || "$outer" -lt 3 ]]; then
+        (( outer >= limit )) || limit="$outer"
+    fi
     [[ "${OCTOPUS_COUNCIL_DETACH:-1}" == 1 && -z "${COUNCIL_FIXTURE:-}" ]] || limit=1
     printf '%s\n' "$limit"
 }

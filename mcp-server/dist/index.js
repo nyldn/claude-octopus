@@ -62,10 +62,14 @@ function formatLimitNotice(maxBytes) {
  * optional progress heartbeats, and SIGTERM -> SIGKILL timeout/abort cleanup.
  */
 export function spawnOrchestrate(file, args, options = {}) {
+    if (options.signal?.aborted) {
+        return Promise.reject(new Error("Command aborted by client"));
+    }
     const maxBytes = options.maxBufferBytes ?? MAX_CAPTURE_BYTES;
     const timeoutMs = options.timeout ?? DEFAULT_TIMEOUT_MS;
     const killGraceMs = options.killGraceMs ?? DEFAULT_KILL_GRACE_MS;
     const heartbeatIntervalMs = options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
+    const useProcessGroup = process.platform !== "win32";
     return new Promise((resolvePromise, rejectPromise) => {
         let settled = false;
         let timedOut = false;
@@ -84,6 +88,7 @@ export function spawnOrchestrate(file, args, options = {}) {
             cwd: options.cwd,
             env: options.env,
             stdio: ["ignore", "pipe", "pipe"],
+            detached: useProcessGroup,
         });
         const cleanup = () => {
             if (timeoutTimer !== undefined) {
@@ -102,21 +107,50 @@ export function spawnOrchestrate(file, args, options = {}) {
                 options.signal.removeEventListener("abort", onAbort);
             }
         };
-        const terminateChild = () => {
-            try {
-                child.kill("SIGTERM");
-            }
-            catch {
-                return;
-            }
-            if (killTimer === undefined) {
-                killTimer = setTimeout(() => {
+        const signalTree = (sig) => {
+            if (process.platform === "win32") {
+                if (child.pid !== undefined) {
                     try {
-                        child.kill("SIGKILL");
+                        const killer = spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+                            stdio: "ignore",
+                            windowsHide: true,
+                        });
+                        killer.unref();
+                        return;
                     }
                     catch {
-                        // already exited
+                        // Fall through to direct child kill.
                     }
+                }
+                try {
+                    child.kill(sig);
+                }
+                catch {
+                    // already exited
+                }
+                return;
+            }
+            if (useProcessGroup && child.pid !== undefined) {
+                try {
+                    process.kill(-child.pid, sig);
+                    return;
+                }
+                catch {
+                    // Process group may already be gone; fall through to direct child kill.
+                }
+            }
+            try {
+                child.kill(sig);
+            }
+            catch {
+                // already exited
+            }
+        };
+        const terminateChild = () => {
+            signalTree("SIGTERM");
+            if (killTimer === undefined && process.platform !== "win32") {
+                killTimer = setTimeout(() => {
+                    signalTree("SIGKILL");
                 }, killGraceMs);
                 killTimer.unref?.();
             }
@@ -339,24 +373,25 @@ export async function loadSkillMetadata(skillsDir = DEFAULT_SKILLS_DIR) {
     }
     const { files, dirs } = await findSkillFilesAndDirs(targetDir);
     const relativeBase = targetDir === DEFAULT_SKILLS_DIR ? PLUGIN_ROOT : targetDir;
-    const [parsed, watchedStats] = await Promise.all([
-        Promise.all(files.map(async (file) => {
-            const content = await readFile(file, "utf-8");
-            const frontmatterMatch = content.match(/^---\n([\s\S]*?)\n---/);
-            if (!frontmatterMatch)
-                return null;
-            const fm = frontmatterMatch[1];
-            const name = fm.match(/^name:\s*(.+)$/m)?.[1]?.trim().replace(/^["']|["']$/g, "") ??
-                dirname(relative(relativeBase, file)).split("/").pop() ?? "unknown";
-            const description = fm.match(/^description:\s*["']?(.+?)["']?\s*$/m)?.[1]?.trim() ??
-                "No description";
-            return { name, description, file: relative(relativeBase, file) };
-        })),
-        Promise.all([...dirs, ...files].map(async (itemPath) => {
-            const st = await stat(itemPath);
-            return { path: itemPath, mtimeMs: st.mtimeMs, size: st.size };
-        })),
-    ]);
+    // Snapshot directory and file metadata BEFORE reading file contents so a
+    // concurrent edit during readFile can never be paired with a newer stat and
+    // cached as stale data (eliminates the TOCTOU cache race).
+    const watchedStats = await Promise.all([...dirs, ...files].map(async (itemPath) => {
+        const st = await stat(itemPath);
+        return { path: itemPath, mtimeMs: st.mtimeMs, size: st.size };
+    }));
+    const parsed = await Promise.all(files.map(async (file) => {
+        const content = await readFile(file, "utf-8");
+        const frontmatterMatch = content.match(/^---\n([\s\S]*?)\n---/);
+        if (!frontmatterMatch)
+            return null;
+        const fm = frontmatterMatch[1];
+        const name = fm.match(/^name:\s*(.+)$/m)?.[1]?.trim().replace(/^["']|["']$/g, "") ??
+            dirname(relative(relativeBase, file)).split("/").pop() ?? "unknown";
+        const description = fm.match(/^description:\s*["']?(.+?)["']?\s*$/m)?.[1]?.trim() ??
+            "No description";
+        return { name, description, file: relative(relativeBase, file) };
+    }));
     const skills = parsed.filter((s) => s !== null);
     skillMetadataCache.set(targetDir, {
         rootMtimeMs,

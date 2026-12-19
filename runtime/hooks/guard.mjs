@@ -79,16 +79,35 @@ function resolveSessionId(env, data) {
 /** @param {string} kind @param {string} sid @param {NodeJS.ProcessEnv} env @param {string} platform */
 function findStateFile(kind, sid, env, platform) {
   const filename = `octopus-${kind}-${sid}.txt`;
+  /** @type {string[]} */
   const candidates = [];
-  const tmpEnv = env.TMPDIR || env.TEMP || env.TMP;
-  if (tmpEnv) candidates.push(path.join(tmpEnv, filename));
-  const osTmp = os.tmpdir();
-  if (osTmp && !candidates.includes(path.join(osTmp, filename))) {
-    candidates.push(path.join(osTmp, filename));
+  /** @param {string | undefined} dir */
+  const pushDir = dir => {
+    if (!dir) return;
+    const full = path.join(dir, filename);
+    if (!candidates.includes(full)) candidates.push(full);
+  };
+
+  // Explicit override is authoritative and shared with scripts/helpers/guard-state.sh.
+  if (env.OCTOPUS_GUARD_STATE_DIR) {
+    pushDir(env.OCTOPUS_GUARD_STATE_DIR);
+  } else if (isWindows(platform)) {
+    pushDir(env.TEMP);
+    pushDir(env.TMP);
+    pushDir(env.TMPDIR);
+    pushDir(os.tmpdir());
+    // Under Git Bash / MSYS / Cygwin, shell helpers may write to /tmp.
+    if (env.MSYSTEM || /^(?:msys|cygwin)/i.test(env.OSTYPE || '')) {
+      pushDir('/tmp');
+    }
+  } else {
+    pushDir(env.TMPDIR);
+    pushDir(env.TEMP);
+    pushDir(env.TMP);
+    pushDir(os.tmpdir());
+    pushDir('/tmp');
   }
-  if (!isWindows(platform) && !candidates.includes(`/tmp/${filename}`)) {
-    candidates.push(`/tmp/${filename}`);
-  }
+
   for (const file of candidates) {
     try {
       if (fs.statSync(file).isFile()) return file;
@@ -162,6 +181,16 @@ function isPathInside(target, boundary, platform = process.platform) {
 /** @param {string} cmd */
 function normalizeSchedulerCmd(cmd) {
   return cmd.replace(/['"\\]/g, '');
+}
+
+/**
+ * Convert Windows backslashes to forward slashes BEFORE stripping quotes so
+ * backslash-delimited paths (e.g. 'C:\Users\me\.claude-octopus\scheduler\...')
+ * preserve their path separators for scheduler and destructive-rm checks.
+ * @param {string} cmd
+ */
+function normalizeSchedulerCmdPreserveSlashes(cmd) {
+  return cmd.replace(/\\/g, '/').replace(/['"]/g, '');
 }
 
 /** @param {string} normCmd */
@@ -266,16 +295,17 @@ function checkSchedulerGate(data, env, platform) {
   if (toolName === 'Bash') {
     const command = typeof toolInput.command === 'string' ? toolInput.command : '';
     const norm = normalizeSchedulerCmd(command);
+    const slashNorm = normalizeSchedulerCmdPreserveSlashes(command);
     if (/dangerously[\s._-]*skip[\s._-]*permissions/i.test(norm)) {
       return deny('--dangerously-skip-permissions is prohibited in scheduled jobs');
     }
     if (/permission[\s._-]*mode[\s=]+bypass[\s._-]*permissions/i.test(norm)) {
       return deny('--permission-mode bypassPermissions is prohibited in scheduled jobs');
     }
-    if (/\.claude-octopus[\\/]scheduler/i.test(norm)) {
+    if (/\.claude-octopus\/+scheduler/i.test(norm) || /\.claude-octopus\/+scheduler/i.test(slashNorm)) {
       return deny('Bash access to .claude-octopus/scheduler is prohibited in scheduled jobs');
     }
-    if (isDestructiveSchedulerRm(norm)) {
+    if (isDestructiveSchedulerRm(norm) || isDestructiveSchedulerRm(slashNorm)) {
       return deny('destructive rm -rf on sensitive path blocked');
     }
   }
@@ -463,6 +493,269 @@ function backtickEnd(src, start) {
   return -1;
 }
 
+const DIRECT_PROVIDER_WRAPPERS = new Set([
+  'sudo', 'nice', 'doas', 'xargs', 'setsid', 'stdbuf',
+]);
+
+/** Wrapper flags that consume the following separate token as an option argument. */
+/** @type {Readonly<Record<string, ReadonlySet<string>>>} */
+const WRAPPER_ARG_FLAGS = Object.freeze({
+  sudo: new Set(['-u', '-g', '-h', '-p', '-r', '-t', '-T', '-U', '-C', '-D', '-R']),
+  nice: new Set(['-n']),
+  doas: new Set(['-u', '-C']),
+  xargs: new Set(['-I', '-L', '-n', '-P', '-s', '-E', '-d', '-a', '-R', '-J', '--max-args', '--max-procs', '--replace', '--delimiter', '--eof', '--arg-file']),
+  stdbuf: new Set(['-i', '-o', '-e', '--input', '--output', '--error']),
+  env: new Set(['-u', '-C', '-S', '--unset', '--chdir', '--split-string']),
+});
+
+const SHELL_C_RUNNERS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'ash']);
+
+/**
+ * Decode a single ANSI-C escape sequence starting after the backslash.
+ * @param {string} src
+ * @param {number} idx
+ * @returns {{ char: string, nextIdx: number }}
+ */
+function decodeAnsiCEscape(src, idx) {
+  const ch = src[idx];
+  if (ch === undefined) return {char: '', nextIdx: idx};
+  if (ch === 'x' && /^[0-9a-fA-F]{2}/.test(src.slice(idx + 1, idx + 3))) {
+    const code = Number.parseInt(src.slice(idx + 1, idx + 3), 16);
+    return {char: String.fromCharCode(code), nextIdx: idx + 2};
+  }
+  if (ch === 'n') return {char: '\n', nextIdx: idx};
+  if (ch === 't') return {char: '\t', nextIdx: idx};
+  if (ch === 'r') return {char: '\r', nextIdx: idx};
+  return {char: ch, nextIdx: idx};
+}
+
+/**
+ * Advance past shell keywords, env assignments, and transparent command wrappers.
+ * Returns the index of the effective command token, or -1 for harmless
+ * inspection (e.g. `command -v ...`) or when no command token is found.
+ *
+ * @param {string[]} tokens
+ * @returns {number}
+ */
+function findEffectiveCommandIndex(tokens) {
+  let sawEnv = false;
+  let sawCommand = false;
+  let sawExec = false;
+  let activeWrapper = '';
+  let i = 0;
+
+  while (i < tokens.length) {
+    const token = tokens[i];
+    if (['nohup', 'time'].includes(token)) {
+      activeWrapper = '';
+      i++;
+      continue;
+    }
+    if (!activeWrapper && !sawEnv && !sawCommand && !sawExec &&
+        ['if', 'then', 'elif', 'else', 'while', 'until', 'do', '!'].includes(token)) {
+      i++;
+      continue;
+    }
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) {
+      i++;
+      continue;
+    }
+
+    const base = (token.split(/[/\\]/).pop() || '').replace(/\.(?:exe|cmd|bat|com)$/i, '').toLowerCase();
+    if (token === 'env' || base === 'env') {
+      sawEnv = true;
+      activeWrapper = 'env';
+      i++;
+      continue;
+    }
+    if (token === 'command') {
+      sawCommand = true;
+      activeWrapper = '';
+      i++;
+      continue;
+    }
+    if (token === 'exec') {
+      sawExec = true;
+      activeWrapper = '';
+      i++;
+      continue;
+    }
+    if (!token.startsWith('-') && DIRECT_PROVIDER_WRAPPERS.has(base)) {
+      activeWrapper = base;
+      i++;
+      continue;
+    }
+    if (token === '-v' || token === '-V') {
+      if (sawCommand) return -1;
+      if (sawEnv || activeWrapper) { i++; continue; }
+      return -1;
+    }
+    if (token === '--') {
+      if (sawCommand || sawEnv || sawExec || activeWrapper) {
+        activeWrapper = '';
+        i++;
+        continue;
+      }
+      return -1;
+    }
+    if (token === '-p') {
+      if (sawCommand || sawEnv || sawExec) { i++; continue; }
+      if (activeWrapper) {
+        const argFlags = WRAPPER_ARG_FLAGS[activeWrapper];
+        i++;
+        if (argFlags?.has(token) && i < tokens.length) i++;
+        continue;
+      }
+      return -1;
+    }
+    if (token === '-a' && sawExec) {
+      i += 2;
+      continue;
+    }
+    if ((token === '-c' || token === '-l') && sawExec) {
+      i++;
+      continue;
+    }
+    if (token.startsWith('-')) {
+      if (activeWrapper || sawEnv) {
+        const argFlags = WRAPPER_ARG_FLAGS[activeWrapper || 'env'];
+        i++;
+        if (argFlags?.has(token) && i < tokens.length) i++;
+        continue;
+      }
+      return -1;
+    }
+    return i;
+  }
+  return -1;
+}
+
+/**
+ * Extract simple `bash|sh -c <payload>` command strings from a stripped shell source
+ * (preserving whitespace inside quoted payloads so recursive scanning sees real tokens).
+ * @param {string} stripped
+ * @returns {string[]}
+ */
+function extractShellCPayloads(stripped) {
+  const lower = stripped.toLowerCase();
+  if (!lower.includes('codex') && !lower.includes('qwen') && !lower.includes('gemini')) {
+    return [];
+  }
+
+  /** @type {string[][]} */
+  const commands = [];
+  /** @type {string[]} */
+  let current = [];
+  let token = '';
+  let hasToken = false;
+  let state = 'plain';
+  let escaped = false;
+
+  const flushToken = () => {
+    if (hasToken) {
+      current.push(token);
+      token = '';
+      hasToken = false;
+    }
+  };
+  const flushCommand = () => {
+    flushToken();
+    if (current.length) {
+      commands.push(current);
+      current = [];
+    }
+  };
+
+  for (let i = 0; i < stripped.length; i++) {
+    const ch = stripped[i];
+    if (state === 'ansi') {
+      if (escaped) {
+        const decoded = decodeAnsiCEscape(stripped, i);
+        token += decoded.char;
+        hasToken = true;
+        i = decoded.nextIdx;
+        escaped = false;
+        continue;
+      }
+      if (ch === "'") { state = 'plain'; continue; }
+      if (ch === '\\') { escaped = true; continue; }
+      token += ch;
+      hasToken = true;
+      continue;
+    }
+    if (escaped) {
+      if (ch !== '\n') { token += ch; hasToken = true; }
+      escaped = false;
+      continue;
+    }
+    if (state === 'single') {
+      if (ch === "'") state = 'plain';
+      else { token += ch; hasToken = true; }
+      continue;
+    }
+    if (state === 'double') {
+      if (ch === '"') state = 'plain';
+      else if (ch === '\\') escaped = true;
+      else { token += ch; hasToken = true; }
+      continue;
+    }
+    if (ch === '$' && stripped[i + 1] === "'") {
+      state = 'ansi';
+      hasToken = true;
+      i++;
+      continue;
+    }
+    if (ch === '$' && stripped[i + 1] === '"') {
+      state = 'double';
+      hasToken = true;
+      i++;
+      continue;
+    }
+    if (ch === "'") { state = 'single'; hasToken = true; continue; }
+    if (ch === '"') { state = 'double'; hasToken = true; continue; }
+    if (ch === '\\') { escaped = true; hasToken = true; continue; }
+    if (ch === ' ' || ch === '\t' || ch === '\r') { flushToken(); continue; }
+    if (SCAN_PLAIN_SEPS.has(ch)) { flushCommand(); continue; }
+    token += ch;
+    hasToken = true;
+  }
+  flushCommand();
+
+  /** @type {string[]} */
+  const payloads = [];
+  for (const tokens of commands) {
+    const idx = findEffectiveCommandIndex(tokens);
+    if (idx < 0) continue;
+    const execBase = (tokens[idx].split(/[/\\]/).pop() || '').replace(/\.(?:exe|cmd|bat|com)$/i, '').toLowerCase();
+    if (!SHELL_C_RUNNERS.has(execBase)) continue;
+
+    let sawC = false;
+    let endOfOpts = false;
+    const args = tokens.slice(idx + 1);
+    for (let j = 0; j < args.length; j++) {
+      const arg = args[j];
+      if (!endOfOpts && arg === '--') {
+        endOfOpts = true;
+        continue;
+      }
+      if (!endOfOpts && (arg === '-o' || arg === '+o')) {
+        j++;
+        continue;
+      }
+      if (!endOfOpts && /^-[A-Za-z]+$/.test(arg)) {
+        if (arg.includes('c')) sawC = true;
+        continue;
+      }
+      if (!endOfOpts && arg.startsWith('--')) {
+        continue;
+      }
+      if (sawC && arg) payloads.push(arg);
+      break;
+    }
+  }
+  return payloads;
+}
+
 /** @param {string} command @returns {string[]} */
 function extractProviderSegments(command) {
   /** @type {string[]} */
@@ -478,11 +771,27 @@ function extractProviderSegments(command) {
   const scan = (src, depth) => {
     if (depth > 32) throw Error('nesting limit exceeded');
     const stripped = stripQuotedHeredocs(src);
+    for (const payload of extractShellCPayloads(stripped)) {
+      scan(payload, depth + 1);
+    }
     let seg = '';
     let state = 'plain';
     let escaped = false;
     for (let i = 0; i < stripped.length; i++) {
       const ch = stripped[i];
+      if (state === 'ansi') {
+        if (escaped) {
+          const decoded = decodeAnsiCEscape(stripped, i);
+          seg += SCAN_SEPS.has(decoded.char) ? '_' : decoded.char;
+          i = decoded.nextIdx;
+          escaped = false;
+          continue;
+        }
+        if (ch === "'") state = 'plain';
+        else if (ch === '\\') escaped = true;
+        else seg += SCAN_SEPS.has(ch) ? '_' : ch;
+        continue;
+      }
       if (escaped) {
         if (ch === '\n') { /* line continuation */ }
         else if (SCAN_SEPS.has(ch)) seg += '_';
@@ -518,7 +827,9 @@ function extractProviderSegments(command) {
         else if (ch === '\\') escaped = true;
         else seg += SCAN_SEPS.has(ch) ? '_' : ch;
       } else {
-        if (ch === "'") state = 'single';
+        if (ch === '$' && stripped[i + 1] === "'") { state = 'ansi'; i++; }
+        else if (ch === '$' && stripped[i + 1] === '"') { state = 'double'; i++; }
+        else if (ch === "'") state = 'single';
         else if (ch === '"') state = 'double';
         else if (ch === '\\') escaped = true;
         else if (SCAN_PLAIN_SEPS.has(ch)) { emit(seg); seg = ''; }
@@ -534,51 +845,13 @@ function extractProviderSegments(command) {
 /** @param {string} segment @returns {'' | 'codex' | 'qwen' | 'gemini'} */
 function detectDirectProviderInSegment(segment) {
   const tokens = segment.trim().split(/[ \t]+/).filter(Boolean);
-  let sawEnv = false;
-  let sawCommand = false;
-  let sawExec = false;
-  let i = 0;
-  let provider = '';
+  const idx = findEffectiveCommandIndex(tokens);
+  if (idx < 0) return '';
 
-  while (i < tokens.length) {
-    const token = tokens[i++];
-    if (['if', 'then', 'elif', 'else', 'while', 'until', 'do', '!', 'time', 'nohup'].includes(token)) {
-      continue;
-    }
-    if (token === 'env') { sawEnv = true; continue; }
-    if (token === 'command') { sawCommand = true; continue; }
-    if (token === 'exec') { sawExec = true; continue; }
-    if (token === '-v' || token === '-V') {
-      if (sawCommand) return '';
-      if (sawEnv) continue;
-      return '';
-    }
-    if (token === '-p' || token === '--') {
-      if (sawCommand || sawEnv || sawExec) continue;
-      return '';
-    }
-    if (token === '-a') {
-      if (sawExec && i < tokens.length) { i++; continue; }
-      return '';
-    }
-    if (token === '-c' || token === '-l') {
-      if (sawExec) continue;
-      return '';
-    }
-    if (token.startsWith('-')) {
-      if (sawEnv) continue;
-      return '';
-    }
-    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) {
-      continue;
-    }
-    // Extract executable basename across POSIX '/' and Windows '\' and strip .exe/.cmd/.bat/.com
-    const base = token.split(/[/\\]/).pop() || '';
-    provider = base.replace(/\.(?:exe|cmd|bat|com)$/i, '').toLowerCase();
-    break;
-  }
-
-  const rest = tokens.slice(i);
+  // Extract executable basename across POSIX '/' and Windows '\' and strip .exe/.cmd/.bat/.com
+  const base = tokens[idx].split(/[/\\]/).pop() || '';
+  const provider = base.replace(/\.(?:exe|cmd|bat|com)$/i, '').toLowerCase();
+  const rest = tokens.slice(idx + 1);
   const firstArg = rest[0] || '';
 
   if (provider === 'qwen' || provider === 'gemini') {

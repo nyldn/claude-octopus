@@ -12,7 +12,8 @@ import { fileURLToPath } from 'node:url';
 
 export const MAX_READ_BYTES = 2 * 1024 * 1024;
 export const USAGE_CHECKPOINT_FILENAME = 'band-usage-checkpoint.json';
-const CHECKPOINT_FINGERPRINT_BYTES = 64;
+const CHECKPOINT_RACY_WINDOW_MS = 100;
+const SHA256_HEX = /^[0-9a-f]{64}$/;
 const PROVIDER_ID = /^[A-Za-z0-9._-]{1,64}$/;
 const TERMINAL_STATES = new Set(['completed', 'failed', 'cancelled', 'timeout']);
 const RUNNING_STATUSES = new Set(['in_progress', 'active', 'running', 'started']);
@@ -579,42 +580,26 @@ function materializeUsageAccumulator(acc) {
 }
 
 /**
- * Read exact byte slice from `fd` at `position`.
- * @param {number} fd
- * @param {number} position
- * @param {number} length
- * @returns {Buffer | null}
- */
-function readFdSlice(fd, position, length) {
-    if (length === 0) return Buffer.alloc(0);
-    const buf = Buffer.alloc(length);
-    let offset = 0;
-    while (offset < length) {
-        const n = fs.readSync(fd, buf, offset, length - offset, position + offset);
-        if (n === 0) return null;
-        offset += n;
-    }
-    return buf;
-}
-
-/**
- * Compute head/tail hex boundary fingerprint up to `offset` bytes so in-place
- * overwrites on the same inode invalidate the incremental checkpoint.
+ * Compute SHA-256 hex digest of bytes `[0, offset)` on `fd` so any interior
+ * overwrite (same-size or with append) invalidates the incremental checkpoint.
  * @param {number} fd
  * @param {number} offset
- * @returns {{ headHex: string, tailHex: string } | null}
+ * @returns {string | null}
  */
-function readBoundaryFingerprint(fd, offset) {
-    if (offset === 0) return { headHex: '', tailHex: '' };
-    const headLen = Math.min(CHECKPOINT_FINGERPRINT_BYTES, offset);
-    const tailLen = Math.min(CHECKPOINT_FINGERPRINT_BYTES, offset);
-    const head = readFdSlice(fd, 0, headLen);
-    if (!head) return null;
-    const tail = tailLen === headLen && offset <= CHECKPOINT_FINGERPRINT_BYTES
-        ? head
-        : readFdSlice(fd, offset - tailLen, tailLen);
-    if (!tail) return null;
-    return { headHex: head.toString('hex'), tailHex: tail.toString('hex') };
+function computePrefixHash(fd, offset) {
+    const hash = crypto.createHash('sha256');
+    if (offset === 0) return hash.digest('hex');
+    const chunkSize = Math.min(offset, 65536);
+    const buf = Buffer.allocUnsafe(chunkSize);
+    let pos = 0;
+    while (pos < offset) {
+        const toRead = Math.min(chunkSize, offset - pos);
+        const n = fs.readSync(fd, buf, 0, toRead, pos);
+        if (n === 0) return null;
+        hash.update(n === buf.length ? buf : buf.subarray(0, n));
+        pos += n;
+    }
+    return hash.digest('hex');
 }
 
 /**
@@ -650,12 +635,13 @@ function parseCheckpointRecord(value) {
  */
 function loadUsageCheckpoint(dir, logPath, fd, fdStat) {
     const raw = parseObject(readStateFile(dir, USAGE_CHECKPOINT_FILENAME));
-    if (!raw || raw.version !== 1 || raw.logPath !== logPath) return null;
+    if (!raw || raw.version !== 2 || raw.logPath !== logPath) return null;
     if (raw.dev !== fdStat.dev || raw.ino !== fdStat.ino) return null;
     if (!Number.isSafeInteger(raw.offset) || raw.offset < 0 || raw.offset > fdStat.size) return null;
     if (!Number.isSafeInteger(raw.lineCount) || raw.lineCount < 0) return null;
     if (typeof raw.mtimeMs !== 'number' || !Number.isFinite(raw.mtimeMs)) return null;
-    if (typeof raw.headHex !== 'string' || typeof raw.tailHex !== 'string') return null;
+    if (typeof raw.ctimeMs !== 'number' || !Number.isFinite(raw.ctimeMs)) return null;
+    if (typeof raw.prefixHash !== 'string' || !SHA256_HEX.test(raw.prefixHash)) return null;
     if (!raw.totals || typeof raw.totals !== 'object' || Array.isArray(raw.totals)) return null;
     if (!Array.isArray(raw.totals.byProvider) || !Array.isArray(raw.calls)
         || !Array.isArray(raw.terminalCallIds) || !Array.isArray(raw.providerLast)) {
@@ -699,11 +685,25 @@ function loadUsageCheckpoint(dir, logPath, fd, fdStat) {
         acc.providerLast.set(entry[0], parsed);
     }
 
-    if (fdStat.size === raw.offset && fdStat.mtimeMs === raw.mtimeMs) {
+    if (fdStat.size === raw.offset) {
+        if (fdStat.mtimeMs !== raw.mtimeMs || fdStat.ctimeMs !== raw.ctimeMs) {
+            return null;
+        }
+        // Fast path 1 (unchanged): skip reading when timestamps have settled past
+        // the coarse filesystem timer tick; otherwise verify prefixHash to catch
+        // same-tick in-place overwrites.
+        const nowMs = Date.now();
+        if (Math.abs(nowMs - fdStat.mtimeMs) < CHECKPOINT_RACY_WINDOW_MS
+            || Math.abs(nowMs - fdStat.ctimeMs) < CHECKPOINT_RACY_WINDOW_MS) {
+            const prefixHash = computePrefixHash(fd, raw.offset);
+            if (!prefixHash || prefixHash !== raw.prefixHash) return null;
+        }
         return { acc, offset: raw.offset, mtimeMs: raw.mtimeMs, unchanged: true };
     }
-    const fingerprint = readBoundaryFingerprint(fd, raw.offset);
-    if (!fingerprint || fingerprint.headHex !== raw.headHex || fingerprint.tailHex !== raw.tailHex) {
+    // Fast path 2 (appended): verify full committed prefix SHA-256 so any
+    // interior overwrite + append forces a full rescan.
+    const prefixHash = computePrefixHash(fd, raw.offset);
+    if (!prefixHash || prefixHash !== raw.prefixHash) {
         return null;
     }
     return { acc, offset: raw.offset, mtimeMs: raw.mtimeMs, unchanged: false };
@@ -733,18 +733,18 @@ function writeUsageCheckpoint(dir, logPath, fd, fdStat, committedOffset, acc) {
     } catch (err) {
         if (/** @type {NodeJS.ErrnoException} */ (err)?.code !== 'ENOENT') return;
     }
-    const fingerprint = readBoundaryFingerprint(fd, committedOffset);
-    if (!fingerprint) return;
+    const prefixHash = computePrefixHash(fd, committedOffset);
+    if (!prefixHash) return;
     const payload = JSON.stringify({
-        version: 1,
+        version: 2,
         logPath,
         dev: fdStat.dev,
         ino: fdStat.ino,
         mtimeMs: fdStat.mtimeMs,
+        ctimeMs: fdStat.ctimeMs,
         offset: committedOffset,
         lineCount: acc.lineCount,
-        headHex: fingerprint.headHex,
-        tailHex: fingerprint.tailHex,
+        prefixHash,
         totals: {
             cost: acc.totals.cost,
             calls: acc.totals.calls,

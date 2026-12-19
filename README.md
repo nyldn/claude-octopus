@@ -259,6 +259,8 @@ That's it. Setup detects installed providers, shows what's missing, and walks yo
 [Claude Code CLI inside WSL or a desktop SSH session](#using-claude-code-from-windows).
 Native Git Bash, MSYS2, and Cygwin are unsupported. Octopus hooks exit immediately
 on those hosts in Claude Code and Codex, without writing install or session state.
+On native Windows, Node 20+ must be on `PATH` before installing the plugin because
+the `PreToolUse` safety guard runs via Node.
 
 ### Dormant by default
 

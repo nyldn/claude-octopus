@@ -37,9 +37,37 @@ export function main([command = 'help', ...args]) {
     case 'check-cache':
     case 'cache-check': return cacheCheck(args);
     case 'doctor': return doctor(args);
+    case 'adapt': {
+      const root = resolvePluginRoot(installedRoot) || installedRoot;
+      const result = spawnSync(
+        process.execPath,
+        [path.join(installedRoot, 'scripts', 'adapt.mjs'), '--root', root, ...args],
+        {stdio: 'inherit', shell: false},
+      );
+      if (result.error) throw result.error;
+      return result.status ?? 1;
+    }
+    case 'band-state': {
+      const result = spawnSync(
+        process.execPath,
+        [path.join(installedRoot, 'scripts', 'band-state.mjs'), ...args],
+        {stdio: 'inherit', shell: false},
+      );
+      if (result.error) throw result.error;
+      return result.status ?? 1;
+    }
+    case 'statusline': {
+      const result = spawnSync(
+        process.execPath,
+        [path.join(installedRoot, 'scripts', 'statusline-migrate.mjs'), ...args],
+        {stdio: 'inherit', shell: false},
+      );
+      if (result.error) throw result.error;
+      return result.status ?? 1;
+    }
     case '-h':
     case '--help':
-    case 'help': console.log('Usage: octopus <root|version|state-path|profile|install-state|repair|cache-check|doctor>'); return 0;
+    case 'help': console.log('Usage: octopus <root|version|state-path|profile|install-state|repair|cache-check|doctor|adapt|band-state|statusline>'); return 0;
     default: console.error('Unknown octopus command: ' + command + '\nRun octopus help for available commands.'); return 2;
   }
 }

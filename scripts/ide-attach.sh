@@ -100,7 +100,7 @@ list_detected_ides() {
 # Build the MCP server config JSON for a given IDE
 generate_mcp_config() {
   local ide="$1"
-  local mcp_server_path="$MCP_SERVER_DIR/src/index.ts"
+  local mcp_server_path="$MCP_SERVER_DIR/dist/index.js"
 
   # Validate path doesn't contain JSON-breaking characters
   if [[ "$mcp_server_path" =~ [\"\\] ]]; then
@@ -112,13 +112,12 @@ generate_mcp_config() {
   local top_key="servers"
   [[ "$ide" == "cursor" ]] && top_key="mcpServers"
 
-  # Use tsx to run TypeScript directly (no build step needed)
   cat <<EOF
 {
   "$top_key": {
     "claude-octopus": {
-      "command": "npx",
-      "args": ["tsx", "$mcp_server_path"],
+      "command": "node",
+      "args": ["$mcp_server_path"],
       "env": {
         "OPENAI_API_KEY": "\${env:OPENAI_API_KEY}",
         "OPENROUTER_API_KEY": "\${env:OPENROUTER_API_KEY}",
@@ -132,14 +131,20 @@ EOF
 
 # Zed uses a different config format (settings.json under context_servers)
 generate_zed_config() {
-  local mcp_server_path="$MCP_SERVER_DIR/src/index.ts"
+  local mcp_server_path="$MCP_SERVER_DIR/dist/index.js"
+
+  if [[ "$mcp_server_path" =~ [\"\\] ]]; then
+    log_error "Plugin path contains characters unsafe for JSON: $mcp_server_path"
+    return 1
+  fi
+
   cat <<EOF
 {
   "context_servers": {
     "claude-octopus": {
       "command": {
-        "path": "npx",
-        "args": ["tsx", "$mcp_server_path"],
+        "path": "node",
+        "args": ["$mcp_server_path"],
         "env": {
           "OPENAI_API_KEY": "\${env:OPENAI_API_KEY}",
           "OPENROUTER_API_KEY": "\${env:OPENROUTER_API_KEY}",
@@ -300,20 +305,24 @@ main() {
   }
 
   # Verify MCP server exists
-  if [[ ! -f "$MCP_SERVER_DIR/src/index.ts" ]]; then
-    log_error "MCP server not found at $MCP_SERVER_DIR/src/index.ts"
+  if [[ ! -f "$MCP_SERVER_DIR/dist/index.js" && ! -f "$MCP_SERVER_DIR/src/index.ts" ]]; then
+    log_error "MCP server not found at $MCP_SERVER_DIR/dist/index.js"
     log_error "Ensure you're running from the claude-octopus plugin directory"
     return 1
   fi
 
-  # Check node_modules
+  # Check node_modules and compiled entrypoint
   if [[ ! -d "$MCP_SERVER_DIR/node_modules" ]]; then
     if ! command -v npm &>/dev/null; then
-      log_error "npm not found. Install Node.js (>=18) to use the MCP server."
+      log_error "npm not found. Install Node.js (>=20) to use the MCP server."
       return 1
     fi
     log_info "Installing MCP server dependencies..."
     (cd "$MCP_SERVER_DIR" && npm install --silent)
+  fi
+  if [[ ! -f "$MCP_SERVER_DIR/dist/index.js" ]]; then
+    log_info "Building MCP server..."
+    (cd "$MCP_SERVER_DIR" && npm run build --silent)
   fi
 
   # Auto-detect IDE if not specified

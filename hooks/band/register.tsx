@@ -70,13 +70,23 @@ function parseBandState(stdout: string): BandState | null {
   return data as BandState
 }
 
+function bandStateCommand(root: string, platform?: string): string[] {
+  const activePlatform = platform ?? (typeof process !== 'undefined' ? process.platform : '')
+  if (activePlatform === 'win32') {
+    const trimmed = root.replace(/[\\/]+$/, '')
+    const winSep = trimmed.includes('\\') || /^[A-Za-z]:/.test(trimmed) ? '\\' : '/'
+    return ['node', `${trimmed}${winSep}scripts${winSep}band-state.mjs`, '--json']
+  }
+  const sep = root.endsWith('/') || root.endsWith('\\') ? '' : '/'
+  return [`${root}${sep}bin/octopus`, 'band-state', '--json']
+}
+
 async function loadBandState($: EngineInterface): Promise<BandState | null> {
   try {
     const env = await $.process.hookEnv()
     const root = env.CLAUDE_PLUGIN_ROOT
     if (!root || !isAbsolutePath(root)) return null
-    const sep = root.endsWith('/') || root.endsWith('\\') ? '' : '/'
-    const ran = await $.process.run([`${root}${sep}bin/octopus`, 'band-state', '--json'], {
+    const ran = await $.process.run(bandStateCommand(root), {
       cwd: env.CLAUDE_PROJECT_DIR || undefined,
       env: { ...env, CLAUDE_SESSION_ID: env.CLAUDE_CODE_SESSION_ID ?? '' },
       timeoutMs: RUN_TIMEOUT_MS,
@@ -91,21 +101,61 @@ async function loadBandState($: EngineInterface): Promise<BandState | null> {
 type RefreshTracker = {
   lastAt: number
   inFlight: boolean
+  pending: boolean
+  timer: ReturnType<typeof setTimeout> | null
 }
 
 async function refreshBand($: EngineInterface, tracker?: RefreshTracker, force = false): Promise<void> {
-  const now = Date.now()
-  if (!force && tracker) {
-    if (tracker.inFlight) return
-    if (tracker.lastAt > 0 && now - tracker.lastAt < REFRESH_DEBOUNCE_MS) return
+  if (tracker) {
+    if (tracker.inFlight) {
+      tracker.pending = true
+      return
+    }
+    const now = Date.now()
+    if (!force && tracker.lastAt > 0 && now - tracker.lastAt < REFRESH_DEBOUNCE_MS) {
+      tracker.pending = true
+      if (tracker.timer === null) {
+        const delay = Math.max(0, REFRESH_DEBOUNCE_MS - (now - tracker.lastAt))
+        tracker.timer = setTimeout(() => {
+          tracker.timer = null
+          if (!tracker.pending) return
+          tracker.pending = false
+          void refreshBand($, tracker, true)
+        }, delay)
+        if (typeof tracker.timer === 'object' && tracker.timer !== null && 'unref' in tracker.timer) {
+          ;(tracker.timer as { unref?: () => void }).unref?.()
+        }
+      }
+      return
+    }
+    if (tracker.timer !== null) {
+      clearTimeout(tracker.timer)
+      tracker.timer = null
+    }
+    tracker.pending = false
+    tracker.inFlight = true
   }
-  if (tracker) tracker.inFlight = true
+
+  let runTrailing = false
   try {
     const state = await loadBandState($)
     if (tracker) tracker.lastAt = Date.now()
     await update($, band, () => state)
   } finally {
-    if (tracker) tracker.inFlight = false
+    if (tracker) {
+      tracker.inFlight = false
+      if (tracker.pending) {
+        tracker.pending = false
+        if (tracker.timer !== null) {
+          clearTimeout(tracker.timer)
+          tracker.timer = null
+        }
+        runTrailing = true
+      }
+    }
+  }
+  if (runTrailing) {
+    await refreshBand($, tracker, true)
   }
 }
 
@@ -175,7 +225,7 @@ export const register: Register = (on, options) => {
   // Disabled: register nothing, so no band and no child process.
   if (!bandEnabled(options)) return
   const shown = providerFilter(options)
-  const tracker: RefreshTracker = { lastAt: 0, inFlight: false }
+  const tracker: RefreshTracker = { lastAt: 0, inFlight: false, pending: false, timer: null }
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)

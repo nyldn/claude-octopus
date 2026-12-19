@@ -525,7 +525,7 @@ jobs:
   unit-required:
     name: Unit Tests
     runs-on: ubuntu-latest
-    needs: [classify-changes, unit-focused, unit-full, symlinked-path]
+    needs: [classify-changes, unit-focused, unit-full, symlinked-path, windows-runtime]
     if: always()
     steps:
       - name: Verify the selected unit tier passed
@@ -537,7 +537,8 @@ jobs:
             unit_result="${{ needs.unit-full.result }}"
           fi
           [[ "$unit_result" == "success" ]] &&
-          [[ "${{ needs.symlinked-path.result }}" == "success" ]]
+          [[ "${{ needs.symlinked-path.result }}" == "success" ]] &&
+          [[ "${{ needs.windows-runtime.result }}" == "success" ]]
 
   integration-heavy:
     name: Integration Tests (full)

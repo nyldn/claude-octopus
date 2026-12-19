@@ -34,6 +34,53 @@ const UNSAFE_NAME_RE = /[\x00-\x1f\x7f]/;
 const WINDOWS_SHELL_META_RE = /[\x00-\x1f\x7f"&|<>^%]/;
 const SEMVER_LINE_RE = /v?\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?/;
 
+/** Minimal non-secret runtime/OS variables passed to live `--version` probes. */
+const MINIMAL_PROBE_ENV_KEYS = new Set([
+  'PATH',
+  'HOME',
+  'USERPROFILE',
+  'HOMEDRIVE',
+  'HOMEPATH',
+  'SYSTEMROOT',
+  'WINDIR',
+  'TEMP',
+  'TMP',
+  'TMPDIR',
+  'PATHEXT',
+  'COMSPEC',
+  'APPDATA',
+  'LOCALAPPDATA',
+  'LANG',
+  'LC_ALL',
+  'LC_CTYPE',
+  'TERM',
+  'XDG_CONFIG_HOME',
+  'XDG_CACHE_HOME',
+  'XDG_DATA_HOME',
+  'XDG_STATE_HOME',
+]);
+
+/**
+ * Build a minimal isolated environment for live `--version` probes so API keys,
+ * tokens, secrets, and Octopus nonces are never leaked to probed CLIs.
+ * @param {NodeJS.ProcessEnv} [env]
+ * @param {string} [platform]
+ * @returns {NodeJS.ProcessEnv}
+ */
+export function buildMinimalProbeEnv(env = process.env, platform = process.platform) {
+  /** @type {NodeJS.ProcessEnv} */
+  const minimal = {};
+  const win = isWindows(platform);
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined) continue;
+    const upper = key.toUpperCase();
+    if (!MINIMAL_PROBE_ENV_KEYS.has(upper)) continue;
+    if (!win && key !== upper && !['SystemRoot', 'ComSpec'].includes(key)) continue;
+    minimal[key] = value;
+  }
+  return minimal;
+}
+
 /** @param {NodeJS.ProcessEnv} env @param {string} key */
 function readEnvCaseInsensitive(env, key) {
   if (env[key] !== undefined) return env[key];
@@ -252,6 +299,7 @@ export function probeVersion(executable, options = {}) {
     argv = ['/d', '/c', executable, ...args];
   }
 
+  const probeEnv = buildMinimalProbeEnv(env, platform);
   try {
     const out = runner(file, argv, {
       encoding: 'utf8',
@@ -259,7 +307,7 @@ export function probeVersion(executable, options = {}) {
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
       shell: false,
-      env,
+      env: probeEnv,
     });
     const raw = typeof out === 'string' ? out.trim() : String(out ?? '').trim();
     const parsed = parseVersionOutput(raw);

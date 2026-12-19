@@ -1023,6 +1023,60 @@ test('incremental checkpoint recovers seamlessly from rotation, truncation, over
     assert.equal(JSON.parse(fs.readFileSync(cpPath, 'utf8')).ino, fs.statSync(log).ino);
 });
 
+test('incremental checkpoint invalidates on same-size interior overwrite and interior overwrite + append', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    const log = path.join(dir, 'usage-session.json.log');
+    const cpPath = path.join(dir, 'band-usage-checkpoint.json');
+
+    // Three lines where head (>=64B) and tail (>=64B) stay identical across edits.
+    const headLine = ledgerEvent('head-001', 'completed', 'codex', 1, 100, '2026-12-13T10:00:00Z');
+    const midBefore = ledgerEvent('mid-002x', 'completed', 'gemini', 3, 300, '2026-12-13T10:01:00Z');
+    const midAfter = ledgerEvent('mid-002', 'completed', 'gemini', 11, 300, '2026-12-13T10:01:00Z');
+    const tailLine = ledgerEvent('tail-003', 'completed', 'claude', 2, 200, '2026-12-13T10:02:00Z');
+    assert.equal(Buffer.byteLength(midBefore, 'utf8'), Buffer.byteLength(midAfter, 'utf8'), 'middle line must keep exact byte length');
+    assert.ok(Buffer.byteLength(headLine, 'utf8') > 64 && Buffer.byteLength(tailLine, 'utf8') > 64);
+
+    const initialContent = [headLine, midBefore, tailLine, ''].join('\n');
+    const modifiedContent = [headLine, midAfter, tailLine, ''].join('\n');
+    assert.equal(Buffer.byteLength(initialContent, 'utf8'), Buffer.byteLength(modifiedContent, 'utf8'));
+
+    write(log, initialContent);
+    const initialState = collect(dir, home);
+    assert.equal(initialState.spend.total_cost_usd, 6);
+    const cpInitial = JSON.parse(fs.readFileSync(cpPath, 'utf8'));
+    assert.equal(cpInitial.version, 2);
+    assert.match(cpInitial.prefixHash, /^[0-9a-f]{64}$/);
+
+    // (a) Same-size interior overwrite on the same inode (head & tail bytes unchanged).
+    const fd = fs.openSync(log, 'r+');
+    try {
+        fs.writeSync(fd, Buffer.from(modifiedContent, 'utf8'), 0, Buffer.byteLength(modifiedContent, 'utf8'), 0);
+    } finally {
+        fs.closeSync(fd);
+    }
+    const overwrittenState = collect(dir, home);
+    assert.equal(overwrittenState.spend.total_cost_usd, 14, 'same-size interior overwrite ($3 -> $11) must invalidate checkpoint');
+    assert.equal(overwrittenState.spend.by_provider.gemini.cost_usd, 11);
+
+    // (b) Interior overwrite + append (size grows while original head & boundary tail bytes stay identical).
+    const midAfter2 = ledgerEvent('mid-002', 'completed', 'gemini', 19, 300, '2026-12-13T10:01:00Z');
+    const appendedLine = ledgerEvent('extra-04', 'completed', 'agy', 4, 400, '2026-12-13T10:03:00Z');
+    assert.equal(Buffer.byteLength(midAfter2, 'utf8'), Buffer.byteLength(midAfter, 'utf8'));
+    const overwrittenPlusAppend = [headLine, midAfter2, tailLine, appendedLine, ''].join('\n');
+    const fd2 = fs.openSync(log, 'r+');
+    try {
+        fs.writeSync(fd2, Buffer.from(overwrittenPlusAppend, 'utf8'), 0, Buffer.byteLength(overwrittenPlusAppend, 'utf8'), 0);
+    } finally {
+        fs.closeSync(fd2);
+    }
+    const appendedState = collect(dir, home);
+    assert.equal(appendedState.spend.total_cost_usd, 26, 'interior overwrite ($11 -> $19) + append ($4) must full-rescan');
+    assert.equal(appendedState.spend.total_calls, 4);
+    assert.equal(appendedState.spend.by_provider.gemini.cost_usd, 19);
+    assert.equal(appendedState.spend.by_provider.agy.cost_usd, 4);
+});
+
 test('checkpoint rejects symlinks and degrades safely in read-only state directories', { skip: process.platform === 'win32' }, t => {
     const home = tmp(t);
     const dir = tmp(t);

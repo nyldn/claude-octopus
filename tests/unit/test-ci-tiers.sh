@@ -34,6 +34,7 @@ def check(job, updates, expected):
         'needs.unit-focused.result': 'success',
         'needs.unit-full.result': 'skipped',
         'needs.symlinked-path.result': 'success',
+        'needs.windows-runtime.result': 'success',
         'needs.integration-heavy.result': 'success',
         'needs.smoke-required.result': 'success',
         'needs.unit-required.result': 'success',
@@ -55,6 +56,7 @@ for job in ('smoke-required', 'unit-required', 'integration'):
         check(job, {'needs.classify-changes.result': status}, False)
 for job, dependency in [('smoke-required', 'smoke'), ('smoke-required', 'portability-lint'),
                         ('unit-required', 'unit-focused'), ('unit-required', 'symlinked-path'),
+                        ('unit-required', 'windows-runtime'),
                         ('integration', 'integration-heavy')]:
     for status in ('failure', 'cancelled', 'skipped'):
         check(job, {'needs.' + dependency + '.result': status}, False)
@@ -457,6 +459,7 @@ root = Path(sys.argv[1])
 workflow = (root / ".github/workflows/test.yml").read_text(encoding="utf-8")
 jobs = dict(re.findall(r'^  ([\w-]+):\n(.*?)(?=^  [\w-]+:|\Z)', workflow, re.M | re.S))
 assert "windows-runtime" in jobs, "missing windows-runtime job"
+assert re.search(r'^    needs: \[.*windows-runtime.*\]$', jobs["unit-required"], re.M), jobs["unit-required"]
 win = jobs["windows-runtime"]
 assert re.search(r'^    runs-on: windows-latest$', win, re.M), win
 assert re.search(r'uses: actions/checkout@[0-9a-f]{40}', win), "actions/checkout must be pinned by SHA"

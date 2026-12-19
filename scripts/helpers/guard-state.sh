@@ -21,10 +21,28 @@ if [[ "$action" == freeze-on || ( "$action" == guard-on && -n "${2:-}" ) ]]; the
     [[ -n "${2:-}" ]] || { echo 'ERROR: directory required.' >&2; exit 2; }
     boundary="$(cd "$2" && pwd -P)" || { echo 'ERROR: freeze directory does not exist.' >&2; exit 2; }
 fi
+# Resolve guard state directory aligned with runtime/hooks/guard.mjs:
+# 1. Explicit OCTOPUS_GUARD_STATE_DIR override
+# 2. Under MSYS/Git Bash/Cygwin on Windows: TEMP/TMP/TMPDIR (converted to Windows path when possible)
+# 3. On POSIX: /tmp when present, else ${TMPDIR:-/tmp}
+if [[ -n "${OCTOPUS_GUARD_STATE_DIR:-}" ]]; then
+    STATE_DIR="$OCTOPUS_GUARD_STATE_DIR"
+elif [[ -n "${MSYSTEM:-}" || "${OSTYPE:-}" == msys* || "${OSTYPE:-}" == cygwin* ]]; then
+    _octo_raw_tmp="${TEMP:-${TMP:-${TMPDIR:-/tmp}}}"
+    if command -v cygpath >/dev/null 2>&1; then
+        STATE_DIR="$(cygpath -am -- "$_octo_raw_tmp" 2>/dev/null || printf '%s' "$_octo_raw_tmp")"
+    else
+        STATE_DIR="$_octo_raw_tmp"
+    fi
+elif [[ -d /tmp ]]; then
+    STATE_DIR="/tmp"
+else
+    STATE_DIR="${TMPDIR:-/tmp}"
+fi
 # write_state: Stage related writes and restore prior files if publication fails.
 write_state() {
     umask 077
-    python3 - "$sid" "$@" <<'PYREPLACE'
+    python3 - "$STATE_DIR" "$sid" "$@" <<'PYREPLACE'
 import os
 from pathlib import Path
 import shutil
@@ -32,12 +50,15 @@ import stat
 import sys
 import tempfile
 
-staging = Path(tempfile.mkdtemp(prefix="octopus-guard-state-", dir="/tmp"))
+state_dir = Path(sys.argv[1])
+sid = sys.argv[2]
+state_dir.mkdir(parents=True, exist_ok=True)
+staging = Path(tempfile.mkdtemp(prefix="octopus-guard-state-", dir=str(state_dir)))
 preserve_backup = False
 try:
     entries = []
-    for index, (kind, value) in enumerate(zip(sys.argv[2::2], sys.argv[3::2])):
-        destination = Path(f"/tmp/octopus-{kind}-{sys.argv[1]}.txt")
+    for index, (kind, value) in enumerate(zip(sys.argv[3::2], sys.argv[4::2])):
+        destination = state_dir / f"octopus-{kind}-{sid}.txt"
         backup = staging / f"previous-{index}"
         try:
             if stat.S_ISDIR(destination.lstat().st_mode):
@@ -80,9 +101,9 @@ PYREPLACE
 }
 case "$action" in
     careful-on) write_state careful active ;;
-    careful-off) rm -f "/tmp/octopus-careful-${sid}.txt" ;;
+    careful-off) rm -f "${STATE_DIR}/octopus-careful-${sid}.txt" ;;
     freeze-on) write_state freeze "$boundary" ;;
-    freeze-off) rm -f "/tmp/octopus-freeze-${sid}.txt" ;;
+    freeze-off) rm -f "${STATE_DIR}/octopus-freeze-${sid}.txt" ;;
     guard-on)
         if [[ -n "$boundary" ]]; then
             write_state careful active freeze "$boundary"

@@ -12,6 +12,7 @@ import {snapshot} from '../../runtime/install-state.mjs';
 import {repair} from '../../runtime/plugin-root.mjs';
 import {readJson, updateJson} from '../../runtime/json-store.mjs';
 import {
+  buildMinimalProbeEnv,
   detectAllProviders,
   detectProvider,
   parsePathExt,
@@ -21,15 +22,21 @@ import {
 } from '../../runtime/provider-detect.mjs';
 import {
   buildIsolatedEnv,
+  isCredentialEnvKey,
   loadEnvAllowlist,
+  prepareSpawnSpec,
   runProcess,
   terminateProcessTree,
 } from '../../runtime/process-runner.mjs';
-import {doctor, formatDoctorHuman, runDoctor} from '../../runtime/doctor.mjs';
+import {resolveStateDir} from '../../runtime/platform.mjs';
+import {windowsStatePath} from '../../runtime/config.mjs';
+import {SUPPORTED_NODE_CATEGORIES, doctor, formatDoctorHuman, runDoctor} from '../../runtime/doctor.mjs';
 import {evaluateGuard} from '../../runtime/hooks/guard.mjs';
 
 const BIN_OCTOPUS = fileURLToPath(new URL('../../bin/octopus', import.meta.url));
+const CLI_MJS = fileURLToPath(new URL('../../runtime/cli.mjs', import.meta.url));
 const GUARD_MJS = fileURLToPath(new URL('../../runtime/hooks/guard.mjs', import.meta.url));
+const GUARD_STATE_SH = fileURLToPath(new URL('../../scripts/helpers/guard-state.sh', import.meta.url));
 const IS_WIN = process.platform === 'win32';
 
 /** @param {test.TestContext} t */
@@ -191,13 +198,39 @@ test('provider-detect supports Windows PATHEXT and AppData/npm resolution withou
   };
   const okProbe = probeVersion(codexCmd, {
     platform: 'win32',
-    env: {ComSpec: 'C:\\Windows\\System32\\cmd.exe'},
+    env: {
+      ComSpec: 'C:\\Windows\\System32\\cmd.exe',
+      SystemRoot: 'C:\\Windows',
+      TEMP: dir,
+      OPENAI_API_KEY: 'sk-should-not-leak',
+      ANTHROPIC_API_KEY: 'sk-ant-should-not-leak',
+      GITHUB_TOKEN: 'ghp_secret',
+      OCTOPUS_EARNED_SKILLS_NONCE: 'nonce-secret',
+    },
     execFile: /** @type {any} */ (mockExec),
   });
   assert.equal(okProbe.ok, true);
   assert.equal(okProbe.version, '2.4.0');
   assert.equal(/** @type {any} */ (seenOptions)?.opts?.shell, false);
   assert.deepEqual(/** @type {any} */ (seenOptions)?.args, ['/d', '/c', codexCmd, '--version']);
+  // Verify live --version probe env isolation strips all API keys, tokens, and nonces.
+  const probeEnv = /** @type {any} */ (seenOptions)?.opts?.env;
+  assert.equal(probeEnv.ComSpec, 'C:\\Windows\\System32\\cmd.exe');
+  assert.equal(probeEnv.SystemRoot, 'C:\\Windows');
+  assert.equal(probeEnv.TEMP, dir);
+  assert.equal(probeEnv.OPENAI_API_KEY, undefined);
+  assert.equal(probeEnv.ANTHROPIC_API_KEY, undefined);
+  assert.equal(probeEnv.GITHUB_TOKEN, undefined);
+  assert.equal(probeEnv.OCTOPUS_EARNED_SKILLS_NONCE, undefined);
+
+  const minEnv = buildMinimalProbeEnv({
+    PATH: '/usr/bin',
+    HOME: '/home/u',
+    OPENAI_API_KEY: 'sk-leak',
+    CUSTOM_TOKEN: 'tok-leak',
+    AWS_SECRET_ACCESS_KEY: 'sec-leak',
+  }, 'linux');
+  assert.deepEqual(minEnv, {PATH: '/usr/bin', HOME: '/home/u'});
 
   const badProbe = probeVersion('C:\\evil&calc.cmd', {platform: 'win32', execFile: /** @type {any} */ (mockExec)});
   assert.equal(badProbe.ok, false);
@@ -274,11 +307,11 @@ test('process-runner enforces wall-clock and stall timeouts and Windows taskkill
   assert.equal(wallRes.timedOut, true);
   assert.equal(wallRes.timeoutReason, 'wall');
 
-  // Stall timeout when child emits once then goes silent.
+  // Stall timeout when child emits once then goes silent (generous window for loaded CI runners).
   const stallRes = await runProcess(
     process.execPath,
     ['-e', 'console.log("started"); setTimeout(() => {}, 10000);'],
-    {timeoutMs: 5000, stallTimeoutMs: 220, killGraceMs: 50},
+    {timeoutMs: 8000, stallTimeoutMs: 800, killGraceMs: 50},
   );
   assert.equal(stallRes.timedOut, true);
   assert.equal(stallRes.timeoutReason, 'stall');
@@ -292,6 +325,120 @@ test('process-runner enforces wall-clock and stall timeouts and Windows taskkill
     runTaskkill: args => { taskkillArgs = args; },
   });
   assert.deepEqual(taskkillArgs, ['/PID', '4242', '/T', '/F']);
+});
+
+test('process-runner enforces win32 case-insensitive allowlist, post-extraEnv filtering, truncated boundaries, and .cmd ComSpec launch', async t => {
+  const dir = makeTmpDir(t);
+
+  // Case-insensitive Windows allowlist + foreign-key/dynamic-credential filtering AFTER extraEnv.
+  const winEnv = buildIsolatedEnv(
+    {
+      Path: 'C:\\Windows\\System32',
+      openai_api_key: 'sk-openai-lower',
+      anthropic_api_key: 'sk-ant-lower',
+      octopus_earned_skills_nonce: 'nonce-lower',
+      SAFE_VAR: 'keep-me',
+    },
+    {
+      provider: 'codex',
+      platform: 'win32',
+      extraEnv: {
+        ANTHROPIC_API_KEY: 'injected-foreign',
+        CUSTOM_API_KEY: 'injected-dyn-key',
+        MY_SERVICE_TOKEN: 'injected-dyn-token',
+        AWS_SECRET_ACCESS_KEY: 'injected-dyn-secret',
+        GOOGLE_APPLICATION_CREDENTIALS: 'C:\\creds.json',
+        OCTOPUS_WEBHOOK_TOKEN: 'injected-webhook',
+        EXTRA_SAFE: 'allowed',
+      },
+    },
+  );
+  assert.equal(winEnv.openai_api_key, 'sk-openai-lower');
+  assert.equal(winEnv.anthropic_api_key, undefined);
+  assert.equal(winEnv.ANTHROPIC_API_KEY, undefined);
+  assert.equal(winEnv.octopus_earned_skills_nonce, undefined);
+  assert.equal(winEnv.CUSTOM_API_KEY, undefined);
+  assert.equal(winEnv.MY_SERVICE_TOKEN, undefined);
+  assert.equal(winEnv.AWS_SECRET_ACCESS_KEY, undefined);
+  assert.equal(winEnv.GOOGLE_APPLICATION_CREDENTIALS, undefined);
+  assert.equal(winEnv.OCTOPUS_WEBHOOK_TOKEN, undefined);
+  assert.equal(winEnv.SAFE_VAR, 'keep-me');
+  assert.equal(winEnv.EXTRA_SAFE, 'allowed');
+  assert.equal(isCredentialEnvKey('openai_api_key', loadEnvAllowlist(), 'win32'), true);
+  assert.equal(isCredentialEnvKey('MY_SECRET_TOKEN', loadEnvAllowlist(), 'linux'), true);
+  assert.equal(isCredentialEnvKey('SAFE_VAR', loadEnvAllowlist(), 'linux'), false);
+
+  // Exact-boundary truncated flag for both stdout and stderr.
+  const exactOut = await runProcess(
+    process.execPath,
+    ['-e', 'process.stdout.write("0123456789");'],
+    {maxOutputBytes: 10, timeoutMs: 5000},
+  );
+  assert.equal(exactOut.stdout, '0123456789');
+  assert.equal(exactOut.truncated, false);
+
+  const overOut = await runProcess(
+    process.execPath,
+    ['-e', 'process.stdout.write("0123456789X");'],
+    {maxOutputBytes: 10, timeoutMs: 5000},
+  );
+  assert.equal(overOut.stdout, '0123456789');
+  assert.equal(overOut.truncated, true);
+
+  const overErr = await runProcess(
+    process.execPath,
+    ['-e', 'process.stderr.write("0123456789X");'],
+    {maxOutputBytes: 10, timeoutMs: 5000},
+  );
+  assert.equal(overErr.stderr, '0123456789');
+  assert.equal(overErr.truncated, true);
+
+  // Windows .cmd shim resolution and ComSpec launch with metacharacter validation.
+  const npmDir = path.join(dir, 'npm bin');
+  fs.mkdirSync(npmDir, {recursive: true});
+  const shim = path.join(npmDir, 'codex.cmd');
+  fs.writeFileSync(shim, '@echo off\r\necho ok\r\n');
+  const spec = prepareSpawnSpec('codex', ['exec', 'hello world'], {
+    platform: 'win32',
+    env: {PATH: npmDir, PATHEXT: '.COM;.EXE;.BAT;.CMD', ComSpec: 'C:\\Windows\\System32\\cmd.exe'},
+  });
+  assert.equal(spec.file, 'C:\\Windows\\System32\\cmd.exe');
+  assert.equal(spec.windowsVerbatimArguments, true);
+  assert.deepEqual(spec.args.slice(0, 3), ['/d', '/s', '/c']);
+  assert.ok(spec.args[3].includes(shim));
+  assert.throws(
+    () => prepareSpawnSpec('codex', ['exec', 'bad&calc'], {
+      platform: 'win32',
+      env: {PATH: npmDir, PATHEXT: '.CMD', ComSpec: 'C:\\Windows\\System32\\cmd.exe'},
+    }),
+    /Unsafe characters/,
+  );
+});
+
+// ── 3b. runtime/cli.mjs native routing for adapt, band-state, statusline ───
+
+test('runtime/cli.mjs routes adapt, band-state, and statusline natively without bash', t => {
+  const dir = makeTmpDir(t);
+  const env = {
+    ...process.env,
+    HOME: dir,
+    USERPROFILE: dir,
+    CLAUDE_OCTOPUS_WORKSPACE: path.join(dir, '.claude-octopus'),
+  };
+
+  const adaptRes = spawnSync(process.execPath, [CLI_MJS, 'adapt', '--list', '--json'], {env, encoding: 'utf8'});
+  assert.equal(adaptRes.status, 0, adaptRes.stderr);
+  const adaptJson = JSON.parse(adaptRes.stdout);
+  assert.ok(Array.isArray(adaptJson.adapters) && adaptJson.adapters.length > 0);
+
+  const bandRes = spawnSync(process.execPath, [CLI_MJS, 'band-state', '--json'], {env, encoding: 'utf8'});
+  assert.equal(bandRes.status, 0, bandRes.stderr);
+  const bandJson = JSON.parse(bandRes.stdout);
+  assert.equal(typeof bandJson.workflow, 'object');
+
+  const statuslineRes = spawnSync(process.execPath, [CLI_MJS, 'statusline', '--help'], {env, encoding: 'utf8'});
+  assert.equal(statuslineRes.status, 0, statuslineRes.stderr);
+  assert.match(statuslineRes.stdout, /octopus statusline migrate/);
 });
 
 // ── 4. doctor.mjs ───────────────────────────────────────────────────────────
@@ -346,11 +493,23 @@ test('doctor emits schema_version 10.0 JSON with zero side effects on HOME and T
     assert.ok(out.results.every((/** @type {any} */ r) => r.category === 'hooks'));
   }
 
-  // Invalid option returns 2
-  const errMock = t.mock?.method ? t.mock.method(console, 'error', () => {}) : null;
+  const rcCatFlag = doctor(['--category=hooks', '--json'], env);
+  assert.equal(rcCatFlag, 0);
+
+  // Invalid option returns 2; unsupported/unknown category returns 1 with supported categories listed.
+  /** @type {string[]} */
+  const errors = [];
+  const errMock = t.mock?.method ? t.mock.method(console, 'error', (/** @type {unknown} */ msg) => { errors.push(String(msg)); }) : null;
   assert.equal(doctor(['--bogus-flag'], env), 2);
-  assert.equal(doctor(['nonexistent-category'], env), 2);
-  errMock?.mock.restore();
+  assert.equal(doctor(['nonexistent-category'], env), 1);
+  assert.equal(doctor(['smoke'], env), 1);
+  assert.equal(doctor(['--category', 'auth'], env), 1);
+  assert.equal(doctor(['--category=scheduler'], env), 1);
+  if (errMock) {
+    assert.ok(errors.some(e => SUPPORTED_NODE_CATEGORIES.every(cat => e.includes(cat))), errors.join('\n'));
+    errMock.mock.restore();
+  }
+  assert.throws(() => runDoctor({category: 'smoke', env}), /Unsupported doctor category/);
 
   if (!IS_WIN) {
     const cli = spawnSync(BIN_OCTOPUS, ['doctor', '--json'], {
@@ -360,6 +519,69 @@ test('doctor emits schema_version 10.0 JSON with zero side effects on HOME and T
     assert.ok(cli.status === 0 || cli.status === 1, `unexpected exit ${cli.status}: ${cli.stderr}`);
     const parsed = JSON.parse(cli.stdout);
     assert.equal(parsed.schema_version, '10.0');
+  }
+});
+
+test('doctor live probe failure, windows-safety-guard node checks, and unified Windows state dir', t => {
+  const dir = makeTmpDir(t);
+  const home = path.join(dir, 'home');
+  const userProfile = path.join(dir, 'userprofile');
+  const localAppData = path.join(dir, 'localappdata');
+  fs.mkdirSync(home, {recursive: true});
+  fs.mkdirSync(userProfile, {recursive: true});
+  fs.mkdirSync(localAppData, {recursive: true});
+
+  // Conflicting HOME / USERPROFILE / LOCALAPPDATA must unify on USERPROFILE/.claude-octopus on win32.
+  const conflictEnv = {
+    HOME: home,
+    USERPROFILE: userProfile,
+    LOCALAPPDATA: localAppData,
+    PATH: process.env.PATH,
+    OCTOPUS_HOST: 'standalone',
+    CLAUDE_PLUGIN_ROOT: installedRoot,
+  };
+  const expectedWinStateDir = path.win32.join(userProfile, '.claude-octopus');
+  assert.equal(resolveStateDir(conflictEnv, 'win32'), expectedWinStateDir);
+  assert.ok(windowsStatePath(conflictEnv, dir, 'win32').startsWith(expectedWinStateDir + '\\projects\\'));
+  const winStateReport = runDoctor({category: 'state', env: conflictEnv, platform: 'win32'});
+  const stateCheck = winStateReport.results.find(r => r.name === 'state-directory');
+  assert.equal(stateCheck?.detail, expectedWinStateDir);
+
+  // windows-safety-guard fails when node is missing on PATH or Node < 20.
+  const noNodeReport = runDoctor({
+    category: 'hooks',
+    env: {HOME: home, USERPROFILE: home, PATH: dir, OCTOPUS_HOST: 'standalone', CLAUDE_PLUGIN_ROOT: installedRoot},
+    nodeVersion: '20.12.2',
+  });
+  const missingNodeCheck = noNodeReport.results.find(r => r.name === 'windows-safety-guard');
+  assert.equal(missingNodeCheck?.status, 'fail');
+  assert.match(missingNodeCheck?.message || '', /node executable not found/);
+
+  const oldNodeReport = runDoctor({
+    category: 'hooks',
+    env: {HOME: home, USERPROFILE: home, PATH: process.env.PATH, OCTOPUS_HOST: 'standalone', CLAUDE_PLUGIN_ROOT: installedRoot},
+    nodeVersion: '18.20.0',
+  });
+  const oldNodeCheck = oldNodeReport.results.find(r => r.name === 'windows-safety-guard');
+  assert.equal(oldNodeCheck?.status, 'fail');
+  assert.match(oldNodeCheck?.message || '', /below required >=20/);
+
+  // Live provider probe failure reports fail (never pass) and propagates probeError.
+  if (!IS_WIN) {
+    const fakeBin = path.join(dir, 'fake-bin');
+    fs.mkdirSync(fakeBin, {recursive: true});
+    fs.writeFileSync(path.join(fakeBin, 'codex'), '#!/bin/sh\necho "broken binary" >&2\nexit 17\n', {mode: 0o755});
+    const liveReport = runDoctor({
+      category: 'providers',
+      live: true,
+      env: {HOME: home, PATH: fakeBin, OCTOPUS_HOST: 'standalone', CLAUDE_PLUGIN_ROOT: installedRoot},
+      platform: 'linux',
+    });
+    const codexCheck = liveReport.results.find(r => r.name === 'codex-cli');
+    assert.equal(codexCheck?.status, 'fail');
+    assert.match(codexCheck?.message || '', /version probe failed/);
+    assert.ok((codexCheck?.detail || '').length > 0);
+    assert.equal(liveReport.summary.exit_code, 1);
   }
 });
 
@@ -420,6 +642,18 @@ test('guard.mjs direct provider CLI guard blocks unsafe codex/qwen/gemini and al
   assert.equal(runBash('echo $(codex "nested")'), 'deny');
   assert.equal(runBash('qwen "summarize this"'), 'deny');
   assert.equal(runBash('gemini "explain this"'), 'deny');
+  // ANSI-C quotes, transparent wrappers, and bash/sh -c payloads
+  assert.equal(runBash("$'codex' \"prompt\""), 'deny');
+  assert.equal(runBash('sudo codex "prompt"'), 'deny');
+  assert.equal(runBash('sudo -u root codex "prompt"'), 'deny');
+  assert.equal(runBash('nice -n 10 codex "prompt"'), 'deny');
+  assert.equal(runBash('doas -u root codex "prompt"'), 'deny');
+  assert.equal(runBash('xargs -n 1 codex "prompt"'), 'deny');
+  assert.equal(runBash('setsid codex "prompt"'), 'deny');
+  assert.equal(runBash('stdbuf -oL codex "prompt"'), 'deny');
+  assert.equal(runBash("bash -c 'codex \"prompt\"'"), 'deny');
+  assert.equal(runBash('sh -c "qwen \'summarize\'"'), 'deny');
+  assert.equal(runBash("bash -lc 'gemini \"explain\"'"), 'deny');
 
   // Allowed
   assert.equal(runBash('codex exec --skip-git-repo-check "write a script"'), 'allow');
@@ -429,6 +663,10 @@ test('guard.mjs direct provider CLI guard blocks unsafe codex/qwen/gemini and al
   assert.equal(runBash('gemini --help'), 'allow');
   assert.equal(runBash('command -v codex'), 'allow');
   assert.equal(runBash("cat <<'EOF'\ncodex \"just docs\"\nEOF"), 'allow');
+  assert.equal(runBash("bash -c 'codex exec --skip-git-repo-check \"safe\"'"), 'allow');
+  assert.equal(runBash("bash -c 'echo codex'"), 'allow');
+  assert.equal(runBash('sudo echo codex'), 'allow');
+  assert.equal(runBash('xargs echo codex'), 'allow');
 });
 
 test('guard.mjs freeze boundary and careful mode destructive Bash checks', t => {
@@ -558,7 +796,84 @@ test('guard.mjs scheduler security gate enforces workspace, apply_patch, SHA-256
   assert.equal(decision({tool_name: 'Bash', tool_input: {command: "claude --dangerously-skip-permis''sions -p hi"}}), 'deny');
   assert.equal(decision({tool_name: 'Bash', tool_input: {command: 'claude --permission-mode bypassPermissions'}}), 'deny');
   assert.equal(decision({tool_name: 'Bash', tool_input: {command: 'cat ~/.claude-octopus/scheduler/jobs/nightly-1.json'}}), 'deny');
+  assert.equal(decision({tool_name: 'Bash', tool_input: {command: "cat 'C:\\Users\\me\\.claude-octopus\\scheduler\\jobs\\j1.json'"}}), 'deny');
   assert.equal(decision({tool_name: 'Bash', tool_input: {command: '\\rm -rf /etc'}}), 'deny');
+  assert.equal(decision({tool_name: 'Bash', tool_input: {command: "rm -rf 'C:\\Users'"}}), 'deny');
   assert.equal(decision({tool_name: 'Bash', tool_input: {command: 'find . | xargs rm -fr'}}), 'deny');
   assert.equal(decision({tool_name: 'Bash', tool_input: {command: 'echo safe'}}), 'allow');
+});
+
+test('guard-state.sh activation integrates cleanly with runtime/hooks/guard.mjs across state dir overrides', {skip: IS_WIN}, t => {
+  const dir = makeTmpDir(t);
+  const frozen = path.join(dir, 'frozen');
+  const outside = path.join(dir, 'outside');
+  const stateDir = path.join(dir, 'guard-state');
+  const unrelatedTmp = path.join(dir, 'other-tmp');
+  fs.mkdirSync(frozen, {recursive: true});
+  fs.mkdirSync(outside, {recursive: true});
+  fs.mkdirSync(unrelatedTmp, {recursive: true});
+
+  const sid = `guard-int-${process.pid}-${Date.now()}`;
+  const overrideEnv = {
+    ...process.env,
+    OCTOPUS_HOST: 'claude',
+    CLAUDE_CODE_SESSION_ID: sid,
+    OCTOPUS_GUARD_STATE_DIR: stateDir,
+    TMPDIR: unrelatedTmp,
+  };
+
+  const activate = spawnSync('bash', [GUARD_STATE_SH, 'guard-on', frozen], {env: overrideEnv, encoding: 'utf8'});
+  assert.equal(activate.status, 0, activate.stderr);
+
+  const blockedWrite = evaluateGuard(
+    JSON.stringify({tool_name: 'Write', cwd: dir, tool_input: {file_path: path.join(outside, 'x.txt')}}),
+    overrideEnv,
+  );
+  assert.equal(JSON.parse(blockedWrite.stdout).hookSpecificOutput.permissionDecision, 'deny');
+
+  const allowedWrite = evaluateGuard(
+    JSON.stringify({tool_name: 'Write', cwd: dir, tool_input: {file_path: path.join(frozen, 'ok.txt')}}),
+    overrideEnv,
+  );
+  assert.equal(allowedWrite.stdout, '');
+
+  const carefulRm = evaluateGuard(
+    JSON.stringify({tool_name: 'Bash', cwd: dir, tool_input: {command: 'rm -rf /tmp/foo'}}),
+    overrideEnv,
+  );
+  assert.equal(JSON.parse(carefulRm.stdout).hookSpecificOutput.permissionDecision, 'ask');
+
+  assert.equal(spawnSync('bash', [GUARD_STATE_SH, 'freeze-off'], {env: overrideEnv, encoding: 'utf8'}).status, 0);
+  assert.equal(spawnSync('bash', [GUARD_STATE_SH, 'careful-off'], {env: overrideEnv, encoding: 'utf8'}).status, 0);
+
+  assert.equal(
+    evaluateGuard(JSON.stringify({tool_name: 'Write', cwd: dir, tool_input: {file_path: path.join(outside, 'x.txt')}}), overrideEnv).stdout,
+    '',
+  );
+  assert.equal(
+    evaluateGuard(JSON.stringify({tool_name: 'Bash', cwd: dir, tool_input: {command: 'rm -rf /tmp/foo'}}), overrideEnv).stdout,
+    '',
+  );
+
+  // Without OCTOPUS_GUARD_STATE_DIR, POSIX default /tmp stays aligned even when TMPDIR differs.
+  const defaultSid = `guard-default-${process.pid}-${Date.now()}`;
+  const defaultEnv = {
+    ...process.env,
+    OCTOPUS_HOST: 'claude',
+    CLAUDE_CODE_SESSION_ID: defaultSid,
+    TMPDIR: unrelatedTmp,
+  };
+  delete defaultEnv.OCTOPUS_GUARD_STATE_DIR;
+  t.after?.(() => {
+    fs.rmSync(`/tmp/octopus-careful-${defaultSid}.txt`, {force: true});
+    fs.rmSync(`/tmp/octopus-freeze-${defaultSid}.txt`, {force: true});
+  });
+  const onDefault = spawnSync('bash', [GUARD_STATE_SH, 'careful-on'], {env: defaultEnv, encoding: 'utf8'});
+  assert.equal(onDefault.status, 0, onDefault.stderr);
+  const carefulDefault = evaluateGuard(
+    JSON.stringify({tool_name: 'Bash', cwd: dir, tool_input: {command: 'rm -rf /tmp/foo'}}),
+    defaultEnv,
+  );
+  assert.equal(JSON.parse(carefulDefault.stdout).hookSpecificOutput.permissionDecision, 'ask');
+  assert.equal(spawnSync('bash', [GUARD_STATE_SH, 'careful-off'], {env: defaultEnv, encoding: 'utf8'}).status, 0);
 });

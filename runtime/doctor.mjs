@@ -2,18 +2,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {canonicalRealpath, detectHostRuntime, installedRoot, invalidWindowsRuntimeFile} from './host-runtime.mjs';
-import {childPath, codexHome, homeDir, isWindows, stateRoot} from './platform.mjs';
+import {childPath, codexHome, homeDir, isWindows, resolveStateDir} from './platform.mjs';
 import {hookProfile, profile, version} from './config.mjs';
 import {receiptPath, snapshot} from './install-state.mjs';
 import {readJson} from './json-store.mjs';
 import {stableStatus, validateRoot} from './plugin-root.mjs';
 import {detectAllProviders, resolveExecutable} from './provider-detect.mjs';
 
-const VALID_CATEGORIES = new Set([
-  'providers', 'companions', 'auth', 'config', 'updates', 'state',
-  'smoke', 'hooks', 'scheduler', 'skills', 'conflicts', 'agents',
-  'recurrence', 'cache', 'installation',
+export const SUPPORTED_NODE_CATEGORIES = Object.freeze([
+  'installation', 'config', 'providers', 'cache', 'hooks', 'state',
 ]);
+const SUPPORTED_CATEGORY_SET = new Set(SUPPORTED_NODE_CATEGORIES);
 
 const PASS_ROOT_DETAIL = 'manifest, runtime, and typed references are valid';
 
@@ -72,18 +71,18 @@ function normalizeHostId(host) {
 
 function doctorUsage() {
   return [
-    'Usage: octopus doctor [CATEGORY] [--host <host>] [--verbose] [--json] [--live]',
+    'Usage: octopus doctor [CATEGORY] [--category <category>] [--host <host>] [--verbose] [--json] [--live]',
     '',
-    'Categories:',
-    '  providers companions auth config updates state smoke hooks scheduler',
-    '  skills conflicts agents recurrence cache installation',
+    'Supported Node categories:',
+    `  ${SUPPORTED_NODE_CATEGORIES.join(' ')}`,
     '',
     'Options:',
-    '  --host <host>  Inspect adapter readiness for a specific host',
-    '  -v, --verbose  Include details for passing checks',
-    '  --json         Emit the Doctor 2.0 JSON contract (schema_version 10.0)',
-    '  --live         Run bounded live provider CLI version probes',
-    '  -h, --help     Show this help',
+    '  --category <cat>  Run checks for a single supported Node category',
+    '  --host <host>     Inspect adapter readiness for a specific host',
+    '  -v, --verbose     Include details for passing checks',
+    '  --json            Emit the Doctor 2.0 JSON contract (schema_version 10.0)',
+    '  --live            Run bounded live provider CLI version probes',
+    '  -h, --help        Show this help',
   ].join('\n');
 }
 
@@ -105,6 +104,12 @@ export function runDoctor(options = {}) {
   const platform = options.platform || process.platform;
   const nodeVersion = options.nodeVersion || process.versions.node;
   const categoryFilter = options.category || '';
+  if (categoryFilter && !SUPPORTED_CATEGORY_SET.has(categoryFilter)) {
+    throw Error(
+      `Unsupported doctor category in Node runtime: ${categoryFilter}. ` +
+      `Supported categories: ${SUPPORTED_NODE_CATEGORIES.join(', ')}`,
+    );
+  }
   const live = Boolean(options.live);
   const win = isWindows(platform);
 
@@ -276,14 +281,24 @@ export function runDoctor(options = {}) {
         ? item.id
         : `${item.id}-cli`;
       if (item.found) {
-        const verSuffix = item.version ? ` (v${item.version})` : '';
-        add(
-          checkName,
-          'providers',
-          'pass',
-          `${item.label} available${verSuffix}`,
-          item.path,
-        );
+        if (live && !item.versionOk) {
+          add(
+            checkName,
+            'providers',
+            'fail',
+            `${item.label} found at ${item.path} but version probe failed`,
+            item.probeError || 'Version probe returned non-zero status',
+          );
+        } else {
+          const verSuffix = item.version ? ` (v${item.version})` : '';
+          add(
+            checkName,
+            'providers',
+            'pass',
+            `${item.label} available${verSuffix}`,
+            item.path,
+          );
+        }
       } else {
         add(
           checkName,
@@ -359,21 +374,35 @@ export function runDoctor(options = {}) {
         const hasWinGuard = typeof guardEntry.commandWindows === 'string' &&
           guardEntry.commandWindows.includes('runtime/hooks/guard.mjs');
         const guardExists = fs.existsSync(path.join(pluginRoot, 'runtime', 'hooks', 'guard.mjs'));
-        if (hasBlock && hasWinGuard && guardExists) {
-          add(
-            'windows-safety-guard',
-            'hooks',
-            'pass',
-            'PreToolUse safety guard enforces fail-closed Node runtime on Windows',
-            guardEntry.commandWindows,
-          );
-        } else {
+        const nodeMajor = Number(nodeVersion.split('.')[0]);
+        const nodeVersionOk = Number.isFinite(nodeMajor) && nodeMajor >= 20;
+        const nodePath = resolveExecutable('node', {env, platform});
+        if (!hasBlock || !hasWinGuard || !guardExists) {
           add(
             'windows-safety-guard',
             'hooks',
             'fail',
             'PreToolUse safety guard is missing fail-closed Windows commandWindows wiring',
-            `onFailure=${String(guardEntry.onFailure)}, commandWindows=${String(guardEntry.commandWindows)}`,
+            `onFailure=${String(guardEntry.onFailure)}, commandWindows=${String(guardEntry.commandWindows)}, guardExists=${String(guardExists)}`,
+          );
+        } else if (!nodePath || !nodeVersionOk) {
+          const reason = !nodePath
+            ? 'node executable not found on PATH'
+            : `Node.js v${nodeVersion} is below required >=20`;
+          add(
+            'windows-safety-guard',
+            'hooks',
+            'fail',
+            `PreToolUse Windows safety guard cannot run: ${reason}`,
+            `Install Node.js 20+ on PATH so commandWindows (${guardEntry.commandWindows}) can execute`,
+          );
+        } else {
+          add(
+            'windows-safety-guard',
+            'hooks',
+            'pass',
+            'PreToolUse safety guard enforces fail-closed Node runtime on Windows',
+            `${guardEntry.commandWindows} (node=${nodePath}, v${nodeVersion})`,
           );
         }
       }
@@ -382,8 +411,7 @@ export function runDoctor(options = {}) {
 
   // ── state ───────────────────────────────────────────────────────────────
   if (!categoryFilter || categoryFilter === 'state') {
-    const workspaceDir = env.CLAUDE_PLUGIN_DATA || env.CLAUDE_OCTOPUS_WORKSPACE ||
-      stateRoot(env, platform);
+    const workspaceDir = resolveStateDir(env, platform);
     try {
       const stat = fs.statSync(workspaceDir, {throwIfNoEntry: false});
       if (!stat) {
@@ -521,15 +549,61 @@ export function doctor(args, env = process.env, platform = process.platform) {
       }
       continue;
     }
+    if (arg === '--category') {
+      const next = args[++i];
+      if (!next || next.startsWith('-')) {
+        console.error('Missing value for --category');
+        console.error(doctorUsage());
+        return 1;
+      }
+      if (!SUPPORTED_CATEGORY_SET.has(next)) {
+        console.error(
+          `Unsupported doctor category in Node runtime: ${next}. ` +
+          `Supported categories: ${SUPPORTED_NODE_CATEGORIES.join(', ')}`,
+        );
+        return 1;
+      }
+      if (category) {
+        console.error(`Only one doctor category may be selected (got ${category} and ${next}).`);
+        console.error(doctorUsage());
+        return 2;
+      }
+      category = next;
+      continue;
+    }
+    if (arg.startsWith('--category=')) {
+      const next = arg.slice('--category='.length);
+      if (!next) {
+        console.error('Missing value for --category');
+        console.error(doctorUsage());
+        return 1;
+      }
+      if (!SUPPORTED_CATEGORY_SET.has(next)) {
+        console.error(
+          `Unsupported doctor category in Node runtime: ${next}. ` +
+          `Supported categories: ${SUPPORTED_NODE_CATEGORIES.join(', ')}`,
+        );
+        return 1;
+      }
+      if (category) {
+        console.error(`Only one doctor category may be selected (got ${category} and ${next}).`);
+        console.error(doctorUsage());
+        return 2;
+      }
+      category = next;
+      continue;
+    }
     if (arg.startsWith('-')) {
       console.error('Unknown doctor option: ' + arg);
       console.error(doctorUsage());
       return 2;
     }
-    if (!VALID_CATEGORIES.has(arg)) {
-      console.error('Unknown doctor category: ' + arg);
-      console.error(doctorUsage());
-      return 2;
+    if (!SUPPORTED_CATEGORY_SET.has(arg)) {
+      console.error(
+        `Unsupported doctor category in Node runtime: ${arg}. ` +
+        `Supported categories: ${SUPPORTED_NODE_CATEGORIES.join(', ')}`,
+      );
+      return 1;
     }
     if (category) {
       console.error(`Only one doctor category may be selected (got ${category} and ${arg}).`);

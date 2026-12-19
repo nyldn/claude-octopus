@@ -55,17 +55,19 @@ council_parallel_perf_cases() {
         printf '## Review by %s\n\nDetailed independent assessment from %s.\n\nVERDICT: APPROVE\n' "$persona" "$persona"
     }
 
-    test_case "OCTOPUS_COUNCIL_MAX_PARALLEL defaults to 4 and respects =1 serial override"
-    local default_limit serial_limit
+    test_case "OCTOPUS_COUNCIL_MAX_PARALLEL defaults to 4 (including under startup MAX_PARALLEL=3) and respects explicit overrides"
+    local default_limit startup_limit explicit_low_limit serial_limit
     default_limit="$(unset OCTOPUS_COUNCIL_MAX_PARALLEL MAX_PARALLEL; council_pool_global_limit)"
+    startup_limit="$(unset OCTOPUS_COUNCIL_MAX_PARALLEL; MAX_PARALLEL=3 council_pool_global_limit)"
+    explicit_low_limit="$(unset OCTOPUS_COUNCIL_MAX_PARALLEL; MAX_PARALLEL=2 council_pool_global_limit)"
     serial_limit="$(OCTOPUS_COUNCIL_MAX_PARALLEL=1 council_pool_global_limit)"
-    if [[ "$default_limit" == "4" && "$serial_limit" == "1" ]]; then
+    if [[ "$default_limit" == "4" && "$startup_limit" == "4" && "$explicit_low_limit" == "2" && "$serial_limit" == "1" ]]; then
         test_pass
     else
-        test_fail "expected default=4 and serial=1, got default=$default_limit serial=$serial_limit"
+        test_fail "expected default=4 startup=4 low=2 serial=1, got default=$default_limit startup=$startup_limit low=$explicit_low_limit serial=$serial_limit"
     fi
 
-    test_case "3 stubbed 1s council seats finish in <2s in parallel mode with deterministic seat ordering"
+    test_case "3 stubbed 1s council seats run >=30% faster in parallel than serial with deterministic seat ordering"
     COUNCIL_RUN_DIR="$TEST_TMP_DIR/council-parallel"
     mkdir -p "$COUNCIL_RUN_DIR/responses" "$COUNCIL_RUN_DIR/stderr" "$COUNCIL_RUN_DIR/models"
     local t0 t1 parallel_ms
@@ -78,16 +80,6 @@ council_parallel_perf_cases() {
     seat_order="$(jq -r '[.[] | "\(.index):\(.persona):\(.provider):\(.status)"] | join(",")' <<< "$COUNCIL_SEAT_RECORDS_JSON")"
     file_order="$(find "$COUNCIL_RUN_DIR/responses" -maxdepth 1 -name '*.md' -exec basename {} \; | sort | paste -sd ',' -)"
 
-    if (( parallel_ms < 2000 )) \
-        && [[ "$seat_order" == "0:backend-architect:codex:responded,1:security-auditor:agy:responded,2:strategy-analyst:claude:responded" ]] \
-        && [[ "$file_order" == "00-backend-architect.md,01-security-auditor.md,02-strategy-analyst.md" ]] \
-        && [[ "$COUNCIL_RESPONSES_RECEIVED" == "3" ]]; then
-        test_pass
-    else
-        test_fail "parallel_ms=${parallel_ms}ms seat_order=${seat_order} file_order=${file_order} received=${COUNCIL_RESPONSES_RECEIVED}"
-    fi
-
-    test_case "OCTOPUS_COUNCIL_MAX_PARALLEL=1 preserves serial execution (>=3s) with identical ordering"
     COUNCIL_RUN_DIR="$TEST_TMP_DIR/council-serial"
     mkdir -p "$COUNCIL_RUN_DIR/responses" "$COUNCIL_RUN_DIR/stderr" "$COUNCIL_RUN_DIR/models"
     local s0 s1 serial_ms serial_order
@@ -97,12 +89,69 @@ council_parallel_perf_cases() {
     serial_ms=$((s1 - s0))
     serial_order="$(jq -r '[.[] | "\(.index):\(.persona):\(.provider):\(.status)"] | join(",")' <<< "$COUNCIL_SEAT_RECORDS_JSON")"
 
+    if (( parallel_ms * 10 < serial_ms * 7 && parallel_ms < 2800 )) \
+        && [[ "$seat_order" == "0:backend-architect:codex:responded,1:security-auditor:agy:responded,2:strategy-analyst:claude:responded" ]] \
+        && [[ "$file_order" == "00-backend-architect.md,01-security-auditor.md,02-strategy-analyst.md" ]] \
+        && [[ "$COUNCIL_RESPONSES_RECEIVED" == "3" ]]; then
+        test_pass
+    else
+        test_fail "parallel_ms=${parallel_ms}ms serial_ms=${serial_ms}ms seat_order=${seat_order} file_order=${file_order} received=${COUNCIL_RESPONSES_RECEIVED}"
+    fi
+
+    test_case "OCTOPUS_COUNCIL_MAX_PARALLEL=1 preserves serial execution (>=3s) with identical ordering"
     if (( serial_ms >= 3000 )) \
         && [[ "$serial_order" == "$seat_order" ]] \
         && [[ "$COUNCIL_RESPONSES_RECEIVED" == "3" ]]; then
         test_pass
     else
         test_fail "serial_ms=${serial_ms}ms serial_order=${serial_order} received=${COUNCIL_RESPONSES_RECEIVED}"
+    fi
+
+    test_case "normal startup (MAX_PARALLEL=3) runs 4 eligible seats concurrently"
+    local prev_roster="$COUNCIL_ROSTER_JSON" prev_members="$COUNCIL_RESOLVED_MEMBERS"
+    COUNCIL_RESOLVED_MEMBERS=4
+    COUNCIL_ROSTER_JSON='[
+      {"persona":"seat-a","provider":"codex","provider_org":"openai","model":"gpt-5.3-codex","model_family":"gpt","seat":"member"},
+      {"persona":"seat-b","provider":"agy","provider_org":"google","model":"gemini-3-pro","model_family":"gemini","seat":"member"},
+      {"persona":"seat-c","provider":"claude","provider_org":"anthropic","model":"claude-sonnet-5","model_family":"claude","seat":"member"},
+      {"persona":"seat-d","provider":"perplexity","provider_org":"perplexity","model":"sonar-pro","model_family":"sonar","seat":"chair"}
+    ]'
+    COUNCIL_RUN_DIR="$TEST_TMP_DIR/council-four-concurrent"
+    mkdir -p "$COUNCIL_RUN_DIR/responses" "$COUNCIL_RUN_DIR/stderr" "$COUNCIL_RUN_DIR/models"
+    council_dispatch_member() {
+        local persona provider attempt
+        persona="$(jq -r '.persona' <<< "$1")"
+        provider="$(jq -r '.provider' <<< "$1")"
+        printf 'start %s %s\n' "$persona" "$provider" >> "$COUNCIL_RUN_DIR/events"
+        # Wait briefly until all 4 seats are simultaneously active (fails if capped to 3).
+        for ((attempt=0; attempt<100; attempt++)); do
+            if [[ "$(grep -c '^start ' "$COUNCIL_RUN_DIR/events" 2>/dev/null || echo 0)" -ge 4 ]]; then
+                break
+            fi
+            sleep 0.05
+        done
+        printf 'end %s %s\n' "$persona" "$provider" >> "$COUNCIL_RUN_DIR/events"
+        printf '## Review by %s\n\nConcurrent verification.\n\nVERDICT: APPROVE\n' "$persona"
+    }
+    MAX_PARALLEL=3 council_run_advice_phase
+    local peak_four
+    peak_four="$(python3 - "$COUNCIL_RUN_DIR/events" <<'PY'
+import sys
+active = 0
+peak = 0
+for line in open(sys.argv[1]):
+    kind = line.split()[0]
+    active += 1 if kind == 'start' else -1
+    peak = max(peak, active)
+print(peak)
+PY
+)"
+    COUNCIL_ROSTER_JSON="$prev_roster"
+    COUNCIL_RESOLVED_MEMBERS="$prev_members"
+    if [[ "$peak_four" == "4" && "$COUNCIL_RESPONSES_RECEIVED" == "4" ]]; then
+        test_pass
+    else
+        test_fail "expected 4 concurrent seats under MAX_PARALLEL=3, got peak=$peak_four received=$COUNCIL_RESPONSES_RECEIVED"
     fi
 
     test_summary

@@ -195,6 +195,8 @@ require('mcp').setup({
 
 Visual Studio 2026 supports `.mcp.json` natively via its AI integration, but Claude Octopus has significant constraints on Windows:
 
+**Native Windows prerequisite:** Node 20+ must be on `PATH` before installing the plugin because the `PreToolUse` safety guard runs via Node.
+
 **The challenge:** `orchestrate.sh` is an 18K-line bash script using Linux-specific features (PIDs, signals, named pipes, GNU tools). It cannot run natively on Windows.
 
 **Options:**

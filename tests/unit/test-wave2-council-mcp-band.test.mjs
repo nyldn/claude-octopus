@@ -159,12 +159,112 @@ test('hooks/band/register.tsx debounces rapid turn.complete refreshes while forc
     assert.match(src, /now - tracker\.lastAt < REFRESH_DEBOUNCE_MS/);
 });
 
+test('hooks/band/register.tsx coalesces trailing refreshes without dropping final turn.complete and supports Windows node invocation', async () => {
+    const src = fs.readFileSync(REGISTER_TSX, 'utf8');
+
+    // Extract bandStateCommand and refreshBand from register.tsx and execute behaviorally.
+    const bandCmdMatch = /^function bandStateCommand\([\s\S]*?^\}/m.exec(src);
+    const refreshMatch = /^async function refreshBand\([\s\S]*?^\}/m.exec(src);
+    assert.ok(bandCmdMatch, 'bandStateCommand helper must exist');
+    assert.ok(refreshMatch, 'refreshBand helper must exist');
+
+    const bandCmdJs = bandCmdMatch[0]
+        .replace('function bandStateCommand(root: string, platform?: string): string[]', 'function bandStateCommand(root, platform)');
+    const refreshJs = refreshMatch[0]
+        .replace('async function refreshBand($: EngineInterface, tracker?: RefreshTracker, force = false): Promise<void>', 'async function refreshBand($, tracker, force = false)')
+        .replace('(tracker.timer as { unref?: () => void }).unref?.()', 'tracker.timer.unref?.()');
+
+    const factory = new Function(
+        'REFRESH_DEBOUNCE_MS', 'loadBandState', 'update', 'band',
+        `${bandCmdJs}\n${refreshJs}\nreturn { bandStateCommand, refreshBand };`
+    );
+
+    // 1. Verify Windows vs POSIX invocation paths.
+    const { bandStateCommand } = factory(40, async () => null, async () => {}, 'band');
+    assert.deepEqual(
+        bandStateCommand('C:\\Users\\dev\\octo', 'win32'),
+        ['node', 'C:\\Users\\dev\\octo\\scripts\\band-state.mjs', '--json']
+    );
+    assert.deepEqual(
+        bandStateCommand('C:\\Users\\dev\\octo\\', 'win32'),
+        ['node', 'C:\\Users\\dev\\octo\\scripts\\band-state.mjs', '--json']
+    );
+    assert.deepEqual(
+        bandStateCommand('/opt/octo', 'linux'),
+        ['/opt/octo/bin/octopus', 'band-state', '--json']
+    );
+
+    // 2. Verify trailing refresh during debounce window (no dropped final turn.complete).
+    let version = 0;
+    const observed = [];
+    const { refreshBand: debouncedRefresh } = factory(
+        50,
+        async () => ({ version }),
+        async (_$, _atom, fn) => { observed.push(fn()); },
+        'band'
+    );
+    const tracker1 = { lastAt: 0, inFlight: false, pending: false, timer: null };
+    version = 1;
+    await debouncedRefresh({}, tracker1, true);
+    assert.deepEqual(observed, [{ version: 1 }]);
+
+    // Rapid burst inside the 50ms debounce window: final state is version 4.
+    version = 2;
+    await debouncedRefresh({}, tracker1, false);
+    version = 3;
+    await debouncedRefresh({}, tracker1, false);
+    version = 4;
+    await debouncedRefresh({}, tracker1, false);
+    assert.equal(observed.length, 1, 'burst within debounce window should coalesce');
+
+    await new Promise((r) => setTimeout(r, 110));
+    assert.deepEqual(observed, [{ version: 1 }, { version: 4 }], 'trailing refresh must deliver the final state');
+
+    // 3. Verify trailing refresh when a new event arrives while another refresh is inFlight.
+    let inFlightVersion = 10;
+    let releaseFirst;
+    let loadCount = 0;
+    const inFlightObserved = [];
+    const { refreshBand: inFlightRefresh } = factory(
+        50,
+        async () => {
+            loadCount += 1;
+            const captured = inFlightVersion;
+            if (loadCount === 1) {
+                await new Promise((r) => { releaseFirst = r; });
+            }
+            return { version: captured };
+        },
+        async (_$, _atom, fn) => { inFlightObserved.push(fn()); },
+        'band'
+    );
+    const tracker2 = { lastAt: 0, inFlight: false, pending: false, timer: null };
+    const firstPromise = inFlightRefresh({}, tracker2, true);
+    // While first load is still inFlight, two turn.complete events arrive.
+    inFlightVersion = 11;
+    await inFlightRefresh({}, tracker2, false);
+    inFlightVersion = 12;
+    await inFlightRefresh({}, tracker2, false);
+    assert.equal(tracker2.pending, true);
+
+    releaseFirst();
+    await firstPromise;
+    assert.deepEqual(
+        inFlightObserved,
+        [{ version: 10 }, { version: 12 }],
+        'inFlight completion must run exactly one trailing refresh capturing final state'
+    );
+});
+
 // ---------------------------------------------------------------------------
 // 2. MCP Server Package & Schema Tightening
 // ---------------------------------------------------------------------------
 
-test('mcp-server package.json requires Node >=20', () => {
+test('mcp-server package.json and check-node-version.js require Node >=20', () => {
     assert.equal(MCP_PKG.engines?.node, '>=20');
+    const checkSrc = fs.readFileSync(path.join(MCP_DIR, 'check-node-version.js'), 'utf8');
+    assert.match(checkSrc, /major < 20/);
+    assert.match(checkSrc, /Node\.js >= 20/);
 });
 
 test('mcp-server/dist/index.js tightens octopus_council and octopus_review descriptions without changing param names', async () => {
@@ -268,6 +368,77 @@ test('spawnOrchestrate emits periodic progress heartbeats and cleans up timed-ou
         ),
         /Command timed out after 100ms/
     );
+});
+
+test('spawnOrchestrate rejects pre-aborted signals before spawning any child process', async t => {
+    const mcp = await loadMcpModule();
+    const dir = makeTmp(t);
+    const sentinel = path.join(dir, 'should-not-exist');
+    const controller = new AbortController();
+    controller.abort();
+
+    await assert.rejects(
+        () => mcp.spawnOrchestrate(
+            process.execPath,
+            ['-e', `require('node:fs').writeFileSync(${JSON.stringify(sentinel)}, 'spawned')`],
+            { signal: controller.signal, timeout: 5000 }
+        ),
+        /Command aborted by client/
+    );
+    assert.equal(fs.existsSync(sentinel), false, 'pre-aborted signal must not spawn child process');
+});
+
+test('spawnOrchestrate terminates entire process tree including grandchildren on timeout/abort', { skip: process.platform === 'win32' }, async t => {
+    const mcp = await loadMcpModule();
+    const dir = makeTmp(t);
+    const grandchildPidFile = path.join(dir, 'grandchild.pid');
+
+    const parentScript = `
+      const { spawn } = require('node:child_process');
+      const fs = require('node:fs');
+      const gc = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore' });
+      fs.writeFileSync(${JSON.stringify(grandchildPidFile)}, String(gc.pid));
+      setTimeout(() => {}, 30000);
+    `;
+
+    const controller = new AbortController();
+    const runPromise = mcp.spawnOrchestrate(
+        process.execPath,
+        ['-e', parentScript],
+        { signal: controller.signal, timeout: 10_000, killGraceMs: 150 }
+    );
+
+    // Wait for grandchild PID file to appear before aborting.
+    const deadline = Date.now() + 5000;
+    while (!fs.existsSync(grandchildPidFile) && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.ok(fs.existsSync(grandchildPidFile), 'grandchild PID file should be written');
+    const gcPid = Number(fs.readFileSync(grandchildPidFile, 'utf8').trim());
+    assert.ok(Number.isInteger(gcPid) && gcPid > 1, `valid grandchild pid expected, got ${gcPid}`);
+
+    controller.abort();
+    await assert.rejects(() => runPromise, /Command aborted by client/);
+
+    // Allow brief reaping window then assert grandchild is gone.
+    let alive = true;
+    const killDeadline = Date.now() + 2000;
+    while (Date.now() < killDeadline) {
+        try {
+            process.kill(gcPid, 0);
+            await new Promise((r) => setTimeout(r, 25));
+        } catch (err) {
+            if (err && err.code === 'ESRCH') {
+                alive = false;
+                break;
+            }
+            throw err;
+        }
+    }
+    if (alive) {
+        try { process.kill(gcPid, 'SIGKILL'); } catch { /* ignore */ }
+    }
+    assert.equal(alive, false, `grandchild PID ${gcPid} must be terminated with parent process group`);
 });
 
 // ---------------------------------------------------------------------------

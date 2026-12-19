@@ -27,6 +27,29 @@ export function stateRoot(env = process.env, platform = process.platform) {
   return base ? childPath(base, 'claude-octopus', platform) : childPath(home, '.claude-octopus', platform);
 }
 
+/**
+ * Unified Octopus state/workspace directory shared across config, state-path,
+ * and doctor on both POSIX and Windows.
+ * Precedence: CLAUDE_PLUGIN_DATA > CLAUDE_OCTOPUS_WORKSPACE > <homeDir>/.claude-octopus
+ * (Never diverges to LOCALAPPDATA; expands leading `~` via `homeDir`.)
+ *
+ * @param {NodeJS.ProcessEnv} [env]
+ * @param {string} [platform]
+ * @returns {string}
+ */
+export function resolveStateDir(env = process.env, platform = process.platform) {
+  const home = homeDir(env, platform);
+  const override = env.CLAUDE_PLUGIN_DATA || env.CLAUDE_OCTOPUS_WORKSPACE;
+  if (override) {
+    if (override === '~') return home;
+    if (override.startsWith('~/') || (isWindows(platform) && override.startsWith('~\\'))) {
+      return childPath(home, override.slice(2), platform);
+    }
+    return override;
+  }
+  return childPath(home, '.claude-octopus', platform);
+}
+
 /** @param {NodeJS.ProcessEnv} [env] @param {string} [platform] */
 export function codexHome(env = process.env, platform = process.platform) {
   return env.CODEX_HOME || childPath(homeDir(env, platform), '.codex', platform);

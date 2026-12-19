@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {canonicalRealpath, detectHostRuntime, installedRoot} from './host-runtime.mjs';
-import {childPath, homeDir} from './platform.mjs';
+import {childPath, homeDir, resolveStateDir} from './platform.mjs';
+export {resolveStateDir};
 import {JsonNumber, parseWithNumberLiterals, readJson, stringifyWithNumberLiterals, updateWindowsSetting} from './json-store.mjs';
 
 /** @param {unknown} error @returns {string | undefined} */
@@ -77,15 +78,14 @@ export function version(root = installedRoot) {
   } catch { return 'unknown'; }
 }
 
-/** @param {NodeJS.ProcessEnv} [env] @param {string} [project] */
-export function windowsStatePath(env = process.env, project = env.OCTOPUS_STATE_PROJECT_ROOT || process.cwd()) {
-  if (env.OCTOPUS_WORKFLOW_STATE_DIR) return env.OCTOPUS_WORKFLOW_STATE_DIR + '/state.json';
-  const home = env.OCTOPUS_BASH_HOME || env.HOME || homeDir(env);
-  const workspace = (env.CLAUDE_PLUGIN_DATA || env.CLAUDE_OCTOPUS_WORKSPACE || home + '/.claude-octopus').replace(/^~/, () => home);
+/** @param {NodeJS.ProcessEnv} [env] @param {string} [project] @param {string} [platform] */
+export function windowsStatePath(env = process.env, project = env.OCTOPUS_STATE_PROJECT_ROOT || process.cwd(), platform = 'win32') {
+  if (env.OCTOPUS_WORKFLOW_STATE_DIR) return childPath(env.OCTOPUS_WORKFLOW_STATE_DIR, 'state.json', platform);
+  const workspace = resolveStateDir(env, platform);
   const git = spawnSync('git', ['-C', project, 'config', '--get', 'remote.origin.url'], {encoding: 'utf8', env});
   const remote = git.stdout?.replace(/\n+$/, '') || '';
   const hash = createHash('sha256').update(remote + '|' + (canonicalRealpath(project) || project)).digest('hex');
-  return workspace + '/projects/' + hash + '/state.json';
+  return childPath(childPath(workspace, 'projects', platform), childPath(hash, 'state.json', platform), platform);
 }
 
 /** @param {string} value */

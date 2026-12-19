@@ -104,17 +104,6 @@ source "${_council_lib_dir}/features.sh" 2>/dev/null || true
 source "${_council_lib_dir}/council-workers.sh"
 unset _council_lib_dir
 
-# Resolve the bounded parallel seat pool limit (default 4; 1 preserves serial).
-# Keeps MAX_PARALLEL clamping, fixture serialization, and detached-mode invariants.
-council_pool_global_limit() {
-    local limit outer
-    limit="$(council_pool_limit "${OCTOPUS_COUNCIL_MAX_PARALLEL:-4}" 4)"
-    outer="$(council_pool_limit "${MAX_PARALLEL:-$limit}" "$limit")"
-    (( outer >= limit )) || limit="$outer"
-    [[ "${OCTOPUS_COUNCIL_DETACH:-1}" == 1 && -z "${COUNCIL_FIXTURE:-}" ]] || limit=1
-    printf '%s\n' "$limit"
-}
-
 council_usage() {
     _council_ensure_defaults
     cat << EOF
