@@ -331,7 +331,7 @@ for fence_type in backticks tildes raw-html; do
         example=$(printf '  %smarkdown\n### Scenario 88: example text\n%s\nThis shorter fence does not close the block.\n  %s' \
             "$fence" "${fence:0:3}" "$fence")
         if [[ "$fence_type" == raw-html ]]; then
-            example=$(printf '<pre>\n%s\n</pre>' "$example")
+            example=$'<pre>\n### Scenario 88: example text\n</pre>'
         fi
         run_agent_sync() {
             case "$1:$4" in
@@ -2356,11 +2356,13 @@ for example_case in example-only example-and-real indented-code indented-code-an
     blank-before-quote-continuation quote-heading-before-continuation quoted-code-before-continuation \
     quoted-nested-list-continuation alternating-quote-list-lazy alternating-quote-list-continuation alternating-quote-list-fence \
     alternating-quote-list-fence-outdent quoted-list-code-before-continuation quoted-empty-marker \
+    quoted-empty-marker-before-fence quoted-padded-empty-marker-before-fence quoted-fence-with-list-marker \
     quoted-ordered-marker-in-paragraph quoted-ordered-sibling-fence \
     outdented-parent-fence autolink-paragraph inline-html-paragraph \
     ordered-sibling-fence nested-ordered-sibling-fence changed-ordered-delimiter changed-unordered-to-ordered \
     html-block-before-fence html-form-feed-before-fence html-comment-before-fence html-lowercase-declaration html-uppercase-declaration \
     html-standalone-opener html-standalone-closer html-standalone-attributes html-tag-in-paragraph \
+    html-tag-in-quoted-paragraph html-tag-after-quoted-paragraph html-block-in-quoted-paragraph \
     html-mismatched-raw-close html-invalid-slash html-self-closing-raw \
     quoted-html-mismatched-raw-close quoted-html-invalid-slash quoted-html-self-closing-raw quoted-html-blank; do
     test_case "Factory scores only the actual satisfaction dimensions ($example_case)"
@@ -2384,6 +2386,16 @@ for example_case in example-only example-and-real indented-code indented-code-an
                     printf '%s\n' '> Rubric:'
                     if [[ "$example_case" == indented-code-after-quote ]]; then printf '\n'; fi
                     printf '%s\n' '    behavior_coverage: 0.2' '    constraint_adherence: 0.4' '    quality: 0.6'
+                    return ;;
+                html-tag-in-quoted-paragraph|html-tag-after-quoted-paragraph|html-block-in-quoted-paragraph)
+                    printf '%s\n' '> Rubric:'
+                    if [[ "$example_case" == html-tag-after-quoted-paragraph ]]; then printf '\n'; fi
+                    if [[ "$example_case" == html-block-in-quoted-paragraph ]]; then
+                        printf '%s\n' '<div>'
+                    else
+                        printf '%s\n' '<span>'
+                    fi
+                    printf '%s\n' 'behavior_coverage: 0.2' 'constraint_adherence: 0.4' 'quality: 0.6'
                     return ;;
                 new-item-ordered-fence)
                     printf '%s\n' '- Intro' '- 2. ~~~text' '     behavior_coverage: 1' \
@@ -2517,6 +2529,14 @@ for example_case in example-only example-and-real indented-code indented-code-an
                     printf '%s\n' '- > - ```text' '  >   sample payload' 'root paragraph' '' '  ~~~text' '  sample payload' ;;
                 quoted-empty-marker)
                     printf '%s\n' '- > Example:' '  > *' 'lazy continuation' '' '  ~~~text' '  sample payload' ;;
+                quoted-empty-marker-before-fence|quoted-padded-empty-marker-before-fence)
+                    local marker='- > -'
+                    if [[ "$example_case" == quoted-padded-empty-marker-before-fence ]]; then marker+='   '; fi
+                    printf '%s\n' "$marker" '  >   ~~~text' '  > Outer paragraph' \
+                        'lazy continuation' '' '  ~~~text' '  sample payload' ;;
+                quoted-fence-with-list-marker)
+                    printf '%s\n' '- > ~~~text' '  > -' '  > Example:' \
+                        'lazy continuation' '' '  ~~~text' '  sample payload' ;;
                 quoted-ordered-marker-in-paragraph)
                     printf '%s\n' '- > Example:' '  > 2. ~~~text' 'lazy continuation' '' '  ~~~text' '  sample payload' ;;
                 quoted-ordered-sibling-fence)
@@ -2610,11 +2630,12 @@ for example_case in example-only example-and-real indented-code indented-code-an
             "$example_case" == thematic-break-unclosed || "$example_case" == list-thematic-boundary ||
             "$example_case" == code-after-list-blank || "$example_case" == blank-before-quote-continuation ||
             "$example_case" == quote-heading-before-continuation || "$example_case" == quoted-code-before-continuation ||
-            "$example_case" == quoted-list-code-before-continuation ||
+            "$example_case" == quoted-list-code-before-continuation || "$example_case" == quoted-fence-with-list-marker ||
             "$example_case" == alternating-quote-list-fence ||
             "$example_case" == quoted-ordered-sibling-fence ||
             "$example_case" == html-mismatched-raw-close || "$example_case" == html-invalid-slash ||
-            "$example_case" == html-self-closing-raw ]]; then
+            "$example_case" == html-self-closing-raw || "$example_case" == html-tag-after-quoted-paragraph ||
+            "$example_case" == html-block-in-quoted-paragraph ]]; then
             [[ "$rc" == 1 && -z "$result" && ! -e satisfaction-scores.json ]] &&
                 grep -Fq 'missing, duplicate or invalid dimension scores' errors
         else

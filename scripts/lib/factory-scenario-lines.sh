@@ -3,13 +3,15 @@
 # Factory evidence parsers share Markdown fence boundaries.
 _factory_scenario_lines() {
     LC_ALL=C awk -v mode="$1" '
-        function expand_tabs(line,    column, tab) {
+        function expand_tabs(line,    parts, count, part, expanded) {
             # Markdown tab stops are four columns wide, including list prefixes.
-            while ((tab = index(line, "\t")) != 0) {
-                column = tab - 1
-                line = substr(line, 1, column) sprintf("%*s", 4 - column % 4, "") substr(line, tab + 1)
+            if (!index(line, "\t")) return line
+            count = split(line, parts, "\t")
+            for (part = 1; part < count; part++) {
+                # Each chunk starts at a tab stop.
+                expanded = expanded parts[part] substr("    ", 1, 4 - length(parts[part]) % 4)
             }
-            return line
+            return expanded parts[count]
         }
         function fence_marker(line, closing,    indentation, marker, tail) {
             sub(/\r$/, "", line)
@@ -85,8 +87,8 @@ _factory_scenario_lines() {
             padding = RLENGTH
             if (interrupting &&
                 (length(line) == width + padding || marker ~ /^[0-9]/ && marker !~ /^0*1[.)]$/)) return 0
-            # A bare marker uses one column of padding on continuation lines.
-            if (length(line) == width && line !~ / $/) return width + 1
+            # An empty marker uses one padding column, even with trailing spaces.
+            if (length(line) == width + padding) return width + (line !~ / $/)
             return width + (padding < 4 ? padding : 0)
         }
         function quoted_paragraph(line, owner, same_item,    matched, padding, continuing, prefix) {
@@ -251,7 +253,9 @@ _factory_scenario_lines() {
                     same_paragraph = same_item && !in_quoted_paragraph
                     example = (fence != "")
                     if (!example && !pending_empty_item) {
-                        html_end = html_terminator(content, !same_paragraph)
+                        lazy_quote = same_item && in_quoted_paragraph && paragraph_text(content, 1, 0) &&
+                                     !quoted_list_prefix(content, 1)
+                        html_end = html_terminator(content, !(same_paragraph || lazy_quote))
                         html_indent = fence_indent
                         if (html_end == "") {
                             if (quoted_paragraph(content, fence_indent, list_depth == enclosing_depth)) {
