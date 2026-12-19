@@ -8,6 +8,14 @@ source "$PROJECT_ROOT/scripts/lib/factory.sh"
 source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
 test_suite "Factory holdout evidence"
 
+for factory_library in factory.sh factory-spec.sh; do
+    test_case "Factory resolves the Markdown helper when sourcing $factory_library by basename"
+    if (
+        cd "$PROJECT_ROOT/scripts/lib" &&
+            bash -c 'source "$1" && declare -F _factory_scenario_lines >/dev/null' bash "$factory_library"
+    ); then test_pass; else test_fail "could not source $factory_library with its sibling helper"; fi
+done
+
 log() { printf '%s\n' "$*" >&2; }
 stub_initialized_session() {
     local target="$1" run_dir="$2"
@@ -2612,6 +2620,9 @@ for example_case in example-only example-and-real indented-code indented-code-an
                 quoted-html-blank)
                     printf '%s\n' '- > <div>' '  >   ' '  > paragraph' \
                         'lazy continuation' '' '  ~~~text' '  sample payload' ;;
+                *)
+                    printf 'Missing Factory satisfaction fixture for %s\n' "$example_case" >&2
+                    return 1 ;;
             esac
             [[ "$example_case" == example-only || "$example_case" == indented-code ||
                 "$example_case" == thematic-break-unclosed ||

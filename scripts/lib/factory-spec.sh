@@ -5,7 +5,7 @@
 # Source-safe: no main execution block.
 
 # shellcheck source=scripts/lib/factory-scenario-lines.sh
-source "${BASH_SOURCE[0]%/*}/factory-scenario-lines.sh" || return 1
+source "$(dirname -- "${BASH_SOURCE[0]}")/factory-scenario-lines.sh" || return 1
 
 # ═══════════════════════════════════════════════════════════════════════════
 # DARK FACTORY MODE — Spec-in, software-out autonomous pipeline (v8.25.0)

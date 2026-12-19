@@ -5,7 +5,7 @@
 # ═══════════════════════════════════════════════════════════════════════════════
 
 # shellcheck source=scripts/lib/factory-scenario-lines.sh
-source "${BASH_SOURCE[0]%/*}/factory-scenario-lines.sh" || return 1
+source "$(dirname -- "${BASH_SOURCE[0]}")/factory-scenario-lines.sh" || return 1
 
 _factory_publish_scenario_partitions() {
     local run_dir="$1" visible_content="$2" holdout_content="$3" visible_source="${4:-}"
