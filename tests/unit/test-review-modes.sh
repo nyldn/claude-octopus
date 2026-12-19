@@ -151,6 +151,11 @@ _run_isolated_orchestrate() {
             -u OCTOPUS_STATE_PROJECT_ROOT \
             -u OCTOPUS_PROOF_PACKET \
             -u OCTOPUS_PROOF_ROOT \
+            -u OCTOPUS_REVIEW_DIVIDE \
+            -u OCTOPUS_REVIEW_CHAIN \
+            -u OCTOPUS_REVIEW_CHAIN_ORDER \
+            -u OCTOPUS_REVIEW_CHAIN_CHALLENGE \
+            -u OCTOPUS_REVIEW_DIVIDE_MIN_FILES \
             HOME="$iso_home" \
             CLAUDE_PLUGIN_DATA="$iso_data" \
             bash "${PROJECT_ROOT}/scripts/orchestrate.sh" "$@"
@@ -1218,6 +1223,424 @@ _cr8c_prov="$(octo_review_chain_format_execution_provenance "false")"
 assert_contains "$_cr8c_prov" "confirmed-by agy/sec" "confirming included F2 emits confirmed-by"
 unset -f review_agent_for_seat spawn_agent_capture_pid review_wait_for_result_status review_extract_output_text
 octo_review_modes_reset
+test_pass
+
+# ── 12. CodeRabbit Round 2 Regression Tests (Fixes 1-9) ──────────────────────
+
+test_case "CR2-1: hunk content starting with '--- ' and '+++ ' is never misparsed as file headers"
+_hunk_diff="$(cat <<'DIFFEOF'
+--- a/docs/guide.md
++++ b/docs/guide.md
+@@ -1,4 +1,4 @@
+ # Title
+--- old heading
++++ new heading
+ \ No newline marker context
+ footer
+--- a/src/deleted.sh
++++ /dev/null
+@@ -1,2 +0,0 @@
+--- removed banner
+-exit 1
+\ No newline at end of file
+diff --git a/src/code.sh b/src/code.sh
+--- a/src/code.sh
++++ b/src/code.sh
+@@ -1,2 +1,2 @@
+--- a/fake/from_hunk.sh
++++ b/fake/from_hunk.sh
+ echo ok
+DIFFEOF
+)"
+_hunk_py="$(_octo_review_diff_inspect_json "$_hunk_diff" "")"
+assert_equals "3" "$(printf '%s' "$_hunk_py" | jq 'length')" "Python inspector extracts exactly 3 real files"
+assert_equals "docs/guide.md,src/deleted.sh,src/code.sh" \
+    "$(printf '%s' "$_hunk_py" | jq -r 'map(.path) | join(",")')" \
+    "Python inspector ignores hunk ---/+++ lines and keeps /dev/null deletion"
+
+_hunk_nopy="$(PATH="${_nopy_bin}" bash -c '
+    set -euo pipefail
+    source "$1"
+    _octo_review_diff_inspect_json "$2" ""
+' _ "${PROJECT_ROOT}/scripts/lib/review-modes.sh" "$_hunk_diff")"
+assert_equals "3" "$(printf '%s' "$_hunk_nopy" | jq 'length')" "Python-free inspector extracts exactly 3 real files"
+assert_equals "docs/guide.md,src/deleted.sh,src/code.sh" \
+    "$(printf '%s' "$_hunk_nopy" | jq -r 'map(.path) | join(",")')" \
+    "Python-free inspector ignores hunk ---/+++ lines and keeps /dev/null deletion"
+
+_awk_only_bin="${TEST_TMP_DIR}/awk-only-bin"
+mkdir -p "$_awk_only_bin"
+for _t in bash sh awk cat printf tr sed grep sort uniq wc mktemp rm mv cp mkdir dirname basename; do
+    _tp="$(command -v "$_t" 2>/dev/null || true)"
+    [[ -n "$_tp" ]] && ln -sf "$_tp" "${_awk_only_bin}/${_t}"
+done
+_hunk_awk="$(PATH="${_awk_only_bin}" bash -c '
+    set -euo pipefail
+    source "$1"
+    _octo_review_extract_files_from_diff "$2" ""
+' _ "${PROJECT_ROOT}/scripts/lib/review-modes.sh" "$_hunk_diff" | tr '\n' ',' | sed 's/,$//')"
+assert_equals "docs/guide.md,src/deleted.sh,src/code.sh" "$_hunk_awk" "Minimal awk fallback also ignores hunk ---/+++ lines"
+test_pass
+
+test_case "CR2-2: Python-free inspector preserves literal a/ path for repeated-header --no-prefix diffs"
+_nopfx_diff="$(cat <<'DIFFEOF'
+diff --git a/example.txt a/example.txt
+--- a/example.txt
++++ a/example.txt
+@@ -1 +1 @@
+-old
++new
+diff --git a/deleted.txt a/deleted.txt
+deleted file mode 100644
+--- a/deleted.txt
++++ /dev/null
+@@ -1 +0,0 @@
+-gone
+diff --git a/ordinary.txt b/ordinary.txt
+--- a/ordinary.txt
++++ b/ordinary.txt
+@@ -1 +1 @@
+-x
++y
+diff --git a/oldname.txt b/newname.txt
+similarity index 100%
+rename from oldname.txt
+rename to newname.txt
+DIFFEOF
+)"
+_nopfx_py="$(_octo_review_diff_inspect_json "$_nopfx_diff" "")"
+_nopfx_nopy="$(PATH="${_nopy_bin}" bash -c '
+    set -euo pipefail
+    source "$1"
+    _octo_review_diff_inspect_json "$2" ""
+' _ "${PROJECT_ROOT}/scripts/lib/review-modes.sh" "$_nopfx_diff")"
+assert_equals "a/example.txt,a/deleted.txt,ordinary.txt,newname.txt" \
+    "$(printf '%s' "$_nopfx_py" | jq -r 'map(.path) | join(",")')" \
+    "Python inspector handles --no-prefix, ordinary, and rename diffs"
+assert_equals "a/example.txt,a/deleted.txt,ordinary.txt,newname.txt" \
+    "$(printf '%s' "$_nopfx_nopy" | jq -r 'map(.path) | join(",")')" \
+    "Python-free inspector preserves a/example.txt & a/deleted.txt for --no-prefix while stripping synthetic b/ and keeping renames"
+test_pass
+
+test_case "CR2-3: structured JSON handoff packs whole findings without slicing mid-object (single & multi-stage, Python & jq)"
+_json_stage='{"findings":[{"id":"F1","file":"a.sh","line":1,"severity":"normal","title":"Bug one"},{"id":"F2","file":"b.sh","line":2,"severity":"nit","title":"Bug two"},{"id":"F3","file":"c.sh","line":3,"severity":"normal","title":"Very long finding description '"$(python3 -c 'print("Z" * 240)')"'"}]}'
+prior_stage_headers=("Stage 1 - claude/arch")
+prior_stage_texts=("$_json_stage")
+_octo_review_chain_pack_handoff 260
+_inc0="${_OCTO_CHAIN_HANDOFF_INCLUDED_TEXTS[0]}"
+assert_equals "2" "$(printf '%s' "$_inc0" | jq '.findings | length')" "Single-stage JSON packs 2 whole findings within cap"
+assert_equals "F1,F2" "$(printf '%s' "$_inc0" | jq -r '.findings | map(.id) | join(",")')" "F1 and F2 preserved intact"
+assert_equals "1" "$(printf '%s' "$_inc0" | jq -r '.omitted_findings_due_to_budget')" "omitted_findings_due_to_budget records 1 omitted finding"
+assert_equals "F3" "$(printf '%s' "${_OCTO_CHAIN_HANDOFF_OMITTED_TEXTS[0]}" | jq -r '.findings[0].id')" "omitted finding F3 tracked in _OCTO_CHAIN_HANDOFF_OMITTED_TEXTS"
+if [[ "${#_OCTO_CHAIN_HANDOFF_TEXT}" -gt 260 ]]; then
+    test_fail "Single-stage packed JSON handoff exceeded max_chars=260 (got ${#_OCTO_CHAIN_HANDOFF_TEXT})"
+fi
+
+# Multi-stage where latest stage itself exceeds budget
+prior_stage_headers=("Stage 1 - claude/arch" "Stage 2 - codex/logic")
+prior_stage_texts=('{"findings":[{"id":"F0","file":"old.sh","line":1,"title":"old"}]}' "$_json_stage")
+_octo_review_chain_pack_handoff 320
+_inc_multi="${_OCTO_CHAIN_HANDOFF_INCLUDED_TEXTS[0]}"
+assert_equals "2" "$(printf '%s' "$_inc_multi" | jq '.findings | length')" "Multi-stage latest JSON packs complete findings without slicing"
+assert_equals "1" "$(printf '%s' "$_inc_multi" | jq -r '.omitted_findings_due_to_budget')" "Multi-stage latest records omitted count"
+if [[ "${#_OCTO_CHAIN_HANDOFF_TEXT}" -gt 320 ]]; then
+    test_fail "Multi-stage packed JSON handoff exceeded max_chars=320 (got ${#_OCTO_CHAIN_HANDOFF_TEXT})"
+fi
+
+# Top-level JSON array of findings + Python-free jq path
+_arr_stage='[{"id":"A1","file":"x.sh","line":1,"title":"One"},{"id":"A2","file":"y.sh","line":2,"title":"'"$(python3 -c 'print("W" * 220)')"'"}]'
+_jq_bound_out="$(PATH="${_nopy_bin}" bash -c '
+    set -euo pipefail
+    source "$1"
+    prior_stage_headers=("Stage 1 - claude/arch")
+    prior_stage_texts=("$2")
+    _octo_review_chain_pack_handoff 180
+    printf "%s\n" "${_OCTO_CHAIN_HANDOFF_INCLUDED_TEXTS[0]}"
+' _ "${PROJECT_ROOT}/scripts/lib/review-modes.sh" "$_arr_stage")"
+assert_equals "A1" "$(printf '%s' "$_jq_bound_out" | jq -r '.findings[0].id')" "Python-free jq packs top-level finding array without slicing"
+assert_equals "1" "$(printf '%s' "$_jq_bound_out" | jq -r '.omitted_findings_due_to_budget')" "Python-free jq records omitted_findings_due_to_budget"
+test_pass
+
+test_case "CR2-4: no grep -q on pipes in review-modes.sh and Python-free grep paths survive pipefail with large stdin"
+if grep -nE '\|[[:space:]]*grep[[:space:]]+[^#]*-[A-Za-z]*q' "${PROJECT_ROOT}/scripts/lib/review-modes.sh"; then
+    test_fail "Found grep -q on a pipe in review-modes.sh (SIGPIPE 141 hazard under pipefail)"
+fi
+_big_text_file="${TEST_TMP_DIR}/cr24-big-text.txt"
+python3 -c 'print("- [HIGH] real bug at top\n" + ("padding line " * 40 + "\n") * 400)' > "$_big_text_file"
+_pf_rc=0
+PATH="${_nopy_bin}" bash -c '
+    set -euo pipefail
+    source "$1"
+    _big_payload="$(cat "$2")"
+    _octo_review_chain_output_has_findings "$_big_payload"
+' _ "${PROJECT_ROOT}/scripts/lib/review-modes.sh" "$_big_text_file" || _pf_rc=$?
+assert_exit_code 0 "$_pf_rc" "_octo_review_chain_output_has_findings succeeds without SIGPIPE 141 under set -euo pipefail"
+test_pass
+
+test_case "CR2-5: octo_review_modes_abort_dispatch guards failing proof operations and returns original exit code"
+_abort_dir="${TEST_TMP_DIR}/abort-guard"
+mkdir -p "$_abort_dir"
+_abort_status="${_abort_dir}/provider-status.jsonl"
+printf '{"provider":"codex"}\n' > "$_abort_status"
+_abort_findings="${_abort_dir}/findings.json"
+_abort_out="$(bash -c '
+    set -euo pipefail
+    source "$1"
+    TRACE_DIR="$2"
+    log() { :; }
+    fleet_dispatch_end() { echo "fleet_end_called" >> "${TRACE_DIR}/trace.log"; }
+    octo_proof_artifact() { echo "artifact_called" >> "${TRACE_DIR}/trace.log"; return 13; }
+    octo_proof_capture_provider_status() { echo "capture_called" >> "${TRACE_DIR}/trace.log"; return 17; }
+    octo_proof_finalize() { echo "finalize_called:$2" >> "${TRACE_DIR}/trace.log"; return 19; }
+    rc=0
+    octo_review_modes_abort_dispatch 75 "" "" "$3" "$2" "$4" || rc=$?
+    printf "rc=%d status_exists=%s\n" "$rc" "$([[ -f "$4" ]] && echo yes || echo no)"
+' _ "${PROJECT_ROOT}/scripts/lib/review-modes.sh" "$_abort_dir" "$_abort_findings" "$_abort_status" 2>"${_abort_dir}/stderr.log")"
+assert_contains "$_abort_out" "rc=75" "original exit code 75 preserved despite proof failures"
+assert_contains "$_abort_out" "status_exists=no" "provider_status_file still removed after proof failures"
+assert_file_contains "${_abort_dir}/trace.log" "artifact_called" "octo_proof_artifact attempted"
+assert_file_contains "${_abort_dir}/trace.log" "capture_called" "octo_proof_capture_provider_status still ran after artifact error"
+assert_file_contains "${_abort_dir}/trace.log" "finalize_called:fail" "octo_proof_finalize still ran after capture error"
+assert_file_contains "${_abort_dir}/stderr.log" "octo_proof_artifact failed during dispatch abort" "cleanup warning logged to stderr"
+test_pass
+
+test_case "CR2-6: chain refuted verdict validates target against included handoff while escalated needs no prior target"
+octo_review_modes_parse --chain-challenge --chain-order "claude,codex,agy"
+_cr26_fleet="$(printf 'claude:arch:design\ncodex:logic:bugs\nagy:sec:owasp\n')"
+_cr26_dir="${TEST_TMP_DIR}/cr26-results"
+mkdir -p "$_cr26_dir"
+RESULTS_DIR="$_cr26_dir"
+DRY_RUN="false"
+_cr26_pad="$(python3 -c 'print("x" * 260)')"
+octo_agent_spec_slug() { printf '%s' "$1" | tr '/:' '--'; }
+review_agent_for_seat() { printf '%s' "$1"; }
+review_wait_for_result_status() { return 0; }
+review_extract_output_text() { LC_ALL=C awk '/^## Output$/{f=1;next} f{print}' "$1"; }
+
+# A: Refuting omitted F1 downgrades to reviewed-by
+round1_files=(); round1_agent_types=(); round1_roles=(); round1_task_ids=(); round1_prompts=(); round1_pids=(); round1_previewed=0
+spawn_agent_capture_pid() {
+    local atype="$1" tid="$3"
+    local rf="${RESULTS_DIR}/$(octo_agent_spec_slug "$atype")-${tid}.md"
+    case "$atype" in
+        claude) printf '## Status: SUCCESS\n## Output\n{"findings":[{"id":"F1","file":"auth.py","line":10,"severity":"normal","title":"%s"}]}\n' "$_cr26_pad" > "$rf" ;;
+        codex)  printf '## Status: SUCCESS\n## Output\n{"findings":[{"id":"F2","file":"util.py","line":5,"severity":"nit","title":"minor"}]}\n' > "$rf" ;;
+        agy)    printf '## Status: SUCCESS\n## Output\n{"verdict":"refuted","finding_id":"F1"}\n' > "$rf" ;;
+    esac
+    printf '99996\n'
+}
+OCTOPUS_REVIEW_CHAIN_MAX_CHARS=240 octo_review_modes_dispatch_chain "$_cr26_fleet" "DIFF_BODY" "ts_cr26a" 60 1
+_cr26a_prov="$(octo_review_chain_format_execution_provenance "true")"
+assert_contains "$_cr26a_prov" "reviewed-by agy/sec" "refuting omitted F1 downgrades to reviewed-by"
+assert_not_contains "$_cr26a_prov" "refuted-by agy/sec" "omitted finding F1 cannot produce refuted-by"
+
+# B: Refuting included F2 keeps refuted-by
+round1_files=(); round1_agent_types=(); round1_roles=(); round1_task_ids=(); round1_prompts=(); round1_pids=(); round1_previewed=0
+spawn_agent_capture_pid() {
+    local atype="$1" tid="$3"
+    local rf="${RESULTS_DIR}/$(octo_agent_spec_slug "$atype")-${tid}.md"
+    case "$atype" in
+        claude) printf '## Status: SUCCESS\n## Output\n{"findings":[{"id":"F1","file":"auth.py","line":10,"severity":"normal","title":"%s"}]}\n' "$_cr26_pad" > "$rf" ;;
+        codex)  printf '## Status: SUCCESS\n## Output\n{"findings":[{"id":"F2","file":"util.py","line":5,"severity":"nit","title":"minor"}]}\n' > "$rf" ;;
+        agy)    printf '## Status: SUCCESS\n## Output\n{"verdict":"refuted","finding_id":"F2"}\n' > "$rf" ;;
+    esac
+    printf '99997\n'
+}
+OCTOPUS_REVIEW_CHAIN_MAX_CHARS=240 octo_review_modes_dispatch_chain "$_cr26_fleet" "DIFF_BODY" "ts_cr26b" 60 1
+_cr26b_prov="$(octo_review_chain_format_execution_provenance "true")"
+assert_contains "$_cr26b_prov" "refuted-by agy/sec" "refuting included F2 preserves refuted-by"
+
+# C: Escalating a brand-new finding (no prior target) stays escalated-by
+round1_files=(); round1_agent_types=(); round1_roles=(); round1_task_ids=(); round1_prompts=(); round1_pids=(); round1_previewed=0
+spawn_agent_capture_pid() {
+    local atype="$1" tid="$3"
+    local rf="${RESULTS_DIR}/$(octo_agent_spec_slug "$atype")-${tid}.md"
+    case "$atype" in
+        claude) printf '## Status: SUCCESS\n## Output\n{"findings":[]}\n' > "$rf" ;;
+        codex)  printf '## Status: SUCCESS\n## Output\n{"findings":[]}\n' > "$rf" ;;
+        agy)    printf '## Status: SUCCESS\n## Output\n{"verdict":"escalated","findings":[{"id":"F_NEW","file":"sec.py","line":99,"severity":"normal","title":"New critical issue"}]}\n' > "$rf" ;;
+    esac
+    printf '99998\n'
+}
+octo_review_modes_dispatch_chain "$_cr26_fleet" "DIFF_BODY" "ts_cr26c" 60 1
+_cr26c_prov="$(octo_review_chain_format_execution_provenance "true")"
+assert_contains "$_cr26c_prov" "escalated-by agy/sec" "escalated new finding does not require a prior target"
+unset -f review_agent_for_seat spawn_agent_capture_pid review_wait_for_result_status review_extract_output_text
+octo_review_modes_reset
+test_pass
+
+test_case "CR2-7: Round 1 retry aborts when stop cannot be verified, and preserves partial review when stop is verified"
+_r7_tmp="${TEST_TMP_DIR}/cr27-tmp"
+_r7_proof="${TEST_TMP_DIR}/cr27-proof"
+mkdir -p "$_r7_tmp" "$_r7_proof"
+_r7_out="$(TMPDIR="$_r7_tmp" bash -c '
+    set -euo pipefail
+    export REVIEW_LIB="$1"
+    export REPO_DIR="$2"
+    export RESULTS_DIR="$3"
+    export MOCK_PROOF_DIR="$4"
+    mkdir -p "$RESULTS_DIR"
+    source "${REVIEW_LIB}/../lib/agent-sync.sh" 2>/dev/null || {
+        fleet_dispatch_begin() { export OCTOPUS_FORCE_LEGACY_DISPATCH=true; }
+        fleet_dispatch_end() { unset OCTOPUS_FORCE_LEGACY_DISPATCH; }
+    }
+    source "${REVIEW_LIB}/review.sh"
+    log() { :; }
+    check_codex_auth_freshness() { return 0; }
+    review_collect_diff() {
+        printf "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n+x\n"
+    }
+    review_filter_diff() { cat; }
+    build_review_fleet() { printf "codex:logic:bugs\nclaude:arch:design\n"; }
+    review_agent_for_seat() { printf "%s" "$1"; }
+    octo_proof_enabled() { return 0; }
+    octo_proof_init() { printf "%s\n" "$MOCK_PROOF_DIR"; }
+    octo_proof_event() { :; }
+    octo_proof_artifact() { printf "artifact=%s\n" "$2" >> "$MOCK_PROOF_DIR/events.log"; }
+    octo_proof_capture_provider_status() { printf "status_captured=%s\n" "$([[ -f "$2" ]] && echo yes || echo no)" >> "$MOCK_PROOF_DIR/events.log"; }
+    octo_proof_finalize() { printf "finalized=%s\n" "$2" >> "$MOCK_PROOF_DIR/events.log"; }
+    spawn_agent_capture_pid() {
+        local atype="$1" tid="$3"
+        local rf="${RESULTS_DIR}/$(octo_agent_spec_slug "$atype")-${tid}.md"
+        if [[ "$atype" == "codex" ]]; then
+            printf "## Status: FAILED\nReconnecting... 1/3\nEmpty output\n" > "$rf"
+        else
+            printf "## Status: SUCCESS\n## Output\n{\"findings\":[]}\n" > "$rf"
+        fi
+        printf "99991\n"
+    }
+    spawn_agent() { :; }
+    review_supervise_round1() { :; }
+    review_openai_compat_empty_output_retryable() { [[ "$2" == "codex" ]]; }
+    review_wait_for_result_status() { REVIEW_WAIT_STATUS="unverified_stop"; return 75; }
+    review_extract_findings_array() { echo "REACHED_COLLECTION" >> "$MOCK_PROOF_DIR/events.log"; echo "[]"; }
+    cd "$REPO_DIR"
+    rc=0
+    OCTOPUS_REVIEW_OPENAI_COMPAT_EMPTY_RETRY_BACKOFF_SECS=0 review_run "{}" || rc=$?
+    leaked="$(find "$TMPDIR" -maxdepth 1 -name "octopus-provider-status.*" | wc -l | tr -d "[:space:]")"
+    printf "rc=%d leaked=%s\n" "$rc" "$leaked"
+' _ "${PROJECT_ROOT}/scripts/lib" "$_e2e_repo" "${TEST_TMP_DIR}/cr27-results" "$_r7_proof")"
+assert_contains "$_r7_out" "rc=75" "unverified retry stop aborts review_run with exit code 75"
+assert_contains "$_r7_out" "leaked=0" "provider_status_file cleaned up on unverified retry stop"
+assert_file_contains "${_r7_proof}/events.log" "finalized=fail" "proof packet finalized with fail on unverified retry stop"
+if grep -q "REACHED_COLLECTION" "${_r7_proof}/events.log" 2>/dev/null; then
+    test_fail "review_run must NOT proceed to Round 1 collection after unverified retry stop"
+fi
+
+# Verified stop (stalled_stopped, rc=0) continues partial Round 1 cleanly
+_r7b_out="$(TMPDIR="$_r7_tmp" bash -c '
+    set -euo pipefail
+    export REVIEW_LIB="$1"
+    export REPO_DIR="$2"
+    export RESULTS_DIR="$3"
+    mkdir -p "$RESULTS_DIR"
+    source "${REVIEW_LIB}/../lib/agent-sync.sh" 2>/dev/null || {
+        fleet_dispatch_begin() { export OCTOPUS_FORCE_LEGACY_DISPATCH=true; }
+        fleet_dispatch_end() { unset OCTOPUS_FORCE_LEGACY_DISPATCH; }
+    }
+    source "${REVIEW_LIB}/review.sh"
+    log() { printf "%s:%s\n" "$1" "$2" >> "$RESULTS_DIR/log.txt"; }
+    check_codex_auth_freshness() { return 0; }
+    review_collect_diff() {
+        printf "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n+x\n"
+    }
+    review_filter_diff() { cat; }
+    build_review_fleet() { printf "codex:logic:bugs\nclaude:arch:design\n"; }
+    review_agent_for_seat() { printf "%s" "$1"; }
+    octo_proof_enabled() { return 1; }
+    spawn_agent_capture_pid() {
+        local atype="$1" tid="$3"
+        local rf="${RESULTS_DIR}/$(octo_agent_spec_slug "$atype")-${tid}.md"
+        if [[ "$atype" == "codex" ]]; then
+            printf "## Status: FAILED\nReconnecting... 1/3\nEmpty output\n" > "$rf"
+        else
+            printf "## Status: SUCCESS\n## Output\n{\"findings\":[]}\n" > "$rf"
+        fi
+        printf "99992\n"
+    }
+    spawn_agent() { :; }
+    review_supervise_round1() { :; }
+    review_openai_compat_empty_output_retryable() { [[ "$2" == "codex" ]]; }
+    review_wait_for_result_status() { REVIEW_WAIT_STATUS="stalled_stopped"; return 0; }
+    review_phase_provider() { printf "%s\n" "$1"; }
+    review_run_agent_sync_progress() { printf "{\"findings\":[]}\n"; }
+    run_agent_sync() { printf "{\"findings\":[]}\n"; }
+    render_terminal_report() { :; }
+    print_provider_report() { :; }
+    review_write_latest_pointer() { :; }
+    cd "$REPO_DIR"
+    rc=0
+    OCTOPUS_REVIEW_OPENAI_COMPAT_EMPTY_RETRY_BACKOFF_SECS=0 review_run "{\"publish\":\"never\"}" || rc=$?
+    printf "rc=%d\n" "$rc"
+' _ "${PROJECT_ROOT}/scripts/lib" "$_e2e_repo" "${TEST_TMP_DIR}/cr27b-results")"
+assert_contains "$_r7b_out" "rc=0" "verified retry stop continues partial Round 1 cleanly"
+assert_file_contains "${TEST_TMP_DIR}/cr27b-results/log.txt" "continuing with partial Round 1" "partial Round 1 warning logged on verified stop"
+test_pass
+
+test_case "CR2-8: octo_review_modes_annotate_consensus_json excludes out-of-scope seats in divide-files and keeps full-roster otherwise"
+# A: Disjoint single-seat coverage (3 providers, each owns 1 file; codex reports finding on src/a.sh)
+octo_review_modes_parse --divide files
+OCTO_REVIEW_ACTIVE_DIVIDE_RESOLVED="files"
+OCTO_REVIEW_ACTIVE_ASSIGNMENTS=$'codex/logic\tsrc/a.sh\t100\nclaude/arch\tsrc/b.sh\t100\nagy/sec\tsrc/c.sh\t100'
+OCTO_REVIEW_SEAT_AGENTS=("codex" "claude" "agy")
+OCTO_REVIEW_SEAT_ROLES=("logic" "arch" "sec")
+OCTO_REVIEW_SEAT_FILES_JSON=('["src/a.sh"]' '["src/b.sh"]' '["src/c.sh"]')
+_raw_penalized='{"agreeing":1,"total":3,"agreement_ratio":0.3333,"level":"needs-verification","consensus_level":"needs-verification","max_confidence":0.85,"consensus_score":0.2833,"threshold_pct":75,"gate_passed":false}'
+_final_a='{"findings":[{"file":"src/a.sh","line":10,"category":"bug","confidence":0.85}]}'
+_attr_a='[{"provider":"codex","findings":[{"file":"src/a.sh","line":10,"category":"bug"}]}]'
+_ann_a="$(octo_review_modes_annotate_consensus_json "$_raw_penalized" "$_final_a" "$_attr_a")"
+assert_equals "disjoint-file-single-seat" "$(printf '%s' "$_ann_a" | jq -r '.coverage_scope')" "single-seat disjoint coverage_scope"
+assert_equals "1" "$(printf '%s' "$_ann_a" | jq -r '.eligible_provider_count')" "eligible_provider_count is 1 (not 3)"
+assert_equals "unverified" "$(printf '%s' "$_ann_a" | jq -r '.cross_provider_agreement')" "cross_provider_agreement is unverified"
+assert_equals "single-seat-scoped" "$(printf '%s' "$_ann_a" | jq -r '.consensus_status')" "consensus_status is single-seat-scoped"
+assert_equals "unverified" "$(printf '%s' "$_ann_a" | jq -r '.consensus_level')" "consensus_level is unverified (not needs-verification)"
+assert_equals "1" "$(printf '%s' "$_ann_a" | jq -r '.scoped_agreement_ratio')" "scoped_agreement_ratio not diluted to 0.3333"
+assert_equals "1" "$(printf '%s' "$_ann_a" | jq -r '.agreement_ratio')" "agreement_ratio not diluted by out-of-scope seats"
+
+# Verify annotated disjoint consensus JSON passes band-state.mjs closed schema!
+_bs_ws="${TEST_TMP_DIR}/cr28-band-ws"
+mkdir -p "$_bs_ws"
+jq -n --argjson c "$_ann_a" '{session_id:"sess-cr28",run_id:"review-cr28",generated_at:"2026-12-19T23:30:00Z",source:"review",findings_path:"/tmp/f.json",consensus:$c}' > "${_bs_ws}/review-latest.json"
+if ! (cd "${PROJECT_ROOT}" && node --input-type=module -e '
+    import fs from "node:fs";
+    import { collectBandState, validateBandState } from "./scripts/band-state.mjs";
+    const schema = JSON.parse(fs.readFileSync("./schemas/band-state.schema.json", "utf8"));
+    const st = collectBandState({ env: {}, home: process.argv[1], stateDir: process.argv[1], sessionId: "sess-cr28", now: Date.parse("2026-12-19T23:31:00Z") });
+    const errs = validateBandState(st, schema);
+    if (errs.length !== 0 || !st.consensus || st.consensus.level !== "unverified" || st.consensus.total !== 1) {
+        console.error({ errs, consensus: st.consensus });
+        process.exit(1);
+    }
+' "$_bs_ws"); then
+    test_fail "Disjoint-file consensus failed band-state.mjs schema validation"
+fi
+
+# B: Multi-seat overlap (2 of 3 seats assigned src/shared.sh; both agree -> 2/2 confirmed, gate_passed true)
+OCTO_REVIEW_SEAT_FILES_JSON=('["src/shared.sh"]' '["src/shared.sh"]' '["src/other.sh"]')
+_raw_overlap='{"agreeing":2,"total":3,"agreement_ratio":0.6667,"level":"confirmed","consensus_level":"confirmed","max_confidence":0.9,"consensus_score":0.6,"threshold_pct":75,"gate_passed":false}'
+_final_b='{"findings":[{"path":"src/shared.sh","line":20,"category":"security","confidence":0.9}]}'
+_attr_b='[{"provider":"codex","findings":[{"path":"src/shared.sh","line":21,"category":"security"}]},{"provider":"claude","findings":[{"path":"src/shared.sh","line":22,"category":"security"}]}]'
+_ann_b="$(octo_review_modes_annotate_consensus_json "$_raw_overlap" "$_final_b" "$_attr_b")"
+assert_equals "scoped-multi-seat" "$(printf '%s' "$_ann_b" | jq -r '.coverage_scope')" "overlapping multi-seat coverage_scope"
+assert_equals "2" "$(printf '%s' "$_ann_b" | jq -r '.eligible_provider_count')" "eligible_provider_count is 2 (excludes out-of-scope agy)"
+assert_equals "1" "$(printf '%s' "$_ann_b" | jq -r '.agreement_ratio')" "agreement_ratio is 2/2=1 (not 2/3=0.6667)"
+assert_equals "true" "$(printf '%s' "$_ann_b" | jq -r '.gate_passed')" "gate_passed succeeds against eligible_providers"
+
+# C: Full-scope review (divide-dimensions) retains full roster-wide agreement (1/3 needs-verification)
+OCTO_REVIEW_ACTIVE_DIVIDE_RESOLVED="dimensions"
+OCTO_REVIEW_ACTIVE_ASSIGNMENTS=$'codex/logic\tlogic\nclaude/arch\tarchitecture\nagy/sec\tsecurity'
+_ann_c="$(octo_review_modes_annotate_consensus_json "$_raw_penalized" "$_final_a" "$_attr_a")"
+assert_equals "full-roster" "$(printf '%s' "$_ann_c" | jq -r '.coverage_scope')" "divide-dimensions keeps full-roster scope"
+assert_equals "needs-verification" "$(printf '%s' "$_ann_c" | jq -r '.consensus_level')" "divide-dimensions preserves roster-wide needs-verification"
+assert_equals "0.3333" "$(printf '%s' "$_ann_c" | jq -r '.agreement_ratio')" "divide-dimensions preserves roster-wide 1/3 ratio"
+octo_review_modes_reset
+test_pass
+
+test_case "CR2-9: CLI fixture helper clears ambient OCTOPUS_REVIEW_DIVIDE so --chain succeeds"
+_e2e_amb_rc=0
+_e2e_amb_out="$(OCTOPUS_REVIEW_DIVIDE=files OCTOPUS_REVIEW_SINGLE_PROVIDER=claude _run_isolated_orchestrate "$_e2e_repo" code-review --chain --dry-run 2>&1)" || _e2e_amb_rc=$?
+assert_exit_code 0 "$_e2e_amb_rc" "ambient OCTOPUS_REVIEW_DIVIDE=files does not break isolated --chain dry-run"
+assert_contains "$_e2e_amb_out" "DRY-RUN" "isolated --chain dry-run executed cleanly despite ambient OCTOPUS_REVIEW_DIVIDE"
 test_pass
 
 test_summary

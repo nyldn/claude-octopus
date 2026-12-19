@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -430,8 +431,9 @@ test('OctoBench --rescore enforces strict schema/hash/task completeness, detects
     assert.equal(rescoreResults(missingCats).provenance.summary_drift_detected, true);
 
     // 3. Honest live provenance on rescore: allowlists provenance.mode ('deterministic-stub' | 'self-reported-live'),
-    //    forces reproducible=false for self-reported-live (even if input claims reproducible=true) and reproducible=true
-    //    for deterministic-stub, never lets arbitrary 'live' pass through into JSON or CLI text, and formats negative delta without '+-'.
+    //    forces reproducible=false for self-reported-live (even if input claims reproducible=true), preserves
+    //    reproducible=true only for verified matching deterministic-stub runs (while honoring explicit reproducible=false),
+    //    never lets arbitrary 'live' pass through into JSON or CLI text, and formats negative delta without '+-'.
     const claimedLive = structuredClone(stubData);
     claimedLive.provenance.mode = 'live-evaluation';
     claimedLive.provenance.live_api_calls = true;
@@ -441,9 +443,10 @@ test('OctoBench --rescore enforces strict schema/hash/task completeness, detects
     assert.equal(rescoredLive.provenance.live_api_calls, false);
     assert.equal(rescoredLive.provenance.verified_live, false);
     assert.equal(rescoredLive.provenance.reproducible, false);
-    const stubForcedRepro = structuredClone(stubData);
-    stubForcedRepro.provenance.reproducible = false;
-    assert.equal(rescoreResults(stubForcedRepro).provenance.reproducible, true);
+    const stubExplicitFalse = structuredClone(stubData);
+    stubExplicitFalse.provenance.reproducible = false;
+    assert.equal(rescoreResults(stubExplicitFalse).provenance.reproducible, false);
+    assert.equal(rescoreResults(stubData).provenance.reproducible, true);
     const liveSvg = renderHeroSvg(rescoredLive);
     assert.ok(liveSvg.includes('SELF-REPORTED LIVE RUN (UNVERIFIED)'));
     assert.ok(liveSvg.includes('#f59e0b'));
@@ -474,6 +477,73 @@ test('OctoBench --rescore enforces strict schema/hash/task completeness, detects
     const combined = JSON.parse(combinedOut);
     assert.equal(combined.selftest.ok, true);
     assert.equal(combined.run.summary.task_count, 24);
+});
+
+test('OctoBench --rescore accepts legacy raw CRLF corpus_sha256 and verifies stub records before setting reproducible=true', t => {
+    const dir = makeTmp(t, 'octo-bench-crlf-stub-');
+    const defaultCorpusPath = path.join(ROOT, 'benchmarks', 'octobench', 'corpus.json');
+    const canonical = loadCorpus(defaultCorpusPath);
+    const lfText = fs.readFileSync(defaultCorpusPath, 'utf8').replace(/\r\n/g, '\n');
+    const crlfText = lfText.replace(/\n/g, '\r\n');
+    const crlfCorpusPath = path.join(dir, 'corpus-crlf.json');
+    fs.writeFileSync(crlfCorpusPath, crlfText, 'utf8');
+
+    const crlfLoaded = loadCorpus(crlfCorpusPath);
+    const expectedRawCrlfHash = crypto.createHash('sha256').update(Buffer.from(crlfText, 'utf8')).digest('hex');
+    assert.equal(crlfLoaded.corpus_sha256, canonical.corpus_sha256);
+    assert.equal(crlfLoaded.corpus_raw_sha256, expectedRawCrlfHash);
+    assert.notEqual(crlfLoaded.corpus_sha256, crlfLoaded.corpus_raw_sha256);
+
+    // (a) Legacy raw CRLF corpus_sha256 is accepted against both a CRLF checkout and the canonical LF corpus.
+    const stubData = runStubBenchmark(defaultCorpusPath);
+    const legacyCrlfResults = structuredClone(stubData);
+    legacyCrlfResults.provenance.corpus_sha256 = expectedRawCrlfHash;
+
+    const rescoredAgainstCrlf = rescoreResults(legacyCrlfResults, crlfCorpusPath);
+    assert.equal(rescoredAgainstCrlf.provenance.corpus_sha256, canonical.corpus_sha256);
+    assert.equal(rescoredAgainstCrlf.provenance.summary_drift_detected, false);
+    assert.equal(rescoredAgainstCrlf.provenance.reproducible, true);
+
+    const rescoredAgainstLf = rescoreResults(legacyCrlfResults, defaultCorpusPath);
+    assert.equal(rescoredAgainstLf.provenance.corpus_sha256, canonical.corpus_sha256);
+    assert.equal(rescoredAgainstLf.provenance.reproducible, true);
+
+    // (b) Tampered deterministic-stub records with altered criterion scores, pass/score fields, or consensus get reproducible=false.
+    const alteredCriteria = structuredClone(stubData);
+    const firstCritKey = Object.keys(alteredCriteria.tasks[0].single_model.criteria)[0];
+    alteredCriteria.tasks[0].single_model.criteria[firstCritKey] =
+        alteredCriteria.tasks[0].single_model.criteria[firstCritKey] === 1 ? 0 : 1;
+    alteredCriteria.provenance.reproducible = true;
+    const rescoredAlteredCriteria = rescoreResults(alteredCriteria, defaultCorpusPath);
+    assert.equal(rescoredAlteredCriteria.provenance.mode, 'deterministic-stub');
+    assert.equal(rescoredAlteredCriteria.provenance.reproducible, false);
+
+    const alteredScoreField = structuredClone(stubData);
+    alteredScoreField.tasks[0].multi_model_consensus.score = 0.01;
+    alteredScoreField.provenance.reproducible = true;
+    assert.equal(rescoreResults(alteredScoreField, defaultCorpusPath).provenance.reproducible, false);
+
+    const alteredPassField = structuredClone(stubData);
+    alteredPassField.tasks[0].multi_model_consensus.passed = !alteredPassField.tasks[0].multi_model_consensus.passed;
+    alteredPassField.provenance.reproducible = true;
+    assert.equal(rescoreResults(alteredPassField, defaultCorpusPath).provenance.reproducible, false);
+
+    const alteredConsensus = structuredClone(stubData);
+    alteredConsensus.tasks[0].consensus.agreeing = 0;
+    alteredConsensus.provenance.reproducible = true;
+    assert.equal(rescoreResults(alteredConsensus, defaultCorpusPath).provenance.reproducible, false);
+
+    // (c) Matching deterministic-stub preserves explicit reproducible=false, while matching stub stays true.
+    const matchingExplicitFalse = structuredClone(stubData);
+    matchingExplicitFalse.provenance.reproducible = false;
+    const rescoredExplicitFalse = rescoreResults(matchingExplicitFalse, defaultCorpusPath);
+    assert.equal(rescoredExplicitFalse.provenance.mode, 'deterministic-stub');
+    assert.equal(rescoredExplicitFalse.provenance.reproducible, false);
+
+    const matchingOmittedFlag = structuredClone(stubData);
+    delete matchingOmittedFlag.provenance.reproducible;
+    assert.equal(rescoreResults(matchingOmittedFlag, defaultCorpusPath).provenance.reproducible, true);
+    assert.equal(rescoreResults(stubData, defaultCorpusPath).provenance.reproducible, true);
 });
 
 // ── 3. scripts/helpers/octo-pr-gate.mjs + action.yml ────────────────────────

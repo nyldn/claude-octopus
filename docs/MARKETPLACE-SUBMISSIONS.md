@@ -92,7 +92,8 @@ Upstream `openai/plugins` indexes third-party plugins in `.agents/plugins/market
   "source": {
     "source": "url",
     "url": "https://github.com/nyldn/claude-octopus.git",
-    "ref": "v12.0.0"
+    "ref": "v12.0.0",
+    "sha": "<40-char-reviewed-release-commit-sha>"
   },
   "policy": {
     "installation": "AVAILABLE",
@@ -105,7 +106,7 @@ Upstream `openai/plugins` indexes third-party plugins in `.agents/plugins/market
 }
 ```
 
-Pin `"ref"` to a reviewed release tag (for example, `"v12.0.0"`) or commit SHA so catalog entries resolve an immutable release rather than a moving branch. When targeting a subdirectory layout, switch `"source": "url"` to `"source": "git-subdir"` and include `"path": "<relative-plugin-dir>"`.
+Pin a reviewed 40-character commit `"sha"` (or set `"ref"` directly to that full commit SHA where the catalog schema accepts only `"ref"`) whenever an immutable release pin is required. A Git release tag such as `"ref": "v12.0.0"` tracks the named tag and can be retargeted, so it should not be treated as equivalent to an immutable commit pin. When targeting a subdirectory layout, switch `"source": "url"` to `"source": "git-subdir"` and include `"path": "<relative-plugin-dir>"`.
 
 ### Pre-Submission Checklist
 - [ ] `.codex-plugin/plugin.json` preserves `"name": "claude-octopus"` and omits `"hooks"`.
@@ -117,7 +118,7 @@ Pin `"ref"` to a reviewed release tag (for example, `"v12.0.0"`) or commit SHA s
   codex plugin marketplace add https://github.com/nyldn/plugins.git
   codex plugin add claude-octopus@nyldn-plugins
   ```
-- [ ] Submission PR to `openai/plugins` updates `.agents/plugins/marketplace.json` (and `.agents/plugins/api_marketplace.json` when applicable) with the pinned tag/SHA, `"category": "Developer Tools"`, `"policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" }`, MIT license, and zero-hook security attestation.
+- [ ] Submission PR to `openai/plugins` updates `.agents/plugins/marketplace.json` (and `.agents/plugins/api_marketplace.json` when applicable) with the reviewed 40-character commit SHA pin (not only a movable tag), `"category": "Developer Tools"`, `"policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" }`, MIT license, and zero-hook security attestation.
 
 ---
 

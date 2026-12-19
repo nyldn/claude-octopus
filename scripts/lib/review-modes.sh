@@ -323,25 +323,16 @@ else:
 def strip_diff_prefix(path):
     return path[2:] if path.startswith(DIFF_PREFIXES) else path
 
-def block_path(block):
-    header = block.split(b"\n", 1)[0]
+def resolve_git_block(header, blk_rename, blk_src, blk_dst):
+    if blk_rename is not None:
+        return git_path(blk_rename)
     if header.startswith(b"diff --git "):
         header = header[11:]
     header = header.rstrip(b"\r")
     middle = len(header) // 2
-    original = destination = None
-    for line in block.splitlines()[1:]:
-        if line.startswith((b"@@", b"GIT binary patch", b"Binary files ")):
-            break
-        if line.startswith((b"rename to ", b"copy to ")):
-            return git_path(line.split(b" to ", 1)[1])
-        if line.startswith(b"--- "):
-            original = line[4:].split(b"\t", 1)[0]
-        if line.startswith(b"+++ "):
-            destination = line[4:].split(b"\t", 1)[0]
     if header[middle:middle + 1] == b" " and header[:middle] == header[middle + 1:]:
         return git_path(header[:middle])
-    value = original if destination == b"/dev/null" else destination
+    value = blk_src if blk_dst == b"/dev/null" else blk_dst
     if value:
         path = git_path(value)
         return path[2:] if path.startswith(DIFF_PREFIXES) else None
@@ -359,6 +350,8 @@ def block_path(block):
             candidates.append(right[2:])
     return candidates[0] if len(candidates) == 1 else None
 
+HUNK_RE = re.compile(rb"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
 data = sys.stdin.buffer.read()
 order = []
 entries = {}
@@ -373,41 +366,117 @@ def record(path, diff_bin, block_bytes):
     if not diff_bin:
         entries[path]["block_bytes"] += block_bytes
 
-blocks = re.split(rb"(?m)(?=^diff --git )", data)
-for blk in blocks:
-    if not blk:
-        continue
-    if blk.startswith(b"diff --git "):
-        p = block_path(blk)
-        diff_bin = bool(re.search(rb"(?m)^(?:Binary files .* differ|GIT binary patch)\r?$", blk))
-        record(p, diff_bin, 0 if diff_bin else len(blk))
+in_block = False
+is_git_block = False
+seen_hunk = False
+old_rem = 0
+new_rem = 0
+blk_header = None
+blk_rename = None
+blk_src = None
+blk_dst = None
+blk_bin = False
+blk_bytes = 0
+
+def flush_block():
+    global in_block, is_git_block, seen_hunk, old_rem, new_rem
+    global blk_header, blk_rename, blk_src, blk_dst, blk_bin, blk_bytes
+    if not in_block:
+        return
+    if is_git_block:
+        p = resolve_git_block(blk_header or b"", blk_rename, blk_src, blk_dst)
+        record(p, blk_bin, 0 if blk_bin else blk_bytes)
     else:
-        subblocks = re.split(rb"(?m)(?=^--- )", blk)
-        for sub in subblocks:
-            if not sub:
-                continue
-            orig = dest = None
-            for ln in sub.splitlines():
-                if ln.startswith(b"@@"):
-                    break
-                if orig is None and ln.startswith(b"--- "):
-                    orig = git_path(ln[4:].split(b"\t", 1)[0])
-                elif dest is None and ln.startswith(b"+++ "):
-                    dest = git_path(ln[4:].split(b"\t", 1)[0])
-                    break
-            if dest == "/dev/null":
-                cand = orig
-            elif dest:
-                cand = dest
-            else:
-                cand = None
-            if not cand or cand == "/dev/null":
-                continue
+        orig = git_path(blk_src) if blk_src is not None else None
+        dest = git_path(blk_dst) if blk_dst is not None else None
+        if dest == "/dev/null":
+            cand = orig
+        elif dest:
+            cand = dest
+        else:
+            cand = None
+        if cand and cand != "/dev/null":
             p = strip_diff_prefix(cand)
-            if not p:
-                continue
-            diff_bin = bool(re.search(rb"(?m)^(?:Binary files .* differ|GIT binary patch)\r?$", sub))
-            record(p, diff_bin, 0 if diff_bin else len(sub))
+            if p:
+                record(p, blk_bin, 0 if blk_bin else blk_bytes)
+    in_block = False
+    is_git_block = False
+    seen_hunk = False
+    old_rem = 0
+    new_rem = 0
+    blk_header = None
+    blk_rename = None
+    blk_src = None
+    blk_dst = None
+    blk_bin = False
+    blk_bytes = 0
+
+for raw_line in data.splitlines(keepends=True):
+    line = raw_line.rstrip(b"\r\n")
+    if in_block and (old_rem > 0 or new_rem > 0):
+        if line == b"" or line.startswith(b" "):
+            blk_bytes += len(raw_line)
+            if old_rem > 0:
+                old_rem -= 1
+            if new_rem > 0:
+                new_rem -= 1
+            continue
+        if line.startswith(b"-"):
+            blk_bytes += len(raw_line)
+            if old_rem > 0:
+                old_rem -= 1
+            continue
+        if line.startswith(b"+"):
+            blk_bytes += len(raw_line)
+            if new_rem > 0:
+                new_rem -= 1
+            continue
+        if line.startswith(b"\\"):
+            blk_bytes += len(raw_line)
+            continue
+        old_rem = 0
+        new_rem = 0
+
+    if line.startswith(b"diff --git "):
+        flush_block()
+        in_block = True
+        is_git_block = True
+        blk_header = line
+        blk_bytes = len(raw_line)
+        continue
+
+    if line.startswith(b"--- "):
+        if in_block and is_git_block and not seen_hunk and blk_src is None:
+            blk_bytes += len(raw_line)
+            blk_src = line[4:].split(b"\t", 1)[0]
+            continue
+        flush_block()
+        in_block = True
+        is_git_block = False
+        blk_src = line[4:].split(b"\t", 1)[0]
+        blk_bytes = len(raw_line)
+        continue
+
+    if not in_block:
+        continue
+
+    blk_bytes += len(raw_line)
+    hm = HUNK_RE.match(line)
+    if hm:
+        seen_hunk = True
+        old_rem = int(hm.group(2)) if hm.group(2) is not None else 1
+        new_rem = int(hm.group(4)) if hm.group(4) is not None else 1
+        continue
+    if line == b"GIT binary patch" or (line.startswith(b"Binary files ") and line.endswith(b" differ")):
+        blk_bin = True
+        continue
+    if not seen_hunk:
+        if is_git_block and line.startswith((b"rename to ", b"copy to ")):
+            blk_rename = line.split(b" to ", 1)[1]
+        elif line.startswith(b"+++ ") and blk_dst is None:
+            blk_dst = line[4:].split(b"\t", 1)[0]
+
+flush_block()
 
 result = []
 for p in order:
@@ -466,10 +535,24 @@ sys.stdout.write("\n")
                 }
                 return s
             }
+            function parse_hunk_header(ln,    rest, old_part, new_part, sp, cm) {
+                if (ln !~ /^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@/) return 0
+                rest = substr(ln, 5)
+                sp = index(rest, " +")
+                old_part = substr(rest, 1, sp - 1)
+                rest = substr(rest, sp + 2)
+                sp = index(rest, " @@")
+                new_part = substr(rest, 1, sp - 1)
+                cm = index(old_part, ",")
+                old_rem = (cm > 0) ? (substr(old_part, cm + 1) + 0) : 1
+                cm = index(new_part, ",")
+                new_rem = (cm > 0) ? (substr(new_part, cm + 1) + 0) : 1
+                return 1
+            }
             function flush_block(    p) {
                 if (!in_block) return
                 if (!is_git_block && blk_dst == "") {
-                    in_block = 0; is_git_block = 0; in_hunk = 0; blk_hdr = ""; blk_src = ""; blk_dst = ""; blk_rename = ""; blk_bin = 0; blk_bytes = 0
+                    in_block = 0; is_git_block = 0; seen_hunk = 0; old_rem = 0; new_rem = 0; blk_no_prefix = 0; blk_hdr = ""; blk_src = ""; blk_dst = ""; blk_rename = ""; blk_bin = 0; blk_bytes = 0
                     return
                 }
                 p = blk_rename != "" ? blk_rename : (blk_dst != "" && blk_dst != "/dev/null" ? blk_dst : (blk_src != "" && blk_src != "/dev/null" ? blk_src : blk_hdr))
@@ -486,54 +569,90 @@ sys.stdout.write("\n")
                         sizes[p] += blk_bytes
                     }
                 }
-                in_block = 0; is_git_block = 0; in_hunk = 0; blk_hdr = ""; blk_src = ""; blk_dst = ""; blk_rename = ""; blk_bin = 0; blk_bytes = 0
+                in_block = 0; is_git_block = 0; seen_hunk = 0; old_rem = 0; new_rem = 0; blk_no_prefix = 0; blk_hdr = ""; blk_src = ""; blk_dst = ""; blk_rename = ""; blk_bin = 0; blk_bytes = 0
             }
-            /^diff --git / {
-                flush_block()
-                in_block = 1
-                is_git_block = 1
-                in_hunk = 0
-                blk_bytes = length($0) + 1
+            {
                 line = $0
                 sub(/\r$/, "", line)
-                sub(/^diff --git /, "", line)
-                mid = int(length(line) / 2)
-                if (length(line) % 2 == 1 && substr(line, mid + 1, 1) == " " && substr(line, 1, mid) == substr(line, mid + 2)) {
-                    blk_hdr = unquote_git(substr(line, 1, mid))
-                } else if (match(line, / "[abciwo]\//)) {
-                    blk_hdr = strip_prefix(unquote_git(substr(line, RSTART + 1)))
-                } else if (match(line, / [abciwo]\//)) {
-                    blk_hdr = strip_prefix(unquote_git(substr(line, RSTART + 1)))
+                if (in_block && (old_rem > 0 || new_rem > 0)) {
+                    c = substr(line, 1, 1)
+                    if (c == " " || c == "") {
+                        blk_bytes += length($0) + 1
+                        if (old_rem > 0) old_rem--
+                        if (new_rem > 0) new_rem--
+                        next
+                    } else if (c == "-") {
+                        blk_bytes += length($0) + 1
+                        if (old_rem > 0) old_rem--
+                        next
+                    } else if (c == "+") {
+                        blk_bytes += length($0) + 1
+                        if (new_rem > 0) new_rem--
+                        next
+                    } else if (c == "\\") {
+                        blk_bytes += length($0) + 1
+                        next
+                    } else {
+                        old_rem = 0
+                        new_rem = 0
+                    }
                 }
-                next
-            }
-            /^--- / && (!in_block || (!is_git_block && blk_dst != "")) {
-                flush_block()
-                in_block = 1
-                is_git_block = 0
-                in_hunk = 0
-                blk_bytes = length($0) + 1
-                line = substr($0, 5); sub(/\t.*/, "", line); sub(/\r$/, "", line)
-                blk_src = strip_prefix(unquote_git(line))
-                next
-            }
-            in_block {
+                if (line ~ /^diff --git /) {
+                    flush_block()
+                    in_block = 1
+                    is_git_block = 1
+                    seen_hunk = 0
+                    old_rem = 0
+                    new_rem = 0
+                    blk_no_prefix = 0
+                    blk_bytes = length($0) + 1
+                    hdr_rest = substr(line, 12)
+                    mid = int(length(hdr_rest) / 2)
+                    if (length(hdr_rest) % 2 == 1 && substr(hdr_rest, mid + 1, 1) == " " && substr(hdr_rest, 1, mid) == substr(hdr_rest, mid + 2)) {
+                        blk_no_prefix = 1
+                        blk_hdr = unquote_git(substr(hdr_rest, 1, mid))
+                    } else if (match(hdr_rest, / "[abciwo]\//)) {
+                        blk_hdr = strip_prefix(unquote_git(substr(hdr_rest, RSTART + 1)))
+                    } else if (match(hdr_rest, / [abciwo]\//)) {
+                        blk_hdr = strip_prefix(unquote_git(substr(hdr_rest, RSTART + 1)))
+                    }
+                    next
+                }
+                if (line ~ /^--- /) {
+                    if (in_block && is_git_block && !seen_hunk && blk_src == "") {
+                        blk_bytes += length($0) + 1
+                        raw = substr(line, 5); sub(/\t.*/, "", raw)
+                        raw = unquote_git(raw)
+                        blk_src = (blk_no_prefix || raw == "/dev/null") ? raw : strip_prefix(raw)
+                        next
+                    }
+                    flush_block()
+                    in_block = 1
+                    is_git_block = 0
+                    seen_hunk = 0
+                    old_rem = 0
+                    new_rem = 0
+                    blk_no_prefix = 0
+                    blk_bytes = length($0) + 1
+                    raw = substr(line, 5); sub(/\t.*/, "", raw)
+                    raw = unquote_git(raw)
+                    blk_src = (raw == "/dev/null") ? raw : strip_prefix(raw)
+                    next
+                }
+                if (!in_block) next
                 blk_bytes += length($0) + 1
-                line = $0; sub(/\r$/, "", line)
-                if (line ~ /^@@/) {
-                    in_hunk = 1
+                if (parse_hunk_header(line)) {
+                    seen_hunk = 1
                 } else if (line ~ /^Binary files .* differ$/ || line ~ /^GIT binary patch$/) {
                     blk_bin = 1
-                } else if (!in_hunk) {
-                    if (line ~ /^rename to / || line ~ /^copy to /) {
+                } else if (!seen_hunk) {
+                    if (is_git_block && (line ~ /^rename to / || line ~ /^copy to /)) {
                         sub(/^(rename|copy) to /, "", line)
                         blk_rename = unquote_git(line)
-                    } else if (line ~ /^--- / && blk_src == "") {
-                        sub(/^--- /, "", line); sub(/\t.*/, "", line)
-                        blk_src = strip_prefix(unquote_git(line))
                     } else if (line ~ /^\+\+\+ / && blk_dst == "") {
-                        sub(/^\+\+\+ /, "", line); sub(/\t.*/, "", line)
-                        blk_dst = strip_prefix(unquote_git(line))
+                        raw = substr(line, 5); sub(/\t.*/, "", raw)
+                        raw = unquote_git(raw)
+                        blk_dst = (blk_no_prefix || raw == "/dev/null") ? raw : strip_prefix(raw)
                     }
                 }
             }
@@ -573,21 +692,67 @@ for item in json.load(sys.stdin):
             if (pfx == "a/" || pfx == "b/" || pfx == "c/" || pfx == "i/" || pfx == "w/" || pfx == "o/") return substr(p, 3)
             return p
         }
-        /^--- / {
-            line = substr($0, 5); sub(/\t.*/, "", line); sub(/\r$/, "", line)
-            last_src = strip_pfx(line)
-            next
+        function parse_hunk(ln,    rest, old_part, new_part, sp, cm) {
+            if (ln !~ /^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@/) return 0
+            rest = substr(ln, 5)
+            sp = index(rest, " +")
+            old_part = substr(rest, 1, sp - 1)
+            rest = substr(rest, sp + 2)
+            sp = index(rest, " @@")
+            new_part = substr(rest, 1, sp - 1)
+            cm = index(old_part, ",")
+            old_rem = (cm > 0) ? (substr(old_part, cm + 1) + 0) : 1
+            cm = index(new_part, ",")
+            new_rem = (cm > 0) ? (substr(new_part, cm + 1) + 0) : 1
+            return 1
         }
-        /^\+\+\+ / {
-            line = substr($0, 5); sub(/\t.*/, "", line); sub(/\r$/, "", line)
-            p = (line == "/dev/null") ? last_src : strip_pfx(line)
-            if (p != "" && p != "/dev/null" && !seen[p]++) print p
-            next
-        }
-        /^diff --git [abciwo]\/.* [abciwo]\// {
+        {
             line = $0; sub(/\r$/, "", line)
-            sub(/^diff --git [abciwo]\/.* [abciwo]\//, "", line)
-            if (line != "" && line != "/dev/null" && !seen[line]++) print line
+            if (old_rem > 0 || new_rem > 0) {
+                c = substr(line, 1, 1)
+                if (c == " " || c == "") {
+                    if (old_rem > 0) old_rem--
+                    if (new_rem > 0) new_rem--
+                    next
+                } else if (c == "-") {
+                    if (old_rem > 0) old_rem--
+                    next
+                } else if (c == "+") {
+                    if (new_rem > 0) new_rem--
+                    next
+                } else if (c == "\\") {
+                    next
+                } else {
+                    old_rem = 0; new_rem = 0
+                }
+            }
+            if (parse_hunk(line)) next
+            if (line ~ /^diff --git /) {
+                hdr_rest = substr(line, 12)
+                mid = int(length(hdr_rest) / 2)
+                no_prefix = (length(hdr_rest) % 2 == 1 && substr(hdr_rest, mid + 1, 1) == " " && substr(hdr_rest, 1, mid) == substr(hdr_rest, mid + 2)) ? 1 : 0
+                if (no_prefix) {
+                    p = substr(hdr_rest, 1, mid)
+                    if (p != "" && p != "/dev/null" && !seen[p]++) print p
+                } else if (line ~ /^diff --git [abciwo]\/.* [abciwo]\//) {
+                    p = line
+                    sub(/^diff --git [abciwo]\/.* [abciwo]\//, "", p)
+                    if (p != "" && p != "/dev/null" && !seen[p]++) print p
+                }
+                next
+            }
+            if (line ~ /^--- /) {
+                raw = substr(line, 5); sub(/\t.*/, "", raw)
+                last_src = (no_prefix || raw == "/dev/null") ? raw : strip_pfx(raw)
+                next
+            }
+            if (line ~ /^\+\+\+ /) {
+                raw = substr(line, 5); sub(/\t.*/, "", raw)
+                p = (raw == "/dev/null") ? last_src : (no_prefix ? raw : strip_pfx(raw))
+                no_prefix = 0
+                if (p != "" && p != "/dev/null" && !seen[p]++) print p
+                next
+            }
         }
     '
 }
@@ -1502,6 +1667,182 @@ EOF
     done
 }
 
+# Bounds a single stage body to budget_chars.
+# If body is structured JSON containing a findings/issues array (or top-level
+# finding array), packs complete finding objects without slicing mid-object and
+# records omitted count/IDs in metadata.
+# Populates:
+#   _OCTO_BOUND_BODY
+#   _OCTO_BOUND_OMITTED  (JSON of omitted findings when structured findings were dropped)
+# Returns 0 if structured findings JSON was packed cleanly, 1 for non-JSON / fallback text clipping.
+_octo_review_chain_bound_stage_body() {
+    local body="${1-}"
+    local budget="${2:-0}"
+    _OCTO_BOUND_BODY=""
+    _OCTO_BOUND_OMITTED=""
+
+    [[ "$budget" -gt 0 ]] || return 1
+
+    if command -v python3 >/dev/null 2>&1; then
+        local _packed_out="" _pack_rc=0
+        _packed_out="$(printf '%s' "$body" | python3 -c '
+import json, re, sys
+
+budget = int(sys.argv[1])
+text = sys.stdin.read()
+trimmed = text.strip()
+if not trimmed:
+    sys.exit(2)
+
+m = re.fullmatch(r"\x60\x60\x60[a-zA-Z0-9_-]*\s*\n(.*?)\n\x60\x60\x60", trimmed, flags=re.S)
+cand = m.group(1).strip() if m else trimmed
+try:
+    obj = json.loads(cand)
+except Exception:
+    sys.exit(2)
+
+FINDING_KEYS = {"file", "path", "title", "severity", "detail", "message", "description", "id", "finding_id", "line"}
+if isinstance(obj, dict):
+    if isinstance(obj.get("findings"), list):
+        arr_key = "findings"
+    elif isinstance(obj.get("issues"), list):
+        arr_key = "issues"
+    else:
+        sys.exit(2)
+    items = obj[arr_key]
+elif isinstance(obj, list) and (len(obj) == 0 or any(isinstance(x, dict) and FINDING_KEYS.intersection(x.keys()) for x in obj)):
+    arr_key = "findings"
+    items = obj
+else:
+    sys.exit(2)
+
+def dumps(val):
+    return json.dumps(val, ensure_ascii=False, separators=(",", ":"))
+
+compact_orig = dumps(obj)
+if len(compact_orig) <= budget:
+    sys.stdout.write(compact_orig + "\n")
+    sys.exit(0)
+
+def extract_id(item):
+    if not isinstance(item, dict):
+        return None
+    for k in ("id", "finding_id", "findingId"):
+        v = item.get(k)
+        if isinstance(v, (str, int)) and str(v).strip():
+            return str(v).strip()
+    return None
+
+def pack_with_base(base_dict):
+    kept = []
+    omitted = []
+    total = len(items)
+    for idx, item in enumerate(items):
+        rem_after = len(omitted) + (total - idx - 1)
+        trial = dict(base_dict)
+        trial[arr_key] = kept + [item]
+        if rem_after > 0:
+            trial["omitted_findings_due_to_budget"] = rem_after
+        if len(dumps(trial)) <= budget:
+            kept.append(item)
+        else:
+            omitted.append(item)
+    out_obj = dict(base_dict)
+    out_obj[arr_key] = kept
+    if omitted:
+        out_obj["omitted_findings_due_to_budget"] = len(omitted)
+        omitted_ids = [eid for eid in (extract_id(x) for x in omitted) if eid is not None]
+        if omitted_ids:
+            with_ids = dict(out_obj)
+            with_ids["omitted_finding_ids"] = omitted_ids
+            if len(dumps(with_ids)) <= budget:
+                out_obj = with_ids
+    encoded = dumps(out_obj)
+    if len(encoded) > budget:
+        return None, None
+    return encoded, omitted
+
+base_full = {}
+if isinstance(obj, dict):
+    base_full = {
+        k: v for k, v in obj.items()
+        if k != arr_key and k not in ("omitted_findings_due_to_budget", "omitted_finding_ids")
+    }
+
+enc_min, omm_min = pack_with_base({})
+enc_full, omm_full = (pack_with_base(base_full) if base_full else (None, None))
+
+if enc_full is not None and (enc_min is None or len(omm_full) <= len(omm_min)):
+    chosen_enc, chosen_omm = enc_full, omm_full
+elif enc_min is not None:
+    chosen_enc, chosen_omm = enc_min, omm_min
+else:
+    tiny = dumps({arr_key: []})
+    if len(tiny) <= budget:
+        chosen_enc, chosen_omm = tiny, list(items)
+    else:
+        sys.exit(2)
+
+omm_payload = dumps({arr_key: chosen_omm}) if chosen_omm else ""
+sys.stdout.write(chosen_enc + "\n" + omm_payload)
+' "$budget" 2>/dev/null)" || _pack_rc=$?
+        if [[ "$_pack_rc" -eq 0 ]]; then
+            _OCTO_BOUND_BODY="${_packed_out%%$'\n'*}"
+            if [[ "$_packed_out" == *$'\n'* ]]; then
+                _OCTO_BOUND_OMITTED="${_packed_out#*$'\n'}"
+            else
+                _OCTO_BOUND_OMITTED=""
+            fi
+            return 0
+        fi
+        return 1
+    fi
+
+    if command -v jq >/dev/null 2>&1; then
+        local _jq_out="" _jq_rc=0
+        _jq_out="$(printf '%s' "$body" | jq -r --argjson budget "$budget" '
+            def is_finding_obj:
+                (type == "object") and (has("file") or has("path") or has("title") or has("severity") or has("detail") or has("message") or has("description") or has("id") or has("finding_id") or has("line"));
+            def pack_items($k; $items):
+                ($items | length) as $tot
+                | reduce range(0; $tot) as $i (
+                    {kept: [], omm: []};
+                    ($items[$i]) as $it
+                    | ((.omm | length) + ($tot - $i - 1)) as $rem
+                    | (if $rem > 0 then {($k): (.kept + [$it]), omitted_findings_due_to_budget: $rem} else {($k): (.kept + [$it])} end) as $trial
+                    | if ($trial | tojson | length) <= $budget then .kept += [$it] else .omm += [$it] end
+                  )
+                | (if (.omm | length) > 0 then
+                    ({($k): .kept, omitted_findings_due_to_budget: (.omm | length)}) as $base
+                    | ([.omm[] | select(type == "object") | (.id // .finding_id // .findingId // empty) | tostring | select(length > 0)]) as $oids
+                    | (if ($oids | length) > 0 and (($base + {omitted_finding_ids: $oids}) | tojson | length) <= $budget
+                       then ($base + {omitted_finding_ids: $oids}) else $base end)
+                   else {($k): .kept} end) as $out
+                | if ($out | tojson | length) <= $budget then
+                    (($out | tojson) + "\n" + (if (.omm | length) > 0 then ({($k): .omm} | tojson) else "" end))
+                  elif ({($k): []} | tojson | length) <= $budget then
+                    (({($k): []} | tojson) + "\n" + ({($k): $items} | tojson))
+                  else error("tiny") end;
+            if (type == "object") and (((.findings | type) == "array") or ((.issues | type) == "array")) then
+                (if (.findings | type) == "array" then "findings" else "issues" end) as $k
+                | if (tojson | length) <= $budget then (tojson + "\n") else pack_items($k; .[$k]) end
+            elif (type == "array") and ((length == 0) or any(.[]; is_finding_obj)) then
+                if (tojson | length) <= $budget then (tojson + "\n") else pack_items("findings"; .) end
+            else error("not_findings") end
+        ' 2>/dev/null)" || _jq_rc=$?
+        if [[ "$_jq_rc" -eq 0 && -n "$_jq_out" ]]; then
+            _OCTO_BOUND_BODY="${_jq_out%%$'\n'*}"
+            if [[ "$_jq_out" == *$'\n'* ]]; then
+                _OCTO_BOUND_OMITTED="${_jq_out#*$'\n'}"
+            else
+                _OCTO_BOUND_OMITTED=""
+            fi
+            return 0
+        fi
+    fi
+    return 1
+}
+
 # Packs prior_stage_headers[] and prior_stage_texts[] into a bounded handoff
 # using latest-stage-first budget allocation (reverse-recency order), emitting
 # an explicit omission note for any earlier stages that did not fit.
@@ -1550,11 +1891,20 @@ _octo_review_chain_pack_handoff() {
 
     local trunc_marker="...[truncated]"
     if [[ "$count" -eq 1 ]]; then
+        local hdr_prefix="[${prior_stage_headers[0]}]${nl}"
+        local body_budget=$((max_chars - ${#hdr_prefix}))
+        if _octo_review_chain_bound_stage_body "${bodies[0]}" "$body_budget"; then
+            _OCTO_CHAIN_HANDOFF_TEXT="$(_octo_review_strip_chain_delimiters "${hdr_prefix}${_OCTO_BOUND_BODY}")"
+            _OCTO_CHAIN_HANDOFF_INCLUDED_TEXTS+=("$_OCTO_BOUND_BODY")
+            if [[ -n "$_OCTO_BOUND_OMITTED" ]]; then
+                _OCTO_CHAIN_HANDOFF_OMITTED_TEXTS+=("$_OCTO_BOUND_OMITTED")
+            fi
+            return 0
+        fi
         local keep=$((max_chars - ${#trunc_marker}))
         [[ "$keep" -lt 0 ]] && keep=0
         local clipped="${blocks[0]:0:$keep}${trunc_marker}"
         _OCTO_CHAIN_HANDOFF_TEXT="$(_octo_review_strip_chain_delimiters "$clipped")"
-        local hdr_prefix="[${prior_stage_headers[0]}]${nl}"
         local clipped_body="${clipped#"$hdr_prefix"}"
         _OCTO_CHAIN_HANDOFF_INCLUDED_TEXTS+=("$clipped_body")
         return 0
@@ -1623,11 +1973,21 @@ _octo_review_chain_pack_handoff() {
     fi
     prefix="${note:+${note}${nl}${nl}}"
     local avail=$((max_chars - ${#prefix}))
+    local hdr_prefix="[${prior_stage_headers[$latest]}]${nl}"
+    local body_budget=$((avail - ${#hdr_prefix}))
     local latest_blk="${blocks[$latest]}"
-    if [[ "${#latest_blk}" -gt "$avail" ]]; then
-        local keep=$((avail - ${#trunc_marker}))
-        [[ "$keep" -lt 0 ]] && keep=0
-        latest_blk="${latest_blk:0:$keep}${trunc_marker}"
+    local latest_inc_body="" latest_omm_body=""
+    if _octo_review_chain_bound_stage_body "${bodies[$latest]}" "$body_budget"; then
+        latest_blk="${hdr_prefix}${_OCTO_BOUND_BODY}"
+        latest_inc_body="$_OCTO_BOUND_BODY"
+        latest_omm_body="$_OCTO_BOUND_OMITTED"
+    else
+        if [[ "${#latest_blk}" -gt "$avail" ]]; then
+            local keep=$((avail - ${#trunc_marker}))
+            [[ "$keep" -lt 0 ]] && keep=0
+            latest_blk="${latest_blk:0:$keep}${trunc_marker}"
+        fi
+        latest_inc_body="${latest_blk#"$hdr_prefix"}"
     fi
     _OCTO_CHAIN_HANDOFF_TEXT="$(_octo_review_strip_chain_delimiters "${prefix}${latest_blk}")"
     i=0
@@ -1635,9 +1995,10 @@ _octo_review_chain_pack_handoff() {
         _OCTO_CHAIN_HANDOFF_OMITTED_TEXTS+=("${bodies[$i]}")
         i=$((i + 1))
     done
-    local hdr_prefix="[${prior_stage_headers[$latest]}]${nl}"
-    local clipped_body="${latest_blk#"$hdr_prefix"}"
-    _OCTO_CHAIN_HANDOFF_INCLUDED_TEXTS+=("$clipped_body")
+    if [[ -n "$latest_omm_body" ]]; then
+        _OCTO_CHAIN_HANDOFF_OMITTED_TEXTS+=("$latest_omm_body")
+    fi
+    _OCTO_CHAIN_HANDOFF_INCLUDED_TEXTS+=("$latest_inc_body")
     return 0
 }
 
@@ -1704,9 +2065,11 @@ EOF
             prior_stage_texts+=("$_cur_body")
         fi
 
-        if [[ "${#prior_stage_headers[@]}" -ge 2 ]]; then
+        if [[ "${#prior_stage_headers[@]}" -ge 1 ]]; then
             _octo_review_chain_pack_handoff "$max_chars"
             sanitized="$_OCTO_CHAIN_HANDOFF_TEXT"
+        elif _octo_review_chain_bound_stage_body "$sanitized" "$max_chars"; then
+            sanitized="$_OCTO_BOUND_BODY"
         else
             local trunc_marker="...[truncated]"
             local keep=$((max_chars - ${#trunc_marker}))
@@ -1827,18 +2190,19 @@ sys.exit(1)
         fi
     fi
 
-    if printf '%s\n' "$trimmed" | grep -Eiq '^[[:space:]]*([-*][[:space:]]*)?(\[(CRITICAL|HIGH|MEDIUM|LOW|NORMAL|NIT|PRE-EXISTING|BLOCKER|MAJOR|MINOR|WARNING|ERROR)\][[:space:]]*([:|-][[:space:]]*)?[^[:space:]]|(CRITICAL|HIGH|MEDIUM|LOW|NORMAL|NIT|PRE-EXISTING|BLOCKER|MAJOR|MINOR)[[:space:]]*:[[:space:]]*[^[:space:]]|SEVERITY[[:space:]]*:[[:space:]]*(CRITICAL|HIGH|MEDIUM|LOW|NORMAL|NIT|PRE-EXISTING|BLOCKER|MAJOR|MINOR)|FINDING([[:space:]]+#?[0-9A-Za-z_-]+)?[[:space:]]*:[[:space:]]*[^[:space:]])'; then
+    if printf '%s\n' "$trimmed" | grep -Ei '^[[:space:]]*([-*][[:space:]]*)?(\[(CRITICAL|HIGH|MEDIUM|LOW|NORMAL|NIT|PRE-EXISTING|BLOCKER|MAJOR|MINOR|WARNING|ERROR)\][[:space:]]*([:|-][[:space:]]*)?[^[:space:]]|(CRITICAL|HIGH|MEDIUM|LOW|NORMAL|NIT|PRE-EXISTING|BLOCKER|MAJOR|MINOR)[[:space:]]*:[[:space:]]*[^[:space:]]|SEVERITY[[:space:]]*:[[:space:]]*(CRITICAL|HIGH|MEDIUM|LOW|NORMAL|NIT|PRE-EXISTING|BLOCKER|MAJOR|MINOR)|FINDING([[:space:]]+#?[0-9A-Za-z_-]+)?[[:space:]]*:[[:space:]]*[^[:space:]])' >/dev/null; then
         return 0
     fi
     return 1
 }
 
-# Verifies that a "confirmed" verdict from stage_findings is backed by parseable
-# findings actually present in _OCTO_CHAIN_HANDOFF_INCLUDED_TEXTS and does NOT
-# reference a finding omitted in _OCTO_CHAIN_HANDOFF_OMITTED_TEXTS.
-# Returns 0 if confirmed is valid, 1 if it must be downgraded to reviewed.
-_octo_review_chain_verify_confirmed_target() {
+# Verifies that a "confirmed" or "refuted" verdict from stage_findings is backed
+# by parseable findings actually present in _OCTO_CHAIN_HANDOFF_INCLUDED_TEXTS
+# and does NOT reference a finding omitted in _OCTO_CHAIN_HANDOFF_OMITTED_TEXTS.
+# Returns 0 if the verdict target is valid, 1 if it must be downgraded to reviewed.
+_octo_review_chain_verify_verdict_target() {
     local stage_findings="${1-}"
+    local target_verdict="${2:-confirmed}"
     local n_inc="${#_OCTO_CHAIN_HANDOFF_INCLUDED_TEXTS[@]}"
     local n_omm="${#_OCTO_CHAIN_HANDOFF_OMITTED_TEXTS[@]}"
     [[ "$n_inc" -gt 0 ]] || return 1
@@ -1861,15 +2225,17 @@ import json, re, sys
 
 n_inc = int(sys.argv[1])
 n_omm = int(sys.argv[2])
+target_verdict = (sys.argv[3] if len(sys.argv) > 3 else "confirmed").strip().lower()
 raw = sys.stdin.buffer.read().split(b"\x00")
 parts = [p.decode("utf-8", "replace") for p in raw[:1 + n_inc + n_omm]]
 cur_text = parts[0] if parts else ""
 inc_texts = parts[1:1 + n_inc]
 omm_texts = parts[1 + n_inc:1 + n_inc + n_omm]
 
-FINDING_KEYS = {"file", "title", "severity", "detail", "message", "description", "id", "finding_id", "line"}
-ID_KEYS = ("id", "finding_id", "findingId", "target_id", "targetId", "confirmed_id", "confirmedId", "ref")
-ID_LIST_KEYS = ("finding_ids", "findingIds", "target_ids", "targetIds", "confirmed_ids", "confirmedIds", "refs")
+FINDING_KEYS = {"file", "path", "title", "severity", "detail", "message", "description", "id", "finding_id", "line"}
+ID_KEYS = ("id", "finding_id", "findingId", "target_id", "targetId", "confirmed_id", "confirmedId", "refuted_id", "refutedId", "ref")
+ID_LIST_KEYS = ("finding_ids", "findingIds", "target_ids", "targetIds", "confirmed_ids", "confirmedIds", "refuted_ids", "refutedIds", "refs")
+TARGET_TOKENS = ("refuted", "refute", "rejected") if target_verdict == "refuted" else ("confirmed", "confirm")
 STRUCTURED_PATTERNS = (
     re.compile(r"^[ \t]*(?:[-*][ \t]*)?\[(?:CRITICAL|HIGH|MEDIUM|LOW|NORMAL|NIT|PRE-EXISTING|BLOCKER|MAJOR|MINOR|WARNING|ERROR)\][ \t]*(?:[:|-][ \t]*)?\S", re.I),
     re.compile(r"^[ \t]*(?:[-*][ \t]*)?(?:CRITICAL|HIGH|MEDIUM|LOW|NORMAL|NIT|PRE-EXISTING|BLOCKER|MAJOR|MINOR)[ \t]*:[ \t]*\S", re.I),
@@ -1917,7 +2283,7 @@ def collect_stage_findings(texts):
                         v = item.get(ik)
                         if isinstance(v, (str, int)) and str(v).strip():
                             ids.add(str(v).strip().lower())
-                    f = item.get("file")
+                    f = item.get("file") or item.get("path")
                     ln = item.get("line")
                     if isinstance(f, str) and f.strip():
                         fn = f.strip()
@@ -1943,12 +2309,12 @@ if not inc_has:
 
 cur_obj = parse_json_obj(cur_text)
 ref_ids = set()
-conf_fl = set()
-conf_files = set()
+target_fl = set()
+target_files = set()
 
 if isinstance(cur_obj, dict):
     top_v = " ".join(str(cur_obj.get("verdict") or cur_obj.get("disposition") or cur_obj.get("chain_verdict") or "").strip().lower().split())
-    top_conf = top_v in ("confirmed", "confirm")
+    top_match = top_v in TARGET_TOKENS
     for k in ID_KEYS:
         v = cur_obj.get(k)
         if isinstance(v, (str, int)) and str(v).strip():
@@ -1965,18 +2331,18 @@ if isinstance(cur_obj, dict):
             if not isinstance(item, dict):
                 continue
             iv = " ".join(str(item.get("verdict") or item.get("disposition") or item.get("chain_verdict") or "").strip().lower().split())
-            if top_conf or iv in ("confirmed", "confirm"):
+            if top_match or iv in TARGET_TOKENS:
                 for k in ID_KEYS:
                     v = item.get(k)
                     if isinstance(v, (str, int)) and str(v).strip():
                         ref_ids.add(str(v).strip().lower())
-                f = item.get("file")
+                f = item.get("file") or item.get("path")
                 ln = item.get("line")
                 if isinstance(f, str) and f.strip():
                     fn = f.strip()
-                    conf_files.add(fn)
+                    target_files.add(fn)
                     if isinstance(ln, int):
-                        conf_fl.add((fn, ln))
+                        target_fl.add((fn, ln))
 
 if ref_ids:
     if any((rid in omm_ids and rid not in inc_ids) for rid in ref_ids):
@@ -1984,12 +2350,12 @@ if ref_ids:
     if (inc_ids or omm_ids) and not any(rid in inc_ids for rid in ref_ids):
         sys.exit(1)
 
-if omm_texts and (conf_fl or conf_files):
-    if conf_fl and any((fl in omm_fl and fl not in inc_fl) for fl in conf_fl):
+if omm_texts and (target_fl or target_files):
+    if target_fl and any((fl in omm_fl and fl not in inc_fl) for fl in target_fl):
         sys.exit(1)
-    if conf_fl and not any(fl in inc_fl for fl in conf_fl) and any((f in omm_files and f not in inc_files) for f in conf_files):
+    if target_fl and not any(fl in inc_fl for fl in target_fl) and any((f in omm_files and f not in inc_files) for f in target_files):
         sys.exit(1)
-    if not conf_fl and conf_files and any((f in omm_files and f not in inc_files) for f in conf_files) and not any(f in inc_files for f in conf_files):
+    if not target_fl and target_files and any((f in omm_files and f not in inc_files) for f in target_files) and not any(f in inc_files for f in target_files):
         sys.exit(1)
 
 if cur_obj is None and omm_ids:
@@ -2000,11 +2366,12 @@ if cur_obj is None and omm_ids:
         sys.exit(1)
 
 sys.exit(0)
-' "$n_inc" "$n_omm"
+' "$n_inc" "$n_omm" "$target_verdict"
         return $?
     fi
 
     # Python-free fallback: require at least one included stage to have parseable findings
+    # and validate JSON finding_id references when jq is available.
     local _fi=0 _inc_ok="false"
     while [[ "$_fi" -lt "$n_inc" ]]; do
         if _octo_review_chain_output_has_findings "${_OCTO_CHAIN_HANDOFF_INCLUDED_TEXTS[$_fi]}"; then
@@ -2013,7 +2380,65 @@ sys.exit(0)
         fi
         _fi=$((_fi + 1))
     done
-    [[ "$_inc_ok" == "true" ]]
+    [[ "$_inc_ok" == "true" ]] || return 1
+
+    if command -v jq >/dev/null 2>&1; then
+        local _ref_ids="" _inc_ids="" _omm_ids=""
+        _ref_ids="$(printf '%s' "$stage_findings" | jq -r '
+            if type == "object" then
+                [
+                    .id, .finding_id, .findingId, .target_id, .targetId,
+                    .confirmed_id, .confirmedId, .refuted_id, .refutedId, .ref,
+                    (.finding_ids // [])[], (.findingIds // [])[], (.target_ids // [])[], (.targetIds // [])[],
+                    (.confirmed_ids // [])[], (.confirmedIds // [])[], (.refuted_ids // [])[], (.refutedIds // [])[], (.refs // [])[],
+                    ((.findings // [])[]? | .id, .finding_id, .findingId, .target_id, .targetId, .confirmed_id, .confirmedId, .refuted_id, .refutedId, .ref)
+                ] | map(select(. != null) | tostring | ascii_downcase | gsub("^\\s+|\\s+$"; "") | select(length > 0)) | unique[]
+            else empty end
+        ' 2>/dev/null || true)"
+        if [[ -n "$_ref_ids" ]]; then
+            _fi=0
+            while [[ "$_fi" -lt "$n_inc" ]]; do
+                local _part_ids=""
+                _part_ids="$(printf '%s' "${_OCTO_CHAIN_HANDOFF_INCLUDED_TEXTS[$_fi]}" | jq -r '
+                    (if type == "object" then ((.findings // []) + (.issues // [])) elif type == "array" then . else [] end)
+                    | [.[] | select(type == "object") | (.id, .finding_id, .findingId) | select(. != null) | tostring | ascii_downcase | gsub("^\\s+|\\s+$"; "") | select(length > 0)]
+                    | unique[]
+                ' 2>/dev/null || true)"
+                [[ -n "$_part_ids" ]] && _inc_ids="${_inc_ids:+${_inc_ids}$'\n'}${_part_ids}"
+                _fi=$((_fi + 1))
+            done
+            _fi=0
+            while [[ "$_fi" -lt "$n_omm" ]]; do
+                local _part_ids=""
+                _part_ids="$(printf '%s' "${_OCTO_CHAIN_HANDOFF_OMITTED_TEXTS[$_fi]}" | jq -r '
+                    (if type == "object" then ((.findings // []) + (.issues // [])) elif type == "array" then . else [] end)
+                    | [.[] | select(type == "object") | (.id, .finding_id, .findingId) | select(. != null) | tostring | ascii_downcase | gsub("^\\s+|\\s+$"; "") | select(length > 0)]
+                    | unique[]
+                ' 2>/dev/null || true)"
+                [[ -n "$_part_ids" ]] && _omm_ids="${_omm_ids:+${_omm_ids}$'\n'}${_part_ids}"
+                _fi=$((_fi + 1))
+            done
+            local _rid _any_inc="false"
+            while IFS= read -r _rid; do
+                [[ -n "$_rid" ]] || continue
+                if printf '%s\n' "$_inc_ids" | grep -Fx "$_rid" >/dev/null; then
+                    _any_inc="true"
+                elif printf '%s\n' "$_omm_ids" | grep -Fx "$_rid" >/dev/null; then
+                    return 1
+                fi
+            done <<EOF
+$_ref_ids
+EOF
+            if [[ ( -n "$_inc_ids" || -n "$_omm_ids" ) && "$_any_inc" != "true" ]]; then
+                return 1
+            fi
+        fi
+    fi
+    return 0
+}
+
+_octo_review_chain_verify_confirmed_target() {
+    _octo_review_chain_verify_verdict_target "${1-}" "confirmed"
 }
 
 # Classifies a succeeding subsequent chain stage's output into:
@@ -2158,17 +2583,17 @@ else:
     local lower line rhs has_esc="false" has_ref="false" has_conf="false"
     lower="$(_octo_review_modes_lower "$output_text")"
     while IFS= read -r line; do
-        if printf '%s' "$line" | grep -Eq '^[[:space:]]*([*#>-][[:space:]]*)?(verdict|disposition|chain_verdict)[[:space:]]*:'; then
+        if printf '%s' "$line" | grep -E '^[[:space:]]*([*#>-][[:space:]]*)?(verdict|disposition|chain_verdict)[[:space:]]*:' >/dev/null; then
             rhs="${line#*:}"
             rhs="$(_octo_review_modes_trim "$rhs")"
-            if printf '%s' "$rhs" | grep -Eq '(not[[:space:]-]+(verified|confirmed|refuted|escalated)|cannot[[:space:]-]+(verify|confirm)|unverified|unconfirmed)'; then
+            if printf '%s' "$rhs" | grep -E '(not[[:space:]-]+(verified|confirmed|refuted|escalated)|cannot[[:space:]-]+(verify|confirm)|unverified|unconfirmed)' >/dev/null; then
                 continue
             fi
-            if printf '%s' "$rhs" | grep -Eq '^(escalated|escalate)([^a-z]|$)'; then
+            if printf '%s' "$rhs" | grep -E '^(escalated|escalate)([^a-z]|$)' >/dev/null; then
                 has_esc="true"
-            elif printf '%s' "$rhs" | grep -Eq '^(refuted|refute|rejected)([^a-z]|$)'; then
+            elif printf '%s' "$rhs" | grep -E '^(refuted|refute|rejected)([^a-z]|$)' >/dev/null; then
                 has_ref="true"
-            elif printf '%s' "$rhs" | grep -Eq '^(confirmed|confirm)([^a-z]|$)'; then
+            elif printf '%s' "$rhs" | grep -E '^(confirmed|confirm)([^a-z]|$)' >/dev/null; then
                 has_conf="true"
             fi
         fi
@@ -2300,9 +2725,14 @@ EOF
 
 # ── 6. Provenance Summary & Consensus Annotation ─────────────────────────────
 
-# Annotates consensus JSON to distinguish sequential-chain provenance from parallel-independent consensus.
+# Annotates consensus JSON to distinguish sequential-chain provenance from
+# parallel-independent consensus and to compute file-scoped agreement when
+# --divide files / --divide auto partitions files across seats (so out-of-scope
+# reviewers never dilute a finding's agreement_ratio or force needs-verification).
 octo_review_modes_annotate_consensus_json() {
     local consensus_json="${1-}"
+    local final_json="${2-}"
+    local attribution_json="${3:-[]}"
     [[ -n "$consensus_json" ]] || return 0
     if ! command -v jq >/dev/null 2>&1; then
         printf '%s\n' "$consensus_json"
@@ -2339,13 +2769,152 @@ octo_review_modes_annotate_consensus_json() {
             --argjson stages "$stages_json" \
             '. + {consensus_basis:$basis, review_mode:$mode, chain_provenance:$prov, chain_stages:$stages}' \
             2>/dev/null || printf '%s\n' "$consensus_json"
-    else
-        printf '%s' "$consensus_json" | jq -c \
-            --arg basis "$basis" \
-            --arg mode "$mode" \
-            '. + {consensus_basis:$basis, review_mode:$mode}' \
-            2>/dev/null || printf '%s\n' "$consensus_json"
+        return 0
     fi
+
+    local effective_mode="$mode"
+    if [[ "$mode" == "divide" && -n "${OCTO_REVIEW_ACTIVE_DIVIDE_RESOLVED:-}" && "${OCTO_REVIEW_ACTIVE_ASSIGNMENTS:-}" != "fallback:single-scope" ]]; then
+        effective_mode="divide-${OCTO_REVIEW_ACTIVE_DIVIDE_RESOLVED}"
+    fi
+
+    if [[ "$mode" == "divide" && "${OCTO_REVIEW_ACTIVE_DIVIDE_RESOLVED:-}" == "files" && -n "${OCTO_REVIEW_ACTIVE_ASSIGNMENTS:-}" && "${OCTO_REVIEW_ACTIVE_ASSIGNMENTS}" != "fallback:single-scope" && "${#OCTO_REVIEW_SEAT_AGENTS[@]}" -gt 0 ]]; then
+        local seats_lines="" s_idx=0 s_agent s_role s_prov s_files_json
+        while [[ "$s_idx" -lt "${#OCTO_REVIEW_SEAT_AGENTS[@]}" ]]; do
+            s_agent="${OCTO_REVIEW_SEAT_AGENTS[$s_idx]}"
+            s_role="${OCTO_REVIEW_SEAT_ROLES[$s_idx]:-}"
+            if declare -F review_provider_key_from_agent_type >/dev/null 2>&1; then
+                s_prov="$(review_provider_key_from_agent_type "$s_agent")"
+            else
+                s_prov="$(_octo_review_modes_canonical_provider "$s_agent")"
+            fi
+            s_files_json="${OCTO_REVIEW_SEAT_FILES_JSON[$s_idx]:-}"
+            if [[ -z "$s_files_json" && -n "${OCTO_REVIEW_SEAT_ASSIGNMENTS[$s_idx]:-}" ]]; then
+                s_files_json="$(printf '%s' "${OCTO_REVIEW_SEAT_ASSIGNMENTS[$s_idx]}" | jq -R -c 'split("\u001f") | map(select(length > 0))' 2>/dev/null || printf '[]')"
+            fi
+            [[ -z "$s_files_json" ]] && s_files_json="[]"
+            seats_lines="${seats_lines}$(jq -cn \
+                --argjson seat "$s_idx" \
+                --arg agent "$s_agent" \
+                --arg role "$s_role" \
+                --arg provider "$s_prov" \
+                --argjson files "$s_files_json" \
+                '{seat:$seat,agent:$agent,role:$role,provider:($provider|ascii_downcase),files:($files|map(tostring|gsub("\\\\";"/")|sub("^\\./";"")))}')"$'\n'
+            s_idx=$((s_idx + 1))
+        done
+        local seats_json
+        seats_json="$(printf '%s' "$seats_lines" | jq -cs '.')"
+
+        if [[ -z "$final_json" ]]; then
+            printf '%s' "$consensus_json" | jq -c \
+                --arg basis "$basis" \
+                --arg mode "$effective_mode" \
+                '. + {consensus_basis:$basis, review_mode:$mode, coverage_scope:"disjoint-file-partition"}' \
+                2>/dev/null || printf '%s\n' "$consensus_json"
+            return 0
+        fi
+
+        local scoped_out=""
+        if scoped_out="$(printf '%s\n%s\n%s\n%s\n' "$consensus_json" "$final_json" "${attribution_json:-[]}" "$seats_json" | jq -sc \
+            --arg basis "$basis" \
+            --arg mode "$effective_mode" '
+            def nf: ((.file // .path // "") | tostring | gsub("\\\\"; "/") | sub("^\\./"; ""));
+            def nb: ((if .line == null then 1 else (.line | tonumber) end) | if . < 1 then 1 else . end | . / 5 | floor);
+            def nc: ((.category // "general") | tostring | ascii_downcase | gsub("^\\s+|\\s+$"; "") | if . == "" then "general" else . end);
+            def np: ((.provider // "") | tostring | ascii_downcase | gsub("^\\s+|\\s+$"; ""));
+            def r4: (((. * 10000) + 0.5) | floor) / 10000;
+            .[0] as $base | .[1] as $fdoc | (.[2] // []) as $attr | (.[3] // []) as $seats |
+            ($fdoc.findings // []) as $f |
+            ($base.total // 0) as $roster_tot |
+            if ($f | length) == 0 then
+                $base + {consensus_basis:$basis, review_mode:$mode, coverage_scope:"disjoint-file-partition"}
+            else
+                ([$f | group_by([nf, nb, nc])[] |
+                    (.[0] | [nf, nb, nc]) as $k |
+                    ($k[0]) as $fk |
+                    ([ $seats[] | select((.files | index($fk)) != null) ]) as $eseats |
+                    ([ $eseats[] | .provider | select(length > 0) ] | unique) as $eprovs |
+                    ([ $eseats[] | (if .role != "" then (.agent + "/" + .role) else .agent end) ]) as $elabels |
+                    ($eprovs | length) as $epc |
+                    if $epc > 0 then
+                        ([ $attr[] | select(any(.findings[]?; [nf, nb, nc] == $k)) | np | select(. as $p | ($eprovs | index($p)) != null) ] | unique | length) as $raw_ag |
+                        (if $raw_ag > $epc then $epc elif $raw_ag < 1 then 1 else $raw_ag end) as $ag |
+                        ($ag / $epc) as $sr |
+                        (if $epc == 1 then "disjoint-file-single-seat" else "scoped-multi-seat" end) as $cs |
+                        (if $epc == 1 then "unverified" elif ($sr >= 0.5 - 1e-12) then "confirmed" else "needs-verification" end) as $cpa |
+                        (if $epc == 1 then "single-seat-scoped" else $cpa end) as $st |
+                        {
+                            file: $fk,
+                            eligible_seats: $elabels,
+                            eligible_providers: $eprovs,
+                            eligible_provider_count: $epc,
+                            agreeing: $ag,
+                            coverage_scope: $cs,
+                            scoped_ratio_raw: $sr,
+                            scoped_agreement_ratio: ($sr | r4),
+                            cross_provider_agreement: $cpa,
+                            consensus_status: $st
+                        }
+                    else
+                        ([ $attr[] | select(any(.findings[]?; [nf, nb, nc] == $k)) | np | select(length > 0) ] | unique | length) as $raw_ag |
+                        (if $raw_ag > $roster_tot then $roster_tot elif $raw_ag < 1 and $roster_tot > 0 then 1 else $raw_ag end) as $ag |
+                        (if $roster_tot > 0 then ($ag / $roster_tot) else 0 end) as $sr |
+                        (if $roster_tot < 2 then "unverified" elif ($sr >= 0.5 - 1e-12) then "confirmed" else "needs-verification" end) as $cpa |
+                        {
+                            file: $fk,
+                            eligible_seats: [],
+                            eligible_providers: [],
+                            eligible_provider_count: $roster_tot,
+                            agreeing: $ag,
+                            coverage_scope: "unassigned-file-roster-fallback",
+                            scoped_ratio_raw: $sr,
+                            scoped_agreement_ratio: ($sr | r4),
+                            cross_provider_agreement: $cpa,
+                            consensus_status: $cpa
+                        }
+                    end
+                ]) as $gs |
+                (($gs | map(.scoped_ratio_raw) | add) / ($gs | length)) as $avg_r |
+                ((($gs | map(.agreeing) | add) / ($gs | length) + 0.5) | floor) as $avg_ag |
+                ((($gs | map(.eligible_provider_count) | add) / ($gs | length) + 0.5) | floor) as $avg_ep |
+                (if $avg_ep < $avg_ag then $avg_ag else $avg_ep end) as $agg_tot |
+                (all($gs[]; .eligible_provider_count == 1)) as $all_single |
+                (all($gs[]; .eligible_provider_count >= 2)) as $all_multi |
+                (if $all_single then "disjoint-file-single-seat" elif $all_multi then "scoped-multi-seat" else "mixed-scoped" end) as $top_scope |
+                (if $all_single or $agg_tot < 2 then "unverified" elif ($avg_r >= 0.5 - 1e-12) then "confirmed" else "needs-verification" end) as $top_lv |
+                (if $all_single then "single-seat-scoped" else $top_lv end) as $top_status |
+                ($base.max_confidence // ([$f[] | (if .confidence == null then 0.5 else (.confidence | tonumber) end | if . < 0 then 0 elif . > 1 then 1 else . end)] | max // 0.5)) as $mc |
+                ($base.threshold_pct // 75) as $thr |
+                ((($all_single | not) and ($agg_tot >= 2)) and (($avg_r * 100) >= ($thr - 1e-12))) as $top_gate |
+                $base + {
+                    agreeing: $avg_ag,
+                    total: $agg_tot,
+                    roster_total: $roster_tot,
+                    eligible_provider_count: $agg_tot,
+                    agreement_ratio: ($avg_r | r4),
+                    scoped_agreement_ratio: ($avg_r | r4),
+                    level: $top_lv,
+                    consensus_level: $top_lv,
+                    cross_provider_agreement: $top_lv,
+                    consensus_status: $top_status,
+                    coverage_scope: $top_scope,
+                    consensus_score: (($avg_r * $mc) | r4),
+                    gate_passed: $top_gate,
+                    consensus_basis: $basis,
+                    review_mode: $mode,
+                    finding_scopes: ($gs | map(del(.scoped_ratio_raw)))
+                }
+            end
+        ' 2>/dev/null)" && [[ -n "$scoped_out" ]]; then
+            printf '%s\n' "$scoped_out"
+            return 0
+        fi
+    fi
+
+    printf '%s' "$consensus_json" | jq -c \
+        --arg basis "$basis" \
+        --arg mode "$effective_mode" \
+        '. + {consensus_basis:$basis, review_mode:$mode, coverage_scope:"full-roster"}' \
+        2>/dev/null || printf '%s\n' "$consensus_json"
 }
 
 _octo_review_format_files_display() {
@@ -2771,6 +3340,7 @@ octo_review_modes_abort_dispatch() {
     local findings_file="${4-}"
     local proof_dir="${5-}"
     local provider_status_file="${6-}"
+    local custom_summary="${7-}"
 
     if [[ -n "$old_agy_set" ]]; then
         export OCTOPUS_AGY_RESEARCH_ONLY="$old_agy_val"
@@ -2778,30 +3348,49 @@ octo_review_modes_abort_dispatch() {
         unset OCTOPUS_AGY_RESEARCH_ONLY
     fi
     if declare -F fleet_dispatch_end >/dev/null 2>&1; then
-        fleet_dispatch_end
+        local _fd_rc=0
+        fleet_dispatch_end || _fd_rc=$?
+        if [[ "$_fd_rc" -ne 0 ]]; then
+            printf 'review_run: warning: fleet_dispatch_end failed during dispatch abort (status %d)\n' "$_fd_rc" >&2
+        fi
     fi
 
-    local summary="Round 1 review dispatch failed with status ${rc}."
+    local summary="${custom_summary:-Round 1 review dispatch failed with status ${rc}.}"
     if declare -F log >/dev/null 2>&1; then
-        log ERROR "review_run: ${summary}"
+        log ERROR "review_run: ${summary}" || true
     fi
     if [[ -n "$findings_file" ]]; then
-        printf '{"findings":[],"warning":"%s"}\n' "$summary" > "$findings_file" 2>/dev/null || true
+        printf '{"findings":[],"warning":"%s"}\n' "$summary" > "$findings_file" 2>/dev/null || \
+            printf 'review_run: warning: failed to write failure findings file %s\n' "$findings_file" >&2
     fi
     if [[ -n "$proof_dir" ]]; then
+        local _cleanup_err=0
         if [[ -n "$findings_file" ]] && declare -F octo_proof_artifact >/dev/null 2>&1; then
-            octo_proof_artifact "$proof_dir" "review-findings" "$findings_file" "round 1 review dispatch failed"
+            _cleanup_err=0
+            octo_proof_artifact "$proof_dir" "review-findings" "$findings_file" "round 1 review dispatch failed" || _cleanup_err=$?
+            if [[ "$_cleanup_err" -ne 0 ]]; then
+                printf 'review_run: warning: octo_proof_artifact failed during dispatch abort (status %d)\n' "$_cleanup_err" >&2
+            fi
         fi
         if [[ -n "$provider_status_file" ]] && declare -F octo_proof_capture_provider_status >/dev/null 2>&1; then
-            octo_proof_capture_provider_status "$proof_dir" "$provider_status_file"
+            _cleanup_err=0
+            octo_proof_capture_provider_status "$proof_dir" "$provider_status_file" || _cleanup_err=$?
+            if [[ "$_cleanup_err" -ne 0 ]]; then
+                printf 'review_run: warning: octo_proof_capture_provider_status failed during dispatch abort (status %d)\n' "$_cleanup_err" >&2
+            fi
         fi
         if declare -F octo_proof_finalize >/dev/null 2>&1; then
-            octo_proof_finalize "$proof_dir" "fail" "$summary"
+            _cleanup_err=0
+            octo_proof_finalize "$proof_dir" "fail" "$summary" || _cleanup_err=$?
+            if [[ "$_cleanup_err" -ne 0 ]]; then
+                printf 'review_run: warning: octo_proof_finalize failed during dispatch abort (status %d)\n' "$_cleanup_err" >&2
+            fi
         fi
         echo "Proof packet: $proof_dir"
     fi
     if [[ -n "$provider_status_file" ]]; then
-        rm -f "$provider_status_file"
+        rm -f "$provider_status_file" || \
+            printf 'review_run: warning: failed to remove provider status file %s\n' "$provider_status_file" >&2
     fi
     return "$rc"
 }
@@ -2951,8 +3540,8 @@ ${agent_prompt_base}"
                         stage_verdict="initial"
                     else
                         stage_verdict="$(_octo_review_chain_classify_stage_verdict "$stage_findings" "$stage_handoff_has_findings")"
-                        if [[ "$stage_verdict" == "confirmed" ]]; then
-                            if ! _octo_review_chain_verify_confirmed_target "$stage_findings"; then
+                        if [[ "$stage_verdict" == "confirmed" || "$stage_verdict" == "refuted" ]]; then
+                            if ! _octo_review_chain_verify_verdict_target "$stage_findings" "$stage_verdict"; then
                                 stage_verdict="reviewed"
                             fi
                         fi

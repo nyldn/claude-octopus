@@ -32,7 +32,7 @@ OctoBench is a zero-dependency Node.js 20+ evaluation harness designed to measur
 Key design goals:
 
 1. **Deterministic scoring:** Every task uses explicit weighted criteria summing to `1.0`. Aggregates are recomputed directly from raw per-criterion scores so third parties can audit any published results file with `--rescore`.
-2. **Honest provenance:** Every output artifact records `provenance.mode`, `provenance.live_api_calls`, and the exact `corpus_sha256` digest of `benchmarks/octobench/corpus.json`.
+2. **Honest provenance:** Every output artifact records `provenance.mode`, `provenance.live_api_calls`, and the LF-normalized `corpus_sha256` SHA-256 digest of `benchmarks/octobench/corpus.json` (with legacy raw-byte hash fallback in `--rescore` for CRLF checkouts).
 3. **Formal consensus accounting:** Multi-model tasks are scored with the same consensus model used across `/octo:review`, `/octo:council`, and the GitHub PR Consensus Gate.
 
 ## Task Taxonomy (24 Tasks)
@@ -93,7 +93,7 @@ node benchmarks/octobench/runner.mjs --stub --render-svg /tmp/octobench-stub.svg
 
 When publishing live OctoBench numbers:
 
-1. Preserve the exact `schema_version` (`"octobench/results-v1"`) and `corpus_sha256` from `benchmarks/octobench/corpus.json` (`--rescore` rejects missing, duplicate, or unknown task IDs and mismatched hashes).
+1. Preserve the exact `schema_version` (`"octobench/results-v1"`) and LF-normalized `corpus_sha256` digest of `benchmarks/octobench/corpus.json` (`--rescore` also accepts legacy raw-byte SHA-256 digests from CRLF checkouts, while rejecting missing, duplicate, or unknown task IDs and mismatched hashes).
 2. Record complete finite `[0.0, 1.0]` per-criterion scores, valid consensus counts (`0 <= agreeing <= total`), and confidence for all 24 corpus tasks (`OB-01` through `OB-24`).
 3. Run `node benchmarks/octobench/runner.mjs --rescore <capture.json>` and confirm `provenance.summary_drift_detected === false` across `confirmed_count`, `multi_model_score`, `single_model_score`, and `delta`.
 4. Never strip or alter the provenance badge when regenerating `assets/octobench-hero.svg`; `--rescore` intentionally marks externally captured live claims as `mode: "self-reported-live"` (`verified_live: false`) because the offline rescorer cannot cryptographically attest live API execution.

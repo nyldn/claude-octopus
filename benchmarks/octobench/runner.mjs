@@ -116,15 +116,26 @@ export function computeConsensus(agreeing, total, maxConfidence, thresholdPct = 
 }
 
 /**
- * Load corpus JSON and compute its SHA-256 content hash.
+ * Load corpus JSON and compute both its canonical LF-normalized SHA-256 digest
+ * and its raw file-bytes SHA-256 digest (for legacy CRLF checkout compatibility).
  * @param {string} [corpusPath]
  */
 export function loadCorpus(corpusPath = DEFAULT_CORPUS_PATH) {
     const resolved = path.resolve(corpusPath);
-    const raw = fs.readFileSync(resolved, 'utf8').replace(/\r\n/g, '\n');
-    const corpus = JSON.parse(raw);
-    const sha256 = crypto.createHash('sha256').update(raw, 'utf8').digest('hex');
-    return { corpus, sha256, path: resolved };
+    const rawBytes = fs.readFileSync(resolved);
+    const normalized = rawBytes.toString('utf8').replace(/\r\n/g, '\n');
+    const corpus = JSON.parse(normalized);
+    const corpus_sha256 = crypto.createHash('sha256').update(normalized, 'utf8').digest('hex');
+    const corpus_raw_sha256 = crypto.createHash('sha256').update(rawBytes).digest('hex');
+    const corpus_crlf_sha256 = crypto.createHash('sha256').update(normalized.replace(/\n/g, '\r\n'), 'utf8').digest('hex');
+    return {
+        corpus,
+        sha256: corpus_sha256,
+        corpus_sha256,
+        corpus_raw_sha256,
+        corpus_crlf_sha256,
+        path: resolved,
+    };
 }
 
 /**
@@ -333,17 +344,11 @@ function aggregateTaskRecords(corpus, taskRecords) {
 }
 
 /**
- * Execute the deterministic offline stub baseline across all 24 corpus tasks.
- * @param {string} [corpusPath]
+ * Build deterministic offline stub task records for a validated corpus.
+ * @param {any} corpus
  */
-export function runStubBenchmark(corpusPath = DEFAULT_CORPUS_PATH) {
-    const { corpus, sha256 } = loadCorpus(corpusPath);
-    const errors = validateCorpus(corpus);
-    if (errors.length > 0) {
-        throw new Error(`Invalid corpus: ${errors.join('; ')}`);
-    }
-
-    const tasks = corpus.tasks.map((/** @type {any} */ task) => {
+function buildStubTaskRecords(corpus) {
+    return corpus.tasks.map((/** @type {any} */ task) => {
         const stubSingle = task.stub_signals?.single_model ?? {};
         const stubMulti = task.stub_signals?.multi_model_consensus ?? {};
         const single = scoreTask(task, stubSingle);
@@ -371,7 +376,84 @@ export function runStubBenchmark(corpusPath = DEFAULT_CORPUS_PATH) {
             consensus,
         };
     });
+}
 
+/**
+ * Verify that supplied and rescored task records match the deterministic stub
+ * output for the corpus (criterion scores, pass/score/confidence, and consensus).
+ * @param {any} corpus
+ * @param {any[]} inputTasks
+ * @param {any[]} rescoredTasks
+ * @returns {boolean}
+ */
+function matchesDeterministicStub(corpus, inputTasks, rescoredTasks) {
+    const expectedTasks = buildStubTaskRecords(corpus);
+    if (rescoredTasks.length !== expectedTasks.length || inputTasks.length !== expectedTasks.length) {
+        return false;
+    }
+    const expectedById = new Map(expectedTasks.map((/** @type {any} */ t) => [t.id, t]));
+    const inputById = new Map(inputTasks.map((/** @type {any} */ t) => [t.id, t]));
+    const floatDiff = (/** @type {unknown} */ a, /** @type {number} */ b) =>
+        typeof a !== 'number' || !Number.isFinite(a) || Math.abs(a - b) > 1e-6;
+
+    for (const rec of rescoredTasks) {
+        const exp = expectedById.get(rec.id);
+        const raw = inputById.get(rec.id);
+        if (!exp || !raw) return false;
+
+        for (const sectionKey of /** @type {const} */ (['single_model', 'multi_model_consensus'])) {
+            const rSec = rec[sectionKey];
+            const eSec = exp[sectionKey];
+            const rawSec = raw[sectionKey];
+            if (floatDiff(rSec.score, eSec.score) || rSec.passed !== eSec.passed || floatDiff(rSec.confidence, eSec.confidence)) {
+                return false;
+            }
+            if (rawSec?.score !== undefined && floatDiff(rawSec.score, eSec.score)) return false;
+            if (rawSec?.passed !== undefined && rawSec.passed !== eSec.passed) return false;
+            const expCritKeys = Object.keys(eSec.criteria);
+            const recCritKeys = Object.keys(rSec.criteria);
+            if (expCritKeys.length !== recCritKeys.length) return false;
+            for (const cid of expCritKeys) {
+                if (floatDiff(rSec.criteria[cid], eSec.criteria[cid])) return false;
+            }
+        }
+
+        const rCon = rec.consensus;
+        const eCon = exp.consensus;
+        const rawCon = raw.consensus;
+        if (
+            rCon.agreeing !== eCon.agreeing
+            || rCon.total !== eCon.total
+            || rCon.consensus_level !== eCon.consensus_level
+            || rCon.gate_passed !== eCon.gate_passed
+            || rCon.threshold_pct !== eCon.threshold_pct
+            || floatDiff(rCon.agreement_ratio, eCon.agreement_ratio)
+            || floatDiff(rCon.max_confidence, eCon.max_confidence)
+            || floatDiff(rCon.consensus_score, eCon.consensus_score)
+        ) {
+            return false;
+        }
+        if (rawCon?.consensus_score !== undefined && floatDiff(rawCon.consensus_score, eCon.consensus_score)) return false;
+        if (rawCon?.agreement_ratio !== undefined && floatDiff(rawCon.agreement_ratio, eCon.agreement_ratio)) return false;
+        if (rawCon?.consensus_level !== undefined && rawCon.consensus_level !== eCon.consensus_level) return false;
+        if (rawCon?.gate_passed !== undefined && rawCon.gate_passed !== eCon.gate_passed) return false;
+    }
+
+    return true;
+}
+
+/**
+ * Execute the deterministic offline stub baseline across all 24 corpus tasks.
+ * @param {string} [corpusPath]
+ */
+export function runStubBenchmark(corpusPath = DEFAULT_CORPUS_PATH) {
+    const { corpus, corpus_sha256 } = loadCorpus(corpusPath);
+    const errors = validateCorpus(corpus);
+    if (errors.length > 0) {
+        throw new Error(`Invalid corpus: ${errors.join('; ')}`);
+    }
+
+    const tasks = buildStubTaskRecords(corpus);
     const summary = aggregateTaskRecords(corpus, tasks);
 
     return {
@@ -381,7 +463,7 @@ export function runStubBenchmark(corpusPath = DEFAULT_CORPUS_PATH) {
             mode: 'deterministic-stub',
             live_api_calls: false,
             reproducible: true,
-            corpus_sha256: sha256,
+            corpus_sha256,
             disclaimer: 'Deterministic offline harness baseline using corpus rubric fixtures. Not a live LLM leaderboard; attach live model captures and run --rescore for live benchmark measurements.',
         },
         summary,
@@ -426,7 +508,7 @@ function validateCriterionScores(task, section, label) {
  * @param {string} [corpusPath]
  */
 export function rescoreResults(inputResults, corpusPath = DEFAULT_CORPUS_PATH) {
-    const { corpus, sha256 } = loadCorpus(corpusPath);
+    const { corpus, corpus_sha256, corpus_raw_sha256, corpus_crlf_sha256 } = loadCorpus(corpusPath);
     const errors = validateCorpus(corpus);
     if (errors.length > 0) {
         throw new Error(`Invalid corpus: ${errors.join('; ')}`);
@@ -440,8 +522,10 @@ export function rescoreResults(inputResults, corpusPath = DEFAULT_CORPUS_PATH) {
     if (!inputResults.provenance || typeof inputResults.provenance !== 'object' || Array.isArray(inputResults.provenance)) {
         throw new Error('Results file missing provenance object');
     }
-    if (typeof inputResults.provenance.corpus_sha256 !== 'string' || inputResults.provenance.corpus_sha256 !== sha256) {
-        throw new Error(`Results corpus_sha256 mismatch: expected ${sha256}, got ${String(inputResults.provenance.corpus_sha256)}`);
+    const recordedCorpusSha = inputResults.provenance.corpus_sha256;
+    const acceptedCorpusHashes = new Set([corpus_sha256, corpus_raw_sha256, corpus_crlf_sha256]);
+    if (typeof recordedCorpusSha !== 'string' || !acceptedCorpusHashes.has(recordedCorpusSha)) {
+        throw new Error(`Results corpus_sha256 mismatch: expected ${corpus_sha256}, got ${String(recordedCorpusSha)}`);
     }
     if (!Array.isArray(inputResults.tasks)) {
         throw new Error('Results file must contain a tasks array');
@@ -578,6 +662,9 @@ export function rescoreResults(inputResults, corpusPath = DEFAULT_CORPUS_PATH) {
         || inputResults.provenance.claimed_live_api_calls === true
         || !isStubMode;
 
+    const stubMatches = !claimedLive && matchesDeterministicStub(corpus, inputResults.tasks, rescoredTasks);
+    const stubReproducible = stubMatches && inputResults.provenance.reproducible !== false;
+
     const provenance = claimedLive
         ? {
             ...inputResults.provenance,
@@ -587,7 +674,7 @@ export function rescoreResults(inputResults, corpusPath = DEFAULT_CORPUS_PATH) {
             verified_live: false,
             reproducible: false,
             rescored: true,
-            corpus_sha256: sha256,
+            corpus_sha256,
             summary_drift_detected: summaryDrift,
         }
         : {
@@ -595,9 +682,9 @@ export function rescoreResults(inputResults, corpusPath = DEFAULT_CORPUS_PATH) {
             mode: 'deterministic-stub',
             live_api_calls: false,
             verified_live: false,
-            reproducible: true,
+            reproducible: stubReproducible,
             rescored: true,
-            corpus_sha256: sha256,
+            corpus_sha256,
             summary_drift_detected: summaryDrift,
         };
 

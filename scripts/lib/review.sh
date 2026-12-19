@@ -2344,8 +2344,8 @@ CRITICAL OUTPUT FORMAT: Return ONLY a valid JSON object. No markdown, no prose, 
             else
                 agent_type="$(review_agent_for_seat "$agent_type" "$role")" || { _r1_dispatch_rc=$?; break; }
             fi
-            local task_id="review-r1-${role}-${timestamp}"
-            local result_file="${RESULTS_DIR}/$(octo_agent_spec_slug "$agent_type")-${task_id}.md"
+            local task_id="review-r1-${role}-${timestamp}" result_file
+            result_file="${RESULTS_DIR}/$(octo_agent_spec_slug "$agent_type")-${task_id}.md"
             round1_files+=("$result_file"); round1_agent_types+=("$agent_type"); round1_roles+=("$role"); round1_task_ids+=("$task_id")
             local agent_prompt="You are the ${role} specialist. Focus on: ${specialty}.
 
@@ -2371,7 +2371,7 @@ ${agent_prompt_base}"
             round1_pids+=("$round1_pid")
         done <<< "$fleet"
     fi
-    if [[ "$_r1_dispatch_rc" -ne 0 ]]; then octo_review_modes_abort_dispatch "$_r1_dispatch_rc" "$_old_agy_research_only_set" "$_old_agy_research_only" "$findings_file" "$proof_dir" "$provider_status_file"; return $?; fi
+    if [[ "$_r1_dispatch_rc" -ne 0 ]]; then if declare -F octo_review_modes_abort_dispatch >/dev/null 2>&1; then octo_review_modes_abort_dispatch "$_r1_dispatch_rc" "$_old_agy_research_only_set" "$_old_agy_research_only" "$findings_file" "$proof_dir" "$provider_status_file"; else fleet_dispatch_end; return "$_r1_dispatch_rc"; fi; return $?; fi
     if [[ -n "$_old_agy_research_only_set" ]]; then export OCTOPUS_AGY_RESEARCH_ONLY="$_old_agy_research_only"; else unset OCTOPUS_AGY_RESEARCH_ONLY; fi
 
     if [[ -n "$proof_dir" ]]; then
@@ -2415,7 +2415,7 @@ ${agent_prompt_base}"
             local retry_file="${round1_files[$retry_idx]}"
             local retry_agent_type="${round1_agent_types[$retry_idx]}"
             if review_openai_compat_empty_output_retryable "$retry_file" "$retry_agent_type"; then
-                local reconnect_count retry_role retry_task_id retry_prompt retry_result_file retry_pid archived_file
+                local reconnect_count retry_role retry_task_id retry_prompt retry_result_file retry_pid archived_file retry_wait_rc=0
                 reconnect_count=$(grep -c 'Reconnecting' "$retry_file" 2>/dev/null || true)
                 reconnect_count=${reconnect_count:-0}
                 reconnect_count=${reconnect_count%%$'\n'*}
@@ -2624,7 +2624,7 @@ ${round1_prompts[$retry_idx]}"
         fi
         if [[ "$debate_count" -gt 0 ]]; then
             log INFO "review_run: debating $debate_count contested findings"
-            local debate_prompt="Evaluate these $debate_count contested code review findings. Check the code and supplied diff before deciding. Consider evidence for and against each finding. Exclude only a demonstrated false positive; keep uncertain findings.
+            local debate_prompt; debate_prompt="Evaluate these $debate_count contested code review findings. Check the code and supplied diff before deciding. Consider evidence for and against each finding. Exclude only a demonstrated false positive; keep uncertain findings.
 ${review_contract_context}
 Findings: $(echo "$debate_candidates" | jq -c '.')
 
@@ -2745,7 +2745,7 @@ Return ONLY JSON: {\"findings\": [...ranked, unchanged findings...]}"
     local _review_consensus_json
     _review_consensus_json="$(review_compute_consensus_json "$final_json" "$round1_provider_attribution" "$r1_fleet_provider_count" "$r1_ok_provider_count")"
     if [[ -n "$_review_consensus_json" ]]; then
-        _review_consensus_json="$(octo_review_modes_annotate_consensus_json "$_review_consensus_json")"
+        _review_consensus_json="$(octo_review_modes_annotate_consensus_json "$_review_consensus_json" "$final_json" "$round1_provider_attribution")"
         final_json=$(printf '%s' "$final_json" | jq -c --argjson consensus "$_review_consensus_json" '. + {consensus:$consensus}' 2>/dev/null || printf '%s' "$final_json")
     fi
 
