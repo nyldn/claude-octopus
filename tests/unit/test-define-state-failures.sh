@@ -479,8 +479,7 @@ for tree in ('skills', 'codex-skills'):
         ('invalid social path', prepare, 'https://x.com/example', root, payload, None),
         ('missing validation library', prepare, source_url, scratch, payload, None),
         ('framed content', frame, source_url, root, payload,
-         ('---BEGIN UNTRUSTED CONTENT---', f'URL: {source_url}', payload,
-          '---END UNTRUSTED CONTENT---')),
+         (f'URL: {source_url}', payload)),
         ('empty content', frame, source_url, root, '', None),
         ('missing framing library', frame, source_url, scratch, payload, None),
     )
@@ -500,6 +499,12 @@ for tree in ('skills', 'codex-skills'):
             else:
                 passed = (result.returncode == 0 and finished and not result.stderr
                           and all(line in lines for line in expected))
+                if name == 'framed content':
+                    begin_m = [re.fullmatch(r'---BEGIN UNTRUSTED CONTENT \(([0-9a-f]{16})\)---', line) for line in lines]
+                    end_m = [re.fullmatch(r'---END UNTRUSTED CONTENT \(([0-9a-f]{16})\)---', line) for line in lines]
+                    begins = [m.group(1) for m in begin_m if m]
+                    ends = [m.group(1) for m in end_m if m]
+                    passed = passed and len(begins) == 1 and begins == ends
                 if recipe == prepare:
                     passed = passed and lines[:-1] == list(expected)
             if not passed:

@@ -61,15 +61,16 @@ run_agent_sync() {
 
 cd "$SOURCE_ROOT"
 
-test_case "consultative dispatch uses dangerous mode inside a disposable workspace"
+test_case "consultative dispatch defaults to read-only codex sandbox inside a disposable workspace"
+unset OCTOPUS_CONSULTATIVE_CODEX_SANDBOX
 export OCTOPUS_SECURITY_V870="enabled"
 export OCTOPUS_AGY_SANDBOX="off"
-export OCTOPUS_CODEX_SANDBOX="read-only"
+export OCTOPUS_CODEX_SANDBOX="workspace-write"
 export CLAUDE_OCTOPUS_AUTONOMY="autonomous"
 STUB_RC=0
 run_agent_sync_consultative codex "inspect $SOURCE_ROOT/protected.txt" 120 implementer ceremony
 output=$(cat "$OBSERVED_FILE")
-if [[ "$output" == *"codex=danger-full-access"* && "$output" == *"security=unset"* && "$output" == *"agy=unset"* && "$output" == *"autonomy=unset"* && "$output" == *"/workspace"* ]]; then
+if [[ "$output" == *"codex=read-only"* && "$output" == *"security=unset"* && "$output" == *"agy=unset"* && "$output" == *"autonomy=unset"* && "$output" == *"/workspace"* ]]; then
     test_pass
 else
     test_fail "consultative isolation policy was not enforced: $output"
@@ -163,7 +164,7 @@ else
 fi
 
 test_case "consultative dispatch restores existing environment after success"
-if [[ "$OCTOPUS_SECURITY_V870" == "enabled" && "$OCTOPUS_AGY_SANDBOX" == "off" && "$OCTOPUS_CODEX_SANDBOX" == "read-only" && "$CLAUDE_OCTOPUS_AUTONOMY" == "autonomous" ]]; then
+if [[ "$OCTOPUS_SECURITY_V870" == "enabled" && "$OCTOPUS_AGY_SANDBOX" == "off" && "$OCTOPUS_CODEX_SANDBOX" == "workspace-write" && "$CLAUDE_OCTOPUS_AUTONOMY" == "autonomous" ]]; then
     test_pass
 else
     test_fail "existing environment was not restored"

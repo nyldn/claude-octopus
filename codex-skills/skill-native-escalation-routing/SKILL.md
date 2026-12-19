@@ -1,6 +1,8 @@
 ---
 name: skill-native-escalation-routing
 description: "Use when choosing native or multi-LLM handling for init, review, or security requests"
+metadata:
+  short-description: "Choose host tools or external providers for a task"
 disable-model-invocation: true
 ---
 

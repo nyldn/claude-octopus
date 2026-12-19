@@ -87,17 +87,16 @@ export function validateHostVersions(manifests) {
         copilot, copilotMarket, geminiExtension, devin, npm,
     } = manifests;
     assert.match(npm.version, /^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/);
-    const pkgShortName = npm.name.split('/').at(-1);
     const versioned = {
         claude, claudeBrowse, codex, cursor, factory,
         claudeMarket: claudeMarket.metadata,
         claudeListing: marketplacePlugin(claudeMarket, claude.name),
         factoryMarket: factoryMarket.metadata,
-        factoryListing: marketplacePlugin(factoryMarket, pkgShortName),
+        factoryListing: marketplacePlugin(factoryMarket, factory.name),
         ...(copilot ? { copilot } : {}),
         ...(copilotMarket ? {
             copilotMarket: copilotMarket.metadata,
-            copilotListing: marketplacePlugin(copilotMarket, pkgShortName),
+            copilotListing: marketplacePlugin(copilotMarket, copilot ? copilot.name : codex.name),
         } : {}),
         ...(geminiExtension ? { geminiExtension } : {}),
         ...(devin ? { devin } : {}),
@@ -108,7 +107,7 @@ export function validateHostVersions(manifests) {
 }
 
 export function validatePackageFiles(npm) {
-    assert.equal(npm.name, '@anthropic-plugins/claude-octopus');
+    assert.equal(npm.name, '@nyldn/octopus');
     assert.equal(npm.scripts.test, 'make test');
     assert.deepEqual(npm.devDependencies, {});
     assert.ok(Array.isArray(npm.files));

@@ -1,6 +1,8 @@
 ---
 name: skill-code-review
 description: "Expert multi-AI code review with inline PR comments — use for thorough quality and security analysis"
+metadata:
+  short-description: "Review a code diff and prepare actionable PR feedback"
 disable-model-invocation: true
 ---
 

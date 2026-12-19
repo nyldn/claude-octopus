@@ -182,7 +182,7 @@ else
   test_fail "aborted calls lost reported billed usage: $terminal_report"
 fi
 
-test_case "native cached and reasoning components remain distinct"
+test_case "native cached and reasoning components remain distinct and priced via cache tariff"
 cached_id="$(record_agent_start codex-api gpt-test cache cache-phase)"
 record_agent_call codex-api gpt-test cache cache-phase reviewer 0 "$cached_id"
 record_agent_complete "$cached_id" codex-api gpt-test "" cache-phase \
@@ -192,8 +192,8 @@ if jq -e --arg id "$cached_id" '
     .calls[] | select(.call_id == $id) |
     .input_tokens == 100 and .cached_input_tokens == 20 and
     .cache_write_tokens == 10 and .output_tokens == 50 and
-    .reasoning_tokens == 10 and .cost_usd == null and
-    .cost_status == "unknown-cache-tariff"
+    .reasoning_tokens == 10 and .cost_usd == 0.00024 and
+    .cost_status == "actual"
   ' >/dev/null <<<"$report"; then
   test_pass
 else
@@ -296,40 +296,41 @@ resolve_codex_model() {
         ' _ "$MODEL_RESOLVER"
 }
 
-test_case "three quick commands are registered for Claude and generated for Cursor"
+test_case "retired quick mode commands are removed and replaced by model-config"
 missing=""
 for mode in budget standard premium; do
     command_file="$PROJECT_ROOT/commands/${mode}-mode.md"
     cursor_file="$PROJECT_ROOT/.cursor-plugin/commands/octo-${mode}-mode.md"
-    [[ -f "$command_file" ]] || missing+="missing $command_file"$'\n'
-    [[ -f "$cursor_file" ]] || missing+="missing $cursor_file"$'\n'
-    jq -e --arg path "./commands/${mode}-mode.md" '.commands | index($path) != null' \
-        "$PLUGIN_MANIFEST" >/dev/null 2>&1 || missing+="manifest omits ${mode}-mode"$'\n'
-    if [[ -f "$command_file" ]] && {
-       ! grep -q "octo-model-config.sh" "$command_file" ||
-       ! grep -q "\"\$helper\" cost-mode ${mode}" "$command_file";
-    }; then
-        missing+="${mode}-mode does not invoke the shared helper for ${mode}"$'\n'
+    [[ ! -f "$command_file" ]] || missing+="retired $command_file still exists"$'\n'
+    [[ ! -f "$cursor_file" ]] || missing+="retired $cursor_file still exists"$'\n'
+    if jq -e --arg path "./commands/${mode}-mode.md" '.commands | index($path) != null' \
+        "$PLUGIN_MANIFEST" >/dev/null 2>&1; then
+        missing+="manifest still includes retired ${mode}-mode"$'\n'
     fi
 done
+if [[ ! -f "$PROJECT_ROOT/commands/model-config.md" ]] ||
+   ! grep -q "octo-model-config.sh" "$PROJECT_ROOT/commands/model-config.md"; then
+    missing+="model-config command missing shared helper reference"$'\n'
+fi
 if [[ -z "$missing" ]]; then
     test_pass
 else
     test_fail "$missing"
 fi
 
-test_case "quick commands cannot mask a failed mode write with status output"
-masked_commands=""
+test_case "command compatibility registry advertises v12 migration for retired cost-mode commands"
+missing_notice=""
+compat_file="$PROJECT_ROOT/config/command-compatibility.json"
 for mode in budget standard premium; do
-    command_file="$PROJECT_ROOT/commands/${mode}-mode.md"
-    if ! grep -Eq "cost-mode ${mode}[[:space:]]*&&" "$command_file"; then
-        masked_commands+="${mode}-mode does not fail before status when persistence fails"$'\n'
+    if ! jq -e --arg cmd "${mode}-mode" '.removed_in_v12[$cmd].replacement | length > 0' \
+        "$compat_file" >/dev/null 2>&1; then
+        missing_notice+="missing v12 migration notice for /octo:${mode}-mode in command-compatibility.json"$'\n'
     fi
 done
-if [[ -z "$masked_commands" ]]; then
+if [[ -z "$missing_notice" ]]; then
     test_pass
 else
-    test_fail "$masked_commands"
+    test_fail "$missing_notice"
 fi
 
 test_case "cost-mode persists budget selection in providers.json"

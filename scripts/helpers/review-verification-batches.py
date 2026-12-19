@@ -74,6 +74,58 @@ def excerpts(diff, finding, max_bytes, radius=25):
     return f"Selected patch lines for {wanted} (other lines omitted):\n" + "\n".join(selected)
 
 
+def _truncate_utf8(text, max_bytes):
+    """Return a UTF-8 prefix of text whose encoded length is <= max_bytes."""
+    if max_bytes <= 0:
+        return ""
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text
+    return encoded[:max_bytes].decode("utf-8", errors="ignore")
+
+
+def _escape_header_path(path):
+    """Escape surrogate characters (e.g., from surrogateescape) before UTF-8 encoding."""
+    try:
+        path.encode("utf-8")
+        return path
+    except UnicodeEncodeError:
+        escaped = []
+        for ch in path:
+            code = ord(ch)
+            if 0xDC80 <= code <= 0xDCFF:
+                escaped.append(f"\\x{code - 0xDC00:02x}")
+            elif 0xD800 <= code <= 0xDFFF:
+                escaped.append(f"\\u{code:04x}")
+            else:
+                escaped.append(ch)
+        return "".join(escaped)
+
+
+def _empty_findings_evidence(diff, available_bytes):
+    """Build bounded changed-file + diff excerpt context for clean-Round-1 forced verification."""
+    if available_bytes <= 0 or not diff.strip():
+        return ""
+    blocks = [b for b in re.split(r"(?=^diff --git )", diff, flags=re.M) if b]
+    changed_files = list(dict.fromkeys(
+        _escape_header_path(p) for p in (block_path(b.encode("utf-8")) for b in blocks) if p
+    ))
+    header = ""
+    if changed_files:
+        header = "Changed files:\n" + "\n".join(f"- {p}" for p in changed_files) + "\n\n"
+    full = header + diff
+    if len(full.encode("utf-8")) <= available_bytes:
+        return full
+    notice = "\n[Diff excerpt truncated to fit verifier budget; inspect repository for omitted hunks]"
+    notice_bytes = len(notice.encode("utf-8"))
+    if header and len((header + notice).encode("utf-8")) < available_bytes:
+        body_budget = available_bytes - len(header.encode("utf-8")) - notice_bytes
+        return header + _truncate_utf8(diff, body_budget) + notice
+    if available_bytes > notice_bytes:
+        return _truncate_utf8(diff, available_bytes - notice_bytes) + notice
+    return _truncate_utf8(diff, available_bytes)
+
+
 def build_batches(diff, findings, context, max_bytes):
     """Plan complete requests before any verifier is allowed to spend a call."""
     if not isinstance(findings, list) or any(not isinstance(f, dict) for f in findings):
@@ -89,9 +141,12 @@ def build_batches(diff, findings, context, max_bytes):
             evidence_cache[key] = excerpts(diff, row, max_bytes)
         return evidence_cache[key]
 
-    def render(rows):
+    def render(rows, override_evidence=None):
         """Serialize all required findings and deduplicated evidence as UTF-8."""
-        evidence = list(dict.fromkeys(evidence_for(row) for row in rows))
+        if override_evidence is not None:
+            evidence = [override_evidence] if override_evidence else []
+        else:
+            evidence = list(dict.fromkeys(evidence_for(row) for row in rows))
         return (INSTRUCTIONS + "\nReview context:\n" + context + "\nDiff evidence (snapshot SHA256 " + digest + "):\n" + "\n\n".join(evidence) + "\nFindings to verify:\n" + json.dumps(rows, ensure_ascii=False, separators=(",", ":")) + "\nReturn ONLY valid JSON with the findings array and verdict fields.\n")
 
     def fit_single(finding):
@@ -104,9 +159,12 @@ def build_batches(diff, findings, context, max_bytes):
         raise ValueError("A complete finding with required context cannot fit the verifier budget")
 
     if not findings:
-        prompt = render([])
-        if len(prompt.encode()) > max_bytes:
+        base_prompt = render([], override_evidence="")
+        base_bytes = len(base_prompt.encode("utf-8"))
+        if base_bytes > max_bytes:
             raise ValueError("Required review context cannot fit")
+        evidence = _empty_findings_evidence(diff, max_bytes - base_bytes)
+        prompt = render([], override_evidence=evidence)
         return [([], prompt)]
     batches, current = [], []
     for finding in findings:

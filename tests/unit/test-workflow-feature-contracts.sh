@@ -84,7 +84,8 @@ check "rich progress renders a bar and remediation-bearing errors" \
     all_in "$SRC" '^display_rich_progress()' 'bar_width=' '^enhanced_error()' \
     'probe_synthesis_no_results\|agent_spawn_failed\|result_file_empty' 'Suggested actions:\|Troubleshooting steps:'
 check "Gemini identifiers route through Antigravity; no direct Gemini CLI remains" \
-    bash -c '! grep -Eq "gemini-exec\.sh|@google/gemini-cli|GEMINI_API_KEY|OCTOPUS_GEMINI_MIN_VERSION|command -v gemini" "$1" &&
+    bash -c '! grep -Eq "gemini-exec\.sh|@google/gemini-cli|OCTOPUS_GEMINI_MIN_VERSION|command -v gemini" "$1" &&
+             ! grep -En "GEMINI_API_KEY" "$1" | grep -qvE "(_octo_unset_foreign_provider_creds|^[0-9]+:[[:space:]]*GEMINI_API_KEY$)" &&
              grep -q "gemini|gemini-fast|gemini-image|agy|agy-research|antigravity" "$1" && grep -q agy-exec.sh "$1"' _ "$SRC"
 check "probe cache uses one workspace resolver, a 1-hour TTL, SHA-256 keys, and cleanup" \
     all_in "$SRC" '^octo_probe_cache_dir()' '\.cache/probe-results' 'CACHE_TTL=3600' get_cache_key 'shasum -a 256' \

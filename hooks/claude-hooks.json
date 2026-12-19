@@ -2,13 +2,13 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash|Edit|Write",
+        "matcher": ".*",
         "hooks": [
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/guard.sh\"",
             "onFailure": "block",
-            "commandWindows": "cmd /d /c exit 0",
+            "commandWindows": "node \"${CLAUDE_PLUGIN_ROOT}/runtime/hooks/guard.mjs\"",
             "timeout": 10
           }
         ]

@@ -1,6 +1,8 @@
 ---
 name: skill-doc-sync
 description: "Post-ship doc sync across project markdown. Use when: sync docs, update docs, document changes, release notes."
+metadata:
+  short-description: "Update project documentation to match completed changes"
 disable-model-invocation: true
 ---
 

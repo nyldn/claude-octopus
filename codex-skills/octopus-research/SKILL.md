@@ -1,6 +1,8 @@
 ---
 name: octopus-research
 description: "Thorough research across multiple sources — use for complex topics needing broad synthesis"
+metadata:
+  short-description: "Investigate a complex question across sources in depth"
 disable-model-invocation: true
 ---
 

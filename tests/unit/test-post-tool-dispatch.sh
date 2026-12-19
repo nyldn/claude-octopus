@@ -37,15 +37,15 @@ post_tool_dispatch_cases() {
     }
 
     test_case "emits hookSpecificOutput (not legacy root decision) when a sub-hook adds context"
-    rm -f "$DEBOUNCE_FILE"
+    rm -f -- "$DEBOUNCE_FILE"
 
     PAYLOAD="$(build_verbose_payload)"
     output=""
     # output-compressor.sh only analyzes every 3rd call (debounce); drive it there.
     for _ in 1 2 3; do
-        output="$(printf '%s' "$PAYLOAD" | CLAUDE_SESSION_ID="$SESSION" OCTOPUS_COMPRESS_ENABLED=true bash "$HOOK")"
+        output="$(printf '%s' "$PAYLOAD" | env -u CLAUDE_CODE_SESSION_ID CLAUDE_SESSION_ID="$SESSION" OCTOPUS_COMPRESS_ENABLED=true bash "$HOOK")"
     done
-    rm -f "$DEBOUNCE_FILE"
+    rm -f -- "$DEBOUNCE_FILE"
 
     if [[ "$output" == *'"hookSpecificOutput":{"hookEventName":"PostToolUse"'* ]] \
        && [[ "$output" == *'"additionalContext"'* ]] \

@@ -1,6 +1,8 @@
 ---
 name: skill-security-framing
 description: "URL validation and content sanitization for untrusted sources — use when handling external input safely"
+metadata:
+  short-description: "Handle untrusted source content with explicit safety checks"
 disable-model-invocation: true
 ---
 

@@ -251,7 +251,7 @@ echo "Run this script from the repository root"
 exit 1
 fi
 
-skill_files=$(find "$skills_dir" -name "*.md" -type f)
+skill_files=$({ find "$skills_dir" -maxdepth 1 -type f -name "*.md"; find "$skills_dir" -mindepth 2 -maxdepth 2 -type f -name "SKILL.md"; } | LC_ALL=C sort)
 skill_count=$(echo "$skill_files" | wc -l | tr -d ' ')
 
 info "Found $skill_count skill files to validate"

@@ -1,6 +1,8 @@
 ---
 name: skill-meta-prompt
 description: "Craft better prompts using proven optimization techniques — use when your prompt needs refinement"
+metadata:
+  short-description: "Turn a rough request into a clear, structured prompt"
 disable-model-invocation: true
 ---
 

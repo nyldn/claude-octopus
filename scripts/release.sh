@@ -101,6 +101,7 @@ targets = (
     '.claude-plugin/marketplace.json',
     '.claude-plugin/plugin-manifest.json',
     '.claude-plugin/routines.json',
+    'config/starter-hook-free-manifest.json',
     '.codex-plugin/plugin.json',
     '.cursor-plugin/plugin.json',
     'adapters/factory/.factory-plugin/plugin.json',
@@ -258,6 +259,7 @@ def assert_no_symlink_path(rel_path):
             raise SystemExit(f'ERROR: refusing symlinked release manifest path: {cur}')
 
 for path in (
+    'config/starter-hook-free-manifest.json',
     '.codex-plugin/plugin.json',
     '.cursor-plugin/plugin.json',
     'adapters/factory/.factory-plugin/plugin.json',
@@ -312,7 +314,7 @@ echo "2/8 Committing..."
 if [[ "$ON_RELEASE_BRANCH" == "false" ]]; then
     git checkout -b "$BRANCH" --quiet
 fi
-git add package.json .claude-plugin/plugin.json .claude-plugin/marketplace.json .claude-plugin/plugin-manifest.json .claude-plugin/routines.json .claude-plugin/README.md .codex-plugin/plugin.json .cursor-plugin/plugin.json .factory-plugin/marketplace.json adapters/factory/.factory-plugin/plugin.json .github/plugin/plugin.json .github/plugin/marketplace.json adapters/gemini/gemini-extension.json adapters/devin/.devin-plugin/plugin.json README.md PRODUCT.md docs/AGENTS.md docs/COMMAND-REFERENCE.md docs/README.md docs/PLUGIN-COMPATIBILITY.md CHANGELOG.md
+git add package.json .claude-plugin/plugin.json .claude-plugin/marketplace.json .claude-plugin/plugin-manifest.json .claude-plugin/routines.json .claude-plugin/README.md config/starter-hook-free-manifest.json .codex-plugin/plugin.json .cursor-plugin/plugin.json .factory-plugin/marketplace.json adapters/factory/.factory-plugin/plugin.json .github/plugin/plugin.json .github/plugin/marketplace.json adapters/gemini/gemini-extension.json adapters/devin/.devin-plugin/plugin.json README.md PRODUCT.md docs/AGENTS.md docs/COMMAND-REFERENCE.md docs/README.md docs/PLUGIN-COMPATIBILITY.md CHANGELOG.md
 git commit --quiet -m "chore: release v${VERSION} — ${SUMMARY}
 
 Co-Authored-By: Claude Opus 4.6 <noreply@anthropic.com>"

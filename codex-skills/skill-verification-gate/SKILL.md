@@ -1,6 +1,8 @@
 ---
 name: skill-verification-gate
 description: "Use when about to declare work complete, fixed, passing, or done"
+metadata:
+  short-description: "Check completion claims against current execution evidence"
 disable-model-invocation: true
 ---
 

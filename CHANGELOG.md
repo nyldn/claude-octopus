@@ -2,6 +2,54 @@
 
 ## [Unreleased]
 
+## [12.0.0] - 2026-12-19
+
+### Breaking Changes
+
+- Removed 7 expired deprecated commands (migration notices remain in `config/command-compatibility.json` and `hooks/user-prompt-submit.sh`): ([#1747](https://github.com/nyldn/claude-octopus/pull/1747))
+  - `/octo:budget-mode`, `/octo:standard-mode`, `/octo:premium-mode` → use `/octo:model-config cost-mode budget|standard|premium`
+  - `/octo:costs` → use `/octo:usage --view costs`
+  - `/octo:dev` → use `/octo:km off`
+  - `/octo:ladder` → use `/octo:refine`
+  - `/octo:octo` → use `/octo:auto`
+- Renamed npm package from `@anthropic-plugins/claude-octopus` to `@nyldn/octopus` with native Node 20+ CLI entrypoint `bin/octopus.mjs`. ([#1747](https://github.com/nyldn/claude-octopus/pull/1747))
+
+### Added
+
+- Structural codebase mapping (`octopus map` / `runtime/lib/map.mjs` + `scripts/lib/repo-map.sh`) with ReDoS-hardened extractors, bounded walk/deadline controls, subdirectory `--diff --relative -z`, and automatic diff-focused context injection in `/octo:review`. ([#1747](https://github.com/nyldn/claude-octopus/pull/1747))
+- Formal multi-model consensus scoring engine (`scripts/lib/consensus.sh`) wired into `/octo:review`, `/octo:council` (distinct responding model families), and `scripts/band-state.mjs` (`schemas/band-state.schema.json`). ([#1747](https://github.com/nyldn/claude-octopus/pull/1747))
+- OctoBench 24-task multi-model consensus benchmark harness (`benchmarks/octobench/`, `assets/octobench-hero.svg`, `docs/BENCHMARKS.md`). ([#1747](https://github.com/nyldn/claude-octopus/pull/1747))
+- Turnkey GitHub PR Consensus Gate Action (`.github/actions/octo-pr-gate/action.yml`, `scripts/helpers/octo-pr-gate.mjs`, `docs/PR-GATE.md`) with strict finding validation, minimum-provider quorum, threshold gating, Markdown/HTML sanitization, and secret redaction. ([#1747](https://github.com/nyldn/claude-octopus/pull/1747))
+- Cross-host Node 20+ setup & installer (`runtime/setup.mjs`, `runtime/install.mjs`) with ephemeral `_npx` guard, atomic lean `--hook-free` starter materialization (`config/starter-hook-free-manifest.json`) including transitive instruction assets, and dynamic Factory selector resolution. ([#1747](https://github.com/nyldn/claude-octopus/pull/1747))
+- Flagship 239-line `README.md`, localized `i18n/README.{zh-CN,ja,ko}.md`, `docs/WHATS-NEW.md`, and `docs/MARKETPLACE-SUBMISSIONS.md`. ([#1747](https://github.com/nyldn/claude-octopus/pull/1747))
+
+### Changed
+
+- Collapsed `tiers.core` to 10 flagship commands and moved non-coding side quests (`deck`, `docs`, `km`, `extract`, `pipeline`) to `tiers.advanced`. ([#1747](https://github.com/nyldn/claude-octopus/pull/1747))
+- Slimmed `commands/extract.md` and 5 mega-skills (`flow-parallel`, `flow-deliver`, `flow-develop`, `flow-define`, `skill-debate`) below 500 lines via `references/reference.md`, restored Codex routing descriptions + `short-description <= 90`, and deduplicated `portable-skills/` preambles. ([#1747](https://github.com/nyldn/claude-octopus/pull/1747))
+
+## [11.37.0] - 2026-12-19
+
+### Added
+
+- Phase 4 zero-dependency Node 20+ ESM runtime foundation (`runtime/`, `bin/octopus.cmd`) with native Windows safety guard (`runtime/hooks/guard.mjs`) and required `Windows Node Runtime` CI gate. ([#1744](https://github.com/nyldn/claude-octopus/pull/1744))
+- Parallel council seat execution (default concurrency 4 while honoring explicit `-p`/`MAX_PARALLEL`) and clean-Round-1 review verification short-circuiting. ([#1744](https://github.com/nyldn/claude-octopus/pull/1744))
+- Single-pass SHA-256 checkpointing in `scripts/band-state.mjs`, `$.clock.after` trailing refresh debouncing in `hooks/band/register.tsx`, and MCP server 16 MB streaming + process-group termination + CRLF-safe skill cache. ([#1744](https://github.com/nyldn/claude-octopus/pull/1744))
+
+### Changed
+
+- Tagged Dark Factory `[experimental]` (frozen pending post-`v12.0.0` Node ESM migration) and unified Cursor/MCP integration docs. ([#1744](https://github.com/nyldn/claude-octopus/pull/1744))
+
+### Removed
+
+- Removed abandoned `scripts/token-extraction/` subsystem (~14.7K LOC) and dead `hooks/statusline-auto-repair.sh`. ([#1744](https://github.com/nyldn/claude-octopus/pull/1744))
+
+## [11.36.2] - 2026-12-19
+
+### Changed
+
+- Security hardening across scheduler confinement, cross-provider credential isolation, prompt fencing, and hot-path guard/boot/cache/cost optimization
+
 ## [11.36.1] - 2026-12-17
 
 ### Changed

@@ -160,18 +160,19 @@ fi
 # without starting a shell. Codex uses commandWindows on Windows from 0.131;
 # Claude Code accepts the key.
 WINDOWS_HOOK_NOOP="cmd /d /c exit 0"
+WINDOWS_GUARD_NODE='node "${CLAUDE_PLUGIN_ROOT}/runtime/hooks/guard.mjs"'
 
-test_case "every command hook declares a native-Windows no-op (#1104)"
+test_case "every command hook declares a native-Windows no-op or Node safety guard (#1104)"
 command_hook_count="$(jq '[.hooks[][]?.hooks[]? | select(.type == "command")] | length' "$MANIFEST" 2>/dev/null || echo 0)"
-missing_windows="$(jq -r --arg noop "$WINDOWS_HOOK_NOOP" \
-    '[.hooks[][]?.hooks[]? | select(.type == "command") | select(.commandWindows != $noop) | .command] | .[]' \
+missing_windows="$(jq -r --arg noop "$WINDOWS_HOOK_NOOP" --arg guard "$WINDOWS_GUARD_NODE" \
+    '[.hooks[][]?.hooks[]? | select(.type == "command") | select(.commandWindows != $noop and ( (.command | contains("guard.sh")) and .commandWindows == $guard | not )) | .command] | .[]' \
     "$MANIFEST" 2>/dev/null)" || missing_windows="__JQ_ERROR__"
 if [[ "${command_hook_count:-0}" -gt 0 && -z "$missing_windows" ]]; then
     test_pass
 elif [[ "${command_hook_count:-0}" -eq 0 ]]; then
     test_fail "found no command hooks; the manifest shape changed and this check would be vacuous"
 else
-    test_fail "command hooks without the Windows no-op: $(tr '\n' ' ' <<< "$missing_windows")"
+    test_fail "command hooks without a valid Windows command: $(tr '\n' ' ' <<< "$missing_windows")"
 fi
 
 test_case "no Windows hook command launches a shell script"
