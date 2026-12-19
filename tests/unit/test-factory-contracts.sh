@@ -494,6 +494,7 @@ SPEC
     for complexity_case in clear complicated complex missing prose explicit override commented fenced meta-precedence legacy \
         annotated annotated-meta annotation-with-visible-suffix inline-comment literal-comment-opener \
         reopened-comment consecutive-comments legacy-consecutive-comments multiline-annotation \
+        unmatched-inline-comment list-comment-dedent meta-ended-by-setext \
         multiline-annotation-suffix multiline-code-comment multiline-code-declaration unmatched-backtick \
         list-fence ordered-list-fence list-fence-dedent thematic-break setext-heading \
         ordered-paragraph-continuation list-continuation-fence indented-code \
@@ -504,13 +505,17 @@ SPEC
         quoted-pre-block unclosed-quoted-pre quote-fence-dedent quote-fence-literal-marker \
         quote-list-fence-close quote-list-continuation-fence quote-list-continuation-pre \
         quote-list-continuation-comment quote-list-continuation-fence-close quote-pre-dedent quote-comment-dedent quote-comment-close \
-        quoted-indented-code quoted-indented-continuation quote-ended-by-heading; do
+        quoted-indented-code quoted-indented-continuation quote-ended-by-heading \
+        quoted-new-code-item quoted-new-prose-item; do
         test_case "only the declared Factory complexity sets the default target ($complexity_case)"
         declaration='' preamble=$'## Meta\n' expected_class=complex expected_target=0.85 override=''
         case "$complexity_case" in
             clear) declaration='- Complexity: clear'; expected_class=clear; expected_target=0.95 ;;
             complicated) declaration=$'- COMPLEXITY:\tComplicated\r'; expected_class=complicated; expected_target=0.90 ;;
-            complex) declaration='- Complexity: complex' ;;
+            complex)
+                preamble=$'Complexity: clear\n\n## Meta\n'
+                declaration='- Complexity: complex'
+                ;;
             missing) declaration='- Complexity: unclear' ;;
             explicit) declaration=$'Complexity: clear\nSatisfaction Target: 0.97'; expected_class=clear; expected_target=0.97 ;;
             override) declaration=$'Complexity: complicated\nSatisfaction Target: 0.97'; expected_class=complicated; expected_target=0.98; override=0.98 ;;
@@ -543,6 +548,19 @@ SPEC
                 ;;
             inline-comment)
                 declaration=$'Notes <!-- old note --> before this <!--\nComplexity: complicated\n-->\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            unmatched-inline-comment)
+                declaration=$'Notes <!-- unfinished\n\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            list-comment-dedent)
+                declaration=$'- Example:\n\n  <!--\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            meta-ended-by-setext)
+                preamble=$'Complexity: clear\n\n## Meta\n\n'
+                declaration=$'Other section\n-------------\n- Complexity: complex'
                 expected_class=clear; expected_target=0.95
                 ;;
             literal-comment-opener)
@@ -598,6 +616,7 @@ SPEC
                 expected_class=complicated; expected_target=0.90
                 ;;
             setext-heading)
+                preamble=''
                 declaration=$'Notes: `literal\n===\nComplexity: complicated\ncontinued`\n- Complexity: clear'
                 expected_class=complicated; expected_target=0.90
                 ;;
@@ -619,11 +638,11 @@ SPEC
                 expected_class=clear; expected_target=0.95
                 ;;
             list-comment)
-                declaration=$'-    <!--\nComplexity: complicated\n-->\n- Complexity: clear'
+                declaration=$'-    <!--\n     Complexity: complicated\n     -->\n- Complexity: clear'
                 expected_class=clear; expected_target=0.95
                 ;;
             tabbed-list-comment)
-                declaration=$'- \t<!--\nComplexity: complicated\n-->\n\n- Complexity: clear'
+                declaration=$'- \t<!--\n    Complexity: complicated\n    -->\n\n- Complexity: clear'
                 expected_class=clear; expected_target=0.95
                 ;;
             tabbed-list-code)
@@ -741,6 +760,13 @@ SPEC
             quoted-indented-continuation)
                 declaration=$'> Example:\n>     More prose in the same paragraph.\nComplexity: complicated\n\n- Complexity: clear'
                 expected_class=clear; expected_target=0.95
+                ;;
+            quoted-new-code-item)
+                declaration=$'> - Example:\n> -     Example code\nComplexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            quoted-new-prose-item)
+                declaration=$'> - Example:\n> - Other prose\nComplexity: clear'
                 ;;
             quote-ended-by-heading)
                 preamble=$'> Example:\n## Meta\n'

@@ -205,6 +205,7 @@ parse_factory_spec() {
         }
         function quoted_body(line, inherit,    inherited_depth, next_level, padding, marker_indent) {
             inherited_depth = inherit ? quote_depth : 0
+            opened_quoted_item = 0
             quote_depth = 0
             while (1) {
                 next_level = quote_depth + 1
@@ -227,6 +228,7 @@ parse_factory_spec() {
                 }
                 marker_indent = thematic_break(line) ? 0 : list_indent(line)
                 if (!marker_indent) return line
+                opened_quoted_item = 1
                 quote_path[++quote_depth] = marker_indent
                 line = substr(line, marker_indent + 1)
             }
@@ -294,29 +296,43 @@ parse_factory_spec() {
             }
             return 0
         }
-        function without_trailing_comments(line,    start, suffix, comment_end) {
+        function inline_comment_closes(    next_row, continuation) {
+            for (next_row = row + 1; next_row <= NR; next_row++) {
+                continuation = lines[next_row]
+                if (has_list_padding(continuation, item_indent))
+                    continuation = substr(continuation, item_indent + 1)
+                if (!continues_paragraph(continuation)) return 0
+                if (index(continuation, "-->")) return 1
+            }
+            return 0
+        }
+        function without_trailing_comments(line,    start, suffix, comment_end, inline_comment) {
+            inline_comment = in_comment && !comment_is_block
             if (!in_comment) {
                 start = comment_start(line)
                 if (!start) return line
                 before_comment = substr(line, 1, start - 1)
+                inline_comment = substr(before_comment, item_indent + 1) ~ /[^[:blank:]]/
                 line = substr(line, start + 4)
             }
             while (1) {
                 comment_end = index(line, "-->")
                 if (!comment_end) {
+                    if (inline_comment && !in_comment && !inline_comment_closes())
+                        return before_comment " <!--" line
                     in_comment = 1
+                    comment_is_block = !inline_comment
                     return ""
                 }
+                in_comment = 0
                 line = substr(line, comment_end + 3)
                 start = comment_start(line)
                 suffix = (start ? substr(line, 1, start - 1) : line)
                 # Only strip trailing annotations. Visible suffix text must
                 # not turn a partial field into a complete declaration.
                 if (suffix ~ /[^[:blank:]]/) before_comment = before_comment " <!-- --> " suffix
-                if (!start) {
-                    in_comment = 0
-                    return before_comment
-                }
+                if (!start) return before_comment
+                inline_comment = substr(before_comment, item_indent + 1) ~ /[^[:blank:]]/
                 line = substr(line, start + 4)
             }
         }
@@ -333,6 +349,8 @@ parse_factory_spec() {
                     # The closing line still has visible code before any suffix.
                     field = "." substr(field, span_end_column)
                 }
+                if (in_comment && comment_is_block && !has_list_padding(field, item_indent))
+                    in_comment = 0
                 if (!in_comment) {
                     if (in_preformatted) {
                         if (pre_indent && match(field, /[^[:blank:]]/) && RSTART <= pre_indent) {
@@ -390,7 +408,7 @@ parse_factory_spec() {
                             # Indentation can continue an open paragraph, but
                             # it cannot start one inside an indented code block.
                             if (quote_block == "" && continues_paragraph(quote_content) &&
-                                (quote_paragraph || quote_content !~ /^    /)) {
+                                ((quote_paragraph && !opened_quoted_item) || quote_content !~ /^    /)) {
                                 paragraph = 0
                                 quote_paragraph = 1
                                 continue
@@ -420,6 +438,9 @@ parse_factory_spec() {
                 }
                 field = without_trailing_comments(field)
                 paragraph = continues_paragraph(substr(field, item_indent + 1))
+                if (in_meta && !item_indent && root_paragraph_row == row - 1 &&
+                    field ~ /^ ? ? ?(=+|-+)[[:blank:]]*$/) break
+                if (!item_indent && paragraph) root_paragraph_row = row
                 if (!item_indent && field ~ /^ ? ? ?##?([[:blank:]]|$)/ && in_meta) break
                 if (!item_indent && field ~ /^ ? ? ?##([[:blank:]]|$)/) {
                     preamble = 0
