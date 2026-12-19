@@ -520,6 +520,11 @@ _factory_initialized_session_matches() {
     [[ -f "$session_file" ]] && cmp -s -- "$session_file" <(printf '%s\n' "$expected")
 }
 
+_factory_holdout_reply_matches() {
+    local reply_path="$1" expected_reply="$2"
+    [[ -f "$reply_path" ]] && cmp -s -- "$reply_path" <(printf '%s\n' "$expected_reply")
+}
+
 _factory_quality_scorecard_matches() {
     local scorecard_path="$1" expected_scorecard="$2"
     [[ -n "$expected_scorecard" && -f "$scorecard_path" ]] &&
@@ -780,7 +785,8 @@ Implement the specification above. Ensure all visible test scenarios pass."
     echo -e "${YELLOW}[6/7]${NC} Scoring satisfaction..."
     local score_result
     score_result=$(score_satisfaction --include-scorecard "$run_dir" "$satisfaction_target" \
-        "$holdout_score" "$spec_content" "$initial_session" "$quality_snapshot") || {
+        "$holdout_score" "$spec_content" "$initial_session" "$quality_snapshot" \
+        "${holdout_evaluation#*$'\n'}") || {
         local scoring_status=$?
         unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
         return "$scoring_status"
@@ -814,7 +820,7 @@ Implement the specification above. Ensure all visible test scenarios pass."
 
         # The prompt and archive must come from the reply that produced the score.
         local evaluated_reply="${holdout_evaluation#*$'\n'}"
-        if ! cmp -s -- "$holdout_path" <(printf '%s\n' "$evaluated_reply"); then
+        if ! _factory_holdout_reply_matches "$holdout_path" "$evaluated_reply"; then
             log ERROR "Cannot retry Factory with changed holdout results in $run_dir"
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return 1
@@ -856,7 +862,7 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return 1
         fi
-        if [[ ! -f "$holdout_path" ]] || ! cmp -s -- "$holdout_path" <(printf '%s\n' "$evaluated_reply"); then
+        if ! _factory_holdout_reply_matches "$holdout_path" "$evaluated_reply"; then
             log ERROR "Cannot retry Factory with changed holdout results in $run_dir"
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return 1
@@ -929,7 +935,8 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
         }
         holdout_score="${holdout_evaluation%%$'\n'*}"
         score_result=$(score_satisfaction --include-scorecard "$run_dir" "$satisfaction_target" \
-            "$holdout_score" "$spec_content" "$initial_session" "$quality_snapshot") || {
+            "$holdout_score" "$spec_content" "$initial_session" "$quality_snapshot" \
+            "${holdout_evaluation#*$'\n'}") || {
             local scoring_status=$?
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return "$scoring_status"

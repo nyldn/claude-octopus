@@ -603,6 +603,8 @@ score_satisfaction() {
     local expected_session="${5-}"
     local quality_file="$run_dir/nqs-scores.json"
     local expected_scorecard="${6-}"
+    local holdout_path="$run_dir/holdout-results.md"
+    local expected_holdout_reply="${7-}"
 
     log INFO "Scoring satisfaction against target: $satisfaction_target"
 
@@ -645,6 +647,10 @@ score_satisfaction() {
         log ERROR "Cannot start Factory satisfaction scoring without the original specification quality scorecard: $quality_file"
         return 1
     fi
+    if [[ $# -ge 7 ]] && ! _factory_holdout_reply_matches "$holdout_path" "$expected_holdout_reply"; then
+        log ERROR "Cannot start Factory satisfaction scoring without the original holdout evaluation: $holdout_path"
+        return 1
+    fi
     # Multi-provider satisfaction scoring
     local scoring_prompt="You are evaluating whether an implementation satisfies its original specification.
 
@@ -681,6 +687,10 @@ justification: <2-3 sentences>"
         fi
         if [[ $# -ge 6 ]] && ! _factory_quality_scorecard_matches "$quality_file" "$expected_scorecard"; then
             log ERROR "Factory specification quality scorecard changed during satisfaction scoring: $quality_file"
+            return 1
+        fi
+        if [[ $# -ge 7 ]] && ! _factory_holdout_reply_matches "$holdout_path" "$expected_holdout_reply"; then
+            log ERROR "Factory holdout evaluation changed during satisfaction scoring: $holdout_path"
             return 1
         fi
         if [[ "$evaluator_status" -eq 65 ]]; then
@@ -751,6 +761,10 @@ justification: <2-3 sentences>"
     fi
     if [[ $# -ge 6 ]] && ! _factory_quality_scorecard_matches "$quality_file" "$expected_scorecard"; then
         log ERROR "Factory specification quality scorecard changed before satisfaction scorecard publication: $quality_file"
+        return 1
+    fi
+    if [[ $# -ge 7 ]] && ! _factory_holdout_reply_matches "$holdout_path" "$expected_holdout_reply"; then
+        log ERROR "Factory holdout evaluation changed before satisfaction scorecard publication: $holdout_path"
         return 1
     fi
     if ! _factory_publish_json "$run_dir/satisfaction-scores.json" "$scorecard"; then

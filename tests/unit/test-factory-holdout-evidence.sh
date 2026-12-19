@@ -975,6 +975,8 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
         embrace_full_workflow() { :; }
         mutate_evidence_for_report() {
             case "$consumer_case" in
+                report-evaluation-removed) rm -- "$run_dir/holdout-results.md" || return 1 ;;
+                report-evaluation-changed) printf 'Score: 0\n' > "$run_dir/holdout-results.md" || return 1 ;;
                 report-quality-removed) rm -- "$run_dir/nqs-scores.json" ;;
                 report-quality-changed)
                     jq '.dimensions.completeness = 0.99' "$run_dir/nqs-scores.json" > different-quality.json &&
@@ -1019,7 +1021,8 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
                     ;;
             esac
         }
-        if [[ "$consumer_case" == report-session-* || "$consumer_case" == report-quality-* ]]; then
+        if [[ "$consumer_case" == report-session-* || "$consumer_case" == report-quality-* ||
+              "$consumer_case" == report-evaluation-removed || "$consumer_case" == report-evaluation-changed ]]; then
             log() {
                 if [[ "$1:$2" == 'INFO:Generating factory report...' ]]; then
                     mutate_evidence_for_report || exit 42
@@ -1155,8 +1158,6 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
             fi
             if [[ "$1" == claude-sonnet ]]; then
                 case "$consumer_case" in
-                    report-evaluation-removed) rm -- "$run_dir/holdout-results.md" || return 1 ;;
-                    report-evaluation-changed) printf 'Score: 0\n' > "$run_dir/holdout-results.md" || return 1 ;;
                     report-evaluation-retry)
                         if [[ ! -e "$run_dir/holdout-results-before-retry-1.md" ]]; then
                             printf 'behavior_coverage: 0\nconstraint_adherence: 0\nquality: 0\n'
@@ -1605,12 +1606,28 @@ for production_case in dual-provider long-holdout score-only-multi-holdout overs
                     printf '%s\n' '{"status":"replaced"}' > "${1%/*}/session.json" ;;
             esac
         }
-        if [[ "$production_case" == holdout-retry-archive-* ]]; then
+        change_reply_after_scoring() {
+            local holdout_file="${1%/*}/holdout-results.md"
+            case "$production_case" in
+                holdout-retry-missing) rm -- "$holdout_file" ;;
+                holdout-retry-blank) printf ' \n\t\n' > "$holdout_file" ;;
+                holdout-retry-nonfile) rm -- "$holdout_file" && mkdir -- "$holdout_file" ;;
+                holdout-retry-replaced) printf '%s\n' 'Replacement evaluation' > "$holdout_file" ;;
+                holdout-retry-extra-newline) printf '\n' >> "$holdout_file" ;;
+            esac
+        }
+        if [[ "$production_case" == holdout-retry-* ]]; then
             python3() {
                 if [[ "$#" == 5 && "$3" == *os.link* && "$5" == */holdout-results-before-retry-1.md ]]; then
                     prepare_retry_archive_destination "$5" || return
                 fi
-                command python3 "$@"
+                command python3 "$@" || return
+                # Keep these retry-admission fixtures after the scorer's final
+                # check, so they still exercise the separate retry boundary.
+                if [[ "$#" == 5 && "$3" == *os.replace* && "$5" == */satisfaction-scores.json &&
+                      $(wc -l < implementation-calls) -eq 1 ]]; then
+                    change_reply_after_scoring "$5" || return 42
+                fi
             }
         fi
         if [[ "$production_case" == oversize ]]; then
@@ -1644,25 +1661,6 @@ for production_case in dual-provider long-holdout score-only-multi-holdout overs
                         echo 'No valid dimensions for this retry'
                     fi
                     return 0
-                    ;;
-                holdout-retry-missing|holdout-retry-blank|holdout-retry-nonfile|holdout-retry-replaced|holdout-retry-extra-newline)
-                    if [[ $(wc -l < implementation-calls) -eq 1 ]]; then
-                        local run_dirs=(.octo/factory/factory-*)
-                        local holdout_file="${run_dirs[0]}/holdout-results.md"
-                        case "$production_case" in
-                            holdout-retry-missing) rm -- "$holdout_file" || return 42 ;;
-                            holdout-retry-blank) printf ' \n\t\n' > "$holdout_file" || return 42 ;;
-                            holdout-retry-nonfile)
-                                rm -- "$holdout_file" && mkdir -- "$holdout_file" || return 42
-                                ;;
-                            holdout-retry-replaced)
-                                printf '%s\n' 'Replacement evaluation' > "$holdout_file" || return 42
-                                ;;
-                            holdout-retry-extra-newline)
-                                printf '\n' >> "$holdout_file" || return 42
-                                ;;
-                        esac
-                    fi
                     ;;
                 holdout-retry-archive-exists)
                     printf '%s\n' 'earlier archive' > "$run_dir/holdout-results-before-retry-1.md" || return 42
@@ -2185,7 +2183,8 @@ for lost_spec in missing empty missing-on-retry missing-before-retry blank-befor
 done
 
 for scoring_case in initial:removed retry:replaced publication:removed publication:replaced \
-                    quality:initial:removed quality:retry:replaced quality:publication:removed; do
+                    quality:initial:removed quality:retry:replaced quality:publication:removed \
+                    holdout:initial:removed holdout:retry:replaced holdout:publication:removed; do
     test_case "Factory stops satisfaction scoring when admitted evidence changes ($scoring_case)"
     if (
         case_dir="$TEST_TMP_DIR/satisfaction-evidence-${scoring_case//:/-}"
@@ -2195,6 +2194,10 @@ for scoring_case in initial:removed retry:replaced publication:removed publicati
             artifact=nqs-scores.json
             diagnostic='Factory specification quality scorecard changed'
             scoring_case=${scoring_case#quality:}
+        elif [[ "$scoring_case" == holdout:* ]]; then
+            artifact=holdout-results.md
+            diagnostic='Factory holdout evaluation changed'
+            scoring_case=${scoring_case#holdout:}
         fi
         mkdir -p "$case_dir" && cd "$case_dir" || exit 1
         printf '## Purpose\nCheck satisfaction evidence.\n## Behaviors\nPreserve the session.\n' > spec.md
@@ -2263,7 +2266,8 @@ for scoring_case in initial:removed retry:replaced publication:removed publicati
             exit 1
         fi
         if [[ "$scoring_case" == publication:* ]]; then
-            [[ -s "${run_dirs[0]}/holdout-results.md" && ! -e remediation ]] &&
+            [[ ! -e remediation ]] &&
+                { [[ "$artifact" == holdout-results.md ]] || [[ -s "${run_dirs[0]}/holdout-results.md" ]]; } &&
                 grep -Fq "$diagnostic before satisfaction scorecard publication" output
         else
             grep -Fq "$diagnostic during satisfaction scoring" output
