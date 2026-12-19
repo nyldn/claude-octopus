@@ -10,9 +10,7 @@ This hook-free package needs a local Octopus runtime checkout. See
 
 - [octo-auto](commands/octo-auto.md)
 - [octo-brainstorm](commands/octo-brainstorm.md)
-- [octo-budget-mode](commands/octo-budget-mode.md)
 - [octo-careful](commands/octo-careful.md)
-- [octo-costs](commands/octo-costs.md)
 - [octo-council](commands/octo-council.md)
 - [octo-debate](commands/octo-debate.md)
 - [octo-debug](commands/octo-debug.md)
@@ -20,7 +18,6 @@ This hook-free package needs a local Octopus runtime checkout. See
 - [octo-define](commands/octo-define.md)
 - [octo-deliver](commands/octo-deliver.md)
 - [octo-design-ui-ux](commands/octo-design-ui-ux.md)
-- [octo-dev](commands/octo-dev.md)
 - [octo-develop](commands/octo-develop.md)
 - [octo-discipline](commands/octo-discipline.md)
 - [octo-discover](commands/octo-discover.md)
@@ -34,7 +31,6 @@ This hook-free package needs a local Octopus runtime checkout. See
 - [octo-guide](commands/octo-guide.md)
 - [octo-history](commands/octo-history.md)
 - [octo-km](commands/octo-km.md)
-- [octo-ladder](commands/octo-ladder.md)
 - [octo-loop](commands/octo-loop.md)
 - [octo-meta-prompt](commands/octo-meta-prompt.md)
 - [octo-model-config](commands/octo-model-config.md)
@@ -45,7 +41,6 @@ This hook-free package needs a local Octopus runtime checkout. See
 - [octo-prd-score](commands/octo-prd-score.md)
 - [octo-prd](commands/octo-prd.md)
 - [octo-preflight](commands/octo-preflight.md)
-- [octo-premium-mode](commands/octo-premium-mode.md)
 - [octo-quick](commands/octo-quick.md)
 - [octo-refine](commands/octo-refine.md)
 - [octo-research](commands/octo-research.md)
@@ -59,12 +54,10 @@ This hook-free package needs a local Octopus runtime checkout. See
 - [octo-setup](commands/octo-setup.md)
 - [octo-spec](commands/octo-spec.md)
 - [octo-staged-review](commands/octo-staged-review.md)
-- [octo-standard-mode](commands/octo-standard-mode.md)
 - [octo-tdd](commands/octo-tdd.md)
 - [octo-unfreeze](commands/octo-unfreeze.md)
 - [octo-usage](commands/octo-usage.md)
 - [octo-whats-new](commands/octo-whats-new.md)
-- [octo](commands/octo.md)
 
 ## Droids
 

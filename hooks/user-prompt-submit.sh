@@ -419,6 +419,85 @@ except Exception:
     printf '%s|%s|%s\n' "$dest" "$removal" "$replacement"
 }
 
+# Look up removed-in-v12 migration metadata from config/command-compatibility.json.
+# Prints "<destination>|<removed_in>|<replacement>" and returns 0 when retired.
+octo_lookup_removed() {
+    local cmd="$1"
+    local result="" dest="" rest="" removed_in="" replacement=""
+    [[ -r "$OCTO_COMPAT_FILE" ]] || return 1
+    _octo_is_safe_token "$cmd" || return 1
+    if command -v python3 &>/dev/null; then
+        result=$(python3 -c '
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        raise SystemExit(1)
+    removed = data.get("removed_in_v12")
+    if not isinstance(removed, dict) or sys.argv[2] not in removed:
+        raise SystemExit(1)
+    item = removed[sys.argv[2]]
+    if not isinstance(item, dict):
+        raise SystemExit(1)
+    dest = item.get("destination")
+    ver = item.get("removed_in")
+    if not (isinstance(ver, str) and ver):
+        ver = "12.0.0"
+    if isinstance(dest, str) and dest:
+        repl = item.get("replacement")
+        if not (isinstance(repl, str) and repl):
+            args = item.get("arguments")
+            vals = [v for v in args.values() if isinstance(v, str) and v] if isinstance(args, dict) else []
+            repl = f"/octo:{dest}" + ((" " + " ".join(vals)) if vals else "")
+        print(f"{dest}|{ver}|{repl}")
+        raise SystemExit(0)
+    raise SystemExit(1)
+except Exception:
+    raise SystemExit(1)
+' "$OCTO_COMPAT_FILE" "$cmd" 2>/dev/null) || return 1
+    elif command -v jq &>/dev/null; then
+        result=$(jq -r --arg cmd "$cmd" '
+            if (type == "object") and (.removed_in_v12 | type == "object") and (.removed_in_v12 | has($cmd)) then
+                .removed_in_v12[$cmd]
+                | select(type == "object")
+                | (if (.removed_in | type == "string") and (.removed_in | length > 0) then .removed_in else "12.0.0" end) as $ver
+                | select((.destination | type == "string") and (.destination | length > 0))
+                | (
+                    if (.replacement | type == "string") and (.replacement | length > 0) then
+                        .replacement
+                    else
+                        ([(.arguments | if type == "object" then .[] else empty end) | select(type == "string" and length > 0)] | join(" ")) as $argvals |
+                        "/octo:" + .destination + (if ($argvals | length) > 0 then " " + $argvals else "" end)
+                    end
+                  ) as $repl
+                | .destination + "|" + $ver + "|" + $repl
+            else
+                empty
+            end
+        ' "$OCTO_COMPAT_FILE" 2>/dev/null) || return 1
+    else
+        return 1
+    fi
+    [[ -n "$result" ]] || return 1
+    dest="${result%%|*}"
+    rest="${result#*|}"
+    removed_in="${rest%%|*}"
+    replacement="${rest#*|}"
+    _octo_is_safe_token "$dest" || return 1
+    case "$removed_in" in
+        ""|*[!0123456789.]* ) return 1 ;;
+    esac
+    case "$replacement" in
+        "/octo:${dest}"|"/octo:${dest} "*) ;;
+        *) replacement="/octo:${dest}" ;;
+    esac
+    case "$replacement" in
+        *[!abcdefghijklmnopqrstuvwxyz0123456789_:/\ -]* ) replacement="/octo:${dest}" ;;
+    esac
+    printf '%s|%s|%s\n' "$dest" "$removed_in" "$replacement"
+}
+
 octo_log_alias_event() {
     local kind="$1"
     local raw="$2"
@@ -493,6 +572,17 @@ if [[ "$PROMPT_LOWER" == /octo:* ]] || [[ "$PROMPT_LOWER" == "octo:"* ]]; then
             if [[ -n "$_ALIAS_PATH" ]]; then
                 octo_log_alias_event "alias" "$_RAW_CMD" "$_ALIAS_TARGET"
                 emit_user_prompt_context "[🐙 Octopus] Alias resolved: /octo:${_RAW_CMD} -> /octo:${_ALIAS_TARGET}. Treat this explicit invocation as /octo:${_ALIAS_TARGET}; load and follow ${_ALIAS_PATH} with arguments \"$(escape_for_json "$_ARGS")\" before responding."
+                exit 0
+            fi
+        fi
+        if _REMOVED_ENTRY=$(octo_lookup_removed "$_CMD"); then
+            _REM_DEST="${_REMOVED_ENTRY%%|*}"
+            _REM_REST="${_REMOVED_ENTRY#*|}"
+            _REM_VER="${_REM_REST%%|*}"
+            _REM_REPLACEMENT="${_REM_REST#*|}"
+            if octo_command_exists "$_REM_DEST"; then
+                octo_log_alias_event "removed" "$_RAW_CMD" "$_REM_DEST"
+                emit_user_prompt_context "[🐙 Octopus] Migration notice: /octo:${_CMD} was removed in v${_REM_VER} — use ${_REM_REPLACEMENT} instead."
                 exit 0
             fi
         fi

@@ -1,5 +1,5 @@
 ---
-description: "[advanced] Per-provider, per-skill, and per-MCP-server cost and token breakdown (Claude Code /usage schema)"
+description: "Per-provider, per-skill, and per-MCP-server cost and token breakdown (Claude Code /usage schema)"
 disable-model-invocation: true
 allowed-tools: Bash, Read, Glob
 ---
@@ -15,7 +15,7 @@ Produce a per-provider, per-skill, and per-MCP-server cost and token breakdown f
 
 ### STEP 1: Run the report helper
 
-Choose the view (`usage` by default, or `costs` when the user passes `--view costs` or wants the cost-focused compatibility view formerly at `/octo-costs`) and format (`table` by default, `json` when the user asks for machine-readable output or passes `--format json`, or `csv` when the user passes `--format csv`), then run the matching command once:
+Choose the view (`usage` by default, or `costs` when the user passes `--view costs` or wants the cost-focused compatibility view) and format (`table` by default, `json` when the user asks for machine-readable output or passes `--format json`, or `csv` when the user passes `--format csv`), then run the matching command once:
 
 ```bash
 OCTO_ROOT="$(for _c in "${OCTOPUS_PLUGIN_ROOT:-}" "${OCTO_ROOT:-}" "$(_o=$(octopus root 2>/dev/null) && printf %s "$_o")" "${HOME}/.claude-octopus/plugin"; do if [ -f "$_c/scripts/orchestrate.sh" ] && [ -x "$_c/scripts/orchestrate.sh" ]; then printf %s "$_c"; exit 0; fi; done; _c=$(find "${HOME}/.claude/plugins/cache" "${HOME}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME}/.local/share}/Claude" -maxdepth 8 -path "*/nyldn-plugins/octo/*/scripts/orchestrate.sh" -type f 2>/dev/null | while IFS= read -r _f; do if [ -x "$_f" ]; then printf %s "${_f%/scripts/orchestrate.sh}"; break; fi; done); printf %s "${_c:-${HOME}/.claude-octopus/plugin}")"
@@ -29,7 +29,7 @@ OCTO_ROOT="$(for _c in "${OCTOPUS_PLUGIN_ROOT:-}" "${OCTO_ROOT:-}" "$(_o=$(octop
 "$OCTO_ROOT/scripts/helpers/usage-report.sh" --view usage --format json
 ```
 
-For the cost-focused compatibility view (formerly `/octo-costs`), pass `--view costs` (and combine with `--format json` or `--format csv` when requested):
+For the cost-focused compatibility view, pass `--view costs` (and combine with `--format json` or `--format csv` when requested):
 
 ```bash
 OCTO_ROOT="$(for _c in "${OCTOPUS_PLUGIN_ROOT:-}" "${OCTO_ROOT:-}" "$(_o=$(octopus root 2>/dev/null) && printf %s "$_o")" "${HOME}/.claude-octopus/plugin"; do if [ -f "$_c/scripts/orchestrate.sh" ] && [ -x "$_c/scripts/orchestrate.sh" ]; then printf %s "$_c"; exit 0; fi; done; _c=$(find "${HOME}/.claude/plugins/cache" "${HOME}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME}/.local/share}/Claude" -maxdepth 8 -path "*/nyldn-plugins/octo/*/scripts/orchestrate.sh" -type f 2>/dev/null | while IFS= read -r _f; do if [ -x "$_f" ]; then printf %s "${_f%/scripts/orchestrate.sh}"; break; fi; done); printf %s "${_c:-${HOME}/.claude-octopus/plugin}")"

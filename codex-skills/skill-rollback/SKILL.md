@@ -1,6 +1,8 @@
 ---
 name: skill-rollback
 description: "Roll back to a previous checkpoint via git — use when a change went wrong and you need to revert"
+metadata:
+  short-description: "Restore a Git checkpoint while preserving recovery evidence"
 disable-model-invocation: true
 ---
 

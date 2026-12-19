@@ -7,6 +7,9 @@ import {windowsStatePath, profileCommand, manifestVersion} from './config.mjs';
 import {cacheCheck, repair} from './plugin-root.mjs';
 import {installState} from './install-state.mjs';
 import {doctor} from './doctor.mjs';
+import {runMapCli} from './lib/map.mjs';
+import {runSetupCli} from './setup.mjs';
+import {runInstallCli} from './install.mjs';
 
 /** @param {string[]} args */
 export function main([command = 'help', ...args]) {
@@ -65,9 +68,12 @@ export function main([command = 'help', ...args]) {
       if (result.error) throw result.error;
       return result.status ?? 1;
     }
+    case 'map': return runMapCli(args, process.env);
+    case 'setup': return runSetupCli(args, process.env);
+    case 'install': return runInstallCli(args, process.env);
     case '-h':
     case '--help':
-    case 'help': console.log('Usage: octopus <root|version|state-path|profile|install-state|repair|cache-check|doctor|adapt|band-state|statusline>'); return 0;
+    case 'help': console.log('Usage: octopus <root|version|state-path|profile|install-state|repair|cache-check|doctor|adapt|band-state|statusline|map|setup|install>'); return 0;
     default: console.error('Unknown octopus command: ' + command + '\nRun octopus help for available commands.'); return 2;
   }
 }

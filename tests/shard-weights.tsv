@@ -222,3 +222,7 @@ unit/test-wave1-perf-cache-cost.sh	5
 unit/test-runtime-phase4.test.mjs	5
 unit/test-wave2-council-mcp-band.test.mjs	5
 unit/test-wave2-council-review-perf.sh	5
+unit/test-wave3-map-bench-prgate.test.mjs	5
+unit/test-wave3-consensus.sh	5
+unit/test-wave3-surface-setup.test.mjs	5
+unit/test-wave3-brand-install-docs.test.mjs	5

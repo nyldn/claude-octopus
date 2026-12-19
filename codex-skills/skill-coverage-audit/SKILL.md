@@ -1,6 +1,8 @@
 ---
 name: skill-coverage-audit
 description: "Trace codepaths in diffs, map against tests, auto-generate missing coverage — use before shipping PRs"
+metadata:
+  short-description: "Find changed code paths that lack meaningful tests"
 disable-model-invocation: true
 ---
 

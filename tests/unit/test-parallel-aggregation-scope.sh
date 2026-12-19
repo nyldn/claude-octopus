@@ -1294,7 +1294,9 @@ import tempfile
 root = Path(sys.argv[1])
 checks = 0
 for tree in ('.claude/skills', 'skills', 'codex-skills'):
-    text = (root / tree / 'flow-parallel/SKILL.md').read_text()
+    skill_dir = root / tree / 'flow-parallel'
+    ref_file = skill_dir / 'references/reference.md'
+    text = (ref_file if ref_file.is_file() else skill_dir / 'SKILL.md').read_text()
     section = text.split('### STEP 7: Aggregate & Present', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
     for mode in ('fresh', 'stale', 'missing-exit', 'invalid-json', 'wrong-type', 'missing-wbs',

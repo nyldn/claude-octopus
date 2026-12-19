@@ -53,6 +53,35 @@ export function validateRoot(candidate, host, platform = process.platform) {
   return pass;
 }
 
+const KNOWN_PLATFORMS = new Set(['win32', 'darwin', 'linux', 'freebsd', 'openbsd', 'sunos', 'aix', 'cygwin', 'android']);
+
+/**
+ * Validate a plugin root and return a structured result while preserving the
+ * string return contract of `validateRoot()` for existing callers.
+ * Accepts either `validateRootResult(root, platform)` or
+ * `validateRootResult(root, host, platform)`.
+ *
+ * @param {string} candidate
+ * @param {string} [hostOrPlatform]
+ * @param {string} [platform]
+ * @returns {{ ok: boolean, status: 'pass' | 'fail', detail: string }}
+ */
+export function validateRootResult(candidate, hostOrPlatform = 'claude', platform = process.platform) {
+  let host = hostOrPlatform || 'claude';
+  let resolvedPlatform = platform;
+  if (arguments.length === 2 && typeof hostOrPlatform === 'string' && KNOWN_PLATFORMS.has(hostOrPlatform)) {
+    host = 'claude';
+    resolvedPlatform = hostOrPlatform;
+  }
+  const detail = validateRoot(candidate, host, resolvedPlatform);
+  const ok = detail === pass;
+  return {
+    ok,
+    status: ok ? 'pass' : 'fail',
+    detail,
+  };
+}
+
 const shimScripts = ['scripts/orchestrate.sh','scripts/install-deps.sh','scripts/helpers/check-providers.sh',
   'scripts/helpers/workflow-result.sh','scripts/scheduler/octopus-scheduler.sh','scripts/state-manager.sh',
   'scripts/octo-state.sh','scripts/agent-registry.sh','scripts/reactions.sh','scripts/migrate-todos.sh',

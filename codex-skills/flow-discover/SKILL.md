@@ -1,6 +1,8 @@
 ---
 name: flow-discover
 description: "Multi-AI research using available external providers (Double Diamond Discover phase)"
+metadata:
+  short-description: "Multi-AI research using available external providers (Double Diamond Discover phase)"
 disable-model-invocation: true
 ---
 

@@ -33,7 +33,7 @@ When this command is executed:
 ```bash
 /octo-km         # Switch to Knowledge Work mode (default action)
 /octo-km on      # Switch to Knowledge Work mode (explicit)
-/octo-km off     # Switch to Dev Work mode (same as /octo-dev)
+/octo-km off     # Switch to Dev Work mode
 ```
 
 ## Two Work Modes
@@ -50,7 +50,7 @@ Both modes use the same configured AI providers, just optimized with different p
 
 ## Quick Switch
 
-- `/octo-dev` - Switch to Dev Work mode 🔧
-- `/octo-km` - Switch to Knowledge Work mode 🎓
+- `/octo-km off` - Switch to Dev Work mode 🔧
+- `/octo-km on` - Switch to Knowledge Work mode 🎓
 
 Your mode choice persists across sessions.

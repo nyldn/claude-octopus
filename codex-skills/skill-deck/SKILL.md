@@ -1,6 +1,8 @@
 ---
 name: skill-deck
 description: "Generate slide deck presentations from briefs — use when you need slides, pitch decks, or visual summaries"
+metadata:
+  short-description: "Turn a brief and supporting evidence into a slide deck"
 disable-model-invocation: true
 ---
 

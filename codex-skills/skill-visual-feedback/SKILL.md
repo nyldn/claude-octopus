@@ -1,6 +1,8 @@
 ---
 name: skill-visual-feedback
 description: "Process screenshot-based UI/UX feedback to fix visual issues — use when users share screenshots of bugs"
+metadata:
+  short-description: "Turn visual feedback into specific UI changes and checks"
 disable-model-invocation: true
 ---
 

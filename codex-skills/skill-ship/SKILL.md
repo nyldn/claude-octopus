@@ -1,6 +1,8 @@
 ---
 name: skill-ship
 description: "Package and finalize completed work for delivery — use when a feature is done and ready to ship"
+metadata:
+  short-description: "Finalize validated work, delivery records, and checkpoints"
 disable-model-invocation: true
 ---
 

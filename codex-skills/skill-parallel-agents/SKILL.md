@@ -1,6 +1,8 @@
 ---
 name: skill-parallel-agents
 description: "Decompose large tasks across parallel agents — use for migrations, multi-file refactors, or batch work"
+metadata:
+  short-description: "Coordinate multiple providers for a compound task"
 disable-model-invocation: true
 ---
 

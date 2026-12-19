@@ -1,0 +1,44 @@
+{
+  "$schema": "https://agentplugins.dev/schemas/plugin-v1.0.0.json",
+  "schema_version": "1.0.0",
+  "name": "octo",
+  "package": "@nyldn/octopus",
+  "version": "11.37.0",
+  "description": "Lean hook-free Claude Octopus starter manifest exposing the 10 core multi-model workflows with zero shell hooks.",
+  "author": {
+    "name": "nyldn",
+    "url": "https://github.com/nyldn"
+  },
+  "license": "MIT",
+  "repository": "https://github.com/nyldn/claude-octopus",
+  "homepage": "https://github.com/nyldn/claude-octopus",
+  "profile": "starter-hook-free",
+  "invocation": "explicit-only",
+  "hooks": {},
+  "commands": [
+    "./commands/setup.md",
+    "./commands/embrace.md",
+    "./commands/review.md",
+    "./commands/council.md",
+    "./commands/debate.md",
+    "./commands/research.md",
+    "./commands/security.md",
+    "./commands/debug.md",
+    "./commands/tdd.md",
+    "./commands/auto.md"
+  ],
+  "skills": [
+    "./skills/sys-configure",
+    "./skills/flow-discover",
+    "./skills/flow-define",
+    "./skills/flow-develop",
+    "./skills/flow-deliver",
+    "./skills/skill-code-review",
+    "./skills/skill-council",
+    "./skills/skill-debate",
+    "./skills/octopus-research",
+    "./skills/octopus-security-audit",
+    "./skills/skill-debug",
+    "./skills/skill-tdd"
+  ]
+}
