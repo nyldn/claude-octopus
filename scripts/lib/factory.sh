@@ -723,7 +723,7 @@ Implement the specification above. Ensure all visible test scenarios pass."
     echo ""
     echo -e "${YELLOW}[6/7]${NC} Scoring satisfaction..."
     local score_result
-    score_result=$(score_satisfaction --include-scorecard "$run_dir" "$satisfaction_target" "$holdout_score" "$spec_content") || {
+    score_result=$(score_satisfaction --include-scorecard "$run_dir" "$satisfaction_target" "$holdout_score" "$spec_content" "$initial_session") || {
         local scoring_status=$?
         unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
         return "$scoring_status"
@@ -780,6 +780,11 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
         local prior_holdout="$run_dir/holdout-results-before-retry-$retry_count.md"
         if ! _factory_publish_holdout_reply "$prior_holdout" "$evaluated_reply" --exclusive; then
             log ERROR "Could not archive the previous holdout results in $run_dir"
+            unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
+            return 1
+        fi
+        if [[ ! -f "$visible_path" ]] || ! cmp -s -- "$visible_path" <(printf '%s' "$visible_snapshot"); then
+            log ERROR "Cannot retry Factory with missing or changed saved visible scenarios: $visible_path"
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return 1
         fi
@@ -861,7 +866,7 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
             return "$holdout_status"
         }
         holdout_score="${holdout_evaluation%%$'\n'*}"
-        score_result=$(score_satisfaction --include-scorecard "$run_dir" "$satisfaction_target" "$holdout_score" "$spec_content") || {
+        score_result=$(score_satisfaction --include-scorecard "$run_dir" "$satisfaction_target" "$holdout_score" "$spec_content" "$initial_session") || {
             local scoring_status=$?
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return "$scoring_status"

@@ -1606,6 +1606,7 @@ done
 
 for production_case in dual-provider long-holdout score-only-multi-holdout oversize failed-primary failed-supplement failed-both failed-all whitespace-all scoring-failed scoring-empty scoring-whitespace scoring-malformed scoring-range scoring-negative scoring-duplicate scoring-bare-behavior scoring-bare-constraint scoring-bare-quality scoring-retry-malformed scoring-asterisk scoring-markdown scoring-fallback holdout-retry-failed holdout-retry-success holdout-retry-missing holdout-retry-blank holdout-retry-nonfile holdout-retry-replaced holdout-retry-extra-newline holdout-retry-archive-exists holdout-retry-archive-publish-fails holdout-retry-archive-late-file holdout-retry-archive-late-directory holdout-retry-archive-source-changed \
                        holdout-retry-archive-scenarios-replaced holdout-retry-archive-scenarios-removed \
+                       holdout-retry-archive-visible-replaced holdout-retry-archive-visible-removed \
                        holdout-retry-archive-score-replaced holdout-retry-archive-score-removed \
                        holdout-retry-archive-quality-removed holdout-retry-archive-quality-replaced \
                        holdout-retry-archive-spec-replaced holdout-retry-archive-spec-removed \
@@ -1643,6 +1644,10 @@ for production_case in dual-provider long-holdout score-only-multi-holdout overs
                     printf '%s\n' 'Updated during archive publication' > "${1%/*}/scenarios-holdout.md" ;;
                 holdout-retry-archive-scenarios-removed)
                     rm -- "${1%/*}/scenarios-holdout.md" ;;
+                holdout-retry-archive-visible-replaced)
+                    printf '%s\n' 'Updated during archive publication' > "${1%/*}/scenarios-visible.md" ;;
+                holdout-retry-archive-visible-removed)
+                    rm -- "${1%/*}/scenarios-visible.md" ;;
                 holdout-retry-archive-spec-replaced)
                     printf '%s\n' 'Updated during archive publication' > "${1%/*}/spec.md" ;;
                 holdout-retry-archive-spec-removed)
@@ -1816,7 +1821,10 @@ PYGENERATE
             fi
             exit $?
         fi
-        if [[ "$production_case" == holdout-retry-archive-scenarios-* ]]; then
+        if [[ "$production_case" == holdout-retry-archive-scenarios-* ||
+              "$production_case" == holdout-retry-archive-visible-* ]]; then
+            scenario_partition=holdout
+            [[ "$production_case" != holdout-retry-archive-visible-* ]] || scenario_partition=visible
             run_dirs=(.octo/factory/factory-*)
             run_dir=${run_dirs[0]}
             if [[ "$rc" != 1 || $(wc -l < implementation-calls) -ne 1 ||
@@ -1825,14 +1833,14 @@ PYGENERATE
                     "$(wc -l < implementation-calls)" "$rc" >&2
                 exit 1
             fi
-            grep -Fq 'Cannot retry Factory with missing or changed saved holdout scenarios' output &&
+            grep -Fq "Cannot retry Factory with missing or changed saved $scenario_partition scenarios" output &&
                 cmp -s "$run_dir/holdout-results.md" first-holdout-reply &&
                 cmp -s "$run_dir/holdout-results-before-retry-1.md" first-holdout-reply &&
                 jq -e '.verdict == "FAIL"' "$run_dir/satisfaction-scores.json" >/dev/null || exit 1
-            if [[ "$production_case" == holdout-retry-archive-scenarios-replaced ]]; then
-                cmp -s "$run_dir/scenarios-holdout.md" <(printf '%s\n' 'Updated during archive publication')
+            if [[ "$production_case" == *-replaced ]]; then
+                cmp -s "$run_dir/scenarios-$scenario_partition.md" <(printf '%s\n' 'Updated during archive publication')
             else
-                [[ ! -e "$run_dir/scenarios-holdout.md" ]]
+                [[ ! -e "$run_dir/scenarios-$scenario_partition.md" ]]
             fi
             exit $?
         fi
@@ -2237,6 +2245,85 @@ for lost_spec in missing empty missing-on-retry missing-before-retry blank-befor
                 exit 1
             }
     ); then test_pass; else test_fail "Factory tried to score satisfaction despite saved spec state: $lost_spec"; fi
+done
+
+for scoring_case in initial:removed retry:replaced publication:removed publication:replaced; do
+    test_case "Factory stops satisfaction scoring when its session changes ($scoring_case)"
+    if (
+        case_dir="$TEST_TMP_DIR/satisfaction-session-${scoring_case/:/-}"
+        mkdir -p "$case_dir" && cd "$case_dir" || exit 1
+        printf '## Purpose\nCheck satisfaction evidence.\n## Behaviors\nPreserve the session.\n' > spec.md
+        _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
+        OCTOPUS_FACTORY_SATISFACTION_TARGET=0.90
+        display_workflow_cost_estimate() { return 0; }
+        score_nlspec_quality() { stub_passing_nqs "$@"; }
+        generate_factory_scenarios() {
+            printf '### Scenario 1: first\nGiven first input\n### Scenario 2: second\nGiven second input\n' |
+                tee "$2/scenarios-all.md"
+        }
+        embrace_full_workflow() {
+            if [[ "$1" == '## Factory Mode: Remediation Pass'* ]]; then
+                touch remediation
+            fi
+        }
+        awk() {
+            if [[ "$scoring_case" == publication:* && "${2:-}" == behavior=* ]]; then
+                local run_dirs=(.octo/factory/*)
+                if [[ "$scoring_case" == publication:removed ]]; then
+                    rm -- "${run_dirs[0]}/session.json" || return 42
+                else
+                    printf '{"status":"completed"}\n' > replacement.json || return 42
+                    cp -- replacement.json "${run_dirs[0]}/session.json" || return 42
+                fi
+            fi
+            command awk "$@"
+        }
+        run_agent_sync() {
+            case "$4" in
+                qa-reviewer) printf 'Score: 1\n' ;;
+                evaluator)
+                    local attempt=initial run_dirs=(.octo/factory/*)
+                    [[ ! -e remediation ]] || attempt=retry
+                    printf '%s:%s\n' "$attempt" "$1" >> events
+                    if [[ "$scoring_case:$attempt:$1" == initial:removed:initial:claude-sonnet ]]; then
+                        rm -- "${run_dirs[0]}/session.json" || exit 42
+                        return 1
+                    fi
+                    if [[ "$scoring_case:$attempt" == retry:replaced:retry ]]; then
+                        printf '{"status":"completed"}\n' > replacement.json || exit 42
+                        cp -- replacement.json "${run_dirs[0]}/session.json" || exit 42
+                    fi
+                    printf 'behavior_coverage: 0\nconstraint_adherence: 0\nquality: 0\n'
+                    ;;
+                *) return 42 ;;
+            esac
+        }
+        rc=0
+        factory_run spec.md 0.20 1 false > output 2>&1 || rc=$?
+        run_dirs=(.octo/factory/*)
+        expected=initial:claude-sonnet
+        if [[ "$scoring_case" == retry:* ]]; then
+            expected+=$'\nretry:claude-sonnet'
+            [[ -s "${run_dirs[0]}/holdout-results-before-retry-1.md" ]] || exit 1
+        fi
+        if [[ "$scoring_case" == *:replaced ]]; then
+            cmp -s -- replacement.json "${run_dirs[0]}/session.json" || exit 1
+        else
+            [[ ! -e "${run_dirs[0]}/session.json" ]] || exit 1
+        fi
+        if [[ "$rc" != 1 || "$(<events)" != "$expected" || -e "${run_dirs[0]}/satisfaction-scores.json" ||
+              -e "${run_dirs[0]}/factory-report.md" ||
+              -n ${OCTOPUS_FACTORY_MODE+x} || -n ${OCTOPUS_SKIP_PHASE_COST_PROMPT+x} ]]; then
+            cat events output >&2
+            exit 1
+        fi
+        if [[ "$scoring_case" == publication:* ]]; then
+            [[ -s "${run_dirs[0]}/holdout-results.md" && ! -e remediation ]] &&
+                grep -Fq 'Factory initialized session changed before satisfaction scorecard publication' output
+        else
+            grep -Fq 'Factory initialized session changed during satisfaction scoring' output
+        fi
+    ); then test_pass; else test_fail "Factory continued satisfaction scoring after its session changed"; fi
 done
 
 for absent_score in missing empty; do
