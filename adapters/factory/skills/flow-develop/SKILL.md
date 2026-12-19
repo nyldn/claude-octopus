@@ -224,6 +224,7 @@ Provider Availability:
 
 💰 Estimated Cost: 0.02-0.10 USD
 ⏱️  Estimated Time: 3-7 minutes
+📋 Session: ${CLAUDE_SESSION_ID}
 ```
 
 **For Knowledge Context:**
@@ -239,6 +240,7 @@ Provider Availability:
 
 💰 Estimated Cost: 0.02-0.10 USD
 ⏱️  Estimated Time: 3-7 minutes
+📋 Session: ${CLAUDE_SESSION_ID}
 ```
 
 **DO NOT PROCEED TO STEP 3 until banner displayed.** The banner shows users which providers will run and what costs they'll incur — starting API calls without this visibility violates cost transparency.
@@ -402,6 +404,8 @@ Read the synthesis file and present:
 *Full implementation plan: $SYNTHESIS_FILE*
 ```
 
+
+**Agent Teams continuation (CC v2.1.77+):** When `orchestrate.sh` emits `AGENT_TEAMS_RESUME:${agent_id}:${task_id}:${role}:${phase}`, resume the existing agent with `SendMessage({to: "${agent_id}", message: "<iteration prompt>"})` (never `Agent(resume: ...)`), falling back to a new agent if GC'd, and record the agent via `bridge_store_agent_id(task_id, agent_id)`.
 
 ## Reference & Templates
 

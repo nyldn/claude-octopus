@@ -557,6 +557,38 @@ test('runtime/install.mjs --hook-free validates manifest and materializes a genu
   assert.equal(badApply.result, 'blocked');
   assert.equal(badApply.applied, false);
   assert.equal(fs.existsSync(path.join(homeBad, '.claude-octopus')), false, 'invalid --hook-free --apply must not write anything');
+
+  // 4. Real repository --hook-free materialization includes all transitive instruction assets
+  const homeReal = path.join(tmp, 'home-real');
+  fs.mkdirSync(homeReal, {recursive: true});
+  const realStarterDir = path.join(homeReal, '.claude-octopus', 'starter-hook-free');
+  const realEnv = makeIsolatedEnv(homeReal, {
+    OCTOPUS_STABLE_PLUGIN_ROOT: path.join(homeReal, '.claude-octopus', 'plugin'),
+    OCTOPUS_INSTALL_STATE_FILE: path.join(homeReal, '.claude-octopus', 'install-state.json'),
+  });
+  const realRes = runInstall({host: 'claude', hookFree: true, apply: true, env: realEnv, pluginRoot: ROOT});
+  assert.equal(realRes.exitCode, 0, realRes.error || 'expected real ROOT --hook-free --apply to succeed');
+  assert.equal(fs.existsSync(path.join(realStarterDir, 'hooks')), false, 'real starter must NOT contain hooks/');
+  for (const rel of [
+    '.claude/skills/skill-tdd/SKILL.md',
+    '.claude/skills/skill-debug/SKILL.md',
+    '.claude/skills/skill-deep-research/SKILL.md',
+    '.claude/skills/skill-security-framing/SKILL.md',
+    'skills/blocks/debug-feedback-loop.md',
+    'skills/blocks/engineering-method-selection.md',
+    '.claude/skills/skill-doc-sync/SKILL.md',
+    '.claude/skills/skill-ship/SKILL.md',
+    '.claude/skills/skill-finish-branch/SKILL.md',
+    'agents/personas/code-reviewer.md',
+    'agents/personas/security-auditor.md',
+  ]) {
+    assert.ok(
+      fs.statSync(path.join(realStarterDir, rel)).isFile(),
+      `real hook-free starter missing transitive instruction asset: ${rel}`,
+    );
+  }
+  const realReapply = runInstall({host: 'claude', hookFree: true, apply: true, env: realEnv, pluginRoot: ROOT});
+  assert.equal(realReapply.exitCode, 0, realReapply.error || 'expected real ROOT --hook-free re-apply to succeed');
 });
 
 test('runtime/install.mjs pins verified root on receipt despite stale ambient CODEX_PLUGIN_ROOT and uses dynamic Factory selector', (t) => {

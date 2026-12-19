@@ -433,7 +433,31 @@ done
 
 ### Step 6: Final Synthesis & Step 7: Present Results
 
-Write `${DEBATE_DIR}/synthesis.md` covering External Advisor Perspectives, Sonnet's Perspective (when active), Claude (Opus) Perspective, Areas of Agreement/Disagreement, Recommended Path Forward, and Next Steps (in blinded mode, complete Step 5.4 follow-ups before Step 5.3; full template in [`references/reference.md`](references/reference.md)). Present key findings and `${DEBATE_DIR}` in chat. If `--synthesize` (`-s`) is set, write a proposal to `${DEBATE_DIR}/deliverable.md` and ask for approval before applying.
+In blinded mode, complete Step 5.4 quality follow-ups before Step 5.3. Write `${DEBATE_DIR}/synthesis.md`:
+
+```bash
+DEBATE_DIR='[DEBATE_DIR printed by Step 4]'
+QUESTION='[Original question from Step 3]'
+cat > "${DEBATE_DIR}/synthesis.md" <<EOF
+# Final Synthesis: ${QUESTION}
+
+## Summary of Perspectives
+### External Advisor Perspectives
+[Key points from each advisor in ADVISORS]
+### 🟠 Sonnet's Perspective
+[Key points from Sonnet across all rounds]
+### 🐙 Claude (Opus) Perspective
+[Your key points across all rounds]
+
+## Areas of Agreement / Disagreement
+[Convergence and contention]
+
+## Recommended Path Forward & Next Steps
+[Final recommendation and concrete action items]
+EOF
+```
+
+Present key findings and `${DEBATE_DIR}` in chat (full template and export options in [`references/reference.md`](references/reference.md)). If `--synthesize` (`-s`) is set, write a proposal to `${DEBATE_DIR}/deliverable.md` and ask for approval before applying.
 
 ## Quality Gates for Responses & Cost Tracking
 

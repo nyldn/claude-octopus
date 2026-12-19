@@ -113,6 +113,7 @@ Provider Availability:
 
 💰 Estimated Cost: 0.02-0.08 USD
 ⏱️  Estimated Time: 3-7 minutes
+📋 Session: ${CLAUDE_SESSION_ID}
 ```
 
 **For Knowledge Context:**
@@ -128,6 +129,7 @@ Provider Availability:
 
 💰 Estimated Cost: 0.02-0.08 USD
 ⏱️  Estimated Time: 3-7 minutes
+📋 Session: ${CLAUDE_SESSION_ID}
 ```
 
 **DO NOT PROCEED TO STEP 3 until banner displayed.** The banner shows users which providers will run and what costs they'll incur — starting API calls without this visibility violates cost transparency.

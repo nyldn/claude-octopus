@@ -375,6 +375,147 @@ function normalizeStarterAssetRel(rawRef, expectedDir) {
 }
 
 /**
+ * Enqueue `references/*.md` files inside a contained skill directory if present.
+ *
+ * @param {string} realRoot
+ * @param {string} skillDirRel
+ * @param {string[]} queue
+ */
+function enqueueSkillReferenceFiles(realRoot, skillDirRel, queue) {
+  const refsRel = `${skillDirRel}/references`;
+  if (!contained(realRoot, refsRel, 'directory')) return;
+  let entries;
+  try {
+    entries = fs.readdirSync(path.join(realRoot, refsRel)).sort();
+  } catch {
+    return;
+  }
+  for (const name of entries) {
+    if (!name.endsWith('.md')) continue;
+    const fileRel = `${refsRel}/${name}`;
+    if (contained(realRoot, fileRel, 'file')) {
+      queue.push(fileRel);
+    }
+  }
+}
+
+/**
+ * Transitively discover instruction assets referenced by starter commands and
+ * skills (`.claude/skills/<name>/SKILL.md`, `skills/blocks/<file>.md`,
+ * `skills/<name>/SKILL.md`, and `agents/personas/<file>.md`).
+ *
+ * @param {string} realRoot
+ * @param {string[]} commandRels
+ * @param {string[]} manifestSkillRels
+ */
+function discoverStarterTransitiveAssets(realRoot, commandRels, manifestSkillRels) {
+  const allSkillRels = new Set(manifestSkillRels);
+  /** @type {Set<string>} */
+  const claudeSkillRels = new Set();
+  let needsSkillsBlocks = false;
+  let needsAgentsDir = false;
+  /** @type {string[]} */
+  const errors = [];
+  const seenErrors = new Set();
+
+  /** @param {string} msg */
+  const addError = (msg) => {
+    if (!seenErrors.has(msg)) {
+      seenErrors.add(msg);
+      errors.push(msg);
+    }
+  };
+
+  /** @type {string[]} */
+  const queue = [...commandRels];
+  for (const skillRel of manifestSkillRels) {
+    queue.push(`${skillRel}/SKILL.md`);
+    enqueueSkillReferenceFiles(realRoot, skillRel, queue);
+  }
+
+  const visited = new Set();
+  const CLAUDE_SKILL_RE = /(?:^|[\s`"'(/${}])\.claude\/skills\/([A-Za-z0-9][A-Za-z0-9._-]*)\/SKILL\.md(?=$|[\s`"'),.;:])/g;
+  const SKILL_BLOCK_RE = /(?:^|[\s`"'(/${}])(?<!\.claude\/)skills\/blocks\/([A-Za-z0-9][A-Za-z0-9._-]*\.md)(?=$|[\s`"'),.;:])/g;
+  const SKILL_RE = /(?:^|[\s`"'(/${}])(?<!\.claude\/)skills\/([A-Za-z0-9][A-Za-z0-9._-]*)\/SKILL\.md(?=$|[\s`"'),.;:])/g;
+  const PERSONA_RE = /(?:^|[\s`"'(/${}])agents\/personas\/([A-Za-z0-9][A-Za-z0-9._-]*\.md)(?=$|[\s`"'),.;:])/g;
+
+  while (queue.length > 0) {
+    const fileRel = /** @type {string} */ (queue.shift());
+    if (visited.has(fileRel)) continue;
+    visited.add(fileRel);
+
+    let text = '';
+    try {
+      text = fs.readFileSync(path.join(realRoot, fileRel), 'utf8');
+    } catch {
+      continue;
+    }
+
+    for (const match of text.matchAll(CLAUDE_SKILL_RE)) {
+      const name = match[1];
+      if (!name || name === '.' || name === '..') continue;
+      const dirRel = `.claude/skills/${name}`;
+      const skillFileRel = `${dirRel}/SKILL.md`;
+      if (!contained(realRoot, dirRel, 'directory') || !contained(realRoot, skillFileRel, 'file')) {
+        addError(`Missing or uncontained transitive Claude skill referenced by ${fileRel}: ${skillFileRel}`);
+        continue;
+      }
+      if (!claudeSkillRels.has(dirRel)) {
+        claudeSkillRels.add(dirRel);
+        queue.push(skillFileRel);
+        enqueueSkillReferenceFiles(realRoot, dirRel, queue);
+      }
+    }
+
+    for (const match of text.matchAll(SKILL_BLOCK_RE)) {
+      const blockFile = match[1];
+      if (!blockFile || blockFile === '.' || blockFile === '..') continue;
+      needsSkillsBlocks = true;
+      const blockRel = `skills/blocks/${blockFile}`;
+      if (!contained(realRoot, 'skills/blocks', 'directory') || !contained(realRoot, blockRel, 'file')) {
+        addError(`Missing or uncontained transitive skill block referenced by ${fileRel}: ${blockRel}`);
+        continue;
+      }
+      queue.push(blockRel);
+    }
+
+    for (const match of text.matchAll(SKILL_RE)) {
+      const name = match[1];
+      if (!name || name === 'blocks' || name === '.' || name === '..') continue;
+      const dirRel = `skills/${name}`;
+      const skillFileRel = `${dirRel}/SKILL.md`;
+      if (!contained(realRoot, dirRel, 'directory') || !contained(realRoot, skillFileRel, 'file')) {
+        addError(`Missing or uncontained transitive skill referenced by ${fileRel}: ${skillFileRel}`);
+        continue;
+      }
+      if (!allSkillRels.has(dirRel)) {
+        allSkillRels.add(dirRel);
+        queue.push(skillFileRel);
+        enqueueSkillReferenceFiles(realRoot, dirRel, queue);
+      }
+    }
+
+    for (const match of text.matchAll(PERSONA_RE)) {
+      const personaFile = match[1];
+      if (!personaFile || personaFile === '.' || personaFile === '..') continue;
+      needsAgentsDir = true;
+      const personaRel = `agents/personas/${personaFile}`;
+      if (!contained(realRoot, 'agents', 'directory') || !contained(realRoot, personaRel, 'file')) {
+        addError(`Missing or uncontained transitive agent persona referenced by ${fileRel}: ${personaRel}`);
+      }
+    }
+  }
+
+  return {
+    skillRels: [...allSkillRels],
+    claudeSkillRels: [...claudeSkillRels],
+    needsSkillsBlocks,
+    needsAgentsDir,
+    errors,
+  };
+}
+
+/**
  * Prevalidate all source assets required to materialize the hook-free starter
  * directory before creating any staging directory or mutating disk state.
  *
@@ -387,13 +528,21 @@ function validateStarterSources(realRoot, manifestInfo) {
   /** @type {string[]} */
   const commandRels = [];
   /** @type {string[]} */
-  const skillRels = [];
+  const manifestSkillRels = [];
   const seenCommands = new Set();
   const seenSkills = new Set();
 
   if (!manifestInfo.valid) {
     errors.push(`${STARTER_HOOK_FREE_MANIFEST_REL} is missing or invalid (must be valid JSON with "hooks": {}, non-empty "commands", and non-empty "skills")`);
-    return {ok: false, errors, commandRels, skillRels};
+    return {
+      ok: false,
+      errors,
+      commandRels,
+      skillRels: manifestSkillRels,
+      claudeSkillRels: /** @type {string[]} */ ([]),
+      needsSkillsBlocks: false,
+      needsAgentsDir: false,
+    };
   }
 
   for (const rawCmd of manifestInfo.commands) {
@@ -424,7 +573,7 @@ function validateStarterSources(realRoot, manifestInfo) {
     }
     if (!seenSkills.has(rel)) {
       seenSkills.add(rel);
-      skillRels.push(rel);
+      manifestSkillRels.push(rel);
     }
   }
 
@@ -434,11 +583,17 @@ function validateStarterSources(realRoot, manifestInfo) {
     }
   }
 
+  const transitive = discoverStarterTransitiveAssets(realRoot, commandRels, manifestSkillRels);
+  errors.push(...transitive.errors);
+
   return {
-    ok: errors.length === 0 && commandRels.length > 0 && skillRels.length > 0,
+    ok: errors.length === 0 && commandRels.length > 0 && manifestSkillRels.length > 0,
     errors,
     commandRels,
-    skillRels,
+    skillRels: transitive.skillRels,
+    claudeSkillRels: transitive.claudeSkillRels,
+    needsSkillsBlocks: transitive.needsSkillsBlocks,
+    needsAgentsDir: transitive.needsAgentsDir,
   };
 }
 
@@ -447,11 +602,10 @@ function validateStarterSources(realRoot, manifestInfo) {
  * before writing anything to disk.
  *
  * @param {string} starterDir
- * @param {string[]} commandRels
- * @param {string[]} skillRels
+ * @param {ReturnType<typeof validateStarterSources>} sourceCheck
  * @param {string} platform
  */
-function checkStarterDestinationConflicts(starterDir, commandRels, skillRels, platform) {
+function checkStarterDestinationConflicts(starterDir, sourceCheck, platform) {
   /** @type {string[]} */
   const errors = [];
   const starterStat = fs.lstatSync(starterDir, {throwIfNoEntry: false});
@@ -466,9 +620,19 @@ function checkStarterDestinationConflicts(starterDir, commandRels, skillRels, pl
     errors.push(`Refusing to materialize hook-free starter: unexpected hooks entry exists at ${hooksEntry}`);
   }
 
-  const allowedTopLevel = new Set(['.claude-plugin', 'commands', 'skills', ...STARTER_SUPPORT_DIRS]);
-  const allowedCommandNames = new Set(commandRels.map(rel => path.posix.basename(rel)));
-  const allowedSkillNames = new Set(skillRels.map(rel => path.posix.basename(rel)));
+  const supportDirs = sourceCheck.needsAgentsDir
+    ? [...STARTER_SUPPORT_DIRS, 'agents']
+    : [...STARTER_SUPPORT_DIRS];
+  const allowedTopLevel = new Set(['.claude-plugin', 'commands', 'skills', ...supportDirs]);
+  if (sourceCheck.claudeSkillRels.length > 0) {
+    allowedTopLevel.add('.claude');
+  }
+  const allowedCommandNames = new Set(sourceCheck.commandRels.map(rel => path.posix.basename(rel)));
+  const allowedSkillNames = new Set(sourceCheck.skillRels.map(rel => path.posix.basename(rel)));
+  if (sourceCheck.needsSkillsBlocks) {
+    allowedSkillNames.add('blocks');
+  }
+  const allowedClaudeSkillNames = new Set(sourceCheck.claudeSkillRels.map(rel => path.posix.basename(rel)));
 
   for (const name of fs.readdirSync(starterDir)) {
     if (name === 'hooks') continue;
@@ -490,7 +654,27 @@ function checkStarterDestinationConflicts(starterDir, commandRels, skillRels, pl
           errors.push(`Refusing to overwrite unexpected entry at ${metaPath}`);
         }
       }
-    } else if (STARTER_SUPPORT_DIRS.includes(name)) {
+    } else if (name === '.claude') {
+      if (!stat.isDirectory()) {
+        errors.push(`Refusing to overwrite non-directory entry at ${entryPath}`);
+        continue;
+      }
+      for (const claudeChild of fs.readdirSync(entryPath)) {
+        const claudeChildPath = path.join(entryPath, claudeChild);
+        const claudeChildStat = fs.lstatSync(claudeChildPath);
+        if (claudeChild !== 'skills' || !claudeChildStat.isDirectory()) {
+          errors.push(`Refusing to overwrite unexpected entry at ${claudeChildPath}`);
+          continue;
+        }
+        for (const skillName of fs.readdirSync(claudeChildPath)) {
+          const skillPath = path.join(claudeChildPath, skillName);
+          const skillStat = fs.lstatSync(skillPath);
+          if (!skillStat.isSymbolicLink() || !allowedClaudeSkillNames.has(skillName)) {
+            errors.push(`Refusing to overwrite unowned entry at ${skillPath}`);
+          }
+        }
+      }
+    } else if (supportDirs.includes(name)) {
       if (!stat.isSymbolicLink()) {
         errors.push(`Refusing to overwrite non-symlink entry at ${entryPath}`);
       }
@@ -593,7 +777,7 @@ function materializeHookFreeStarter(pluginRoot, starterDir, platform, cleanupPat
     throw Error(`Cannot materialize hook-free starter: ${sourceCheck.errors.join('; ')}`);
   }
 
-  const destCheck = checkStarterDestinationConflicts(starterDir, sourceCheck.commandRels, sourceCheck.skillRels, platform);
+  const destCheck = checkStarterDestinationConflicts(starterDir, sourceCheck, platform);
   if (!destCheck.ok) {
     throw Error(destCheck.errors.join('; '));
   }
@@ -633,8 +817,26 @@ function materializeHookFreeStarter(pluginRoot, starterDir, platform, cleanupPat
       if (!realSrc) throw Error(`Starter skill directory disappeared during staging: ${skillRel}`);
       linkDirectory(realSrc, path.join(stagedSkillsDir, path.posix.basename(skillRel)), platform);
     }
+    if (sourceCheck.needsSkillsBlocks) {
+      const realBlocksSrc = canonicalRealpath(path.join(realRoot, 'skills', 'blocks'));
+      if (!realBlocksSrc) throw Error('Starter skill blocks directory disappeared during staging: skills/blocks');
+      linkDirectory(realBlocksSrc, path.join(stagedSkillsDir, 'blocks'), platform);
+    }
 
-    for (const dirName of STARTER_SUPPORT_DIRS) {
+    if (sourceCheck.claudeSkillRels.length > 0) {
+      const stagedClaudeSkillsDir = path.join(stagingDir, '.claude', 'skills');
+      fs.mkdirSync(stagedClaudeSkillsDir, {recursive: true});
+      for (const claudeSkillRel of sourceCheck.claudeSkillRels) {
+        const realSrc = canonicalRealpath(path.join(realRoot, claudeSkillRel));
+        if (!realSrc) throw Error(`Starter Claude skill directory disappeared during staging: ${claudeSkillRel}`);
+        linkDirectory(realSrc, path.join(stagedClaudeSkillsDir, path.posix.basename(claudeSkillRel)), platform);
+      }
+    }
+
+    const supportDirs = sourceCheck.needsAgentsDir
+      ? [...STARTER_SUPPORT_DIRS, 'agents']
+      : [...STARTER_SUPPORT_DIRS];
+    for (const dirName of supportDirs) {
       const realSrc = canonicalRealpath(path.join(realRoot, dirName));
       if (!realSrc) throw Error(`Starter support directory disappeared during staging: ${dirName}`);
       linkDirectory(realSrc, path.join(stagingDir, dirName), platform);
@@ -659,9 +861,10 @@ function materializeHookFreeStarter(pluginRoot, starterDir, platform, cleanupPat
         throw Error(`Staged starter command is not readable: ${cmdRel}`);
       }
     }
+    const expectedSkillsCount = sourceCheck.skillRels.length + (sourceCheck.needsSkillsBlocks ? 1 : 0);
     const stagedSkillEntries = fs.readdirSync(stagedSkillsDir);
-    if (stagedSkillEntries.length !== sourceCheck.skillRels.length) {
-      throw Error(`Staged skills/ count mismatch: expected ${sourceCheck.skillRels.length}, found ${stagedSkillEntries.length}`);
+    if (stagedSkillEntries.length !== expectedSkillsCount) {
+      throw Error(`Staged skills/ count mismatch: expected ${expectedSkillsCount}, found ${stagedSkillEntries.length}`);
     }
     for (const skillRel of sourceCheck.skillRels) {
       const skillName = path.posix.basename(skillRel);
@@ -669,14 +872,32 @@ function materializeHookFreeStarter(pluginRoot, starterDir, platform, cleanupPat
         throw Error(`Staged starter skill is missing SKILL.md: ${skillRel}`);
       }
     }
-    for (const dirName of STARTER_SUPPORT_DIRS) {
+    if (sourceCheck.needsSkillsBlocks) {
+      if (canonicalRealpath(path.join(stagedSkillsDir, 'blocks')) !== canonicalRealpath(path.join(realRoot, 'skills', 'blocks'))) {
+        throw Error('Staged starter skills/blocks does not resolve to source');
+      }
+    }
+    if (sourceCheck.claudeSkillRels.length > 0) {
+      const stagedClaudeSkillsDir = path.join(stagingDir, '.claude', 'skills');
+      const stagedClaudeEntries = fs.readdirSync(stagedClaudeSkillsDir);
+      if (stagedClaudeEntries.length !== sourceCheck.claudeSkillRels.length) {
+        throw Error(`Staged .claude/skills/ count mismatch: expected ${sourceCheck.claudeSkillRels.length}, found ${stagedClaudeEntries.length}`);
+      }
+      for (const claudeSkillRel of sourceCheck.claudeSkillRels) {
+        const skillName = path.posix.basename(claudeSkillRel);
+        if (!fs.statSync(path.join(stagedClaudeSkillsDir, skillName, 'SKILL.md')).isFile()) {
+          throw Error(`Staged starter Claude skill is missing SKILL.md: ${claudeSkillRel}`);
+        }
+      }
+    }
+    for (const dirName of supportDirs) {
       if (canonicalRealpath(path.join(stagingDir, dirName)) !== canonicalRealpath(path.join(realRoot, dirName))) {
         throw Error(`Staged starter support directory does not resolve to source: ${dirName}`);
       }
     }
 
     // Re-check destination conflicts right before swapping.
-    const finalDestCheck = checkStarterDestinationConflicts(targetStarterDir, sourceCheck.commandRels, sourceCheck.skillRels, platform);
+    const finalDestCheck = checkStarterDestinationConflicts(targetStarterDir, sourceCheck, platform);
     if (!finalDestCheck.ok) {
       throw Error(finalDestCheck.errors.join('; '));
     }
@@ -918,7 +1139,7 @@ export function runInstall(options = {}) {
     ? validateStarterSources(pluginRoot, starterManifest)
     : null;
   const starterDestCheck = hookFree && starterSourceCheck?.ok
-    ? checkStarterDestinationConflicts(starterDir, starterSourceCheck.commandRels, starterSourceCheck.skillRels, platform)
+    ? checkStarterDestinationConflicts(starterDir, starterSourceCheck, platform)
     : null;
   const ephemeralRoot = isEphemeralNpxRoot(pluginRoot, env, platform);
   if (ephemeralRoot && mode === 'dry-run') {

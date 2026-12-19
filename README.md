@@ -42,7 +42,7 @@ You need **zero** external providers to start — Claude is built in, and each a
 
 - **Dormant by default:** Every command and skill uses explicit manual invocation (`/octo:*`). Ordinary prompts never auto-dispatch paid providers unless you opt in to natural language routing (`OCTOPUS_AUTO_ROUTER_MODE=suggest|invoke`) or call `/octo:auto`.
 - **Visual Indicators & transparency:** Launches show a 🐙 banner and provider markers (🔴 🧭 🟣 🔵) so you always know which models ran. Flags like `--dry-run`, `--verbose`, and `--quality` keep runs auditable.
-- **Native Windows (Node 20+) & POSIX:** Linux, macOS, and native Windows (`bin/octopus.cmd`, Node 20+ `runtime/hooks/guard.mjs`) run natively. Verify installation health anytime with `octopus doctor`, `octopus cache-check --json`, or `octopus repair --dry-run`.
+- **Native Windows (Node 20+) & POSIX:** Linux, macOS, and native Windows (`bin/octopus.cmd`, Node 20+ `runtime/hooks/guard.mjs`) run natively — see [Using Claude Code from Windows](#using-claude-code-from-windows) for WSL setup and generated wrappers for Octopus script entry points. Verify installation health anytime with `octopus doctor`, `octopus cache-check --json`, or `octopus repair --dry-run`.
 - **Lean hook-free starter:** Need zero shell hooks for security-conscious teams or hook-free hosts? Use [`config/starter-hook-free-manifest.json`](config/starter-hook-free-manifest.json) (10 core commands, `"hooks": {}`) or run `octopus install --hook-free --apply` (preview: `npx @nyldn/octopus install --hook-free --dry-run`).
 - **Runtime compatibility:** Claude Code **v2.1.346+** is the minimum supported runtime; the current plugin tracks 185 Claude Code capability flags through **Claude Code v2.1.284**.
 
@@ -156,7 +156,7 @@ Claude Octopus coordinates twelve external provider integrations alongside the b
 |----------|-------------|-------------------|
 | 🔵 Claude (Opus 5.5 / Sonnet 5.5) | Architecture, security reasoning, orchestration, final synthesis | Built into Claude Code (optional `claude-sdk` 1M-context seat) |
 | 🔴 Codex (GPT-6.2 Sol / 6.1 Terra) | Independent implementation, edge-case hunting, adversarial review | `codex login` (ChatGPT sub) or `OPENAI_API_KEY` |
-| 🧭 Antigravity CLI (`agy`) | Google Antigravity cross-family review and research seat | Local `agy` auth (included with access) |
+| 🧭 Antigravity CLI (`agy`) | Google Antigravity cross-family review and research seat | Local `agy` auth (included with existing subscriptions) |
 | 🟢 Copilot · 🟪 Cursor CLI (`agent`) | Zero-extra-cost subscription review, debate, and council seats | Existing Copilot / Cursor subscriptions |
 | 🟣 Perplexity · 🌐 OpenRouter · 🐋 OrcaRouter | Live web/CVE research and 100+ policy-routed model fallbacks | API keys (`PERPLEXITY_API_KEY`, `OPENROUTER_API_KEY`, etc.) |
 | 🟤 Qwen · 🟠 OpenCode · ⚡ Grok · 🌙 Kimi Code · ⚫ Ollama | Alternate frontier coding seats plus free offline local LLMs | API key / local auth; Ollama runs free locally |
@@ -199,7 +199,17 @@ Octopus aligns with the **Agent Plugins v1.0.0** open `plugin.json` specificatio
 
 </details>
 
-**Trust & Uninstall:** `claude plugin uninstall octo` removes the plugin and its hooks but **does not delete** retained local artifacts in `~/.claude-octopus/results/`, `~/.claude-octopus/logs/`, `~/.claude-octopus/`, or project state in `.octo/`. See [uninstall and retained-data guidance](docs/TROUBLESHOOTING.md#uninstall-the-plugin-and-keep-local-data).
+**Trust & Uninstall:** `claude plugin uninstall octo` removes the plugin and its hooks but **does not delete** retained local artifacts in `~/.claude-octopus/results/`, `~/.claude-octopus/logs/`, `~/.claude-octopus/`, or project state in `.octo/`. See [uninstall and retained-data guidance](docs/TROUBLESHOOTING.md#uninstall-the-plugin-and-keep-local-data). Optional persistent memory companions such as [agentmemory](https://github.com/rohitg00/agentmemory) can be configured via `OCTOPUS_MEMORY_BACKEND=agentmemory`.
+
+---
+
+## Claude Code Web and Remote Sessions
+
+Remote sessions remain dormant unless explicitly enabled with `OCTOPUS_REMOTE_SESSION=true` alongside your chosen autonomy mode (see [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) for session handoff and `/octo:resume`).
+
+### Using Claude Code from Windows
+
+Node 20+ runtime commands (`octopus doctor`, `octopus map`, `octopus install`, `runtime/hooks/guard.mjs`) run natively on Windows via `bin/octopus.cmd`. Full Bash orchestration workflows (`scripts/orchestrate.sh`) require WSL2 on Windows (`wsl --install`, then install Claude Code and Octopus inside WSL).
 
 ---
 
