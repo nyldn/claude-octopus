@@ -161,15 +161,307 @@ parse_factory_spec() {
     # Extract satisfaction target from spec (format: "Satisfaction Target: 0.90" or similar)
     local satisfaction_target
     satisfaction_target=$(echo "$spec_content" | grep -oi 'satisfaction.*target[: ]*[0-9]*\.[0-9]*' | head -1 | grep -o '[0-9]*\.[0-9]*' || echo "")
-    # Extract complexity class (single nocasematch block for both satisfaction + complexity)
-    local complexity="complex"
-    shopt -s nocasematch
-    if [[ "$spec_content" == *complexity*clear* ]]; then
-        complexity="clear"
-    elif [[ "$spec_content" == *complexity*complicated* ]]; then
-        complexity="complicated"
-    fi
-    shopt -u nocasematch
+    # Prefer the Meta section. Older specs can declare the class above their
+    # first section. Skip commented and fenced examples in either location.
+    local complexity
+    complexity=$(LC_ALL=C awk '
+        function expand_tabs(line,    prefix, tab) {
+            # Markdown indentation uses four-column tab stops. Expand only
+            # this parsing copy so list padding and fences use the same columns.
+            while ((tab = index(line, "\t")) != 0) {
+                prefix = prefix substr(line, 1, tab - 1)
+                prefix = prefix substr("    ", 1, 4 - length(prefix) % 4)
+                line = substr(line, tab + 1)
+            }
+            return prefix line
+        }
+        function fence_marker(line, closing,    marker, tail) {
+            if (!match(line, /^ ? ? ?(```+|~~~+)/)) return ""
+            marker = substr(line, 1, RLENGTH)
+            tail = substr(line, RLENGTH + 1)
+            sub(/^ +/, "", marker)
+            if (closing) return (tail ~ /^[[:blank:]]*$/ ? marker : "")
+            return (marker ~ /^~/ || !index(tail, "`") ? marker : "")
+        }
+        function list_indent(line,    padding_end, marker) {
+            if (!match(line, /^ ? ? ?([-+*]|[0-9]+[.)]) +/)) return 0
+            padding_end = RLENGTH
+            marker = substr(line, 1, padding_end)
+            sub(/ +$/, "", marker)
+            # Five or more spaces start indented code after one padding space.
+            return (padding_end - length(marker) > 4 ? length(marker) + 1 : padding_end)
+        }
+        function thematic_break(line) {
+            return line ~ /^ ? ? ?(- *- *-[- ]*|\* *\* *\*[* ]*|_ *_ *_[_ ]*)[[:blank:]]*$/
+        }
+        function atx_heading(line) {
+            return line ~ /^ ? ? ?##?#?#?#?#?([[:blank:]]|$)/
+        }
+        function opens_preformatted_block(line) {
+            return line ~ /^ ? ? ?<pre([[:blank:]>]|$)/
+        }
+        function has_list_padding(line, padding) {
+            return line ~ /^ *$/ || substr(line, 1, padding) !~ /[^ ]/
+        }
+        function quoted_body(line, inherit,    inherited_depth, next_level, padding, marker_indent) {
+            inherited_depth = inherit ? quote_depth : 0
+            opened_quoted_item = 0
+            quote_depth = 0
+            while (1) {
+                next_level = quote_depth + 1
+                if (next_level <= inherited_depth) {
+                    padding = quote_path[next_level]
+                    if (padding && has_list_padding(line, padding)) {
+                        line = substr(line, padding + 1)
+                        quote_depth++
+                        continue
+                    }
+                    if (!padding && sub(/^ ? ? ?>[[:blank:]]?/, "", line)) {
+                        quote_depth++
+                        continue
+                    }
+                    inherited_depth = 0
+                }
+                if (sub(/^ ? ? ?>[[:blank:]]?/, "", line)) {
+                    quote_path[++quote_depth] = 0
+                    continue
+                }
+                marker_indent = thematic_break(line) ? 0 : list_indent(line)
+                if (!marker_indent) return line
+                opened_quoted_item = 1
+                quote_path[++quote_depth] = marker_indent
+                line = substr(line, marker_indent + 1)
+            }
+        }
+        function quoted_block_body(line,    level, padding) {
+            quote_container_matches = 0
+            for (level = 1; level <= quote_depth; level++) {
+                padding = quote_path[level]
+                if (!padding) {
+                    if (!sub(/^ ? ? ?>[[:blank:]]?/, "", line)) return ""
+                } else {
+                    if (!has_list_padding(line, padding)) return ""
+                    line = substr(line, padding + 1)
+                }
+            }
+            quote_container_matches = 1
+            return line
+        }
+        function ends_quoted_block(line) {
+            if (quote_block == "pre") return index(line, "</pre>") != 0
+            if (quote_block == "comment") return index(line, "-->") != 0
+            return index(fence_marker(line, 1), quote_block) == 1
+        }
+        function continues_paragraph(line) {
+            return (line !~ /^[[:blank:]]*$/ &&
+                    !atx_heading(line) && line !~ /^ ? ? ?(>|<!--)/ &&
+                    !opens_preformatted_block(line) &&
+                    line !~ /^ ? ? ?(=+|-+)[[:blank:]]*$/ && !thematic_break(line) &&
+                    line !~ /^ ? ? ?([-+*]|1[.)])[[:blank:]]+[^[:blank:]]/ &&
+                    fence_marker(line, 0) == "")
+        }
+        function code_span_end(rest, width,    line_number, scanned) {
+            line_number = row
+            while (1) {
+                scanned = 0
+                while (match(rest, /`+/)) {
+                    scanned += RSTART + RLENGTH - 1
+                    if (RLENGTH == width) {
+                        if (line_number == row) return scanned
+                        span_end_row = line_number
+                        span_end_column = scanned + 1
+                        return -1
+                    }
+                    rest = substr(rest, RSTART + RLENGTH)
+                }
+                # Look ahead only within the paragraph. Unmatched runs are
+                # literal and cannot suppress a following comment or field.
+                if (atx_heading(lines[row]) ||
+                    ++line_number > NR || !continues_paragraph(lines[line_number])) return 0
+                rest = lines[line_number]
+            }
+        }
+        function comment_start(line,    offset, token, end) {
+            while (match(line, /<!--|`+|\\[\\<`]/)) {
+                token = substr(line, RSTART, RLENGTH)
+                if (token == "<!--") return offset + RSTART
+                offset += RSTART + RLENGTH - 1
+                line = substr(line, RSTART + RLENGTH)
+                if (token !~ /^`/) continue
+                # A code span ends with a backtick run of the same length.
+                end = code_span_end(line, length(token))
+                if (end < 0) return 0
+                offset += end
+                line = substr(line, end + 1)
+            }
+            return 0
+        }
+        function inline_comment_closes(    next_row, continuation) {
+            # Later openers in the same paragraph share the failed search.
+            if (row <= unmatched_comment_through[item_indent]) return 0
+            for (next_row = row + 1; next_row <= NR; next_row++) {
+                continuation = lines[next_row]
+                if (has_list_padding(continuation, item_indent))
+                    continuation = substr(continuation, item_indent + 1)
+                if (!continues_paragraph(continuation)) break
+                if (index(continuation, "-->")) return 1
+            }
+            unmatched_comment_through[item_indent] = next_row - 1
+            return 0
+        }
+        function without_trailing_comments(line,    start, suffix, comment_end, inline_comment) {
+            inline_comment = in_comment && !comment_is_block
+            if (!in_comment) {
+                start = comment_start(line)
+                if (!start) return line
+                before_comment = substr(line, 1, start - 1)
+                inline_comment = substr(before_comment, item_indent + 1) ~ /[^[:blank:]]/
+                line = substr(line, start + 4)
+            }
+            while (1) {
+                comment_end = index(line, "-->")
+                if (!comment_end) {
+                    if (inline_comment && !in_comment && !inline_comment_closes())
+                        return before_comment " <!--" line
+                    in_comment = 1
+                    comment_is_block = !inline_comment
+                    return ""
+                }
+                in_comment = 0
+                line = substr(line, comment_end + 3)
+                start = comment_start(line)
+                suffix = (start ? substr(line, 1, start - 1) : line)
+                # Only strip trailing annotations. Visible suffix text must
+                # not turn a partial field into a complete declaration.
+                if (suffix ~ /[^[:blank:]]/) before_comment = before_comment " <!-- --> " suffix
+                if (!start) return before_comment
+                inline_comment = substr(before_comment, item_indent + 1) ~ /[^[:blank:]]/
+                line = substr(line, start + 4)
+            }
+        }
+        {
+            sub(/\r$/, "")
+            lines[NR] = tolower(expand_tabs($0))
+        }
+        END {
+            preamble = 1
+            for (row = 1; row <= NR; row++) {
+                field = lines[row]
+                if (row < span_end_row) continue
+                if (row == span_end_row) {
+                    # The closing line still has visible code before any suffix.
+                    field = "." substr(field, span_end_column)
+                }
+                if (in_comment && comment_is_block && !has_list_padding(field, item_indent))
+                    in_comment = 0
+                if (!in_comment) {
+                    if (in_preformatted) {
+                        if (pre_indent && match(field, /[^[:blank:]]/) && RSTART <= pre_indent) {
+                            in_preformatted = 0
+                        } else {
+                            if (index(field, "</pre>")) in_preformatted = 0
+                            continue
+                        }
+                    }
+                    if (fence != "" && fence_indent &&
+                        match(field, /[^[:blank:]]/) && RSTART <= fence_indent) fence = ""
+                    if (fence != "") {
+                        marker = fence_marker(substr(field, fence_indent + 1), 1)
+                        if (index(marker, fence) == 1) fence = ""
+                        continue
+                    }
+                    if (match(field, /[^[:blank:]]/)) {
+                        indent = RSTART - 1
+                        # An unindented paragraph continuation remains in the
+                        # list. Blank lines and new blocks end that paragraph.
+                        if (indent < item_indent && (paragraph || quote_paragraph) &&
+                            continues_paragraph(field)) continue
+                        while (list_depth && indent < item_indent) {
+                            item_indent = parent_indents[list_depth--]
+                        }
+                    }
+                    parent_indent = item_indent
+                    content = substr(field, item_indent + 1)
+                    while ((marker_indent = thematic_break(content) ? 0 : list_indent(content))) {
+                        parent_indents[++list_depth] = item_indent
+                        item_indent += marker_indent
+                        content = substr(field, item_indent + 1)
+                        paragraph = 0
+                    }
+                    # A quoted paragraph can continue without another > marker.
+                    if (content ~ /^ ? ? ?>/) {
+                        if (quote_block != "" && quote_owner_indent == item_indent &&
+                            parent_indent == item_indent) {
+                            quote_content = quoted_block_body(content)
+                            if (quote_container_matches) {
+                                if (ends_quoted_block(quote_content)) quote_block = ""
+                                continue
+                            }
+                        }
+                        quote_block = ""
+                        quote_content = quoted_body(content, quote_owner_indent == item_indent &&
+                                                    parent_indent == item_indent)
+                        quote_owner_indent = item_indent
+                        if (opens_preformatted_block(quote_content)) {
+                            if (!index(quote_content, "</pre>")) quote_block = "pre"
+                        } else if (quote_content ~ /^ ? ? ?<!--/) {
+                            if (!index(quote_content, "-->")) quote_block = "comment"
+                        } else {
+                            quote_block = fence_marker(quote_content, 0)
+                            # Indentation can continue an open paragraph, but
+                            # it cannot start one inside an indented code block.
+                            if (quote_block == "" && continues_paragraph(quote_content) &&
+                                ((quote_paragraph && !opened_quoted_item) || quote_content !~ /^    /)) {
+                                paragraph = 0
+                                quote_paragraph = 1
+                                continue
+                            }
+                        }
+                        paragraph = 0
+                        quote_paragraph = 0
+                        continue
+                    }
+                    quote_block = ""
+                    if (quote_paragraph && continues_paragraph(field)) continue
+                    quote_paragraph = 0
+                    quote_depth = 0
+                    if (opens_preformatted_block(content)) {
+                        in_preformatted = !index(content, "</pre>")
+                        pre_indent = item_indent
+                        paragraph = 0
+                        continue
+                    }
+                    fence = fence_marker(content, 0)
+                    if (fence != "") {
+                        fence_indent = item_indent
+                        paragraph = 0
+                        continue
+                    }
+                    if (!paragraph && content ~ /^    /) continue
+                }
+                field = without_trailing_comments(field)
+                paragraph = continues_paragraph(substr(field, item_indent + 1))
+                if (!item_indent && field ~ /^ ? ? ?##?([[:blank:]]|$)/ && in_meta) break
+                if (!item_indent && field ~ /^ ? ? ?##([[:blank:]]|$)/) {
+                    preamble = 0
+                    in_meta = field ~ /^ ? ? ?##[[:blank:]]+meta([[:blank:]]+#+)?[[:blank:]]*$/
+                    continue
+                }
+                if (parent_indent || !(in_meta || preamble)) continue
+                if (field ~ /^ ? ? ?([-+*][[:blank:]]+)?complexity:[[:blank:]]*(clear|complicated|complex)[[:blank:]]*$/) {
+                    sub(/^[^:]*:[[:blank:]]*/, "", field)
+                    sub(/[[:blank:]]+$/, "", field)
+                    if (in_meta) {
+                        declared = field
+                        break
+                    }
+                    if (legacy == "") legacy = field
+                }
+            }
+            print (declared != "" ? declared : legacy)
+        }
+    ' <<< "$spec_content") || return 1
+    complexity="${complexity:-complex}"
 
     if [[ -z "$satisfaction_target" ]]; then
         # Infer from complexity class

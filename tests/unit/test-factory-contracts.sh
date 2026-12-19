@@ -490,6 +490,303 @@ SPEC
         test_fail "session.json did not preserve the effective run parameters"
     fi
 
+    local complexity_case declaration preamble expected_class expected_target override
+    for complexity_case in clear complicated complex missing prose explicit override commented fenced meta-precedence legacy \
+        annotated annotated-meta annotation-with-visible-suffix inline-comment literal-comment-opener \
+        reopened-comment consecutive-comments legacy-consecutive-comments multiline-annotation \
+        unmatched-inline-comment list-comment-dedent unmatched-then-matched-inline-comments \
+        multiline-annotation-suffix multiline-code-comment multiline-code-declaration unmatched-backtick \
+        list-fence ordered-list-fence list-fence-dedent thematic-break setext-heading \
+        ordered-paragraph-continuation list-continuation-fence indented-code \
+        indented-code-preamble padded-list-code list-comment tabbed-list-comment tabbed-list-code seven-hash-text \
+        nested-heading partial-list-dedent nested-declaration lazy-list list-ended-by-blank \
+        same-line-nested-list raw-pre-block \
+        quoted-fence lazy-quote lazy-quote-code nested-quote quoted-list alternating-quoted-list \
+        quoted-pre-block unclosed-quoted-pre quote-fence-dedent quote-fence-literal-marker \
+        quote-list-fence-close quote-list-continuation-fence quote-list-continuation-pre \
+        quote-list-continuation-comment quote-list-continuation-fence-close quote-pre-dedent quote-comment-dedent quote-comment-close \
+        quoted-indented-code quoted-indented-continuation quote-ended-by-heading \
+        quoted-new-code-item quoted-new-prose-item; do
+        test_case "only the declared Factory complexity sets the default target ($complexity_case)"
+        declaration='' preamble=$'## Meta\n' expected_class=complex expected_target=0.85 override=''
+        case "$complexity_case" in
+            clear) declaration='- Complexity: clear'; expected_class=clear; expected_target=0.95 ;;
+            complicated) declaration=$'- COMPLEXITY:\tComplicated\r'; expected_class=complicated; expected_target=0.90 ;;
+            complex)
+                preamble=$'Complexity: clear\n\n## Meta\n'
+                declaration='- Complexity: complex'
+                ;;
+            missing) declaration='- Complexity: unclear' ;;
+            explicit) declaration=$'Complexity: clear\nSatisfaction Target: 0.97'; expected_class=clear; expected_target=0.97 ;;
+            override) declaration=$'Complexity: complicated\nSatisfaction Target: 0.97'; expected_class=complicated; expected_target=0.98; override=0.98 ;;
+            commented)
+                preamble=$'<!--\nComplexity: complex\n-->\n## Meta\n<!--\nComplexity: complicated\n-->\n'
+                declaration='- Complexity: clear'; expected_class=clear; expected_target=0.95
+                ;;
+            fenced)
+                preamble=$'~~~~markdown\n## Meta\nComplexity: complex\n~~~\n~~~~\n## Meta\n'
+                declaration='- Complexity: complicated'; expected_class=complicated; expected_target=0.90
+                ;;
+            meta-precedence)
+                preamble=$'Complexity: complex\n\n## Meta\n'
+                declaration='- Complexity: clear'; expected_class=clear; expected_target=0.95
+                ;;
+            legacy)
+                preamble=''
+                declaration='Complexity: complicated'; expected_class=complicated; expected_target=0.90
+                ;;
+            annotated)
+                declaration='- Complexity: clear <!-- assessed -->'; expected_class=clear; expected_target=0.95
+                ;;
+            annotated-meta)
+                preamble=$'## Meta <!-- heading note -->\n'
+                declaration='- Complexity: complicated <!-- first --> <!-- second -->'
+                expected_class=complicated; expected_target=0.90
+                ;;
+            annotation-with-visible-suffix)
+                declaration='- Complexity: clear <!-- note --> or complicated <!-- note -->'
+                ;;
+            inline-comment)
+                declaration=$'Notes <!-- old note --> before this <!--\nComplexity: complicated\n-->\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            unmatched-inline-comment)
+                declaration=$'Notes <!-- unfinished\n\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            list-comment-dedent)
+                declaration=$'- Example:\n\n  <!--\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            unmatched-then-matched-inline-comments)
+                declaration=$'Notes <!-- unfinished\nMore <!-- unfinished\n\n- Complexity: clear <!--\nreal annotation\n-->'
+                expected_class=clear; expected_target=0.95
+                ;;
+            literal-comment-opener)
+                declaration=$'Notes: use ``literal ` <!--``, then set the field.\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            reopened-comment)
+                declaration=$'<!-- old\n--> <!-- new\nComplexity: complicated\n-->\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            consecutive-comments)
+                declaration=$'<!-- old --> <!-- new\nComplexity: complicated\n-->\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            legacy-consecutive-comments)
+                preamble=''
+                declaration=$'<!-- old --> <!-- new\nComplexity: complicated\n-->\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            multiline-annotation)
+                declaration=$'- Complexity: clear <!--\nassessment note\n-->'
+                expected_class=clear; expected_target=0.95
+                ;;
+            multiline-annotation-suffix)
+                declaration=$'- Complexity: clear <!--\nassessment note\n--> or complicated'
+                ;;
+            multiline-code-comment)
+                declaration=$'Notes: `literal\ncontinued <!--`\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            multiline-code-declaration)
+                declaration=$'Notes: `literal\nComplexity: complicated\ncontinued`\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            unmatched-backtick)
+                declaration=$'Notes: unmatched ` before a comment <!--\nComplexity: complicated\n-->\n\nLiteral `\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            list-fence)
+                declaration=$'- ```markdown\n  Complexity: complex\n  ```\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            ordered-list-fence)
+                declaration=$'1. ~~~markdown\n   Complexity: complex\n   ~~~\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            list-fence-dedent)
+                declaration=$'- ```markdown\n  Complexity: complicated\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            thematic-break)
+                declaration=$'Notes: `literal\n***\nComplexity: complicated\ncontinued`\n- Complexity: clear'
+                expected_class=complicated; expected_target=0.90
+                ;;
+            setext-heading)
+                declaration=$'Notes: `literal\n===\nComplexity: complicated\ncontinued`\n- Complexity: clear'
+                expected_class=complicated; expected_target=0.90
+                ;;
+            ordered-paragraph-continuation)
+                declaration=$'Notes: `literal\n2. <!--\nComplexity: complicated\ncontinued`\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            list-continuation-fence)
+                declaration=$'- Example:\n\n  ```markdown\n  Complexity: complicated\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            indented-code|indented-code-preamble)
+                if [[ "$complexity_case" == indented-code-preamble ]]; then preamble=''; fi
+                declaration=$'\n    <!--\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            padded-list-code)
+                declaration=$'-     <!--\n\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            list-comment)
+                declaration=$'-    <!--\n     Complexity: complicated\n     -->\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            tabbed-list-comment)
+                declaration=$'- \t<!--\n    Complexity: complicated\n    -->\n\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            tabbed-list-code)
+                declaration=$'- \t \t<!--\n\nComplexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            seven-hash-text)
+                declaration=$'Notes: `literal\n####### not a heading\nComplexity: complicated\ncontinued`\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            nested-heading)
+                declaration=$'- Example\n\n  ## Example heading\n\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            partial-list-dedent)
+                declaration=$'- Example\n  - Nested item\n\n  ## Example heading\n\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            nested-declaration)
+                declaration=$'- Example\n  - Complexity: complicated\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            lazy-list)
+                declaration=$'- Example:\nComplexity: complicated\n\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            list-ended-by-blank)
+                declaration=$'- Example:\n\nComplexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            same-line-nested-list)
+                declaration=$'- - Example:\nComplexity: complicated\n\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            raw-pre-block)
+                declaration=$'<PRE class="example">\n## Another section\nComplexity: complicated\n</PRE>\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            quoted-fence)
+                declaration=$'> ```markdown\n> <!--\n> ```\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            lazy-quote)
+                declaration=$'> Example:\nComplexity: complicated\n\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            lazy-quote-code)
+                declaration=$'> Notes: `literal\ncontinued <!--`\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            nested-quote)
+                declaration=$'> > Example:\nComplexity: complicated\n\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            quoted-list)
+                declaration=$'> - Example:\nComplexity: complicated\n\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            alternating-quoted-list)
+                declaration=$'> - > Example:\nComplexity: complicated\n\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            quoted-pre-block)
+                declaration=$'> <pre>\n> Example code\n> </pre>\nComplexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            unclosed-quoted-pre)
+                declaration=$'> <pre>\n> Example code\nComplexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            quote-fence-dedent)
+                declaration=$'> > ~~~\n> Example:\nComplexity: complicated\n\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            quote-fence-literal-marker)
+                declaration=$'> ~~~\n> - ~~~\n> Example:\nComplexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            quote-list-fence-close)
+                declaration=$'> - ~~~\n>   ~~~\n>   Example:\nComplexity: complicated\n\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            quote-list-continuation-fence)
+                declaration=$'> - Example\n>\n>   ~~~\n> Outer paragraph:\nComplexity: complicated\n\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            quote-list-continuation-pre)
+                declaration=$'> - Example\n>\n>   <pre>\n> Outer paragraph:\nComplexity: complicated\n\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            quote-list-continuation-comment)
+                declaration=$'> - Example\n>\n>   <!--\n> Outer paragraph:\nComplexity: complicated\n\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            quote-list-continuation-fence-close)
+                declaration=$'> - Example\n>\n>   ~~~\n>   Example code\n>   ~~~\n>   A list paragraph:\nComplexity: complicated\n\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            quote-pre-dedent)
+                declaration=$'> > <pre>\n> Example:\nComplexity: complicated\n\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            quote-comment-dedent)
+                declaration=$'> <!--\n> Example\nComplexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            quote-comment-close)
+                declaration=$'> <!--\n> -->\n> Example:\nComplexity: complicated\n\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            quoted-indented-code)
+                declaration=$'>     Example code\nComplexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            quoted-indented-continuation)
+                declaration=$'> Example:\n>     More prose in the same paragraph.\nComplexity: complicated\n\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            quoted-new-code-item)
+                declaration=$'> - Example:\n> -     Example code\nComplexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            quoted-new-prose-item)
+                declaration=$'> - Example:\n> - Other prose\nComplexity: clear'
+                ;;
+            quote-ended-by-heading)
+                preamble=$'> Example:\n## Meta\n'
+                declaration='Complexity: clear'; expected_class=clear; expected_target=0.95
+                ;;
+        esac
+        RUN_DIR="$TEST_TMP_DIR/complexity-$complexity_case"
+        mkdir -p "$RUN_DIR"
+        printf '# NLSpec\n\n%s%s\n\n## Purpose\nExplain the complexity and keep a clear audit trail.\n' \
+            "$preamble" "$declaration" > "$RUN_DIR/input.md"
+        if target=$(OCTOPUS_FACTORY_SATISFACTION_TARGET="$override" \
+                parse_factory_spec "$RUN_DIR/input.md" "$RUN_DIR") &&
+           [[ "$target" == "$expected_target" ]] &&
+           jq -e --arg complexity "$expected_class" --argjson target "$expected_target" \
+               '.complexity == $complexity and .satisfaction_target == $target' \
+               "$RUN_DIR/session.json" >/dev/null; then
+            test_pass
+        else
+            test_fail "expected complexity $expected_class and satisfaction target $expected_target"
+        fi
+    done
+
     for previous_session in absent present; do
         test_case "a short write preserves initial Factory session evidence ($previous_session)"
         if (
