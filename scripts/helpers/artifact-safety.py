@@ -42,20 +42,22 @@ def auth_prose(match):
             and re.match(r'[ \t]+the[ \t]+token\b', match.string[match.end():], re.I))
 
 
-def _is_policy_prose(text, head_match, line_end):
+def _is_policy_prose(text, head_match, line_start, line_end):
     # Only unquoted bare prose keys and complete policy phrases qualify.
     # Unknown values, quoted assignments and environment identifiers fail closed.
     name = head_match.group('jkey') or head_match.group('key')
-    line_start = text.rfind('\n', 0, head_match.start()) + 1
-    prefix = text[line_start:head_match.start()]
-    if (head_match.group(0).startswith(('"', "'")) or name.isupper()
-            or not re.fullmatch(r'[ \t]*(?:[-*][ \t]+)?', prefix)):
+    if head_match.group(0).startswith(('"', "'")) or name.isupper():
         return False
-    value = text[head_match.end():line_end].strip()
     patterns = {'password': r'(?:must contain )?[0-9]+ characters\.?',
                 'secret': r'rotated monthly\.?'}
     pattern = patterns.get(name.lower())
-    return bool(pattern and re.fullmatch(pattern, value, re.I))
+    if not pattern:
+        return False
+    prefix = text[line_start:head_match.start()]
+    if not re.fullmatch(r'[ \t]*(?:[-*][ \t]+)?', prefix):
+        return False
+    value = text[head_match.end():line_end].strip()
+    return bool(re.fullmatch(pattern, value, re.I))
 
 
 def policy_prose(match):
@@ -117,18 +119,25 @@ def _scan_value_token(text, start, line_end, stop_at_struct):
                 break
             segments.append(('expr', text[i:close + 2]))
             i = close + 2
-        elif (ch in (' ', '\t', ';')
-              or (stop_at_struct and ch == ',')
-              or (stop_at_struct and ch == '}' and brace_depth == 0)
-              or (stop_at_struct and ch in (')', ']') and bracket_depth == 0)):
+        elif (brace_depth == 0 and bracket_depth == 0
+              and (ch in (' ', '\t', ';')
+                   or (stop_at_struct and ch in (',', '}', ')', ']')))):
             break
         else:
             seg_start = i
             while i < line_end:
                 c = text[i]
+                if not stop_at_struct and c == '\\':
+                    if i + 1 < line_end:
+                        i += 2
+                        continue
+                    unclosed = True
+                    i = line_end
+                    break
                 if c in ('"', "'") or text.startswith('${{', i):
                     break
-                if c in (' ', '\t', ';') or (stop_at_struct and c == ','):
+                if brace_depth == 0 and bracket_depth == 0 and (
+                        c in (' ', '\t', ';') or (stop_at_struct and c == ',')):
                     break
                 if stop_at_struct:
                     if c == '{':
@@ -148,6 +157,8 @@ def _scan_value_token(text, start, line_end, stop_at_struct):
                 i += 1
             segments.append(('unquoted', text[seg_start:i]))
 
+    if brace_depth != 0 or bracket_depth != 0:
+        unclosed = True
     return i, segments, unclosed
 
 
@@ -253,25 +264,32 @@ def _iter_assignments(text):
     """Yield (head_match, val_start, val_end, is_safe, is_unclosed) for each non-policy assignment."""
     cursor = 0
     length = len(text)
+    line_start = 0
+    line_end = -1
+    raw_line_end = -1
     while cursor < length:
         head_match = ASSIGNMENT_HEAD.search(text, cursor)
         if not head_match:
             break
-        line_end = text.find('\n', head_match.end())
-        if line_end < 0:
-            line_end = length
-        elif line_end > head_match.end() and text[line_end - 1] == '\r':
-            line_end -= 1
-        if _is_policy_prose(text, head_match, line_end):
-            cursor = line_end
+        match_start = head_match.start()
+        match_end = head_match.end()
+        if match_start > raw_line_end:
+            nl_before = text.rfind('\n', max(0, raw_line_end + 1), match_start)
+            line_start = nl_before + 1 if nl_before >= 0 else (raw_line_end + 1 if raw_line_end >= 0 else 0)
+        if match_end > raw_line_end:
+            nl_after = text.find('\n', match_end)
+            raw_line_end = nl_after if nl_after >= 0 else length
+            line_end = raw_line_end - 1 if raw_line_end > match_end and text[raw_line_end - 1] == '\r' else raw_line_end
+        if _is_policy_prose(text, head_match, line_start, line_end):
+            cursor = raw_line_end
             continue
         is_json_colon = head_match.group('jkey') is not None
-        val_start = head_match.end()
+        val_start = match_end
         val_end, is_safe, is_unclosed = _parse_assignment_value(
             text, val_start, line_end, stop_at_struct=is_json_colon
         )
         yield head_match, val_start, val_end, is_safe, is_unclosed
-        cursor = max(val_end, head_match.end())
+        cursor = max(val_end, match_end)
 
 
 def redact_assignments(text):

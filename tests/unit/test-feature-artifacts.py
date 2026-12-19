@@ -390,6 +390,24 @@ class Artifacts(unittest.TestCase):
         self.assertFalse(mod.certify(multiline_unclosed))
         redacted_unclosed = mod.redact_assignments(multiline_unclosed)
         self.assertFalse(mod.certify(redacted_unclosed))
+
+        # Nested JSON containers in credential fields must be redacted in full (not split at nested commas).
+        nested_json = '{"PASSWORD":{"dev":"first-inert","prod":"second-inert"},"ok":1}'
+        self.assertFalse(mod.certify(nested_json))
+        redacted_nested = mod.redact_assignments(nested_json)
+        self.assertEqual(redacted_nested, '{"PASSWORD":[REDACTED],"ok":1}')
+        self.assertTrue(mod.certify(redacted_nested))
+
+        # Escaped shell delimiters must stay part of the value; trailing backslash fails closed.
+        escaped_semi = r'PASSWORD=prefix\;private-suffix'
+        self.assertFalse(mod.certify(escaped_semi))
+        self.assertEqual(mod.redact_assignments(escaped_semi), 'PASSWORD=[REDACTED]')
+        trailing_bs = 'PASSWORD=prefix\\\nprivate-suffix'
+        self.assertFalse(mod.certify(mod.redact_assignments(trailing_bs)))
+
+        # Thousands of assignments on one line must complete linearly without quadratic blowup.
+        many_same_line = ' '.join('TOKEN="[REDACTED]"' for _ in range(5000))
+        self.assertTrue(mod.certify(many_same_line))
         json_obj = '{"PASSWORD": "inert-secret-value", "ok": 1}'
         redacted_json_obj = mod.redact_assignments(json_obj)
         self.assertEqual(redacted_json_obj, '{"PASSWORD": [REDACTED], "ok": 1}')

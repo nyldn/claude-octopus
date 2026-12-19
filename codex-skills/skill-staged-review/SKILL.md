@@ -92,6 +92,8 @@ if scope not in ('staged', 'working-tree', 'commit'):
 pathspec = ['--', scope_path] if scope_path else ['--']
 git_env = os.environ.copy()
 if scope_path:
+    for var in ('GIT_GLOB_PATHSPECS', 'GIT_NOGLOB_PATHSPECS', 'GIT_ICASE_PATHSPECS'):
+        git_env.pop(var, None)
     git_env['GIT_LITERAL_PATHSPECS'] = '1'
 
 def resolve_head_base():
