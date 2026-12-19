@@ -285,6 +285,7 @@ run_holdout_tests() {
     local run_dir="$1"
     local holdout_file="$run_dir/scenarios-holdout.md"
     local expected_spec="${3-}"
+    local expected_session="${5-}"
 
     if [[ ! -f "$holdout_file" ]]; then
         log ERROR "No holdout file found; evaluation is incomplete"
@@ -372,6 +373,10 @@ After all scenarios, output:
         fi
         if [[ $# -ge 3 ]] && ! _factory_saved_spec_matches "$run_dir/spec.md" "$expected_spec"; then
             log ERROR "Cannot continue holdout evaluation without the saved Factory specification matching the original snapshot: $run_dir/spec.md"
+            return 1
+        fi
+        if [[ $# -ge 5 ]] && ! _factory_initialized_session_matches "$run_dir/session.json" "$expected_session"; then
+            log ERROR "Factory initialized session changed during holdout evaluation: $run_dir/session.json"
             return 1
         fi
         if [[ "$eval_result" == *[![:space:]]* ]]; then
@@ -741,7 +746,7 @@ Implement the specification above. Ensure all visible test scenarios pass."
     echo ""
     echo -e "${YELLOW}[5/7]${NC} Running holdout tests (blind evaluation)..."
     local holdout_evaluation holdout_score
-    holdout_evaluation=$(run_holdout_tests "$run_dir" "$holdout_snapshot" "$spec_content" --include-reply) || {
+    holdout_evaluation=$(run_holdout_tests "$run_dir" "$holdout_snapshot" "$spec_content" --include-reply "$initial_session") || {
         local holdout_status=$?
         unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
         return "$holdout_status"
@@ -885,7 +890,7 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
         fi
 
         # Re-evaluate
-        holdout_evaluation=$(run_holdout_tests "$run_dir" "$holdout_snapshot" "$spec_content" --include-reply) || {
+        holdout_evaluation=$(run_holdout_tests "$run_dir" "$holdout_snapshot" "$spec_content" --include-reply "$initial_session") || {
             local holdout_status=$?
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return "$holdout_status"
