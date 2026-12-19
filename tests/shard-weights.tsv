@@ -10,6 +10,7 @@
 #   - PR #1650 run 49070627875 (2026-12-13, commit 79c52c5231df767fa807181262e2996794e68847)
 # Weight = max(1, max observed Linux duration, max observed macOS duration)
 # using framework duration totals and runner slowest-suite wall-clock reports.
+# Factory holdout evidence refreshed from passing lanes in PR run 49254358953.
 unit/test-council-command.sh	152
 unit/test-opencode-v2.sh	152
 unit/test-routing-evals-v10.sh	148
@@ -22,9 +23,9 @@ unit/test-ship-checkpoint-provenance.sh	96
 unit/test-workflow-result.sh	96
 unit/test-run-contract-v10.sh	92
 unit/test-api-route-provider.sh	91
+unit/test-factory-holdout-evidence.sh	91
 unit/test-refinement-efficiency.sh	90
 unit/test-feature-tasks.sh	84
-unit/test-factory-holdout-evidence.sh	75
 unit/test-provider-readiness-contract.sh	73
 unit/test-flow-state-api.sh	66
 unit/test-council-evidence-and-claims.sh	61

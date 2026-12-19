@@ -549,7 +549,10 @@ factory_run() {
     spec_content=${spec_content%.}
 
     local maturity_result maturity_level maturity_sections maturity_json
-    maturity_result=$(assess_spec_maturity "$archived_spec") || return 1
+    if ! maturity_result=$(assess_spec_maturity "$archived_spec"); then
+        log ERROR "Could not assess Factory specification maturity: $archived_spec"
+        return 1
+    fi
     if ! _factory_saved_spec_matches "$archived_spec" "$spec_content"; then
         log ERROR "Factory has a missing or changed saved specification in $run_dir after assessing maturity"
         return 1
