@@ -1687,6 +1687,7 @@ test_council_dispatch_strips_blocked_env_but_sets_disposable_mode() {
 
     if ! (
         cd "$source_dir" || exit 1
+        unset OCTOPUS_CONSULTATIVE_CODEX_SANDBOX
         OCTOPUS_SECURITY_V870=false \
         OCTOPUS_AGY_SANDBOX=unsafe \
         OCTOPUS_CODEX_SANDBOX=caller-danger \
@@ -1699,7 +1700,7 @@ test_council_dispatch_strips_blocked_env_but_sets_disposable_mode() {
         return 1
     fi
 
-    if grep -q '^OCTOPUS_CODEX_SANDBOX=danger-full-access$' "$env_capture" &&
+    if grep -q '^OCTOPUS_CODEX_SANDBOX=read-only$' "$env_capture" &&
        ! grep -q '^OCTOPUS_SECURITY_V870=' "$env_capture" &&
        ! grep -q '^OCTOPUS_AGY_SANDBOX=' "$env_capture" &&
        ! grep -q '^CLAUDE_OCTOPUS_AUTONOMY=' "$env_capture"; then

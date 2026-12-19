@@ -211,13 +211,15 @@ probe_single_agent() {
 
     # ── STABLE PREFIX ─────────────────────────────────────────────────────────
 
-    # Apply persona to prompt
+    # Apply persona + static prefix sections strictly before **Task:**
     local enhanced_prompt
     if [[ "${OCTOPUS_REFINEMENT_JUDGE:-false}" == true ]]; then
         # Preserve the complete blind request without project/persona injection.
         enhanced_prompt="$perspective"
     else
-        enhanced_prompt=$(apply_persona "$role" "$perspective" "false" "${curated_name_early:-}")
+        # v9.3.0: Search spiral guard — prevent research agents from token waste (STABLE — static boilerplate, placed strictly before **Task:**)
+        local _wf_spiral_guard="IMPORTANT: If you find yourself searching or grepping more than 3 times in a row without reading files or writing analysis, STOP searching. Consolidate what you've found so far and write your analysis. More searching rarely improves the output — synthesis does."
+        enhanced_prompt=$(apply_persona "$role" "$perspective" "false" "${curated_name_early:-}" "$_wf_spiral_guard")
 
         # v8.21.0: Persona pack override
         if type get_persona_override_content &>/dev/null 2>&1 && [[ "${OCTOPUS_PERSONA_PACKS:-auto}" != "off" ]]; then
@@ -231,11 +233,6 @@ probe_single_agent() {
 ${enhanced_prompt}"
             fi
         fi
-
-        # v9.3.0: Search spiral guard — prevent research agents from token waste (STABLE — static boilerplate)
-        enhanced_prompt="${enhanced_prompt}
-
-IMPORTANT: If you find yourself searching or grepping more than 3 times in a row without reading files or writing analysis, STOP searching. Consolidate what you've found so far and write your analysis. More searching rarely improves the output — synthesis does."
 
         # ── VARIABLE SUFFIX ───────────────────────────────────────────────────────
         # (probe dispatch has minimal variable content — context budget is the boundary)
@@ -339,7 +336,7 @@ IMPORTANT: If you find yourself searching or grepping more than 3 times in a row
     record_agent_call "$agent_type" "$model" "$enhanced_prompt" "$phase" "$role" "0"
     local estimated_cost="0.000000"
     if type estimate_agent_call_cost >/dev/null 2>&1; then
-        estimated_cost=$(estimate_agent_call_cost "$agent_type" "$model" "$enhanced_prompt")
+        estimated_cost=$(estimate_agent_call_cost "$agent_type" "$model" "$enhanced_prompt" "${role:-none}")
     fi
 
     # Track provider usage
@@ -1197,6 +1194,9 @@ $web_search_context"
     trap 'octopus_probe_handle_signal INT' INT
     trap 'octopus_probe_handle_signal TERM' TERM
 
+    if declare -f octo_ensure_earned_skills_nonce >/dev/null 2>&1; then
+        octo_ensure_earned_skills_nonce >/dev/null
+    fi
     fleet_dispatch_begin
 
     local pids=()
@@ -1469,6 +1469,9 @@ grasp_define() {
     # Multiple agents define the problem from their perspective
     log INFO "Gathering problem definitions from multiple perspectives..."
 
+    if declare -f octo_ensure_earned_skills_nonce >/dev/null 2>&1; then
+        octo_ensure_earned_skills_nonce >/dev/null
+    fi
     local def1="" def2="" def3=""
     def1=$(run_agent_sync "codex" "Based on: $prompt\n${context}Define the core problem statement in 2-3 sentences. What is the essential challenge?" 300 "backend-architect" "grasp") || {
         log WARN "Codex failed for problem definition, falling back to Claude"
@@ -5123,6 +5126,9 @@ tangle_spawn_subtask() {
     local recovery="${7:-0}" tried="${8:-|}" deadline="${9:-0}"
     local candidate provider pid spawn_status attempt=0 contract_task_id
     TANGLE_SPAWNED_PID=""
+    if declare -f octo_ensure_earned_skills_nonce >/dev/null 2>&1; then
+        octo_ensure_earned_skills_nonce >/dev/null
+    fi
     while IFS= read -r candidate; do
         provider="$(tangle_subtask_provider "$candidate")"
         [[ "$tried" != *"|$provider|"* ]] || continue
@@ -5831,6 +5837,9 @@ $(tangle_decomposition_json_contract_guidance)"
     trap 'octopus_tangle_handle_signal INT' INT
     trap 'octopus_tangle_handle_signal TERM' TERM
 
+    if declare -f octo_ensure_earned_skills_nonce >/dev/null 2>&1; then
+        octo_ensure_earned_skills_nonce >/dev/null
+    fi
     fleet_dispatch_begin
     for line in "${subtask_lines[@]}"; do
         local subtask
@@ -6655,6 +6664,9 @@ ink_deliver() {
 
     # Sonnet 5 quality review before synthesis
     log INFO "Step 2a: Sonnet 5 quality review..."
+    if declare -f octo_ensure_earned_skills_nonce >/dev/null 2>&1; then
+        octo_ensure_earned_skills_nonce >/dev/null
+    fi
     local sonnet_review ink_review_timeout
     ink_review_timeout="${OCTOPUS_INK_REVIEW_TIMEOUT:-0}"
     [[ "$ink_review_timeout" =~ ^[0-9]+$ ]] || ink_review_timeout=0
@@ -6971,6 +6983,10 @@ embrace_debate_gate() {
     fi
 
     mkdir -p "$RESULTS_DIR" "$LOGS_DIR"
+
+    if declare -f octo_ensure_earned_skills_nonce >/dev/null 2>&1; then
+        octo_ensure_earned_skills_nonce >/dev/null
+    fi
 
     echo ""
     echo -e "${CYAN:-}Debate gate: ${title} (${style})${NC:-}"

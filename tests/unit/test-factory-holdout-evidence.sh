@@ -972,17 +972,14 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
                 report-write-failure) mkdir "$2/factory-report.md" ;;
             esac
         }
-        embrace_full_workflow() {
+        embrace_full_workflow() { :; }
+        mutate_evidence_for_report() {
             case "$consumer_case" in
                 report-quality-removed) rm -- "$run_dir/nqs-scores.json" ;;
                 report-quality-changed)
                     jq '.dimensions.completeness = 0.99' "$run_dir/nqs-scores.json" > different-quality.json &&
                         mv -- different-quality.json "$run_dir/nqs-scores.json"
                     ;;
-            esac
-        }
-        mutate_session_for_report() {
-            case "$consumer_case" in
                 report-session-missing) rm -- "$run_dir/session.json" ;;
                 report-session-empty) : > "$run_dir/session.json" ;;
                 report-session-mismatched)
@@ -1022,10 +1019,10 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
                     ;;
             esac
         }
-        if [[ "$consumer_case" == report-session-* ]]; then
+        if [[ "$consumer_case" == report-session-* || "$consumer_case" == report-quality-* ]]; then
             log() {
                 if [[ "$1:$2" == 'INFO:Generating factory report...' ]]; then
-                    mutate_session_for_report || exit 42
+                    mutate_evidence_for_report || exit 42
                 fi
                 printf '%s\n' "$*" >&2
             }
@@ -3168,6 +3165,8 @@ done
 for phase_case in spec:approval spec:quality-scoring spec:scenario-generation spec:implementation spec:remediation \
                   session-replaced:implementation session-replaced:remediation \
                   session-removed:implementation session-removed:remediation \
+                  quality-replaced:implementation quality-replaced:remediation \
+                  quality-removed:implementation quality-removed:remediation \
                   visible-replaced:implementation visible-replaced:remediation \
                   visible-removed:implementation visible-removed:remediation; do
     changed_artifact=${phase_case%:*}
@@ -3216,6 +3215,9 @@ for phase_case in spec:approval spec:quality-scoring spec:scenario-generation sp
                     cp -- replacement.json replacement-expected.json &&
                     mv -- replacement.json "${run_dirs[0]}/session.json" ;;
                 session-removed) rm -- "${run_dirs[0]}/session.json" ;;
+                quality-replaced) printf '{"composite":90,"verdict":"PASS"}\n' > replacement-expected.json &&
+                    cp -- replacement-expected.json "${run_dirs[0]}/nqs-scores.json" ;;
+                quality-removed) rm -- "${run_dirs[0]}/nqs-scores.json" ;;
                 visible-replaced)
                     printf '### Scenario 1: different visible scenario\nCheck other behavior.\n' > replacement-expected.md &&
                         cp -- replacement-expected.md "${run_dirs[0]}/scenarios-visible.md"
@@ -3252,6 +3254,7 @@ for phase_case in spec:approval spec:quality-scoring spec:scenario-generation sp
         case "$changed_artifact" in
             spec) diagnostic='missing or changed saved specification' ;;
             session-*) diagnostic='without the original initialized session' ;;
+            quality-*) diagnostic='without the original specification quality scorecard' ;;
             visible-*) diagnostic='without the original visible scenarios' ;;
         esac
         if [[ "$rc" != 1 || "$(<events)" != "$expected" ]] || ! grep -Fq "$diagnostic" output; then
@@ -3267,17 +3270,30 @@ for phase_case in spec:approval spec:quality-scoring spec:scenario-generation sp
             spec) jq -e '.status == "initialized"' "${run_dirs[0]}/session.json" >/dev/null ;;
             session-replaced) cmp -s "${run_dirs[0]}/session.json" replacement-expected.json ;;
             session-removed) [[ ! -e "${run_dirs[0]}/session.json" ]] ;;
+            quality-replaced) cmp -s "${run_dirs[0]}/nqs-scores.json" replacement-expected.json ;;
+            quality-removed) [[ ! -e "${run_dirs[0]}/nqs-scores.json" ]] ;;
             visible-replaced) cmp -s "${run_dirs[0]}/scenarios-visible.md" replacement-expected.md ;;
             visible-removed) [[ ! -e "${run_dirs[0]}/scenarios-visible.md" ]] ;;
         esac
     ); then test_pass; else test_fail "Factory continued after its $changed_artifact evidence changed"; fi
 done
 
-for session_case in initial:removed initial:replaced retry:removed retry:replaced; do
-    test_case "Factory stops holdout evaluation when its session changes ($session_case)"
+for evidence_case in session:initial:removed session:initial:replaced session:retry:removed session:retry:replaced \
+                     quality:initial:removed quality:initial:replaced quality:retry:removed quality:retry:replaced \
+                     quality:initial:replaced-success quality:retry:replaced-success; do
+    evidence_kind=${evidence_case%%:*}
+    change=${evidence_case#*:}
+    if [[ "$evidence_kind" == session ]]; then
+        evidence_file=session.json
+        diagnostic='Factory initialized session changed during holdout evaluation'
+    else
+        evidence_file=nqs-scores.json
+        diagnostic='original specification quality scorecard'
+    fi
+    test_case "Factory stops holdout evaluation when saved evidence changes ($evidence_case)"
     if (
         source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
-        case_dir="$TEST_TMP_DIR/holdout-session-${session_case/:/-}"
+        case_dir="$TEST_TMP_DIR/holdout-evidence-${evidence_case//:/-}"
         mkdir -p "$case_dir" && cd "$case_dir" || exit 1
         printf '## Purpose\nExercise Factory phases.\n## Behaviors\nPreserve run evidence.\n' > spec.md
         _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
@@ -3300,13 +3316,16 @@ for session_case in initial:removed initial:replaced retry:removed retry:replace
                     local run_dirs=(.octo/factory/*)
                     [[ ! -e remediation ]] || attempt=retry
                     printf '%s:%s\n' "$attempt" "$1" >> events
-                    if [[ "$session_case" == "$attempt:removed" && "$1" == agy ]]; then
-                        rm -- "${run_dirs[0]}/session.json" || exit 42
+                    if [[ "$change" == "$attempt:removed" && "$1" == agy ]]; then
+                        rm -- "${run_dirs[0]}/$evidence_file" || exit 42
                         return 1
                     fi
-                    if [[ "$session_case" == "$attempt:replaced" && "$1" == agy ]]; then
+                    if [[ "$change" == "$attempt:replaced"* && "$1" == agy ]]; then
                         printf '{"status":"completed"}\n' > replacement.json || exit 42
-                        cp -- replacement.json "${run_dirs[0]}/session.json" || exit 42
+                        cp -- replacement.json "${run_dirs[0]}/$evidence_file" || exit 42
+                        if [[ "$evidence_kind" == quality && "$change" == *:replaced ]]; then
+                            return 0
+                        fi
                     fi
                     printf 'Score: 1\n'
                     ;;
@@ -3321,12 +3340,12 @@ for session_case in initial:removed initial:replaced retry:removed retry:replace
         factory_run spec.md 0.20 1 false > output 2>&1 || rc=$?
         run_dirs=(.octo/factory/*)
         expected=initial:agy
-        if [[ "$session_case" == retry:* ]]; then
+        if [[ "$change" == retry:* ]]; then
             expected+=$'\nsatisfaction\nretry:agy'
             [[ -s "${run_dirs[0]}/holdout-results-before-retry-1.md" ]] || exit 1
         fi
         if [[ "$rc" != 1 || "$(<events)" != "$expected" ]] ||
-            ! grep -Fq 'Factory initialized session changed during holdout evaluation' output; then
+            ! grep -Fq "$diagnostic" output; then
             printf 'Factory returned %s after these calls:\n' "$rc" >&2
             cat events output >&2
             exit 1
@@ -3336,15 +3355,15 @@ for session_case in initial:removed initial:replaced retry:removed retry:replace
            ! -e "${run_dirs[0]}/satisfaction-scores.json" &&
            ! -e "${run_dirs[0]}/factory-report.md" &&
            -z ${OCTOPUS_FACTORY_MODE+x} && -z ${OCTOPUS_SKIP_PHASE_COST_PROMPT+x} ]] || exit 1
-        if [[ "$session_case" == *:removed ]]; then
-            [[ ! -e "${run_dirs[0]}/session.json" ]]
+        if [[ "$change" == *:removed ]]; then
+            [[ ! -e "${run_dirs[0]}/$evidence_file" ]]
         else
-            cmp -s -- replacement.json "${run_dirs[0]}/session.json"
+            cmp -s -- replacement.json "${run_dirs[0]}/$evidence_file"
         fi
     ); then
         test_pass
     else
-        test_fail "Factory dispatched or published evidence after its initialized session changed"
+        test_fail "Factory dispatched or published evidence after its saved evidence changed"
     fi
 done
 

@@ -548,16 +548,16 @@ test_full_no_restriction() {
     fi
 }
 
-test_unknown_role_defaults_full() {
-    test_case "Unknown role defaults to full policy"
+test_unknown_role_defaults_read_search() {
+    test_case "Unknown role fails closed to read_search policy (SEC-4)"
 
     local func_body
     func_body=$(sed -n '/^get_tool_policy()/,/^}/p' "$ALL_SRC")
 
-    if echo "$func_body" | grep -q '\*)' && echo "$func_body" | grep -q '"full"'; then
+    if echo "$func_body" | grep -q '\*)' && echo "$func_body" | grep -q '\*) echo "read_search"'; then
         test_pass
     else
-        test_fail "Unknown role default not full"
+        test_fail "Unknown role default not read_search"
     fi
 }
 
@@ -618,7 +618,7 @@ test_implementer_policy
 test_code_reviewer_policy
 test_synthesizer_policy
 test_full_no_restriction
-test_unknown_role_defaults_full
+test_unknown_role_defaults_read_search
 test_env_var_disable
 test_policy_applied_in_persona
 test_config_yaml_documentation
@@ -634,7 +634,7 @@ for scenario in advisor reviewer unknown disabled skipped; do
         role=advisor skip=false expected='TOOL POLICY: You MUST NOT use Write, Edit, or Bash for modifications.'
         case "$scenario" in
             reviewer) role=code-reviewer; expected='TOOL POLICY: You MUST NOT use Write or Edit.' ;;
-            unknown) role=fixture-unknown; expected='fixture task' ;;
+            unknown) role=fixture-unknown; expected='TOOL POLICY: You MUST NOT use Write, Edit, or Bash for modifications.' ;;
             disabled)
                 # shellcheck disable=SC2034
                 OCTOPUS_TOOL_POLICIES=false

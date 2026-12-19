@@ -74,8 +74,12 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
     entry = root / tree / 'skill-staged-review/SKILL.md'
     if not entry.exists():
         continue
-    section = entry.read_text().split('### Step 2: Multi-LLM Quality Review', 1)[1]
-    recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+    text = entry.read_text()
+    step1b = text.split('### Step 1b: Admit the Selected Snapshot (Before Stage 1 Validation)', 1)[1]
+    step1b_code = re.search(r'```bash\n(.*?)\n```', step1b, re.S)[1]
+    helper_def = re.search(r'(octopus_staged_review_diff\(\) \{.*?\nPY_STAGED_DIFF\n\})', step1b_code, re.S)[1]
+    section = text.split('### Step 2: Multi-LLM Quality Review', 1)[1]
+    recipe = helper_def + '\n' + re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
     for scenario in ('text', 'long text', 'unborn', 'empty', 'binary added',
                      'binary removed', 'binary attribute', 'forced text binary',
                      'gitlink added', 'gitlink removed', 'gitlink updated',
@@ -331,8 +335,11 @@ import tempfile
 
 root = Path(sys.argv[1])
 skill = (root / '.claude/skills/skill-staged-review/SKILL.md').read_text()
+step1b = skill.split('### Step 1b: Admit the Selected Snapshot (Before Stage 1 Validation)', 1)[1]
+step1b_code = re.search(r'```bash\n(.*?)\n```', step1b, re.S)[1]
+helper_def = re.search(r'(octopus_staged_review_diff\(\) \{.*?\nPY_STAGED_DIFF\n\})', step1b_code, re.S)[1]
 section = skill.split('### Step 2: Multi-LLM Quality Review', 1)[1]
-recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+recipe = helper_def + '\n' + re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
 for scenario in ('fitting', 'oversized', 'codex failed', 'codex empty', 'agy failed'):
     oversized = scenario == 'oversized'
     with tempfile.TemporaryDirectory(dir=sys.argv[2]) as location:
@@ -356,8 +363,8 @@ printf '%s' "$2" > "$capture.tmp"
                 finish = 'sleep 1\nprintf "Fixture reviewer failed\\n" >&2\nexit 42\n'
             elif scenario == f'{provider} empty':
                 finish = 'exit 0\n'
-            # The GPT-6.2 Sol default needs Codex CLI 0.171.0+.
-            version = '0.171.0' if provider == 'codex' else '0.160.0'
+            # The GPT-6.2 Sol default needs Codex CLI 0.171.0+; read-only advisor mode needs Antigravity CLI 1.1.12+.
+            version = '0.171.0' if provider == 'codex' else '1.1.12'
             stub.write_text(
                 '#!/bin/bash\n'
                 f'case "$1" in --version|-v|version) echo "{version}"; exit 0;; esac\n'
@@ -408,6 +415,152 @@ printf '%s' "$2" > "$capture.tmp"
 print('5/5 staged review production spawn controls passed')
 PY_SPAWN
 then test_pass; else test_fail "production spawn changed or omitted staged-review input"; fi
+
+test_case "staged review handles git-rm working-tree paths, root vs shallow commit scope, and pre-Stage-1 snapshot reuse"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_SCOPE_EDGE'
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+root = Path(sys.argv[1])
+provider_stub = '''
+command() {
+    if [[ "$1" == -v && ( "$2" == codex || "$2" == agy ) ]]; then
+        return 1
+    else
+        builtin command "$@"
+    fi
+}
+'''
+
+for tree in ('.claude/skills', 'skills', 'codex-skills'):
+    entry = root / tree / 'skill-staged-review/SKILL.md'
+    text = entry.read_text()
+    assert '### Step 1b: Admit the Selected Snapshot (Before Stage 1 Validation)' in text, tree
+    step1b = text.split('### Step 1b: Admit the Selected Snapshot (Before Stage 1 Validation)', 1)[1]
+    step1b_code = re.search(r'```bash\n(.*?)\n```', step1b, re.S)[1]
+    helper_def = re.search(r'(octopus_staged_review_diff\(\) \{.*?\nPY_STAGED_DIFF\n\})', step1b_code, re.S)[1]
+    section = text.split('### Step 2: Multi-LLM Quality Review', 1)[1]
+    stage2_code = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+    recipe = helper_def + '\n' + stage2_code
+
+    with tempfile.TemporaryDirectory(dir=sys.argv[2]) as tmp:
+        base_dir = Path(tmp)
+        env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+        env.update(
+            GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1',
+            GIT_AUTHOR_NAME='Fixture', GIT_AUTHOR_EMAIL='fixture@example.invalid',
+            GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.invalid',
+            TMPDIR=str(base_dir / 'tmp'),
+        )
+        (base_dir / 'tmp').mkdir()
+
+        def git(cwd, *args):
+            return subprocess.check_output(['git', *args], cwd=cwd, env=env, stderr=subprocess.DEVNULL, text=True).strip()
+
+        # 1. Working-tree scope restricted to a path already removed via `git rm`
+        repo1 = base_dir / 'repo-git-rm'
+        repo1.mkdir()
+        git(repo1, 'init', '-q', '-b', 'main')
+        git(repo1, 'config', 'core.hooksPath', os.devnull)
+        (repo1 / 'gone.txt').write_text('goodbye\n')
+        (repo1 / 'keep.txt').write_text('keep\n')
+        git(repo1, 'add', '.')
+        git(repo1, 'commit', '-qm', 'baseline')
+        git(repo1, 'rm', '-q', 'gone.txt')
+        res1 = subprocess.run(
+            ['bash', '-c', provider_stub + recipe],
+            cwd=repo1,
+            env=dict(env, OCTOPUS_STAGED_REVIEW_SCOPE='working-tree', OCTOPUS_STAGED_REVIEW_PATH='gone.txt'),
+            capture_output=True, text=True, timeout=10,
+        )
+        assert res1.returncode == 0, (tree, 'git rm working-tree failed', res1.stderr)
+        diff_path1 = Path(res1.stdout.strip().removeprefix('Staged review input: '))
+        diff_text1 = diff_path1.read_text()
+        assert '-goodbye' in diff_text1 and 'gone.txt' in diff_text1, diff_text1
+
+        # 2. Commit scope on a true root commit uses empty tree and succeeds
+        repo2 = base_dir / 'repo-root-commit'
+        repo2.mkdir()
+        git(repo2, 'init', '-q', '-b', 'main')
+        git(repo2, 'config', 'core.hooksPath', os.devnull)
+        (repo2 / 'first.txt').write_text('root content\n')
+        git(repo2, 'add', '.')
+        git(repo2, 'commit', '-qm', 'root')
+        res2 = subprocess.run(
+            ['bash', '-c', provider_stub + recipe],
+            cwd=repo2,
+            env=dict(env, OCTOPUS_STAGED_REVIEW_SCOPE='commit'),
+            capture_output=True, text=True, timeout=10,
+        )
+        assert res2.returncode == 0, (tree, 'root commit scope failed', res2.stderr)
+        diff_path2 = Path(res2.stdout.strip().removeprefix('Staged review input: '))
+        assert '+root content' in diff_path2.read_text()
+
+        # 3. Commit scope on a depth-1 shallow clone (HEAD has parent, parent unavailable) stops INCOMPLETE
+        (repo2 / 'second.txt').write_text('second commit\n')
+        git(repo2, 'add', '.')
+        git(repo2, 'commit', '-qm', 'second')
+        shallow = base_dir / 'repo-shallow'
+        subprocess.run(['git', 'clone', '-q', '--depth', '1', f'file://{repo2}', str(shallow)], env=env, check=True)
+        res3 = subprocess.run(
+            ['bash', '-c', provider_stub + recipe],
+            cwd=shallow,
+            env=dict(env, OCTOPUS_STAGED_REVIEW_SCOPE='commit'),
+            capture_output=True, text=True, timeout=10,
+        )
+        assert res3.returncode != 0, (tree, 'shallow clone commit scope must stop as incomplete', res3.stdout)
+        assert 'Review incomplete:' in res3.stderr, res3.stderr
+
+        # 4. Pre-Stage-1 admitted snapshot via Step 1b defines octopus_staged_review_diff,
+        # creates REVIEW_DIR, writes staged.diff, exports OCTOPUS_STAGED_REVIEW_DIR, and
+        # Stage 2 reuses that exact diff even if live working tree later changes.
+        res4_step1b = subprocess.run(
+            ['bash', '-c', step1b_code + '\nprintf "EXPORTED=%s\\n" "$OCTOPUS_STAGED_REVIEW_DIR"'],
+            cwd=repo2,
+            env=dict(env, OCTOPUS_STAGED_REVIEW_SCOPE='commit'),
+            capture_output=True, text=True, timeout=10,
+        )
+        assert res4_step1b.returncode == 0, (tree, 'Step 1b admission failed', res4_step1b.stderr)
+        exported_dir = next(
+            line.removeprefix('EXPORTED=')
+            for line in res4_step1b.stdout.splitlines()
+            if line.startswith('EXPORTED=')
+        )
+        diff_path4 = Path(exported_dir) / 'staged.diff'
+        assert diff_path4.is_file() and '+second commit' in diff_path4.read_text(), diff_path4
+        (repo2 / 'second.txt').write_text('uncommitted drift\n')
+        res4 = subprocess.run(
+            ['bash', '-c', provider_stub + stage2_code],
+            cwd=repo2,
+            env=dict(env, OCTOPUS_STAGED_REVIEW_DIR=exported_dir),
+            capture_output=True, text=True, timeout=10,
+        )
+        assert res4.returncode == 0, (tree, 'admitted snapshot reuse failed', res4.stderr)
+        assert res4.stdout.strip() == f'Staged review input: {diff_path4}'
+        assert '+second commit' in diff_path4.read_text() and 'uncommitted drift' not in diff_path4.read_text()
+
+        # 5. Stage 2 MUST stop as INCOMPLETE (never silently admit a fresh snapshot)
+        # when OCTOPUS_STAGED_REVIEW_DIR is set but staged.diff is missing.
+        missing_dir = base_dir / 'missing-snapshot-dir'
+        missing_dir.mkdir(exist_ok=True)
+        before_tmp = set((base_dir / 'tmp').glob('octopus-staged-review.*'))
+        res5 = subprocess.run(
+            ['bash', '-c', provider_stub + recipe],
+            cwd=repo2,
+            env=dict(env, OCTOPUS_STAGED_REVIEW_SCOPE='working-tree', OCTOPUS_STAGED_REVIEW_DIR=str(missing_dir)),
+            capture_output=True, text=True, timeout=10,
+        )
+        after_tmp = set((base_dir / 'tmp').glob('octopus-staged-review.*'))
+        assert res5.returncode != 0, (tree, 'Stage 2 must fail when OCTOPUS_STAGED_REVIEW_DIR/staged.diff is missing')
+        assert 'Review incomplete:' in res5.stderr, res5.stderr
+        assert after_tmp == before_tmp, (tree, 'Stage 2 silently created a fresh snapshot directory')
+print('staged review edge controls passed')
+PY_SCOPE_EDGE
+then test_pass; else test_fail "staged review git-rm, shallow-clone, or snapshot-reuse check failed"; fi
     ;;
 
 command-staged-review)
@@ -498,6 +651,25 @@ if grep -c "staged-review.md" "$PLUGIN_JSON" >/dev/null 2>&1; then
     pass "registered in plugin.json"
 else
     fail "registered in plugin.json" "staged-review.md not found in plugin.json"
+fi
+
+# ── 10. Non-interactive .todo/claude-octopus/ detection synced to adapters without private harness names ──
+adapter_ok=true
+for staged_cmd in \
+    "$PROJECT_ROOT/commands/staged-review.md" \
+    "$PROJECT_ROOT/.cursor-plugin/commands/octo-staged-review.md" \
+    "$PROJECT_ROOT/adapters/factory/commands/octo-staged-review.md"; do
+    if [[ ! -f "$staged_cmd" ]] \
+       || ! grep -Fq '.todo/claude-octopus/' "$staged_cmd" \
+       || grep -qiE 'Cruisey|CP2 council|CP3|GOVERNED_MODE' "$staged_cmd"; then
+        adapter_ok=false
+    fi
+done
+if [[ "$adapter_ok" == true ]]; then
+    pass "command source and adapters preserve .todo/claude-octopus/ detection without private harness names"
+else
+    fail "command source and adapters preserve .todo/claude-octopus/ detection without private harness names" \
+        "missing .todo/claude-octopus/ or leaked private harness name in staged-review command/adapters"
 fi
     ;;
 
@@ -805,15 +977,17 @@ else
     test_fail "expected exactly two known immutable v7 artifact upload references"
 fi
 
-test_case "PR review preserves provider diagnostics when orchestration fails"
+test_case "PR review preserves sanitized provider diagnostics when orchestration fails"
 if grep -q 'name: Upload PR Review Diagnostics' "$WORKFLOW" &&
    grep -A10 'name: Upload PR Review Diagnostics' "$WORKFLOW" | grep -q 'if: always()' &&
-   grep -A10 'name: Upload PR Review Diagnostics' "$WORKFLOW" | grep -q '~''/.claude-octopus/results/' &&
-   grep -A12 'name: Upload PR Review Diagnostics' "$WORKFLOW" | grep -q '~''/.claude-octopus/runs/' &&
+   grep -A10 'name: Upload PR Review Diagnostics' "$WORKFLOW" | grep -q 'sanitized-pr-review/' &&
+   ! grep -A12 'name: Upload PR Review Diagnostics' "$WORKFLOW" | grep -q '~''/.claude-octopus/' &&
+   grep -q 'sanitize_secrets' "$WORKFLOW" &&
+   grep -q 'scripts/helpers/artifact-safety.py' "$WORKFLOW" &&
    grep -A12 'name: Upload PR Review Diagnostics' "$WORKFLOW" | grep -q 'include-hidden-files: true'; then
     test_pass
 else
-    test_fail "failed PR reviews discard hidden provider result/error evidence needed for diagnosis"
+    test_fail "failed PR reviews must upload sanitized diagnostics without raw ~/.claude-octopus/ directories"
 fi
 
 test_case "PR review grants the job-scoped token Copilot request access"

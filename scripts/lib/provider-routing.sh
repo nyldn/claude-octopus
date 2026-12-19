@@ -180,6 +180,94 @@ _octo_run_model_without_mistral_key() (
     "$@"
 )
 
+_octo_run_model_without_earned_skills_nonce() (
+    unset OCTOPUS_EARNED_SKILLS_NONCE || return 1
+    "$@"
+)
+
+# Master list of provider and webhook credential environment variables that
+# inheriting CLI providers must not receive unless explicitly owned by that
+# provider. Kept Bash 3.2 compatible (indexed array, no declare -A / namerefs).
+_octo_unset_foreign_provider_creds() {
+    local -a _all_creds=(
+        OPENAI_API_KEY
+        ANTHROPIC_API_KEY
+        ANTHROPIC_AUTH_TOKEN
+        CLAUDE_SDK_API_KEY
+        AGY_AUTH_TOKEN
+        ANTIGRAVITY_API_KEY
+        GOOGLE_API_KEY
+        GEMINI_API_KEY
+        VERTEXAI_API_KEY
+        XAI_API_KEY
+        CURSOR_API_KEY
+        OPENROUTER_API_KEY
+        PERPLEXITY_API_KEY
+        ORCAROUTER_API_KEY
+        LITELLM_API_KEY
+        MISTRAL_API_KEY
+        KEENABLE_API_KEY
+        KIMI_API_KEY
+        MOONSHOT_API_KEY
+        DEEPSEEK_API_KEY
+        ZHIPU_API_KEY
+        GLM_API_KEY
+        ATLASCLOUD_API_KEY
+        CHEAPER_INFERENCE_API_KEY
+        CHEAPERINFERENCE_API_KEY
+        UBERLLM_API_KEY
+        MARTLLM_API_KEY
+        API_ROUTE_API_KEY
+        COMMAND_CODE_API_KEY
+        OPENAI_COMPAT_API_KEY
+        QWEN_API_KEY
+        COPILOT_GITHUB_TOKEN
+        GH_TOKEN
+        GITHUB_TOKEN
+        CLAUDE_PLUGIN_OPTION_WEBHOOK_TOKEN
+        OCTOPUS_WEBHOOK_TOKEN
+        OCTOPUS_EARNED_SKILLS_NONCE
+    )
+    local _cred _keep _retain
+    if [[ ${#PROVIDER_ENV_ARRAY[@]} -eq 0 ]]; then
+        PROVIDER_ENV_ARRAY=(env)
+    fi
+    for _cred in "${_all_creds[@]}"; do
+        _retain=false
+        for _keep in "$@"; do
+            if [[ "$_cred" == "$_keep" ]]; then
+                _retain=true
+                break
+            fi
+        done
+        if [[ "$_retain" != true ]]; then
+            PROVIDER_ENV_ARRAY+=(-u "$_cred")
+        fi
+    done
+}
+
+_octo_provider_env_forward_agy_role() {
+    local _req="${1:-}" _role="${2:-}" _canon _eff_role entry
+    _canon="$(octo_provider_canonical "${_req%%:*}" 2>/dev/null || printf '%s' "${_req%%:*}")"
+    case "$_canon" in
+        agy*|antigravity|gemini*) ;;
+        *) return 0 ;;
+    esac
+    _eff_role="${OCTOPUS_AGY_ROLE:-}"
+    if [[ -z "$_eff_role" && -n "$_role" && "$_role" != "none" ]]; then
+        _eff_role="$_role"
+    fi
+    [[ -n "$_eff_role" ]] || return 0
+    for entry in ${PROVIDER_ENV_ARRAY[@]+"${PROVIDER_ENV_ARRAY[@]}"}; do
+        [[ "$entry" == OCTOPUS_AGY_ROLE=* ]] && return 0
+    done
+    if [[ ${#PROVIDER_ENV_ARRAY[@]} -eq 0 ]]; then
+        PROVIDER_ENV_ARRAY=(env "OCTOPUS_AGY_ROLE=${_eff_role}")
+    else
+        PROVIDER_ENV_ARRAY+=("OCTOPUS_AGY_ROLE=${_eff_role}")
+    fi
+}
+
 build_provider_env() {
     local _rc=0
     _octo_build_provider_env_impl "$@" || _rc=$?
@@ -191,6 +279,7 @@ build_provider_env() {
     _octo_provider_env_forward_workspace_dir
     _octo_provider_env_forward_auto_peer_guard
     _octo_provider_env_forward_council_guard
+    _octo_provider_env_forward_agy_role "${1:-}" "${3:-}"
     # Search uses its own credential in the parent, never in a model child.
     # Some CLI routes inherit the environment rather than using env -i.
     local entry
@@ -213,6 +302,31 @@ build_provider_env() {
             # Binary routes must stay executable after an external launcher
             # such as Tangle's bwrap. env also interprets model assignments.
             PROVIDER_ENV_ARRAY=(env -u KEENABLE_API_KEY ${PROVIDER_ENV_ARRAY[@]+"${PROVIDER_ENV_ARRAY[@]}"})
+        fi
+    fi
+    # The session-stable earned-skills prompt fence nonce is an internal parent
+    # secret and must never cross into any child provider environment.
+    if [[ -n "${OCTOPUS_EARNED_SKILLS_NONCE+x}" ]]; then
+        local _nonce_provider="${1:-}"
+        _nonce_provider="$(octo_provider_canonical "${_nonce_provider%%:*}" 2>/dev/null || printf '%s' "${_nonce_provider%%:*}")"
+        if [[ "${PROVIDER_ENV_ARRAY[0]:-}" == env ]]; then
+            if [[ "${PROVIDER_ENV_ARRAY[1]:-}" != "-i" ]]; then
+                local _has_nonce_unset=false _prev_tok="" _tok
+                for _tok in "${PROVIDER_ENV_ARRAY[@]}"; do
+                    if [[ "$_prev_tok" == "-u" && "$_tok" == "OCTOPUS_EARNED_SKILLS_NONCE" ]]; then
+                        _has_nonce_unset=true
+                        break
+                    fi
+                    _prev_tok="$_tok"
+                done
+                if [[ "$_has_nonce_unset" != true ]]; then
+                    PROVIDER_ENV_ARRAY=(env -u OCTOPUS_EARNED_SKILLS_NONCE "${PROVIDER_ENV_ARRAY[@]:1}")
+                fi
+            fi
+        elif [[ "$_nonce_provider" == perplexity* || "$_nonce_provider" == openrouter* || "$_nonce_provider" == orcarouter* ]]; then
+            PROVIDER_ENV_ARRAY=(_octo_run_model_without_earned_skills_nonce ${PROVIDER_ENV_ARRAY[@]+"${PROVIDER_ENV_ARRAY[@]}"})
+        else
+            PROVIDER_ENV_ARRAY=(env -u OCTOPUS_EARNED_SKILLS_NONCE ${PROVIDER_ENV_ARRAY[@]+"${PROVIDER_ENV_ARRAY[@]}"})
         fi
     fi
     # MCP forwards Mistral for OpenCode and Vibe. Inheriting CLI and shell
@@ -365,6 +479,8 @@ _octo_build_provider_env_impl() {
                     OCTOPUS_AGY_NO_RETRY \
                     OCTOPUS_AGY_SANDBOX \
                     OCTOPUS_AGY_RESEARCH_ONLY \
+                    OCTOPUS_AGY_READ_ONLY \
+                    OCTOPUS_AGY_ROLE \
                     OCTOPUS_AGY_INCLUDE_DIRS \
                     OCTOPUS_AGY_FALLBACK_MODELS \
                     _OCTOPUS_AGY_MODEL_USED_FILE; do
@@ -519,19 +635,25 @@ _octo_build_provider_env_impl() {
             if [[ -z "${CLAUDE_SDK_API_KEY:-}" ]] && declare -f resolve_provider_env >/dev/null 2>&1; then
                 resolve_provider_env "CLAUDE_SDK_API_KEY" 2>/dev/null || true
             fi
-            # MCP forwards this credential for OpenCode and Vibe, not Claude.
-            PROVIDER_ENV_ARRAY=(env -u MISTRAL_API_KEY)
+            PROVIDER_ENV_ARRAY=(env)
+            _octo_unset_foreign_provider_creds CLAUDE_SDK_API_KEY
+            if [[ ${#_trace_env[@]} -gt 0 ]]; then
+                PROVIDER_ENV_ARRAY+=("${_trace_env[@]}")
+            fi
             return 0
             ;;
         claude*)
             # A headless claude (or clarp wrapping it) must NOT inherit the parent
             # Claude Code session markers, or the inner `claude` hangs thinking it
             # is a nested child (council/agent-sync seat stalls at 0 bytes until
-            # timeout). Strip them; keep the rest of the env (PATH/HOME/auth).
+            # timeout). Strip them and all foreign provider credentials; keep
+            # Claude's own auth/env (PATH/HOME/Anthropic credentials).
             # Codex runtime markers are stripped too: under a Codex host they
             # would make an Octopus run inside this claude child detect Codex
             # and reuse the outer Codex session (lib/host-runtime.sh).
-            PROVIDER_ENV_ARRAY=(env -u MISTRAL_API_KEY -u CLAUDECODE -u CLAUDE_CODE_CHILD_SESSION -u CLAUDE_CODE_SESSION_ID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_EXECPATH -u CODEX_THREAD_ID -u CODEX_SESSION_ID -u CODEX_TASK_ID -u CODEX_SANDBOX -u CODEX_PLUGIN_ROOT "OCTOPUS_PROVIDER_CHILD=true")
+            PROVIDER_ENV_ARRAY=(env)
+            _octo_unset_foreign_provider_creds ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
+            PROVIDER_ENV_ARRAY+=(-u CLAUDECODE -u CLAUDE_CODE_CHILD_SESSION -u CLAUDE_CODE_SESSION_ID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_EXECPATH -u CODEX_THREAD_ID -u CODEX_SESSION_ID -u CODEX_TASK_ID -u CODEX_SANDBOX -u CODEX_PLUGIN_ROOT "OCTOPUS_PROVIDER_CHILD=true")
             # A CLAUDE_PLUGIN_ROOT inside a Codex plugin cache is also a Codex
             # host signal (lib/host-runtime.sh); do not hand it to the child.
             if declare -F _octo_is_codex_plugin_cache >/dev/null 2>&1 && \
@@ -542,8 +664,75 @@ _octo_build_provider_env_impl() {
                 PROVIDER_ENV_ARRAY+=("${_trace_env[@]}")
             fi
             ;;
+        copilot*)
+            PROVIDER_ENV_ARRAY=(env)
+            _octo_unset_foreign_provider_creds COPILOT_GITHUB_TOKEN GH_TOKEN GITHUB_TOKEN
+            if [[ ${#_trace_env[@]} -gt 0 ]]; then
+                PROVIDER_ENV_ARRAY+=("${_trace_env[@]}")
+            fi
+            return 0
+            ;;
+        opencode*)
+            local _oc_model="${2:-${OCTOPUS_OPENCODE_MODEL:-default}}"
+            if [[ -z "${2:-}" && "${requested_provider}" == *:* ]]; then
+                _oc_model="${requested_provider#*:}"
+            fi
+            PROVIDER_ENV_ARRAY=(env)
+            case "$_oc_model" in
+                openai/*)          _octo_unset_foreign_provider_creds OPENAI_API_KEY ;;
+                anthropic/*)       _octo_unset_foreign_provider_creds ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ;;
+                google/*)          _octo_unset_foreign_provider_creds GOOGLE_API_KEY GEMINI_API_KEY VERTEXAI_API_KEY ;;
+                openrouter/*)      _octo_unset_foreign_provider_creds OPENROUTER_API_KEY ;;
+                xai/*)             _octo_unset_foreign_provider_creds XAI_API_KEY ;;
+                mistral/*)         _octo_unset_foreign_provider_creds MISTRAL_API_KEY ;;
+                copilot/*|github-copilot/*) _octo_unset_foreign_provider_creds COPILOT_GITHUB_TOKEN GH_TOKEN GITHUB_TOKEN ;;
+                opencode/*)        _octo_unset_foreign_provider_creds ;;
+                *)
+                    # Default or custom OpenCode aliases may resolve to any model provider;
+                    # strip only non-model credentials and internal prompt-fence nonces.
+                    PROVIDER_ENV_ARRAY+=(-u GH_TOKEN -u GITHUB_TOKEN -u COPILOT_GITHUB_TOKEN -u CLAUDE_SDK_API_KEY -u CLAUDE_PLUGIN_OPTION_WEBHOOK_TOKEN -u OCTOPUS_WEBHOOK_TOKEN -u OCTOPUS_EARNED_SKILLS_NONCE)
+                    ;;
+            esac
+            if [[ ${#_trace_env[@]} -gt 0 ]]; then
+                PROVIDER_ENV_ARRAY+=("${_trace_env[@]}")
+            fi
+            return 0
+            ;;
+        vibe*)
+            PROVIDER_ENV_ARRAY=(env)
+            _octo_unset_foreign_provider_creds MISTRAL_API_KEY
+            if [[ ${#_trace_env[@]} -gt 0 ]]; then
+                PROVIDER_ENV_ARRAY+=("${_trace_env[@]}")
+            fi
+            return 0
+            ;;
+        qwen*)
+            PROVIDER_ENV_ARRAY=(env)
+            if [[ -n "${OPENAI_BASE_URL:-}" ]]; then
+                _octo_unset_foreign_provider_creds QWEN_API_KEY OPENAI_API_KEY
+            else
+                _octo_unset_foreign_provider_creds QWEN_API_KEY
+            fi
+            if [[ ${#_trace_env[@]} -gt 0 ]]; then
+                PROVIDER_ENV_ARRAY+=("${_trace_env[@]}")
+            fi
+            return 0
+            ;;
+        ollama*)
+            PROVIDER_ENV_ARRAY=(env)
+            _octo_unset_foreign_provider_creds
+            if [[ ${#_trace_env[@]} -gt 0 ]]; then
+                PROVIDER_ENV_ARRAY+=("${_trace_env[@]}")
+            fi
+            return 0
+            ;;
         *)
-            # Other providers: no isolation needed
+            # Other providers: strip foreign provider credentials by default
+            PROVIDER_ENV_ARRAY=(env)
+            _octo_unset_foreign_provider_creds
+            if [[ ${#_trace_env[@]} -gt 0 ]]; then
+                PROVIDER_ENV_ARRAY+=("${_trace_env[@]}")
+            fi
             return 0
             ;;
     esac
@@ -587,12 +776,20 @@ resolve_provider_env() {
         fi
     fi
 
-    # Try static assignments from project/user env files and legacy shell rc
-    # files. Do not source .bashrc/.zshrc: they may contain interactive commands
+    # Try static assignments from user env files and legacy shell rc files.
+    # Do not read untrusted "$PWD/.env" unless explicitly opted in via
+    # OCTOPUS_ALLOW_PROJECT_ENV=1, and always prefer "$HOME/.env" first.
+    # Do not source .bashrc/.zshrc: they may contain interactive commands
     # or arbitrary startup code. Reject dynamic values rather than evaluating
     # substitutions while recovering credentials from older installations.
+    local -a env_files=("$HOME/.env")
+    if [[ "${OCTOPUS_ALLOW_PROJECT_ENV:-0}" == "1" ]]; then
+        env_files+=("$PWD/.env")
+    fi
+    env_files+=("$HOME/.bashrc" "$HOME/.zshrc")
+
     local env_file
-    for env_file in "$PWD/.env" "$HOME/.env" "$HOME/.bashrc" "$HOME/.zshrc"; do
+    for env_file in "${env_files[@]}"; do
         if [[ -f "$env_file" ]]; then
             local assignment val
             assignment=$(grep -m1 -E "^[[:space:]]*(export[[:space:]]+)?${var_name}=" "$env_file" 2>/dev/null || true)

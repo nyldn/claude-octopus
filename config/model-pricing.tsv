@@ -1,6 +1,7 @@
 # Canonical estimated pricing in USD per million input/output tokens.
 # kind<TAB>id<TAB>input<TAB>output<TAB>notes
 # request-rule rows use: kind<TAB>id<TAB>input_threshold<TAB>input_multiplier<TAB>output_multiplier<TAB>notes
+# cache-rule rows use: kind<TAB>id<TAB>cache_read_mult<TAB>cache_write_mult<TAB>reasoning_mult<TAB>notes
 # Model rows take precedence; provider rows cover legacy records and dynamic IDs.
 # Provider-override rows distinguish subscription routes from direct API routes
 # when the same model name can be used by both.
@@ -110,3 +111,11 @@ provider	default	1.00	5.00	Unknown fallback
 provider-override	copilot	0.00	0.00	Subscription pricing wins over pinned model API pricing
 provider-override	cursor-agent	0.00	0.00	Cursor subscription pricing wins over model API pricing
 provider-override	grok	3.00	15.00	Standalone xAI pricing wins over Cursor model metadata
+cache-rule	claude	0.10	1.25	1.00	Anthropic prompt caching (0.1x read, 1.25x 5m write, reasoning at output rate)
+cache-rule	claude-sdk	0.10	1.25	1.00	Anthropic Agent SDK prompt caching
+cache-rule	codex	0.50	1.00	1.00	OpenAI/Codex cached input (0.5x read, no write premium, reasoning at output rate)
+cache-rule	openai	0.50	1.00	1.00	OpenAI API cached input (0.5x read, reasoning at output rate)
+cache-rule	gemini	0.25	1.00	1.00	Google Gemini context caching (0.25x read, reasoning at output rate)
+cache-rule	agy	0.25	1.00	1.00	Antigravity/Gemini family cache multipliers
+cache-rule	deepseek	0.10	1.00	1.00	DeepSeek prefix cache hit (0.1x read, reasoning at output rate)
+cache-rule	openrouter	0.50	1.00	1.00	OpenRouter default cache multiplier fallback

@@ -653,6 +653,15 @@ quota_watcher_mark_after_exit() {
 # definitive auth rejection (currently LiteLLM 401). Nonzero results mark the
 # provider dead for the session. Network errors and inconclusive responses
 # leave dispatch eligible.
+_octo_quota_curl_bearer_config() {
+    local token="$1"
+    token="${token//$'\r'/}"
+    token="${token//$'\n'/}"
+    token="${token//\\/\\\\}"
+    token="${token//\"/\\\"}"
+    printf 'header = "Authorization: Bearer %s"\n' "$token"
+}
+
 octo_provider_probe() {
     local provider="$1"
     [[ -n "$provider" ]] || return 0
@@ -671,9 +680,10 @@ octo_provider_probe() {
             http_code=$(curl -s -o /dev/null -w "%{http_code}" \
                 --max-time 10 \
                 -X POST "https://api.perplexity.ai/v1/agent" \
-                -H "Authorization: Bearer ${PERPLEXITY_API_KEY}" \
+                --config - \
                 -H "Content-Type: application/json" \
                 -d '{"effort":"fast","input":"hi","max_output_tokens":1,"max_tool_calls":0}' \
+                <<< "$(_octo_quota_curl_bearer_config "${PERPLEXITY_API_KEY}")" \
                 2>/dev/null) || curl_exit=$?
             ;;
         openrouter)
@@ -682,7 +692,8 @@ octo_provider_probe() {
             http_code=$(curl -s -o /dev/null -w "%{http_code}" \
                 --max-time 10 \
                 -X GET "https://openrouter.ai/api/v1/auth/key" \
-                -H "Authorization: Bearer ${OPENROUTER_API_KEY}" \
+                --config - \
+                <<< "$(_octo_quota_curl_bearer_config "${OPENROUTER_API_KEY}")" \
                 2>/dev/null) || curl_exit=$?
             ;;
         orcarouter)
@@ -691,7 +702,8 @@ octo_provider_probe() {
             http_code=$(curl -s -o /dev/null -w "%{http_code}" \
                 --max-time 10 \
                 -X GET "https://api.orcarouter.ai/v1/models" \
-                -H "Authorization: Bearer ${ORCAROUTER_API_KEY}" \
+                --config - \
+                <<< "$(_octo_quota_curl_bearer_config "${ORCAROUTER_API_KEY}")" \
                 2>/dev/null) || curl_exit=$?
             ;;
         litellm)
@@ -708,7 +720,8 @@ octo_provider_probe() {
             http_code=$(curl -s -o /dev/null -w "%{http_code}" \
                 --max-time 10 \
                 -X GET "${litellm_base_url}/models" \
-                -H "Authorization: Bearer ${LITELLM_API_KEY}" \
+                --config - \
+                <<< "$(_octo_quota_curl_bearer_config "${LITELLM_API_KEY}")" \
                 2>/dev/null) || curl_exit=$?
             ;;
         *)
