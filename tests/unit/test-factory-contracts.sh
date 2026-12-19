@@ -945,6 +945,53 @@ SPEC
         fi
     done
 
+    for session_phase in initialization completion; do
+        test_case "Factory session $session_phase refuses a concurrent session writer"
+        if (
+            run_dir="$TEST_TMP_DIR/session-lock-$session_phase"
+            mkdir -p "$run_dir" || exit 1
+            if [[ "$session_phase" == completion ]]; then
+                parse_factory_spec "$SPEC" "$run_dir" '{}' 0.20 0 >/dev/null || exit 1
+                cp "$run_dir/session.json" "$run_dir/initial.json" || exit 1
+                printf '%s\n' '{"composite":1,"verdict":"PASS","satisfaction_target":0.90,"behavior_coverage":1,"constraint_adherence":1,"holdout_pass_rate":1,"quality":1}' \
+                    > "$run_dir/satisfaction-scores.json" || exit 1
+            fi
+            python3 -I - "$run_dir" bash -c '
+                log() { :; }
+                source "$1" || exit 2
+                if [[ "$2" == initialization ]]; then
+                    parse_factory_spec "$3" "$4" "{}" 0.20 0
+                else
+                    generate_factory_report "$4" 0.90
+                fi
+            ' bash "$PROJECT_ROOT/scripts/lib/factory-spec.sh" "$session_phase" "$SPEC" "$run_dir" <<'PY_LOCK'
+import fcntl
+import os
+import subprocess
+import sys
+
+directory = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY)
+try:
+    fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    sys.exit(subprocess.run(sys.argv[2:]).returncode)
+finally:
+    os.close(directory)
+PY_LOCK
+            [[ $? -eq 1 ]] || exit 1
+            if [[ "$session_phase" == completion ]]; then
+                [[ -s "$run_dir/factory-report.md" ]] &&
+                    cmp -s "$run_dir/initial.json" "$run_dir/session.json" || exit 1
+            else
+                [[ ! -e "$run_dir/session.json" ]] || exit 1
+            fi
+            ! compgen -G "$run_dir/.session.*" >/dev/null
+        ); then
+            test_pass
+        else
+            test_fail "Factory modified session metadata while another writer held the lock"
+        fi
+    done
+
     for clock_case in changed unavailable; do
         test_case "Factory report uses the completion session timestamp when the shell clock is $clock_case"
         if (
