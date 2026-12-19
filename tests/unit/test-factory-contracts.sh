@@ -502,7 +502,8 @@ SPEC
         same-line-nested-list raw-pre-block \
         quoted-fence lazy-quote lazy-quote-code nested-quote quoted-list alternating-quoted-list \
         quoted-pre-block unclosed-quoted-pre quote-fence-dedent quote-fence-literal-marker \
-        quote-list-fence-close quote-pre-dedent quote-comment-dedent quote-comment-close \
+        quote-list-fence-close quote-list-continuation-fence quote-list-continuation-pre \
+        quote-list-continuation-comment quote-list-continuation-fence-close quote-pre-dedent quote-comment-dedent quote-comment-close \
         quoted-indented-code quoted-indented-continuation quote-ended-by-heading; do
         test_case "only the declared Factory complexity sets the default target ($complexity_case)"
         declaration='' preamble=$'## Meta\n' expected_class=complex expected_target=0.85 override=''
@@ -703,6 +704,22 @@ SPEC
                 ;;
             quote-list-fence-close)
                 declaration=$'> - ~~~\n>   ~~~\n>   Example:\nComplexity: complicated\n\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            quote-list-continuation-fence)
+                declaration=$'> - Example\n>\n>   ~~~\n> Outer paragraph:\nComplexity: complicated\n\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            quote-list-continuation-pre)
+                declaration=$'> - Example\n>\n>   <pre>\n> Outer paragraph:\nComplexity: complicated\n\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            quote-list-continuation-comment)
+                declaration=$'> - Example\n>\n>   <!--\n> Outer paragraph:\nComplexity: complicated\n\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            quote-list-continuation-fence-close)
+                declaration=$'> - Example\n>\n>   ~~~\n>   Example code\n>   ~~~\n>   A list paragraph:\nComplexity: complicated\n\n- Complexity: clear'
                 expected_class=clear; expected_target=0.95
                 ;;
             quote-pre-dedent)

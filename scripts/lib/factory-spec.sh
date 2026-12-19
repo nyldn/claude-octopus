@@ -200,9 +200,27 @@ parse_factory_spec() {
         function opens_preformatted_block(line) {
             return line ~ /^ ? ? ?<pre([[:blank:]>]|$)/
         }
-        function quoted_body(line,    marker_indent) {
+        function has_list_padding(line, padding) {
+            return line ~ /^ *$/ || substr(line, 1, padding) !~ /[^ ]/
+        }
+        function quoted_body(line, inherit,    inherited_depth, next_level, padding, marker_indent) {
+            inherited_depth = inherit ? quote_depth : 0
             quote_depth = 0
             while (1) {
+                next_level = quote_depth + 1
+                if (next_level <= inherited_depth) {
+                    padding = quote_path[next_level]
+                    if (padding && has_list_padding(line, padding)) {
+                        line = substr(line, padding + 1)
+                        quote_depth++
+                        continue
+                    }
+                    if (!padding && sub(/^ ? ? ?>[[:blank:]]?/, "", line)) {
+                        quote_depth++
+                        continue
+                    }
+                    inherited_depth = 0
+                }
                 if (sub(/^ ? ? ?>[[:blank:]]?/, "", line)) {
                     quote_path[++quote_depth] = 0
                     continue
@@ -220,7 +238,7 @@ parse_factory_spec() {
                 if (!padding) {
                     if (!sub(/^ ? ? ?>[[:blank:]]?/, "", line)) return ""
                 } else {
-                    if (line !~ /^ *$/ && substr(line, 1, padding) ~ /[^ ]/) return ""
+                    if (!has_list_padding(line, padding)) return ""
                     line = substr(line, padding + 1)
                 }
             }
@@ -360,7 +378,8 @@ parse_factory_spec() {
                             }
                         }
                         quote_block = ""
-                        quote_content = quoted_body(content)
+                        quote_content = quoted_body(content, quote_owner_indent == item_indent &&
+                                                    parent_indent == item_indent)
                         quote_owner_indent = item_indent
                         if (opens_preformatted_block(quote_content)) {
                             if (!index(quote_content, "</pre>")) quote_block = "pre"
@@ -384,6 +403,7 @@ parse_factory_spec() {
                     quote_block = ""
                     if (quote_paragraph && continues_paragraph(field)) continue
                     quote_paragraph = 0
+                    quote_depth = 0
                     if (opens_preformatted_block(content)) {
                         in_preformatted = !index(content, "</pre>")
                         pre_indent = item_indent
