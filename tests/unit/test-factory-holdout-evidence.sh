@@ -3167,7 +3167,9 @@ done
 
 for phase_case in spec:approval spec:quality-scoring spec:scenario-generation spec:implementation spec:remediation \
                   session-replaced:implementation session-replaced:remediation \
-                  session-removed:implementation session-removed:remediation; do
+                  session-removed:implementation session-removed:remediation \
+                  visible-replaced:implementation visible-replaced:remediation \
+                  visible-removed:implementation visible-removed:remediation; do
     changed_artifact=${phase_case%:*}
     changed_during=${phase_case#*:}
     test_case "Factory stops before the next phase when $changed_artifact changes during $changed_during"
@@ -3214,6 +3216,11 @@ for phase_case in spec:approval spec:quality-scoring spec:scenario-generation sp
                     cp -- replacement.json replacement-expected.json &&
                     mv -- replacement.json "${run_dirs[0]}/session.json" ;;
                 session-removed) rm -- "${run_dirs[0]}/session.json" ;;
+                visible-replaced)
+                    printf '### Scenario 1: different visible scenario\nCheck other behavior.\n' > replacement-expected.md &&
+                        cp -- replacement-expected.md "${run_dirs[0]}/scenarios-visible.md"
+                    ;;
+                visible-removed) rm -- "${run_dirs[0]}/scenarios-visible.md" ;;
             esac
         }
         run_agent_sync() {
@@ -3245,6 +3252,7 @@ for phase_case in spec:approval spec:quality-scoring spec:scenario-generation sp
         case "$changed_artifact" in
             spec) diagnostic='missing or changed saved specification' ;;
             session-*) diagnostic='without the original initialized session' ;;
+            visible-*) diagnostic='without the original visible scenarios' ;;
         esac
         if [[ "$rc" != 1 || "$(<events)" != "$expected" ]] || ! grep -Fq "$diagnostic" output; then
             printf 'Factory returned %s after these calls:\n' "$rc" >&2
@@ -3259,6 +3267,8 @@ for phase_case in spec:approval spec:quality-scoring spec:scenario-generation sp
             spec) jq -e '.status == "initialized"' "${run_dirs[0]}/session.json" >/dev/null ;;
             session-replaced) cmp -s "${run_dirs[0]}/session.json" replacement-expected.json ;;
             session-removed) [[ ! -e "${run_dirs[0]}/session.json" ]] ;;
+            visible-replaced) cmp -s "${run_dirs[0]}/scenarios-visible.md" replacement-expected.md ;;
+            visible-removed) [[ ! -e "${run_dirs[0]}/scenarios-visible.md" ]] ;;
         esac
     ); then test_pass; else test_fail "Factory continued after its $changed_artifact evidence changed"; fi
 done

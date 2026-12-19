@@ -742,6 +742,12 @@ Implement the specification above. Ensure all visible test scenarios pass."
         return 1
     fi
 
+    if [[ ! -f "$visible_path" ]] || ! cmp -s -- "$visible_path" <(printf '%s' "$visible_snapshot"); then
+        log ERROR "Cannot run Factory holdout tests without the original visible scenarios: $visible_path"
+        unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
+        return 1
+    fi
+
     # ── Phase 5: Holdout tests ───────────────────────────────────────────
     echo ""
     echo -e "${YELLOW}[5/7]${NC} Running holdout tests (blind evaluation)..."
@@ -890,6 +896,12 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
 
         if ! _factory_initialized_session_matches "$session_file" "$initial_session"; then
             log ERROR "Cannot run Factory holdout tests without the original initialized session: $session_file"
+            unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
+            return 1
+        fi
+
+        if [[ ! -f "$visible_path" ]] || ! cmp -s -- "$visible_path" <(printf '%s' "$visible_snapshot"); then
+            log ERROR "Cannot run Factory holdout tests without the original visible scenarios: $visible_path"
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return 1
         fi
