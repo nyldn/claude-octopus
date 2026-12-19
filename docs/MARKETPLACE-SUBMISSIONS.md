@@ -8,7 +8,7 @@ This guide documents manifest compliance, submission prerequisites, and verifica
 
 1. **Agent Plugins v1.0.0** open `plugin.json` standard
 2. **Cursor Marketplace**
-3. **`claude-plugins-official`** (Anthropic official Claude Code marketplace)
+3. **`claude-plugins-official`** (Anthropic official Claude Code plugin directory via `https://claude.ai/directory/manage`)
 4. **`openai/plugins`** (Codex plugin directory)
 5. **`skills.sh`** (open portable skills registry)
 
@@ -54,7 +54,9 @@ Claude Octopus maintains a single canonical runtime (`runtime/`, `bin/octopus`, 
 
 ---
 
-## 3. `claude-plugins-official` Submission
+## 3. `claude-plugins-official` (Anthropic Plugin Directory) Submission
+
+> **Submission policy:** Anthropic's `anthropics/claude-plugins-official` repository no longer accepts third-party pull requests. Third-party plugins are submitted and managed through the Claude Directory portal at **`https://claude.ai/directory/manage`**.
 
 ### Package Artifacts
 - Plugin manifest: `.claude-plugin/plugin.json` (`"name": "octo"` — **locked** per `.claude-plugin/PLUGIN_NAME_LOCK.md`)
@@ -69,7 +71,7 @@ Claude Octopus maintains a single canonical runtime (`runtime/`, `bin/octopus`, 
 - [ ] All commands and skills enforce explicit manual invocation (`disable-model-invocation: true` on non-user-invoked skills; dormant by default).
 - [ ] Sensitive credentials (`webhook_token`, provider API keys) never leak into SessionStart snapshots, `CLAUDE_ENV_FILE`, or command `argv`.
 - [ ] Uninstall guidance clearly separates `claude plugin uninstall octo` from retained user data under `~/.claude-octopus/` and `.octo/`.
-- [ ] PR to `anthropics/claude-plugins-official` references the pinned release tag (`v12.0.0+`), security policy (`SECURITY.md`), and privacy disclosure (`docs/PRIVACY.md`).
+- [ ] Submission at `https://claude.ai/directory/manage` references the pinned release tag (`v12.0.0+`), repository URL (`https://github.com/nyldn/claude-octopus`), security policy (`SECURITY.md`), and privacy disclosure (`docs/PRIVACY.md`).
 
 ---
 
@@ -79,6 +81,30 @@ Claude Octopus maintains a single canonical runtime (`runtime/`, `bin/octopus`, 
 - Plugin manifest: `.codex-plugin/plugin.json` (`"name": "claude-octopus"` — **stable marketplace selector**)
 - Skill tree: `codex-skills/` (generated via `scripts/build-codex-skills.sh`, each with `allow_implicit_invocation: false`)
 - Hooks: **none** (omitted so Codex updates never trigger hook review/reapproval prompts)
+
+### Catalog Entry Format (`.agents/plugins/marketplace.json` & `.agents/plugins/api_marketplace.json`)
+
+Upstream `openai/plugins` indexes third-party plugins in `.agents/plugins/marketplace.json` and `.agents/plugins/api_marketplace.json`. Use a `"source": "url"` entry for root-hosted plugin repositories (or `"source": "git-subdir"` with a `"path"` field when referencing a subdirectory inside a monorepo), `"category": "Developer Tools"`, `"interface": { "displayName": "Claude Octopus" }`, and explicit install-time policy:
+
+```json
+{
+  "name": "claude-octopus",
+  "source": {
+    "source": "url",
+    "url": "https://github.com/nyldn/claude-octopus.git"
+  },
+  "policy": {
+    "installation": "AVAILABLE",
+    "authentication": "ON_INSTALL"
+  },
+  "category": "Developer Tools",
+  "interface": {
+    "displayName": "Claude Octopus"
+  }
+}
+```
+
+When targeting a subdirectory layout, switch `"source": "url"` to `"source": "git-subdir"` and include `"path": "<relative-plugin-dir>"`.
 
 ### Pre-Submission Checklist
 - [ ] `.codex-plugin/plugin.json` preserves `"name": "claude-octopus"` and omits `"hooks"`.
@@ -90,7 +116,7 @@ Claude Octopus maintains a single canonical runtime (`runtime/`, `bin/octopus`, 
   codex plugin marketplace add https://github.com/nyldn/plugins.git
   codex plugin add claude-octopus@nyldn-plugins
   ```
-- [ ] Submission PR to `openai/plugins` includes pinned commit/tag, MIT license, and zero-hook security attestation.
+- [ ] Submission PR to `openai/plugins` updates `.agents/plugins/marketplace.json` (and `.agents/plugins/api_marketplace.json` when applicable) with the pinned tag/SHA, `"category": "Developer Tools"`, `"policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" }`, MIT license, and zero-hook security attestation.
 
 ---
 

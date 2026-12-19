@@ -7,6 +7,7 @@ source "${_agent_spec_lib_dir}/secure.sh" 2>/dev/null || true
 source "${_agent_spec_lib_dir}/consensus.sh" 2>/dev/null || true
 source "${_agent_spec_lib_dir}/repo-map.sh" 2>/dev/null || true
 source "${_agent_spec_lib_dir}/result-file.sh"
+source "${_agent_spec_lib_dir}/review-modes.sh" 2>/dev/null || true
 # Claude Octopus — Code Review Pipeline
 # Extracted from orchestrate.sh
 # Source-safe: no main execution block.
@@ -1991,6 +1992,7 @@ review_run() {
         target="working-tree"
         history="fresh"
     fi
+    octo_review_modes_init_from_profile "$profile_json" ${2+"${@:2}"} || return $?
 
     # v9.0: Provider status tracking for post-run report card
     local provider_status_file
@@ -2324,6 +2326,7 @@ CRITICAL OUTPUT FORMAT: Return ONLY a valid JSON object. No markdown, no prose, 
         octo_ensure_earned_skills_nonce >/dev/null
     fi
     fleet_dispatch_begin
+    if octo_review_modes_is_chain; then octo_review_modes_dispatch_chain "$fleet" "$agent_prompt_base" "$timestamp" "$review_stall_window" "$review_poll_secs"; else octo_review_modes_prepare_round1 "$fleet" "$diff_content"
     while IFS=: read -r agent_type role specialty; do
         [[ -z "$agent_type" ]] && continue
         agent_type="$(review_agent_for_seat "$agent_type" "$role")" || {
@@ -2342,7 +2345,7 @@ CRITICAL OUTPUT FORMAT: Return ONLY a valid JSON object. No markdown, no prose, 
         local agent_prompt="You are the ${role} specialist. Focus on: ${specialty}.
 
 ${agent_prompt_base}"
-        round1_prompts+=("$agent_prompt")
+        agent_prompt="$(octo_review_modes_augment_prompt "$agent_type" "$agent_prompt")"; round1_prompts+=("$agent_prompt")
 
         # spawn_agent's dry-run branch only prints a command preview, so there
         # is no provider PID to capture. Keep it off stdin, which carries the
@@ -2370,6 +2373,7 @@ ${agent_prompt_base}"
         fi
         round1_pids+=("$round1_pid")
     done <<< "$fleet"
+    fi
     if [[ -n "$_old_agy_research_only_set" ]]; then
         export OCTOPUS_AGY_RESEARCH_ONLY="$_old_agy_research_only"
     else
@@ -2859,7 +2863,7 @@ Return ONLY JSON: {\"findings\": [...ranked, unchanged findings...]}"
     fi
 
     # v9.0: Print provider report card — always last, impossible to miss
-    print_provider_report "$provider_status_file" || return $?
+    octo_review_modes_summary_if_active; print_provider_report "$provider_status_file" || return $?
     [[ "$publication_failed" != true && "$verification_incomplete" != true ]]
 }
 

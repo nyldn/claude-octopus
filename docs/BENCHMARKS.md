@@ -1,8 +1,26 @@
 # OctoBench: Public 24-Task Evaluation Harness
 
-![OctoBench 24-Task Harness Baseline](../assets/octobench-hero.svg)
+![OctoBench 24-Task Live Multi-Model Benchmark](../assets/octobench-hero.svg)
 
-> **Provenance disclosure:** The SVG chart above is generated from the **deterministic offline harness baseline** (`--stub`, `live_api_calls: false`) included in `benchmarks/octobench/corpus.json`. It verifies the scoring math, rubric aggregation, and visual reporting pipeline reproducibly without external API calls. It is **not** a live model leaderboard claim. Live benchmark reports must set `provenance.live_api_calls: true`, capture raw per-criterion scores from real provider runs, and pass `--rescore` verification.
+> **Provenance disclosure:** The SVG chart above is rendered directly from [`benchmarks/octobench/results-live-v12.json`](../benchmarks/octobench/results-live-v12.json) via `node benchmarks/octobench/runner.mjs --rescore benchmarks/octobench/results-live-v12.json --render-svg assets/octobench-hero.svg` (`summary_drift_detected: false`). It reflects a **2026-12-19 blind 24-task live run** across three independent model families (`claude-sonnet-5-5`, `gpt-6.2-sol`, `gemini-4-neon`), synthesized blindly by `claude-opus-5-5` and graded blindly via randomized per-task A/B rubric scoring averaged across two independent judges (`gpt-6.3-astra` and `claude-opus-5-5`). Because the offline `--rescore` verifier cannot cryptographically attest remote API execution after the fact, the chart intentionally retains the `SELF-REPORTED LIVE RUN (UNVERIFIED)` badge (`verified_live: false`). An offline `--stub` harness baseline is also included for zero-network CI verification.
+
+## 2026-12-19 Blind Live Run Results (`v12.0.0` Corpus)
+
+- **Overall weighted score:** **88.1%** multi-model consensus (`18/24` tasks passing `>= 80%`) vs **81.1%** single-model baseline (`14/24` passing) — **`+7.0` percentage points** (`+0.0705`) across all 6 categories.
+- **Single-model baseline:** `claude-sonnet-5-5` (blind: received only task `id`, `title`, `category`, `difficulty`, and `summary` — no rubric criteria or expected failure modes).
+- **Multi-model panel:** `claude-sonnet-5-5` + `gpt-6.2-sol` + `gemini-4-neon`, synthesized blindly by `claude-opus-5-5` (`24/24` tasks reached 3/3 core root-cause agreement; mean consensus score `0.92`).
+- **Blind dual-judge scoring:** Per-task randomized A/B order (`ab-key` withheld from judges); each criterion scored in `{0.0, 0.25, 0.5, 0.75, 1.0}` independently by `gpt-6.3-astra` and `claude-opus-5-5` and averaged.
+- **Bias & limitation note:** The synthesizer (`claude-opus-5-5`) shares a model family with one panelist (`claude-sonnet-5-5`) and one of the two judges. Per-task criterion scores are preserved in [`benchmarks/octobench/results-live-v12.json`](../benchmarks/octobench/results-live-v12.json) so anyone can audit or re-score them offline.
+
+| Category | Tasks | Single-Model (`claude-sonnet-5-5`) | Multi-Model Consensus (3 families) | Delta | Pass (`>= 80%`) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Security Review | 4 | 86.4% | **92.9%** | +6.6 pts | 3/4 vs 3/4 |
+| Multi-File Refactor | 4 | 79.7% | **90.0%** | +10.3 pts | 3/4 vs 2/4 |
+| Bug Diagnosis | 4 | 89.0% | **94.0%** | +5.1 pts | 4/4 vs 4/4 |
+| API Contract Review | 4 | 83.4% | **95.1%** | +11.7 pts | 4/4 vs 3/4 |
+| Architecture | 4 | 68.9% | **73.3%** | +4.4 pts | 2/4 vs 0/4 |
+| Shell/Node Portability | 4 | 78.8% | **83.0%** | +4.2 pts | 2/4 vs 2/4 |
+| **Overall (weighted)** | **24** | **81.1%** | **88.1%** | **+7.0 pts** | **18/24 vs 14/24** |
 
 ## Purpose
 

@@ -359,10 +359,16 @@ test('OctoBench --stub, --rescore, and --render-svg are deterministic, honest, a
     assert.ok(!hostileSvg.includes('<img '));
     assert.ok(hostileSvg.includes('&lt;img src=x onerror=&quot;alert(1)&quot;&gt;'));
 
-    // Checked-in hero SVG matches runner output provenance disclosure.
+    // Checked-in live results pass strict --rescore with zero drift and match checked-in hero SVG byte-for-byte.
+    const liveResultsPath = path.join(ROOT, 'benchmarks', 'octobench', 'results-live-v12.json');
+    const liveRaw = JSON.parse(fs.readFileSync(liveResultsPath, 'utf8'));
+    const liveRescored = rescoreResults(liveRaw);
+    assert.equal(liveRescored.provenance.mode, 'self-reported-live');
+    assert.equal(liveRescored.provenance.summary_drift_detected, false);
     const checkedInSvg = fs.readFileSync(path.join(ROOT, 'assets', 'octobench-hero.svg'), 'utf8');
-    assert.ok(checkedInSvg.includes('DETERMINISTIC HARNESS BASELINE (STUB)'));
-    assert.ok(checkedInSvg.includes('live_api_calls=false'));
+    assert.equal(checkedInSvg, renderHeroSvg(liveRescored));
+    assert.ok(checkedInSvg.includes('SELF-REPORTED LIVE RUN (UNVERIFIED)'));
+    assert.ok(checkedInSvg.includes('verified_live=false'));
 });
 
 test('OctoBench --rescore enforces strict schema/hash/task completeness, detects all aggregate drift, marks self-reported live, and emits single combined JSON', t => {

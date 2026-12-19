@@ -64,6 +64,18 @@ Use quick mode when user says "check this PR", "quick review", "sanity check my 
 - TDD compliance and test-first evidence review
 - Autonomous code generation risk detection
 - Best practices enforcement
+- Optional Review Divide Mode (`--divide files|dimensions|auto`) and Sequential Chain Mode (`--chain` / `--chain-challenge`)
+
+## Review Modes (Divide & Chain)
+
+Default execution runs full-scope parallel review across the available fleet. Optional modes refine how providers collaborate:
+
+- **`--divide files`**: Skips binary files and balances non-binary changed files across providers by byte size (largest-first greedy bin packing). Gracefully falls back to full-scope when `< 2` non-binary files or `< 2` providers are available.
+- **`--divide dimensions`**: Assigns complementary review dimensions per provider (`codex` → `correctness,security`, `claude` → `architecture,maintainability`, `agy`/`gemini` → `performance,error-handling`, round-robin fallback for other providers). Overridable via `OCTOPUS_REVIEW_DIMENSIONS` (e.g., `codex:security,claude:performance`).
+- **`--divide auto`**: Selects `files` for `>= 4` non-binary files with `>= 2` providers, `dimensions` for `< 4` non-binary files with `>= 2` providers, and `none` (full-scope) when `< 2` providers.
+- **`--chain`**: Runs providers sequentially in `--chain-order` / `OCTOPUS_REVIEW_CHAIN_ORDER` order (default `claude,codex,agy`, filtered to available providers), passing bounded prior findings (capped at `OCTOPUS_REVIEW_CHAIN_MAX_CHARS`, default `8000` chars) inside untrusted-data fences with `confirmed-by` provenance semantics (distinct from parallel `agree`).
+- **`--chain-challenge`**: Adversarial sequential chain directing each stage to explicitly verify, refute, or escalate prior findings against the code rather than merely agreeing.
+- **Mutual exclusion**: `--divide` cannot be combined with `--chain` or `--chain-challenge` (exits with status `2`).
 
 ## Persona Reference
 

@@ -193,6 +193,20 @@ const profile = {
 
 If the user includes `fresh` in the command text, do not treat it as a file path. Keep the normal target inference and set `history: "fresh"` so this run ignores prior PR review rounds.
 
+## Review Modes: Divide (`--divide`) & Sequential Chain (`--chain` / `--chain-challenge`)
+
+By default (no mode flag), `/octo-review` runs full-scope parallel review across the available provider fleet. Optional mode flags control how work is distributed across providers:
+
+| Flag | Behavior |
+|---|---|
+| `--divide files` | Partition non-binary changed files across providers by byte size (largest-first greedy balancing). Binary files are skipped; falls back to full-scope parallel review when fewer than 2 non-binary files or fewer than 2 providers are available. |
+| `--divide dimensions` | Assign complementary review dimensions per provider (`codex` → `correctness,security`, `claude` → `architecture,maintainability`, `agy`/`gemini` → `performance,error-handling`, fallback round-robin). Override via `OCTOPUS_REVIEW_DIMENSIONS` (e.g., `codex:security,claude:performance`). |
+| `--divide auto` | Automatically selects `files` when `>= 4` non-binary changed files and `>= 2` providers are present, `dimensions` when `>= 2` providers and `< 4` non-binary files, or full-scope (`none`) when `< 2` providers. |
+| `--chain` | Run providers sequentially (default order `claude,codex,agy`, filtered to available providers; override via `--chain-order <csv>` or `OCTOPUS_REVIEW_CHAIN_ORDER`). Each stage receives bounded, untrusted-data-fenced prior findings (capped at `OCTOPUS_REVIEW_CHAIN_MAX_CHARS`, default `8000` chars) and tracks `confirmed-by` provenance (distinct from parallel `agree`). |
+| `--chain-challenge` | Adversarial sequential chain: instructs each subsequent stage to explicitly verify, refute, or escalate prior findings with code evidence rather than merely agreeing. |
+
+**Mutual exclusion:** `--divide` cannot be combined with `--chain` or `--chain-challenge` (fails cleanly with exit status 2). When passed in the profile JSON, map flags to `divide`, `chain`, `chainChallenge`, and `chainOrder` (or pass them as CLI flags / `OCTOPUS_REVIEW_*` environment variables).
+
 ## Step 2.5: Ensure plugin root is resolvable (run via Bash tool)
 
 ```bash

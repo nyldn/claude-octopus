@@ -20,6 +20,9 @@ fi
 if ! type write_agent_result_prompt >/dev/null 2>&1; then
     source "${_octopus_spawn_lib_dir}/result-file.sh" 2>/dev/null || true
 fi
+if ! type octo_prompt_build_cache_aligned >/dev/null 2>&1; then
+    source "${_octopus_spawn_lib_dir}/prompt-prefix.sh" 2>/dev/null || true
+fi
 
 quota_watcher_kill_spawn_children() {
     local spawn_pid="$1" worker_identity="${2:-}"
@@ -1093,6 +1096,7 @@ spawn_agent() {
 
     # ── STABLE PREFIX ─────────────────────────────────────────────────────────
     local _static_prefix_extra=""
+    local -a _static_prefix_sections=()
 
     # v8.2.0: Load agent skill context if available (STABLE — deterministic per agent type)
     # Reuse curated_name_early instead of re-invoking select_curated_agent.
@@ -1102,8 +1106,7 @@ spawn_agent() {
         skill_context=$(build_skill_context "$curated_name_early")
         if [[ -n "$skill_context" ]]; then
             # v9.15: Skill context in stable prefix strictly before **Task:** for prompt cache alignment
-            _static_prefix_extra="## Agent Skill Context
-${skill_context}"
+            _static_prefix_sections+=("## Agent Skill Context=${skill_context}")
             log "DEBUG" "Injected skill context for agent: $curated_name_early"
         fi
     fi
@@ -1121,20 +1124,18 @@ ${skill_context}"
             octo_ensure_earned_skills_nonce >/dev/null
         fi
         earned_skills_ctx=$(sanitize_external_content "$earned_skills_ctx" "earned-skills")
-        if [[ -n "$_static_prefix_extra" ]]; then
-            _static_prefix_extra="${_static_prefix_extra}"$'\n\n---\n\n'
-        fi
-        _static_prefix_extra="${_static_prefix_extra}## Earned Project Skills"$'\n'"${earned_skills_ctx}"
+        _static_prefix_sections+=("## Earned Project Skills=${earned_skills_ctx}")
         log "DEBUG" "Injected earned skills context (${#earned_skills_ctx} chars)"
     fi
 
     # v9.3.0: Search spiral guard for researcher role (STABLE — static boilerplate)
     if [[ "$role" == "researcher" ]]; then
         local _spiral_guard="IMPORTANT: If you find yourself searching or grepping more than 3 times in a row without reading files or writing analysis, STOP searching. Consolidate what you've found so far and write your analysis. More searching rarely improves the output — synthesis does."
-        if [[ -n "$_static_prefix_extra" ]]; then
-            _static_prefix_extra="${_static_prefix_extra}"$'\n\n'
-        fi
-        _static_prefix_extra="${_static_prefix_extra}${_spiral_guard}"
+        _static_prefix_sections+=("## Search Guidelines=${_spiral_guard}")
+    fi
+
+    if [[ ${#_static_prefix_sections[@]} -gt 0 ]]; then
+        _static_prefix_extra="$(octo_prompt_sort_sections "${_static_prefix_sections[@]}")"
     fi
 
     # Apply persona + static prefix sections strictly before **Task:** (v8.53.0: pass curated_name for readonly frontmatter check)
@@ -1157,15 +1158,11 @@ ${enhanced_prompt}"
 
     # ── VARIABLE SUFFIX ───────────────────────────────────────────────────────
     # Everything below changes per invocation (timestamps, session state, etc.)
+    local -a _dynamic_suffix_sections=()
 
     # v8.19.0: Inject checkpoint context if available (VARIABLE — ephemeral crash-recovery)
     if [[ -n "$checkpoint_ctx" ]]; then
-        enhanced_prompt="${enhanced_prompt}
-
----
-
-## Previous Attempt Context (crash-recovery)
-${checkpoint_ctx}"
+        _dynamic_suffix_sections+=("## Previous Attempt Context (crash-recovery)=${checkpoint_ctx}")
     fi
 
     # v8.2.0: Log enhanced agent fields + v8.5: Inject memory context (VARIABLE)
@@ -1193,12 +1190,7 @@ ${checkpoint_ctx}"
             if [[ -n "$memory_context" ]]; then
                 # v8.41.0: Wrap file-sourced memory in anti-injection nonce
                 memory_context=$(sanitize_external_content "$memory_context" "memory")
-                enhanced_prompt="${enhanced_prompt}
-
----
-
-## Previous Context (from ${agent_mem} memory)
-${memory_context}"
+                _dynamic_suffix_sections+=("## Previous Context (from ${agent_mem} memory)=${memory_context}")
                 log "INFO" "Injected ${agent_mem} memory context (${#memory_context} chars) for agent: $curated_name"
             fi
         fi
@@ -1210,11 +1202,7 @@ ${memory_context}"
     if [[ -n "$provider_ctx" ]]; then
         # v8.41.0: Wrap file-sourced provider history in anti-injection nonce
         provider_ctx=$(sanitize_external_content "$provider_ctx" "provider-history")
-        enhanced_prompt="${enhanced_prompt}
-
----
-
-${provider_ctx}"
+        _dynamic_suffix_sections+=("_raw=${provider_ctx}")
         log "DEBUG" "Injected provider history context (${#provider_ctx} chars) for $agent_type"
     fi
 
@@ -1224,15 +1212,21 @@ ${provider_ctx}"
         heuristic_ctx=$(build_heuristic_context "$enhanced_prompt" 2>/dev/null) || true
         if [[ -n "$heuristic_ctx" ]]; then
             heuristic_ctx=$(sanitize_external_content "$heuristic_ctx" "heuristics")
-            enhanced_prompt="${enhanced_prompt}
-
----
-
-## File Heuristics
-${heuristic_ctx}"
+            _dynamic_suffix_sections+=("## File Heuristics=${heuristic_ctx}")
             log "DEBUG" "Injected heuristic context (${#heuristic_ctx} chars)"
         fi
     fi
+
+    # Stabilize final prompt: keep static prefix strictly before ## Current Context
+    # and place dynamic timestamp/session/run/provider metadata and per-call sections after.
+    local _spawn_ts _spawn_sess _spawn_run _spawn_prov_status
+    _spawn_ts="$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || true)"
+    _spawn_sess="${OCTOPUS_SESSION_ID:-${CLAUDE_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-}}}"
+    _spawn_run="${OCTOPUS_RUN_ID:-}"
+    _spawn_prov_status="${AVAILABLE_AGENTS:-}"
+    enhanced_prompt="$(octo_prompt_stabilize_assembled "$enhanced_prompt" \
+        "$_spawn_ts" "$_spawn_sess" "$_spawn_run" "$_spawn_prov_status" \
+        ${_dynamic_suffix_sections[@]+"${_dynamic_suffix_sections[@]}"})"
 
     if ! enhanced_prompt=$(octo_with_engineering_methods "${phase:-}" "$enhanced_prompt"); then
         octo_spawn_contract_finish "$_contract_seat_id" failed "" "" \
