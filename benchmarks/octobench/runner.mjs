@@ -99,8 +99,8 @@ export function computeConsensus(agreeing, total, maxConfidence, thresholdPct = 
     if (safeTotal >= 2) {
         level = safeAgreeing * 2 >= safeTotal ? 'confirmed' : 'needs-verification';
     }
-    const score = round4(ratio * safeConf);
-    const gatePassed = safeTotal > 0 && (safeAgreeing * 100 + 1e-9 >= safeTotal * thresholdPct);
+    const score = safeTotal > 0 ? round4((safeAgreeing / safeTotal) * safeConf) : 0;
+    const gatePassed = safeTotal > 0 && (safeAgreeing * 100 >= safeTotal * thresholdPct);
     return {
         agreeing: safeAgreeing,
         total: safeTotal,
@@ -388,8 +388,38 @@ export function runStubBenchmark(corpusPath = DEFAULT_CORPUS_PATH) {
 }
 
 /**
+ * Validate a task's criterion score map has complete, finite [0, 1] scores
+ * for every criterion defined in the corpus task.
+ * @param {any} task
+ * @param {any} section
+ * @param {string} label
+ */
+function validateCriterionScores(task, section, label) {
+    if (!section || typeof section !== 'object' || Array.isArray(section)) {
+        throw new Error(`${label} must be an object`);
+    }
+    if (!section.criteria || typeof section.criteria !== 'object' || Array.isArray(section.criteria)) {
+        throw new Error(`${label}.criteria must be an object`);
+    }
+    for (const c of task.criteria) {
+        if (!Object.hasOwn(section.criteria, c.id)) {
+            throw new Error(`${label}.criteria missing required criterion '${c.id}'`);
+        }
+        const v = section.criteria[c.id];
+        if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 1) {
+            throw new Error(`${label}.criteria.${c.id} must be a finite number in [0, 1] (got ${String(v)})`);
+        }
+    }
+    if (section.confidence !== undefined) {
+        if (typeof section.confidence !== 'number' || !Number.isFinite(section.confidence) || section.confidence < 0 || section.confidence > 1) {
+            throw new Error(`${label}.confidence must be a finite number in [0, 1] (got ${String(section.confidence)})`);
+        }
+    }
+}
+
+/**
  * Recompute all per-task scores, consensus metrics, and rollups deterministically
- * from a saved results file's raw per-criterion scores.
+ * from a saved results file's raw per-criterion scores with strict validation.
  * @param {any} inputResults
  * @param {string} [corpusPath]
  */
@@ -399,23 +429,66 @@ export function rescoreResults(inputResults, corpusPath = DEFAULT_CORPUS_PATH) {
     if (errors.length > 0) {
         throw new Error(`Invalid corpus: ${errors.join('; ')}`);
     }
-    if (!inputResults || !Array.isArray(inputResults.tasks)) {
+    if (!inputResults || typeof inputResults !== 'object' || Array.isArray(inputResults)) {
+        throw new Error('Results file must be a JSON object');
+    }
+    if (inputResults.schema_version !== 'octobench/results-v1') {
+        throw new Error(`Invalid results schema_version: expected 'octobench/results-v1', got ${String(inputResults.schema_version)}`);
+    }
+    if (!inputResults.provenance || typeof inputResults.provenance !== 'object' || Array.isArray(inputResults.provenance)) {
+        throw new Error('Results file missing provenance object');
+    }
+    if (typeof inputResults.provenance.corpus_sha256 !== 'string' || inputResults.provenance.corpus_sha256 !== sha256) {
+        throw new Error(`Results corpus_sha256 mismatch: expected ${sha256}, got ${String(inputResults.provenance.corpus_sha256)}`);
+    }
+    if (!Array.isArray(inputResults.tasks)) {
         throw new Error('Results file must contain a tasks array');
+    }
+    if (inputResults.tasks.length !== corpus.tasks.length) {
+        throw new Error(`Results must contain exactly ${corpus.tasks.length} tasks (got ${inputResults.tasks.length})`);
     }
 
     const taskById = new Map(corpus.tasks.map((/** @type {any} */ t) => [t.id, t]));
-    const rescoredTasks = inputResults.tasks.map((/** @type {any} */ rec) => {
-        const task = taskById.get(rec.id);
-        if (!task) {
+    const seenTaskIds = new Set();
+    const rescoredTasks = inputResults.tasks.map((/** @type {any} */ rec, /** @type {number} */ idx) => {
+        if (!rec || typeof rec !== 'object' || Array.isArray(rec)) {
+            throw new Error(`tasks[${idx}] must be an object`);
+        }
+        if (typeof rec.id !== 'string' || !taskById.has(rec.id)) {
             throw new Error(`Unknown task id in results: ${String(rec.id)}`);
         }
-        const single = scoreTask(task, rec.single_model?.criteria ?? {});
-        const multi = scoreTask(task, rec.multi_model_consensus?.criteria ?? {});
-        const origConsensus = rec.consensus ?? {};
+        if (seenTaskIds.has(rec.id)) {
+            throw new Error(`Duplicate task id in results: ${rec.id}`);
+        }
+        seenTaskIds.add(rec.id);
+
+        const task = taskById.get(rec.id);
+        validateCriterionScores(task, rec.single_model, `${rec.id}.single_model`);
+        validateCriterionScores(task, rec.multi_model_consensus, `${rec.id}.multi_model_consensus`);
+
+        const origConsensus = rec.consensus;
+        if (!origConsensus || typeof origConsensus !== 'object' || Array.isArray(origConsensus)) {
+            throw new Error(`${rec.id}.consensus must be an object`);
+        }
+        if (typeof origConsensus.total !== 'number' || !Number.isSafeInteger(origConsensus.total) || origConsensus.total < 0) {
+            throw new Error(`${rec.id}.consensus.total must be a non-negative integer`);
+        }
+        if (typeof origConsensus.agreeing !== 'number' || !Number.isSafeInteger(origConsensus.agreeing) || origConsensus.agreeing < 0 || origConsensus.agreeing > origConsensus.total) {
+            throw new Error(`${rec.id}.consensus.agreeing must be an integer in 0..total`);
+        }
+        if (origConsensus.max_confidence !== undefined && (typeof origConsensus.max_confidence !== 'number' || !Number.isFinite(origConsensus.max_confidence) || origConsensus.max_confidence < 0 || origConsensus.max_confidence > 1)) {
+            throw new Error(`${rec.id}.consensus.max_confidence must be a finite number in [0, 1]`);
+        }
+        if (origConsensus.threshold_pct !== undefined && (typeof origConsensus.threshold_pct !== 'number' || !Number.isFinite(origConsensus.threshold_pct) || origConsensus.threshold_pct < 0 || origConsensus.threshold_pct > 100)) {
+            throw new Error(`${rec.id}.consensus.threshold_pct must be a finite number in [0, 100]`);
+        }
+
+        const single = scoreTask(task, rec.single_model.criteria);
+        const multi = scoreTask(task, rec.multi_model_consensus.criteria);
         const consensus = computeConsensus(
-            origConsensus.agreeing ?? 0,
-            origConsensus.total ?? 0,
-            origConsensus.max_confidence ?? rec.multi_model_consensus?.confidence ?? multi.score,
+            origConsensus.agreeing,
+            origConsensus.total,
+            origConsensus.max_confidence ?? rec.multi_model_consensus.confidence ?? multi.score,
             origConsensus.threshold_pct ?? 75,
         );
         return {
@@ -426,32 +499,88 @@ export function rescoreResults(inputResults, corpusPath = DEFAULT_CORPUS_PATH) {
             weight: task.weight,
             single_model: {
                 ...single,
-                confidence: round4(clamp(Number(rec.single_model?.confidence ?? single.score), 0, 1)),
+                confidence: round4(clamp(Number(rec.single_model.confidence ?? single.score), 0, 1)),
             },
             multi_model_consensus: {
                 ...multi,
-                confidence: round4(clamp(Number(rec.multi_model_consensus?.confidence ?? multi.score), 0, 1)),
+                confidence: round4(clamp(Number(rec.multi_model_consensus.confidence ?? multi.score), 0, 1)),
             },
             consensus,
         };
     });
 
+    if (seenTaskIds.size !== corpus.tasks.length) {
+        const missing = corpus.tasks.map((/** @type {any} */ t) => t.id).filter((/** @type {string} */ id) => !seenTaskIds.has(id));
+        throw new Error(`Results missing required corpus task(s): ${missing.join(', ')}`);
+    }
+
     const summary = aggregateTaskRecords(corpus, rescoredTasks);
-    const origSummary = inputResults.summary ?? {};
-    const summaryDrift =
-        Math.abs((origSummary.single_model_score ?? 0) - summary.single_model_score) > 1e-6
-        || Math.abs((origSummary.multi_model_score ?? 0) - summary.multi_model_score) > 1e-6
-        || Math.abs((origSummary.delta ?? 0) - summary.delta) > 1e-6;
+    const origSummary = inputResults.summary;
+    let summaryDrift = false;
+    if (!origSummary || typeof origSummary !== 'object' || Array.isArray(origSummary)) {
+        summaryDrift = true;
+    } else {
+        const floatDiff = (/** @type {unknown} */ a, /** @type {number} */ b) =>
+            typeof a !== 'number' || !Number.isFinite(a) || Math.abs(a - b) > 1e-6;
+        const intDiff = (/** @type {unknown} */ a, /** @type {number} */ b) =>
+            a !== b;
+        summaryDrift =
+            floatDiff(origSummary.single_model_score, summary.single_model_score)
+            || floatDiff(origSummary.multi_model_score, summary.multi_model_score)
+            || floatDiff(origSummary.delta, summary.delta)
+            || intDiff(origSummary.confirmed_count, summary.confirmed_count)
+            || (origSummary.task_count !== undefined && intDiff(origSummary.task_count, summary.task_count))
+            || (origSummary.single_pass_count !== undefined && intDiff(origSummary.single_pass_count, summary.single_pass_count))
+            || (origSummary.multi_pass_count !== undefined && intDiff(origSummary.multi_pass_count, summary.multi_pass_count))
+            || (origSummary.confirmed_rate !== undefined && floatDiff(origSummary.confirmed_rate, summary.confirmed_rate))
+            || (origSummary.mean_agreement_ratio !== undefined && floatDiff(origSummary.mean_agreement_ratio, summary.mean_agreement_ratio))
+            || (origSummary.mean_consensus_score !== undefined && floatDiff(origSummary.mean_consensus_score, summary.mean_consensus_score));
+        if (!summaryDrift && Array.isArray(origSummary.categories)) {
+            const origCatById = new Map(origSummary.categories.map((/** @type {any} */ c) => [c?.id, c]));
+            for (const cat of summary.categories) {
+                const oc = origCatById.get(cat.id);
+                if (!oc
+                    || floatDiff(oc.single_model_score, cat.single_model_score)
+                    || floatDiff(oc.multi_model_score, cat.multi_model_score)
+                    || floatDiff(oc.delta, cat.delta)) {
+                    summaryDrift = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    // Never forward external live_api_calls=true as verified live on --rescore.
+    const claimedLive = inputResults.provenance.live_api_calls === true
+        || inputResults.provenance.claimed_live_api_calls === true
+        || inputResults.provenance.mode === 'live-evaluation'
+        || inputResults.provenance.mode === 'self-reported-live';
+
+    const provenance = claimedLive
+        ? {
+            ...inputResults.provenance,
+            mode: 'self-reported-live',
+            live_api_calls: false,
+            claimed_live_api_calls: true,
+            verified_live: false,
+            rescored: true,
+            corpus_sha256: sha256,
+            summary_drift_detected: summaryDrift,
+        }
+        : {
+            ...inputResults.provenance,
+            mode: inputResults.provenance.mode || 'deterministic-stub-baseline',
+            live_api_calls: false,
+            verified_live: false,
+            rescored: true,
+            corpus_sha256: sha256,
+            summary_drift_detected: summaryDrift,
+        };
 
     return {
         schema_version: 'octobench/results-v1',
         runner_version: RUNNER_VERSION,
-        provenance: {
-            ...(inputResults.provenance ?? {}),
-            rescored: true,
-            corpus_sha256: sha256,
-            summary_drift_detected: summaryDrift,
-        },
+        provenance,
         summary,
         tasks: rescoredTasks,
     };
@@ -459,18 +588,25 @@ export function rescoreResults(inputResults, corpusPath = DEFAULT_CORPUS_PATH) {
 
 /**
  * Render a clean, dark-mode, XML-escaped SVG summarizing OctoBench results.
- * Clearly labels deterministic stub baseline provenance so charts are never misrepresented.
+ * Clearly labels deterministic stub and self-reported live provenance so charts are never misrepresented.
  * @param {any} results
  * @returns {string}
  */
 export function renderHeroSvg(results) {
     const summary = results.summary;
-    const isLive = results?.provenance?.live_api_calls === true;
-    const modeBadge = isLive
+    const isVerifiedLive = results?.provenance?.live_api_calls === true && results?.provenance?.verified_live === true;
+    const isSelfReportedLive = !isVerifiedLive && (
+        results?.provenance?.mode === 'self-reported-live'
+        || results?.provenance?.claimed_live_api_calls === true
+        || results?.provenance?.live_api_calls === true
+    );
+    const modeBadge = isVerifiedLive
         ? 'LIVE MULTI-MODEL RUN'
-        : 'DETERMINISTIC HARNESS BASELINE (STUB)';
-    const badgeColor = isLive ? '#10b981' : '#f59e0b';
-    const badgeBg = isLive ? '#064e3b' : '#451a03';
+        : isSelfReportedLive
+            ? 'SELF-REPORTED LIVE RUN (UNVERIFIED)'
+            : 'DETERMINISTIC HARNESS BASELINE (STUB)';
+    const badgeColor = isVerifiedLive ? '#10b981' : '#f59e0b';
+    const badgeBg = isVerifiedLive ? '#064e3b' : '#451a03';
 
     const multiPct = (clamp(summary.multi_model_score, 0, 1) * 100).toFixed(1);
     const singlePct = (clamp(summary.single_model_score, 0, 1) * 100).toFixed(1);
@@ -514,9 +650,11 @@ export function renderHeroSvg(results) {
 
     const titleText = 'OctoBench — 24-Task Multi-Model Evaluation Harness';
     const subtitleText = 'Weighted rubric score across 6 engineering categories (deterministic rescoring + formal consensus metrics)';
-    const footerLine = isLive
+    const footerLine = isVerifiedLive
         ? `Corpus SHA-256: ${corpusShortHash} | 24 tasks across 6 categories | consensus_score = agreement_ratio * max_confidence`
-        : `Deterministic offline harness baseline (stub fixtures, live_api_calls=false) | Corpus SHA-256: ${corpusShortHash} | Reproduce: node benchmarks/octobench/runner.mjs --stub`;
+        : isSelfReportedLive
+            ? `Self-reported live run (unverified by runner, verified_live=false) | Corpus SHA-256: ${corpusShortHash}`
+            : `Deterministic offline harness baseline (stub fixtures, live_api_calls=false) | Corpus SHA-256: ${corpusShortHash} | Reproduce: node benchmarks/octobench/runner.mjs --stub`;
 
     return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img" aria-labelledby="octobench-title octobench-desc">
@@ -544,8 +682,8 @@ export function renderHeroSvg(results) {
   <text x="32" y="64" fill="#94a3b8" font-size="12.5">${escapeXml(subtitleText)}</text>
 
   <!-- Provenance Badge -->
-  <rect x="${width - 318}" y="22" width="286" height="28" rx="14" fill="${badgeBg}" stroke="${badgeColor}" stroke-width="1"/>
-  <text x="${width - 175}" y="40" text-anchor="middle" fill="${badgeColor}" font-size="10.5" font-weight="700" letter-spacing="0.4">${escapeXml(modeBadge)}</text>
+  <rect x="${width - 338}" y="22" width="306" height="28" rx="14" fill="${badgeBg}" stroke="${badgeColor}" stroke-width="1"/>
+  <text x="${width - 185}" y="40" text-anchor="middle" fill="${badgeColor}" font-size="10.5" font-weight="700" letter-spacing="0.4">${escapeXml(modeBadge)}</text>
 
   <!-- KPI Cards -->
   <g transform="translate(32, 86)">
@@ -734,17 +872,26 @@ export function runOctoBenchCli(argv, io = {}) {
     }
 
     try {
+        /** @type {ReturnType<typeof runSelfTest> | null} */
+        let selfReport = null;
         if (opts.selftest) {
-            const report = runSelfTest(opts.corpus);
-            if (opts.json) {
-                out(`${JSON.stringify(report, null, 2)}\n`);
-            } else if (report.ok) {
-                out(`OctoBench selftest PASSED (${report.tasks_validated} tasks, corpus sha256=${report.corpus_sha256.slice(0, 12)})\n`);
-            } else {
-                err(`OctoBench selftest FAILED:\n- ${report.failures.join('\n- ')}\n`);
+            selfReport = runSelfTest(opts.corpus);
+            if (!selfReport.ok) {
+                if (opts.json) {
+                    out(`${JSON.stringify(selfReport, null, 2)}\n`);
+                } else {
+                    err(`OctoBench selftest FAILED:\n- ${selfReport.failures.join('\n- ')}\n`);
+                }
+                return 1;
             }
-            if (!report.ok) return 1;
-            if (!opts.stub && !opts.rescore && !opts.renderSvg) return 0;
+            if (!opts.stub && !opts.rescore && !opts.renderSvg) {
+                if (opts.json) {
+                    out(`${JSON.stringify(selfReport, null, 2)}\n`);
+                } else {
+                    out(`OctoBench selftest PASSED (${selfReport.tasks_validated} tasks, corpus sha256=${selfReport.corpus_sha256.slice(0, 12)})\n`);
+                }
+                return 0;
+            }
         }
 
         /** @type {any} */
@@ -770,8 +917,12 @@ export function runOctoBenchCli(argv, io = {}) {
 
         if (results) {
             if (opts.json) {
-                out(`${JSON.stringify(results, null, 2)}\n`);
+                const payload = selfReport ? { selftest: selfReport, run: results } : results;
+                out(`${JSON.stringify(payload, null, 2)}\n`);
             } else {
+                if (selfReport) {
+                    out(`OctoBench selftest PASSED (${selfReport.tasks_validated} tasks, corpus sha256=${selfReport.corpus_sha256.slice(0, 12)})\n`);
+                }
                 const s = results.summary;
                 out(
                     `OctoBench (${results.provenance.mode}): `

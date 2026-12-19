@@ -10,11 +10,33 @@ import {
   isValidPluginRoot,
   resolvePluginRoot,
 } from './host-runtime.mjs';
-import {manifestVersion} from './config.mjs';
+import {version as readPluginVersion} from './config.mjs';
 import {childPath, codexHome, homeDir, isWindows} from './platform.mjs';
-import {ensureStablePluginRoot, stableStatus, validateRoot} from './plugin-root.mjs';
-import {inspectReceipt, receiptPath, record, snapshot} from './install-state.mjs';
+import {ensureStablePluginRoot, stableStatus, validateRootResult} from './plugin-root.mjs';
+import {inspectReceipt, record, snapshot} from './install-state.mjs';
 import {detectAllProviders, resolveExecutable} from './provider-detect.mjs';
+
+/**
+ * Construct an isolated child environment that pins all plugin-root variables
+ * to the verified root so stale ambient values (e.g. CODEX_PLUGIN_ROOT) cannot
+ * override the install-state receipt.
+ *
+ * @param {NodeJS.ProcessEnv} env
+ * @param {{ host: string, verifiedRoot: string, stableRoot: string, receiptFile: string }} pinned
+ * @returns {NodeJS.ProcessEnv}
+ */
+function buildPinnedInstallEnv(env, {host, verifiedRoot, stableRoot, receiptFile}) {
+  return {
+    ...env,
+    OCTOPUS_HOST: host,
+    CLAUDE_PLUGIN_ROOT: verifiedRoot,
+    CODEX_PLUGIN_ROOT: verifiedRoot,
+    OCTOPUS_PLUGIN_ROOT: verifiedRoot,
+    PLUGIN_DIR: verifiedRoot,
+    OCTOPUS_STABLE_PLUGIN_ROOT: stableRoot,
+    OCTOPUS_INSTALL_STATE_FILE: receiptFile,
+  };
+}
 
 export const MIN_NODE_MAJOR = 20;
 
@@ -221,17 +243,29 @@ export function runSetup(options = {}) {
   const activeHost = env.OCTOPUS_HOST || detectHostRuntime(options.pluginRoot || installedRoot, env);
   const pluginRoot = resolvePluginRoot(options.pluginRoot || '', env);
   const pluginRootValid = Boolean(pluginRoot && isValidPluginRoot(pluginRoot, platform));
-  const version = pluginRootValid ? manifestVersion(pluginRoot) : 'unknown';
+  const version = pluginRootValid ? readPluginVersion(pluginRoot) : 'unknown';
 
-  const expectedSnapshot = snapshot(env);
+  const stableRoot = env.OCTOPUS_STABLE_PLUGIN_ROOT || childPath(homeDir(env, platform), '.claude-octopus/plugin', platform);
+  const stateFile = env.OCTOPUS_INSTALL_STATE_FILE || childPath(homeDir(env, platform), '.claude-octopus/install-state.json', platform);
+  const rootValidation = pluginRootValid
+    ? validateRootResult(pluginRoot, activeHost, platform)
+    : {ok: false, status: /** @type {'fail'} */ ('fail'), detail: 'plugin root is missing or inaccessible'};
+
+  const expectedSnapshot = snapshot(
+    pluginRootValid
+      ? buildPinnedInstallEnv(env, {
+          host: activeHost,
+          verifiedRoot: pluginRoot,
+          stableRoot,
+          receiptFile: stateFile,
+        })
+      : env,
+  );
   if (pluginRootValid) {
     expectedSnapshot.plugin_root = pluginRoot;
     expectedSnapshot.plugin_version = version;
   }
 
-  const stableRoot = expectedSnapshot.stable_root;
-  const stateFile = receiptPath(env);
-  const rootValidation = pluginRootValid ? validateRoot(pluginRoot, activeHost, platform) : 'invalid';
   let stable = pluginRootValid ? stableStatus(pluginRoot, stableRoot, activeHost, platform) : 'invalid-target';
   let receipt = inspectReceipt(stateFile, expectedSnapshot);
 
@@ -239,39 +273,89 @@ export function runSetup(options = {}) {
   const providers = detectAllProviders({env, platform, includeWellKnown, probeVersion});
   const hooks = checkHooksReadiness(pluginRoot, platform);
 
-  /** @type {{ attempted: boolean, stable_root_updated: boolean, install_state_recorded: boolean, errors: string[] }} */
+  /** @type {{ attempted: boolean, stable_root_updated: boolean, install_state_recorded: boolean, errors: string[], warnings: string[], cleanup_paths?: string[] }} */
   const applied = {
     attempted: apply,
     stable_root_updated: false,
     install_state_recorded: false,
     errors: [],
+    warnings: [],
   };
 
   if (apply) {
     if (!node.ok) {
       applied.errors.push(`Node.js ${node.required} is required (found ${node.current})`);
-    } else if (!pluginRootValid) {
-      applied.errors.push('Cannot apply setup: valid Octopus plugin root not found');
+    } else if (!pluginRootValid || !rootValidation.ok) {
+      applied.errors.push(`Cannot apply setup: ${rootValidation.detail}`);
     } else {
+      /** @type {string[]} */
+      const cleanupPaths = [];
       try {
-        /** @type {string[]} */
-        const cleanupPaths = [];
         ensureStablePluginRoot(pluginRoot, stableRoot, platform, cleanupPaths);
         applied.stable_root_updated = true;
       } catch (error) {
         applied.errors.push(`stable root: ${error instanceof Error ? error.message : String(error)}`);
+        if (error instanceof Error && 'recoveryPath' in error && typeof error.recoveryPath === 'string') {
+          applied.warnings.push(`Repair backup retained at ${error.recoveryPath}`);
+        }
       }
-
-      /** @type {{ cleanupPaths: string[], writtenPath?: string, committedPath?: string, lockReleaseError?: string, lockUnsupportedError?: string }} */
-      const report = {cleanupPaths: []};
-      const rc = record(expectedSnapshot, stateFile, report);
-      if (rc === 0) {
-        applied.install_state_recorded = true;
-      } else {
-        applied.errors.push(`install-state record exited with code ${rc}`);
+      if (cleanupPaths.length > 0) {
+        applied.warnings.push(`Repair staging could not be removed: ${cleanupPaths.join(', ')}`);
       }
 
       stable = stableStatus(pluginRoot, stableRoot, activeHost, platform);
+      if (applied.errors.length === 0) {
+        if (!['ok', 'shim'].includes(stable)) {
+          applied.errors.push(`stable root verification failed after apply (status: ${stable})`);
+        } else {
+          const repairedRoot = stable === 'ok' ? stableRoot : pluginRoot;
+          const postValidation = validateRootResult(repairedRoot, activeHost, platform);
+          if (!postValidation.ok) {
+            applied.errors.push(`post-repair root validation failed: ${postValidation.detail}`);
+          } else {
+            const verifiedRoot = canonicalRealpath(repairedRoot) || pluginRoot;
+            const recordEnv = buildPinnedInstallEnv(env, {
+              host: activeHost,
+              verifiedRoot,
+              stableRoot,
+              receiptFile: stateFile,
+            });
+            const recordSnapshot = snapshot(recordEnv);
+            /** @type {import('./install-state.mjs').ReceiptReport} */
+            const report = {cleanupPaths: []};
+            const rc = record(recordSnapshot, stateFile, report);
+            if (report.writtenPath) {
+              applied.warnings.push(`Install state recorded at ${report.writtenPath} but the configured destination changed`);
+            }
+            if (report.committedPath) {
+              applied.warnings.push(`Install state recorded at ${report.committedPath}`);
+            }
+            if (report.lockReleaseError) {
+              applied.warnings.push(report.lockReleaseError);
+            }
+            if (report.lockUnsupportedError) {
+              applied.warnings.push(report.lockUnsupportedError);
+            }
+            for (const retained of report.cleanupPaths) {
+              cleanupPaths.push(retained);
+              applied.warnings.push(`Retired install-state lock could not be removed: ${retained}`);
+            }
+            if (rc === 0) {
+              applied.install_state_recorded = true;
+            } else {
+              applied.errors.push(
+                report.lockUnsupportedError ||
+                report.lockReleaseError ||
+                `install-state record exited with code ${rc}`,
+              );
+            }
+          }
+        }
+      }
+
+      if (cleanupPaths.length > 0) {
+        applied.cleanup_paths = cleanupPaths;
+      }
       receipt = inspectReceipt(stateFile, expectedSnapshot);
     }
   }
@@ -291,10 +375,12 @@ export function runSetup(options = {}) {
     },
     {
       id: 'plugin-root',
-      status: pluginRootValid && rootValidation === 'pass' ? 'pass' : 'fail',
-      summary: pluginRootValid
+      status: pluginRootValid && rootValidation.ok ? 'pass' : 'fail',
+      summary: pluginRootValid && rootValidation.ok
         ? `Plugin root verified at ${pluginRoot} (v${version})`
-        : 'Reinstall Claude Octopus or set OCTOPUS_PLUGIN_ROOT',
+        : pluginRootValid
+          ? `Plugin root validation failed at ${pluginRoot}: ${rootValidation.detail}`
+          : 'Reinstall Claude Octopus or set OCTOPUS_PLUGIN_ROOT',
     },
     {
       id: 'hooks',
@@ -344,7 +430,7 @@ export function runSetup(options = {}) {
     nextCommands.push('/octo:auto "review my changes"');
   }
 
-  const hasFailure = !node.ok || !pluginRootValid || !hooks.ok || applied.errors.length > 0;
+  const hasFailure = !node.ok || !pluginRootValid || !rootValidation.ok || !hooks.ok || applied.errors.length > 0;
   const hasWarning = plan.some(step => step.status === 'warn');
   const status = hasFailure ? 'error' : hasWarning ? 'needs_setup' : 'ready';
 
@@ -356,9 +442,10 @@ export function runSetup(options = {}) {
     node,
     plugin: {
       root: pluginRoot,
-      valid: pluginRootValid,
+      valid: pluginRootValid && rootValidation.ok,
       version,
-      validation: rootValidation,
+      validation: rootValidation.status,
+      validation_detail: rootValidation.detail,
       active_host: activeHost,
       stable_root: stableRoot,
       stable_status: stable,
@@ -409,6 +496,14 @@ export function formatSetupReport(result) {
     lines.push('Apply errors:');
     for (const err of result.applied.errors) {
       lines.push(`  - ${err}`);
+    }
+  }
+
+  if (result.applied.warnings && result.applied.warnings.length > 0) {
+    lines.push('');
+    lines.push('Apply warnings:');
+    for (const warning of result.applied.warnings) {
+      lines.push(`  - ${warning}`);
     }
   }
 
@@ -471,7 +566,7 @@ export function parseSetupArgs(argv) {
  *
  * @param {string[]} [argv]
  * @param {NodeJS.ProcessEnv} [env]
- * @param {{ stdout?: (line: string) => void, stderr?: (line: string) => void, includeWellKnown?: boolean, nodeVersion?: string, pluginRoot?: string }} [io]
+ * @param {{ stdout?: (line: string) => void, stderr?: (line: string) => void, includeWellKnown?: boolean, nodeVersion?: string, pluginRoot?: string, platform?: string }} [io]
  */
 export function runSetupCli(argv = [], env = process.env, io = {}) {
   const stdout = io.stdout || (line => console.log(line));
@@ -493,6 +588,7 @@ export function runSetupCli(argv = [], env = process.env, io = {}) {
 
   const result = runSetup({
     env,
+    platform: io.platform,
     apply: parsed.apply,
     check: parsed.check || !parsed.apply,
     nonInteractive: parsed.nonInteractive,

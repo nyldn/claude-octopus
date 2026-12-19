@@ -14,7 +14,7 @@
 
 ![OctoBench 멀티모델 합의 벤치마크](../assets/octobench-hero.svg)
 
-*실제 멀티모델 코드 리뷰·버그 탐지·아키텍처 과제로 측정 — 방법론, 원시 점수, 재현 스크립트는 **[OctoBench 벤치마크](../docs/BENCHMARKS.md)**에서 확인하세요.*
+*결정론적 오프라인 하네스 기준선(스텁 픽스처 사용, 실제 모델 API 호출 없음). 방법론과 라이브 재현 방법은 **[docs/BENCHMARKS.md](../docs/BENCHMARKS.md)**에서 확인하세요.*
 
 ---
 
@@ -24,7 +24,7 @@
 
 ```bash
 # 방법 1 — 크로스 호스트 제로 의존성 인스톨러 (Node 20+, 기본 안전 미리보기, --apply로 안정 루트 적용)
-npx @nyldn/octopus install --host auto --apply && octopus setup
+npx @nyldn/octopus install --host auto --apply && npx @nyldn/octopus setup
 
 # 방법 2 — Claude Code 플러그인 마켓플레이스 (세션 내부: /plugin install octo@nyldn-plugins)
 claude plugin marketplace add https://github.com/nyldn/plugins.git && claude plugin install octo@nyldn-plugins

@@ -18,7 +18,11 @@ const TERMINAL_STATES = new Set(['completed', 'failed', 'cancelled', 'timeout'])
 const RUNNING_STATUSES = new Set(['in_progress', 'active', 'running', 'started']);
 const DONE_PHASES = new Set(['complete', 'completed', 'finished', 'done']);
 const CONSENSUS_LEVELS = new Set(['confirmed', 'needs-verification', 'unverified']);
+const CONSENSUS_SOURCES = new Set(['review', 'council']);
+const CONSENSUS_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const CONSENSUS_SUMMARY_PATHS = [
+    'council-latest.json',
+    'review-latest.json',
     'run-summary.json',
     'summary.json',
     'state/run-summary.json',
@@ -1274,36 +1278,89 @@ function readProviders(dirs, env, now, usageRecords) {
 }
 
 /**
- * Extract bounded consensus metadata (consensus_level, agreement_ratio, consensus_score)
- * from cached run summary JSON files when present. Returns null when absent or invalid.
+ * Extract validated consensus metadata matching schemas/band-state.schema.json
+ * from council-latest.json and cached review/council summary files.
+ * Enforces active session_id/run_id matching when present, rejects entries
+ * older than 24 hours, and validates all field types and bounds strictly.
  * @param {string[]} dirs
- * @returns {{ consensus_level: string | null, agreement_ratio: number | null, consensus_score: number | null, source: string } | null}
+ * @param {{ sessionId?: string | null, runId?: string | null, now?: number }} [options]
+ * @returns {{ level: 'confirmed' | 'needs-verification' | 'unverified', agreement_ratio: number, consensus_score: number, agreeing: number, total: number, source: 'review' | 'council' } | null}
  */
-export function readConsensus(dirs) {
+export function readConsensus(dirs, options = {}) {
+    const nowMs = typeof options.now === 'number' && Number.isFinite(options.now) ? options.now : Date.now();
+    const activeSessionId = str(options.sessionId);
+    const activeRunId = str(options.runId);
+
     /** @param {unknown} v */
     const unitNumber = (v) => {
         if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 1) return null;
         return Math.round(v * 10000) / 10000;
     };
+    /** @param {unknown} v */
+    const nonNegInt = (v) => (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : null);
+
+    /**
+     * @param {string} relPath
+     * @param {Record<string, any>} doc
+     * @param {Record<string, any>} node
+     * @returns {'review' | 'council'}
+     */
+    const resolveSource = (relPath, doc, node) => {
+        for (const candidate of [doc.source, node.source, doc.command]) {
+            const s = str(candidate)?.toLowerCase();
+            if (s && CONSENSUS_SOURCES.has(s)) {
+                return /** @type {'review' | 'council'} */ (s);
+            }
+        }
+        if (relPath === 'council-latest.json') return 'council';
+        if (relPath === 'review-latest.json') return 'review';
+        const runId = str(doc.run_id)?.toLowerCase() ?? '';
+        if (runId.startsWith('council') || (doc.quorum && typeof doc.quorum === 'object')) return 'council';
+        return 'review';
+    };
+
     for (const dir of dirs) {
         for (const relPath of CONSENSUS_SUMMARY_PATHS) {
-            const doc = parseObject(readStateFile(dir, relPath));
-            if (!doc) continue;
+            const file = readStateFile(dir, relPath);
+            const doc = parseObject(file);
+            if (!file || !doc) continue;
+
+            // Match active session_id / run_id when present on both sides.
+            const docSessionId = str(doc.session_id) ?? str(doc.host_session_id);
+            const docRunId = str(doc.run_id);
+            if (activeSessionId && docSessionId && docSessionId !== activeSessionId) continue;
+            if (activeRunId && docRunId && docRunId !== activeRunId) continue;
+
+            // Reject stale (> 24h) or unparseable generated_at timestamps.
+            const rawTimestamp = str(doc.generated_at) ?? str(doc.updated_at);
+            if (rawTimestamp !== null) {
+                const parsedTs = Date.parse(rawTimestamp);
+                if (!Number.isFinite(parsedTs) || (nowMs - parsedTs > CONSENSUS_MAX_AGE_MS)) continue;
+            } else if (Number.isFinite(file.mtimeMs) && (nowMs - file.mtimeMs > CONSENSUS_MAX_AGE_MS)) {
+                continue;
+            }
+
             const node = doc.consensus && typeof doc.consensus === 'object' && !Array.isArray(doc.consensus)
                 ? /** @type {Record<string, unknown>} */ (doc.consensus)
                 : doc;
-            const rawLevel = str(node.consensus_level);
-            const consensus_level = rawLevel && CONSENSUS_LEVELS.has(rawLevel) ? rawLevel : null;
+            const rawLevel = str(node.level) ?? str(node.consensus_level);
+            if (!rawLevel || !CONSENSUS_LEVELS.has(rawLevel)) continue;
             const agreement_ratio = unitNumber(node.agreement_ratio);
             const consensus_score = unitNumber(node.consensus_score);
-            if (consensus_level !== null || agreement_ratio !== null) {
-                return {
-                    consensus_level,
-                    agreement_ratio,
-                    consensus_score,
-                    source: relPath,
-                };
-            }
+            const agreeing = nonNegInt(node.agreeing);
+            const total = nonNegInt(node.total);
+            if (agreement_ratio === null || consensus_score === null || agreeing === null || total === null) continue;
+            if (agreeing > total) continue;
+
+            const source = resolveSource(relPath, doc, node);
+            return {
+                level: /** @type {'confirmed' | 'needs-verification' | 'unverified'} */ (rawLevel),
+                agreement_ratio,
+                consensus_score,
+                agreeing,
+                total,
+                source,
+            };
         }
     }
     return null;
@@ -1335,13 +1392,14 @@ export function collectBandState(options = {}) {
     const byProvider = Object.fromEntries([...(chosen?.totals.byProvider ?? [])]
         .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
         .map(([id, row]) => [id, { ...row, cost_usd: money(row.cost_usd) }]));
-    const consensus = readConsensus(dirs);
+    const workflow = readWorkflow(dirs, env, sessionId, now);
+    const consensus = readConsensus(dirs, { sessionId: sessionId ?? workflow.session_id, now });
 
     return {
         schema_version: 1,
         generated_at: iso(now) ?? new Date().toISOString(),
         state_dir: stateDir,
-        workflow: readWorkflow(dirs, env, sessionId, now),
+        workflow,
         spend: {
             total_cost_usd: money(rawCost),
             budget_usd: budget,
@@ -1388,6 +1446,7 @@ export function validateBandState(value, schema, root = schema, at = '$') {
     if (typeof value === 'number') {
         if (!Number.isFinite(value)) errors.push(`${at}: not finite`);
         if (schema.minimum !== undefined && value < schema.minimum) errors.push(`${at}: below minimum`);
+        if (schema.maximum !== undefined && value > schema.maximum) errors.push(`${at}: above maximum`);
     }
     if (typeof value === 'string') {
         if (schema.minLength !== undefined && value.length < schema.minLength) errors.push(`${at}: too short`);
@@ -1430,7 +1489,7 @@ export function formatSummary(state) {
         : 'none cached';
     let consensusPart = '';
     if (state.consensus) {
-        const level = state.consensus.consensus_level;
+        const level = state.consensus.level;
         const ratio = state.consensus.agreement_ratio;
         const pct = typeof ratio === 'number' ? `${Math.round(ratio * 100)}%` : null;
         if (level && pct) consensusPart = ` | consensus ${level} (${pct})`;

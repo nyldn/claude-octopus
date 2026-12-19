@@ -1,6 +1,8 @@
 ---
 name: flow-define
-description: "Turn research findings into agreed requirements"
+description: "Multi-AI requirements scoping using available external providers (Double Diamond Define phase). Priority triggers: octo define, octo scope, co-define, co-scope. DO NOT use for implementation, research, review/validation, or built-in commands."
+metadata:
+  short-description: "Turn research findings into agreed requirements"
 disable-model-invocation: true
 ---
 

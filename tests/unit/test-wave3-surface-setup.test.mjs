@@ -6,8 +6,11 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {checkNodeVersion, runSetup, runSetupCli} from '../../runtime/setup.mjs';
+import {validateRootResult} from '../../runtime/plugin-root.mjs';
+import {inspectReceipt, snapshot} from '../../runtime/install-state.mjs';
+import {WINDOWS_ROUTED_COMMAND_FILES} from '../../runtime/host-runtime.mjs';
 
-const ROOT = path.resolve(fileURLToPath(new URL('../../', import.meta.url)));
+const ROOT = fs.realpathSync.native(path.resolve(fileURLToPath(new URL('../../', import.meta.url))));
 
 const RETIRED_COMMANDS = [
   'budget-mode',
@@ -59,17 +62,27 @@ function snapshotTree(dir) {
   return entries.sort();
 }
 
-function parseFrontmatterDescription(filePath) {
+function parseFrontmatterField(filePath, fieldName) {
   const text = fs.readFileSync(filePath, 'utf8').replace(/\r\n/g, '\n');
   assert.ok(text.startsWith('---\n'), `${filePath}: missing opening YAML frontmatter`);
   const end = text.indexOf('\n---\n', 4);
   assert.notEqual(end, -1, `${filePath}: missing closing YAML frontmatter`);
   const fm = text.slice(4, end);
-  const match = fm.match(/^description:\s*(.+)$/m);
-  assert.ok(match, `${filePath}: missing description field`);
+  const re = new RegExp(`^\\s*${fieldName}:\\s*(.+)$`, 'm');
+  const match = fm.match(re);
+  if (!match) return null;
   const raw = match[1].trim();
-  assert.ok(raw.startsWith('"') && raw.endsWith('"'), `${filePath}: Codex description must be double-quoted valid YAML: ${raw}`);
+  assert.ok(raw.startsWith('"') && raw.endsWith('"'), `${filePath}: ${fieldName} must be double-quoted valid YAML: ${raw}`);
   // JSON.parse validates double-quoted YAML scalar escaping strictly.
+  return JSON.parse(raw);
+}
+
+function parseOpenAiYamlShortDescription(filePath) {
+  const text = fs.readFileSync(filePath, 'utf8').replace(/\r\n/g, '\n');
+  const match = text.match(/^\s*short_description:\s*(.+)$/m);
+  assert.ok(match, `${filePath}: missing short_description field`);
+  const raw = match[1].trim();
+  assert.ok(raw.startsWith('"') && raw.endsWith('"'), `${filePath}: short_description must be double-quoted valid YAML: ${raw}`);
   return JSON.parse(raw);
 }
 
@@ -140,7 +153,7 @@ test('Wave 3B: extract command and 5 slimmed mega-skills meet line budgets and l
   }
 });
 
-test('Wave 3B: codex-skills descriptions are <= 90 chars and valid YAML, and portable-skills deduplicate preamble via portable/OCTOPUS.md', () => {
+test('Wave 3B: codex-skills have valid YAML descriptions and <= 90-char short descriptions, and portable-skills deduplicate preamble via portable/OCTOPUS.md', () => {
   const codexRoot = path.join(ROOT, 'codex-skills');
   const skillFiles = [];
   function walk(dir) {
@@ -154,10 +167,25 @@ test('Wave 3B: codex-skills descriptions are <= 90 chars and valid YAML, and por
   assert.ok(skillFiles.length >= 60, `expected >= 60 codex skills, found ${skillFiles.length}`);
 
   for (const file of skillFiles) {
-    const desc = parseFrontmatterDescription(file);
-    const charLen = [...desc].length;
-    assert.ok(charLen > 0 && charLen <= 90, `${path.relative(ROOT, file)}: description length ${charLen} > 90: ${desc}`);
+    const desc = parseFrontmatterField(file, 'description');
+    assert.ok(typeof desc === 'string', `${path.relative(ROOT, file)}: missing description field`);
+    const descLen = [...desc].length;
+    assert.ok(descLen > 0 && descLen <= 1024, `${path.relative(ROOT, file)}: description length ${descLen} out of range (1..1024)`);
     assert.ok(!desc.includes('\n'), `${path.relative(ROOT, file)}: description must be single-line`);
+
+    const fmShort = parseFrontmatterField(file, 'short-description') ?? parseFrontmatterField(file, 'short_description');
+    if (fmShort !== null) {
+      const fmShortLen = [...fmShort].length;
+      assert.ok(fmShortLen > 0 && fmShortLen <= 90, `${path.relative(ROOT, file)}: short-description length ${fmShortLen} > 90: ${fmShort}`);
+      assert.ok(!fmShort.includes('\n'), `${path.relative(ROOT, file)}: short-description must be single-line`);
+    }
+
+    const openAiYaml = path.join(path.dirname(file), 'agents', 'openai.yaml');
+    assert.ok(fs.existsSync(openAiYaml), `${path.relative(ROOT, openAiYaml)}: missing agents/openai.yaml`);
+    const uiShort = parseOpenAiYamlShortDescription(openAiYaml);
+    const uiShortLen = [...uiShort].length;
+    assert.ok(uiShortLen > 0 && uiShortLen <= 90, `${path.relative(ROOT, openAiYaml)}: short_description length ${uiShortLen} > 90: ${uiShort}`);
+    assert.ok(!uiShort.includes('\n'), `${path.relative(ROOT, openAiYaml)}: short_description must be single-line`);
   }
 
   const portableSample = fs.readFileSync(path.join(ROOT, 'portable-skills/flow-spec/SKILL.md'), 'utf8');
@@ -167,21 +195,35 @@ test('Wave 3B: codex-skills descriptions are <= 90 chars and valid YAML, and por
 });
 
 test('Wave 3B: runtime/setup.mjs runs deterministically in --json and --check modes with zero side effects on HOME/TMPDIR', () => {
-  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-wave3-setup-'));
+  const scratch = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'octo-wave3-setup-')));
   try {
+    const isWin = process.platform === 'win32';
     const fakeHome = path.join(scratch, 'home');
     const fakeTmp = path.join(scratch, 'tmp');
     const fakeBin = path.join(scratch, 'bin');
     fs.mkdirSync(path.join(fakeHome, '.claude'), {recursive: true});
     fs.mkdirSync(fakeTmp, {recursive: true});
     fs.mkdirSync(fakeBin, {recursive: true});
-    const fakeCodex = path.join(fakeBin, 'codex');
-    fs.writeFileSync(fakeCodex, '#!/bin/sh\necho "codex 0.1.0"\n', {mode: 0o755});
+    if (isWin) {
+      fs.writeFileSync(path.join(fakeBin, 'codex.cmd'), '@echo off\r\necho codex 0.1.0\r\n');
+    } else {
+      fs.writeFileSync(path.join(fakeBin, 'codex'), '#!/bin/sh\necho "codex 0.1.0"\n', {mode: 0o755});
+    }
 
     const isolatedEnv = {
-      PATH: `${fakeBin}:/usr/bin:/bin`,
+      PATH: isWin
+        ? [fakeBin, path.join(process.env.SystemRoot || 'C:\\Windows', 'System32')].join(path.delimiter)
+        : [fakeBin, '/usr/bin', '/bin'].join(path.delimiter),
       HOME: fakeHome,
+      USERPROFILE: fakeHome,
       TMPDIR: fakeTmp,
+      TEMP: fakeTmp,
+      TMP: fakeTmp,
+      ...(isWin ? {
+        PATHEXT: process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD',
+        SystemRoot: process.env.SystemRoot || 'C:\\Windows',
+        ComSpec: process.env.ComSpec || 'C:\\Windows\\System32\\cmd.exe',
+      } : {}),
       OCTOPUS_PLUGIN_ROOT: ROOT,
       OCTOPUS_HOST: 'claude',
     };
@@ -217,6 +259,8 @@ test('Wave 3B: runtime/setup.mjs runs deterministically in --json and --check mo
     assert.equal(parsed.non_interactive, true);
     assert.equal(parsed.node.ok, true);
     assert.equal(parsed.plugin.valid, true);
+    assert.equal(parsed.plugin.validation, 'pass');
+    assert.equal(parsed.plan.find(step => step.id === 'plugin-root')?.status, 'pass');
     assert.equal(parsed.hooks.ok, true);
     assert.equal(parsed.hosts.find(h => h.id === 'claude')?.detected, true);
     assert.equal(parsed.hosts.find(h => h.id === 'codex')?.detected, true);
@@ -260,6 +304,127 @@ test('Wave 3B: runtime/setup.mjs runs deterministically in --json and --check mo
     assert.equal(applyParsed.plugin.stable_status, 'ok');
     assert.equal(applyParsed.install_state.current, true);
     assert.equal(applyParsed.status, 'ready');
+  } finally {
+    fs.rmSync(scratch, {recursive: true, force: true});
+  }
+});
+
+test('Wave 3B: validateRootResult and setup.mjs propagate root validation failures and never record receipt on failed repair', () => {
+  const scratch = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'octo-wave3-setup-guard-')));
+  try {
+    // 1. validateRootResult supports both (root, platform) and (root, host, platform)
+    const validRes = validateRootResult(ROOT, process.platform);
+    assert.equal(validRes.ok, true);
+    assert.equal(validRes.status, 'pass');
+    const validHostRes = validateRootResult(ROOT, 'claude', process.platform);
+    assert.equal(validHostRes.ok, true);
+    assert.equal(validHostRes.status, 'pass');
+
+    // 2. Broken manifest triggers validateRootResult failure and setup error exit 1
+    const brokenRoot = path.join(scratch, 'broken-root');
+    fs.mkdirSync(path.join(brokenRoot, '.claude-plugin'), {recursive: true});
+    fs.mkdirSync(path.join(brokenRoot, 'scripts'), {recursive: true});
+    fs.mkdirSync(path.join(brokenRoot, 'hooks'), {recursive: true});
+    fs.cpSync(path.join(ROOT, 'runtime'), path.join(brokenRoot, 'runtime'), {recursive: true});
+    for (const rel of WINDOWS_ROUTED_COMMAND_FILES) {
+      const dst = path.join(brokenRoot, rel);
+      fs.mkdirSync(path.dirname(dst), {recursive: true});
+      fs.copyFileSync(path.join(ROOT, rel), dst);
+    }
+    fs.copyFileSync(path.join(ROOT, 'hooks/claude-hooks.json'), path.join(brokenRoot, 'hooks/claude-hooks.json'));
+    fs.copyFileSync(path.join(ROOT, 'hooks/guard.sh'), path.join(brokenRoot, 'hooks/guard.sh'));
+    if (process.platform !== 'win32') fs.chmodSync(path.join(brokenRoot, 'hooks/guard.sh'), 0o755);
+    const orch = path.join(brokenRoot, 'scripts/orchestrate.sh');
+    fs.writeFileSync(orch, '#!/usr/bin/env bash\nexit 0\n', {mode: 0o755});
+    if (process.platform !== 'win32') fs.chmodSync(orch, 0o755);
+    fs.writeFileSync(path.join(brokenRoot, '.claude-plugin/plugin.json'), '{not-valid-json');
+
+    const invalidRes = validateRootResult(brokenRoot, process.platform);
+    assert.equal(invalidRes.ok, false);
+    assert.equal(invalidRes.status, 'fail');
+
+    const home1 = path.join(scratch, 'home-broken');
+    fs.mkdirSync(home1, {recursive: true});
+    const brokenOut = [];
+    const brokenRc = runSetupCli(['--check', '--json'], {
+      HOME: home1,
+      USERPROFILE: home1,
+      PATH: '',
+      OCTOPUS_PLUGIN_ROOT: brokenRoot,
+      OCTOPUS_HOST: 'claude',
+    }, {
+      stdout: line => brokenOut.push(line),
+      stderr: () => {},
+      includeWellKnown: false,
+    });
+    assert.equal(brokenRc, 1, 'broken manifest must cause non-zero setup exit');
+    const brokenParsed = JSON.parse(brokenOut.join('\n'));
+    assert.equal(brokenParsed.status, 'error');
+    assert.equal(brokenParsed.plugin.valid, false);
+    assert.equal(brokenParsed.plugin.validation, 'fail');
+    assert.equal(brokenParsed.plan.find(step => step.id === 'plugin-root')?.status, 'fail');
+
+    // 3. Failed repair (unowned stable dir) MUST NOT write install-state receipt
+    const home2 = path.join(scratch, 'home-failed-repair');
+    const unownedStable = path.join(home2, '.claude-octopus/plugin');
+    const stateFile = path.join(home2, '.claude-octopus/install-state.json');
+    fs.mkdirSync(unownedStable, {recursive: true});
+    fs.writeFileSync(path.join(unownedStable, 'user-owned.txt'), 'keep\n');
+
+    const failedApplyOut = [];
+    const failedApplyRc = runSetupCli(['--apply', '--json'], {
+      HOME: home2,
+      USERPROFILE: home2,
+      PATH: '',
+      OCTOPUS_PLUGIN_ROOT: ROOT,
+      OCTOPUS_STABLE_PLUGIN_ROOT: unownedStable,
+      OCTOPUS_INSTALL_STATE_FILE: stateFile,
+      OCTOPUS_HOST: 'claude',
+    }, {
+      stdout: line => failedApplyOut.push(line),
+      stderr: () => {},
+      includeWellKnown: false,
+    });
+    assert.equal(failedApplyRc, 1, 'failed stable root repair must exit 1');
+    const failedApplyParsed = JSON.parse(failedApplyOut.join('\n'));
+    assert.equal(failedApplyParsed.status, 'error');
+    assert.equal(failedApplyParsed.applied.stable_root_updated, false);
+    assert.equal(failedApplyParsed.applied.install_state_recorded, false);
+    assert.equal(fs.existsSync(stateFile), false, 'must NOT write install-state receipt after failed repair');
+
+    // 4. Stale ambient CODEX_PLUGIN_ROOT cannot override verified root in setup --apply receipt
+    const home3 = path.join(scratch, 'home-stale-codex');
+    const staleRoot = path.join(scratch, 'stale-codex-root');
+    fs.mkdirSync(home3, {recursive: true});
+    fs.mkdirSync(staleRoot, {recursive: true});
+    const receipt3 = path.join(home3, '.claude-octopus/install-state.json');
+    const stable3 = path.join(home3, '.claude-octopus/plugin');
+    const env3 = {
+      HOME: home3,
+      USERPROFILE: home3,
+      PATH: '',
+      OCTOPUS_PLUGIN_ROOT: ROOT,
+      CODEX_PLUGIN_ROOT: staleRoot,
+      OCTOPUS_HOST: 'codex',
+      OCTOPUS_STABLE_PLUGIN_ROOT: stable3,
+      OCTOPUS_INSTALL_STATE_FILE: receipt3,
+    };
+    const pinnedRc = runSetupCli(['--apply', '--json'], env3, {
+      stdout: () => {},
+      stderr: () => {},
+      includeWellKnown: false,
+    });
+    assert.equal(pinnedRc, 0);
+    const expected = snapshot({
+      ...env3,
+      CLAUDE_PLUGIN_ROOT: ROOT,
+      CODEX_PLUGIN_ROOT: ROOT,
+      PLUGIN_DIR: ROOT,
+    });
+    const inspected = inspectReceipt(receipt3, expected);
+    assert.equal(inspected.present, true);
+    assert.equal(inspected.current, true);
+    assert.equal(inspected.recorded?.plugin_root, ROOT);
   } finally {
     fs.rmSync(scratch, {recursive: true, force: true});
   }

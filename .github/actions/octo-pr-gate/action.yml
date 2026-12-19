@@ -18,8 +18,16 @@ inputs:
     description: "Consensus agreement threshold percentage (0-100)."
     required: false
     default: "75"
+  min-providers:
+    description: "Minimum number of distinct providers required for multi-model consensus."
+    required: false
+    default: "2"
+  single-provider-mode:
+    description: "Behavior when min-providers=1 and only one provider reports ('advisory' or 'block')."
+    required: false
+    default: "advisory"
   max-blocking:
-    description: "Maximum number of blocking confirmed findings allowed before failing."
+    description: "Maximum number of blocking findings allowed before failing."
     required: false
     default: "0"
   markdown-out:
@@ -40,7 +48,7 @@ outputs:
     description: "Final gate status ('pass' or 'fail')."
     value: ${{ steps.evaluate.outputs.gate-status }}
   blocking-count:
-    description: "Number of confirmed findings at or above fail-on-severity."
+    description: "Number of threshold-meeting findings at or above fail-on-severity."
     value: ${{ steps.evaluate.outputs.blocking-count }}
   confirmed-count:
     description: "Total number of confirmed multi-model findings."
@@ -70,6 +78,8 @@ runs:
         INPUT_DEMO: ${{ inputs.demo }}
         INPUT_FAIL_ON_SEVERITY: ${{ inputs.fail-on-severity }}
         INPUT_THRESHOLD_PCT: ${{ inputs.threshold-pct }}
+        INPUT_MIN_PROVIDERS: ${{ inputs.min-providers }}
+        INPUT_SINGLE_PROVIDER_MODE: ${{ inputs.single-provider-mode }}
         INPUT_MAX_BLOCKING: ${{ inputs.max-blocking }}
         INPUT_MARKDOWN_OUT: ${{ inputs.markdown-out }}
         INPUT_JSON_OUT: ${{ inputs.json-out }}
@@ -94,9 +104,22 @@ runs:
           exit 2
         fi
 
+        if [[ -z "$INPUT_MARKDOWN_OUT" ]]; then
+          INPUT_MARKDOWN_OUT="${RUNNER_TEMP:-/tmp}/octo-pr-gate-scorecard-$$.md"
+        fi
+        if [[ -z "$INPUT_JSON_OUT" ]]; then
+          INPUT_JSON_OUT="${RUNNER_TEMP:-/tmp}/octo-pr-gate-summary-$$.json"
+        fi
+        export INPUT_MARKDOWN_OUT INPUT_JSON_OUT
+
+        # Remove stale outputs before evaluation so an error never publishes prior run artifacts.
+        rm -f -- "$INPUT_JSON_OUT" "$INPUT_MARKDOWN_OUT"
+
         args=(
           --fail-on-severity "$INPUT_FAIL_ON_SEVERITY"
           --threshold "$INPUT_THRESHOLD_PCT"
+          --min-providers "$INPUT_MIN_PROVIDERS"
+          --single-provider-mode "$INPUT_SINGLE_PROVIDER_MODE"
           --max-blocking "$INPUT_MAX_BLOCKING"
           --markdown-out "$INPUT_MARKDOWN_OUT"
           --json-out "$INPUT_JSON_OUT"
@@ -113,6 +136,12 @@ runs:
 
         gate_rc=0
         node "$HELPER_SCRIPT" "${args[@]}" || gate_rc=$?
+
+        # Exit 0 = passed, Exit 1 = gate blocked / insufficient coverage, Exit 2+ = configuration/input error.
+        if [[ "$gate_rc" -ne 0 && "$gate_rc" -ne 1 ]]; then
+          echo "::error::octo-pr-gate encountered an evaluation/input error (exit code ${gate_rc})."
+          exit "$gate_rc"
+        fi
 
         if [[ -f "$INPUT_JSON_OUT" && -n "${GITHUB_OUTPUT:-}" ]]; then
           node -e '

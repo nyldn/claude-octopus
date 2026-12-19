@@ -3,35 +3,44 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {
   PACKAGE_NAME,
   SUPPORTED_HOSTS,
   detectInstalledHosts,
+  isEphemeralNpxRoot,
+  resolveFactorySelector,
   runInstall,
   runInstallCli,
 } from '../../runtime/install.mjs';
 import {inspectReceipt, snapshot} from '../../runtime/install-state.mjs';
+import {WINDOWS_ROUTED_COMMAND_FILES} from '../../runtime/host-runtime.mjs';
+import {runBinCli} from '../../bin/octopus.mjs';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const ROOT = fs.realpathSync.native(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..'));
 
 function makeTempFixture(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-wave3c-'));
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'octo-wave3c-')));
   t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
   return dir;
 }
 
 /**
- * Create a minimal, self-contained valid plugin root so installer tests remain
- * hermetic even if sibling commits are editing manifests in the checkout.
+ * Create a minimal, self-contained valid plugin root (POSIX + native Windows)
+ * so installer tests remain hermetic even if sibling commits edit manifests.
  */
-function makeValidPluginRoot(baseDir) {
-  const root = path.join(baseDir, 'plugin-src');
+function makeValidPluginRoot(baseDir, subdir = 'plugin-src') {
+  const root = path.join(baseDir, subdir);
   fs.mkdirSync(path.join(root, '.claude-plugin'), {recursive: true});
   fs.mkdirSync(path.join(root, '.codex-plugin'), {recursive: true});
+  fs.mkdirSync(path.join(root, '.factory-plugin'), {recursive: true});
+  fs.mkdirSync(path.join(root, 'adapters', 'factory', '.factory-plugin'), {recursive: true});
   fs.mkdirSync(path.join(root, 'scripts'), {recursive: true});
   fs.mkdirSync(path.join(root, 'config'), {recursive: true});
   fs.mkdirSync(path.join(root, 'commands'), {recursive: true});
+  fs.mkdirSync(path.join(root, 'skills', 'sys-configure'), {recursive: true});
+  fs.mkdirSync(path.join(root, 'hooks'), {recursive: true});
 
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   fs.writeFileSync(
@@ -50,12 +59,59 @@ function makeValidPluginRoot(baseDir) {
     }, null, 2),
   );
   fs.writeFileSync(path.join(root, 'commands/setup.md'), '---\ncommand: setup\n---\n');
+  fs.writeFileSync(path.join(root, 'skills/sys-configure/SKILL.md'), '---\nname: sys-configure\n---\n');
+  fs.writeFileSync(path.join(root, 'hooks/claude-hooks.json'), JSON.stringify({hooks: {PreToolUse: []}}, null, 2));
+
+  // Copy runtime & Windows-routed command prerequisites so validateRoot passes on win32 too.
+  fs.cpSync(path.join(ROOT, 'runtime'), path.join(root, 'runtime'), {recursive: true});
+  for (const rel of WINDOWS_ROUTED_COMMAND_FILES) {
+    if (rel === 'config/adapters.json') continue;
+    const dst = path.join(root, rel);
+    fs.mkdirSync(path.dirname(dst), {recursive: true});
+    fs.copyFileSync(path.join(ROOT, rel), dst);
+  }
+  fs.writeFileSync(
+    path.join(root, 'config/adapters.json'),
+    JSON.stringify({
+      schema_version: 1,
+      portable_instructions: 'portable/OCTOPUS.md',
+      portable_skills_dir: 'portable-skills',
+      tiers: {1: 'Native', 2: 'Static', 3: 'Rule'},
+      adapters: [{
+        id: 'windsurf',
+        name: 'Windsurf',
+        tier: 3,
+        integration_mode: 'rule-file',
+        bundled_hooks: false,
+        hooks_manifest: null,
+        manifest_paths: [],
+        skills_dir: null,
+        target_skills_dir: null,
+        context_file: 'portable/OCTOPUS.md',
+        rule_target: {project: '.windsurf/rules/octopus.md', user: null, format: 'marker-block'},
+        invocation: 'scripts/orchestrate.sh embrace "<prompt>"',
+        implemented: true,
+        status: 'static',
+        verification_basis: null,
+        notes: 'Minimal test registry',
+      }],
+    }, null, 2) + '\n',
+  );
+
   const orchestrate = path.join(root, 'scripts/orchestrate.sh');
   fs.writeFileSync(orchestrate, '#!/usr/bin/env bash\nexit 0\n', {mode: 0o755});
-  fs.chmodSync(orchestrate, 0o755);
+  if (process.platform !== 'win32') fs.chmodSync(orchestrate, 0o755);
   fs.copyFileSync(
     path.join(ROOT, 'config/starter-hook-free-manifest.json'),
     path.join(root, 'config/starter-hook-free-manifest.json'),
+  );
+  fs.copyFileSync(
+    path.join(ROOT, '.factory-plugin/marketplace.json'),
+    path.join(root, '.factory-plugin/marketplace.json'),
+  );
+  fs.copyFileSync(
+    path.join(ROOT, 'adapters/factory/.factory-plugin/plugin.json'),
+    path.join(root, 'adapters/factory/.factory-plugin/plugin.json'),
   );
   return root;
 }
@@ -63,29 +119,87 @@ function makeValidPluginRoot(baseDir) {
 function makeIsolatedEnv(homeDir, extra = {}) {
   return {
     HOME: homeDir,
+    USERPROFILE: homeDir,
     PATH: '',
     ...extra,
   };
 }
 
-// ── 1. package.json (@nyldn/octopus) ─────────────────────────────────────────
+// ── 1. package.json (@nyldn/octopus) & bin/octopus.mjs ──────────────────────
 
-test('package.json defines @nyldn/octopus brand, bin shims, and files entries', () => {
+test('package.json defines @nyldn/octopus brand, Node bin shims, and files entries', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const claudePlugin = JSON.parse(fs.readFileSync(path.join(ROOT, '.claude-plugin/plugin.json'), 'utf8'));
+  const starterManifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'config/starter-hook-free-manifest.json'), 'utf8'));
 
   assert.equal(pkg.name, '@nyldn/octopus');
   assert.equal(pkg.version, claudePlugin.version);
+  assert.equal(starterManifest.version, pkg.version, 'starter-hook-free-manifest.json version must match package.json');
   assert.deepEqual(pkg.bin, {
-    octopus: './bin/octopus',
-    octo: './bin/octopus',
+    octopus: './bin/octopus.mjs',
+    octo: './bin/octopus.mjs',
   });
+  assert.ok(fs.statSync(path.join(ROOT, 'bin/octopus.mjs')).isFile(), 'bin/octopus.mjs must exist');
+  if (process.platform !== 'win32') {
+    assert.ok((fs.statSync(path.join(ROOT, 'bin/octopus.mjs')).mode & 0o111) !== 0, 'bin/octopus.mjs must be executable');
+  }
   assert.ok(Array.isArray(pkg.files), 'package.json files must be an array');
   assert.ok(pkg.files.includes('benchmarks/'), 'files[] must include benchmarks/');
   assert.ok(pkg.files.includes('i18n/'), 'files[] must include i18n/');
   assert.ok(pkg.files.includes('bin/'), 'files[] must include bin/');
   assert.ok(pkg.files.includes('runtime/'), 'files[] must include runtime/');
   assert.equal(pkg.engines?.node, '>=20');
+});
+
+test('bin/octopus.mjs executes Node-native commands cross-platform and exits 78 for Bash-only commands on win32', (t) => {
+  const tmp = makeTempFixture(t);
+  const home = path.join(tmp, 'home');
+  fs.mkdirSync(home, {recursive: true});
+  const binMjs = path.join(ROOT, 'bin/octopus.mjs');
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  const env = {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    OCTOPUS_PLUGIN_ROOT: ROOT,
+    OCTOPUS_HOST: 'claude',
+  };
+
+  const versionRes = spawnSync(process.execPath, [binMjs, 'version'], {env, encoding: 'utf8'});
+  assert.equal(versionRes.status, 0, versionRes.stderr);
+  assert.equal(versionRes.stdout.trim(), pkg.version);
+
+  const helpRes = spawnSync(process.execPath, [binMjs, '--help'], {env, encoding: 'utf8'});
+  assert.equal(helpRes.status, 0, helpRes.stderr);
+  assert.match(helpRes.stdout, /Usage: octopus/);
+
+  const mapHelpRes = spawnSync(process.execPath, [binMjs, 'map', '--help'], {env, encoding: 'utf8'});
+  assert.equal(mapHelpRes.status, 0, mapHelpRes.stderr);
+  assert.match(mapHelpRes.stdout, /map/i);
+
+  const setupRes = spawnSync(process.execPath, [binMjs, 'setup', '--check', '--json'], {env, encoding: 'utf8'});
+  assert.equal(setupRes.status, 0, setupRes.stderr);
+  const setupParsed = JSON.parse(setupRes.stdout);
+  assert.equal(setupParsed.schema, 'octopus/setup-v1');
+  assert.equal(setupParsed.plugin.validation, 'pass');
+
+  const installRes = spawnSync(process.execPath, [binMjs, 'install', '--dry-run', '--json'], {env, encoding: 'utf8'});
+  assert.equal(installRes.status, 0, installRes.stderr);
+  const installParsed = JSON.parse(installRes.stdout);
+  assert.equal(installParsed.package, '@nyldn/octopus');
+  assert.equal(installParsed.mode, 'dry-run');
+
+  // Bash-only commands on win32 print WSL guidance and exit 78
+  const errLines = [];
+  const winRc = runBinCli(['session'], {
+    platform: 'win32',
+    env,
+    stderr: line => errLines.push(line),
+  });
+  assert.equal(winRc, 78);
+  assert.match(errLines.join('\n'), /WSL/i);
+  assert.match(errLines.join('\n'), /setup/);
+  assert.match(errLines.join('\n'), /install/);
 });
 
 // ── 2. runtime/install.mjs ───────────────────────────────────────────────────
@@ -192,6 +306,14 @@ test('runtime/install.mjs CLI supports --help, --json, and --hook-free starter m
   assert.equal(parsed.starter_manifest?.hooks_count, 0);
   assert.equal(parsed.hosts[0].manifest, 'config/starter-hook-free-manifest.json');
   assert.equal(parsed.hosts[0].hook_free, true);
+  const expectedStarterDir = path.join(home, '.claude-octopus', 'starter-hook-free');
+  assert.equal(parsed.starter_dir, expectedStarterDir);
+  assert.equal(parsed.starter_materialized, false);
+  assert.ok(
+    parsed.hosts[0].commands.some(cmd => cmd.includes(`claude --plugin-dir "${expectedStarterDir}"`)),
+    'dry-run --hook-free must point claude --plugin-dir at starter-hook-free dir',
+  );
+  assert.equal(fs.existsSync(expectedStarterDir), false, 'dry-run must not materialize starter-hook-free');
 });
 
 test('runtime/install.mjs --apply creates stable plugin root and valid install-state receipt', (t) => {
@@ -213,17 +335,172 @@ test('runtime/install.mjs --apply creates stable plugin root and valid install-s
   assert.equal(res.result, 'applied');
   assert.deepEqual(res.recorded_hosts, ['claude']);
   assert.ok(fs.existsSync(stableRoot), 'stable plugin root must exist after --apply');
-  assert.equal(fs.realpathSync(stableRoot), fs.realpathSync(pluginRoot));
+  assert.equal(fs.realpathSync.native(stableRoot), fs.realpathSync.native(pluginRoot));
   assert.ok(fs.existsSync(receiptFile), 'install-state receipt must be written');
 
   const expected = snapshot({
     ...env,
     OCTOPUS_HOST: 'claude',
+    CLAUDE_PLUGIN_ROOT: pluginRoot,
+    CODEX_PLUGIN_ROOT: pluginRoot,
     PLUGIN_DIR: pluginRoot,
   });
   const receipt = inspectReceipt(receiptFile, expected);
   assert.equal(receipt.present, true);
   assert.equal(receipt.current, true, 'recorded install-state receipt must match snapshot');
+});
+
+test('runtime/install.mjs refuses --apply from ephemeral _npx or npm_config_cache unless --allow-ephemeral is set', (t) => {
+  const tmp = makeTempFixture(t);
+  const home = path.join(tmp, 'home');
+  fs.mkdirSync(home, {recursive: true});
+
+  // 1. Inside /_npx/
+  const npxRoot = makeValidPluginRoot(tmp, path.join('_npx', 'abc123', 'node_modules', '@nyldn', 'octopus'));
+  const stable1 = path.join(home, '.claude-octopus', 'plugin');
+  const receipt1 = path.join(home, '.claude-octopus', 'install-state.json');
+  const env1 = makeIsolatedEnv(home, {
+    OCTOPUS_STABLE_PLUGIN_ROOT: stable1,
+    OCTOPUS_INSTALL_STATE_FILE: receipt1,
+  });
+
+  assert.equal(isEphemeralNpxRoot(npxRoot, env1), true);
+  const blockedNpx = runInstall({host: 'claude', apply: true, env: env1, pluginRoot: npxRoot});
+  assert.equal(blockedNpx.exitCode, 1);
+  assert.equal(blockedNpx.result, 'blocked');
+  assert.equal(blockedNpx.applied, false);
+  assert.match(blockedNpx.error || '', /ephemeral/i);
+  assert.match(blockedNpx.error || '', /npm i -g @nyldn\/octopus/);
+  assert.match(blockedNpx.error || '', /octo@nyldn-plugins/);
+  assert.equal(fs.existsSync(stable1), false, 'refused ephemeral apply must not create stable root');
+  assert.equal(fs.existsSync(receipt1), false, 'refused ephemeral apply must not write receipt');
+
+  // 2. Inside npm_config_cache
+  const cacheDir = path.join(tmp, 'custom-npm-cache');
+  const cachedRoot = makeValidPluginRoot(cacheDir, path.join('pkg', 'octopus'));
+  const envCache = makeIsolatedEnv(home, {
+    npm_config_cache: cacheDir,
+    OCTOPUS_STABLE_PLUGIN_ROOT: stable1,
+    OCTOPUS_INSTALL_STATE_FILE: receipt1,
+  });
+  assert.equal(isEphemeralNpxRoot(cachedRoot, envCache), true);
+  const blockedCache = runInstall({host: 'claude', apply: true, env: envCache, pluginRoot: cachedRoot});
+  assert.equal(blockedCache.exitCode, 1);
+  assert.equal(blockedCache.result, 'blocked');
+  assert.equal(fs.existsSync(stable1), false);
+
+  // 3. Explicit --allow-ephemeral overrides the guard
+  const allowed = runInstall({host: 'claude', apply: true, allowEphemeral: true, env: env1, pluginRoot: npxRoot});
+  assert.equal(allowed.exitCode, 0, allowed.error || 'expected --allow-ephemeral to succeed');
+  assert.equal(allowed.applied, true);
+  assert.equal(fs.realpathSync.native(stable1), fs.realpathSync.native(npxRoot));
+});
+
+test('runtime/install.mjs --hook-free validates manifest and materializes a genuinely hook-free starter directory', (t) => {
+  const tmp = makeTempFixture(t);
+  const home = path.join(tmp, 'home');
+  fs.mkdirSync(home, {recursive: true});
+  const pluginRoot = makeValidPluginRoot(tmp);
+  const stableRoot = path.join(home, '.claude-octopus', 'plugin');
+  const receiptFile = path.join(home, '.claude-octopus', 'install-state.json');
+  const expectedStarterDir = path.join(home, '.claude-octopus', 'starter-hook-free');
+  const env = makeIsolatedEnv(home, {
+    OCTOPUS_STABLE_PLUGIN_ROOT: stableRoot,
+    OCTOPUS_INSTALL_STATE_FILE: receiptFile,
+  });
+
+  // 1. Valid --hook-free --apply materializes starter-hook-free/ with hooks: {} and zero hooks/ dir
+  const res = runInstall({host: 'claude', hookFree: true, apply: true, env, pluginRoot});
+  assert.equal(res.exitCode, 0, res.error || 'expected --hook-free --apply to succeed');
+  assert.equal(res.applied, true);
+  assert.equal(res.starter_materialized, true);
+  assert.equal(res.starter_dir, expectedStarterDir);
+  assert.ok(
+    res.hosts[0].commands.some(cmd => cmd.includes(`claude --plugin-dir "${expectedStarterDir}"`)),
+    'applied --hook-free must point claude --plugin-dir at starter-hook-free',
+  );
+  assert.equal(
+    res.hosts[0].commands.some(cmd => cmd.includes(`claude --plugin-dir "${stableRoot}"`)),
+    false,
+    'applied --hook-free must NOT point claude --plugin-dir at hook-enabled stable root',
+  );
+
+  const starterManifestPath = path.join(expectedStarterDir, '.claude-plugin', 'plugin.json');
+  assert.ok(fs.statSync(starterManifestPath).isFile(), 'materialized .claude-plugin/plugin.json must exist');
+  const materializedManifest = JSON.parse(fs.readFileSync(starterManifestPath, 'utf8'));
+  assert.deepEqual(materializedManifest.hooks, {}, 'materialized manifest must have "hooks": {}');
+  assert.equal(fs.existsSync(path.join(expectedStarterDir, 'hooks')), false, 'starter-hook-free must NOT contain hooks/');
+  for (const dirName of ['commands', 'skills', 'scripts', 'runtime', 'config']) {
+    const linked = path.join(expectedStarterDir, dirName);
+    assert.ok(fs.existsSync(linked), `starter-hook-free must link ${dirName}/`);
+    assert.equal(fs.realpathSync.native(linked), fs.realpathSync.native(path.join(pluginRoot, dirName)));
+  }
+
+  // 2. Invalid or missing starter-hook-free-manifest.json refuses BOTH dry-run and --apply
+  const badRoot = makeValidPluginRoot(tmp, 'bad-starter-src');
+  fs.writeFileSync(
+    path.join(badRoot, 'config', 'starter-hook-free-manifest.json'),
+    JSON.stringify({name: 'octo', hooks: {PreToolUse: ['oops']}, commands: ['./commands/setup.md']}),
+  );
+  const homeBad = path.join(tmp, 'home-bad');
+  fs.mkdirSync(homeBad, {recursive: true});
+  const badDry = runInstall({host: 'claude', hookFree: true, dryRun: true, env: makeIsolatedEnv(homeBad), pluginRoot: badRoot});
+  assert.equal(badDry.exitCode, 1);
+  assert.equal(badDry.result, 'blocked');
+  assert.match(badDry.error || '', /starter-hook-free-manifest\.json/);
+
+  const badApply = runInstall({host: 'claude', hookFree: true, apply: true, env: makeIsolatedEnv(homeBad), pluginRoot: badRoot});
+  assert.equal(badApply.exitCode, 1);
+  assert.equal(badApply.result, 'blocked');
+  assert.equal(badApply.applied, false);
+  assert.equal(fs.existsSync(path.join(homeBad, '.claude-octopus')), false, 'invalid --hook-free --apply must not write anything');
+});
+
+test('runtime/install.mjs pins verified root on receipt despite stale ambient CODEX_PLUGIN_ROOT and uses dynamic Factory selector', (t) => {
+  const tmp = makeTempFixture(t);
+  const home = path.join(tmp, 'home');
+  const staleRoot = path.join(tmp, 'stale-codex');
+  fs.mkdirSync(home, {recursive: true});
+  fs.mkdirSync(staleRoot, {recursive: true});
+  const pluginRoot = makeValidPluginRoot(tmp);
+  const stableRoot = path.join(home, '.claude-octopus', 'plugin');
+  const receiptFile = path.join(home, '.claude-octopus', 'install-state.json');
+
+  const env = makeIsolatedEnv(home, {
+    CODEX_PLUGIN_ROOT: staleRoot,
+    CLAUDE_PLUGIN_ROOT: staleRoot,
+    OCTOPUS_STABLE_PLUGIN_ROOT: stableRoot,
+    OCTOPUS_INSTALL_STATE_FILE: receiptFile,
+  });
+
+  const res = runInstall({host: 'codex', apply: true, env, pluginRoot});
+  assert.equal(res.exitCode, 0, res.error || 'expected codex apply to succeed');
+  const expected = snapshot({
+    ...env,
+    OCTOPUS_HOST: 'codex',
+    CLAUDE_PLUGIN_ROOT: pluginRoot,
+    CODEX_PLUGIN_ROOT: pluginRoot,
+    PLUGIN_DIR: pluginRoot,
+  });
+  const inspected = inspectReceipt(receiptFile, expected);
+  assert.equal(inspected.present, true);
+  assert.equal(inspected.current, true);
+  assert.equal(inspected.recorded?.plugin_root, fs.realpathSync.native(pluginRoot));
+  assert.notEqual(inspected.recorded?.plugin_root, fs.realpathSync.native(staleRoot));
+
+  // Factory selector comes dynamically from .factory-plugin/marketplace.json & adapters/factory/.factory-plugin/plugin.json
+  assert.equal(resolveFactorySelector(ROOT), 'claude-octopus@nyldn-plugins');
+  const factoryPlan = runInstall({host: 'factory', dryRun: true, env: makeIsolatedEnv(home), pluginRoot: ROOT});
+  assert.equal(factoryPlan.exitCode, 0);
+  assert.ok(
+    factoryPlan.hosts[0].commands.includes('droid plugin install claude-octopus@nyldn-plugins'),
+    `expected Factory selector claude-octopus@nyldn-plugins, got: ${JSON.stringify(factoryPlan.hosts[0].commands)}`,
+  );
+  assert.equal(
+    factoryPlan.hosts[0].commands.some(cmd => cmd.includes('claude-octopus@claude-octopus')),
+    false,
+    'Factory selector must NEVER be claude-octopus@claude-octopus',
+  );
 });
 
 test('runtime/install.mjs --apply refuses to overwrite an unowned stable directory', (t) => {
@@ -248,7 +525,7 @@ test('runtime/install.mjs --apply refuses to overwrite an unowned stable directo
 // ── 3. Flagship README.md ────────────────────────────────────────────────────
 
 test('README.md meets line budget, flagship positioning, markers, and links', () => {
-  const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+  const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8').replace(/\r\n/g, '\n');
   const lines = readme.trimEnd().split('\n');
 
   assert.ok(lines.length <= 300, `README.md must be <= 300 lines (got ${lines.length})`);

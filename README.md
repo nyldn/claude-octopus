@@ -21,7 +21,7 @@ Every AI model has blind spots. Claude Octopus supports twelve external provider
 
 ![OctoBench Multi-Model Consensus Benchmark](assets/octobench-hero.svg)
 
-*Measured across real multi-model review, bug-finding, and architecture tasks — see methodology, raw scores, and reproducibility scripts in **[OctoBench Benchmarks](docs/BENCHMARKS.md)**.*
+*Deterministic offline harness baseline (stub fixtures, no live model calls). See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for methodology and live reproducibility.*
 
 ---
 
@@ -31,7 +31,7 @@ Install via npm (`npx @nyldn/octopus install`) or directly as a Claude Code plug
 
 ```bash
 # Option 1 — Zero-dep cross-host installer (Node 20+, safe preview by default; add --apply to write stable root)
-npx @nyldn/octopus install --host auto --apply && octopus setup
+npx @nyldn/octopus install --host auto --apply && npx @nyldn/octopus setup
 
 # Option 2 — Claude Code plugin marketplace (inside Claude Code: /plugin install octo@nyldn-plugins)
 claude plugin marketplace add https://github.com/nyldn/plugins.git && claude plugin install octo@nyldn-plugins
@@ -50,7 +50,7 @@ You need **zero** external providers to start — Claude is built in, and each a
 
 - **Codex CLI (zero bundled hooks):** `codex plugin marketplace add https://github.com/nyldn/plugins.git && codex plugin add claude-octopus@nyldn-plugins` (invoke via `$skill-doctor`, `$flow-parallel`, etc.).
 - **Cursor IDE (hook-free native plugin):** Load `.cursor-plugin/plugin.json` or install from Cursor Marketplace (`/octo-setup`, `/octo-review`, `/octo-council`).
-- **Factory AI Droid (hook-free adapter):** `droid plugin marketplace add https://github.com/nyldn/claude-octopus.git && droid plugin install claude-octopus@claude-octopus`.
+- **Factory AI Droid (hook-free adapter):** `droid plugin marketplace add https://github.com/nyldn/claude-octopus.git && droid plugin install claude-octopus@nyldn-plugins`.
 - **OpenCode / Kilo & Rule-File Hosts:** `octopus adapt opencode --user` (also supports Windsurf, Cline, Antigravity, Goose, Kiro, Zed, Amp, Junie, Jules — see [docs/PLUGIN-COMPATIBILITY.md](docs/PLUGIN-COMPATIBILITY.md)).
 - **Standalone MCP Server:** Build `mcp-server/` (`npm install && npm run build`) to expose 12 Octopus tools (`octopus_embrace`, `octopus_review`, `octopus_council`, etc.) to any MCP client.
 
@@ -70,9 +70,12 @@ Cross-check code and pull requests across Claude, Codex, and Antigravity before 
 Drop the turnkey multi-model consensus gate directly into GitHub Actions so PRs require multi-family model agreement before merge — see **[docs/PR-GATE.md](docs/PR-GATE.md)**:
 
 ```yaml
-# .github/workflows/octopus-pr-gate.yml (see docs/PR-GATE.md for full setup)
+# .github/workflows/octo-pr-gate.yml (see docs/PR-GATE.md for full setup)
 - name: Multi-Model Consensus PR Gate
-  run: octopus review --pr "${{ github.event.pull_request.number }}" --consensus-threshold 0.75
+  uses: nyldn/claude-octopus/.github/actions/octo-pr-gate@v12.0.0
+  with:
+    findings-path: "./pr-findings"
+    threshold-pct: "75"
 ```
 
 ### 2. `/octo:council` — Multi-LLM Persona Deliberation

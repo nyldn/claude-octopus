@@ -2,16 +2,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {canonicalRealpath, installedRoot, resolvePluginRoot} from './host-runtime.mjs';
-import {childPath, codexHome, homeDir, isWindows} from './platform.mjs';
+import {canonicalRealpath, contained, installedRoot, resolvePluginRoot} from './host-runtime.mjs';
+import {childPath, codexHome, homeDir, isWindows, linkDirectory, resolveStateDir} from './platform.mjs';
 import {version as readPluginVersion} from './config.mjs';
-import {ensureStablePluginRoot, stableStatus} from './plugin-root.mjs';
-import {receiptPath, record, snapshot} from './install-state.mjs';
+import {ensureStablePluginRoot, stableStatus, validateRootResult} from './plugin-root.mjs';
+import {record, snapshot} from './install-state.mjs';
 
 export const PACKAGE_NAME = '@nyldn/octopus';
 export const SUPPORTED_HOSTS = Object.freeze(['claude', 'codex', 'cursor', 'factory', 'opencode']);
 export const VALID_HOST_OPTIONS = Object.freeze(['auto', 'all', ...SUPPORTED_HOSTS]);
 export const STARTER_HOOK_FREE_MANIFEST_REL = 'config/starter-hook-free-manifest.json';
+export const STARTER_LINK_DIRS = Object.freeze(['commands', 'skills', 'scripts', 'runtime', 'config']);
 
 /**
  * @typedef {'claude' | 'codex' | 'cursor' | 'factory' | 'opencode'} SupportedHost
@@ -19,6 +20,7 @@ export const STARTER_HOOK_FREE_MANIFEST_REL = 'config/starter-hook-free-manifest
  * @typedef {{
  *   host?: string,
  *   hookFree?: boolean,
+ *   allowEphemeral?: boolean,
  *   dryRun?: boolean,
  *   apply?: boolean,
  *   json?: boolean,
@@ -42,18 +44,99 @@ const USAGE = [
   'the stable plugin root and record host install-state metadata.',
   '',
   'Options:',
-  '  --host <target>  Target host: auto (default), claude, codex, cursor, factory, opencode, all',
-  '  --hook-free      Use the lean zero-hook starter manifest guidance',
-  '  --dry-run        Preview actions without modifying files (default)',
-  '  --apply          Create/repair stable plugin root and record install-state receipt',
-  '  --json           Emit structured JSON output for scripting',
-  '  -h, --help       Show this help message',
+  '  --host <target>    Target host: auto (default), claude, codex, cursor, factory, opencode, all',
+  '  --hook-free        Materialize a zero-hook starter plugin directory from starter-hook-free-manifest.json',
+  '  --allow-ephemeral  Allow --apply from an ephemeral npx/npm cache directory (not recommended)',
+  '  --dry-run          Preview actions without modifying files (default)',
+  '  --apply            Create/repair stable plugin root and record install-state receipt',
+  '  --json             Emit structured JSON output for scripting',
+  '  -h, --help         Show this help message',
 ].join('\n');
 
 /** @param {string} target */
 function dirExists(target) {
   if (!target) return false;
   try { return fs.statSync(target).isDirectory(); } catch { return false; }
+}
+
+/**
+ * Normalize a filesystem path to forward-slash form for cross-platform prefix checks.
+ * @param {string} value
+ * @param {string} platform
+ */
+function normalizeComparablePath(value, platform) {
+  const replaced = value.replaceAll('\\', '/').replace(/\/+$/, '');
+  return isWindows(platform) ? replaced.toLowerCase() : replaced;
+}
+
+/**
+ * Detect whether the resolved plugin root resides inside an ephemeral `npx` or
+ * `npm_config_cache` directory that npm may purge later.
+ *
+ * @param {string} pluginRoot
+ * @param {NodeJS.ProcessEnv} [env]
+ * @param {string} [platform]
+ * @returns {boolean}
+ */
+export function isEphemeralNpxRoot(pluginRoot, env = process.env, platform = process.platform) {
+  if (!pluginRoot) return false;
+  const candidates = [pluginRoot];
+  const real = canonicalRealpath(pluginRoot);
+  if (real && real !== pluginRoot) candidates.push(real);
+
+  for (const candidate of candidates) {
+    const norm = normalizeComparablePath(candidate, platform);
+    if (/(?:^|\/)_npx(?:\/|$)/.test(norm)) return true;
+  }
+
+  const rawCache = env.npm_config_cache || env.NPM_CONFIG_CACHE || '';
+  if (rawCache && rawCache.trim()) {
+    const trimmedCache = rawCache.trim();
+    const cacheCandidates = [trimmedCache];
+    const resolvedCache = canonicalRealpath(trimmedCache) || path.resolve(trimmedCache);
+    if (resolvedCache && !cacheCandidates.includes(resolvedCache)) cacheCandidates.push(resolvedCache);
+
+    for (const candidate of candidates) {
+      const normRoot = normalizeComparablePath(candidate, platform);
+      for (const cacheDir of cacheCandidates) {
+        const normCache = normalizeComparablePath(cacheDir, platform);
+        if (!normCache) continue;
+        if (normRoot === normCache || normRoot.startsWith(normCache + '/')) return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Dynamically read the Factory AI Droid marketplace selector (`<plugin>@<marketplace>`)
+ * from `.factory-plugin/marketplace.json` and `adapters/factory/.factory-plugin/plugin.json`.
+ * Falls back to `claude-octopus@nyldn-plugins` (never `claude-octopus@claude-octopus`).
+ *
+ * @param {string} root
+ * @returns {string}
+ */
+export function resolveFactorySelector(root) {
+  let marketplaceName = 'nyldn-plugins';
+  let pluginName = 'claude-octopus';
+  if (root) {
+    try {
+      const mp = JSON.parse(fs.readFileSync(path.join(root, '.factory-plugin', 'marketplace.json'), 'utf8'));
+      if (mp && typeof mp.name === 'string' && mp.name.trim()) {
+        marketplaceName = mp.name.trim();
+      }
+    } catch {}
+    try {
+      const plugin = JSON.parse(
+        fs.readFileSync(path.join(root, 'adapters', 'factory', '.factory-plugin', 'plugin.json'), 'utf8'),
+      );
+      if (plugin && typeof plugin.name === 'string' && plugin.name.trim()) {
+        pluginName = plugin.name.trim();
+      }
+    } catch {}
+  }
+  return `${pluginName}@${marketplaceName}`;
 }
 
 /** @param {string} bin @param {NodeJS.ProcessEnv} env @param {string} platform */
@@ -136,20 +219,33 @@ export function detectInstalledHosts(env = process.env, platform = process.platf
 
 /** @param {string} root */
 function readStarterHookFreeManifest(root) {
-  const manifestPath = path.join(root, STARTER_HOOK_FREE_MANIFEST_REL);
-  if (!fs.existsSync(manifestPath)) {
+  const realRoot = canonicalRealpath(root) || root;
+  const manifestPath = path.join(realRoot, STARTER_HOOK_FREE_MANIFEST_REL);
+  if (!contained(realRoot, STARTER_HOOK_FREE_MANIFEST_REL, 'file')) {
     return {
       path: STARTER_HOOK_FREE_MANIFEST_REL,
-      exists: false,
+      exists: fs.existsSync(manifestPath),
       valid: false,
       command_count: 0,
-      hooks_count: 0,
+      hooks_count: -1,
       commands: [],
     };
   }
   try {
     const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-    const commands = Array.isArray(parsed.commands) ? parsed.commands.filter(c => typeof c === 'string') : [];
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {
+        path: STARTER_HOOK_FREE_MANIFEST_REL,
+        exists: true,
+        valid: false,
+        command_count: 0,
+        hooks_count: -1,
+        commands: [],
+      };
+    }
+    const commands = Array.isArray(parsed.commands)
+      ? parsed.commands.filter(c => typeof c === 'string' && c.trim().length > 0)
+      : [];
     const hooksObj = parsed.hooks && typeof parsed.hooks === 'object' && !Array.isArray(parsed.hooks)
       ? parsed.hooks
       : null;
@@ -175,11 +271,75 @@ function readStarterHookFreeManifest(root) {
 }
 
 /**
+ * Materialize a self-contained hook-free starter plugin directory at `starterDir`
+ * with `.claude-plugin/plugin.json` copied from `config/starter-hook-free-manifest.json`
+ * (`"hooks": {}`) and symlinks/junctions to `commands/`, `skills/`, `scripts/`,
+ * `runtime/`, and `config/` (explicitly excluding `hooks/`).
+ *
+ * @param {string} pluginRoot
+ * @param {string} starterDir
+ * @param {string} platform
+ */
+function materializeHookFreeStarter(pluginRoot, starterDir, platform) {
+  const realRoot = canonicalRealpath(pluginRoot) || pluginRoot;
+  const manifestInfo = readStarterHookFreeManifest(realRoot);
+  if (!manifestInfo.valid) {
+    throw Error(`Starter hook-free manifest at ${STARTER_HOOK_FREE_MANIFEST_REL} is missing or invalid`);
+  }
+
+  const starterStat = fs.lstatSync(starterDir, {throwIfNoEntry: false});
+  if (starterStat && !starterStat.isDirectory()) {
+    throw Error(`Refusing to overwrite non-directory entry at ${starterDir}`);
+  }
+
+  const hooksEntry = path.join(starterDir, 'hooks');
+  if (fs.lstatSync(hooksEntry, {throwIfNoEntry: false})) {
+    throw Error(`Refusing to materialize hook-free starter: unexpected hooks entry exists at ${hooksEntry}`);
+  }
+
+  const pluginMetaDir = path.join(starterDir, '.claude-plugin');
+  fs.mkdirSync(pluginMetaDir, {recursive: true});
+
+  const manifestSrc = path.join(realRoot, STARTER_HOOK_FREE_MANIFEST_REL);
+  const manifestDst = path.join(pluginMetaDir, 'plugin.json');
+  const existingManifest = fs.lstatSync(manifestDst, {throwIfNoEntry: false});
+  if (existingManifest && existingManifest.isSymbolicLink()) {
+    fs.unlinkSync(manifestDst);
+  }
+  fs.copyFileSync(manifestSrc, manifestDst);
+
+  for (const dirName of STARTER_LINK_DIRS) {
+    const srcDir = path.join(realRoot, dirName);
+    if (!dirExists(srcDir)) continue;
+    const realSrc = canonicalRealpath(srcDir) || srcDir;
+    const dstDir = path.join(starterDir, dirName);
+    const existing = fs.lstatSync(dstDir, {throwIfNoEntry: false});
+    if (existing) {
+      if (!existing.isSymbolicLink()) {
+        throw Error(`Refusing to overwrite non-symlink entry at ${dstDir}`);
+      }
+      if (canonicalRealpath(dstDir) === realSrc) continue;
+      try { fs.unlinkSync(dstDir); } catch { fs.rmdirSync(dstDir); }
+    }
+    linkDirectory(realSrc, dstDir, platform);
+  }
+
+  const written = JSON.parse(fs.readFileSync(manifestDst, 'utf8'));
+  if (!written || typeof written !== 'object' || !written.hooks || typeof written.hooks !== 'object' ||
+      Array.isArray(written.hooks) || Object.keys(written.hooks).length !== 0) {
+    throw Error(`Materialized starter manifest at ${manifestDst} does not declare "hooks": {}`);
+  }
+  if (fs.lstatSync(hooksEntry, {throwIfNoEntry: false})) {
+    throw Error(`Hook-free starter directory unexpectedly contains hooks/: ${hooksEntry}`);
+  }
+}
+
+/**
  * Build host-specific installation instructions.
  * @param {SupportedHost} host
- * @param {{ detected: boolean, hookFree: boolean, stableRoot: string }} context
+ * @param {{ detected: boolean, hookFree: boolean, stableRoot: string, starterDir: string, factorySelector: string }} context
  */
-function buildHostPlan(host, {detected, hookFree, stableRoot}) {
+function buildHostPlan(host, {detected, hookFree, stableRoot, starterDir, factorySelector}) {
   switch (host) {
     case 'claude':
       return {
@@ -188,10 +348,11 @@ function buildHostPlan(host, {detected, hookFree, stableRoot}) {
         detected,
         hook_free: hookFree,
         manifest: hookFree ? STARTER_HOOK_FREE_MANIFEST_REL : '.claude-plugin/plugin.json',
+        ...(hookFree ? {starter_dir: starterDir} : {}),
         commands: hookFree
           ? [
-              `# Hook-free starter manifest: ${STARTER_HOOK_FREE_MANIFEST_REL}`,
-              `claude --plugin-dir "${stableRoot}"`,
+              `# Hook-free starter directory (manifest: ${STARTER_HOOK_FREE_MANIFEST_REL}, hooks: {})`,
+              `claude --plugin-dir "${starterDir}"`,
               '/octo:setup',
             ]
           : [
@@ -200,7 +361,7 @@ function buildHostPlan(host, {detected, hookFree, stableRoot}) {
               '/octo:setup',
             ],
         notes: hookFree
-          ? 'Uses the lean 10-command zero-hook starter manifest with no shell hooks attached.'
+          ? 'Uses the materialized zero-hook starter directory with no hooks/ directory attached.'
           : 'Dormant by default; commands remain explicit-only under /octo:*.',
       };
     case 'codex':
@@ -238,7 +399,7 @@ function buildHostPlan(host, {detected, hookFree, stableRoot}) {
         manifest: 'adapters/factory/.factory-plugin/plugin.json',
         commands: [
           'droid plugin marketplace add https://github.com/nyldn/claude-octopus.git',
-          'droid plugin install claude-octopus@claude-octopus',
+          `droid plugin install ${factorySelector}`,
           '/octo-setup',
         ],
         notes: 'Lightweight zero-hook Droid adapter that resolves the stable ~/.claude-octopus/plugin runtime.',
@@ -270,6 +431,7 @@ export function runInstall(options = {}) {
   const platform = options.platform || process.platform;
   const requestedHost = options.host ?? 'auto';
   const hookFree = Boolean(options.hookFree);
+  const allowEphemeral = Boolean(options.allowEphemeral);
 
   if (options.apply && options.dryRun) {
     return {
@@ -282,6 +444,8 @@ export function runInstall(options = {}) {
       selected_hosts: [],
       hook_free: hookFree,
       starter_manifest: null,
+      starter_dir: null,
+      starter_materialized: false,
       plugin_root: '',
       stable_root: '',
       receipt_file: '',
@@ -308,6 +472,8 @@ export function runInstall(options = {}) {
       selected_hosts: [],
       hook_free: hookFree,
       starter_manifest: null,
+      starter_dir: null,
+      starter_materialized: false,
       plugin_root: '',
       stable_root: '',
       receipt_file: '',
@@ -327,8 +493,11 @@ export function runInstall(options = {}) {
   const candidateRoot = options.pluginRoot || resolvePluginRoot(installedRoot, env) || installedRoot;
   const pluginRoot = canonicalRealpath(candidateRoot) || candidateRoot;
   const pluginVersion = readPluginVersion(pluginRoot);
+  const stateDir = resolveStateDir(env, platform);
   const stableRoot = env.OCTOPUS_STABLE_PLUGIN_ROOT || childPath(homeDir(env, platform), '.claude-octopus/plugin', platform);
-  const receiptFile = receiptPath(env);
+  const receiptFile = env.OCTOPUS_INSTALL_STATE_FILE || childPath(homeDir(env, platform), '.claude-octopus/install-state.json', platform);
+  const starterDir = childPath(stateDir, 'starter-hook-free', platform);
+  const factorySelector = resolveFactorySelector(pluginRoot);
 
   const detectedHosts = detectInstalledHosts(env, platform);
   /** @type {SupportedHost[]} */
@@ -349,8 +518,12 @@ export function runInstall(options = {}) {
   }
 
   const starterManifest = hookFree ? readStarterHookFreeManifest(pluginRoot) : null;
-  if (hookFree && starterManifest && !starterManifest.valid) {
-    warnings.push(`Starter hook-free manifest at ${STARTER_HOOK_FREE_MANIFEST_REL} is missing or invalid.`);
+  const ephemeralRoot = isEphemeralNpxRoot(pluginRoot, env, platform);
+  if (ephemeralRoot && mode === 'dry-run') {
+    warnings.push(
+      `Plugin root (${pluginRoot}) is inside an ephemeral npx/npm cache. ` +
+      `Install persistently via \`npm i -g ${PACKAGE_NAME}\` or \`/plugin install octo@nyldn-plugins\` before running --apply (or pass --allow-ephemeral).`,
+    );
   }
 
   const primaryHost = selectedHosts[0] || 'claude';
@@ -358,6 +531,7 @@ export function runInstall(options = {}) {
   const statusBefore = stableStatus(pluginRoot, stableRoot, validationHost, platform);
   let statusAfter = statusBefore;
   let applied = false;
+  let starterMaterialized = false;
   /** @type {string[]} */
   const recordedHosts = [];
   /** @type {string[]} */
@@ -368,7 +542,20 @@ export function runInstall(options = {}) {
   let result = statusBefore.startsWith('invalid') || statusBefore === 'inaccessible' ? 'blocked' : 'ready';
   let exitCode = result === 'blocked' ? 1 : 0;
 
-  if (mode === 'apply') {
+  if (hookFree && (!starterManifest || !starterManifest.valid)) {
+    result = 'blocked';
+    exitCode = 1;
+    errorDetail = `Cannot use --hook-free: ${STARTER_HOOK_FREE_MANIFEST_REL} is missing or invalid (must be valid JSON with "hooks": {} and non-empty "commands").`;
+  } else if (mode === 'apply' && ephemeralRoot && !allowEphemeral) {
+    result = 'blocked';
+    exitCode = 1;
+    errorDetail =
+      `Refusing to --apply from ephemeral npx/npm cache (${pluginRoot}): npm may purge this cache and break the stable plugin link. ` +
+      `Install persistently via \`npm i -g ${PACKAGE_NAME}\` or \`/plugin install octo@nyldn-plugins\`, or pass --allow-ephemeral to override.`;
+  } else if (mode === 'apply') {
+    if (ephemeralRoot && allowEphemeral) {
+      warnings.push(`Proceeding with --allow-ephemeral from ephemeral cache root: ${pluginRoot}`);
+    }
     if (result === 'blocked') {
       errorDetail = `Cannot apply install while stable plugin root status is "${statusBefore}" (${stableRoot}).`;
       exitCode = 1;
@@ -376,17 +563,29 @@ export function runInstall(options = {}) {
       try {
         ensureStablePluginRoot(pluginRoot, stableRoot, platform, cleanupPaths);
         statusAfter = stableStatus(pluginRoot, stableRoot, validationHost, platform);
-        if (!['ok', 'shim'].includes(statusAfter)) {
+        const repairedRoot = statusAfter === 'ok' ? stableRoot : pluginRoot;
+        const postValidation = ['ok', 'shim'].includes(statusAfter)
+          ? validateRootResult(repairedRoot, validationHost, platform)
+          : {ok: false, status: /** @type {'fail'} */ ('fail'), detail: `stable root status is ${statusAfter}`};
+        if (!['ok', 'shim'].includes(statusAfter) || !postValidation.ok) {
           result = 'failed';
-          errorDetail = `Stable plugin root verification failed after apply (status: ${statusAfter}).`;
+          errorDetail = `Stable plugin root verification failed after apply (${postValidation.detail}).`;
           exitCode = 1;
         } else {
+          const verifiedRoot = canonicalRealpath(repairedRoot) || pluginRoot;
+          if (hookFree) {
+            materializeHookFreeStarter(verifiedRoot, starterDir, platform);
+            starterMaterialized = true;
+          }
           for (const host of selectedHosts) {
             /** @type {NodeJS.ProcessEnv} */
             const hostEnv = {
               ...env,
               OCTOPUS_HOST: host,
-              PLUGIN_DIR: pluginRoot,
+              CLAUDE_PLUGIN_ROOT: verifiedRoot,
+              CODEX_PLUGIN_ROOT: verifiedRoot,
+              OCTOPUS_PLUGIN_ROOT: verifiedRoot,
+              PLUGIN_DIR: verifiedRoot,
               OCTOPUS_STABLE_PLUGIN_ROOT: stableRoot,
               OCTOPUS_INSTALL_STATE_FILE: receiptFile,
             };
@@ -394,6 +593,12 @@ export function runInstall(options = {}) {
             /** @type {import('./install-state.mjs').ReceiptReport} */
             const report = {cleanupPaths};
             const rc = record(entry, receiptFile, report);
+            if (report.writtenPath) {
+              warnings.push(`Install state recorded at ${report.writtenPath} but the configured destination changed`);
+            }
+            if (report.committedPath) {
+              warnings.push(`Install state recorded at ${report.committedPath}`);
+            }
             if (rc !== 0) {
               result = 'failed';
               errorDetail = report.lockUnsupportedError || report.lockReleaseError ||
@@ -421,6 +626,8 @@ export function runInstall(options = {}) {
       detected: detectedHosts.includes(host),
       hookFree,
       stableRoot,
+      starterDir,
+      factorySelector,
     }),
   );
 
@@ -444,6 +651,8 @@ export function runInstall(options = {}) {
     selected_hosts: selectedHosts,
     hook_free: hookFree,
     starter_manifest: starterManifest,
+    starter_dir: hookFree ? starterDir : null,
+    starter_materialized: starterMaterialized,
     plugin_root: pluginRoot,
     stable_root: stableRoot,
     receipt_file: receiptFile,
@@ -468,6 +677,7 @@ export function runInstall(options = {}) {
 function parseInstallArgs(argv) {
   let host = 'auto';
   let hookFree = false;
+  let allowEphemeral = false;
   let dryRun = false;
   let apply = false;
   let json = false;
@@ -479,6 +689,8 @@ function parseInstallArgs(argv) {
       help = true;
     } else if (arg === '--hook-free') {
       hookFree = true;
+    } else if (arg === '--allow-ephemeral') {
+      allowEphemeral = true;
     } else if (arg === '--dry-run') {
       dryRun = true;
     } else if (arg === '--apply') {
@@ -500,7 +712,7 @@ function parseInstallArgs(argv) {
     }
   }
 
-  return {host, hookFree, dryRun, apply, json, help, error: ''};
+  return {host, hookFree, allowEphemeral, dryRun, apply, json, help, error: ''};
 }
 
 /** @param {ReturnType<typeof runInstall>} output */
@@ -516,6 +728,9 @@ function formatHumanOutput(output) {
   ];
   if (output.starter_manifest) {
     lines.push(`  starter manifest: ${output.starter_manifest.path} (${output.starter_manifest.command_count} commands, ${output.starter_manifest.hooks_count} hooks)`);
+  }
+  if (output.starter_dir) {
+    lines.push(`  starter dir: ${output.starter_dir}${output.starter_materialized ? ' (materialized)' : ' (preview)'}`);
   }
   for (const hostPlan of output.hosts) {
     lines.push('');
@@ -558,6 +773,7 @@ export function runInstallCli(argv = [], env = process.env, io = {}) {
   const output = runInstall({
     host: parsed.host,
     hookFree: parsed.hookFree,
+    allowEphemeral: parsed.allowEphemeral,
     dryRun: parsed.dryRun,
     apply: parsed.apply,
     json: parsed.json,

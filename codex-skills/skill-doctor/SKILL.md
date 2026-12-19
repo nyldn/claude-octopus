@@ -1,6 +1,8 @@
 ---
 name: skill-doctor
-description: "Start here: check provider setup and plugin health"
+description: "Environment diagnostics — check providers, auth, config, hooks, scheduler, and more"
+metadata:
+  short-description: "Start here: check provider setup and plugin health"
 disable-model-invocation: true
 ---
 

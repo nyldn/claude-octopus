@@ -52,6 +52,7 @@ assert_eq "level 3/5 is confirmed" "confirmed" "$(octo_consensus_level 3 5)"
 
 assert_eq "score 3/4 * 0.8 = 0.6000" "0.6000" "$(octo_consensus_score 3 4 0.8)"
 assert_eq "score 2/3 * 0.9 = 0.6000" "0.6000" "$(octo_consensus_score 2 3 0.9)"
+assert_eq "score 1/3 * 0.8 = 0.2667 (matches Node parity)" "0.2667" "$(octo_consensus_score 1 3 0.8)"
 assert_eq "score clamps confidence > 1.0" "0.7500" "$(octo_consensus_score 3 4 1.8)"
 assert_eq "score handles total=0" "0.0000" "$(octo_consensus_score 2 0 0.9)"
 assert_eq "score handles non-numeric conf" "0.0000" "$(octo_consensus_score 3 4 nope)"
@@ -59,8 +60,44 @@ assert_eq "score handles non-numeric conf" "0.0000" "$(octo_consensus_score 3 4 
 assert_rc "gate default 75% passes at 3/4" 0 octo_consensus_gate_pass 3 4
 assert_rc "gate default 75% fails at 2/3" 1 octo_consensus_gate_pass 2 3
 assert_rc "gate custom 66% passes at 2/3" 0 octo_consensus_gate_pass 2 3 66
+assert_rc "gate exact 66.66% passes at 2/3" 0 octo_consensus_gate_pass 2 3 66.66
+assert_rc "gate exact 66.67% fails at 2/3 (no rounding)" 1 octo_consensus_gate_pass 2 3 66.67
+assert_rc "gate exact 67% fails at 2/3" 1 octo_consensus_gate_pass 2 3 67
 assert_rc "gate fails at 0/0" 1 octo_consensus_gate_pass 0 0
 assert_rc "gate default 75% passes at 4/4" 0 octo_consensus_gate_pass 4 4
+
+# Cross-implementation parity: consensus.sh vs octo-pr-gate.mjs vs octobench/runner.mjs
+node_parity="$(node --input-type=module -e '
+import { computeConsensusScore } from "./scripts/helpers/octo-pr-gate.mjs";
+import { computeConsensus } from "./benchmarks/octobench/runner.mjs";
+const cases = [[1,3,0.8,75],[2,3,0.9,75],[3,4,0.85,75],[1,3,0.85,75],[2,3,0.8,66.67]];
+for (const [a,t,c,p] of cases) {
+  const g = computeConsensusScore(a,t,c,p);
+  const b = computeConsensus(a,t,c,p);
+  if (g.consensus_score !== b.consensus_score || g.gate_passed !== b.gate_passed) process.exit(1);
+}
+console.log(computeConsensusScore(1,3,0.8,75).consensus_score.toFixed(4));
+' -- "$PROJECT_ROOT" 2>/dev/null || (cd "$PROJECT_ROOT" && node --input-type=module -e '
+import { computeConsensusScore } from "./scripts/helpers/octo-pr-gate.mjs";
+import { computeConsensus } from "./benchmarks/octobench/runner.mjs";
+const cases = [[1,3,0.8,75],[2,3,0.9,75],[3,4,0.85,75],[1,3,0.85,75],[2,3,0.8,66.67]];
+for (const [a,t,c,p] of cases) {
+  const g = computeConsensusScore(a,t,c,p);
+  const b = computeConsensus(a,t,c,p);
+  if (g.consensus_score !== b.consensus_score || g.gate_passed !== b.gate_passed) process.exit(1);
+}
+console.log(computeConsensusScore(1,3,0.8,75).consensus_score.toFixed(4));
+'))"
+assert_eq "consensus.sh vs Node parity (1/3 * 0.8)" "$node_parity" "$(octo_consensus_score 1 3 0.8)"
+
+# Verify every awk call in consensus.sh forces LC_ALL=C
+if grep -v '^[[:space:]]*#' "${PROJECT_ROOT}/scripts/lib/consensus.sh" | grep -E '(^|[[:space:]])awk[[:space:]]' | grep -qv 'LC_ALL=C awk'; then
+    FAIL_COUNT=$((FAIL_COUNT + 1))
+    printf 'FAIL: found awk call without LC_ALL=C in consensus.sh\n' >&2
+else
+    PASS_COUNT=$((PASS_COUNT + 1))
+    printf 'PASS: all awk calls in consensus.sh force LC_ALL=C\n'
+fi
 
 json_out="$(octo_consensus_format_json 3 4 0.9 75)"
 assert_eq "format_json exact structure" \
@@ -145,6 +182,110 @@ else
     FAIL_COUNT=$((FAIL_COUNT + 1))
     printf 'FAIL: council.sh line count exceeded (%s > 7100)\n' "$council_lines" >&2
 fi
+
+# Verify council_write_summary_json uses distinct responding model families, real confidence, and writes council-latest.json
+COUNCIL_TEST_OUT="$(
+    set -euo pipefail
+    source "${PROJECT_ROOT}/scripts/lib/council.sh"
+    WORKSPACE_DIR="${TMP_REPO}/ws"
+    COUNCIL_RUN_DIR="${TMP_REPO}/council-run"
+    mkdir -p "$WORKSPACE_DIR" "$COUNCIL_RUN_DIR"
+    COUNCIL_RUN_ID="council-test-1"
+    COUNCIL_SESSION_ID="sess-wave3"
+    COUNCIL_GOAL="decision"
+    COUNCIL_DOMAIN="engineering"
+    COUNCIL_STYLE="collaborative"
+    COUNCIL_DEPTH="standard"
+    COUNCIL_RESOLVED_MEMBERS="4"
+    COUNCIL_BENCHMARK="off"
+    COUNCIL_BENCHMARK_USED="false"
+    COUNCIL_BENCHMARK_SNAPSHOT=""
+    COUNCIL_BENCHMARK_FRESHNESS=""
+    COUNCIL_MAX_COST="5.00"
+    COUNCIL_ESTIMATED_COST="0.10"
+    COUNCIL_PROVIDERS="codex,agy,claude"
+    COUNCIL_EXECUTION_MODE="real"
+    COUNCIL_SIMULATION_EXPLICIT="false"
+    COUNCIL_RESEARCH_FIRST="false"
+    COUNCIL_RESEARCH_ARTIFACT=""
+    COUNCIL_CORPUS_MODE="off"
+    COUNCIL_CORPUS_ROOT=""
+    COUNCIL_CORPUS_ENTRY=""
+    COUNCIL_PROVIDER_STATUS_JSON='{}'
+    COUNCIL_IMPLEMENT="off"
+    COUNCIL_WORKTREE="off"
+    COUNCIL_FIXTURE=""
+    COUNCIL_MEMBER_OVERRIDE_WARNING="false"
+    COUNCIL_DIVERSITY_REPLACED="false"
+    COUNCIL_DIVERSITY_WARNING=""
+    COUNCIL_TASK="Verify consensus denominator"
+    COUNCIL_PERSONAS="backend-architect,security-auditor,qa-engineer,strategy-analyst"
+    COUNCIL_ROSTER_JSON='[{"persona":"p1","seat":"member","model_family":"gpt"},{"persona":"p2","seat":"member","model_family":"gpt"},{"persona":"p3","seat":"member","model_family":"gemini"},{"persona":"chair","seat":"chair","model_family":"claude"}]'
+    COUNCIL_SEAT_RECORDS_JSON='[{"persona":"p1","seat":"member","status":"responded","model_family":"gpt","contribution":{"validation_result":"valid-unverified"}},{"persona":"p2","seat":"member","status":"responded","model_family":"gpt","contribution":{"validation_result":"valid-unverified"}},{"persona":"p3","seat":"member","status":"responded","model_family":"gemini","contribution":{"validation_result":"valid-unverified"}}]'
+    COUNCIL_DISTINCT_MODEL_FAMILIES=2
+    COUNCIL_DISTINCT_APPROVING_MODEL_FAMILIES=2
+    COUNCIL_RESPONDING_MODEL_FAMILIES=" gpt gemini"
+    COUNCIL_APPROVING_MODEL_FAMILIES="gpt gemini"
+    COUNCIL_QUORUM_MET="true"
+    COUNCIL_CHAIR_RESPONSE_RECEIVED="true"
+    COUNCIL_CHAIR_FALLBACK_USED="false"
+    COUNCIL_CHAIR_FALLBACK_PERSONA=""
+    COUNCIL_IMPLEMENTATION_PLAN_WRITTEN="false"
+    COUNCIL_GATE_A_APPROVED="false"
+    COUNCIL_GATE_B_APPROVED="false"
+    COUNCIL_IMPLEMENTATION_HANDOFF_JSON='null'
+    COUNCIL_ABORTED_FOR_COST="false"
+    COUNCIL_VETO_TRIGGERED="false"
+    COUNCIL_VETO_SEVERITY=""
+    COUNCIL_VETO_CONFIDENCE=""
+    COUNCIL_VETO_REASON=""
+    COUNCIL_VETO_SOURCE=""
+    council_estimate_cost() { :; }
+    council_scan_veto_artifacts() { :; }
+    council_received_non_chair() { echo 3; }
+    council_usage_summary_json() { echo null; }
+    council_write_run_status() { :; }
+    council_write_summary_json "completed"
+    jq -r '[.consensus.agreeing, .consensus.total, (.consensus.max_confidence == 0.85)] | @tsv' "${COUNCIL_RUN_DIR}/summary.json"
+)"
+assert_eq "council summary uses distinct model families (2 not 3 seats) and computed confidence (0.85)" $'2\t2\ttrue' "$COUNCIL_TEST_OUT"
+
+if [[ -f "${TMP_REPO}/ws/council-latest.json" ]]; then
+    if (cd "$PROJECT_ROOT" && node --input-type=module -e '
+        import fs from "node:fs";
+        import { collectBandState, validateBandState } from "./scripts/band-state.mjs";
+        const schema = JSON.parse(fs.readFileSync("./schemas/band-state.schema.json", "utf8"));
+        const st = collectBandState({ env: {}, home: process.argv[1], stateDir: process.argv[1], sessionId: "sess-wave3" });
+        const errs = validateBandState(st, schema);
+        if (errs.length !== 0 || !st.consensus || st.consensus.source !== "council" || st.consensus.total !== 2) {
+            console.error({ errs, consensus: st.consensus });
+            process.exit(1);
+        }
+    ' "${TMP_REPO}/ws"); then
+        PASS_COUNT=$((PASS_COUNT + 1))
+        printf 'PASS: council-latest.json discovered by band-state.mjs and passes closed schema\n'
+    else
+        FAIL_COUNT=$((FAIL_COUNT + 1))
+        printf 'FAIL: council-latest.json failed band-state discovery/schema check\n' >&2
+    fi
+else
+    FAIL_COUNT=$((FAIL_COUNT + 1))
+    printf 'FAIL: council-latest.json was not written\n' >&2
+fi
+
+# Verify review_compute_consensus_json computes real consensus across normal/empty/degraded paths
+REVIEW_CONSENSUS_TEST="$(
+    set -euo pipefail
+    source "${PROJECT_ROOT}/scripts/lib/review.sh"
+    c_empty="$(review_compute_consensus_json '{"findings":[]}' '[]' 2 2)"
+    c_normal="$(review_compute_consensus_json '{"findings":[{"file":"a.js","line":10,"confidence":0.9}]}' '[{"provider":"codex","findings":[{"file":"a.js","line":11}]},{"provider":"agy","findings":[{"file":"a.js","line":12}]}]' 2 2)"
+    c_degraded="$(review_compute_consensus_json '{"findings":[{"file":"a.js","line":10,"confidence":0.8}]}' '[{"provider":"codex","findings":[{"file":"a.js","line":10}]}]' 3 1)"
+    printf '%s|%s|%s\n' \
+        "$(printf '%s' "$c_empty" | jq -r '"\(.consensus_level):\(.agreeing)/\(.total)"')" \
+        "$(printf '%s' "$c_normal" | jq -r '"\(.consensus_level):\(.agreeing)/\(.total):\(.consensus_score == 0.9)"')" \
+        "$(printf '%s' "$c_degraded" | jq -r '"\(.consensus_level):\(.agreeing)/\(.total):\(.consensus_score == 0.2667)"')"
+)"
+assert_eq "review_compute_consensus_json across empty/normal/degraded" "confirmed:2/2|confirmed:2/2:true|needs-verification:1/3:true" "$REVIEW_CONSENSUS_TEST"
 
 printf '\nSummary: %d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [[ "$FAIL_COUNT" -eq 0 ]]

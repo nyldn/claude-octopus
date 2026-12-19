@@ -39,27 +39,26 @@ SCRIPT_DIR="$(CDPATH='' cd -P -- "${_octo_bin_real_dir}/.." && pwd -P)"
 ORCHESTRATE="${SCRIPT_DIR}/scripts/orchestrate.sh"
 
 case "${1:-}" in
-    map|setup|install)
-        if [[ -f "${SCRIPT_DIR}/runtime/cli.mjs" ]] && command -v node >/dev/null 2>&1 &&
-            _octo_version="$(node --version 2>/dev/null)" &&
-            [[ "$_octo_version" =~ ^v([0-9]+)\. ]] && (( 10#${BASH_REMATCH[1]} >= 20 )); then
-            export PLUGIN_DIR="$SCRIPT_DIR"
-            exec node "${SCRIPT_DIR}/runtime/cli.mjs" "$@"
-        fi
-        printf 'octopus %s requires Node.js 20+ and runtime/cli.mjs.\n' "$1" >&2
-        exit 1
-        ;;
-    install-state|profile|repair|cache-check|version|state-path|doctor)
+    map|setup|install|install-state|profile|repair|cache-check|version|state-path|doctor)
+        _octo_node_required=false
         _octo_route_node=false
-        case "${OCTOPUS_RUNTIME:-auto}" in
-            bash) ;;
-            node) _octo_route_node=true ;;
-            auto)
-                if [[ "$1" != doctor ]] || [[ -n "${MSYSTEM:-}" || "${OSTYPE:-}" == msys* || "${OSTYPE:-}" == cygwin* ]]; then
-                    _octo_route_node=true
-                fi
+        case "$1" in
+            map|setup|install)
+                _octo_node_required=true
+                _octo_route_node=true
                 ;;
-            *) printf 'Invalid OCTOPUS_RUNTIME: %s (expected auto, node, or bash)\n' "$OCTOPUS_RUNTIME" >&2; exit 2 ;;
+            *)
+                case "${OCTOPUS_RUNTIME:-auto}" in
+                    bash) ;;
+                    node) _octo_route_node=true ;;
+                    auto)
+                        if [[ "$1" != doctor ]] || [[ -n "${MSYSTEM:-}" || "${OSTYPE:-}" == msys* || "${OSTYPE:-}" == cygwin* ]]; then
+                            _octo_route_node=true
+                        fi
+                        ;;
+                    *) printf 'Invalid OCTOPUS_RUNTIME: %s (expected auto, node, or bash)\n' "$OCTOPUS_RUNTIME" >&2; exit 2 ;;
+                esac
+                ;;
         esac
         # Git Bash / Cygwin workflows use Bash state-manager.sh (which hashes
         # POSIX-form /c/... paths), while native Node on win32 hashes C:\...
@@ -84,13 +83,17 @@ case "${1:-}" in
                         export OCTOPUS_BASH_HOME="$_octo_bash_home"
                         exec node "${SCRIPT_DIR}/runtime/cli.mjs" "$@"
                     fi
-                    if [[ "${OCTOPUS_RUNTIME:-auto}" == node ]]; then
+                    if [[ "$_octo_node_required" == true || "${OCTOPUS_RUNTIME:-auto}" == node ]]; then
                         printf '%s\n' 'Unable to convert the shell home to a Windows path for Node.' >&2
                         exit 1
                     fi
                 else
                     exec node "${SCRIPT_DIR}/runtime/cli.mjs" "$@"
                 fi
+            fi
+            if [[ "$_octo_node_required" == true ]]; then
+                printf 'octopus %s requires Node.js 20+ and runtime/cli.mjs.\n' "$1" >&2
+                exit 1
             fi
             if [[ "${OCTOPUS_RUNTIME:-auto}" == node ]]; then
                 printf '%s\n' 'Install Node.js 20+ and verify runtime/cli.mjs, or set OCTOPUS_RUNTIME=bash.' >&2

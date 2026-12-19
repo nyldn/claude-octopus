@@ -40,15 +40,18 @@ octo_repo_map_generate() {
     case "$budget" in
         ''|*[!0-9]*) budget=1200 ;;
     esac
-    if [[ "$budget" -lt 1 ]]; then
-        budget=1200
+    budget=$((10#$budget))
+    if [[ "$budget" -lt 64 ]]; then
+        budget=64
+    elif [[ "$budget" -gt 500000 ]]; then
+        budget=500000
     fi
 
     local script_path
     script_path="$(octo_repo_map_script)" || return 1
 
     local args=()
-    args=(--root "$project_root" --budget "$budget")
+    args=(--root "$project_root" --budget "$budget" --max-ms 5000)
     if [[ -n "$focus_csv" ]]; then
         args+=(--focus "$focus_csv")
     fi
@@ -56,7 +59,13 @@ octo_repo_map_generate() {
         args+=(--diff)
     fi
 
-    node "$script_path" "${args[@]}"
+    if command -v timeout >/dev/null 2>&1; then
+        timeout 10 node "$script_path" "${args[@]}"
+    elif command -v gtimeout >/dev/null 2>&1; then
+        gtimeout 10 node "$script_path" "${args[@]}"
+    else
+        node "$script_path" "${args[@]}"
+    fi
 }
 
 # Usage: octo_repo_map_context_for_prompt [project_root] [budget_tokens] [focus_csv] [use_diff]

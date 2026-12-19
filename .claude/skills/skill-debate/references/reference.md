@@ -413,4 +413,3 @@ After debate completes, export results via document-delivery skill:
 - PPTX: stakeholder presentations from synthesis
 - DOCX: detailed documentation from full transcript
 - PDF: archival with metadata (topic, participants, cost)
-

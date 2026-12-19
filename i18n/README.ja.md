@@ -14,7 +14,7 @@
 
 ![OctoBench マルチモデル合意ベンチマーク](../assets/octobench-hero.svg)
 
-*実際のマルチモデルレビュー・バグ検出・設計タスクに基づく計測結果 — 計測手法・生データ・再現手順は **[OctoBench ベンチマーク](../docs/BENCHMARKS.md)** を参照してください。*
+*決定論的オフラインハーネス基準値（スタブフィクスチャ使用、実モデル API 呼び出しなし）。計測手法と実モデル再現手順は **[docs/BENCHMARKS.md](../docs/BENCHMARKS.md)** を参照してください。*
 
 ---
 
@@ -24,7 +24,7 @@
 
 ```bash
 # 方法 1 — クロスホスト対応・ゼロ依存インストーラー（Node 20+、デフォルトは安全プレビュー。--apply で適用）
-npx @nyldn/octopus install --host auto --apply && octopus setup
+npx @nyldn/octopus install --host auto --apply && npx @nyldn/octopus setup
 
 # 方法 2 — Claude Code プラグインマーケットプレイス（セッション内: /plugin install octo@nyldn-plugins）
 claude plugin marketplace add https://github.com/nyldn/plugins.git && claude plugin install octo@nyldn-plugins

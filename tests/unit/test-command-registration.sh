@@ -506,6 +506,48 @@ else
   test_fail "$still_registered retired command(s) are still registered in plugin.json"
 fi
 
+test_case "user-prompt-submit hook emits migration notice for removed v12 commands (including /octo:budget-mode)"
+if python3 - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_REMOVED_HOOK'
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+tmp_home = Path(sys.argv[2]) / "removed-hook-home"
+tmp_home.mkdir(parents=True, exist_ok=True)
+hook = root / "hooks/user-prompt-submit.sh"
+compat = json.loads((root / "config/command-compatibility.json").read_text(encoding="utf-8"))
+env = dict(os.environ)
+env["HOME"] = str(tmp_home)
+env["CLAUDE_PLUGIN_ROOT"] = str(root)
+env["OCTOPUS_AUTO_ROUTER_MODE"] = "off"
+
+for cmd, entry in compat["removed_in_v12"].items():
+    payload = json.dumps({"prompt": f"/octo:{cmd}", "session_id": f"test-removed-{cmd}"})
+    proc = subprocess.run(
+        ["bash", str(hook)],
+        input=payload,
+        text=True,
+        capture_output=True,
+        env=env,
+        timeout=10,
+    )
+    assert proc.returncode == 0, (cmd, proc.returncode, proc.stderr)
+    out = json.loads(proc.stdout)
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert f"/octo:{cmd}" in ctx, (cmd, ctx)
+    assert f"removed in v{entry['removed_in']}" in ctx, (cmd, ctx)
+    assert entry["replacement"] in ctx, (cmd, entry["replacement"], ctx)
+    assert f"/octo:{entry['destination']}" in ctx, (cmd, entry["destination"], ctx)
+PY_REMOVED_HOOK
+then
+  test_pass
+else
+  test_fail "hooks/user-prompt-submit.sh did not emit expected migration notice for removed v12 commands"
+fi
+
 test_case "Skill tiers partition all 64 registered skills (12 public, 27 backing, 25 internal)"
 if python3 - "$PROJECT_ROOT" <<'PY_SKILL_TIERS'
 import json

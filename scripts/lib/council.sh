@@ -6448,11 +6448,35 @@ council_write_summary_json() {
 
     local consensus_json="null"
     if declare -F octo_consensus_format_json >/dev/null 2>&1; then
-        consensus_json="$(octo_consensus_format_json \
-            "${COUNCIL_DISTINCT_APPROVING_MODEL_FAMILIES:-0}" \
-            "${received_non_chair:-0}" \
-            "1.0" \
-            "${OCTOPUS_CONSENSUS_THRESHOLD_PCT:-75}" 2>/dev/null || printf 'null')"
+        local responding_families="${COUNCIL_DISTINCT_MODEL_FAMILIES:-0}"
+        local approving_families="${COUNCIL_DISTINCT_APPROVING_MODEL_FAMILIES:-0}"
+        local council_confidence=""
+        if [[ "${responding_families:-0}" -gt 0 ]]; then
+            council_confidence="$(jq -nr \
+                --argjson roster "${COUNCIL_ROSTER_JSON:-[]}" \
+                --argjson seats "${COUNCIL_SEAT_RECORDS_JSON:-[]}" \
+                '([$roster[] | select(.seat != "chair")] | length) as $exp |
+                 ([$seats[] | select(.seat != "chair" and .status == "responded") |
+                   if .contribution.validation_result == "valid-grounded" then 1.0
+                   elif .contribution.validation_result == "valid-unverified" then 0.85
+                   else 0.6 end] | add // 0) as $wsum |
+                 if $exp > 0 and $wsum > 0 then ([$wsum / $exp, 1.0] | min)
+                 else empty end' 2>/dev/null || true)"
+        fi
+        if [[ -n "$council_confidence" ]]; then
+            consensus_json="$(octo_consensus_format_json \
+                "$approving_families" \
+                "$responding_families" \
+                "$council_confidence" \
+                "${OCTOPUS_CONSENSUS_THRESHOLD_PCT:-75}" 2>/dev/null || printf 'null')"
+        else
+            consensus_json="$(octo_consensus_format_json \
+                "$approving_families" \
+                "$responding_families" \
+                "0" \
+                "${OCTOPUS_CONSENSUS_THRESHOLD_PCT:-75}" 2>/dev/null \
+                | jq -c '. + {max_confidence:null, consensus_score:null}' 2>/dev/null || printf 'null')"
+        fi
         [[ -n "$consensus_json" ]] || consensus_json="null"
     fi
 
@@ -6643,6 +6667,28 @@ council_write_summary_json() {
     # (dry-run/partial/aborted/completed) and the incomplete-recovery fallback,
     # so flip the liveness beacon to "finished" here — one hook covers them all.
     council_write_run_status "finished" "$status"
+
+    # Publish lightweight session-scoped pointer so band-state discovers council consensus.
+    local workspace_dir="${CLAUDE_PLUGIN_DATA:-${CLAUDE_OCTOPUS_WORKSPACE:-${WORKSPACE_DIR:-${HOME}/.claude-octopus}}}"
+    if [[ -n "$workspace_dir" ]]; then
+        mkdir -p "$workspace_dir" 2>/dev/null || true
+        local latest_tmp="${workspace_dir}/.council-latest.${BASHPID:-$$}.tmp"
+        local pointer_session="${COUNCIL_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-${CLAUDE_SESSION_ID:-}}}"
+        local pointer_generated_at
+        pointer_generated_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        if jq -n \
+            --arg session_id "$pointer_session" \
+            --arg run_id "$COUNCIL_RUN_ID" \
+            --arg generated_at "$pointer_generated_at" \
+            --arg summary_path "$summary_path" \
+            --argjson consensus "$consensus_json" \
+            '{session_id:(if $session_id == "" then null else $session_id end), run_id:$run_id, generated_at:$generated_at, source:"council", summary_path:$summary_path, consensus:$consensus}' \
+            > "$latest_tmp" 2>/dev/null; then
+            mv -f "$latest_tmp" "${workspace_dir}/council-latest.json" 2>/dev/null || rm -f "$latest_tmp" 2>/dev/null || true
+        else
+            rm -f "$latest_tmp" 2>/dev/null || true
+        fi
+    fi
 }
 
 council_print_run_warnings() {

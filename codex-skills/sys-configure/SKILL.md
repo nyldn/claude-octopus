@@ -1,6 +1,8 @@
 ---
 name: sys-configure
-description: "Set up providers, accounts, and workflow preferences"
+description: "Configure Claude Octopus — redirects to /octo:setup interactive wizard"
+metadata:
+  short-description: "Set up providers, accounts, and workflow preferences"
 disable-model-invocation: true
 ---
 

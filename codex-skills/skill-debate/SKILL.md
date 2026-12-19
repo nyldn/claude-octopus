@@ -1,6 +1,8 @@
 ---
 name: skill-debate
-description: "Compare competing approaches through a provider debate"
+description: "Structured multi-provider AI debates between Claude and available advisors — use for critical decisions"
+metadata:
+  short-description: "Compare competing approaches through a provider debate"
 disable-model-invocation: true
 ---
 
@@ -447,4 +449,3 @@ Responses are scored on Length (25), Citations (25), Code Examples (25), and Eng
 ## Attribution
 
 Original Skill: AI Debate Hub v4.8 by wolverin0 (https://github.com/wolverin0/claude-skills, MIT), enhanced for Claude Octopus (session-aware storage, quality gates, cost tracking, document export, provider debate with Sonnet).
-

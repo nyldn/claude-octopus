@@ -14,7 +14,7 @@
 
 ![OctoBench 多模型共识基准测试](../assets/octobench-hero.svg)
 
-*基于真实多模型代码审查、缺陷发现与架构任务实测 —— 方法论、原始分数与复现脚本见 **[OctoBench 基准文档](../docs/BENCHMARKS.md)**。*
+*确定性离线评测基线（桩数据夹具，无实时模型 API 调用）。方法论与实时复现说明见 **[docs/BENCHMARKS.md](../docs/BENCHMARKS.md)**。*
 
 ---
 
@@ -24,7 +24,7 @@
 
 ```bash
 # 方式一 — 跨宿主零依赖安装器（Node 20+，默认安全预览，添加 --apply 写入稳定插件根目录）
-npx @nyldn/octopus install --host auto --apply && octopus setup
+npx @nyldn/octopus install --host auto --apply && npx @nyldn/octopus setup
 
 # 方式二 — Claude Code 插件市场（或在会话中执行 /plugin install octo@nyldn-plugins）
 claude plugin marketplace add https://github.com/nyldn/plugins.git && claude plugin install octo@nyldn-plugins

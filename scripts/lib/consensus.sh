@@ -13,12 +13,12 @@ _octo_consensus_sanitize_int() {
 
 _octo_consensus_sanitize_float() {
     local val="${1:-0}"
-    awk -v raw="$val" 'BEGIN {
+    LC_ALL=C awk -v raw="$val" 'BEGIN {
         if (raw ~ /^[0-9]+([.][0-9]+)?$/) {
             v = raw + 0.0
             if (v < 0.0) v = 0.0
             if (v > 1.0) v = 1.0
-            printf "%.4f\n", v
+            printf "%.4f\n", int(v * 10000 + 0.5) / 10000
         } else {
             printf "0.0000\n"
         }
@@ -27,13 +27,21 @@ _octo_consensus_sanitize_float() {
 
 _octo_consensus_sanitize_threshold() {
     local val="${1:-75}"
-    awk -v raw="$val" 'BEGIN {
+    LC_ALL=C awk -v raw="$val" 'BEGIN {
         if (raw ~ /^[0-9]+([.][0-9]+)?$/) {
             v = raw + 0.0
-            if (v < 0.0) v = 0.0
-            if (v > 100.0) v = 100.0
-            if (v == int(v)) printf "%d\n", int(v)
-            else printf "%.2f\n", v
+            if (v < 0.0) { printf "0\n"; exit }
+            if (v > 100.0) { printf "100\n"; exit }
+            if (index(raw, ".") > 0) {
+                split(raw, parts, ".")
+                ip = parts[1] + 0
+                fp = parts[2]
+                sub(/0+$/, "", fp)
+                if (fp == "") printf "%d\n", ip
+                else printf "%d.%s\n", ip, fp
+            } else {
+                printf "%d\n", raw + 0
+            }
         } else {
             printf "75\n"
         }
@@ -55,7 +63,7 @@ octo_consensus_agreement_ratio() {
         agreeing="$total"
     fi
 
-    awk -v a="$agreeing" -v t="$total" 'BEGIN { printf "%.4f\n", a / t }'
+    LC_ALL=C awk -v a="$agreeing" -v t="$total" 'BEGIN { printf "%.4f\n", int((a / t) * 10000 + 0.5) / 10000 }'
 }
 
 # Usage: octo_consensus_level <agreeing> <total>
@@ -83,7 +91,7 @@ octo_consensus_level() {
 }
 
 # Usage: octo_consensus_score <agreeing> <total> <max_confidence>
-# Computes consensus_score = agreement_ratio * max_confidence (4 decimal places).
+# Computes consensus_score = (agreeing / total) * max_confidence (4 decimal places, round-half-up).
 octo_consensus_score() {
     local agreeing total max_conf
     agreeing="$(_octo_consensus_sanitize_int "${1:-0}")"
@@ -98,11 +106,11 @@ octo_consensus_score() {
         agreeing="$total"
     fi
 
-    awk -v a="$agreeing" -v t="$total" -v c="$max_conf" 'BEGIN { printf "%.4f\n", (a / t) * c }'
+    LC_ALL=C awk -v a="$agreeing" -v t="$total" -v c="$max_conf" 'BEGIN { printf "%.4f\n", int(((a / t) * c) * 10000 + 0.5) / 10000 }'
 }
 
 # Usage: octo_consensus_gate_pass <agreeing> <total> [threshold_pct=75]
-# Returns 0 if total > 0 and (agreeing / total) * 100 >= threshold_pct, else 1.
+# Returns 0 if total > 0 and agreeing * 100 >= total * threshold_pct (exact integer math), else 1.
 octo_consensus_gate_pass() {
     local agreeing total threshold
     agreeing="$(_octo_consensus_sanitize_int "${1:-0}")"
@@ -116,9 +124,20 @@ octo_consensus_gate_pass() {
         agreeing="$total"
     fi
 
-    awk -v a="$agreeing" -v t="$total" -v pct="$threshold" 'BEGIN {
-        exit !((a * 100.0) + 1e-9 >= (t * pct))
-    }'
+    case "$threshold" in
+        *.*)
+            LC_ALL=C awk -v a="$agreeing" -v t="$total" -v raw="$threshold" 'BEGIN {
+                split(raw, parts, ".")
+                scale = 1
+                for (i = 0; i < length(parts[2]); i++) scale *= 10
+                scaled_pct = (parts[1] + 0) * scale + (parts[2] + 0)
+                exit !((a * 100 * scale) >= (t * scaled_pct))
+            }'
+            ;;
+        *)
+            [[ $((agreeing * 100)) -ge $((total * threshold)) ]]
+            ;;
+    esac
 }
 
 # Usage: octo_consensus_format_json <agreeing> <total> <max_confidence> [threshold_pct=75]

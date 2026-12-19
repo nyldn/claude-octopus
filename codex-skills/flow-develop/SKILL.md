@@ -1,6 +1,8 @@
 ---
 name: flow-develop
-description: "Implement an agreed plan and verify the changes"
+description: "Multi-AI implementation using available external providers (Double Diamond Develop phase). DO NOT use for simple code edits, reading/reviewing code, built-in commands, or trivial single-file changes."
+metadata:
+  short-description: "Implement an agreed plan and verify the changes"
 disable-model-invocation: true
 ---
 

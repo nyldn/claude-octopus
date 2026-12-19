@@ -4,8 +4,8 @@
   "description": "Claude Octopus - Multi-AI orchestration plugin for Claude Code. Three brains, one workflow.",
   "main": "scripts/orchestrate.sh",
   "bin": {
-    "octopus": "./bin/octopus",
-    "octo": "./bin/octopus"
+    "octopus": "./bin/octopus.mjs",
+    "octo": "./bin/octopus.mjs"
   },
   "scripts": {
     "test": "make test",

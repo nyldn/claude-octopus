@@ -24,8 +24,8 @@
   <text x="32" y="64" fill="#94a3b8" font-size="12.5">Weighted rubric score across 6 engineering categories (deterministic rescoring + formal consensus metrics)</text>
 
   <!-- Provenance Badge -->
-  <rect x="602" y="22" width="286" height="28" rx="14" fill="#451a03" stroke="#f59e0b" stroke-width="1"/>
-  <text x="745" y="40" text-anchor="middle" fill="#f59e0b" font-size="10.5" font-weight="700" letter-spacing="0.4">DETERMINISTIC HARNESS BASELINE (STUB)</text>
+  <rect x="582" y="22" width="306" height="28" rx="14" fill="#451a03" stroke="#f59e0b" stroke-width="1"/>
+  <text x="735" y="40" text-anchor="middle" fill="#f59e0b" font-size="10.5" font-weight="700" letter-spacing="0.4">DETERMINISTIC HARNESS BASELINE (STUB)</text>
 
   <!-- KPI Cards -->
   <g transform="translate(32, 86)">

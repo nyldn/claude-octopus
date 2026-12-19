@@ -1,6 +1,8 @@
 ---
 name: flow-parallel
-description: "Run a large implementation in coordinated work packages"
+description: "Decompose and execute large changes, migrations, or multi-issue fixes in parallel with quality gates"
+metadata:
+  short-description: "Run a large implementation in coordinated work packages"
 disable-model-invocation: true
 ---
 

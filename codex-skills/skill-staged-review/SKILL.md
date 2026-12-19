@@ -1,6 +1,8 @@
 ---
 name: skill-staged-review
-description: "Check specification compliance, then review code quality"
+description: "Use when a PR or feature needs both specification and code-quality review"
+metadata:
+  short-description: "Check specification compliance, then review code quality"
 disable-model-invocation: true
 ---
 

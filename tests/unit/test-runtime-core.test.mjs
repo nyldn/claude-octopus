@@ -162,6 +162,36 @@ test('Git Bash passes its converted home to native Node or keeps auto on Bash', 
   assert.equal(run('node').status,1);
 });
 
+test('Git Bash passes converted OCTOPUS_BASH_HOME to Node-only commands (map, setup, install) and fails clearly without Node 20+ or cygpath', routed, t => {
+  const dir = fixture(t);
+  for (const name of ['bash','dirname']) linkFixtureTool(dir,name);
+  const helper = path.join(dir,'cygpath');
+  const fakeNode = path.join(dir,'node');
+  fs.writeFileSync(helper,'#!/bin/sh\n[ "$3" = "/git/home" ] || exit 1\nprintf "C:/Git Home\\n"\n',{mode:0o755});
+  fs.writeFileSync(fakeNode,'#!/bin/sh\n[ "$1" = --version ] && { echo v20.0.0; exit 0; }\nprintf "%s|%s\\n" "$2" "$OCTOPUS_BASH_HOME"\n',{mode:0o755});
+  for (const cmd of ['map','setup','install']) {
+    const ok = spawnSync(bin,[cmd],{encoding:'utf8',env:{
+      HOME:'/git/home',USERPROFILE:'C:/Windows Home',PATH:dir,MSYSTEM:'MINGW64'
+    }});
+    assert.equal(ok.status,0,ok.stderr);
+    assert.equal(ok.stdout,`${cmd}|C:/Git Home\n`);
+  }
+  fs.unlinkSync(helper);
+  for (const cmd of ['map','setup','install']) {
+    const noCyg = spawnSync(bin,[cmd],{encoding:'utf8',env:{
+      HOME:'/git/home',USERPROFILE:'C:/Windows Home',PATH:dir,MSYSTEM:'MINGW64'
+    }});
+    assert.equal(noCyg.status,1);
+    assert.match(noCyg.stderr,/Unable to convert the shell home/);
+  }
+  fs.writeFileSync(fakeNode,'#!/bin/sh\n[ "$1" = --version ] && { echo v18.19.0; exit 0; }\nexit 0\n',{mode:0o755});
+  for (const cmd of ['map','setup','install']) {
+    const oldNode = spawnSync(bin,[cmd],{encoding:'utf8',env:{HOME:dir,PATH:dir}});
+    assert.equal(oldNode.status,1);
+    assert.match(oldNode.stderr,new RegExp(`octopus ${cmd} requires Node\\.js 20\\+`));
+  }
+});
+
 test('JSON writes flush all bytes and reject symlinks and malformed UTF-8', posix, t => {
   const dir = fixture(t);
   const file = path.join(dir,'store.json');

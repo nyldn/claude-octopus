@@ -7,7 +7,7 @@ disable-model-invocation: true
 
 **Your first output line MUST be:** `🐙 Octopus Extract`
 
-For full extraction schemas, detection heuristics, z-index analysis templates, pipeline pseudocode, feature-scoping JSON examples, and error code tables, read [`docs/references/extract-reference.md`](../docs/references/extract-reference.md) on demand.
+For full extraction schemas, detection heuristics, z-index analysis templates, pipeline pseudocode, feature-scoping JSON examples, and error code tables, read `docs/references/extract-reference.md` in the installed Octopus plugin root on demand.
 
 ## 🤖 INSTRUCTIONS FOR CLAUDE
 
@@ -59,7 +59,7 @@ Wait for user answers before proceeding and record them in `00_intent/answers.js
 ### Step 2.5: Feature Selection (For Large Codebases)
 
 If `<target>` contains 500+ source files or `--detect-features` was passed:
-- Detect features by directory structure (`features/`, `modules/`, `services/`) and domain keywords (see [`docs/references/extract-reference.md`](../docs/references/extract-reference.md)).
+- Detect features by directory structure (`features/`, `modules/`, `services/`) and domain keywords (see `docs/references/extract-reference.md` in the installed Octopus plugin root).
 - Ask the user via `AskUserQuestion` whether to extract **Specific feature**, **All features (separate outputs)**, or **Full codebase**, and whether to exclude tests/docs/stories.
 - If `--feature <name>` or `--feature-scope <json>` was passed, scope extraction directly to matching files.
 
@@ -76,7 +76,7 @@ Select the pipeline based on mode, depth, and `READY_EXTERNAL`:
 
 ### Step 4.5: Z-index and Stacking Context Analysis (Optional)
 
-When extracting design systems from UI-heavy codebases (or when requested), scan CSS/Tailwind/styled declarations for `z-index` values and stacking-context triggers (`transform`, `opacity < 1`, `filter`, `isolation: isolate`, fixed/sticky headers/modals), flag conflicts, and write `10_design/z-index-analysis.md`. See [`docs/references/extract-reference.md`](../docs/references/extract-reference.md) for the report template.
+When extracting design systems from UI-heavy codebases (or when requested), scan CSS/Tailwind/styled declarations for `z-index` values and stacking-context triggers (`transform`, `opacity < 1`, `filter`, `isolation: isolate`, fixed/sticky headers/modals), flag conflicts, and write `10_design/z-index-analysis.md`. See `docs/references/extract-reference.md` in the installed Octopus plugin root for the report template.
 
 ### Step 5: Execute Extraction Pipelines
 
@@ -136,7 +136,7 @@ octopus-extract/<project-name>/<timestamp>/
 
 ## Related Commands & Reference
 
-- Full schemas, templates, feature keywords, and error codes: [`docs/references/extract-reference.md`](../docs/references/extract-reference.md)
+- Full schemas, templates, feature keywords, and error codes: `docs/references/extract-reference.md` (in the installed Octopus plugin root)
 - `/octo-setup` — Configure multi-AI providers
 - `/octo-review` — Review extracted outputs for quality
 - `/octo-deliver` — Validate extraction results

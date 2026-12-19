@@ -1,6 +1,8 @@
 ---
 name: flow-deliver
-description: "Review changes and assess readiness for delivery"
+description: "Multi-AI validation, scoring, and review using available external providers (Double Diamond Deliver phase)"
+metadata:
+  short-description: "Review changes and assess readiness for delivery"
 disable-model-invocation: true
 ---
 

@@ -59,19 +59,19 @@ node benchmarks/octobench/runner.mjs --rescore /tmp/octobench-stub.json --json
 node benchmarks/octobench/runner.mjs --stub --render-svg assets/octobench-hero.svg
 ```
 
-## Stub Runs vs Live Benchmark Runs
+## Stub Runs vs Rescored Live Captures
 
-| Property | Offline Stub Baseline (`--stub`) | Live Provider Capture (`--rescore`) |
+| Property | Offline Stub Baseline (`--stub`) | Rescored External Live Capture (`--rescore`) |
 | --- | --- | --- |
-| `provenance.mode` | `"deterministic-stub-baseline"` | `"live-evaluation"` (set by capture harness) |
-| `provenance.live_api_calls` | `false` | `true` |
-| Network / API keys required | None | Provider credentials for evaluated models |
-| SVG provenance badge | Amber `DETERMINISTIC HARNESS BASELINE (STUB)` | Emerald `LIVE MULTI-MODEL RUN` |
-| Purpose | CI verification, scorer regression testing, chart generation | Empirical model & orchestration comparison |
+| `provenance.mode` | `"deterministic-stub-baseline"` | `"self-reported-live"` |
+| `provenance.live_api_calls` | `false` | `false` (`claimed_live_api_calls: true`, `verified_live: false`) |
+| Network / API keys required | None | Provider credentials during external capture; offline during `--rescore` |
+| SVG provenance badge | Amber `DETERMINISTIC HARNESS BASELINE (STUB)` | Amber `SELF-REPORTED LIVE RUN (UNVERIFIED)` |
+| Purpose | CI verification, scorer regression testing, chart generation | Deterministic independent audit of externally captured model runs |
 
 When publishing live OctoBench numbers:
 
-1. Preserve the exact `corpus_sha256` from `benchmarks/octobench/corpus.json`.
-2. Record raw per-criterion scores (`0.0` to `1.0`), provider count, agreeing count, and confidence for every task (`OB-01` through `OB-24`).
-3. Run `node benchmarks/octobench/runner.mjs --rescore <capture.json>` and confirm `provenance.summary_drift_detected === false`.
-4. Never strip or alter the provenance badge when regenerating `assets/octobench-hero.svg`.
+1. Preserve the exact `schema_version` (`"octobench/results-v1"`) and `corpus_sha256` from `benchmarks/octobench/corpus.json` (`--rescore` rejects missing, duplicate, or unknown task IDs and mismatched hashes).
+2. Record complete finite `[0.0, 1.0]` per-criterion scores, valid consensus counts (`0 <= agreeing <= total`), and confidence for all 24 corpus tasks (`OB-01` through `OB-24`).
+3. Run `node benchmarks/octobench/runner.mjs --rescore <capture.json>` and confirm `provenance.summary_drift_detected === false` across `confirmed_count`, `multi_model_score`, `single_model_score`, and `delta`.
+4. Never strip or alter the provenance badge when regenerating `assets/octobench-hero.svg`; `--rescore` intentionally marks externally captured live claims as `mode: "self-reported-live"` (`verified_live: false`) because the offline rescorer cannot cryptographically attest live API execution.

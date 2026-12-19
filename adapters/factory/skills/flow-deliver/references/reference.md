@@ -480,4 +480,3 @@ Before marking validation complete, ensure:
 Ink workflows typically cost 0.02-0.08 USD per validation depending on codebase size and complexity.
 
 ---
-

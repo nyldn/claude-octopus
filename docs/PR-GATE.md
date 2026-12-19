@@ -11,17 +11,18 @@ The **Claude Octopus PR Consensus Gate** is a turnkey, zero-dependency composite
      - `confirmed`: `total >= 2` and `agreeing * 2 >= total`
      - `needs-verification`: `total >= 2` and `agreeing * 2 < total`
      - `unverified`: `total <= 1`
-   - Default gate threshold: `75%`
+   - Default gate threshold: `75%` — findings with `total >= 2` are blocking-eligible when `agreement_pct >= threshold-pct` (`threshold_met: true`) and severity meets `fail-on-severity`.
+   - Fail-closed provider coverage: requires at least `min-providers` (default `2`) valid `{ provider, findings }` JSON reports; missing/invalid reports exit `2`, and insufficient provider coverage fails closed (`status: "fail"`, `reason: "insufficient_provider_coverage"`, exit `1`).
 2. **Three-Tier Scorecard:** Separates findings into:
-   - **Confirmed Findings** — multi-model agreement eligible to block merges
+   - **Confirmed Findings** — multi-model agreement eligible to block merges when `threshold_met` is satisfied
    - **Needs Verification** — partial or single-provider findings requiring human review
    - **Minority Dissent** — single-provider warnings preserved transparently rather than silently discarded
-3. **Secret-Safe Output:** Redacts Bearer/Basic tokens, API keys, GitHub/AWS/Slack credentials, and PEM private key headers/blocks **before** writing Markdown scorecards, JSON summaries, or `GITHUB_STEP_SUMMARY`.
-4. **Least-Privilege Composite Action:** Runs directly on Node.js 20+ with no third-party runtime dependencies and passes all inputs through quoted `env:` bindings (never interpolating `${{ inputs.* }}` directly into shell commands).
+3. **Secret-Safe & Injection-Hardened Output:** Redacts Bearer/Basic tokens, JWTs, API keys, GitHub/GitLab/npm/AWS/Slack credentials, `password`/`passwd`/`token`/`secret` assignments, and PEM private key headers/blocks identically across JSON and Markdown outputs, and HTML/Markdown-sanitizes all untrusted finding fields before writing `GITHUB_STEP_SUMMARY`.
+4. **Least-Privilege Composite Action:** Runs directly on Node.js 20+ with no third-party runtime dependencies, clears stale output files prior to evaluation, and passes all inputs through quoted `env:` bindings (never interpolating `${{ inputs.* }}` directly into shell commands).
 
 ## Turnkey Workflow Setup
 
-Add `.github/workflows/octo-pr-gate.yml` to your repository:
+Add `.github/workflows/octo-pr-gate.yml` to your repository (pin the action reference to a full 40-character commit SHA in production for supply-chain integrity):
 
 ```yaml
 name: Multi-Model PR Consensus Gate
@@ -46,27 +47,41 @@ jobs:
         with:
           node-version: "20"
 
-      # Produce one JSON findings file per provider into ./pr-findings/
-      # (for example: claude.json, codex.json, gemini.json).
-      # To test the pipeline immediately without API keys, set demo: "true".
+      # Step 1: Run your review providers and emit one validated JSON report per
+      # provider into ./pr-findings/ matching `{ "provider": "<name>", "findings": [...] }`.
+      # Replace this stub step with your provider runners (Claude, Codex, Gemini, etc.).
+      - name: Collect multi-provider review findings
+        run: |
+          mkdir -p ./pr-findings
+          cat > ./pr-findings/claude.json <<'JSON'
+          { "provider": "claude", "findings": [] }
+          JSON
+          cat > ./pr-findings/codex.json <<'JSON'
+          { "provider": "codex", "findings": [] }
+          JSON
+
+      # Step 2: Evaluate formal consensus and enforce the merge gate.
+      # For supply-chain security, pin to a full commit SHA instead of a mutable tag.
       - name: Run Octopus PR Consensus Gate
         id: pr-gate
-        uses: ./.github/actions/octo-pr-gate
+        uses: nyldn/claude-octopus/.github/actions/octo-pr-gate@v12.0.0
         with:
           findings-path: "./pr-findings"
           fail-on-severity: "high"
           threshold-pct: "75"
+          min-providers: "2"
+          single-provider-mode: "advisory"
           max-blocking: "0"
           markdown-out: "octo-pr-gate-scorecard.md"
           json-out: "octo-pr-gate-summary.json"
           write-step-summary: "true"
 ```
 
-> **Tip — least-privilege permissions:** Keep `permissions: { contents: read, pull-requests: read }` when publishing only to `GITHUB_STEP_SUMMARY` and check status. Only grant `pull-requests: write` in a separate trusted job if you explicitly post PR comments.
+> **Tip — least-privilege permissions:** Keep `permissions: { contents: read, pull-requests: read }` when publishing only to `GITHUB_STEP_SUMMARY` and check status. Only grant `pull-requests: write` in a separate trusted job if you explicitly post PR comments. To smoke-test the action without generating provider files, set `demo: "true"` and omit `findings-path`.
 
 ## Provider Findings JSON Format
 
-Place one `.json` file per provider in a directory (or pass comma-separated file paths):
+Place one `.json` file per provider in a directory (or pass comma-separated file paths). Every file must validate as `{ "provider": "<non-empty>", "findings": [...] }` (arbitrary JSON objects such as `package.json` are rejected with exit code `2`):
 
 ```json
 {
@@ -108,9 +123,17 @@ node scripts/helpers/octo-pr-gate.mjs \
   --input ./pr-findings \
   --fail-on-severity high \
   --threshold 75 \
+  --min-providers 2 \
+  --single-provider-mode advisory \
   --markdown-out scorecard.md \
   --json-out summary.json
 ```
+
+Exit codes:
+
+- `0`: Gate passed
+- `1`: Gate blocked (findings met `--threshold` and `--fail-on-severity`, or `insufficient_provider_coverage`)
+- `2`: Invalid CLI options, missing/empty `--input`, or invalid provider report JSON schema
 
 ## Action Inputs & Outputs
 
@@ -118,9 +141,11 @@ node scripts/helpers/octo-pr-gate.mjs \
 | --- | --- | --- |
 | `findings-path` | `""` | Comma-separated JSON files or directories of provider findings |
 | `demo` | `"false"` | Set `"true"` to evaluate the built-in multi-provider demo fixture |
-| `fail-on-severity` | `"high"` | Minimum confirmed severity that blocks the gate (`critical`, `high`, `medium`, `low`, `none`) |
-| `threshold-pct` | `"75"` | Formal consensus agreement threshold percentage (`0`–`100`) |
-| `max-blocking` | `"0"` | Maximum allowed blocking confirmed findings before non-zero exit |
+| `fail-on-severity` | `"high"` | Minimum severity that blocks the gate (`critical`, `high`, `medium`, `low`, `none`) |
+| `threshold-pct` | `"75"` | Formal consensus agreement threshold percentage (`0`–`100`) required for multi-provider blocking |
+| `min-providers` | `"2"` | Minimum distinct providers required; fewer providers fail closed with `insufficient_provider_coverage` |
+| `single-provider-mode` | `"advisory"` | Behavior when `min-providers: "1"` and a single provider reports (`advisory` or `block`) |
+| `max-blocking` | `"0"` | Maximum allowed blocking findings before non-zero exit |
 | `markdown-out` | `"octo-pr-gate-scorecard.md"` | Output path for redacted Markdown scorecard |
 | `json-out` | `"octo-pr-gate-summary.json"` | Output path for redacted JSON summary |
 | `write-step-summary` | `"true"` | Append redacted Markdown scorecard to `GITHUB_STEP_SUMMARY` |

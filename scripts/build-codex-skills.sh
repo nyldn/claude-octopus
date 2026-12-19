@@ -862,7 +862,7 @@ write_skill() {
     local codex_desc="$4"
     local codex_display_name="${5:-}"
     local codex_short_desc="${6:-}"
-    local disable_model short_length quoted_desc quoted_display quoted_short
+    local disable_model short_length codex_meta_short quoted_desc quoted_meta_short quoted_display quoted_short
     disable_model="$(extract_field "$file" "disable-model-invocation")" || return 1
 
     local explicit_short_desc="$codex_short_desc"
@@ -881,8 +881,11 @@ write_skill() {
         return 1
     fi
 
-    codex_desc="$(codex_concise_description "$codex_desc" "$explicit_short_desc" 90)" || return 1
+    codex_desc="$(normalize_single_line "$codex_desc")" || return 1
+    codex_desc="$(truncate "$codex_desc" 1024)" || return 1
+    codex_meta_short="$(codex_concise_description "$codex_desc" "$explicit_short_desc" 90)" || return 1
     quoted_desc="$(yaml_quote "$codex_desc")" || return 1
+    quoted_meta_short="$(yaml_quote "$codex_meta_short")" || return 1
     quoted_display="$(yaml_quote "$codex_display_name")" || return 1
     quoted_short="$(yaml_quote "$codex_short_desc")" || return 1
     mkdir -p "$skill_dir" || return 1
@@ -890,6 +893,7 @@ write_skill() {
     {
         printf '%s\n' '---' "name: $codex_name" || return 1
         printf 'description: %s\n' "$quoted_desc" || return 1
+        printf 'metadata:\n  short-description: %s\n' "$quoted_meta_short" || return 1
         if [[ -n "$disable_model" ]]; then
             printf 'disable-model-invocation: %s\n' "$disable_model" || return 1
         fi
