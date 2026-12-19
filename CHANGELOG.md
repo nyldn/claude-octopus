@@ -7,10 +7,10 @@
 ### Breaking Changes
 
 - Removed 7 expired deprecated commands (migration notices remain in `config/command-compatibility.json` and `hooks/user-prompt-submit.sh`): ([#1747](https://github.com/nyldn/claude-octopus/pull/1747))
-  - `/octo:budget-mode`, `/octo:standard-mode`, `/octo:premium-mode` → use `/octo:model-config` (`cost-mode budget|standard|premium`)
-  - `/octo:costs` → use `/octo:usage --view=costs`
-  - `/octo:dev` → use `/octo:develop`
-  - `/octo:ladder` → use `/octo:auto` or `/octo:embrace`
+  - `/octo:budget-mode`, `/octo:standard-mode`, `/octo:premium-mode` → use `/octo:model-config cost-mode budget|standard|premium`
+  - `/octo:costs` → use `/octo:usage --view costs`
+  - `/octo:dev` → use `/octo:km off`
+  - `/octo:ladder` → use `/octo:refine`
   - `/octo:octo` → use `/octo:auto`
 - Renamed npm package from `@anthropic-plugins/claude-octopus` to `@nyldn/octopus` with native Node 20+ CLI entrypoint `bin/octopus.mjs`. ([#1747](https://github.com/nyldn/claude-octopus/pull/1747))
 
