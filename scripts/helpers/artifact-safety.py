@@ -120,7 +120,7 @@ def _scan_value_token(text, start, line_end, stop_at_struct):
             i = close + 2
         elif (not containers
               and (ch in (' ', '\t', ';')
-                   or (stop_at_struct and ch in (',', '}', ')', ']')))):
+                   or (stop_at_struct and ch in (',', '}', ']')))):
             break
         else:
             seg_start = i
@@ -153,8 +153,6 @@ def _scan_value_token(text, start, line_end, stop_at_struct):
                             i = line_end
                             break
                         containers.pop()
-                    elif c == ')' and not containers:
-                        break
                 i += 1
             if mismatched:
                 segments.append(('unclosed', text[seg_start:line_end]))
@@ -238,11 +236,14 @@ def _parse_assignment_value(text, start, line_end, stop_at_struct=False):
     else:
         is_safe = False
 
-    if not is_safe and segments[0][0] == 'unquoted':
-        # Iteratively extend unquoted non-placeholder values through remaining
-        # plain words (e.g. `secret = unknown inert words`) while stopping
-        # before comments, structural delimiters (when JSON), or another assignment.
-        stop_chars = ('#', ';') + ((',', '}', ']', ')') if stop_at_struct else ())
+    words_start = i
+    if segments[0][0] == 'unquoted':
+        # Iteratively extend unquoted values through remaining plain words
+        # (e.g. `secret = unknown inert words` or `PASSWORD=[REDACTED] hunter2`)
+        # while stopping before comments, structural delimiters (when JSON), or
+        # another assignment. Trailing plain words after a placeholder make the
+        # assignment unsafe so they are redacted rather than left exposed.
+        stop_chars = ('#', ';') + ((',', '}', ']') if stop_at_struct else ())
         while True:
             nxt = _skip_ws(i)
             if nxt >= line_end:
@@ -260,6 +261,8 @@ def _parse_assignment_value(text, start, line_end, stop_at_struct=False):
             if word_unclosed:
                 unclosed = True
                 break
+        if i > words_start:
+            is_safe = False
 
     return i, is_safe, unclosed
 

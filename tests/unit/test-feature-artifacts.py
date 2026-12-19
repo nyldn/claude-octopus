@@ -426,8 +426,17 @@ class Artifacts(unittest.TestCase):
         self.assertTrue(mod.certify(redacted_json_obj))
 
         # Thread 7: Iterative parsing must handle 1,500+ words and concatenations without RecursionError.
+        # Unquoted placeholders followed by trailing plain words must fail certify and redact completely.
         long_redacted_words = 'PASSWORD=[REDACTED] ' + 'word ' * 1500
-        self.assertTrue(mod.certify(long_redacted_words))
+        self.assertFalse(mod.certify(long_redacted_words))
+        self.assertEqual(mod.redact_assignments(long_redacted_words), 'PASSWORD=[REDACTED] ')
+        self.assertTrue(mod.certify(mod.redact_assignments(long_redacted_words)))
+
+        # Unmatched ')' inside JSON unquoted value must not truncate redaction.
+        paren_json = '{"PASSWORD": inert)suffix}'
+        self.assertFalse(mod.certify(paren_json))
+        self.assertEqual(mod.redact_assignments(paren_json), '{"PASSWORD": [REDACTED]}')
+        self.assertTrue(mod.certify(mod.redact_assignments(paren_json)))
 
         long_secret_words = 'PASSWORD=inert-secret ' + 'word ' * 1500
         self.assertFalse(mod.certify(long_secret_words))
