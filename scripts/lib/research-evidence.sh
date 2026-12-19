@@ -351,12 +351,29 @@ research_synthesis_select_draft() {
     fi
 }
 
-research_synthesis_publish() {
+research_synthesis_publish() (
     local draft_file="$1" synthesis_file="$2"
     [[ -n "${RESEARCH_RUN_DIR:-}" ]] || return 0
+    local destination_dir staging_dir staged
+    destination_dir=$(dirname -- "$synthesis_file") || return 2
+    if ! staging_dir=$(mktemp -d "$destination_dir/.synthesis.XXXXXX"); then
+        printf 'Could not stage research synthesis: %s\n' "$synthesis_file" >&2
+        return 2
+    fi
+    staged="$staging_dir/${synthesis_file##*/}"
+    # Bash 3.2 can drop function locals before the subshell's EXIT trap.
+    # shellcheck disable=SC2064
+    trap "rm -f -- $(printf '%q' "$staged"); rmdir -- $(printf '%q' "$staging_dir")" EXIT
+    if ! (umask 077; cat -- "$draft_file" > "$staged"); then
+        printf 'Could not stage research synthesis: %s\n' "$synthesis_file" >&2
+        return 2
+    fi
+
+    # Verify the private copy that will be published. The draft may be replaced
+    # while verification is running or as a later attempt rewrites the draft.
     # Only 1 authorizes a repair using findings written by this verification.
     local verification_status=0
-    research_verify_synthesis "$draft_file" || verification_status=$?
+    research_verify_synthesis "$staged" || verification_status=$?
     if [[ "$verification_status" == 1 ]]; then
         research_run_update "verification_failed" "blocked" \
             "report=$RESEARCH_RUN_DIR/verification.json" || true
@@ -368,28 +385,19 @@ research_synthesis_publish() {
         log ERROR "Could not write research verification evidence: $RESEARCH_RUN_DIR"
         return 2
     fi
-    local destination_dir staging_dir staged
-    destination_dir=$(dirname -- "$synthesis_file") || return 2
-    if ! staging_dir=$(mktemp -d "$destination_dir/.synthesis.XXXXXX"); then
-        printf 'Could not stage research synthesis: %s\n' "$synthesis_file" >&2
-        return 2
-    fi
-    staged="$staging_dir/${synthesis_file##*/}"
     # Passing the parent to mv makes it rename the staged basename directly.
     # A directory at the final path causes the rename to fail on GNU and BSD mv.
-    if ! (umask 077; cat -- "$draft_file" > "$staged") ||
-       ! mv -f -- "$staged" "$destination_dir/"; then
-        rm -f -- "$staged"
-        rmdir -- "$staging_dir"
+    if ! mv -f -- "$staged" "$destination_dir/"; then
         printf 'Could not publish research synthesis: %s\n' "$synthesis_file" >&2
         return 2
     fi
     rmdir -- "$staging_dir" || return 2
+    trap - EXIT
     if ! research_run_update "complete" "completed" "synthesis=$synthesis_file"; then
         printf 'Could not record research completion for: %s\n' "$synthesis_file" >&2
         return 2
     fi
-}
+)
 
 research_synthesis_repairable_findings() {
     local report="$1"
