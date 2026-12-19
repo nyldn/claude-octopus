@@ -1,6 +1,8 @@
 ---
 name: skill-knowledge-work
 description: "Switch to Knowledge Work mode for research and writing — use when task is non-code focused"
+metadata:
+  short-description: "Apply research and writing guidance to knowledge tasks"
 disable-model-invocation: true
 ---
 

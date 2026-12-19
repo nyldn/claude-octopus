@@ -1,6 +1,8 @@
 ---
 name: skill-content-pipeline
 description: "Extract patterns and anatomy from URLs — use to reverse-engineer content strategies from live pages"
+metadata:
+  short-description: "Extract recurring patterns from supplied web content"
 disable-model-invocation: true
 ---
 

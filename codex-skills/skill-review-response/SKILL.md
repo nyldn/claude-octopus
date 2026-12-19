@@ -1,6 +1,8 @@
 ---
 name: skill-review-response
 description: "Use when a reviewer, CI bot, or another AI leaves feedback to address"
+metadata:
+  short-description: "Assess review feedback and verify which fixes are needed"
 disable-model-invocation: true
 ---
 

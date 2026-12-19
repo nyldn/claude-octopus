@@ -18,8 +18,23 @@ source "${_council_registry_dir}/agent-spec.sh" 2>/dev/null || true
 source "${_council_registry_dir}/provider-registry.sh" 2>/dev/null || true
 source "${_council_registry_dir}/provider-policy.sh" 2>/dev/null || true
 source "${_council_registry_dir}/session-id.sh" 2>/dev/null || true
+source "${_council_registry_dir}/consensus.sh" 2>/dev/null || true
+source "${_council_registry_dir}/repo-map.sh" 2>/dev/null || true
+_COUNCIL_DEFAULTS_INITIALIZED=false
+_COUNCIL_DEFAULTS_VALIDATED_RAW=""
 COUNCIL_PROVIDER_POLICY_VALID="true"
-COUNCIL_DEFAULT_PROVIDERS="$(octo_council_default_providers)" || COUNCIL_PROVIDER_POLICY_VALID="false"
+COUNCIL_DEFAULT_PROVIDERS="${OCTOPUS_COUNCIL_DEFAULT_PROVIDERS:-${OCTOPUS_COUNCIL_DEFAULT_PROVIDERS_DEFAULT:-claude,codex,agy,qwen,opencode,openrouter,openai-compatible,openai-tools}}"
+
+_council_ensure_defaults() {
+    local _raw="${OCTOPUS_COUNCIL_DEFAULT_PROVIDERS:-__DEFAULT__}"
+    if [[ "${_COUNCIL_DEFAULTS_INITIALIZED:-false}" == "true" && "${_COUNCIL_DEFAULTS_VALIDATED_RAW}" == "$_raw" ]]; then
+        return 0
+    fi
+    COUNCIL_PROVIDER_POLICY_VALID="true"
+    COUNCIL_DEFAULT_PROVIDERS="$(octo_council_default_providers)" || COUNCIL_PROVIDER_POLICY_VALID="false"
+    _COUNCIL_DEFAULTS_VALIDATED_RAW="$_raw"
+    _COUNCIL_DEFAULTS_INITIALIZED=true
+}
 COUNCIL_MAX_COST=""
 COUNCIL_SEAT_TIMEOUT=""
 COUNCIL_SUPERSEDE_KEY=""
@@ -92,6 +107,7 @@ source "${_council_lib_dir}/council-workers.sh"
 unset _council_lib_dir
 
 council_usage() {
+    _council_ensure_defaults
     cat << EOF
 Usage: $(basename "${0:-orchestrate.sh}") council [OPTIONS] <task>
 
@@ -228,6 +244,7 @@ council_validate_choice() {
 
 council_validate_provider_list() {
     local providers="$1"
+    _council_ensure_defaults
 
     if [[ "$COUNCIL_PROVIDER_POLICY_VALID" != "true" ]]; then
         council_error_usage "invalid OCTOPUS_COUNCIL_DEFAULT_PROVIDERS policy"
@@ -996,6 +1013,7 @@ council_provider_is_available() {
 
 council_pick_provider() {
     local preferred="$1"
+    _council_ensure_defaults
     if council_provider_is_available "$preferred" && ! council_roster_has_model_family "$(council_model_family "$preferred")"; then
         echo "$preferred"
         return 0
@@ -1148,6 +1166,7 @@ council_candidate_personas() {
 }
 
 council_available_provider_orgs_json() {
+    _council_ensure_defaults
     local providers="$COUNCIL_PROVIDERS"
     [[ "$providers" == "auto" ]] && providers="$COUNCIL_DEFAULT_PROVIDERS"
 
@@ -1164,6 +1183,7 @@ council_available_provider_orgs_json() {
 
 council_provider_for_org() {
     local wanted_org="$1"
+    _council_ensure_defaults
     local providers="$COUNCIL_PROVIDERS"
     [[ "$providers" == "auto" ]] && providers="$COUNCIL_DEFAULT_PROVIDERS"
 
@@ -1180,6 +1200,7 @@ council_provider_for_org() {
 }
 
 council_available_model_families_json() {
+    _council_ensure_defaults
     local providers="$COUNCIL_PROVIDERS"
     [[ "$providers" == "auto" ]] && providers="$COUNCIL_DEFAULT_PROVIDERS"
     local json='[]' provider family
@@ -1195,6 +1216,7 @@ council_available_model_families_json() {
 
 council_provider_for_model_family() {
     local wanted_family="$1"
+    _council_ensure_defaults
     local providers="$COUNCIL_PROVIDERS" provider
     [[ "$providers" == "auto" ]] && providers="$COUNCIL_DEFAULT_PROVIDERS"
     IFS=',' read -r -a provider_list <<< "$providers"
@@ -1598,6 +1620,16 @@ council_prompt_phase_context() {
     esac
 }
 
+council_prompt_repo_map_context() {
+    [[ "${OCTOPUS_COUNCIL_REPO_MAP:-0}" == "1" ]] || return 0
+    declare -F octo_repo_map_context_for_prompt >/dev/null 2>&1 || return 0
+    local repo_root map_text
+    repo_root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+    map_text=$(octo_repo_map_context_for_prompt "$repo_root" "${OCTOPUS_REPO_MAP_BUDGET:-1200}" "" "1" 2>/dev/null || true)
+    [[ -n "$map_text" ]] || return 0
+    printf '\n%s\n' "$map_text"
+}
+
 council_prompt_for_member() {
     local persona="$1"
     local phase="$2"
@@ -1628,6 +1660,7 @@ EOF
 
     council_prompt_research_context
     council_prompt_context_files
+    council_prompt_repo_map_context
     council_prompt_phase_context "$persona" "$phase"
 
     if [[ "$phase" == "chair-synthesis" ]]; then
@@ -1917,6 +1950,10 @@ council_dispatch_member_detached() {
     local partial="${output_path}.partial" done_file="${output_path}.done"
     COUNCIL_LAST_DISPATCH_TIMEOUT_PROVENANCE=""
     rm -f "$partial" "$done_file" "${done_file}.tmp" "$output_path"
+
+    if declare -f octo_ensure_earned_skills_nonce >/dev/null 2>&1; then
+        octo_ensure_earned_skills_nonce >/dev/null
+    fi
 
     # Fixture runs already replace provider dispatch with deterministic in-process
     # responses. Paying the detached seat's polling/reaping protocol for every
@@ -5173,6 +5210,12 @@ council_run_advice_phase() {
     artifact_digest="$(council_artifact_digest "$evidence_root" "${COUNCIL_TASK:-}")" || artifact_digest="unavailable"
     COUNCIL_ARTIFACT_DIGEST="$artifact_digest"
     COUNCIL_DEADLINE_HIT="false"; COUNCIL_SEATS_DISPATCHED=0; COUNCIL_SEATS_SKIPPED=0
+    if declare -f octo_ensure_earned_skills_nonce >/dev/null 2>&1; then
+        octo_ensure_earned_skills_nonce >/dev/null
+    fi
+    if [[ -n "${COUNCIL_RUN_DIR:-}" ]]; then
+        mkdir -p "${COUNCIL_RUN_DIR}/responses" "${COUNCIL_RUN_DIR}/stderr" "${COUNCIL_RUN_DIR}/models" 2>/dev/null || true
+    fi
     council_run_seat_pool independent-advice responses || return $?
     while IFS= read -r member; do
         council_read_seat_fields "$member"
@@ -5934,6 +5977,7 @@ council_start_implementation_handoff() {
 }
 
 council_detect_providers() {
+    _council_ensure_defaults
     local providers="$COUNCIL_PROVIDERS"
     if [[ "$providers" == "auto" ]]; then
         providers="$COUNCIL_DEFAULT_PROVIDERS"
@@ -6015,6 +6059,7 @@ council_detect_providers() {
 }
 
 council_parse_args() {
+    _council_ensure_defaults
     council_reset_defaults
 
     local positional=()
@@ -6401,8 +6446,43 @@ council_write_summary_json() {
     usage_json="$(council_usage_summary_json)"
     [[ -n "$usage_json" ]] || usage_json=null
 
+    local consensus_json="null"
+    if declare -F octo_consensus_format_json >/dev/null 2>&1; then
+        local responding_families="${COUNCIL_DISTINCT_MODEL_FAMILIES:-0}"
+        local approving_families="${COUNCIL_DISTINCT_APPROVING_MODEL_FAMILIES:-0}"
+        local council_confidence=""
+        if [[ "${responding_families:-0}" -gt 0 ]]; then
+            council_confidence="$(jq -nr \
+                --argjson roster "${COUNCIL_ROSTER_JSON:-[]}" \
+                --argjson seats "${COUNCIL_SEAT_RECORDS_JSON:-[]}" \
+                '([$roster[] | select(.seat != "chair")] | length) as $exp |
+                 ([$seats[] | select(.seat != "chair" and .status == "responded") |
+                   if .contribution.validation_result == "valid-grounded" then 1.0
+                   elif .contribution.validation_result == "valid-unverified" then 0.85
+                   else 0.6 end] | add // 0) as $wsum |
+                 if $exp > 0 and $wsum > 0 then ([$wsum / $exp, 1.0] | min)
+                 else empty end' 2>/dev/null || true)"
+        fi
+        if [[ -n "$council_confidence" ]]; then
+            consensus_json="$(octo_consensus_format_json \
+                "$approving_families" \
+                "$responding_families" \
+                "$council_confidence" \
+                "${OCTOPUS_CONSENSUS_THRESHOLD_PCT:-75}" 2>/dev/null || printf 'null')"
+        else
+            consensus_json="$(octo_consensus_format_json \
+                "$approving_families" \
+                "$responding_families" \
+                "0" \
+                "${OCTOPUS_CONSENSUS_THRESHOLD_PCT:-75}" 2>/dev/null \
+                | jq -c '. + {max_confidence:null, consensus_score:null}' 2>/dev/null || printf 'null')"
+        fi
+        [[ -n "$consensus_json" ]] || consensus_json="null"
+    fi
+
     jq -n \
         --argjson usage "$usage_json" \
+        --argjson consensus "$consensus_json" \
         --arg run_id "$COUNCIL_RUN_ID" \
         --arg session_id "${COUNCIL_SESSION_ID:-}" \
         --arg artifact_digest "${COUNCIL_ARTIFACT_DIGEST:-}" \
@@ -6524,6 +6604,7 @@ council_write_summary_json() {
             grounded_approve_required: ($grounded_approve_required == "1"),
             met: ($quorum_met == "true")
           },
+          consensus: $consensus,
           providers: $providers,
           execution: {
             mode: $execution_mode,
@@ -6586,6 +6667,28 @@ council_write_summary_json() {
     # (dry-run/partial/aborted/completed) and the incomplete-recovery fallback,
     # so flip the liveness beacon to "finished" here — one hook covers them all.
     council_write_run_status "finished" "$status"
+
+    # Publish lightweight session-scoped pointer so band-state discovers council consensus.
+    local workspace_dir="${CLAUDE_PLUGIN_DATA:-${CLAUDE_OCTOPUS_WORKSPACE:-${WORKSPACE_DIR:-${HOME}/.claude-octopus}}}"
+    if [[ -n "$workspace_dir" ]]; then
+        mkdir -p "$workspace_dir" 2>/dev/null || true
+        local latest_tmp="${workspace_dir}/.council-latest.${BASHPID:-$$}.tmp"
+        local pointer_session="${COUNCIL_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-${CLAUDE_SESSION_ID:-}}}"
+        local pointer_generated_at
+        pointer_generated_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        if jq -n \
+            --arg session_id "$pointer_session" \
+            --arg run_id "$COUNCIL_RUN_ID" \
+            --arg generated_at "$pointer_generated_at" \
+            --arg summary_path "$summary_path" \
+            --argjson consensus "$consensus_json" \
+            '{session_id:(if $session_id == "" then null else $session_id end), run_id:$run_id, generated_at:$generated_at, source:"council", summary_path:$summary_path, consensus:$consensus}' \
+            > "$latest_tmp" 2>/dev/null; then
+            mv -f "$latest_tmp" "${workspace_dir}/council-latest.json" 2>/dev/null || rm -f "$latest_tmp" 2>/dev/null || true
+        else
+            rm -f "$latest_tmp" 2>/dev/null || true
+        fi
+    fi
 }
 
 council_print_run_warnings() {
@@ -6856,6 +6959,10 @@ _council_warn() {
 # machine-detectable summary.json ("incomplete") so "runner unhealthy" is never
 # an unbounded wait, and points the caller at whatever partial artifacts exist.
 council_run() {
+    _council_ensure_defaults
+    if declare -f octo_ensure_earned_skills_nonce >/dev/null 2>&1; then
+        octo_ensure_earned_skills_nonce >/dev/null
+    fi
     if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
         council_usage
         return 0

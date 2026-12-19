@@ -1,6 +1,8 @@
 ---
 name: skill-design-lineage
 description: "Persist design documents with branch tracking, revision chains, and cross-session discovery"
+metadata:
+  short-description: "Track design revisions and the decisions behind them"
 disable-model-invocation: true
 ---
 
@@ -224,12 +226,16 @@ DESIGNS_DIR=$(bash "$OCTO_ROOT/scripts/helpers/design-storage-path.sh") || exit 
 
 # Search for designs matching keywords (case-insensitive)
 KEYWORDS="auth refactor"
-grep -li "$KEYWORDS" "${DESIGNS_DIR}"/*.md 2>/dev/null | head -10
+if [[ -z "$KEYWORDS" || "$KEYWORDS" == *$'\n'* ]]; then
+    printf '%s\n' 'Enter one non-empty line of search text.' >&2
+    exit 1
+fi
+grep -Fli -- "$KEYWORDS" "${DESIGNS_DIR}"/*.md 2>/dev/null | head -10
 ```
 
 Constraints:
 - Keyword search is limited to **10 results** to avoid overwhelming context
-- Search is case-insensitive via `grep -li`
+- Enter one non-empty line of literal text. Search ignores case.
 - Only searches within the current checkout's design store
 
 When prior designs are found, present them to the user:

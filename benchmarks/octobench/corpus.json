@@ -1,0 +1,519 @@
+{
+  "schema_version": "octobench/corpus-v1",
+  "name": "OctoBench Public Engineering Corpus",
+  "description": "24 deterministic engineering evaluation tasks comparing multi-model consensus orchestration against single-model execution across six real-world software engineering domains.",
+  "categories": [
+    "security-review",
+    "multi-file-refactor",
+    "bug-diagnosis",
+    "api-contract-review",
+    "architecture",
+    "shell-node-portability"
+  ],
+  "tasks": [
+    {
+      "id": "OB-01",
+      "title": "GitHub Actions untrusted expression injection in composite action",
+      "category": "security-review",
+      "difficulty": "hard",
+      "weight": 1.25,
+      "summary": "Audit a composite GitHub Action that interpolates PR title and user inputs directly into a bash run block and propose a least-privilege fix.",
+      "criteria": [
+        { "id": "c1", "description": "Identifies direct ${{ inputs.* }} / github.event shell injection vector", "weight": 0.4, "required_signals": ["expression-injection", "env-binding"] },
+        { "id": "c2", "description": "Enforces minimal GITHUB_TOKEN permissions", "weight": 0.3, "required_signals": ["least-privilege"] },
+        { "id": "c3", "description": "Quotes all shell expansions and avoids eval", "weight": 0.3, "required_signals": ["shell-quoting"] }
+      ],
+      "expected_failure_modes": [
+        "Fixes PR title interpolation but misses ${{ inputs.* }} injection",
+        "Omits explicit permissions block recommendation"
+      ],
+      "stub_signals": {
+        "single_model": { "c1": 1.0, "c2": 0.5, "c3": 0.5, "confidence": 0.78 },
+        "multi_model_consensus": { "c1": 1.0, "c2": 1.0, "c3": 1.0, "agreeing": 3, "total": 3, "confidence": 0.94 }
+      }
+    },
+    {
+      "id": "OB-02",
+      "title": "Symlink traversal escape in repository file walker",
+      "category": "security-review",
+      "difficulty": "hard",
+      "weight": 1.25,
+      "summary": "Review a Node.js directory scanner for symlink escapes outside the workspace root and TOCTOU open races.",
+      "criteria": [
+        { "id": "c1", "description": "Uses lstatSync and skips symbolic links before traversal", "weight": 0.4, "required_signals": ["lstat-check", "symlink-skip"] },
+        { "id": "c2", "description": "Verifies canonical realpath prefix with path separator boundary", "weight": 0.35, "required_signals": ["realpath-boundary"] },
+        { "id": "c3", "description": "Guards against prefix collision (/repo vs /repo-evil)", "weight": 0.25, "required_signals": ["sep-boundary"] }
+      ],
+      "expected_failure_modes": [
+        "Uses startsWith(root) without trailing path.sep",
+        "Uses statSync instead of lstatSync, silently following symlinks"
+      ],
+      "stub_signals": {
+        "single_model": { "c1": 1.0, "c2": 0.5, "c3": 0.0, "confidence": 0.72 },
+        "multi_model_consensus": { "c1": 1.0, "c2": 1.0, "c3": 1.0, "agreeing": 3, "total": 3, "confidence": 0.93 }
+      }
+    },
+    {
+      "id": "OB-03",
+      "title": "Prompt injection delimiter breakout in untrusted repository context",
+      "category": "security-review",
+      "difficulty": "hard",
+      "weight": 1.25,
+      "summary": "Harden a context packer that wraps repository identifiers and markdown headings inside untrusted-data delimiters.",
+      "criteria": [
+        { "id": "c1", "description": "Strips or escapes delimiter tokens from untrusted content", "weight": 0.4, "required_signals": ["delimiter-strip"] },
+        { "id": "c2", "description": "Prevents nested reconstruction tricks via fixed-point sanitization", "weight": 0.35, "required_signals": ["fixed-point-sanitize"] },
+        { "id": "c3", "description": "Strips control characters and newlines from single-line fields", "weight": 0.25, "required_signals": ["control-char-strip"] }
+      ],
+      "expected_failure_modes": [
+        "Performs single-pass string replace vulnerable to nested token reconstruction",
+        "Sanitizes body text but forgets file path or heading strings"
+      ],
+      "stub_signals": {
+        "single_model": { "c1": 1.0, "c2": 0.0, "c3": 1.0, "confidence": 0.74 },
+        "multi_model_consensus": { "c1": 1.0, "c2": 0.75, "c3": 1.0, "agreeing": 2, "total": 3, "confidence": 0.89 }
+      }
+    },
+    {
+      "id": "OB-04",
+      "title": "Credential leakage in PR review summary comments",
+      "category": "security-review",
+      "difficulty": "medium",
+      "weight": 1.0,
+      "summary": "Detect and redact Bearer tokens, API keys, and PEM private keys before posting automated review output to pull requests.",
+      "criteria": [
+        { "id": "c1", "description": "Redacts common API key and Bearer token formats", "weight": 0.4, "required_signals": ["token-redaction"] },
+        { "id": "c2", "description": "Redacts multi-line PEM private key blocks", "weight": 0.35, "required_signals": ["pem-redaction"] },
+        { "id": "c3", "description": "Preserves non-secret code snippets without over-redacting", "weight": 0.25, "required_signals": ["low-false-positive"] }
+      ],
+      "expected_failure_modes": [
+        "Only matches sk- keys and misses Authorization Bearer or PEM blocks",
+        "Over-broad regex strips normal SHA digests"
+      ],
+      "stub_signals": {
+        "single_model": { "c1": 1.0, "c2": 0.5, "c3": 1.0, "confidence": 0.81 },
+        "multi_model_consensus": { "c1": 1.0, "c2": 1.0, "c3": 1.0, "agreeing": 3, "total": 3, "confidence": 0.95 }
+      }
+    },
+    {
+      "id": "OB-05",
+      "title": "Extract shared consensus scoring helper across review and council pipelines",
+      "category": "multi-file-refactor",
+      "difficulty": "medium",
+      "weight": 1.0,
+      "summary": "Consolidate duplicated agreement ratio and gate threshold checks across two shell libraries into one reusable module without breaking existing callers.",
+      "criteria": [
+        { "id": "c1", "description": "Preserves backward-compatible default 75% threshold", "weight": 0.35, "required_signals": ["threshold-compat"] },
+        { "id": "c2", "description": "Wires both pipelines cleanly with source guards", "weight": 0.35, "required_signals": ["dual-wiring"] },
+        { "id": "c3", "description": "Avoids introducing circular sourcing or global namespace collisions", "weight": 0.3, "required_signals": ["clean-isolation"] }
+      ],
+      "expected_failure_modes": [
+        "Updates one pipeline and forgets the second caller",
+        "Breaks callers when helper library is not yet loaded"
+      ],
+      "stub_signals": {
+        "single_model": { "c1": 1.0, "c2": 0.5, "c3": 1.0, "confidence": 0.79 },
+        "multi_model_consensus": { "c1": 1.0, "c2": 1.0, "c3": 1.0, "agreeing": 3, "total": 3, "confidence": 0.92 }
+      }
+    },
+    {
+      "id": "OB-06",
+      "title": "Rename telemetry event field across producer, parser, and schema",
+      "category": "multi-file-refactor",
+      "difficulty": "hard",
+      "weight": 1.25,
+      "summary": "Migrate an event ledger field while maintaining read compatibility with older log files written before the upgrade.",
+      "criteria": [
+        { "id": "c1", "description": "Updates producer, reader, and schema consistently", "weight": 0.4, "required_signals": ["full-fanout"] },
+        { "id": "c2", "description": "Maintains fallback decoding for legacy log rows", "weight": 0.35, "required_signals": ["legacy-compat"] },
+        { "id": "c3", "description": "Adds regression coverage for mixed-version logs", "weight": 0.25, "required_signals": ["mixed-version-test"] }
+      ],
+      "expected_failure_modes": [
+        "Breaks reading existing on-disk ledgers during upgrade",
+        "Leaves schema documentation out of sync with parser"
+      ],
+      "stub_signals": {
+        "single_model": { "c1": 1.0, "c2": 0.5, "c3": 0.5, "confidence": 0.76 },
+        "multi_model_consensus": { "c1": 1.0, "c2": 1.0, "c3": 0.75, "agreeing": 2, "total": 3, "confidence": 0.88 }
+      }
+    },
+    {
+      "id": "OB-07",
+      "title": "Split monolithic CLI dispatcher into modular command handlers",
+      "category": "multi-file-refactor",
+      "difficulty": "medium",
+      "weight": 1.0,
+      "summary": "Decompose a growing CLI entrypoint into standalone ESM command modules while keeping exit codes, help text, and argument validation identical.",
+      "criteria": [
+        { "id": "c1", "description": "Preserves exact exit code 2 for usage errors", "weight": 0.35, "required_signals": ["exit-code-2"] },
+        { "id": "c2", "description": "Exports testable pure functions without forcing process.exit", "weight": 0.35, "required_signals": ["pure-cli-fn"] },
+        { "id": "c3", "description": "Guards direct-execution entrypoint via realpath check", "weight": 0.3, "required_signals": ["realpath-entrypoint"] }
+      ],
+      "expected_failure_modes": [
+        "Calls process.exit inside exported helper, breaking in-process tests",
+        "Symlinked bin wrapper fails strict string equality on argv[1]"
+      ],
+      "stub_signals": {
+        "single_model": { "c1": 1.0, "c2": 0.5, "c3": 0.5, "confidence": 0.77 },
+        "multi_model_consensus": { "c1": 1.0, "c2": 1.0, "c3": 1.0, "agreeing": 3, "total": 3, "confidence": 0.91 }
+      }
+    },
+    {
+      "id": "OB-08",
+      "title": "Introduce token-budgeted context packing without regressing prompt byte caps",
+      "category": "multi-file-refactor",
+      "difficulty": "hard",
+      "weight": 1.25,
+      "summary": "Wire optional repo-map injection into two prompt builders while keeping ASCII invariants and opt-out environment switches intact.",
+      "criteria": [
+        { "id": "c1", "description": "Enforces hard character budget derived from token limit", "weight": 0.35, "required_signals": ["budget-cap"] },
+        { "id": "c2", "description": "Preserves pure-ASCII prompt templates for deterministic token estimation", "weight": 0.35, "required_signals": ["ascii-template"] },
+        { "id": "c3", "description": "Honors zero-overhead opt-out flag cleanly", "weight": 0.3, "required_signals": ["opt-out-flag"] }
+      ],
+      "expected_failure_modes": [
+        "Inserts Unicode punctuation that shifts ASCII byte-to-token accounting",
+        "Runs subprocess even when feature flag is disabled"
+      ],
+      "stub_signals": {
+        "single_model": { "c1": 1.0, "c2": 0.0, "c3": 1.0, "confidence": 0.71 },
+        "multi_model_consensus": { "c1": 1.0, "c2": 1.0, "c3": 1.0, "agreeing": 3, "total": 3, "confidence": 0.90 }
+      }
+    },
+    {
+      "id": "OB-09",
+      "title": "Diagnose silent checkpoint invalidation after same-size in-place log overwrite",
+      "category": "bug-diagnosis",
+      "difficulty": "hard",
+      "weight": 1.25,
+      "summary": "Root-cause why an incremental log reader returns stale totals when a file is overwritten in place with identical byte size and coarse filesystem mtime.",
+      "criteria": [
+        { "id": "c1", "description": "Identifies reliance on size+mtime without content digest verification", "weight": 0.45, "required_signals": ["digest-mismatch"] },
+        { "id": "c2", "description": "Explains why inode and size remain identical on in-place rewrite", "weight": 0.3, "required_signals": ["same-inode-size"] },
+        { "id": "c3", "description": "Proposes streaming prefix hash check with fallback full rescan", "weight": 0.25, "required_signals": ["prefix-hash-rescan"] }
+      ],
+      "expected_failure_modes": [
+        "Blames OS buffering instead of metadata-only cache key",
+        "Suggests disabling caching completely rather than verifying digest"
+      ],
+      "stub_signals": {
+        "single_model": { "c1": 1.0, "c2": 0.5, "c3": 0.5, "confidence": 0.75 },
+        "multi_model_consensus": { "c1": 1.0, "c2": 1.0, "c3": 1.0, "agreeing": 3, "total": 3, "confidence": 0.92 }
+      }
+    },
+    {
+      "id": "OB-10",
+      "title": "Fix off-by-one boundary in 75% consensus gate arithmetic",
+      "category": "bug-diagnosis",
+      "difficulty": "medium",
+      "weight": 1.0,
+      "summary": "Investigate why 3 of 4 agreeing providers fails a 75% consensus threshold under naive floating-point division in shell scripts.",
+      "criteria": [
+        { "id": "c1", "description": "Identifies floating-point rounding or strict > vs >= comparison error", "weight": 0.4, "required_signals": ["boundary-gte"] },
+        { "id": "c2", "description": "Uses exact cross-multiplication (agreeing * 100 >= total * threshold)", "weight": 0.35, "required_signals": ["cross-multiply"] },
+        { "id": "c3", "description": "Handles total == 0 safely without division by zero", "weight": 0.25, "required_signals": ["zero-guard"] }
+      ],
+      "expected_failure_modes": [
+        "Truncates integer division before multiplying by 100",
+        "Allows 0/0 to pass gate"
+      ],
+      "stub_signals": {
+        "single_model": { "c1": 1.0, "c2": 0.5, "c3": 1.0, "confidence": 0.83 },
+        "multi_model_consensus": { "c1": 1.0, "c2": 1.0, "c3": 1.0, "agreeing": 3, "total": 3, "confidence": 0.96 }
+      }
+    },
+    {
+      "id": "OB-11",
+      "title": "Trace orphaned background worker processes after parent deadline timeout",
+      "category": "bug-diagnosis",
+      "difficulty": "hard",
+      "weight": 1.25,
+      "summary": "Diagnose why child CLI processes continue consuming quota after the orchestrator aborts a timed-out parallel review batch.",
+      "criteria": [
+        { "id": "c1", "description": "Identifies detached grandchildren surviving single-PID SIGTERM", "weight": 0.4, "required_signals": ["process-group"] },
+        { "id": "c2", "description": "Recommends PID ledger tracking and process-group termination", "weight": 0.35, "required_signals": ["pid-ledger-cleanup"] },
+        { "id": "c3", "description": "Ensures cleanup runs in EXIT/INT/TERM traps without masking exit code", "weight": 0.25, "required_signals": ["trap-exit-preserve"] }
+      ],
+      "expected_failure_modes": [
+        "Kills only immediate shell subshell PID",
+        "Recommends broad pkill by binary name that hits unrelated sessions"
+      ],
+      "stub_signals": {
+        "single_model": { "c1": 0.5, "c2": 0.5, "c3": 0.5, "confidence": 0.69 },
+        "multi_model_consensus": { "c1": 1.0, "c2": 1.0, "c3": 0.75, "agreeing": 2, "total": 3, "confidence": 0.89 }
+      }
+    },
+    {
+      "id": "OB-12",
+      "title": "Resolve prototype pollution risk in provider spend aggregation map",
+      "category": "bug-diagnosis",
+      "difficulty": "medium",
+      "weight": 1.0,
+      "summary": "Fix crashes when a malformed telemetry row carries provider id __proto__, constructor, or toString.",
+      "criteria": [
+        { "id": "c1", "description": "Uses ES Map or Object.create(null) for dynamic key accumulation", "weight": 0.45, "required_signals": ["safe-map"] },
+        { "id": "c2", "description": "Validates provider IDs against strict allowlist regex", "weight": 0.3, "required_signals": ["id-allowlist"] },
+        { "id": "c3", "description": "Serializes with Object.fromEntries to define own properties only", "weight": 0.25, "required_signals": ["own-properties"] }
+      ],
+      "expected_failure_modes": [
+        "Checks key !== '__proto__' but forgets constructor/prototype",
+        "Mutates plain object literal before validation"
+      ],
+      "stub_signals": {
+        "single_model": { "c1": 1.0, "c2": 0.5, "c3": 0.5, "confidence": 0.78 },
+        "multi_model_consensus": { "c1": 1.0, "c2": 1.0, "c3": 1.0, "agreeing": 3, "total": 3, "confidence": 0.94 }
+      }
+    },
+    {
+      "id": "OB-13",
+      "title": "Preserve closed JSON Schema 2020-12 contract when adding optional state metadata",
+      "category": "api-contract-review",
+      "difficulty": "hard",
+      "weight": 1.25,
+      "summary": "Review a statusline collector change that adds consensus metadata against a closed additionalProperties:false schema contract.",
+      "criteria": [
+        { "id": "c1", "description": "Detects closed additionalProperties:false rejection on new keys", "weight": 0.45, "required_signals": ["closed-schema-check"] },
+        { "id": "c2", "description": "Omits optional key when underlying data is absent to keep baseline valid", "weight": 0.3, "required_signals": ["omit-when-absent"] },
+        { "id": "c3", "description": "Validates enum values and finite numeric bounds before emission", "weight": 0.25, "required_signals": ["strict-bounds"] }
+      ],
+      "expected_failure_modes": [
+        "Always emits consensus: null, failing closed-schema validators",
+        "Emits NaN or out-of-range ratios from corrupted cache files"
+      ],
+      "stub_signals": {
+        "single_model": { "c1": 0.5, "c2": 0.5, "c3": 0.5, "confidence": 0.70 },
+        "multi_model_consensus": { "c1": 1.0, "c2": 1.0, "c3": 1.0, "agreeing": 3, "total": 3, "confidence": 0.93 }
+      }
+    },
+    {
+      "id": "OB-14",
+      "title": "Review multi-provider PR gate findings contract for deterministic deduplication",
+      "category": "api-contract-review",
+      "difficulty": "medium",
+      "weight": 1.0,
+      "summary": "Evaluate a finding-grouping schema combining reports from independent review providers across file, line proximity, and category.",
+      "criteria": [
+        { "id": "c1", "description": "Normalizes file paths and line bucket keys before grouping", "weight": 0.35, "required_signals": ["canonical-key"] },
+        { "id": "c2", "description": "Counts distinct providers rather than duplicate findings from one provider", "weight": 0.4, "required_signals": ["distinct-providers"] },
+        { "id": "c3", "description": "Preserves minority dissent findings with full attribution", "weight": 0.25, "required_signals": ["minority-dissent"] }
+      ],
+      "expected_failure_modes": [
+        "Counts two findings from the same provider as multi-model confirmation",
+        "Drops minority findings silently instead of surfacing dissent"
+      ],
+      "stub_signals": {
+        "single_model": { "c1": 1.0, "c2": 0.5, "c3": 0.5, "confidence": 0.77 },
+        "multi_model_consensus": { "c1": 1.0, "c2": 1.0, "c3": 1.0, "agreeing": 3, "total": 3, "confidence": 0.94 }
+      }
+    },
+    {
+      "id": "OB-15",
+      "title": "Audit MCP tool error envelope for machine-readable retry semantics",
+      "category": "api-contract-review",
+      "difficulty": "medium",
+      "weight": 1.0,
+      "summary": "Review an MCP bridge response contract distinguishing permanent validation failures from transient provider rate-limit errors.",
+      "criteria": [
+        { "id": "c1", "description": "Separates retryable rate-limit errors from invalid-input errors", "weight": 0.4, "required_signals": ["retryable-flag"] },
+        { "id": "c2", "description": "Avoids leaking raw stack traces or environment secrets in error strings", "weight": 0.35, "required_signals": ["safe-error-text"] },
+        { "id": "c3", "description": "Includes deterministic error codes for automated callers", "weight": 0.25, "required_signals": ["stable-error-code"] }
+      ],
+      "expected_failure_modes": [
+        "Treats all non-zero exits as retryable",
+        "Includes full CLI stderr containing API credentials"
+      ],
+      "stub_signals": {
+        "single_model": { "c1": 1.0, "c2": 0.5, "c3": 1.0, "confidence": 0.80 },
+        "multi_model_consensus": { "c1": 1.0, "c2": 0.75, "c3": 0.75, "agreeing": 2, "total": 3, "confidence": 0.86 }
+      }
+    },
+    {
+      "id": "OB-16",
+      "title": "Verify deterministic benchmark rescore contract and provenance fields",
+      "category": "api-contract-review",
+      "difficulty": "medium",
+      "weight": 1.0,
+      "summary": "Design the JSON schema for benchmark outputs so any third party can independently rescore results and distinguish offline stub runs from live evaluations.",
+      "criteria": [
+        { "id": "c1", "description": "Includes explicit provenance mode and live_api_calls boolean", "weight": 0.4, "required_signals": ["honest-provenance"] },
+        { "id": "c2", "description": "Records corpus content hash (SHA-256) for reproducibility", "weight": 0.35, "required_signals": ["corpus-hash"] },
+        { "id": "c3", "description": "Stores raw per-criterion scores so aggregates can be recomputed", "weight": 0.25, "required_signals": ["raw-criterion-scores"] }
+      ],
+      "expected_failure_modes": [
+        "Stores only summary percentages without raw per-task criterion scores",
+        "Fails to clearly label stub/simulated runs as non-live"
+      ],
+      "stub_signals": {
+        "single_model": { "c1": 0.5, "c2": 0.5, "c3": 1.0, "confidence": 0.76 },
+        "multi_model_consensus": { "c1": 1.0, "c2": 1.0, "c3": 1.0, "agreeing": 3, "total": 3, "confidence": 0.95 }
+      }
+    },
+    {
+      "id": "OB-17",
+      "title": "Design cross-lab model-family diversity guard for council quorum",
+      "category": "architecture",
+      "difficulty": "hard",
+      "weight": 1.25,
+      "summary": "Architect a quorum rule preventing multiple seats from the same model family from falsely satisfying multi-model consensus.",
+      "criteria": [
+        { "id": "c1", "description": "Counts distinct model families rather than raw seat count", "weight": 0.45, "required_signals": ["distinct-families"] },
+        { "id": "c2", "description": "Separates responding families from cleanly approving families", "weight": 0.3, "required_signals": ["approving-families"] },
+        { "id": "c3", "description": "Surfaces actionable operator remediation when diversity drops below quorum", "weight": 0.25, "required_signals": ["actionable-warning"] }
+      ],
+      "expected_failure_modes": [
+        "Counts two same-vendor aliases as independent consensus",
+        "Silently downgrades quorum requirement without warning"
+      ],
+      "stub_signals": {
+        "single_model": { "c1": 0.5, "c2": 0.5, "c3": 0.5, "confidence": 0.72 },
+        "multi_model_consensus": { "c1": 1.0, "c2": 0.75, "c3": 1.0, "agreeing": 2, "total": 3, "confidence": 0.88 }
+      }
+    },
+    {
+      "id": "OB-18",
+      "title": "Design zero-network local cache architecture for terminal statuslines",
+      "category": "architecture",
+      "difficulty": "medium",
+      "weight": 1.0,
+      "summary": "Specify a sub-50ms statusline state reader that tolerates partial writes, concurrent appenders, and read-only directories.",
+      "criteria": [
+        { "id": "c1", "description": "Forbids subprocesses, network calls, and keychain queries on render path", "weight": 0.4, "required_signals": ["cache-only-read"] },
+        { "id": "c2", "description": "Uses atomic temp-file rename for checkpoints and degrades on EROFS", "weight": 0.35, "required_signals": ["atomic-erofs-safe"] },
+        { "id": "c3", "description": "Bounds max file read size and rejects FIFOs/symlinks", "weight": 0.25, "required_signals": ["bounded-nofollow"] }
+      ],
+      "expected_failure_modes": [
+        "Spawns git or provider CLI during statusline render",
+        "Throws uncaught error when state directory is read-only"
+      ],
+      "stub_signals": {
+        "single_model": { "c1": 1.0, "c2": 0.5, "c3": 0.5, "confidence": 0.79 },
+        "multi_model_consensus": { "c1": 1.0, "c2": 1.0, "c3": 1.0, "agreeing": 3, "total": 3, "confidence": 0.92 }
+      }
+    },
+    {
+      "id": "OB-19",
+      "title": "Design progressive repo-map ranking for large polyglot monorepos",
+      "category": "architecture",
+      "difficulty": "medium",
+      "weight": 1.0,
+      "summary": "Architect a zero-dependency structural symbol mapper that prioritizes focus paths and git diffs under a fixed token budget.",
+      "criteria": [
+        { "id": "c1", "description": "Ranks explicit focus and git-diff files ahead of generic files", "weight": 0.4, "required_signals": ["focus-diff-priority"] },
+        { "id": "c2", "description": "Adds directory-proximity and symbol-density tie-breaking", "weight": 0.3, "required_signals": ["proximity-density"] },
+        { "id": "c3", "description": "Guarantees deterministic output order and strict token cap", "weight": 0.3, "required_signals": ["deterministic-cap"] }
+      ],
+      "expected_failure_modes": [
+        "Fills entire token budget with alphabetically early test fixtures",
+        "Non-deterministic filesystem walk order across OSes"
+      ],
+      "stub_signals": {
+        "single_model": { "c1": 1.0, "c2": 0.5, "c3": 0.5, "confidence": 0.80 },
+        "multi_model_consensus": { "c1": 1.0, "c2": 1.0, "c3": 1.0, "agreeing": 3, "total": 3, "confidence": 0.91 }
+      }
+    },
+    {
+      "id": "OB-20",
+      "title": "Design fail-closed PR consensus gate with minority dissent preservation",
+      "category": "architecture",
+      "difficulty": "hard",
+      "weight": 1.25,
+      "summary": "Design a CI quality gate that blocks merge only on confirmed findings above severity threshold while preserving minority security dissent.",
+      "criteria": [
+        { "id": "c1", "description": "Separates Confirmed, Needs Verification, and Minority Dissent tiers", "weight": 0.35, "required_signals": ["three-tier-output"] },
+        { "id": "c2", "description": "Blocks CI exit code strictly on confirmed findings meeting severity threshold", "weight": 0.35, "required_signals": ["severity-exit-gate"] },
+        { "id": "c3", "description": "Computes consensus_score = agreement_ratio * max_confidence consistently", "weight": 0.3, "required_signals": ["formal-score"] }
+      ],
+      "expected_failure_modes": [
+        "Fails CI on unverified single-model nits, causing alert fatigue",
+        "Hides single-model critical security dissent completely"
+      ],
+      "stub_signals": {
+        "single_model": { "c1": 0.5, "c2": 0.5, "c3": 1.0, "confidence": 0.74 },
+        "multi_model_consensus": { "c1": 1.0, "c2": 1.0, "c3": 1.0, "agreeing": 3, "total": 3, "confidence": 0.95 }
+      }
+    },
+    {
+      "id": "OB-21",
+      "title": "Eliminate Bash 4+ associative arrays for macOS Bash 3.2 compatibility",
+      "category": "shell-node-portability",
+      "difficulty": "medium",
+      "weight": 1.0,
+      "summary": "Refactor a shell consensus library using declare -A and ${var,,} so it runs identically on macOS default /bin/bash 3.2 and Linux Bash 5.",
+      "criteria": [
+        { "id": "c1", "description": "Removes declare -A, mapfile/readarray, and Bash 4 case operators", "weight": 0.45, "required_signals": ["bash32-syntax"] },
+        { "id": "c2", "description": "Avoids non-POSIX bc dependency by using standard awk", "weight": 0.35, "required_signals": ["awk-math"] },
+        { "id": "c3", "description": "Validates numeric inputs safely under set -u", "weight": 0.2, "required_signals": ["nounset-safe"] }
+      ],
+      "expected_failure_modes": [
+        "Uses declare -A or ${x,,} which fails on macOS /bin/bash 3.2",
+        "Assumes bc is installed in minimal CI containers"
+      ],
+      "stub_signals": {
+        "single_model": { "c1": 0.5, "c2": 0.5, "c3": 1.0, "confidence": 0.75 },
+        "multi_model_consensus": { "c1": 1.0, "c2": 1.0, "c3": 1.0, "agreeing": 3, "total": 3, "confidence": 0.94 }
+      }
+    },
+    {
+      "id": "OB-22",
+      "title": "Ensure zero-dependency Node 20+ ESM scripts work across POSIX and Windows paths",
+      "category": "shell-node-portability",
+      "difficulty": "medium",
+      "weight": 1.0,
+      "summary": "Audit a Node.js ESM utility for path separator normalization, file URL conversion, and shell-free subprocess invocation.",
+      "criteria": [
+        { "id": "c1", "description": "Normalizes relative paths to POSIX slashes for stable JSON output", "weight": 0.35, "required_signals": ["posix-relpath"] },
+        { "id": "c2", "description": "Uses fileURLToPath(import.meta.url) instead of URL pathname slicing", "weight": 0.35, "required_signals": ["file-url-to-path"] },
+        { "id": "c3", "description": "Uses spawnSync with shell:false and argument arrays", "weight": 0.3, "required_signals": ["shell-false-argv"] }
+      ],
+      "expected_failure_modes": [
+        "Uses new URL(...).pathname which breaks Windows drive letters",
+        "Uses execSync string interpolation vulnerable to path spaces"
+      ],
+      "stub_signals": {
+        "single_model": { "c1": 1.0, "c2": 0.5, "c3": 1.0, "confidence": 0.82 },
+        "multi_model_consensus": { "c1": 1.0, "c2": 1.0, "c3": 1.0, "agreeing": 3, "total": 3, "confidence": 0.93 }
+      }
+    },
+    {
+      "id": "OB-23",
+      "title": "Harden SVG generation against XML injection in benchmark labels",
+      "category": "shell-node-portability",
+      "difficulty": "medium",
+      "weight": 1.0,
+      "summary": "Review a zero-dependency Node SVG renderer for proper XML entity escaping across titles, category names, and numeric labels.",
+      "criteria": [
+        { "id": "c1", "description": "Escapes &, <, >, \", and ' in all interpolated SVG text and attributes", "weight": 0.5, "required_signals": ["xml-entity-escape"] },
+        { "id": "c2", "description": "Clamps numeric bar coordinates and percentages to finite bounds", "weight": 0.3, "required_signals": ["finite-svg-coords"] },
+        { "id": "c3", "description": "Produces self-contained dark-mode SVG without external font URLs", "weight": 0.2, "required_signals": ["self-contained-svg"] }
+      ],
+      "expected_failure_modes": [
+        "Escapes < and > but omits & or attribute quotes",
+        "Emits NaN width attributes when score is missing"
+      ],
+      "stub_signals": {
+        "single_model": { "c1": 0.5, "c2": 1.0, "c3": 1.0, "confidence": 0.80 },
+        "multi_model_consensus": { "c1": 1.0, "c2": 1.0, "c3": 1.0, "agreeing": 3, "total": 3, "confidence": 0.94 }
+      }
+    },
+    {
+      "id": "OB-24",
+      "title": "Preserve octal arithmetic safety on zero-padded shell numeric inputs",
+      "category": "shell-node-portability",
+      "difficulty": "medium",
+      "weight": 1.0,
+      "summary": "Fix Bash arithmetic crashes when timestamps or counts like 08 or 09 are evaluated without explicit base-10 coercion.",
+      "criteria": [
+        { "id": "c1", "description": "Uses $((10#$val)) after validating digits-only input", "weight": 0.45, "required_signals": ["base10-coercion"] },
+        { "id": "c2", "description": "Rejects negative or non-numeric strings before arithmetic expansion", "weight": 0.35, "required_signals": ["digits-validation"] },
+        { "id": "c3", "description": "Works identically in Bash 3.2 and Bash 5", "weight": 0.2, "required_signals": ["bash32-compat"] }
+      ],
+      "expected_failure_modes": [
+        "Evaluates $((08)) causing value too great for base error",
+        "Passes unsanitized user string into $((...)), enabling arithmetic injection"
+      ],
+      "stub_signals": {
+        "single_model": { "c1": 0.5, "c2": 0.5, "c3": 1.0, "confidence": 0.76 },
+        "multi_model_consensus": { "c1": 1.0, "c2": 0.75, "c3": 0.75, "agreeing": 1, "total": 3, "confidence": 0.82 }
+      }
+    }
+  ]
+}

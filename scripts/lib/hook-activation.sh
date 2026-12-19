@@ -96,5 +96,17 @@ octo_hook_workflow_active() {
     case "$state_phase" in
         complete|completed|finished|done) return 1 ;;
     esac
+    local _mtime="" _now=""
+    case "${OSTYPE:-}" in
+        darwin*|*bsd*) _mtime="$(stat -f '%m' "$state_file" 2>/dev/null || true)" ;;
+        *) _mtime="$(stat -c '%Y' -- "$state_file" 2>/dev/null || true)" ;;
+    esac
+    printf -v _now '%(%s)T' -1 2>/dev/null || _now=""
+    if [[ ! "$_now" =~ ^[0-9]+$ ]]; then
+        _now="$(date +%s 2>/dev/null || true)"
+    fi
+    if [[ "$_mtime" =~ ^[0-9]+$ && "$_now" =~ ^[0-9]+$ ]]; then
+        (( _now - _mtime > 86400 )) && return 1
+    fi
     return 0
 }

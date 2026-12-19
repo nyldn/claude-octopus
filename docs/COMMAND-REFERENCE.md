@@ -1,6 +1,6 @@
 # Command and Usage Reference
 
-Complete reference for all 56 Claude Octopus slash commands, CLI tools (`octopus` + `octo-compress`), plus activation rules, provider indicators, and manual-only project-lifecycle skills.
+Complete reference for all 49 Claude Octopus slash commands, CLI tools (`octopus` + `octo-compress`), plus activation rules, provider indicators, and manual-only project-lifecycle skills.
 
 ---
 
@@ -25,12 +25,8 @@ Use `/octo:guide list` to see the registered command names in your installation.
 | `/octo:preflight` | Check provider readiness locally; live checks require an explicit request |
 | `/octo:whats-new` | Review outstanding feature choices after an upgrade and record your selections |
 | `/octo:skill-doctor` | Manually invoke fail-closed diagnostics without shadowing Claude Code's native `/doctor` |
-| `/octo:model-config` | Configure provider model selection per workflow phase |
-| `/octo:budget-mode` | Switch routing to the configured budget tier |
-| `/octo:standard-mode` | Switch routing to the configured standard tier |
-| `/octo:premium-mode` | Switch routing to the configured premium tier |
-| `/octo:km` | Toggle Knowledge Work mode |
-| `/octo:dev` | Switch to Dev Work mode |
+| `/octo:model-config` | Configure provider model selection and cost modes (`budget`, `standard`, `premium`) |
+| `/octo:km` | Toggle Knowledge Work mode (`on` / `off`, advanced tier) |
 
 ### Double Diamond Workflow
 
@@ -50,7 +46,7 @@ Use `/octo:guide list` to see the registered command names in your installation.
 | `/octo:research` | Deep research with multi-source synthesis |
 | `/octo:brainstorm` | Creative thought partner brainstorming session |
 | `/octo:council` | Persona-based multi-LLM council with budget, quorum, veto, and implementation gates |
-| `/octo:debate` | AI Debate Hub — structured debates across Claude and available external providers |
+| `/octo:debate` | AI Debate Hub — council preset for structured cross-critique debates across Claude and available external providers |
 | `/octo:prd` | Write an AI-optimized PRD with 100-point scoring |
 | `/octo:prd-score` | Score an existing PRD against the framework |
 | `/octo:spec` | NLSpec authoring from multi-AI research |
@@ -59,8 +55,8 @@ Use `/octo:guide list` to see the registered command names in your installation.
 
 | Command | Description |
 |---------|-------------|
-| `/octo:review` | Enhanced multi-LLM review for escalated code review and PR comment posting |
-| `/octo:staged-review` | Two-stage review: spec compliance then code quality |
+| `/octo:review` | Enhanced multi-LLM review for escalated code review and PR comment posting (use `--staged` for two-stage staged review) |
+| `/octo:staged-review` | Equivalent to `/octo:review --staged` — two-stage review: spec compliance then code quality |
 | `/octo:security` | Enhanced multi-LLM or adversarial security audit with OWASP coverage |
 | `/octo:debug` | Reproduce a symptom and verify the fix on the current host; optional `--peer-review` |
 | `/octo:tdd` | Observe failing and passing tests on the current host; optional `--peer-review` |
@@ -87,10 +83,9 @@ instruction; it is not an `orchestrate.sh` command-line flag.
 |---------|-------------|
 | `/octo:parallel` | Team of Teams — decompose compound tasks across independent Claude instances |
 | `/octo:factory` | Dark Factory Mode — spec-in, software-out autonomous pipeline |
-| `/octo:multi` | Force multi-provider parallel execution for any task |
+| `/octo:multi` | Council preset forcing multi-provider parallel execution for any task |
 | `/octo:loop` | Iterative execution with conditions until goals are met |
 | [`/octo:refine`](REFINEMENT.md) | Improve an artifact with Claude and Codex judges; see the guide for review-only mode and budget controls |
-| `/octo:ladder` | Alias for `/octo:refine` |
 | `/octo:quick` | Quick execution without full workflow overhead |
 
 ### Content & Docs
@@ -112,21 +107,22 @@ instruction; it is not an `orchestrate.sh` command-line flag.
 | `/octo:schedule` | Manage scheduled workflow jobs (wizard, dashboard, enable/disable) |
 | `/octo:scheduler` | Manage the scheduler daemon (start/stop/status) |
 
-### Safety
+### Safety (`guard` family)
+
+`careful`, `freeze`, and `unfreeze` are grouped under `/octo:guard` (all in the `advanced` tier).
 
 | Command | Description |
 |---------|-------------|
-| `/octo:careful` | Activate destructive command warnings for the session |
-| `/octo:freeze` | Restrict file edits to a specific directory boundary |
-| `/octo:guard` | Activate both careful mode and freeze mode together |
-| `/octo:unfreeze` | Remove freeze mode edit restriction |
+| `/octo:guard` | Activate both careful mode and freeze mode together (primary safety entry point) |
+| `/octo:careful` | Sub-control of `guard`: activate destructive command warnings for the session |
+| `/octo:freeze` | Sub-control of `guard`: restrict file edits to a specific directory boundary |
+| `/octo:unfreeze` | Sub-control of `guard`: remove freeze mode edit restriction |
 
 ### Session & Insights
 
 | Command | Description |
 |---------|-------------|
-| `/octo:costs` | Show the cost-focused compatibility view of recorded usage |
-| `/octo:usage` | Report recorded provider, skill, and MCP usage with estimated costs |
+| `/octo:usage` | Report recorded provider, skill, and MCP usage with estimated costs (pass `--view costs` for cost focus) |
 | `/octo:retro` | Generate engineering retrospectives from git history with trends |
 | `/octo:history` | Query past workflow results — filter by workflow type, date, or provider |
 | `/octo:resume` | Resume a previous agent by ID — continue an interrupted task |
@@ -139,11 +135,19 @@ Ask the Status skill for progress in the current checkout. It reads the project
 dashboard when available and falls back to the saved workflow, phase, and
 blockers when project persistence is disabled.
 
-### Legacy aliases
+### Retired commands (removed in v12.0.0)
 
-| Command | Description |
-|---------|-------------|
-| `/octo:octo` | [Legacy] Redirects to `/octo:auto` |
+Seven deprecated alias commands passed their `v11.36.0` removal window and were removed in `v12.0.0` (recorded under `removed_in_v12` in `config/command-compatibility.json`):
+
+| Retired command | Replacement |
+|-----------------|-------------|
+| `budget-mode` | `/octo:model-config cost-mode budget` |
+| `standard-mode` | `/octo:model-config cost-mode standard` |
+| `premium-mode` | `/octo:model-config cost-mode premium` |
+| `costs` | `/octo:usage --view costs` |
+| `dev` | `/octo:km off` |
+| `ladder` | `/octo:refine` |
+| `octo` | `/octo:auto` |
 
 ### CLI Tools (v9.19.0+)
 
@@ -197,10 +201,16 @@ Two configuration files organize commands and skills into tiers. Every registere
 
 | Tier | Count | Meaning |
 |------|-------|---------|
-| Core | 12 | Main workflows such as `/octo:auto`, `/octo:review`, and `/octo:setup` |
-| Supported | 19 | Maintained task commands such as `/octo:debate` and `/octo:prd` |
-| Advanced | 18 | Power-user and session controls such as `/octo:loop` and `/octo:careful` |
-| Deprecated | 7 | Still run, show a replacement notice, and are scheduled for removal in `v11.36.0` |
+| Core | 10 | Flagship primary workflows: `/octo:setup`, `/octo:auto`, `/octo:review`, `/octo:council`, `/octo:research`, `/octo:embrace`, `/octo:plan`, `/octo:security`, `/octo:model-config`, and `/octo:usage` |
+| Supported | 19 | Maintained coding & workflow commands such as `/octo:debate` (council preset), `/octo:debug`, `/octo:tdd`, `/octo:refine`, and `/octo:prd` |
+| Advanced | 20 | Power-user, safety (`guard` family: `careful`, `freeze`, `unfreeze`), presets (`multi`, `staged-review`), and non-coding side quests (`deck`, `docs`, `km`, `extract`, `pipeline`) — all remain functional for existing users |
+| Deprecated | 0 | All 7 v10/v11.34 aliases were retired in `v12.0.0` (see `removed_in_v12`) |
+
+**Command presets & groupings:**
+- `debate` and `multi` are council presets — use `/octo:council` as the primary multi-model panel command.
+- `staged-review` is equivalent to `review --staged` — use `/octo:review` as the primary code-review command.
+- `careful`, `freeze`, and `unfreeze` are grouped under `/octo:guard`.
+- Non-coding side quests (`deck`, `docs`, `km`, `extract`, `pipeline`) are demoted to `tiers.advanced` so the primary picker stays focused on software engineering.
 
 **Skill tiers** (`config/skill-tiers.json`, schema 1):
 
@@ -261,8 +271,8 @@ an `auto_router_mode` value already present in
 
 **Alias and fuzzy matching:**
 - Setup aliases such as `/octo:configure`, `/octo:config`, `/octo:init`, `/octo:install`, `/octo:settings`, and `/octo:wizard` resolve to `/octo:setup`.
-- Common shortcut aliases resolve before routing: `/octo:cost` -> `/octo:costs` and `/octo:optimize` -> `/octo:auto`.
-- `/octo:usage` is a separate registered command for the full recorded-usage report. `/octo:costs` provides its cost-focused compatibility view.
+- Common shortcut aliases resolve before routing: `/octo:cost` -> `/octo:usage` and `/octo:optimize` -> `/octo:auto`.
+- `/octo:usage` provides the full recorded-usage report and supports `--view costs` for the cost-focused view.
 - Mistyped explicit `/octo:*` commands return close matches and write the event to `~/.claude-octopus/alias-log.tsv`.
 
 Additional compatibility spellings resolve as follows. Use the registered target
@@ -272,7 +282,7 @@ name when choosing a command from the installed guide.
 |---|---|
 | `configure`, `config`, `init`, `install`, `settings`, `wizard`, `octopus-configure`, `sys-setup` | `/octo:setup` |
 | `ex`, `extr` | `/octo:extract` |
-| `cost` | `/octo:costs` |
+| `cost` | `/octo:usage` |
 | `optimize`, `optimise`, `router`, `smart` | `/octo:auto` |
 | `co-research`, `co-discover` | `/octo:discover` |
 
@@ -450,12 +460,10 @@ Configure which AI models are used across Claude Octopus workflows.
 /octo:model-config allow claude agy --session  # Use only Claude + Antigravity in this session
 /octo:model-config clear-allowlist --session # Restore default provider availability
 /octo:model-config cost-mode budget         # Use cheaper models
+/octo:model-config cost-mode standard       # Select the configured standard tier
 /octo:model-config cost-mode premium        # Use best models
 /octo:model-config tier premium claude claude-fable-5-1  # Bounded Fable judgment escalation
 /octo:model-config tier premium codex gpt-6-astra        # Bounded Astra judgment escalation
-/octo:budget-mode                            # One-step persistent budget toggle
-/octo:standard-mode                          # Select the configured standard tier
-/octo:premium-mode                           # One-step persistent premium toggle
 /octo:model-config trace                    # Debug model resolution
 /octo:model-config reset                    # Reset to defaults
 ```
@@ -505,19 +513,6 @@ Toggle between Dev Work mode and Knowledge Work mode.
 |------|-------|----------|
 | Dev Work (default) | Code, tests, debugging | Software development |
 | Knowledge Work | Research, strategy, UX | Consulting, research, product work |
-
----
-
-### `/octo:dev`
-
-Shortcut to switch to Dev Work mode.
-
-**Usage:**
-```
-/octo:dev
-```
-
-Equivalent to `/octo:km off`.
 
 ---
 
@@ -773,7 +768,7 @@ Creative thought partner brainstorming session — Solo or Multi-AI Team mode.
 
 ### `/octo:debate`
 
-AI Debate Hub — structured debates between Claude and available external providers such as Codex, Antigravity, OpenCode, and OpenRouter.
+Council preset (`AI Debate Hub`) — structured debates between Claude and available external providers such as Codex, Antigravity, OpenCode, and OpenRouter. For general multi-model panels with personas, budget caps, and veto gates, prefer `/octo:council`.
 
 **Usage:**
 ```
@@ -952,7 +947,7 @@ Enhanced multi-LLM review with comprehensive quality assessment and PR comment p
 
 ### `/octo:staged-review`
 
-Two-stage review pipeline: spec compliance then code quality.
+Equivalent to `review --staged`: two-stage review pipeline validating spec compliance first, then code quality. Use `/octo:review` as the flagship review entry point.
 
 **Usage:**
 ```
@@ -1151,8 +1146,12 @@ has changed. The initial Embrace prompt includes the complete saved
 specification and the full visible scenario split. Before implementation,
 Factory checks that both saved splits match what the splitter produced. It
 stops if either split is missing or changed, or if the visible split exceeds
-8,000 characters. Factory retries after a `FAIL`
+8,000 characters. Repeated generated cases stop the run before implementation.
+Factory keeps the original scenarios in `scenarios-all.md` so you can inspect
+them and rerun with distinct cases. Factory retries after a `FAIL`
 verdict on the weighted satisfaction score, within the configured retry limit.
+The retry limit is a non-negative decimal integer. Factory rejects values above
+`9007199254740991` before scoring so the saved limit and the retry loop agree.
 The retry passes the complete specification and an excerpt from the holdout
 results into Embrace. For both runs, the YAML runtime builds implementation
 requests from up to 8,000 bytes of the preceding Define output. Octopus checks
@@ -1165,14 +1164,16 @@ the original split before and after each evaluation, including after
 remediation. Use `### Scenario N: title` at the start of a line to name each
 held-out scenario once. When a reply names a scenario, its verdict must
 precede the next heading at the same or higher level, including underlined
-headings. Fenced examples do not contribute scores or verdicts. A
+headings at the document level. Fenced examples do not contribute scores or verdicts. A
 single-scenario holdout can return one verdict or a score from 0 to 1
 without naming the scenario. Duplicate or unexpected IDs stop scoring.
 If the dispatcher caps an evaluator reply, Factory discards it and tries the
 next evaluator. If all evaluators fail, Factory publishes no new holdout
-result or score.
+result or score. A mismatch in the saved holdout stops the run before
+fallback or publication.
 Factory averages validated verdicts before weighting the holdout score. Any
 evaluator summary must agree with that average within the rounding tolerance.
+Final scoring preserves the validated holdout value, including zero.
 
 Factory rejects saved specifications that contain NUL bytes before contacting
 a provider. The maturity check uses the saved specification from the current
@@ -1206,9 +1207,14 @@ archived, Factory stops before dispatching a retry and preserves the previous
 attempt's score.
 
 Factory checks the saved scorecard against the current run's target, holdout
-score, composite score, and verdict. It requires a valid scorecard and the
-current session record before writing the final report. If the report was saved
-and recording completion fails, the report stays in the run folder.
+score, composite score, and verdict. The weighted breakdown must also agree
+with the composite score. Before writing the final report, Factory requires
+a valid scorecard and the current session record. If recording completion
+fails after the report is saved, the report stays in the run folder.
+
+The final report also requires the saved holdout scenarios to match the
+scenarios used for evaluation. A missing or changed file leaves the run
+incomplete and its existing evidence available for inspection.
 
 **Cost:** ~20–30 agent calls (~$0.50–2.00). Requires confirmation before starting.
 
@@ -1218,7 +1224,7 @@ and recording completion fails, the report stays in the run folder.
 
 ### `/octo:multi`
 
-Force multi-provider parallel execution for any task — manual override mode.
+Council preset that forces multi-provider parallel execution for any task (manual override mode). Prefer `/octo:council` for structured multi-model panels.
 
 **Usage:**
 ```
@@ -1503,20 +1509,9 @@ Manage the Claude Octopus scheduled workflow runner daemon.
 
 ---
 
-### `/octo:octo`
+## Safety (`guard` family)
 
-[Legacy] Redirects to `/octo:auto`. Kept for backward compatibility.
-
-**Usage:**
-```
-/octo:octo research OAuth patterns
-```
-
-**Behavior:** Shows a notice that the command has been renamed, then routes to `/octo:auto`.
-
----
-
-## Safety
+`/octo:careful`, `/octo:freeze`, and `/octo:unfreeze` are grouped under `/octo:guard`.
 
 ### `/octo:careful`
 
@@ -1612,25 +1607,27 @@ When you invoke any `/octo:` command, the session is automatically titled "Octop
 
 ---
 
-### `/octo:costs`
+### `/octo:usage`
 
-Show a cost-focused compatibility view of recorded Octopus usage.
+Show recorded provider, skill, and MCP usage with estimated costs. Pass `--view costs` for the cost-focused view (replaces the retired `costs` command).
 
 **Usage:**
 ```
-/octo:costs
-/octo:costs --format json
+/octo:usage
+/octo:usage --view costs
+/octo:usage --view costs --format json
 ```
 
 **What it shows:**
 - Per-provider token usage and estimated cost
-- Per-workflow cost breakdown
+- Per-skill and per-MCP-server attribution
+- Per-workflow cost breakdown (`--view costs`)
 - Totals across the selected workspace's recorded usage
 
 The helper reads `usage/*.jsonl` and saved `results/**/summary.json` artifacts
 under `~/.claude-octopus`, or the workspace selected by `OCTOPUS_WORKSPACE`.
 Costs are usage-based estimates, not verified billing or a forecast for a
-proposed run. `/octo:usage` shows the full usage view, including MCP attribution.
+proposed run.
 
 ---
 

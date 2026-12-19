@@ -1,6 +1,8 @@
 ---
 name: skill-decision-support
 description: "Present options with trade-offs for informed decision-making — use when choosing between approaches"
+metadata:
+  short-description: "Compare options and their trade-offs before choosing"
 disable-model-invocation: true
 ---
 

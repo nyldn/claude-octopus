@@ -1,6 +1,8 @@
 ---
 name: skill-authoring
 description: "Principles for writing skills that behave the same way every run — use when adding, editing, or reviewing a skill in this plugin"
+metadata:
+  short-description: "Write skills with clear instructions and verification steps"
 disable-model-invocation: true
 ---
 

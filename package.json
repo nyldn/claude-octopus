@@ -1,8 +1,12 @@
 {
-  "name": "@anthropic-plugins/claude-octopus",
-  "version": "11.36.0",
+  "name": "@nyldn/octopus",
+  "version": "12.0.0",
   "description": "Claude Octopus - Multi-AI orchestration plugin for Claude Code. Three brains, one workflow.",
   "main": "scripts/orchestrate.sh",
+  "bin": {
+    "octopus": "./bin/octopus.mjs",
+    "octo": "./bin/octopus.mjs"
+  },
   "scripts": {
     "test": "make test",
     "test:node": "node tests/helpers/run-node-tests.mjs",
@@ -30,7 +34,10 @@
     "commands/",
     "agents/",
     "assets/",
+    "benchmarks/",
     "bin/",
+    "i18n/",
+    "runtime/",
     "hooks/",
     "skills/",
     "codex-skills/",
@@ -85,7 +92,7 @@
   "author": "nyldn",
   "license": "MIT",
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
   },
   "publishConfig": {
     "access": "public",

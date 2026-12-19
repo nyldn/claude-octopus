@@ -101,7 +101,7 @@ test_backends_defaults_to_claude_mem() {
     out=$(env -i "PATH=${PATH}" "OCTOPUS_MEMORY_BACKEND=auto" "CLAUDE_SETTINGS_FILE=/dev/null" \
           "HOME=${TEST_TMP_DIR}/empty-home" \
           bash -c "source '$MEM'; memory_backends")
-    if [[ "$(printf '%s' "$out" | head -1)" == "claude-mem" ]]; then
+    if [[ "${out%%$'\n'*}" == "claude-mem" ]]; then
         test_pass
     else
         test_fail "auto-detect should default to claude-mem when no MCP registered (got: $out)"
@@ -293,9 +293,9 @@ test_backends_detects_deja_plugin() {
 JSON
     # shellcheck disable=SC1090
     out=$(OCTOPUS_MEMORY_BACKEND=auto CLAUDE_SETTINGS_FILE="$tmp_settings" DEJA_BIN="$stub" \
-          HOME="${TEST_TMP_DIR}/empty-home" bash -c "source '$MEM'; memory_backends" | head -1)
+          HOME="${TEST_TMP_DIR}/empty-home" bash -c "source '$MEM'; memory_backends")
     rm -f "$tmp_settings"
-    [[ "$out" == "deja" ]] \
+    [[ "${out%%$'\n'*}" == "deja" ]] \
         && test_pass \
         || test_fail "expected deja first, got: $out"
 }
@@ -309,9 +309,9 @@ test_backends_skips_deja_without_cli() {
 JSON
     # shellcheck disable=SC1090
     out=$(OCTOPUS_MEMORY_BACKEND=auto CLAUDE_SETTINGS_FILE="$tmp_settings" DEJA_BIN="this-binary-does-not-exist" \
-          HOME="${TEST_TMP_DIR}/empty-home" bash -c "source '$MEM'; memory_backends" | head -1)
+          HOME="${TEST_TMP_DIR}/empty-home" bash -c "source '$MEM'; memory_backends")
     rm -f "$tmp_settings"
-    [[ "$out" == "claude-mem" ]] \
+    [[ "${out%%$'\n'*}" == "claude-mem" ]] \
         && test_pass \
         || test_fail "expected claude-mem first, got: $out"
 }

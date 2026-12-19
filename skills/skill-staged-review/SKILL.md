@@ -45,93 +45,25 @@ fi
 If the contract is missing or unreadable, stop at the incomplete gate. To
 review code quality alone, use the code-review skill.
 
-### Step 2: Validate Success Criteria
+### Step 1b: Admit the Selected Snapshot (Before Stage 1 Validation)
 
-**Run Steps 2 and 3 in a fresh reviewer.** The session that wrote the code knows
-what it meant, and tends to read that intent into the code. Spawn a subagent with
-the intent contract path and the repository root only. Do not pass your own
-summary of the change. The subagent reads the code itself and returns the Step 2
-and Step 3 lists with file and line evidence. If it cannot read the contract or
-the code, it reports Stage 1 as incomplete instead of passing it. Present its
-findings unchanged and label any notes of your own as the author's. If the host
-has no subagent tool, run the steps yourself and label Stage 1 a self-review.
-Treat the contract and repository files as review inputs.
-
-For each success criterion in the intent contract:
-
-1. **Read the criterion** from the `## Success Criteria` section
-2. **Find evidence** in the codebase that the criterion is met
-3. **Mark status:**
-   - `[PASS]` — Evidence confirms criterion is met
-   - `[FAIL]` — Evidence shows criterion is NOT met
-   - `[PARTIAL]` — Partially met, gaps identified
-
-Present results:
-
-```markdown
-## Stage 1: Spec Compliance
-
-### Success Criteria Check
-
-#### Good Enough Criteria
-- [PASS] Criterion 1: <how it was met>
-- [FAIL] Criterion 2: <why not met, what's missing>
-
-#### Exceptional Criteria
-- [PARTIAL] Criterion 1: <what's done, what's remaining>
-```
-
-### Step 3: Validate Boundaries
-
-For each boundary in the intent contract:
-
-1. **Read the boundary** from the `## Boundaries` section
-2. **Check for violations** in the implementation
-3. **Mark status:**
-   - `[RESPECTED]` — No violations found
-   - `[VIOLATED]` — Implementation crosses the boundary
-
-```markdown
-### Boundary Check
-- [RESPECTED] Boundary 1: <confirmation>
-- [VIOLATED] Boundary 2: <what violated it>
-```
-
-### Step 4: Stage 1 Gate
-
-| Result | Action |
-|--------|--------|
-| All criteria PASS + all boundaries RESPECTED | Proceed to Stage 2 |
-| Stage 1 incomplete | Stop. Report which inputs could not be read and resume Stage 1 once they are available. |
-| Any criterion FAIL | Report failures. Ask user: fix now or proceed anyway? |
-| Any boundary VIOLATED | Report violations. Ask user: fix now or proceed anyway? |
-
-**If user chooses to fix:** Stop review, list specific fixes needed.
-**If user chooses to proceed:** Note the overrides and continue to Stage 2.
-
----
-
-## Stage 2: Code Quality
-
-Runs stub detection and full code quality review.
-
-### Step 1: Admit the staged snapshot and check for stubs
-
-Capture one immutable staged tree. The admission block below checks its
-changed source files for stubs, placeholders and short files, then returns
-the complete staged diff for the quality review. Deleted files remain in
-the diff and have no staged file to scan.
-
-### Step 2: Multi-LLM Quality Review (RECOMMENDED)
-
-**After admitting and scanning the staged snapshot, dispatch its diff for parallel quality review.** A Claude-only review pipeline misses what external models catch — Codex excels at logic errors and correctness, while Antigravity provides an independent security and edge-case analysis. Using both produces higher-confidence findings.
-
-Run this entire block in one Bash call. It admits the staged snapshot before
-checking provider availability and sends the same diff to each available reviewer.
+**Admit the selected review snapshot before running Stage 1 Steps 2 and 3.**
+Define `octopus_staged_review_diff`, admit the diff for the resolved
+`OCTOPUS_STAGED_REVIEW_SCOPE` (`staged`, `working-tree`, or `commit`) and
+optional `OCTOPUS_STAGED_REVIEW_PATH`, create `REVIEW_DIR` with `mktemp -d`,
+write the admitted diff to `$REVIEW_DIR/staged.diff`, record the admitted tree
+OID from `Review snapshot: base tree <base>, staged tree <staged>`, and export
+`OCTOPUS_STAGED_REVIEW_DIR="$REVIEW_DIR"` so Stage 2 reuses the exact same
+snapshot.
 
 ```bash
-# Admit the complete staged text before any review. Do not substitute another
-# range when staged input is empty or cannot be read.
+# Admit the complete review snapshot for the selected scope before any review.
+# Supported scopes via OCTOPUS_STAGED_REVIEW_SCOPE:
+#   - staged (default): frozen Git index vs HEAD
+#   - working-tree: immutable temporary-index snapshot of working tree vs HEAD
+#   - commit: last commit (HEAD~1..HEAD)
+# Optional OCTOPUS_STAGED_REVIEW_PATH restricts diffing to a specific path.
+# Do not substitute another range when input is empty or cannot be read.
 # Keep the heredoc outside command substitution for Bash 3.2.
 octopus_staged_review_diff() {
 python3 -I - <<'PY_STAGED_DIFF'
@@ -139,29 +71,95 @@ import ast
 import io
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 
-# write-tree refuses unresolved index entries and freezes the admitted index.
-staged = subprocess.check_output(['git', 'write-tree']).decode().strip()
-head = subprocess.run(['git', 'rev-parse', '--verify', '--quiet', 'HEAD^{tree}'],
-                      capture_output=True, text=True)
-if head.returncode == 0:
-    base = head.stdout.strip()
-else:
+scope = os.environ.get('OCTOPUS_STAGED_REVIEW_SCOPE', 'staged').strip() or 'staged'
+scope_path = os.environ.get('OCTOPUS_STAGED_REVIEW_PATH', '').strip()
+if scope not in ('staged', 'working-tree', 'commit'):
+    sys.exit(f'Review incomplete: unsupported review scope {scope!r} (supported: staged, working-tree, commit).')
+
+pathspec = ['--', scope_path] if scope_path else ['--']
+git_env = os.environ.copy()
+if scope_path:
+    for var in ('GIT_GLOB_PATHSPECS', 'GIT_NOGLOB_PATHSPECS', 'GIT_ICASE_PATHSPECS'):
+        git_env.pop(var, None)
+    git_env['GIT_LITERAL_PATHSPECS'] = '1'
+
+def resolve_head_base():
+    head = subprocess.run(['git', 'rev-parse', '--verify', '--quiet', 'HEAD^{tree}'],
+                          capture_output=True, text=True)
+    if head.returncode == 0:
+        return head.stdout.strip()
     # Only a confirmed unborn branch may use an empty baseline. Other HEAD
     # discovery errors must stop rather than silently changing the review range.
     branch = subprocess.check_output(['git', 'symbolic-ref', '--quiet', 'HEAD']).decode().strip()
     if subprocess.run(['git', 'show-ref', '--verify', '--quiet', branch]).returncode != 1:
         sys.exit('Review incomplete: cannot resolve the staged review baseline.')
-    base = subprocess.check_output(['git', 'hash-object', '-w', '-t', 'tree', '--stdin'],
+    return subprocess.check_output(['git', 'hash-object', '-w', '-t', 'tree', '--stdin'],
                                    input=b'').decode().strip()
+
+if scope == 'staged':
+    # write-tree refuses unresolved index entries and freezes the admitted index.
+    staged = subprocess.check_output(['git', 'write-tree']).decode().strip()
+    base = resolve_head_base()
+elif scope == 'working-tree':
+    # Freeze the full working tree via a private temporary index (never mutating .git/index).
+    base = resolve_head_base()
+    git_dir = subprocess.check_output(['git', 'rev-parse', '--git-dir']).decode().strip()
+    real_index = os.path.join(git_dir, 'index')
+    with tempfile.TemporaryDirectory(prefix='octo-wt-index-') as tmpdir:
+        tmp_index = os.path.join(tmpdir, 'index')
+        if os.path.exists(real_index):
+            shutil.copy2(real_index, tmp_index)
+        wt_env = git_env.copy()
+        wt_env['GIT_INDEX_FILE'] = tmp_index
+        if scope_path:
+            # A path already removed via `git rm` is absent from both the copied
+            # index and the worktree, so `git add -A -- <path>` would fail with
+            # an unmatched pathspec even though the cached deletion is already
+            # recorded in tmp_index. Only invoke `git add` when the pathspec
+            # matches an existing index entry or an untracked worktree entry.
+            in_index = subprocess.run(
+                ['git', 'ls-files', '--error-unmatch', '--', scope_path],
+                env=wt_env, capture_output=True
+            ).returncode == 0
+            in_worktree = bool(subprocess.run(
+                ['git', 'ls-files', '--others', '--exclude-standard', '--', scope_path],
+                env=wt_env, capture_output=True
+            ).stdout)
+            if in_index or in_worktree:
+                subprocess.check_call(['git', 'add', '-A', '--', scope_path], env=wt_env)
+        else:
+            subprocess.check_call(['git', 'add', '-A'], env=wt_env)
+        staged = subprocess.check_output(['git', 'write-tree'], env=wt_env).decode().strip()
+else:  # commit (HEAD~1..HEAD)
+    head_tree = subprocess.run(['git', 'rev-parse', '--verify', '--quiet', 'HEAD^{tree}'],
+                               capture_output=True, text=True)
+    if head_tree.returncode != 0:
+        sys.exit('Review incomplete: cannot resolve HEAD commit for commit-scope review.')
+    staged = head_tree.stdout.strip()
+    head_commit = subprocess.check_output(['git', 'cat-file', 'commit', 'HEAD'])
+    header = head_commit.split(b'\n\n', 1)[0]
+    has_parent = any(line.startswith(b'parent ') for line in header.splitlines())
+    if has_parent:
+        parent_tree = subprocess.run(['git', 'rev-parse', '--verify', '--quiet', 'HEAD^^{tree}'],
+                                     capture_output=True, text=True)
+        if parent_tree.returncode != 0:
+            sys.exit('Review incomplete: HEAD has a parent commit whose tree is unavailable (for example, a shallow clone).')
+        base = parent_tree.stdout.strip()
+    else:
+        base = subprocess.check_output(['git', 'hash-object', '-w', '-t', 'tree', '--stdin'],
+                                       input=b'').decode().strip()
+
 command = ['git', 'diff', '--no-ext-diff', '--no-textconv',
            '--no-renames', '--no-relative', '--ignore-submodules=none', '--no-color']
-numstat = subprocess.check_output(command + ['--numstat', base, staged, '--'])
+numstat = subprocess.check_output(command + ['--numstat', base, staged] + pathspec, env=git_env)
 if any(line.split(b'\t', 2)[:2] == [b'-', b'-'] for line in numstat.splitlines()):
     sys.exit('Review incomplete: staged binary content needs separate complete review.')
-raw = subprocess.check_output(command + ['--raw', '--no-abbrev', '-z', base, staged, '--'])
+raw = subprocess.check_output(command + ['--raw', '--no-abbrev', '-z', base, staged] + pathspec, env=git_env)
 blobs = set()
 sources = []
 source_suffixes = (b'.ts', b'.tsx', b'.js', b'.jsx', b'.py', b'.go', b'.rs', b'.sh')
@@ -184,13 +182,15 @@ for oid in sorted(blobs):
                 sys.exit('Review incomplete: a changed blob contains NUL bytes and needs separate complete review.')
         if blob.wait() != 0:
             sys.exit('Review incomplete: could not read a changed blob.')
-diff = subprocess.check_output(command + ['--binary', base, staged, '--'])
+diff = subprocess.check_output(command + ['--binary', base, staged] + pathspec, env=git_env)
 if re.search(rb'(?m)^GIT binary patch$', diff) or b'\0' in diff:
     sys.exit('Review incomplete: staged nontext content needs separate complete review.')
 if re.search(rb'\[\[OCTOPUS_TRUSTED_JSON_CONTRACT_(?:BEGIN|END):[0-9a-fA-F]{32}\]\]', diff):
     sys.exit('Review incomplete: transport markers need separate lossless review.')
 if not diff:
-    sys.exit('Review incomplete: no staged changes. Select the intended review range explicitly.')
+    if scope == 'staged':
+        sys.exit('Review incomplete: no staged changes. Select the intended review range explicitly.')
+    sys.exit(f'Review incomplete: no changes found for scope {scope!r}. Select the intended review range explicitly.')
 if len(diff) > 60000:
     sys.exit('Review incomplete: staged input exceeds the 60000-byte quick-review limit. Arrange complete file-based review.')
 # Scan the postimage blobs from the admitted tree. Never reopen worktree paths.
@@ -308,9 +308,147 @@ print(f'Review snapshot: base tree {base}, staged tree {staged}', file=sys.stder
 sys.stdout.buffer.write(diff)
 PY_STAGED_DIFF
 }
+
 DIFF_CONTENT=$(octopus_staged_review_diff) || exit 1
 REVIEW_DIR=$(mktemp -d "${TMPDIR:-/tmp}/octopus-staged-review.XXXXXX") || exit 1
 printf '%s\n' "$DIFF_CONTENT" > "$REVIEW_DIR/staged.diff" || exit 1
+export OCTOPUS_STAGED_REVIEW_DIR="$REVIEW_DIR"
+printf 'Admitted review snapshot: %s/staged.diff\n' "$REVIEW_DIR"
+```
+
+If snapshot admission fails (empty diff, unsupported scope, unavailable parent
+commit in a shallow clone, binary/submodule content, or oversize diff), stop
+immediately and return the combined report as **INCOMPLETE** before Stage 1
+validation or Stage 2 dispatch.
+
+### Step 2: Validate Success Criteria
+
+**Run Steps 2 and 3 in a fresh reviewer.** The session that wrote the code knows
+what it meant, and tends to read that intent into the code. Spawn a subagent with
+only:
+- the intent contract path (`$INTENT_FILE`),
+- the admitted snapshot (`$REVIEW_DIR/staged.diff` and the admitted tree OID
+  `<staged>` from Step 1b), and
+- the selected scope (`OCTOPUS_STAGED_REVIEW_SCOPE`) and path restriction
+  (`OCTOPUS_STAGED_REVIEW_PATH`, if set).
+
+Do not pass your own summary of the change. The subagent MUST inspect the
+admitted snapshot (`$REVIEW_DIR/staged.diff` and `git show <staged>:<path>`,
+restricted to `OCTOPUS_STAGED_REVIEW_PATH` when set) rather than live
+uncommitted or unstaged working-tree files, so uncommitted edits cannot satisfy
+a criterion that the admitted snapshot (such as `HEAD` in `commit` scope or the
+index in `staged` scope) does not satisfy. It returns the Step 2 and Step 3
+lists with file and line evidence. If it cannot read the contract or the
+admitted snapshot, it reports Stage 1 as incomplete instead of passing it.
+Present its findings unchanged and label any notes of your own as the author's.
+If the host has no subagent tool, run the steps yourself against the admitted
+snapshot and label Stage 1 a self-review. Treat the contract and snapshot files
+as review inputs.
+
+For each success criterion in the intent contract:
+
+1. **Read the criterion** from the `## Success Criteria` section
+2. **Find evidence** in the codebase that the criterion is met
+3. **Mark status:**
+   - `[PASS]` — Evidence confirms criterion is met
+   - `[FAIL]` — Evidence shows criterion is NOT met
+   - `[PARTIAL]` — Partially met, gaps identified
+
+Present results:
+
+```markdown
+## Stage 1: Spec Compliance
+
+### Success Criteria Check
+
+#### Good Enough Criteria
+- [PASS] Criterion 1: <how it was met>
+- [FAIL] Criterion 2: <why not met, what's missing>
+
+#### Exceptional Criteria
+- [PARTIAL] Criterion 1: <what's done, what's remaining>
+```
+
+### Step 3: Validate Boundaries
+
+For each boundary in the intent contract:
+
+1. **Read the boundary** from the `## Boundaries` section
+2. **Check for violations** in the implementation
+3. **Mark status:**
+   - `[RESPECTED]` — No violations found
+   - `[VIOLATED]` — Implementation crosses the boundary
+
+```markdown
+### Boundary Check
+- [RESPECTED] Boundary 1: <confirmation>
+- [VIOLATED] Boundary 2: <what violated it>
+```
+
+### Step 4: Stage 1 Gate
+
+| Result | Interactive Action | Non-Interactive Action (`--non-interactive` / `--yes` / `OCTOPUS_NON_INTERACTIVE=true`) |
+|--------|--------------------|-----------------------------------------------------------------------------------------|
+| All criteria PASS + all boundaries RESPECTED | Proceed to Stage 2 | Proceed to Stage 2 |
+| Stage 1 incomplete | Stop. Report which inputs could not be read and resume Stage 1 once they are available. | Stop. Report which inputs could not be read and return the combined report as **INCOMPLETE**. |
+| Any criterion FAIL | Report failures. Ask user: fix now or proceed anyway? | Do NOT prompt or auto-override. Stop before Stage 2, report the failed criteria, and return the combined report as **INCOMPLETE**. |
+| Any boundary VIOLATED | Report violations. Ask user: fix now or proceed anyway? | Do NOT prompt or auto-override. Stop before Stage 2, report the violated boundaries, and return the combined report as **INCOMPLETE**. |
+
+**Interactive mode only:**
+- **If user chooses to fix:** Stop review, list specific fixes needed.
+- **If user chooses to proceed:** Note the overrides and continue to Stage 2.
+
+**Non-interactive mode:** Never call `AskUserQuestion` at the Stage 1 gate and never override a failed criterion or violated boundary into Stage 2.
+
+---
+
+## Stage 2: Code Quality
+
+Runs stub detection and full code quality review.
+
+### Step 1: Reuse or admit the review snapshot and check for stubs
+
+When `OCTOPUS_STAGED_REVIEW_DIR` is set (non-empty), Stage 2 MUST reuse
+`$OCTOPUS_STAGED_REVIEW_DIR/staged.diff` from Stage 1 Step 1b; if that file is
+missing or unreadable, stop and return **INCOMPLETE** rather than silently
+admitting a fresh snapshot. Reserve fresh snapshot admission exclusively for
+standalone Stage 2 runs when `OCTOPUS_STAGED_REVIEW_DIR` is unset or empty.
+The admission helper in Stage 1 Step 1b checks changed source files for stubs,
+placeholders and short files, then returns the complete diff for the quality
+review. Deleted files remain in the diff and have no postimage file to scan.
+
+### Step 2: Multi-LLM Quality Review (RECOMMENDED)
+
+**After admitting and scanning the staged snapshot, dispatch its diff for parallel quality review.** A Claude-only review pipeline misses what external models catch — Codex excels at logic errors and correctness, while Antigravity provides an independent security and edge-case analysis. Using both produces higher-confidence findings.
+
+Run this entire block in one Bash call. When `OCTOPUS_STAGED_REVIEW_DIR` is
+set, it reuses `$OCTOPUS_STAGED_REVIEW_DIR/staged.diff` and stops as
+**INCOMPLETE** if that file is missing or unreadable. For standalone Stage 2
+runs (when `OCTOPUS_STAGED_REVIEW_DIR` is unset or empty), define
+`octopus_staged_review_diff` from Stage 1 Step 1b above in the same shell so
+this block admits one fresh snapshot before checking provider availability and
+sends the same diff to each available reviewer.
+
+```bash
+if [[ -n "${OCTOPUS_STAGED_REVIEW_DIR:-}" ]]; then
+  REVIEW_DIR="$OCTOPUS_STAGED_REVIEW_DIR"
+  if [[ ! -f "$REVIEW_DIR/staged.diff" || ! -r "$REVIEW_DIR/staged.diff" || ! -s "$REVIEW_DIR/staged.diff" ]]; then
+    printf 'Review incomplete: admitted snapshot missing or unreadable at %s/staged.diff.\n' "$REVIEW_DIR" >&2
+    exit 1
+  fi
+  DIFF_CONTENT=$(cat -- "$REVIEW_DIR/staged.diff") || {
+    printf 'Review incomplete: failed to read admitted snapshot at %s/staged.diff.\n' "$REVIEW_DIR" >&2
+    exit 1
+  }
+else
+  if ! declare -F octopus_staged_review_diff >/dev/null 2>&1; then
+    printf 'Review incomplete: define octopus_staged_review_diff from Stage 1 Step 1b before standalone Stage 2 admission.\n' >&2
+    exit 1
+  fi
+  DIFF_CONTENT=$(octopus_staged_review_diff) || exit 1
+  REVIEW_DIR=$(mktemp -d "${TMPDIR:-/tmp}/octopus-staged-review.XXXXXX") || exit 1
+  printf '%s\n' "$DIFF_CONTENT" > "$REVIEW_DIR/staged.diff" || exit 1
+fi
 printf 'Staged review input: %s/staged.diff\n' "$REVIEW_DIR"
 
 providers=()

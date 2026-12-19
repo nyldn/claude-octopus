@@ -16,7 +16,7 @@ check still does not prove account entitlement or remaining quota.
 
 ## Concurrent seats
 
-Advice, critique and revision phases run up to two seats at once, with one call
+Advice, critique and revision phases run up to four seats at once, with one call
 per provider. The scheduler scans the roster for an eligible provider when a
 slot opens. Usage reservations follow admission order before dispatch; queued
 seats consume no calls. Seats for the same provider retain roster order. Each
@@ -25,7 +25,7 @@ grounding and dissent checks.
 
 | Environment variable | Default | Effect |
 | --- | --- | --- |
-| `OCTOPUS_COUNCIL_MAX_PARALLEL` | `2` | Maximum concurrent seats, also capped by the global `MAX_PARALLEL` setting |
+| `OCTOPUS_COUNCIL_MAX_PARALLEL` | `4` | Maximum concurrent seats, also capped by explicit `MAX_PARALLEL` overrides |
 | `OCTOPUS_COUNCIL_PROVIDER_MAX_PARALLEL` | `1` | Maximum concurrent calls to each provider |
 | `OCTOPUS_COUNCIL_MAX_PARALLEL_<PROVIDER>` | Inherits provider limit | Override for one provider, for example `OCTOPUS_COUNCIL_MAX_PARALLEL_CODEX=2` |
 

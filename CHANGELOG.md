@@ -2,6 +2,128 @@
 
 ## [Unreleased]
 
+## [12.0.0] - 2026-12-19
+
+### Breaking Changes
+
+- Removed 7 expired deprecated commands (migration notices remain in `config/command-compatibility.json` and `hooks/user-prompt-submit.sh`): ([#1747](https://github.com/nyldn/claude-octopus/pull/1747))
+  - `/octo:budget-mode`, `/octo:standard-mode`, `/octo:premium-mode` → use `/octo:model-config cost-mode budget|standard|premium`
+  - `/octo:costs` → use `/octo:usage --view costs`
+  - `/octo:dev` → use `/octo:km off`
+  - `/octo:ladder` → use `/octo:refine`
+  - `/octo:octo` → use `/octo:auto`
+- Renamed npm package from `@anthropic-plugins/claude-octopus` to `@nyldn/octopus` with native Node 20+ CLI entrypoint `bin/octopus.mjs`. ([#1747](https://github.com/nyldn/claude-octopus/pull/1747))
+
+### Added
+
+- Structural codebase mapping (`octopus map` / `runtime/lib/map.mjs` + `scripts/lib/repo-map.sh`) with ReDoS-hardened extractors, bounded walk/deadline controls, subdirectory `--diff --relative -z`, and automatic diff-focused context injection in `/octo:review`. ([#1747](https://github.com/nyldn/claude-octopus/pull/1747))
+- Formal multi-model consensus scoring engine (`scripts/lib/consensus.sh`) wired into `/octo:review`, `/octo:council` (distinct responding model families), and `scripts/band-state.mjs` (`schemas/band-state.schema.json`). ([#1747](https://github.com/nyldn/claude-octopus/pull/1747))
+- OctoBench 24-task multi-model consensus benchmark harness (`benchmarks/octobench/`, `assets/octobench-hero.svg`, `docs/BENCHMARKS.md`). ([#1747](https://github.com/nyldn/claude-octopus/pull/1747))
+- Turnkey GitHub PR Consensus Gate Action (`.github/actions/octo-pr-gate/action.yml`, `scripts/helpers/octo-pr-gate.mjs`, `docs/PR-GATE.md`) with strict finding validation, minimum-provider quorum, threshold gating, Markdown/HTML sanitization, and secret redaction. ([#1747](https://github.com/nyldn/claude-octopus/pull/1747))
+- Cross-host Node 20+ setup & installer (`runtime/setup.mjs`, `runtime/install.mjs`) with ephemeral `_npx` guard, atomic lean `--hook-free` starter materialization (`config/starter-hook-free-manifest.json`) including transitive instruction assets, and dynamic Factory selector resolution. ([#1747](https://github.com/nyldn/claude-octopus/pull/1747))
+- Flagship 239-line `README.md`, localized `i18n/README.{zh-CN,ja,ko}.md`, `docs/WHATS-NEW.md`, and `docs/MARKETPLACE-SUBMISSIONS.md`. ([#1747](https://github.com/nyldn/claude-octopus/pull/1747))
+
+### Changed
+
+- Collapsed `tiers.core` to 10 flagship commands and moved non-coding side quests (`deck`, `docs`, `km`, `extract`, `pipeline`) to `tiers.advanced`. ([#1747](https://github.com/nyldn/claude-octopus/pull/1747))
+- Slimmed `commands/extract.md` and 5 mega-skills (`flow-parallel`, `flow-deliver`, `flow-develop`, `flow-define`, `skill-debate`) below 500 lines via `references/reference.md`, restored Codex routing descriptions + `short-description <= 90`, and deduplicated `portable-skills/` preambles. ([#1747](https://github.com/nyldn/claude-octopus/pull/1747))
+
+## [11.37.0] - 2026-12-19
+
+### Added
+
+- Phase 4 zero-dependency Node 20+ ESM runtime foundation (`runtime/`, `bin/octopus.cmd`) with native Windows safety guard (`runtime/hooks/guard.mjs`) and required `Windows Node Runtime` CI gate. ([#1744](https://github.com/nyldn/claude-octopus/pull/1744))
+- Parallel council seat execution (default concurrency 4 while honoring explicit `-p`/`MAX_PARALLEL`) and clean-Round-1 review verification short-circuiting. ([#1744](https://github.com/nyldn/claude-octopus/pull/1744))
+- Single-pass SHA-256 checkpointing in `scripts/band-state.mjs`, `$.clock.after` trailing refresh debouncing in `hooks/band/register.tsx`, and MCP server 16 MB streaming + process-group termination + CRLF-safe skill cache. ([#1744](https://github.com/nyldn/claude-octopus/pull/1744))
+
+### Changed
+
+- Tagged Dark Factory `[experimental]` (frozen pending post-`v12.0.0` Node ESM migration) and unified Cursor/MCP integration docs. ([#1744](https://github.com/nyldn/claude-octopus/pull/1744))
+
+### Removed
+
+- Removed abandoned `scripts/token-extraction/` subsystem (~14.7K LOC) and dead `hooks/statusline-auto-repair.sh`. ([#1744](https://github.com/nyldn/claude-octopus/pull/1744))
+
+## [11.36.2] - 2026-12-19
+
+### Changed
+
+- Security hardening across scheduler confinement, cross-provider credential isolation, prompt fencing, and hot-path guard/boot/cache/cost optimization
+
+## [11.36.1] - 2026-12-17
+
+### Changed
+
+- Perplexity Agent API requests identify Claude Octopus with an
+  `X-Pplx-Integration: claude-octopus` header.
+  ([#1725](https://github.com/nyldn/claude-octopus/pull/1725))
+- OpenRouter cost estimates for `deepseek/deepseek-v4-pro` and
+  `deepseek/deepseek-r1-0528` use the current OpenRouter catalog prices.
+  ([#1728](https://github.com/nyldn/claude-octopus/pull/1728))
+- The UberLLM setup section in `docs/PROVIDERS.md` is now titled MartLLM
+  (formerly UberLLM).
+  ([#1711](https://github.com/nyldn/claude-octopus/pull/1711))
+
+### Fixed
+
+- Factory reports completion only after checking that the report, quality
+  scorecard, satisfaction scorecard, visible scenario evidence and holdout
+  replies are the ones the run produced. Completion stays tied to the original
+  session record, start time, specification path and maturity assessment.
+  ([#1701](https://github.com/nyldn/claude-octopus/pull/1701),
+  [#1702](https://github.com/nyldn/claude-octopus/pull/1702),
+  [#1703](https://github.com/nyldn/claude-octopus/pull/1703),
+  [#1704](https://github.com/nyldn/claude-octopus/pull/1704),
+  [#1712](https://github.com/nyldn/claude-octopus/pull/1712),
+  [#1714](https://github.com/nyldn/claude-octopus/pull/1714),
+  [#1716](https://github.com/nyldn/claude-octopus/pull/1716),
+  [#1717](https://github.com/nyldn/claude-octopus/pull/1717),
+  [#1718](https://github.com/nyldn/claude-octopus/pull/1718),
+  [#1721](https://github.com/nyldn/claude-octopus/pull/1721),
+  [#1722](https://github.com/nyldn/claude-octopus/pull/1722),
+  [#1724](https://github.com/nyldn/claude-octopus/pull/1724),
+  [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+- Factory publishes a report only when its settings, saved specification,
+  holdout results and scenario archive match the completed run. Changed session
+  metadata is preserved, and reports and sessions share one completion
+  timestamp. ([#1696](https://github.com/nyldn/claude-octopus/pull/1696),
+  [#1705](https://github.com/nyldn/claude-octopus/pull/1705),
+  [#1707](https://github.com/nyldn/claude-octopus/pull/1707),
+  [#1709](https://github.com/nyldn/claude-octopus/pull/1709),
+  [#1710](https://github.com/nyldn/claude-octopus/pull/1710),
+  [#1713](https://github.com/nyldn/claude-octopus/pull/1713))
+- Factory scoring, scenario generation and quality scoring use the admitted
+  specification, and specification copies are published only after a complete
+  write. ([#1678](https://github.com/nyldn/claude-octopus/pull/1678),
+  [#1693](https://github.com/nyldn/claude-octopus/pull/1693),
+  [#1695](https://github.com/nyldn/claude-octopus/pull/1695))
+- Before remediation, Factory requires and archives the evaluated holdout reply,
+  keeps retry evidence when the archive path is occupied, and checks the
+  scorecard before retiring the previous attempt's evidence.
+  ([#1694](https://github.com/nyldn/claude-octopus/pull/1694),
+  [#1719](https://github.com/nyldn/claude-octopus/pull/1719),
+  [#1723](https://github.com/nyldn/claude-octopus/pull/1723),
+  [#1726](https://github.com/nyldn/claude-octopus/pull/1726))
+- Factory stops when it cannot publish the completion session or calculate the
+  holdout count, and keeps diagnostics when a scenario write fails.
+  ([#1658](https://github.com/nyldn/claude-octopus/pull/1658),
+  [#1660](https://github.com/nyldn/claude-octopus/pull/1660),
+  [#1691](https://github.com/nyldn/claude-octopus/pull/1691))
+- Factory scenario parsing keeps fenced examples out of scenario boundaries,
+  rejects repeated cases before splitting blind evidence, counts only scenario
+  headings in progress, preserves literal backslashes and paths ending in a
+  newline, and rejects retry limits that cannot be represented exactly.
+  ([#1611](https://github.com/nyldn/claude-octopus/pull/1611),
+  [#1663](https://github.com/nyldn/claude-octopus/pull/1663),
+  [#1697](https://github.com/nyldn/claude-octopus/pull/1697),
+  [#1700](https://github.com/nyldn/claude-octopus/pull/1700),
+  [#1708](https://github.com/nyldn/claude-octopus/pull/1708),
+  [#1720](https://github.com/nyldn/claude-octopus/pull/1720))
+- Test fixtures no longer write git configuration, commits or cleanup into the
+  repository that runs the tests, including when an inherited `GIT_DIR` is set.
+  ([#1698](https://github.com/nyldn/claude-octopus/pull/1698),
+  [#1699](https://github.com/nyldn/claude-octopus/pull/1699))
+
 ## [11.36.0] - 2026-12-14
 
 ### Added

@@ -29,22 +29,25 @@ case "$MODE" in
             exit 0
         fi
         session="${CLAUDE_CODE_SESSION_ID:-${CLAUDE_SESSION_ID:-}}"
-        if [[ -n "$session" ]]; then
-            filter=". | select(.session == \"$session\")"
-        else
-            filter="."
-        fi
         if command -v jq &>/dev/null; then
-            total_saved=$(jq -s "[.[] | ${filter}] | map(.saved) | add // 0" "$ANALYTICS_FILE" 2>/dev/null)
-            total_events=$(jq -s "[.[] | ${filter}] | length" "$ANALYTICS_FILE" 2>/dev/null)
-            avg_ratio=$(jq -s "[.[] | ${filter}] | if length > 0 then (map(.ratio) | add / length | floor) else 0 end" "$ANALYTICS_FILE" 2>/dev/null)
+            total_saved=$(jq -s --arg session "$session" \
+                '[.[] | if $session != "" then select(.session == $session) else . end] | map(.saved) | add // 0' \
+                "$ANALYTICS_FILE" 2>/dev/null)
+            total_events=$(jq -s --arg session "$session" \
+                '[.[] | if $session != "" then select(.session == $session) else . end] | length' \
+                "$ANALYTICS_FILE" 2>/dev/null)
+            avg_ratio=$(jq -s --arg session "$session" \
+                '[.[] | if $session != "" then select(.session == $session) else . end] | if length > 0 then (map(.ratio) | add / length | floor) else 0 end' \
+                "$ANALYTICS_FILE" 2>/dev/null)
             echo "Compression Stats${session:+ (session: ${session:0:8}...)}:"
             echo "  Events: ${total_events}"
             echo "  Tokens saved: ~${total_saved}"
             echo "  Avg compression: ${avg_ratio}%"
             # Per-type breakdown
             for t in json_array json_object logs html verbose; do
-                count=$(jq -s "[.[] | ${filter} | select(.type == \"$t\")] | length" "$ANALYTICS_FILE" 2>/dev/null)
+                count=$(jq -s --arg session "$session" --arg type "$t" \
+                    '[.[] | (if $session != "" then select(.session == $session) else . end) | select(.type == $type)] | length' \
+                    "$ANALYTICS_FILE" 2>/dev/null)
                 [[ "$count" -gt 0 ]] && echo "  ${t}: ${count} events"
             done
         else
@@ -210,5 +213,27 @@ ratio=0
 [[ $before_tokens -gt 0 ]] && ratio=$(( (saved * 100) / before_tokens ))
 
 mkdir -p "$ANALYTICS_DIR"
-echo "{\"ts\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"session\":\"${CLAUDE_CODE_SESSION_ID:-${CLAUDE_SESSION_ID:-cli}}\",\"type\":\"${content_type}\",\"before\":${before_tokens},\"after\":${after_tokens},\"saved\":${saved},\"ratio\":${ratio}}" \
-    >> "$ANALYTICS_FILE" 2>/dev/null || true
+_log_ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+_log_session="${CLAUDE_CODE_SESSION_ID:-${CLAUDE_SESSION_ID:-cli}}"
+if command -v jq &>/dev/null; then
+    jq -cn \
+        --arg ts "$_log_ts" \
+        --arg session "$_log_session" \
+        --arg type "$content_type" \
+        --argjson before "$before_tokens" \
+        --argjson after "$after_tokens" \
+        --argjson saved "$saved" \
+        --argjson ratio "$ratio" \
+        '{ts:$ts,session:$session,type:$type,before:$before,after:$after,saved:$saved,ratio:$ratio}' \
+        >> "$ANALYTICS_FILE" 2>/dev/null || true
+else
+    _safe_session="${_log_session//\\/\\\\}"
+    _safe_session="${_safe_session//\"/\\\"}"
+    _safe_session="${_safe_session//$'\n'/ }"
+    _safe_session="${_safe_session//$'\r'/ }"
+    _safe_type="${content_type//\\/\\\\}"
+    _safe_type="${_safe_type//\"/\\\"}"
+    printf '{"ts":"%s","session":"%s","type":"%s","before":%s,"after":%s,"saved":%s,"ratio":%s}\n' \
+        "$_log_ts" "$_safe_session" "$_safe_type" "$before_tokens" "$after_tokens" "$saved" "$ratio" \
+        >> "$ANALYTICS_FILE" 2>/dev/null || true
+fi

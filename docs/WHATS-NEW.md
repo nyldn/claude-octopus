@@ -1,0 +1,55 @@
+# What's New in Claude Octopus
+
+[← Back to README](../README.md) · [Full Changelog](../CHANGELOG.md) · [V10 Migration Guide](V10-MIGRATION.md) · [V11 Migration Guide](MIGRATING-V11.md)
+
+This page archives the detailed release highlights moved out of the top of `README.md` so the main README stays concise and scannable.
+
+---
+
+## Release Highlights
+
+| Version | Highlights |
+|---------|------------|
+| **v11.36.2** | Security hardening across scheduler confinement, cross-provider credential isolation, prompt fencing, and hot-path guard/boot/cache/cost optimization. |
+| **v11.x** | Codex plugin ships zero bundled hooks; GPT-6.2 Sol / GPT-6.1 Terra / Claude Opus 5.5 / Sonnet 5.5 frontier defaults; Claude Code native `userConfig` and Mod status band (`octopus band-state`); strict `project_root` MCP contract; Factory NUL-byte / holdout / satisfaction hardening; Parallel wave cancellation and Design Lineage isolation; native Windows Node 20+ runtime and `PreToolUse` safety guard. |
+| **v10.x** | Durable execution contract, fail-closed contribution validation, Doctor 2.0, Provider Registry 2.0, process-tree cancellation evidence, and opt-in eval routing. |
+| **v9.50** | Claude Code 2026 compatibility layer: `.claude-plugin/routines.json`, SubagentStop quality/cost gate, `/octo:usage`, `worktree.bgIsolation` opt-out, `claude-sdk` Opus 5 1M-context seat, starter skills pack, and `/plugin browse` manifest. |
+| **v9.41** | `/octo:council` promoted to first-class workflow: 3/5/7-persona multi-LLM deliberation with goal modes, adversarial/red-team styles, benchmark-aware routing, quorum + critical-veto gates, budget preflight, and gated worktree handoff. |
+| **v9** | Up to 10 external provider integrations (expanded to 12 in v11), structured debates, explicit-only activation by default, agent summary tables, provider-aware prompt preflight, research breadth modes, circuit breakers, `bin/octopus` CLI, and multi-host compatibility. |
+| **v8** | Multi-LLM code review with inline PR comments, parallel workstreams in isolated git worktrees, automatic reaction engine for CI failures, specialized personas, and Dark Factory autonomous pipeline. |
+| **v7** | Double Diamond workflow (Discover → Define → Develop → Deliver), multi-provider dispatch, quality gates, consensus scoring, and configurable sandbox modes. |
+
+---
+
+## v11.x Detailed Engineering Notes
+
+### Zero-Hook Codex Packaging & Multi-Host Portability
+- The Codex plugin ships with zero bundled hooks, so plugin updates no longer trigger Codex hook review and reapproval prompts.
+- Claude Code loads lifecycle hooks explicitly from `hooks/claude-hooks.json`, and `octopus doctor updates` documents recovery steps for legacy local Codex hooks.
+- Cursor (`.cursor-plugin/plugin.json`), Factory AI Droid (`adapters/factory/`), OpenCode (`opencode.json`), GitHub Copilot CLI (`.github/plugin/`), Gemini CLI (`adapters/gemini/`), and Devin (`adapters/devin/`) all ship hook-free adapters.
+
+### Frontier Model Roster & Explicit-Only Escalations
+- Default roster: **Claude Opus 5.5** leads architecture, planning, security reasoning, and final judgment; **GPT-6.2 Sol** is the independent implementation/review peer (with **GPT-6.1 Terra** as fallback); **Claude Sonnet 5.5** is the standard Claude seat.
+- **Claude Fable 5.1** and **GPT-6 Astra** remain explicit-only premium escalations (`OCTOPUS_OPUS_MODEL=claude-fable-5-1`, `OCTOPUS_CODEX_MODEL=gpt-6-astra`, or `/octo:model-config tier premium ...`) with strict cost, security-reroute, and effort-clamp guards.
+- See [Model Routing Strategy](MODEL-ROUTING-STRATEGY.md) and run `/octo:model-config` to inspect or override active pins.
+
+### Factory, Parallel, Council, and Workflow Hardening
+- **Dark Factory (`[experimental]`)**: rejects specs containing NUL bytes before provider dispatch; verifies saved spec integrity before scoring, scenario generation, implementation, and retries; shows cost confirmation before dispatch (skipped in non-TTY / `--ci` runs); preserves at least one visible scenario at high holdout ratios; validates satisfaction scorecards and per-scenario headings before publishing reports.
+- **Parallel & Worktrees**: monitors launcher exit status after starting waves, cancels active siblings on failure while retaining evidence, validates dependency lists before plan review, and isolates Design Lineage across checkouts sharing a directory slug.
+- **Council & Debate**: supports native Claude seat prompt-cache isolation (`docs/COUNCIL.md#claude-seat-prompt-caching`), records usage even on seat errors, expands thin advisor replies once before synthesis, and retries Develop review corrections on another allowed provider if a seat becomes unavailable before edits.
+- **State Recovery & Durability**: preserves separate recovery backups within the same second, reports failed state writes before emitting summaries, checks validated Deliver reports before marking completion or posting PR summaries, and honors provider-reported quota resets before retrying.
+
+---
+
+## Upgrade Notes
+
+### Upgrading to v11
+- In v11, MCP workflow tools and `octopus_status` require an absolute `project_root` parameter on every call. See [V11 Migration Guide](MIGRATING-V11.md).
+- On Claude Code `v2.1.346+`, native `userConfig` fields and the read-only Mod status band (`hooks/claude-band.json`) are supported alongside legacy statusline migration (`octopus statusline migrate --dry-run`).
+
+### Upgrading from v9.x to v10+
+- V10 introduced durable execution contracts, fail-closed contribution validation, Doctor 2.0, Provider Registry 2.0, process-tree cancellation evidence, and opt-in eval routing.
+- Automation consuming `octopus doctor --json` must handle exit code `1` (findings present) while retaining the valid JSON body; invalid arguments exit `2`. See [V10 Migration Guide](V10-MIGRATION.md).
+- To restore pre-frontier role mappings on older setups, set `OCTOPUS_LEGACY_ROLES=1`.
+
+For the complete commit-by-commit release history, see [CHANGELOG.md](../CHANGELOG.md).

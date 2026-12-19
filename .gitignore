@@ -19,6 +19,7 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 package-lock.json
+!mcp-server/package-lock.json
 
 # Python
 __pycache__/
@@ -35,6 +36,7 @@ eggs/
 .eggs/
 lib/
 !scripts/lib/
+!runtime/lib/
 lib64/
 parts/
 sdist/

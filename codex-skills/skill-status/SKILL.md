@@ -1,6 +1,8 @@
 ---
 name: skill-status
 description: "Show where you are in the workflow and what to do next — use for progress checks and orientation"
+metadata:
+  short-description: "Summarize project progress and identify the next action"
 disable-model-invocation: true
 ---
 

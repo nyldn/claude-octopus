@@ -347,8 +347,9 @@ class CustomProviderTests(unittest.TestCase):
             self.assertEqual(agent.main(), 0)
             self.assertEqual(call.call_args.args[:3], (agent.PROVIDERS["atlascloud"]["base_url"], "fixture", "vendor/model"))
 
-    def test_tool_subprocess_inherits_only_selected_key(self):
-        # Exercise the real tool subprocess, rather than just inspecting env construction.
+    def test_tool_subprocess_scrubs_provider_and_foreign_keys(self):
+        # Exercise the real tool subprocess: neither the selected provider key nor
+        # unrelated keys may leak into model-invoked shell commands (SEC-4).
         Path(self.tmp.name, "check-env.py").write_text(
             'import os; print(sorted(k for k in os.environ if k.endswith("_KEY")))'
         )
@@ -372,7 +373,8 @@ class CustomProviderTests(unittest.TestCase):
                 contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(agent.main(), 0)
         self.assertEqual(len(environments), 1)
-        self.assertIn("['VENDOR_API_KEY']", environments[0])
+        self.assertIn("[]", environments[0])
+        self.assertNotIn("VENDOR_API_KEY", environments[0])
         self.assertNotIn("OTHER_API_KEY", environments[0])
 
 

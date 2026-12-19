@@ -85,6 +85,7 @@ release workflow suite when changing the underlying release process.
 | `.claude-plugin/plugin.json` | `version`, `description` (starts with `vX.Y.Z - ...`) |
 | `.claude-plugin/marketplace.json` | GENERATED, see step 3 |
 | `.claude-plugin/plugin-manifest.json` | `version`, component counts |
+| `config/starter-hook-free-manifest.json` | `version` |
 | `.codex-plugin/plugin.json` | `version` |
 | `.cursor-plugin/plugin.json` | `version` |
 | `adapters/factory/.factory-plugin/plugin.json` | `version` |

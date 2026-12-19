@@ -551,7 +551,8 @@ SPEC
 
     test_case "invalid ratios and retries are rejected before session metadata is written"
     invalid_values_rejected=true
-    for values in '1.5 1' 'word 1' '0.20 -1' '0.20 1.5'; do
+    for values in '1.5 1' 'word 1' '0.20 -1' '0.20 1.5' \
+        '0.20 9007199254740992' '0.20 0009007199254740993' '0.20 18446744073709551616'; do
         read -r ratio retries <<<"$values"
         RUN_DIR="$TEST_TMP_DIR/invalid-${ratio//[^A-Za-z0-9]/_}-${retries//[^A-Za-z0-9]/_}"
         mkdir -p "$RUN_DIR"
@@ -564,6 +565,17 @@ SPEC
         test_pass
     else
         test_fail "invalid holdout ratio or retry count reached session.json"
+    fi
+
+    test_case "session metadata preserves the largest exact retry limit with leading zeros"
+    RUN_DIR="$TEST_TMP_DIR/exact-retry-limit"
+    mkdir -p "$RUN_DIR"
+    if parse_factory_spec "$SPEC" "$RUN_DIR" '{}' 0.20 0009007199254740991 >/dev/null &&
+       python3 -I -c 'import json, sys; assert json.load(sys.stdin)["max_retries"] == 9007199254740991' \
+           < "$RUN_DIR/session.json"; then
+        test_pass
+    else
+        test_fail "the largest exact retry limit did not round-trip through session.json"
     fi
 
     test_case "omitted maturity data no longer reads a dynamically scoped caller variable"
@@ -642,7 +654,7 @@ SPEC
         fi
     done
 
-    for scorecard_case in complete missing malformed partial out-of-range invalid-verdict wrong-target multiple; do
+    for scorecard_case in complete missing malformed partial out-of-range invalid-verdict wrong-target mismatched-composite multiple; do
         test_case "Factory report publication checks a $scorecard_case scorecard"
         if (
             run_dir="$TEST_TMP_DIR/scorecard-$scorecard_case"
@@ -657,6 +669,7 @@ SPEC
                 out-of-range) jq '.quality = 1.5' <<< "$valid_scorecard" > "$scores" ;;
                 invalid-verdict) jq '.verdict = "UNKNOWN"' <<< "$valid_scorecard" > "$scores" ;;
                 wrong-target) jq '.satisfaction_target = 0.5' <<< "$valid_scorecard" > "$scores" ;;
+                mismatched-composite) jq '.behavior_coverage = 0.5' <<< "$valid_scorecard" > "$scores" ;;
                 multiple) printf '%s\n%s\n' "$valid_scorecard" '{}' > "$scores" ;;
             esac
             if [[ "$scorecard_case" == complete ]]; then
@@ -673,6 +686,53 @@ SPEC
             test_pass
         else
             test_fail "Factory published inconsistent report or session state for a $scorecard_case scorecard"
+        fi
+    done
+
+    for session_phase in initialization completion; do
+        test_case "Factory session $session_phase refuses a concurrent session writer"
+        if (
+            run_dir="$TEST_TMP_DIR/session-lock-$session_phase"
+            mkdir -p "$run_dir" || exit 1
+            if [[ "$session_phase" == completion ]]; then
+                parse_factory_spec "$SPEC" "$run_dir" '{}' 0.20 0 >/dev/null || exit 1
+                cp "$run_dir/session.json" "$run_dir/initial.json" || exit 1
+                printf '%s\n' '{"composite":1,"verdict":"PASS","satisfaction_target":0.90,"behavior_coverage":1,"constraint_adherence":1,"holdout_pass_rate":1,"quality":1}' \
+                    > "$run_dir/satisfaction-scores.json" || exit 1
+            fi
+            python3 -I - "$run_dir" bash -c '
+                log() { :; }
+                source "$1" || exit 2
+                if [[ "$2" == initialization ]]; then
+                    parse_factory_spec "$3" "$4" "{}" 0.20 0
+                else
+                    generate_factory_report "$4" 0.90
+                fi
+            ' bash "$PROJECT_ROOT/scripts/lib/factory-spec.sh" "$session_phase" "$SPEC" "$run_dir" <<'PY_LOCK'
+import fcntl
+import os
+import subprocess
+import sys
+
+directory = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY)
+try:
+    fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    sys.exit(subprocess.run(sys.argv[2:]).returncode)
+finally:
+    os.close(directory)
+PY_LOCK
+            [[ $? -eq 1 ]] || exit 1
+            if [[ "$session_phase" == completion ]]; then
+                [[ -s "$run_dir/factory-report.md" ]] &&
+                    cmp -s "$run_dir/initial.json" "$run_dir/session.json" || exit 1
+            else
+                [[ ! -e "$run_dir/session.json" ]] || exit 1
+            fi
+            ! compgen -G "$run_dir/.session.*" >/dev/null
+        ); then
+            test_pass
+        else
+            test_fail "Factory modified session metadata while another writer held the lock"
         fi
     done
 

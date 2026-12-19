@@ -1,6 +1,8 @@
 ---
 name: skill-audit
 description: "Audit codebases for quality, consistency, and broken patterns — use for pre-release or tech debt review"
+metadata:
+  short-description: "Check a codebase for defects and inconsistent patterns"
 disable-model-invocation: true
 ---
 

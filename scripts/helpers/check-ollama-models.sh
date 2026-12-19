@@ -40,7 +40,10 @@ _octo_parse_models() {
   local json="$1"
   [[ -z "$json" ]] && return 0
   local tmpf
-  tmpf=$(mktemp 2>/dev/null) || tmpf="/tmp/octo-ollama-parse-$$.json"
+  if ! tmpf="$(umask 077 && mktemp "${TMPDIR:-/tmp}/octo-ollama-parse.XXXXXX" 2>/dev/null)" || [[ -z "$tmpf" ]]; then
+    echo "ERROR: check-ollama-models.sh: failed to create secure temporary file" >&2
+    return 1
+  fi
   printf '%s' "$json" > "$tmpf"
   python3 - "$tmpf" <<'PYEOF' 2>/dev/null
 import sys, json
@@ -67,22 +70,25 @@ TOTAL_COUNT=0
 TAGS_JSON=$(_octo_fetch_tags)
 
 if [[ -n "$TAGS_JSON" ]]; then
-  while IFS='|' read -r name modified_at; do
-    [[ -z "$name" ]] && continue
-    # Strip CR (Python on Windows emits CRLF in text-mode stdout).
-    modified_at="${modified_at%$'\r'}"
-    name="${name%$'\r'}"
-    ((TOTAL_COUNT++)) || true
-    MODEL_NAMES+=("$name")
-    if octo_ollama_model_age_ok "$modified_at"; then
-      MODEL_LINES+=("  ✅ ${name}")
-      MODEL_STATUSES+=("fresh")
-    else
-      MODEL_LINES+=("  ⚠️  ${name} (stale, modified ${modified_at})")
-      MODEL_STATUSES+=("stale")
-      ((STALE_COUNT++)) || true
-    fi
-  done < <(_octo_parse_models "$TAGS_JSON")
+  PARSED_MODELS="$(_octo_parse_models "$TAGS_JSON")" || exit 1
+  if [[ -n "$PARSED_MODELS" ]]; then
+    while IFS='|' read -r name modified_at; do
+      [[ -z "$name" ]] && continue
+      # Strip CR (Python on Windows emits CRLF in text-mode stdout).
+      modified_at="${modified_at%$'\r'}"
+      name="${name%$'\r'}"
+      ((TOTAL_COUNT++)) || true
+      MODEL_NAMES+=("$name")
+      if octo_ollama_model_age_ok "$modified_at"; then
+        MODEL_LINES+=("  ✅ ${name}")
+        MODEL_STATUSES+=("fresh")
+      else
+        MODEL_LINES+=("  ⚠️  ${name} (stale, modified ${modified_at})")
+        MODEL_STATUSES+=("stale")
+        ((STALE_COUNT++)) || true
+      fi
+    done <<< "$PARSED_MODELS"
+  fi
 fi
 
 # --count-stale: print integer count only
