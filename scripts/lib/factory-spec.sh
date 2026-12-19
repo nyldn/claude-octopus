@@ -4,6 +4,9 @@
 # Extracted from orchestrate.sh (v9.7.8)
 # Source-safe: no main execution block.
 
+# shellcheck source=scripts/lib/factory-scenario-lines.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/factory-scenario-lines.sh" || return 1
+
 # ═══════════════════════════════════════════════════════════════════════════
 # DARK FACTORY MODE — Spec-in, software-out autonomous pipeline (v8.25.0)
 # Issue #37: E19 (Scenario Holdout) + E21 (Satisfaction Scoring) + E22 (Factory)
@@ -297,7 +300,7 @@ Generate scenarios that are specific enough to evaluate against an implementatio
         "agy" "$scenario_prompt" 120 "qa-engineer" "factory" "" require-complete 2>/dev/null) || supplemental=""
 
     if [[ "$supplemental" == *[![:space:]]* && -n "$scenarios" ]]; then
-        # Keep an open fence in the primary reply from consuming the next reply.
+        # Finish any open literal block before appending the supplemental reply.
         scenarios=$(_factory_scenario_lines close <<< "$scenarios") || return 1
         scenarios="${scenarios}
 
@@ -558,6 +561,8 @@ _factory_publish_json() (
 )
 
 _factory_satisfaction_dimensions() {
+    local tagged
+    tagged=$(_factory_scenario_lines tag) || return 1
     awk '
         function unmark(value) {
             if (value ~ /^[*][*][^*]*[*][*]$/) return substr(value, 3, length(value) - 4)
@@ -565,7 +570,8 @@ _factory_satisfaction_dimensions() {
             return value
         }
         {
-            line = tolower($0)
+            if (substr($0, 1, 2) != "0\t") next
+            line = tolower(substr($0, 3))
             sub(/^[[:space:]-]+/, "", line)
             sub(/[[:space:]]+$/, "", line)
             line = unmark(line)
@@ -584,7 +590,7 @@ _factory_satisfaction_dimensions() {
             if (bad || seen["behavior_coverage"] != 1 || seen["constraint_adherence"] != 1 || seen["quality"] != 1) exit 1
             printf "%.15g %.15g %.15g\n", scores["behavior_coverage"], scores["constraint_adherence"], scores["quality"]
         }
-    '
+    ' <<< "$tagged"
 }
 
 _factory_normalize_holdout_score() {
@@ -653,7 +659,7 @@ ${spec_content}
 
 Rate each dimension and provide a brief justification.
 
-Output format:
+Output format (plain text outside Markdown code blocks):
 behavior_coverage: X.XX
 constraint_adherence: X.XX
 quality: X.XX

@@ -8,6 +8,14 @@ source "$PROJECT_ROOT/scripts/lib/factory.sh"
 source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
 test_suite "Factory holdout evidence"
 
+for factory_library in factory.sh factory-spec.sh; do
+    test_case "Factory resolves the Markdown helper when sourcing $factory_library by basename"
+    if (
+        cd "$PROJECT_ROOT/scripts/lib" &&
+            bash -c 'source "$1" && declare -F _factory_scenario_lines >/dev/null' bash "$factory_library"
+    ); then test_pass; else test_fail "could not source $factory_library with its sibling helper"; fi
+done
+
 log() { printf '%s\n' "$*" >&2; }
 stub_initialized_session() {
     local target="$1" run_dir="$2"
@@ -320,7 +328,7 @@ if (
         grep -Fxq 'Keep \c and the trailing text.' "$case_dir/scenarios-holdout.md"
 ); then test_pass; else test_fail 'scenario evidence changed when Bash echo interpreted backslashes'; fi
 
-for fence_type in backticks tildes; do
+for fence_type in backticks tildes raw-html; do
     test_case "Factory treats scenario headings within $fence_type as example text"
     if (
         case_dir="$TEST_TMP_DIR/scenario-example-$fence_type"
@@ -330,6 +338,9 @@ for fence_type in backticks tildes; do
         if [[ "$fence_type" == backticks ]]; then fence='````'; fi
         example=$(printf '  %smarkdown\n### Scenario 88: example text\n%s\nThis shorter fence does not close the block.\n  %s' \
             "$fence" "${fence:0:3}" "$fence")
+        if [[ "$fence_type" == raw-html ]]; then
+            example=$'<pre>\n### Scenario 88: example text\n</pre>'
+        fi
         run_agent_sync() {
             case "$1:$4" in
                 codex:qa-engineer)
@@ -376,6 +387,63 @@ if (
        "$visible" != *'Check the supplemental case.'* && "$holdout" == *'### Scenario 2: supplemental'* ]] &&
         [[ "$(run_holdout_tests "$case_dir" "$holdout")" == 1 ]]
 ); then test_pass; else test_fail 'the open primary fence absorbed independent supplemental scenarios'; fi
+
+for html_opener in '<pre>' '<!--' '<!doctype' '<![CDATA[' '<?example'; do
+    test_case "Factory separates a supplemental scenario reply after $html_opener"
+    if (
+        case_dir=$(mktemp -d "$TEST_TMP_DIR/scenario-html-boundary.XXXXXX") || exit 1
+        printf '## Purpose\nCheck both generator replies.\n' > "$case_dir/spec.md" || exit 1
+        run_agent_sync() {
+            case "$1:$4" in
+                codex:qa-engineer)
+                    printf '%s\n' '### Scenario 8: primary' 'Check the primary case.' "$html_opener" 'HTML payload'
+                    ;;
+                agy:qa-engineer)
+                    printf '%s\n' '### Scenario 7: supplemental' 'Keep this example verbatim:' \
+                        '```markdown' '### Scenario 99: literal example' '```' \
+                        '### Scenario 11: final' 'Check the final case.'
+                    ;;
+                *) return 1 ;;
+            esac
+        }
+        generated=$(generate_factory_scenarios "$case_dir/spec.md" "$case_dir") || exit 1
+        split_holdout_scenarios "$case_dir/scenarios-all.md" "$case_dir" 0.34 "$generated" \
+            visible holdout counts || exit 1
+        [[ "$counts" == '3 2 1' && "$holdout" == *'### Scenario 2: supplemental'* &&
+           "$holdout" == *'### Scenario 99: literal example'* && "$visible" == *'### Scenario 3: final'* ]]
+    ); then test_pass; else test_fail 'the open primary HTML block changed supplemental scenario boundaries'; fi
+done
+
+test_case "Factory splits scenario Markdown inside the external CLI trust envelope"
+if (
+    source "$PROJECT_ROOT/scripts/lib/validation.sh"
+    case_dir=$(mktemp -d "$TEST_TMP_DIR/scenario-trust-envelope.XXXXXX") || exit 1
+    printf '## Purpose\nKeep blind evidence separate.\n' > "$case_dir/spec.md" || exit 1
+    octo_provider_identity_from_agent_type() { printf '%s\n' "$1"; }
+    run_agent_sync() {
+        local reply
+        case "$1:$4" in
+            codex:qa-engineer)
+                reply=$(printf '%s\n' '### Scenario 8: primary' 'Keep this example verbatim:' \
+                    '```markdown' '' '### Scenario 88: example text' '```')
+                ;;
+            agy:qa-engineer)
+                reply=$(printf '%s\n' '### Scenario 7: supplemental' 'Check the real supplemental case.' \
+                    '~~~markdown' '' '### Scenario 99: another example' '~~~')
+                ;;
+            *) return 1 ;;
+        esac
+        OCTOPUS_SECURITY_V870=true wrap_cli_output "$1" "$reply"
+    }
+    generated=$(generate_factory_scenarios "$case_dir/spec.md" "$case_dir") || exit 1
+    split_holdout_scenarios "$case_dir/scenarios-all.md" "$case_dir" 0.50 "$generated" \
+        visible holdout counts || exit 1
+    [[ "$counts" == '2 1 1' && "$visible" == *'### Scenario 88: example text'* &&
+       "$visible" != *'Check the real supplemental case.'* &&
+       "$holdout" == *'### Scenario 2: supplemental'* && "$holdout" == *'### Scenario 99: another example'* ]] &&
+        grep -Fq '<external-cli-output provider="codex"' "$case_dir/scenarios-all.md" &&
+        grep -Fq '<external-cli-output provider="agy"' "$case_dir/scenarios-all.md"
+); then test_pass; else test_fail 'the trust envelope changed the visible and blind scenario boundaries'; fi
 
 for previous_scenarios in absent existing; do
     test_case "Factory scenario generation preserves $previous_scenarios evidence after a short write"
@@ -2278,6 +2346,315 @@ for absent_score in missing empty; do
         fi
         [[ "$rc" == 1 && ! -e "$case_dir/provider-called" && ! -e "$case_dir/satisfaction-scores.json" ]]
     ); then test_pass; else test_fail "scorer terminated its caller for $absent_score input"; fi
+done
+
+for example_case in example-only example-and-real indented-code indented-code-and-real indented-paragraph \
+    indented-quote-paragraph indented-code-after-quote new-item-ordered-fence list-fence ordered-fence nested-fence list-outdent \
+    list-continuation list-continuation-closed parent-list-continuation root-after-list \
+    tab-body tab-marker tab-nested thematic-break thematic-break-unclosed \
+    nested-thematic-break indented-first-block empty-item empty-item-continuation \
+    setext-before-fence paragraph-before-fence padded-setext-before-fence \
+    padded-paragraph-before-fence empty-item-after-heading bare-empty-item-continuation \
+    ordered-paragraph ordered-list-interrupt ordered-indented-sibling ordered-overwide-marker \
+    link-reference-empty-item link-reference-ordered-item \
+    link-reference-invalid-tail link-reference-in-paragraph \
+    lazy-list-continuation mixed-list-continuation equals-list-continuation \
+    list-thematic-boundary indented-list-underline deep-list-continuation deep-list-outdent \
+    code-after-list-blank quoted-list-continuation nested-quote-continuation \
+    blank-before-quote-continuation quote-heading-before-continuation quoted-code-before-continuation \
+    quoted-nested-list-continuation alternating-quote-list-lazy alternating-quote-list-continuation alternating-quote-list-fence \
+    alternating-quote-list-fence-outdent quoted-list-code-before-continuation quoted-empty-marker \
+    quoted-empty-marker-before-fence quoted-padded-empty-marker-before-fence quoted-fence-with-list-marker \
+    quoted-ordered-marker-in-paragraph quoted-ordered-sibling-fence \
+    outdented-parent-fence autolink-paragraph inline-html-paragraph \
+    ordered-sibling-fence nested-ordered-sibling-fence changed-ordered-delimiter changed-unordered-to-ordered \
+    html-block-before-fence html-form-feed-before-fence html-comment-before-fence html-lowercase-declaration html-uppercase-declaration \
+    html-standalone-opener html-standalone-closer html-standalone-attributes html-tag-in-paragraph \
+    html-tag-in-quoted-paragraph html-tag-after-quoted-paragraph html-block-in-quoted-paragraph \
+    html-mismatched-raw-close html-invalid-slash html-self-closing-raw \
+    quoted-html-mismatched-raw-close quoted-html-invalid-slash quoted-html-self-closing-raw quoted-html-blank; do
+    test_case "Factory scores only the actual satisfaction dimensions ($example_case)"
+    if (
+        case_dir="$TEST_TMP_DIR/satisfaction-$example_case"
+        mkdir -p "$case_dir" && cd "$case_dir" || exit 1
+        printf '# Fixture spec\n' > spec.md || exit 1
+        run_agent_sync() {
+            case "$example_case" in
+                example-*)
+                    printf '%s\n' 'Example rubric:' '````text' 'behavior_coverage: 1' '```' \
+                        'constraint_adherence: 1' 'quality: 1' '````' ;;
+                indented-code|indented-code-and-real)
+                    printf '%s\n' 'Example rubric:' '' '    behavior_coverage: 1' \
+                        '    constraint_adherence: 1' '    quality: 1' '' ;;
+                indented-paragraph)
+                    printf '%s\n' 'Rubric:' '    behavior_coverage: 0.2' \
+                        '    constraint_adherence: 0.4' '    quality: 0.6'
+                    return ;;
+                indented-quote-paragraph|indented-code-after-quote)
+                    printf '%s\n' '> Rubric:'
+                    if [[ "$example_case" == indented-code-after-quote ]]; then printf '\n'; fi
+                    printf '%s\n' '    behavior_coverage: 0.2' '    constraint_adherence: 0.4' '    quality: 0.6'
+                    return ;;
+                html-tag-in-quoted-paragraph|html-tag-after-quoted-paragraph|html-block-in-quoted-paragraph)
+                    printf '%s\n' '> Rubric:'
+                    if [[ "$example_case" == html-tag-after-quoted-paragraph ]]; then printf '\n'; fi
+                    if [[ "$example_case" == html-block-in-quoted-paragraph ]]; then
+                        printf '%s\n' '<div>'
+                    else
+                        printf '%s\n' '<span>'
+                    fi
+                    printf '%s\n' 'behavior_coverage: 0.2' 'constraint_adherence: 0.4' 'quality: 0.6'
+                    return ;;
+                new-item-ordered-fence)
+                    printf '%s\n' '- Intro' '- 2. ~~~text' '     behavior_coverage: 1' \
+                        '     constraint_adherence: 1' '     quality: 1' '     ~~~'
+                    return ;;
+                list-fence)
+                    printf '%s\n' '- ````text' '  behavior_coverage: 1' '  ```' \
+                        '  constraint_adherence: 1' '  quality: 1' '  ````' ;;
+                ordered-fence)
+                    printf '%s\n' '100. ~~~text' '     behavior_coverage: 1' \
+                        '     ```' '     constraint_adherence: 1' '     quality: 1' '     ~~~' ;;
+                nested-fence)
+                    printf '%s\n' '- - ```text' '    behavior_coverage: 1' \
+                        '    constraint_adherence: 1' '    quality: 1' '    ```' ;;
+                link-reference-empty-item)
+                    printf '%s\n' '[example]: /url' '-' '  ~~~text' '  sample payload' ;;
+                link-reference-ordered-item)
+                    printf '%s\n' '[example]: <url> "an example"' '2. ~~~text' '   sample payload' ;;
+                link-reference-invalid-tail)
+                    printf '%s\n' '[example]: /url "title" extra' '-' '  ~~~text' '  sample payload' ;;
+                link-reference-in-paragraph)
+                    printf '%s\n' 'Introductory paragraph' '[example]: /url' '-' '  ~~~text' '  sample payload' ;;
+                ordered-indented-sibling)
+                    printf '%s\n' '1. Example' ' 2. ~~~text' '    behavior_coverage: 1' \
+                        '    constraint_adherence: 1' '    quality: 1' '    ~~~'
+                    return ;;
+                ordered-overwide-marker)
+                    printf '%s\n' '- Intro' '0000000001. prose' '' '  ~~~text' '  sample' ;;
+                list-outdent)
+                    printf '%s\n' '- ```text' '  behavior_coverage: 1' \
+                        '  constraint_adherence: 1' '  quality: 1' ;;
+                list-continuation)
+                    printf '%s\n' '- Example:' '' '  ```text' '  sample payload' ;;
+                list-continuation-closed)
+                    printf '%s\n' '100. Example:' '' '     ~~~text' '     behavior_coverage: 1' \
+                        '     constraint_adherence: 1' '     quality: 1' '     ~~~' ;;
+                parent-list-continuation)
+                    printf '%s\n' '- Outer' '  - Inner' '' '  ~~~text' '  behavior_coverage: 1' \
+                        '  constraint_adherence: 1' '  quality: 1' ;;
+                root-after-list)
+                    printf '%s\n' '- Example:' '' '```text' ;;
+                tab-body)
+                    printf '%s\n' '- ```text' $'\tbehavior_coverage: 1' \
+                        $'\tconstraint_adherence: 1' $'\tquality: 1' $'\t```' ;;
+                tab-marker)
+                    printf '%s\n' $'-\t```text' $'\tbehavior_coverage: 1' \
+                        $'\tconstraint_adherence: 1' $'\tquality: 1' $'\t```' ;;
+                tab-nested)
+                    printf '%s\n' $'- -\t~~~text' $'\tbehavior_coverage: 1' \
+                        $'\tconstraint_adherence: 1' $'\tquality: 1' $'\t~~~' ;;
+                thematic-break|thematic-break-unclosed|empty-item)
+                    if [[ "$example_case" == empty-item ]]; then
+                        printf '%s\n' '- ' ''
+                    else
+                        printf '%s\n' '- - -'
+                    fi
+                    printf '%s\n' '  ~~~text' 'behavior_coverage: 1' \
+                        'constraint_adherence: 1' 'quality: 1'
+                    if [[ "$example_case" != thematic-break-unclosed ]]; then
+                        printf '%s\n' '  ~~~'
+                    fi ;;
+                nested-thematic-break)
+                    printf '%s\n' '- Example:' '  * * *' '    ~~~text' '  behavior_coverage: 1' \
+                        '  constraint_adherence: 1' '  quality: 1' '    ~~~' ;;
+                indented-first-block)
+                    printf '%s\n' '-     Example:' '' '  ~~~text' '  sample payload' ;;
+                empty-item-continuation)
+                    printf '%s\n' '- ' '  ~~~text' '  sample payload' ;;
+                bare-empty-item-continuation)
+                    printf '%s\n' '-' '  ~~~text' '  sample payload' ;;
+                setext-before-fence|paragraph-before-fence|padded-setext-before-fence|padded-paragraph-before-fence)
+                    case "$example_case" in
+                        setext-before-fence) local_marker='-' ;;
+                        paragraph-before-fence) local_marker='*' ;;
+                        padded-setext-before-fence) local_marker='- ' ;;
+                        padded-paragraph-before-fence) local_marker='* ' ;;
+                    esac
+                    printf '%s\n' 'Example' "$local_marker" '  ~~~text' 'behavior_coverage: 1' \
+                        'constraint_adherence: 1' 'quality: 1' '  ~~~' ;;
+                empty-item-after-heading)
+                    printf '%s\n' '## Example' '- ' '  ~~~text' '  sample payload' ;;
+                ordered-paragraph)
+                    printf '%s\n' 'Example rubric:' '2. Example' '' '   ~~~text' 'behavior_coverage: 1' \
+                        'constraint_adherence: 1' 'quality: 1' '   ~~~' ;;
+                ordered-list-interrupt)
+                    printf '%s\n' 'Example rubric:' '1. Example' '' '   ~~~text' '   sample payload' ;;
+                lazy-list-continuation)
+                    printf '%s\n' '- Example:' 'continued paragraph' '' '  ~~~text' '  sample payload' ;;
+                mixed-list-continuation|equals-list-continuation|list-thematic-boundary)
+                    case "$example_case" in
+                        mixed-list-continuation) local_underline='-=' ;;
+                        equals-list-continuation) local_underline='===' ;;
+                        list-thematic-boundary) local_underline='---' ;;
+                    esac
+                    printf '%s\n' '- Example:' "$local_underline" '' '  ~~~text' '  sample payload' ;;
+                indented-list-underline)
+                    printf '%s\n' '- Example:' '  ===' '  *' '    ~~~text' '    sample payload' ''
+                    printf '%s\n' '  behavior_coverage: 0.2' '  constraint_adherence: 0.4' '  quality: 0.6' ;;
+                deep-list-continuation)
+                    printf '%s\n' '- Example:' '      continued paragraph' 'lazy continuation' '' \
+                        '  ~~~text' '  behavior_coverage: 1' '  constraint_adherence: 1' '  quality: 1' ;;
+                deep-list-outdent)
+                    printf '%s\n' '10000. Example:' '    lazy continuation' '' \
+                        '       ~~~text' '       behavior_coverage: 1' '       constraint_adherence: 1' '       quality: 1' ;;
+                code-after-list-blank)
+                    printf '%s\n' '- Example:' '' '      indented code' 'root paragraph' '' \
+                        '  ~~~text' '  sample payload' ;;
+                quoted-list-continuation)
+                    printf '%s\n' '- > Example:' 'lazy continuation' '' '  ~~~text' '  sample payload' ;;
+                nested-quote-continuation)
+                    printf '%s\n' '100. > > Example:' '     > > continued' 'lazy continuation' '' \
+                        '     ~~~text' '     behavior_coverage: 1' '     constraint_adherence: 1' '     quality: 1' ;;
+                blank-before-quote-continuation)
+                    printf '%s\n' '- > Example:' '' 'root paragraph' '' '  ~~~text' '  sample payload' ;;
+                quote-heading-before-continuation)
+                    printf '%s\n' '- > # Example' 'root paragraph' '' '  ~~~text' '  sample payload' ;;
+                quoted-code-before-continuation)
+                    printf '%s\n' '- > ```text' '  > sample payload' 'root paragraph' '' '  ~~~text' '  sample payload' ;;
+                quoted-nested-list-continuation)
+                    printf '%s\n' '- > - Example:' 'lazy continuation' '' '  ~~~text' '  sample payload' ;;
+                alternating-quote-list-lazy)
+                    printf '%s\n' '- > - > Example:' 'lazy continuation' '' '  ~~~text' '  sample payload' ;;
+                alternating-quote-list-continuation)
+                    printf '%s\n' '- > - > Example:' '  >   > continued' 'lazy continuation' '' '  ~~~text' '  sample payload' ;;
+                alternating-quote-list-fence)
+                    printf '%s\n' '- > - > ~~~text' '  >   > sample payload' 'root paragraph' '' '  ~~~text' '  sample payload' ;;
+                alternating-quote-list-fence-outdent)
+                    printf '%s\n' '- > - > ~~~text' '  >   > sample payload' '  > Outer paragraph:' \
+                        'lazy continuation' '' '  ~~~text' '  sample payload' ;;
+                quoted-list-code-before-continuation)
+                    printf '%s\n' '- > - ```text' '  >   sample payload' 'root paragraph' '' '  ~~~text' '  sample payload' ;;
+                quoted-empty-marker)
+                    printf '%s\n' '- > Example:' '  > *' 'lazy continuation' '' '  ~~~text' '  sample payload' ;;
+                quoted-empty-marker-before-fence|quoted-padded-empty-marker-before-fence)
+                    local marker='- > -'
+                    if [[ "$example_case" == quoted-padded-empty-marker-before-fence ]]; then marker+='   '; fi
+                    printf '%s\n' "$marker" '  >   ~~~text' '  > Outer paragraph' \
+                        'lazy continuation' '' '  ~~~text' '  sample payload' ;;
+                quoted-fence-with-list-marker)
+                    printf '%s\n' '- > ~~~text' '  > -' '  > Example:' \
+                        'lazy continuation' '' '  ~~~text' '  sample payload' ;;
+                quoted-ordered-marker-in-paragraph)
+                    printf '%s\n' '- > Example:' '  > 2. ~~~text' 'lazy continuation' '' '  ~~~text' '  sample payload' ;;
+                quoted-ordered-sibling-fence)
+                    printf '%s\n' '- > 1. Example:' '  > 2. ~~~text' '  >    sample payload' \
+                        'root paragraph' '' '  ~~~text' '  sample payload' ;;
+                outdented-parent-fence)
+                    printf '%s\n' '- Outer' '' '  10000. Inner' '    ~~~text' '  behavior_coverage: 1' \
+                        '  constraint_adherence: 1' '  quality: 1' '    ~~~' ;;
+                autolink-paragraph|inline-html-paragraph)
+                    local_text='<https://example.com>'
+                    if [[ "$example_case" == inline-html-paragraph ]]; then local_text='<em>Example</em>'; fi
+                    printf '%s\n' "$local_text" '*' '  ~~~text' 'behavior_coverage: 1' \
+                        'constraint_adherence: 1' 'quality: 1' '  ~~~' ;;
+                ordered-sibling-fence)
+                    printf '%s\n' '1. Example' '2. ~~~text' '   behavior_coverage: 1' \
+                        '   constraint_adherence: 1' '   quality: 1' ;;
+                nested-ordered-sibling-fence)
+                    printf '%s\n' '- First' '  1) Example' '  2) ~~~text' '     behavior_coverage: 1' \
+                        '     constraint_adherence: 1' '     quality: 1' '     ~~~' ;;
+                changed-ordered-delimiter|changed-unordered-to-ordered)
+                    if [[ "$example_case" == changed-ordered-delimiter ]]; then
+                        printf '%s\n' '1. Example'
+                    else
+                        printf '%s\n' '- Example'
+                    fi
+                    printf '%s\n' '2) ~~~text' '   behavior_coverage: 1' \
+                        '   constraint_adherence: 1' '   quality: 1' '   ~~~'
+                    return ;;
+                html-block-before-fence|html-form-feed-before-fence|html-comment-before-fence)
+                    case "$example_case" in
+                        html-block-before-fence) printf '%s\n' '<div>' '- Example' '' ;;
+                        html-form-feed-before-fence) printf '%s\n' '<div>' $'\f' '- Example' '' ;;
+                        html-comment-before-fence) printf '%s\n' '<!--' '- Example' '-->' ;;
+                    esac
+                    printf '%s\n' '  ~~~text' 'behavior_coverage: 1' \
+                        'constraint_adherence: 1' 'quality: 1' '  ~~~' ;;
+                html-lowercase-declaration|html-uppercase-declaration)
+                    if [[ "$example_case" == html-lowercase-declaration ]]; then
+                        printf '%s\n' '<!doctype'
+                    else
+                        printf '%s\n' '<!DOCTYPE'
+                    fi
+                    printf '%s\n' '- Example >' '' '  ~~~text' 'behavior_coverage: 1' \
+                        'constraint_adherence: 1' 'quality: 1' '  ~~~' ;;
+                html-standalone-opener|html-standalone-closer|html-standalone-attributes)
+                    case "$example_case" in
+                        html-standalone-opener) printf '%s\n' '<span>' ;;
+                        html-standalone-closer) printf '%s\n' '</span>' ;;
+                        html-standalone-attributes) printf '%s\n' '<custom-tag title="a > b" data-key='"'reply'"' hidden />' ;;
+                    esac
+                    printf '%s\n' '- Example' '' '  ~~~text' 'behavior_coverage: 1' \
+                        'constraint_adherence: 1' 'quality: 1' '  ~~~' ;;
+                html-tag-in-paragraph)
+                    printf '%s\n' 'Example paragraph' '<span>' '- Example' '' '  ~~~text' '  sample payload' ;;
+                html-mismatched-raw-close|html-invalid-slash|html-self-closing-raw)
+                    case "$example_case" in
+                        html-mismatched-raw-close) printf '%s\n' '<pre>' '</ScRiPt>' ;;
+                        html-invalid-slash) printf '%s\n' '<div/x>' ;;
+                        html-self-closing-raw) printf '%s\n' '<pre/>' ;;
+                    esac
+                    printf '%s\n' '~~~text' 'behavior_coverage: 1' 'constraint_adherence: 1' 'quality: 1' '~~~'
+                    return ;;
+                quoted-html-mismatched-raw-close|quoted-html-invalid-slash|quoted-html-self-closing-raw)
+                    case "$example_case" in
+                        quoted-html-mismatched-raw-close) printf '%s\n' '- > <pre>' '  > </script>' ;;
+                        quoted-html-invalid-slash) printf '%s\n' '- > <div/x>' '  > paragraph' ;;
+                        quoted-html-self-closing-raw) printf '%s\n' '- > <pre/>' '  > paragraph' ;;
+                    esac
+                    if [[ "$example_case" == quoted-html-mismatched-raw-close ]]; then
+                        printf '%s\n' '  > paragraph'
+                    fi
+                    printf '%s\n' 'lazy continuation' '' '  ~~~text' '  sample payload' ;;
+                quoted-html-blank)
+                    printf '%s\n' '- > <div>' '  >   ' '  > paragraph' \
+                        'lazy continuation' '' '  ~~~text' '  sample payload' ;;
+                *)
+                    printf 'Missing Factory satisfaction fixture for %s\n' "$example_case" >&2
+                    return 1 ;;
+            esac
+            [[ "$example_case" == example-only || "$example_case" == indented-code ||
+                "$example_case" == thematic-break-unclosed ||
+                "$example_case" == ordered-sibling-fence || "$example_case" == html-standalone-opener ||
+                "$example_case" == indented-list-underline ]] ||
+                printf '\n%s\n' 'behavior_coverage: 0.2' 'constraint_adherence: 0.4' 'quality: 0.6'
+        }
+        rc=0
+        result=$(score_satisfaction . 0.90 1 2>errors) || rc=$?
+        if [[ "$example_case" == example-only || "$example_case" == indented-code || "$example_case" == indented-code-after-quote ||
+            "$example_case" == new-item-ordered-fence || "$example_case" == root-after-list ||
+            "$example_case" == ordered-indented-sibling ||
+            "$example_case" == link-reference-invalid-tail || "$example_case" == link-reference-in-paragraph ||
+            "$example_case" == ordered-sibling-fence || "$example_case" == html-standalone-opener ||
+            "$example_case" == changed-ordered-delimiter || "$example_case" == changed-unordered-to-ordered ||
+            "$example_case" == thematic-break-unclosed || "$example_case" == list-thematic-boundary ||
+            "$example_case" == code-after-list-blank || "$example_case" == blank-before-quote-continuation ||
+            "$example_case" == quote-heading-before-continuation || "$example_case" == quoted-code-before-continuation ||
+            "$example_case" == quoted-list-code-before-continuation || "$example_case" == quoted-fence-with-list-marker ||
+            "$example_case" == alternating-quote-list-fence ||
+            "$example_case" == quoted-ordered-sibling-fence ||
+            "$example_case" == html-mismatched-raw-close || "$example_case" == html-invalid-slash ||
+            "$example_case" == html-self-closing-raw || "$example_case" == html-tag-after-quoted-paragraph ||
+            "$example_case" == html-block-in-quoted-paragraph ]]; then
+            [[ "$rc" == 1 && -z "$result" && ! -e satisfaction-scores.json ]] &&
+                grep -Fq 'missing, duplicate or invalid dimension scores' errors
+        else
+            [[ "$rc" == 0 && "$result" == '0.5|FAIL' ]] &&
+                jq -e '.behavior_coverage == 0.2 and .constraint_adherence == 0.4 and
+                       .quality == 0.6 and .composite == 0.5' satisfaction-scores.json >/dev/null
+        fi
+    ); then test_pass; else test_fail 'fenced examples influenced Factory satisfaction'; fi
 done
 
 test_case "failed satisfaction publication retains the previous scorecard"
