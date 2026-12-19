@@ -484,7 +484,6 @@ if [[ -n "${FIXTURE_REQUIREMENT_GATE_PLUGIN:-}" ]]; then
     source "$FIXTURE_REQUIREMENT_GATE_PLUGIN/scripts/lib/feature-workflow.sh"
     FEATURE_ACTIVE=true; FEATURE_SELECTED=; FEATURE_POLICY_SNAPSHOT=
     mkdir -p "$FEATURE_RUNTIME_DIR"
-    cp "$FIXTURE_REQUIREMENT_MARKERS" "$FEATURE_RUNTIME_DIR/clarifications.json"
 fi
 grasp_file=""; grasp_results_root=""
 if [[ -n "${FIXTURE_GRASP_ROUTE:-}" ]]; then
@@ -1464,10 +1463,15 @@ FR-001: Export in a user-selected format.
         self.assertEqual(markers["markers"][0]["requirements"], ["FR-001"])
         self.assertEqual(markers["markers"][0]["task_ids"], [])
         marker_path = Path(self.temp.name) / "requirement-only-markers.json"
-        marker_path.write_text(json.dumps(markers))
+        marker_path.write_text(json.dumps({"clarifications": {"schema_version": 1, "markers": markers["markers"]}}))
+        committed = self.process([sys.executable, str(gate_plugin / "scripts/helpers/feature-contract.py"),
+                                  "update", "--root", str(self.root), "--input", str(marker_path)],
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
+        self.assertEqual(committed.returncode, 0, (committed.stdout + committed.stderr).decode())
+        self.git("add", ".octopus-feature.json")
+        self.git("commit", "-qm", "record open clarification")
         contract = self.contract(*(tasks or (self.task(1), self.task(2))))
-        return self.run_dispatcher(contract,
-            FIXTURE_REQUIREMENT_GATE_PLUGIN=str(gate_plugin), FIXTURE_REQUIREMENT_MARKERS=str(marker_path))
+        return self.run_dispatcher(contract, FIXTURE_REQUIREMENT_GATE_PLUGIN=str(gate_plugin))
 
     def test_actual_requirement_only_clarification_gate_blocks_matching_task_not_unrelated_task(self):
         result, runtime, events = self.run_requirement_gate()
@@ -1479,8 +1483,8 @@ FR-001: Export in a user-selected format.
         self.assertEqual(summary["status"], "partial")
         self.assertEqual([record["id"] for record in summary["completed"]], ["T002"])
         self.assertEqual({record["id"]: record["status"] for record in summary["completion_records"]}, {"T001": "blocked", "T002": "completed"})
-        retained = json.loads((runtime / "features/clarifications.json").read_text())
-        self.assertEqual(retained["markers"][0]["status"], "open")
+        retained = json.loads((self.root / ".octopus-feature.json").read_text())
+        self.assertEqual(retained["clarifications"]["markers"][0]["status"], "open")
 
     def test_actual_malformed_requirement_gate_defers_task_without_blocking_unrelated_task(self):
         result, runtime, events = self.run_requirement_gate(self.task(1, requirements=["--phase"]), self.task(2))

@@ -2,23 +2,34 @@
 """Internal portable feature storage used by existing Octopus workflows."""
 
 import argparse
+from contextlib import contextmanager
 import datetime
+import errno
 import fcntl
 import hashlib
 import importlib.util
 import json
 import os
 import re
+import signal
 import stat
 import subprocess
 import sys
+import threading
+import time
 import uuid
 
 _spec = importlib.util.spec_from_file_location('artifact_safety', os.path.join(os.path.dirname(__file__), 'artifact-safety.py'))
 safety = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(safety)
+_clarifications_spec = importlib.util.spec_from_file_location(
+    'feature_clarifications', os.path.join(os.path.dirname(__file__), 'feature-clarifications.py'))
+clarification_rules = importlib.util.module_from_spec(_clarifications_spec)
+_clarifications_spec.loader.exec_module(clarification_rules)
 MAX_BYTES = 1048576
 KINDS = ('spec', 'plan', 'tasks', 'research', 'decisions')
+LOCK_ENV = '_OCTOPUS_FEATURE_LOCK_FD'
+LOCK_WAIT_SECONDS = 15
 
 
 def digest(data):
@@ -137,6 +148,88 @@ class Root:
                         pass
         finally:
             os.close(parent)
+
+    def backup_publication_entry(self, path, parent, name, backup):
+        try:
+            previous = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISREG(previous.st_mode):
+            raise ValueError('artifact target is not a regular file')
+        try:
+            os.link(name, backup, src_dir_fd=parent, dst_dir_fd=parent, follow_symlinks=False)
+        except OSError as error:
+            if error.errno not in {errno.EPERM, errno.ENOSYS, errno.EOPNOTSUPP, errno.EXDEV}:
+                raise
+            data = self.read(path)
+            fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                         0o600, dir_fd=parent)
+            try:
+                with os.fdopen(fd, 'wb') as output:
+                    output.write(data)
+                    output.flush()
+                    os.fchmod(output.fileno(), stat.S_IMODE(previous.st_mode))
+                    os.fsync(output.fileno())
+            except OSError:
+                self.remove_publication_backup(parent, backup)
+                raise
+        return previous
+
+    @staticmethod
+    def remove_publication_backup(parent, backup):
+        try:
+            os.unlink(backup, dir_fd=parent)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            print('Warning: could not remove an Octopus publication backup', file=sys.stderr)
+
+    @contextmanager
+    def preserve_spec_publication(self, path, metadata_path):
+        """Keep both previous entries until the Spec and manifest are written."""
+        parent = self.directory(relative(path)[:-1])
+        backups = []
+        retain = False
+        try:
+            for target in (path, metadata_path):
+                name = relative(target)[-1]
+                backup = '.octopus-stage-' + uuid.uuid4().hex
+                previous = self.backup_publication_entry(target, parent, name, backup)
+                backups.append((target, name, backup, previous))
+            try:
+                yield
+            except (OSError, ValueError):
+                # Restore the manifest first. If it still points to the new Spec,
+                # leave the new Spec in place and retain the recovery evidence.
+                for target, name, backup, previous in reversed(backups):
+                    try:
+                        try:
+                            current = os.stat(name, dir_fd=parent, follow_symlinks=False)
+                        except FileNotFoundError:
+                            current = None
+                        if previous is None:
+                            if current is not None:
+                                os.unlink(name, dir_fd=parent)
+                        elif current is None or not os.path.samestat(previous, current):
+                            os.replace(backup, name, src_dir_fd=parent, dst_dir_fd=parent)
+                    except OSError as error:
+                        retain = True
+                        directory = os.path.dirname(path)
+                        recovery = [os.path.join(directory, item[2]) for item in backups
+                                    if item[3] is not None]
+                        print(f'Warning: could not restore {target}; inspect the Spec and manifest. '
+                              f'Recovery backups may remain at: {", ".join(recovery)}', file=sys.stderr)
+                        raise OSError(f'could not restore {target} after publication failed') from error
+                os.fsync(parent)
+                raise
+        finally:
+            try:
+                if not retain:
+                    for _, _, backup, previous in backups:
+                        if previous is not None:
+                            self.remove_publication_backup(parent, backup)
+            finally:
+                os.close(parent)
 
 
 def read_json(root, path, default=None):
@@ -316,6 +409,63 @@ def resolve(args):
                              warnings=['feature directory could not be allocated safely'])
 
 
+@contextmanager
+def locked_feature(root, feature, *, create=False):
+    directory = root.directory(relative(feature) if feature else [], create=create)
+    try:
+        inherited = os.environ.get(LOCK_ENV)
+        lock = directory if inherited is None else int(inherited)
+        if not os.path.samestat(os.fstat(directory), os.fstat(lock)):
+            raise ValueError('feature writer lock does not match the selected directory')
+        # Nested writers reuse the outer descriptor, including its acquired lock.
+        deadline = time.monotonic() + LOCK_WAIT_SECONDS
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise ValueError('feature writer lock is busy')
+                time.sleep(0.05)
+        yield lock
+    finally:
+        # Close our own descriptor. The outer workflow owns any inherited lock.
+        os.close(directory)
+
+
+def with_lock(args):
+    with Root(os.path.abspath(args.root)) as root, locked_feature(root, args.feature) as lock:
+        os.set_inheritable(lock, True)
+        os.environ[LOCK_ENV] = str(lock)
+        os.execv(args.program[0], args.program)
+
+
+def clarifications(args):
+    with Root(os.path.abspath(args.root)) as root:
+        _, item = manifest(root, args.feature.strip('/'))
+        value = item.get('clarifications')
+        return {'schema_version': 1, 'markers': []} if value is None else value
+
+
+def restore_publication_signals(previous_mask, committed):
+    if not committed or threading.current_thread() is not threading.main_thread():
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+        return
+    # Report the committed result if cancellation arrived during backup cleanup.
+    # Restore the caller's dispositions as soon as the pending signals are delivered.
+    def committed_result(signum, frame):
+        pass
+
+    handlers = {}
+    try:
+        for interrupt in {signal.SIGINT, signal.SIGTERM} - previous_mask:
+            handlers[interrupt] = signal.signal(interrupt, committed_result)
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+    finally:
+        for interrupt, handler in handlers.items():
+            signal.signal(interrupt, handler)
+
+
 def publish(args):
     with Root(os.path.abspath(args.root)) as root:
         feature = args.feature.strip('/')
@@ -340,16 +490,24 @@ def publish(args):
             text = '# ' + args.kind.capitalize() + '\n\nContent retained in runtime state.\nArtifact: ' + args.kind + '\nRun: ' + token(args.run_id or 'unknown') + '\n'
         if not safety.certify(text):
             raise ValueError('artifact pointer failed safety validation')
+        clarifications = None
+        if args.clarifications:
+            if args.kind != 'spec' or withheld:
+                raise ValueError('clarifications require a complete specification')
+            clarifications = read_metadata_update(args.clarifications, {'clarifications'})['clarifications']
+            if not isinstance(clarifications, dict):
+                raise ValueError('clarifications must be a versioned collection')
+            clarification_rules.state_markers(clarifications)
         path = feature + '/' + args.kind + '.md' if feature else args.kind + '.md'
         if args.target:
             relative(args.target)
             if os.path.dirname(args.target) != feature:
                 raise ValueError('explicit artifact target must remain in selected feature')
             path = args.target
-        directory = root.directory(relative(feature) if feature else [], create=True)
-        try:
-            fcntl.flock(directory, fcntl.LOCK_EX)
+        with locked_feature(root, feature, create=True):
             metadata_path, item = manifest(root, feature)
+            if path.casefold() == metadata_path.casefold():
+                raise ValueError('artifact target cannot replace its manifest')
             item['artifacts'][args.kind] = {'path': path, 'digest': digest(text.encode()), 'withheld': withheld,
                                            'run_id': token(args.run_id or 'unknown'), 'updated_at': stamp()}
             if args.provider:
@@ -358,14 +516,28 @@ def publish(args):
                     item['authors'].append(author)
             if not args.preserve_phase:
                 item['phase'] = {'spec': 'plan', 'plan': 'develop', 'tasks': 'develop'}.get(args.kind, item['phase'])
+            if clarifications is not None:
+                item['clarifications'] = clarifications
             metadata_bytes = (json.dumps(item, indent=2) + '\n').encode()
             if not safety.certify(metadata_bytes.decode('utf-8')):
                 raise ValueError('artifact metadata failed safety validation')
-            root.write(path, text.encode('utf-8'))
-            root.write(metadata_path, metadata_bytes)
-        finally:
-            fcntl.flock(directory, fcntl.LOCK_UN)
-            os.close(directory)
+            if clarifications is None:
+                root.write(path, text.encode('utf-8'))
+                root.write(metadata_path, metadata_bytes)
+            else:
+                # Deliver cancellation only after both files are consistent.
+                interrupts = {signal.SIGINT, signal.SIGTERM}
+                previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, interrupts)
+                committed = False
+                try:
+                    with root.preserve_spec_publication(path, metadata_path):
+                        for target, data in ((path, text.encode('utf-8')), (metadata_path, metadata_bytes)):
+                            root.write(target, data)
+                            if signal.sigpending() & (interrupts - previous_mask):
+                                raise InterruptedError('Spec publication interrupted')
+                    committed = True
+                finally:
+                    restore_publication_signals(previous_mask, committed)
         return {'schema_version': 1, 'published': True, 'path': path, 'withheld': withheld,
                 'feature_id': item['feature_id'], 'phase': item['phase']}
 
@@ -414,36 +586,34 @@ def resume(args):
                 'reason': 'recovered repository artifacts; fresh verification is required for completion claims'}
 
 
+def read_metadata_update(path, allowed):
+    incoming = json.loads(read_input(path).decode('utf-8'))
+    if not isinstance(incoming, dict) or set(incoming) - allowed:
+        raise ValueError('unsupported portable metadata')
+    # Policy passages remain runtime-only. Portable policy references are relative paths and digests.
+    policy = incoming.get('policy')
+    if policy is not None:
+        if set(policy) - {'source', 'digest'}:
+            raise ValueError('policy snapshot cannot be stored in the manifest')
+        if policy.get('source'):
+            relative(policy['source'])
+    encoded = json.dumps(incoming)
+    if re.search(r'(?:/Users/|/home/|[A-Za-z]:\\Users\\)', encoded):
+        raise ValueError('machine-local paths cannot be stored in the manifest')
+    if not safety.certify(encoded):
+        raise ValueError('portable metadata was withheld by the safety scan')
+    return incoming
+
+
 def update(args):
     with Root(os.path.abspath(args.root)) as root:
         feature = args.feature.strip('/')
-        directory = root.directory(relative(feature) if feature else [])
-        try:
-            fcntl.flock(directory, fcntl.LOCK_EX)
+        with locked_feature(root, feature):
             path, item = manifest(root, feature)
-            incoming = json.loads(read_input(args.input).decode('utf-8'))
             allowed = {'policy', 'phase', 'task_history', 'task_completion', 'clarifications', 'analysis', 'complexity'}
-            if not isinstance(incoming, dict) or set(incoming) - allowed:
-                raise ValueError('unsupported portable metadata')
-            # Policy passages remain runtime-only. Portable policy references are
-            # relative source paths and content digests.
-            policy = incoming.get('policy')
-            if policy is not None:
-                if set(policy) - {'source', 'digest'}:
-                    raise ValueError('policy snapshot cannot be stored in the manifest')
-                if policy.get('source'):
-                    relative(policy['source'])
-            encoded = json.dumps(incoming)
-            if re.search(r'(?:/Users/|/home/|[A-Za-z]:\\Users\\)', encoded):
-                raise ValueError('machine-local paths cannot be stored in the manifest')
-            if not safety.certify(encoded):
-                raise ValueError('portable metadata was withheld by the safety scan')
-            item.update(incoming)
+            item.update(read_metadata_update(args.input, allowed))
             root.write(path, (json.dumps(item, indent=2) + '\n').encode())
             return {'schema_version': 1, 'updated': True, 'feature_id': item['feature_id']}
-        finally:
-            fcntl.flock(directory, fcntl.LOCK_UN)
-            os.close(directory)
 
 
 def main():
@@ -467,13 +637,22 @@ def main():
     p.add_argument('--target', default='')
     p.add_argument('--distilled', action='store_true')
     p.add_argument('--preserve-phase', action='store_true')
+    p.add_argument('--clarifications', default='')
     p = commands.add_parser('update')
     p.add_argument('--root', required=True)
     p.add_argument('--feature', default='')
     p.add_argument('--input', required=True)
+    p = commands.add_parser('with-lock')
+    p.add_argument('--root', required=True)
+    p.add_argument('--feature', default='')
+    p.add_argument('program', nargs='+')
+    p = commands.add_parser('clarifications')
+    p.add_argument('--root', required=True)
+    p.add_argument('--feature', default='')
     args = parser.parse_args()
     try:
-        value = {'resolve': resolve, 'publish': publish, 'resume': resume, 'update': update}[args.command](args)
+        value = {'resolve': resolve, 'publish': publish, 'resume': resume, 'update': update,
+                 'with-lock': with_lock, 'clarifications': clarifications}[args.command](args)
         print(json.dumps(value))
         return 0
     except (OSError, ValueError, UnicodeError, KeyError, TypeError, subprocess.TimeoutExpired):

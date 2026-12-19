@@ -20,6 +20,7 @@ write_agent_result_prompt() {
 # In failure mode, preserve prompt lines for echoed-text filtering and quote
 # provider headings so they cannot become section delimiters in the selector.
 # Status mode accepts the first outer terminal status after complete Output.
+# In markdown-output mode, preserve provider fences inside the output section.
 octo_result_framed_sections() {
     local result_file="$1" mode="${2:-output}"
     LC_ALL=C awk -v mode="$mode" '
@@ -153,7 +154,13 @@ octo_result_framed_sections() {
                 for (i=1; i<=n; i++) print (lines[i] ~ /^## / ? " " : "") lines[i]
             } else {
                 n=split(output, lines, "\n")
-                for (i=1; i<=n; i++) if (lines[i] !~ /^```(json|JSON)?$/) print lines[i]
+                if (mode == "markdown-output") {
+                    # probe-single encloses its output in a bare fence.
+                    wrapped=(n >= 2 && lines[1] == "```" && lines[n] == "```")
+                    for (i=1+wrapped; i<=n-wrapped; i++) print lines[i]
+                } else {
+                    for (i=1; i<=n; i++) if (lines[i] !~ /^```(json|JSON)?$/) print lines[i]
+                }
             }
         }
     ' "$result_file" 2>/dev/null

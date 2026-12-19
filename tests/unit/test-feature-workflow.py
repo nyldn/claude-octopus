@@ -2,17 +2,23 @@
 """Exercise actual host adapter and runtime phase boundaries offline."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
+import errno
+import fcntl
 import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import threading
+import time
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[2]
 ADAPTER = REPO / 'scripts/helpers/feature-workflow.sh'
@@ -124,6 +130,14 @@ Then an artifact exists.
                 self.assertNotIn('unbound variable', result.stderr)
                 self.assertEqual(set(self.root.rglob('*')), before)
                 self.assertFalse((self.base / 'runtime').exists())
+
+    def test_boundary_without_feature_returns_legacy_json(self):
+        for phase in ('plan', 'develop'):
+            with self.subTest(phase=phase):
+                result = subprocess.run(['/bin/bash', str(ADAPTER), 'boundary', phase],
+                                        cwd=self.root, env=self.env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout), {'feature_context': False, 'batch': []})
 
     def test_feature_setup_does_not_use_shared_state_after_identity_failure(self):
         workspace = Path(self.env['CLAUDE_OCTOPUS_WORKSPACE'])
@@ -736,6 +750,412 @@ esac' DEBUG
         result = self.adapter('answer', str(answers), context['feature'])
         self.assertEqual(result['batch'], [])
         self.assertEqual(result['markers'][0]['status'], 'answered')
+        stale = Path(context['runtime_dir']) / 'clarifications.json'
+        stale.write_text(json.dumps(manifest['clarifications']))
+        refreshed = self.adapter('boundary', 'plan', context['feature'])
+        self.assertEqual(refreshed['markers'][0]['status'], 'answered')
+
+    def test_challenge_questions_with_matching_text_keep_distinct_identities(self):
+        feature = self.adapter('prepare', 'spec', 'export')['feature']
+        challenge = self.base / 'challenge.md'
+        markers = [
+            {'id': marker_id, 'identity': scope, 'kind': 'user_decision',
+             'category': 'scope', 'question': 'Which export format?'}
+            for marker_id, scope in [('C001', 'summary-export'), ('C002', 'detail-export')]
+        ]
+        challenge.write_text(f'```octopus-clarifications\n{json.dumps(markers)}\n```\n')
+        self.adapter('save', 'spec', str(self.spec), 'claude', 'unknown', 'challenge-run', feature, str(challenge))
+        boundary = self.adapter('boundary', 'plan', feature)
+        self.assertEqual([(m['id'], m['identity']) for m in boundary['markers']],
+                         [('C001', 'summary-export'), ('C002', 'detail-export')])
+        answers = self.base / 'answers.json'
+        answers.write_text(json.dumps({'answers': [{'question_id': 'C002', 'answer': 'CSV.',
+                           'provenance': {'kind': 'native_question_response', 'actor': 'user',
+                                          'response_id': 'fixture'}}]}))
+        result = self.adapter('answer', str(answers), feature)
+        self.assertEqual([(m['id'], m['status']) for m in result['markers']],
+                         [('C001', 'open'), ('C002', 'answered')])
+
+    def test_answer_render_failure_preserves_the_published_spec_and_open_marker(self):
+        context = self.adapter('prepare', 'spec', 'export')
+        feature = context['feature']
+        challenge = self.base / 'challenge.md'
+        challenge.write_text('[NEEDS CLARIFICATION: Which format should exports use?]\n')
+        self.adapter('save', 'spec', str(self.spec), 'claude', 'unknown', 'challenge-run', feature, str(challenge))
+        spec = self.root / feature / 'spec.md'
+        before = spec.read_bytes()
+        answers = self.base / 'answers.json'
+        answers.write_text(json.dumps({'answers': [{'question_id': 'C001', 'answer': 'CSV only.',
+                           'provenance': {'kind': 'native_question_response', 'actor': 'user', 'response_id': 'fixture'}}]}))
+        startup = self.base / 'fail-render.sh'
+        startup.write_text('''python3() {
+    command python3 "$@" || return
+    if [[ "$1" == */feature-clarifications.py && "${2:-}" == answer ]]; then touch "$ANSWERED"; fi
+}
+jq() {
+    if [[ "${1:-}" == -j && "${2:-}" == .spec_text && -f "$ANSWERED" ]]; then
+        printf 'Truncated render'
+        return 1
+    fi
+    command jq "$@"
+}
+''')
+        env = dict(self.env, BASH_ENV=str(startup), ANSWERED=str(self.base / 'answer-produced'))
+        result = subprocess.run(['/bin/bash', str(ADAPTER), 'answer', str(answers), feature], cwd=self.root,
+                                env=env, capture_output=True, text=True, timeout=15)
+        self.assertTrue(Path(env['ANSWERED']).exists(), result.stderr)
+        self.assertEqual((result.returncode, spec.read_bytes()), (1, before))
+        manifest = json.loads((spec.parent / 'feature.json').read_text())
+        self.assertEqual(manifest['clarifications']['markers'][0]['status'], 'open')
+
+    def test_failed_challenge_save_preserves_spec_and_manifest(self):
+        feature = self.adapter('prepare', 'spec', 'export')['feature']
+        self.adapter('save', 'spec', str(self.spec), 'claude', 'unknown', 'original', feature)
+        spec = self.root / feature / 'spec.md'
+        manifest = spec.parent / 'feature.json'
+        before = spec.read_bytes(), manifest.read_bytes()
+        self.spec.write_text('# A replacement specification\n')
+        challenge = self.base / 'challenge.md'
+        challenge.write_text('[NEEDS CLARIFICATION: Should exports use /home/fixture/exports?]\n')
+        result = subprocess.run(['/bin/bash', str(ADAPTER), 'save', 'spec', str(self.spec),
+                                 'claude', 'unknown', 'rejected', feature, str(challenge)],
+                                cwd=self.root, env=self.env, capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual((spec.read_bytes(), manifest.read_bytes()), before)
+
+    def test_save_ignores_a_challenge_that_exceeds_the_collection_limit(self):
+        feature = self.adapter('prepare', 'spec', 'export')['feature']
+        self.spec.write_text('# Export\n\n[NEEDS CLARIFICATION: Which format should exports use?]\n')
+        challenge = self.base / 'challenge.md'
+        challenge.write_text(''.join(f'[NEEDS CLARIFICATION: Optional question {i}?]\n' for i in range(257)))
+        result = subprocess.run(['/bin/bash', str(ADAPTER), 'save', 'spec', str(self.spec),
+                                 'claude', 'unknown', 'new', feature, str(challenge)],
+                                cwd=self.root, env=self.env, capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('optional challenge could not be collected', result.stderr)
+        manifest = json.loads((self.root / feature / 'feature.json').read_text())
+        self.assertEqual([m['question'] for m in manifest['clarifications']['markers']],
+                         ['Which format should exports use?'])
+
+    def test_empty_answer_path_refuses_before_refreshing_spec(self):
+        feature = self.adapter('prepare', 'spec', 'export')['feature']
+        self.adapter('save', 'spec', str(self.spec), 'claude', 'unknown', 'original', feature)
+        spec = self.root / feature / 'spec.md'
+        manifest = spec.parent / 'feature.json'
+        spec.write_text('# Edited Spec\n\n[NEEDS CLARIFICATION: Which format should exports use?]\n')
+        before = spec.read_bytes(), manifest.read_bytes()
+        result = subprocess.run(['/bin/bash', str(ADAPTER), 'answer', '', feature],
+                                cwd=self.root, env=self.env, capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 64, result.stderr)
+        self.assertEqual((spec.read_bytes(), manifest.read_bytes()), before)
+
+    def test_publish_rejects_invalid_clarifications_and_manifest_alias(self):
+        feature = self.adapter('prepare', 'spec', 'export')['feature']
+        self.adapter('save', 'spec', str(self.spec), 'claude', 'unknown', 'original', feature)
+        spec = self.root / feature / 'spec.md'
+        manifest = spec.parent / 'feature.json'
+        before = spec.read_bytes(), manifest.read_bytes()
+        metadata = self.base / 'metadata.json'
+        command = [sys.executable, str(REPO / 'scripts/helpers/feature-contract.py'), 'publish',
+                   '--root', str(self.root), '--feature', feature, '--kind', 'spec', '--input', str(self.spec)]
+        for value in (None, {}, {'schema_version': 1, 'markers': [{'question': 'Missing ID'}]}):
+            with self.subTest(value=value):
+                metadata.write_text(json.dumps({'clarifications': value}))
+                result = subprocess.run([*command, '--clarifications', str(metadata)],
+                                        env=self.env, capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertEqual((spec.read_bytes(), manifest.read_bytes()), before)
+        result = subprocess.run([*command, '--target', f'{feature}/FEATURE.JSON'],
+                                env=self.env, capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertEqual((spec.read_bytes(), manifest.read_bytes()), before)
+        metadata.write_text(json.dumps({'clarifications': {'schema_version': 1, 'markers': []}}))
+        result = subprocess.run([*command, '--clarifications', str(metadata), '--target', f'{feature}/design.md'],
+                                env=self.env, capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.root / feature / 'design.md').is_file())
+
+    def test_other_feature_does_not_inherit_open_questions(self):
+        context = self.adapter('prepare', 'spec', 'export')
+        export = context['feature']
+        challenge = self.base / 'challenge.md'
+        challenge.write_text('[NEEDS CLARIFICATION: Which format should exports use?]\n')
+        self.adapter('save', 'spec', str(self.spec), 'claude', 'unknown', 'export', export, str(challenge))
+        manifest = json.loads((self.root / export / 'feature.json').read_text())
+        legacy_cache = Path(context['runtime_dir']) / 'clarifications.json'
+        legacy_cache.write_text(json.dumps(manifest['clarifications']))
+        search = 'specs/002-search'
+        (self.root / search).mkdir()
+        self.adapter('save', 'spec', str(self.spec), 'claude', 'unknown', 'search', search)
+        self.assertEqual(self.adapter('boundary', 'plan', search)['batch'], [])
+        self.assertEqual(len(self.adapter('boundary', 'plan', export)['batch']), 1)
+        self.assertNotIn('Which format should exports use?', (self.root / search / 'spec.md').read_text())
+
+    def test_develop_boundary_gates_the_questions_it_returns(self):
+        feature = self.adapter('prepare', 'spec', 'export')['feature']
+        challenge = self.base / 'challenge.md'
+        challenge.write_text('[NEEDS CLARIFICATION: Which format should exports use?]\n')
+        self.adapter('save', 'spec', str(self.spec), 'claude', 'unknown', 'export', feature, str(challenge))
+        answers = self.base / 'answers.json'
+        answers.write_text(json.dumps({'answers': [{'question_id': 'C001', 'answer': 'CSV only.',
+                           'provenance': {'kind': 'native_question_response', 'actor': 'user', 'response_id': 'fixture'}}]}))
+        calls = self.base / 'clarification-calls'
+        startup = self.base / 'answer-after-boundary-refresh.sh'
+        startup.write_text('''python3() {
+    if [[ "$1" == */feature-clarifications.py && "${2:-}" == collect ]]; then
+        printf '%s\n' collect >> "$COLLECTION_CALLS"
+    fi
+    command python3 "$@" || return
+    if [[ "$1" == */feature-contract.py && "${2:-}" == with-lock && "${@: -3:1}" == boundary ]]; then
+        # Commit the answer after the boundary releases its feature lock.
+        BASH_ENV= /bin/bash "$TEST_ADAPTER" answer "$TEST_ANSWERS" "$TEST_FEATURE" >/dev/null
+    fi
+}
+''')
+        result = subprocess.run(
+            ['/bin/bash', str(ADAPTER), 'boundary', 'develop', feature],
+            cwd=self.root, env=dict(self.env, BASH_ENV=str(startup), COLLECTION_CALLS=str(calls),
+                                    TEST_ADAPTER=str(ADAPTER), TEST_ANSWERS=str(answers), TEST_FEATURE=feature),
+            capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        response = json.loads(result.stdout.splitlines()[-1])
+        self.assertEqual(len(response['batch']), 1)
+        self.assertIn('"open_count": 1', result.stderr)
+        self.assertEqual(calls.read_text().splitlines(), ['collect'])
+        manifest = json.loads((self.root / feature / 'feature.json').read_text())
+        self.assertEqual(manifest['clarifications']['markers'][0]['status'], 'answered')
+
+    def test_clarification_refresh_failure_defers_development(self):
+        feature = self.adapter('prepare', 'spec', 'export')['feature']
+        self.adapter('save', 'spec', str(self.spec), 'claude', 'unknown', 'export', feature)
+        self.adapter('boundary', 'develop', feature)
+        (self.root / feature / 'spec.md').unlink()
+        boundary = subprocess.run(['/bin/bash', str(ADAPTER), 'boundary', 'develop', feature],
+                                  cwd=self.root, env=self.env, capture_output=True, text=True, timeout=15)
+        self.assertEqual(boundary.returncode, 1, boundary.stderr)
+        self.assertIn('could not refresh clarification decisions', boundary.stderr)
+
+        direct = subprocess.run(
+            ['/bin/bash', '-c', 'source "$1"; feature_workflow_begin develop feature false false && '
+             'feature_workflow_preimplement', '_', str(LIB)],
+            cwd=self.root, env=dict(self.env, OCTOPUS_FEATURE=feature), capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(direct.returncode, 1, direct.stderr)
+        self.assertIn('could not refresh clarification decisions', direct.stderr)
+
+    def test_manifest_write_failure_restores_spec_and_metadata(self):
+        from argparse import Namespace
+
+        helper = REPO / 'scripts/helpers/feature-contract.py'
+        module = importlib.util.spec_from_file_location('fixture_feature_contract', helper)
+        storage = importlib.util.module_from_spec(module)
+        module.loader.exec_module(storage)
+        feature = self.adapter('prepare', 'spec', 'export')['feature']
+        path = self.root / feature / 'spec.md'
+        manifest = path.parent / 'feature.json'
+        initial_manifest = manifest.read_bytes()
+        metadata = self.base / 'clarifications.json'
+        metadata.write_text('{"clarifications":{"schema_version":1,"markers":[]}}')
+        args = Namespace(root=str(self.root), feature=feature, kind='spec', input=str(self.spec),
+                         provider='claude', model='unknown', run_id='fixture', target='',
+                         distilled=False, preserve_phase=False, clarifications=str(metadata))
+        write = storage.Root.write
+
+        def fail_manifest(root, target, data):
+            write(root, target, data)
+            if target == f'{feature}/feature.json':
+                raise OSError('injected error after manifest rename')
+
+        with patch.object(storage.Root, 'write', fail_manifest):
+            with self.assertRaisesRegex(OSError, 'injected error'):
+                storage.publish(args)
+        self.assertFalse(path.exists())
+        self.assertEqual(manifest.read_bytes(), initial_manifest)
+        storage.publish(args)
+        previous = path.read_bytes(), manifest.read_bytes()
+        self.spec.write_text('# A replacement specification\n')
+        with patch.object(storage.Root, 'write', fail_manifest):
+            with self.assertRaisesRegex(OSError, 'injected error'):
+                storage.publish(args)
+        self.assertEqual((path.read_bytes(), manifest.read_bytes()), previous)
+        self.assertEqual(list(path.parent.glob('.octopus-stage-*')), [])
+
+        storage.os = SimpleNamespace(**vars(os))
+        replace = storage.os.replace
+
+        def fail_manifest_restore(source, target, **kwargs):
+            if target == 'feature.json':
+                raise PermissionError('injected manifest restore error')
+            return replace(source, target, **kwargs)
+
+        with patch.object(storage.Root, 'write', fail_manifest):
+            with patch.object(storage.os, 'replace', fail_manifest_restore):
+                with self.assertRaisesRegex(OSError, 'restore'):
+                    storage.publish(args)
+
+        self.assertEqual(path.read_bytes(), self.spec.read_bytes())
+        recorded = json.loads(manifest.read_text())['artifacts']['spec']['digest']
+        self.assertEqual(recorded, storage.digest(path.read_bytes()))
+        self.assertCountEqual([backup.read_bytes() for backup in path.parent.glob('.octopus-stage-*')], previous)
+
+    def test_spec_publication_without_hard_links_or_backup_cleanup(self):
+        from argparse import Namespace
+
+        helper = REPO / 'scripts/helpers/feature-contract.py'
+        module = importlib.util.spec_from_file_location('fixture_feature_contract', helper)
+        storage = importlib.util.module_from_spec(module)
+        module.loader.exec_module(storage)
+        storage.os = SimpleNamespace(**vars(os))
+        feature = self.adapter('prepare', 'spec', 'export')['feature']
+        path = self.root / feature / 'spec.md'
+        manifest = path.parent / 'feature.json'
+        metadata = self.base / 'clarifications.json'
+        metadata.write_text('{"clarifications":{"schema_version":1,"markers":[]}}')
+        args = Namespace(root=str(self.root), feature=feature, kind='spec', input=str(self.spec),
+                         provider='claude', model='unknown', run_id='fixture', target='',
+                         distilled=False, preserve_phase=False, clarifications=str(metadata))
+        storage.publish(args)
+        self.spec.write_text('# A replacement specification\n')
+        with self.subTest('hard links unavailable'):
+            with patch.object(storage.os, 'link', side_effect=OSError(errno.EOPNOTSUPP, 'no hard links')):
+                self.assertTrue(storage.publish(args)['published'])
+            self.assertEqual(path.read_bytes(), self.spec.read_bytes())
+        self.spec.write_text('# A second replacement specification\n')
+        link, unlink = storage.os.link, storage.os.unlink
+        backups = set()
+
+        def record_backup(source, target, **kwargs):
+            link(source, target, **kwargs)
+            backups.add(target)
+
+        def fail_cleanup(target, **kwargs):
+            if target in backups:
+                raise PermissionError('injected backup cleanup failure')
+            return unlink(target, **kwargs)
+
+        with self.subTest('backup cleanup refused'):
+            with patch.object(storage.os, 'link', record_backup), patch.object(storage.os, 'unlink', fail_cleanup):
+                self.assertTrue(storage.publish(args)['published'])
+            self.assertEqual(path.read_bytes(), self.spec.read_bytes())
+            recorded = json.loads(manifest.read_text())['artifacts']['spec']['digest']
+            self.assertEqual(recorded, storage.digest(path.read_bytes()))
+
+    def test_signal_during_spec_publication_respects_commit_point(self):
+        feature = self.adapter('prepare', 'spec', 'export')['feature']
+        self.adapter('save', 'spec', str(self.spec), 'claude', 'unknown', 'export', feature)
+        path = self.root / feature / 'spec.md'
+        manifest = path.parent / 'feature.json'
+        previous = path.read_bytes(), manifest.read_bytes()
+        metadata = self.base / 'clarifications.json'
+        metadata.write_text('{"clarifications":{"schema_version":1,"markers":[]}}')
+        self.spec.write_text('# A replacement specification\n')
+        fixture = """
+from argparse import Namespace
+import importlib.util
+import json
+import os
+import signal
+import sys
+from types import SimpleNamespace
+
+helper, root, feature, draft, metadata, signame, target_name = sys.argv[1:]
+module = importlib.util.spec_from_file_location('fixture_feature_contract', helper)
+storage = importlib.util.module_from_spec(module)
+module.loader.exec_module(storage)
+write = storage.Root.write
+storage.os = SimpleNamespace(**vars(os))
+backups = set()
+
+def record_backup(source, target, **kwargs):
+    os.link(source, target, **kwargs)
+    backups.add(target)
+
+def interrupt_during_cleanup(target, **kwargs):
+    os.unlink(target, **kwargs)
+    if target in backups:
+        os.kill(os.getpid(), getattr(signal, signame))
+
+if target_name == 'backup-cleanup':
+    storage.os.link = record_backup
+    storage.os.unlink = interrupt_during_cleanup
+
+def interrupt_after_write(root, target, data):
+    write(root, target, data)
+    if target == f'{feature}/{target_name}':
+        os.kill(os.getpid(), getattr(signal, signame))
+
+storage.Root.write = interrupt_after_write
+print(json.dumps(storage.publish(Namespace(root=root, feature=feature, kind='spec', input=draft,
+                          provider='claude', model='unknown', run_id='fixture', target='',
+                          distilled=False, preserve_phase=False, clarifications=metadata))))
+"""
+        for signame in ('SIGINT', 'SIGTERM'):
+            for target in ('spec.md', 'feature.json', 'backup-cleanup'):
+                with self.subTest(signal=signame, target=target):
+                    path.write_bytes(previous[0])
+                    manifest.write_bytes(previous[1])
+                    child = subprocess.run(
+                        [sys.executable, '-B', '-c', fixture, str(REPO / 'scripts/helpers/feature-contract.py'),
+                         str(self.root), feature, str(self.spec), str(metadata), signame, target],
+                        env=self.env, capture_output=True, timeout=15,
+                    )
+                    if target == 'backup-cleanup':
+                        self.assertEqual(child.returncode, 0, child.stderr)
+                        self.assertTrue(json.loads(child.stdout)['published'])
+                        self.assertEqual(path.read_bytes(), self.spec.read_bytes())
+                        recorded = json.loads(manifest.read_text())['artifacts']['spec']['digest']
+                        self.assertEqual(recorded, hashlib.sha256(path.read_bytes()).hexdigest())
+                    else:
+                        self.assertEqual(child.returncode, -getattr(signal, signame), child.stderr)
+                        self.assertEqual((path.read_bytes(), manifest.read_bytes()), previous)
+                    self.assertEqual(list(path.parent.glob('.octopus-stage-*')), [])
+
+    def test_save_holds_feature_lock_through_challenge_publication(self):
+        context = self.adapter('prepare', 'spec', 'export')
+        feature = context['feature']
+        challenge = self.base / 'challenge.md'
+        challenge.write_text('[NEEDS CLARIFICATION: Which format should exports use?]\n')
+        reached = self.base / 'reached'
+        proceed = self.base / 'proceed'
+        startup = self.base / 'pause-snapshot.sh'
+        startup.write_text('''python3() {
+    if [[ "$1" == */feature-clarifications.py && "${2:-}" == collect ]]; then
+        touch "$REACHED"
+        until [[ -e "$PROCEED" ]]; do sleep 0.05; done
+    fi
+    command python3 "$@"
+}
+''')
+        env = dict(self.env, BASH_ENV=str(startup), REACHED=str(reached), PROCEED=str(proceed))
+        command = ['/bin/bash', str(ADAPTER), 'save', 'spec', str(self.spec), 'claude',
+                   'unknown', 'challenge-run', feature, str(challenge)]
+        with subprocess.Popen(command, cwd=self.root, env=env, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True, start_new_session=True) as save:
+            try:
+                deadline = time.monotonic() + 10
+                while not reached.exists() and save.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(reached.exists(), 'save did not reach clarification collection')
+                directory = os.open(self.root / feature, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                finally:
+                    os.close(directory)
+            finally:
+                proceed.touch()
+                try:
+                    _, errors = save.communicate(timeout=10)
+                except subprocess.TimeoutExpired:
+                    os.killpg(save.pid, signal.SIGKILL)
+                    save.communicate(timeout=5)
+                    self.fail('save did not exit after collection was released')
+        self.assertEqual(save.returncode, 0, errors)
+        published = self.root / feature / 'spec.md'
+        self.assertIn('Which format should exports use?', published.read_text())
+        manifest = json.loads((published.parent / 'feature.json').read_text())
+        self.assertEqual(manifest['artifacts']['spec']['run_id'], 'challenge-run')
 
     def test_task_specific_marker_blocks_before_spawn(self):
         context = self.adapter('prepare', 'spec', 'export')
