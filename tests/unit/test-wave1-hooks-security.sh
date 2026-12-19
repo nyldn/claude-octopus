@@ -560,6 +560,18 @@ EOF
         test_fail "dormant subagent-stop-dispatch.sh spawned tools or missed usage log: spawns=$(cat "$spawn_log" 2>/dev/null || echo none) log=$(cat "$sub_home/.claude-octopus/usage/subagent-usage.jsonl" 2>/dev/null || echo missing)"
     fi
 
+    test_case "subagent-stop-dispatch.sh decodes JSON unicode escapes for char count and provider selection"
+    local sub_esc_home="$TEST_TMP_DIR/sub-esc-home"
+    mkdir -p "$sub_esc_home"
+    HOME="$sub_esc_home" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" \
+        bash "$PROJECT_ROOT/hooks/subagent-stop-dispatch.sh" <<< '{"hook_event_name":"SubagentStop","agent_id":"a\"2","agent_type":"\u0063odex-reviewer","last_assistant_message":"\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9"}'
+    if [[ -f "$sub_esc_home/.claude-octopus/usage/subagent-usage.jsonl" ]] && \
+       jq -e '.agent_id == "a\"2" and .provider == "codex" and .chars_out == 8 and .est_tokens_out == 2' "$sub_esc_home/.claude-octopus/usage/subagent-usage.jsonl" >/dev/null 2>&1; then
+        test_pass
+    else
+        test_fail "escaped JSON payload was not decoded accurately: $(cat "$sub_esc_home/.claude-octopus/usage/subagent-usage.jsonl" 2>/dev/null || echo missing)"
+    fi
+
     test_case "scheduler-security-gate.sh denies >64KiB Bash commands without SIGPIPE bypass under pipefail"
     local sigpipe_home="$TEST_TMP_DIR/sigpipe-home"
     mkdir -p "$sigpipe_home/.claude-octopus/scheduler/jobs" "$sigpipe_home/ws"
@@ -661,11 +673,12 @@ PY
         test_fail "telemetry hardening failed: rejected_crlf=$rejected_crlf payload_ok=$payload_ok"
     fi
 
-    test_case "commands/staged-review.md has no private harness references"
-    if ! grep -qiE 'Cruisey|\.todo/claude-octopus|CP2 council|CP3|GOVERNED_MODE' "$PROJECT_ROOT/commands/staged-review.md"; then
+    test_case "commands/staged-review.md has no private harness references while preserving generic .todo/claude-octopus/ detection"
+    if ! grep -qiE 'Cruisey|CP2 council|CP3|GOVERNED_MODE' "$PROJECT_ROOT/commands/staged-review.md" \
+       && grep -Fq '.todo/claude-octopus/' "$PROJECT_ROOT/commands/staged-review.md"; then
         test_pass
     else
-        test_fail "private harness reference still present in commands/staged-review.md"
+        test_fail "private harness reference present or generic .todo/claude-octopus/ detection missing in commands/staged-review.md"
     fi
 
     test_case "SECURITY.md updated to 11.x, High external CLI risk, TOCTOU boundary, and no stale eval references"

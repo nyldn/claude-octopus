@@ -184,7 +184,126 @@ _sub_json_extract_raw() {
 _sub_log_usage_fast() {
     local _raw="$1"
     [[ "$_raw" == *"{"* ]] || return 0
-    local _agent_id _agent_type _model _msg _chars _est_tokens _provider _ts _skill _phase _usage_dir
+    local _usage_dir="${WORKSPACE_DIR}/usage"
+
+    # Decoding fallback when JSON string escapes (e.g. \u00e9, \u0063odex, \n, \")
+    # are present so character counts, provider selection, and output JSON escaping
+    # match subagent-stop-gate.sh exactly while keeping the plain-ASCII fast path zero-spawn.
+    if [[ "$_raw" == *\\* ]]; then
+        if command -v python3 >/dev/null 2>&1; then
+            _SUB_INPUT="$_raw" \
+            _SUB_USAGE_DIR="$_usage_dir" \
+            _SUB_MODEL="${OCTOPUS_RESOLVED_MODEL:-${OCTOPUS_MODEL:-}}" \
+            _SUB_SKILL="${OCTOPUS_ACTIVE_SKILL:-}" \
+            _SUB_PHASE="${OCTOPUS_WORKFLOW_PHASE:-}" \
+            python3 -I - <<'PY_SUB_USAGE' 2>/dev/null || true
+import json, os, sys, time
+
+try:
+    d = json.loads(os.environ.get("_SUB_INPUT", "") or "{}")
+except Exception:
+    sys.exit(0)
+if not isinstance(d, dict):
+    sys.exit(0)
+
+def _as_str(val):
+    return val if isinstance(val, str) else ""
+
+msg = _as_str(d.get("last_assistant_message"))
+agent_id = _as_str(d.get("agent_id"))
+agent_type = _as_str(d.get("agent_type"))
+agent_type_lc = agent_type.lower()
+model = _as_str(d.get("model")) or _as_str(d.get("agent_model")) or os.environ.get("_SUB_MODEL", "")
+
+PROVIDER_PREFIXES = (
+    ("codex", "codex"), ("gemini", "agy"), ("agy", "agy"),
+    ("antigravity", "agy"), ("claude-sdk", "claude-sdk"),
+    ("claude", "claude"), ("openrouter", "openrouter"),
+    ("atlascloud", "atlascloud"), ("cheaperinference", "cheaperinference"),
+    ("uberllm", "uberllm"), ("api-route", "api-route"), ("litellm", "litellm"),
+    ("openai-", "openai-compatible-agent"),
+    ("perplexity", "perplexity"), ("qwen", "qwen"),
+    ("cursor-agent", "cursor-agent"), ("grok", "grok"),
+    ("opencode", "opencode"), ("ollama", "ollama"),
+    ("copilot", "copilot"), ("vibe", "vibe"),
+)
+provider = "claude"
+for prefix, name in PROVIDER_PREFIXES:
+    if agent_type_lc.startswith(prefix):
+        provider = name
+        break
+
+chars_out = len(msg)
+est_tokens = max(1, chars_out // 4) if chars_out else 0
+record = {
+    "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    "source": "subagent-stop-dispatch",
+    "agent_id": agent_id,
+    "agent_type": agent_type,
+    "provider": provider,
+    "model": model,
+    "skill": os.environ.get("_SUB_SKILL", ""),
+    "phase": os.environ.get("_SUB_PHASE", ""),
+    "chars_out": chars_out,
+    "est_tokens_out": est_tokens,
+    "quality": None,
+}
+usage_dir = os.environ.get("_SUB_USAGE_DIR", "")
+if usage_dir:
+    os.makedirs(usage_dir, exist_ok=True)
+    with open(os.path.join(usage_dir, "subagent-usage.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps(record, ensure_ascii=False) + "\n")
+PY_SUB_USAGE
+            return 0
+        elif command -v jq >/dev/null 2>&1; then
+            local _ts_jq=""
+            TZ=UTC printf -v _ts_jq '%(%Y-%m-%dT%H:%M:%SZ)T' -1 2>/dev/null || _ts_jq=""
+            [[ -n "$_ts_jq" ]] || _ts_jq="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '1970-01-01T00:00:00Z')"
+            (
+                mkdir -p "$_usage_dir" 2>/dev/null || exit 0
+                printf '%s' "$_raw" | jq -c \
+                    --arg ts "$_ts_jq" \
+                    --arg env_model "${OCTOPUS_RESOLVED_MODEL:-${OCTOPUS_MODEL:-}}" \
+                    --arg skill "${OCTOPUS_ACTIVE_SKILL:-}" \
+                    --arg phase "${OCTOPUS_WORKFLOW_PHASE:-}" '
+                    if type != "object" then empty else
+                    (.last_assistant_message | if type == "string" then . else "" end) as $msg |
+                    (.agent_id | if type == "string" then . else "" end) as $aid |
+                    (.agent_type | if type == "string" then . else "" end) as $atype |
+                    ($atype | ascii_downcase) as $al |
+                    ((.model | if type == "string" and . != "" then . else null end)
+                     // (.agent_model | if type == "string" and . != "" then . else null end)
+                     // $env_model) as $mod |
+                    ($msg | length) as $chars |
+                    (if $chars > 0 then (($chars / 4 | floor) | if . < 1 then 1 else . end) else 0 end) as $toks |
+                    (if ($al | startswith("codex")) then "codex"
+                     elif ($al | startswith("gemini") or startswith("agy") or startswith("antigravity")) then "agy"
+                     elif ($al | startswith("claude-sdk")) then "claude-sdk"
+                     elif ($al | startswith("claude")) then "claude"
+                     elif ($al | startswith("openrouter")) then "openrouter"
+                     elif ($al | startswith("atlascloud")) then "atlascloud"
+                     elif ($al | startswith("cheaperinference")) then "cheaperinference"
+                     elif ($al | startswith("uberllm")) then "uberllm"
+                     elif ($al | startswith("api-route")) then "api-route"
+                     elif ($al | startswith("litellm")) then "litellm"
+                     elif ($al | startswith("openai-")) then "openai-compatible-agent"
+                     elif ($al | startswith("perplexity")) then "perplexity"
+                     elif ($al | startswith("qwen")) then "qwen"
+                     elif ($al | startswith("cursor-agent")) then "cursor-agent"
+                     elif ($al | startswith("grok")) then "grok"
+                     elif ($al | startswith("opencode")) then "opencode"
+                     elif ($al | startswith("ollama")) then "ollama"
+                     elif ($al | startswith("copilot")) then "copilot"
+                     elif ($al | startswith("vibe")) then "vibe"
+                     else "claude" end) as $prov |
+                    {ts:$ts,source:"subagent-stop-dispatch",agent_id:$aid,agent_type:$atype,provider:$prov,model:$mod,skill:$skill,phase:$phase,chars_out:$chars,est_tokens_out:$toks,quality:null}
+                    end' >> "${_usage_dir}/subagent-usage.jsonl"
+            ) 2>/dev/null || true
+            return 0
+        fi
+    fi
+
+    local _agent_id _agent_type _model _msg _chars _est_tokens _provider _ts _skill _phase
     _agent_id="$(_sub_json_extract_raw "$_raw" "agent_id")"
     _agent_type="$(_sub_json_extract_raw "$_raw" "agent_type")"
     _model="$(_sub_json_extract_raw "$_raw" "model")"
@@ -227,7 +346,6 @@ _sub_log_usage_fast() {
     [[ -n "$_ts" ]] || _ts="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '1970-01-01T00:00:00Z')"
     _skill="$(_sub_json_escape "${OCTOPUS_ACTIVE_SKILL:-}")"
     _phase="$(_sub_json_escape "${OCTOPUS_WORKFLOW_PHASE:-}")"
-    _usage_dir="${WORKSPACE_DIR}/usage"
     (
         mkdir -p "$_usage_dir" 2>/dev/null || exit 0
         printf '{"ts":"%s","source":"subagent-stop-dispatch","agent_id":"%s","agent_type":"%s","provider":"%s","model":"%s","skill":"%s","phase":"%s","chars_out":%d,"est_tokens_out":%d,"quality":null}\n' \

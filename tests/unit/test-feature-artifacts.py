@@ -313,6 +313,47 @@ class Artifacts(unittest.TestCase):
             self.assertEqual(result.stdout, '')
             self.assertEqual(result.stderr, '')
 
+    def test_quote_aware_assignment_redaction_and_certification(self):
+        spec = importlib.util.spec_from_file_location('artifact_safety_mod', SAFETY)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        # Multiple assignments on one line: a leading placeholder must NOT exempt a subsequent secret.
+        multi = 'TOKEN="[REDACTED]" PASSWORD="real-secret-value"'
+        self.assertFalse(mod.certify(multi))
+        redacted_multi = mod.redact_assignments(multi)
+        self.assertIn('TOKEN="[REDACTED]"', redacted_multi)
+        self.assertNotIn('real-secret-value', redacted_multi)
+        self.assertTrue(mod.certify(redacted_multi))
+
+        # Concatenated suffixes after a quoted placeholder must fail certify and be fully redacted.
+        for concat in (
+            "TOKEN='[REDACTED]'private-suffix",
+            'TOKEN="[REDACTED]"private-suffix',
+            'TOKEN="[REDACTED]""real-secret-value"',
+            'TOKEN="[REDACTED]" + "real-secret-value"',
+            'TOKEN="[REDACTED]" "real-secret-value"',
+            '{"TOKEN": "[REDACTED]", "PASSWORD": "real-secret-value"}',
+        ):
+            with self.subTest(concat=concat):
+                self.assertFalse(mod.certify(concat))
+                redacted = mod.redact_assignments(concat)
+                self.assertNotIn('private-suffix', redacted)
+                self.assertNotIn('real-secret-value', redacted)
+                self.assertTrue(mod.certify(redacted), redacted)
+
+        # Lone placeholders and multi-placeholder lines must remain intact and certified.
+        for safe in (
+            'TOKEN="[REDACTED]"',
+            "TOKEN='[REDACTED]' # comment",
+            'TOKEN="[REDACTED]" PASSWORD="[REDACTED]"',
+            '{"TOKEN": "[REDACTED]", "PASSWORD": "[REDACTED]"}',
+            'API_KEY=${API_KEY}',
+        ):
+            with self.subTest(safe=safe):
+                self.assertTrue(mod.certify(safe))
+                self.assertEqual(mod.redact_assignments(safe), safe)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -87,8 +87,13 @@ fi
 # ═════════════════════════════════════════════════════════════════════════════
 
 test_case "SEC-3: inheriting providers strip foreign API keys and webhook tokens while keeping own keys"
+sec3_home="$TEST_TMP_DIR/sec3-home"
+sec3_codex_home="$TEST_TMP_DIR/sec3-codex-home"
+mkdir -p "$sec3_home" "$sec3_codex_home"
 if bash -c '
     set -euo pipefail
+    export HOME="$2"
+    export CODEX_HOME="$3"
     source "$1/scripts/lib/provider-routing.sh"
     export OCTOPUS_SECURITY_V870=true
     export "OPENAI_API_KEY=leak-openai"
@@ -202,7 +207,7 @@ if bash -c '
         echo "FAIL perplexity leaked OCTOPUS_EARNED_SKILLS_NONCE" >&2
         exit 1
     fi
-' _ "$PROJECT_ROOT"; then
+' _ "$PROJECT_ROOT" "$sec3_home" "$sec3_codex_home"; then
     test_pass
 else
     test_fail "cross-provider credential leak detected"
@@ -679,15 +684,20 @@ else
 fi
 
 test_case "SEC-6: build_provider_env forwards advisor role to agy-exec.sh even when OCTOPUS_AGY_RESEARCH_ONLY and OCTOPUS_AGY_ROLE are unset"
+sec6_home="$TEST_TMP_DIR/sec6-home"
+sec6_codex_home="$TEST_TMP_DIR/sec6-codex-home"
+mkdir -p "$sec6_home" "$sec6_codex_home"
 if bash -c '
     set -euo pipefail
+    export HOME="$2"
+    export CODEX_HOME="$3"
     unset OCTOPUS_AGY_RESEARCH_ONLY OCTOPUS_AGY_READ_ONLY OCTOPUS_AGY_ROLE OCTOPUS_SPAWN_ROLE
     source "$1/scripts/lib/provider-routing.sh"
     build_provider_env agy default advisor
     printf "%s\n" "${PROVIDER_ENV_ARRAY[@]}" | grep -Fxq "OCTOPUS_AGY_ROLE=advisor"
     build_provider_env agy default none
     ! printf "%s\n" "${PROVIDER_ENV_ARRAY[@]}" | grep -q "^OCTOPUS_AGY_ROLE="
-' _ "$PROJECT_ROOT"; then
+' _ "$PROJECT_ROOT" "$sec6_home" "$sec6_codex_home"; then
     test_pass
 else
     test_fail "build_provider_env did not forward advisor role (or leaked role=none) to agy"

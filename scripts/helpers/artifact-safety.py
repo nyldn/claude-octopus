@@ -13,6 +13,10 @@ URL_AUTH = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s@/:]*:[^\s@/]+@")
 AUTH_HEADER = re.compile(r"Authorization[\"']?\s*:\s*[\"']?(?:Bearer|Basic)\s+[A-Za-z0-9._~+/-]+={0,2}", re.I)
 PRIVATE_START = re.compile(r'-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----')
 ASSIGNMENT = re.compile(r'''(?im)["']?\b([A-Za-z][A-Za-z0-9_]*(?:API_KEY|ACCESS_TOKEN|REFRESH_TOKEN|SECRET|PASSWORD|PRIVATE_KEY)|API_KEY|ACCESS_TOKEN|REFRESH_TOKEN|PRIVATE_KEY|TOKEN|SECRET|PASSWORD)["']?\s*[:=]\s*(.*)''')
+ASSIGNMENT_HEAD = re.compile(
+    r'''(?i)["']?\b([A-Za-z][A-Za-z0-9_]*(?:API_KEY|ACCESS_TOKEN|REFRESH_TOKEN|SECRET|PASSWORD|PRIVATE_KEY)|API_KEY|ACCESS_TOKEN|REFRESH_TOKEN|PRIVATE_KEY|TOKEN|SECRET|PASSWORD)["']?[ \t]*[:=][ \t]*'''
+)
+NEXT_ASSIGNMENT_LOOKAHEAD = re.compile(r'''["']?[A-Za-z_][A-Za-z0-9_]*["']?[ \t]*[:=]''')
 
 
 def placeholder(value):
@@ -34,38 +38,216 @@ def auth_prose(match):
             and re.match(r'[ \t]+the[ \t]+token\b', match.string[match.end():], re.I))
 
 
-def policy_prose(match):
+def _is_policy_prose(text, head_match, line_end):
     # Only unquoted bare prose keys and complete policy phrases qualify.
     # Unknown values, quoted assignments and environment identifiers fail closed.
-    name = match.group(1)
-    prefix = match.string[match.string.rfind('\n', 0, match.start()) + 1:match.start()]
-    if (match.group(0).startswith(('"', "'")) or name.isupper()
+    name = head_match.group(1)
+    line_start = text.rfind('\n', 0, head_match.start()) + 1
+    prefix = text[line_start:head_match.start()]
+    if (head_match.group(0).startswith(('"', "'")) or name.isupper()
             or not re.fullmatch(r'[ \t]*(?:[-*][ \t]+)?', prefix)):
         return False
-    value = match.group(2).strip()
+    value = text[head_match.end():line_end].strip()
     patterns = {'password': r'(?:must contain )?[0-9]+ characters\.?',
                 'secret': r'rotated monthly\.?'}
     pattern = patterns.get(name.lower())
     return bool(pattern and re.fullmatch(pattern, value, re.I))
 
 
+def policy_prose(match):
+    line_end = match.string.find('\n', match.end(1))
+    if line_end < 0:
+        line_end = len(match.string)
+    head_end = match.start(2) if match.lastindex and match.lastindex >= 2 else match.end()
+    name = match.group(1)
+    line_start = match.string.rfind('\n', 0, match.start()) + 1
+    prefix = match.string[line_start:match.start()]
+    if (match.group(0).startswith(('"', "'")) or name.isupper()
+            or not re.fullmatch(r'[ \t]*(?:[-*][ \t]+)?', prefix)):
+        return False
+    value = match.string[head_end:line_end].strip()
+    patterns = {'password': r'(?:must contain )?[0-9]+ characters\.?',
+                'secret': r'rotated monthly\.?'}
+    pattern = patterns.get(name.lower())
+    return bool(pattern and re.fullmatch(pattern, value, re.I))
+
+
+def _parse_assignment_value(text, start, line_end):
+    """Parse one assignment value with quote-aware boundary handling.
+
+    Returns (end_index, is_safe_placeholder). Concatenated suffixes (e.g.
+    `'[REDACTED]'private-suffix`, `"[REDACTED]" + "real"`, `"[REDACTED]" "real"`)
+    are consumed as part of the value and fail the placeholder check, while
+    subsequent assignments on the same line remain for the caller to inspect.
+    """
+    i = start
+    if i >= line_end:
+        return i, False
+
+    segments = []
+    unclosed = False
+    bracket_depth = 0
+
+    while i < line_end:
+        ch = text[i]
+        if ch in ('"', "'"):
+            quote = ch
+            j = i + 1
+            escaped = False
+            closed = False
+            while j < line_end:
+                c = text[j]
+                if escaped:
+                    escaped = False
+                elif c == '\\' and quote == '"':
+                    escaped = True
+                elif c == quote:
+                    closed = True
+                    break
+                j += 1
+            if not closed:
+                unclosed = True
+                segments.append(('unclosed', text[i:line_end]))
+                i = line_end
+                break
+            segments.append(('quoted', text[i + 1:j]))
+            i = j + 1
+        elif text.startswith('${{', i):
+            close = text.find('}}', i + 3, line_end)
+            if close < 0:
+                unclosed = True
+                segments.append(('unclosed', text[i:line_end]))
+                i = line_end
+                break
+            segments.append(('expr', text[i:close + 2]))
+            i = close + 2
+        elif ch in (' ', '\t', ',', ';', '}'):
+            break
+        elif ch in (')', ']') and bracket_depth == 0:
+            break
+        else:
+            seg_start = i
+            while i < line_end:
+                c = text[i]
+                if c in ('"', "'") or text.startswith('${{', i):
+                    break
+                if c in (' ', '\t', ',', ';', '}'):
+                    break
+                if c == '[':
+                    bracket_depth += 1
+                elif c == ']':
+                    if bracket_depth == 0:
+                        break
+                    bracket_depth -= 1
+                elif c == ')' and bracket_depth == 0:
+                    break
+                i += 1
+            segments.append(('unquoted', text[seg_start:i]))
+
+    if unclosed or not segments:
+        return i, False
+
+    def _skip_ws(pos):
+        while pos < line_end and text[pos] in (' ', '\t'):
+            pos += 1
+        return pos
+
+    # Consume explicit string concatenation (`+ <rhs>`) or adjacent quoted literal
+    # concatenation (`"[REDACTED]" "secret"`), stopping before another assignment.
+    while True:
+        ws_next = _skip_ws(i)
+        if ws_next >= line_end:
+            break
+        if text[ws_next] == '+':
+            rhs_start = _skip_ws(ws_next + 1)
+            if rhs_start >= line_end:
+                segments.append(('concat', text[ws_next:line_end]))
+                i = line_end
+                break
+            rhs_end, _ = _parse_assignment_value(text, rhs_start, line_end)
+            if rhs_end <= rhs_start:
+                break
+            segments.append(('concat', text[ws_next:rhs_end]))
+            i = rhs_end
+            continue
+        if (segments[0][0] == 'quoted'
+                and text[ws_next] in ('"', "'")
+                and not NEXT_ASSIGNMENT_LOOKAHEAD.match(text, ws_next, line_end)):
+            rhs_end, _ = _parse_assignment_value(text, ws_next, line_end)
+            if rhs_end <= ws_next:
+                break
+            segments.append(('concat', text[ws_next:rhs_end]))
+            i = rhs_end
+            continue
+        break
+
+    if len(segments) == 1:
+        kind, content = segments[0]
+        if kind == 'quoted':
+            is_safe = bool(placeholder(content))
+        elif kind in ('unquoted', 'expr'):
+            is_safe = bool(content.strip()) and bool(placeholder(content))
+        else:
+            is_safe = False
+    else:
+        is_safe = False
+
+    if not is_safe and segments[0][0] == 'unquoted':
+        # Extend unquoted non-placeholder values through remaining plain words
+        # (e.g. `secret = unknown inert words`) while stopping before comments,
+        # structural delimiters, or another assignment on the same line.
+        while True:
+            nxt = _skip_ws(i)
+            if nxt >= line_end:
+                break
+            if text[nxt] in ('#', ',', ';', '}', ']', ')'):
+                break
+            if text.startswith('//', nxt):
+                break
+            if NEXT_ASSIGNMENT_LOOKAHEAD.match(text, nxt, line_end):
+                break
+            word_end, _ = _parse_assignment_value(text, nxt, line_end)
+            if word_end <= nxt:
+                break
+            i = word_end
+
+    return i, is_safe
+
+
+def _iter_assignments(text):
+    """Yield (head_match, val_start, val_end, is_safe) for each non-policy assignment."""
+    cursor = 0
+    length = len(text)
+    while cursor < length:
+        head_match = ASSIGNMENT_HEAD.search(text, cursor)
+        if not head_match:
+            break
+        line_end = text.find('\n', head_match.end())
+        if line_end < 0:
+            line_end = length
+        if _is_policy_prose(text, head_match, line_end):
+            cursor = line_end
+            continue
+        val_start = head_match.end()
+        val_end, is_safe = _parse_assignment_value(text, val_start, line_end)
+        yield head_match, val_start, val_end, is_safe
+        cursor = max(val_end, head_match.end())
+
+
 def redact_assignments(text):
-    """Redact generic credential assignments matched by ASSIGNMENT (keeping policy prose and placeholders)."""
-    def _replace(match):
-        if policy_prose(match):
-            return match.group(0)
-        tail = match.group(2).strip()
-        if tail:
-            if tail.startswith(('"', "'")):
-                quote = tail[0]
-                end = tail.find(quote, 1)
-                if end >= 0 and placeholder(tail[1:end]):
-                    return match.group(0)
-            elif placeholder(tail.split(' #', 1)[0].rstrip(',}')):
-                return match.group(0)
-        head = match.group(0)[:match.start(2) - match.start(0)]
-        return f'{head}[REDACTED]'
-    return ASSIGNMENT.sub(_replace, text)
+    """Redact generic credential assignments (keeping policy prose and lone placeholders)."""
+    parts = []
+    last = 0
+    for _, val_start, val_end, is_safe in _iter_assignments(text):
+        if is_safe or val_end == val_start:
+            continue
+        parts.append(text[last:val_start])
+        parts.append('[REDACTED]')
+        last = val_end
+    if last == 0:
+        return text
+    parts.append(text[last:])
+    return ''.join(parts)
 
 
 def clean_text(text):
@@ -93,18 +275,8 @@ def certify(text):
         return False
     if re.search(r'-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----', text):
         return False
-    for match in ASSIGNMENT.finditer(text):
-        if policy_prose(match):
-            continue
-        tail = match.group(2).strip()
-        if not tail:
-            return False
-        if tail.startswith(('"', "'")):
-            quote = tail[0]
-            end = tail.find(quote, 1)
-            if end < 0 or not placeholder(tail[1:end]):
-                return False
-        elif not placeholder(tail.split(' #', 1)[0].rstrip(',}')):
+    for _, _, _, is_safe in _iter_assignments(text):
+        if not is_safe:
             return False
     return True
 

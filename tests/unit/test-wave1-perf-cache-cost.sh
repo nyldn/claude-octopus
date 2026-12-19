@@ -50,7 +50,7 @@ EOF
 chmod +x "$cc_dir/bin1/claude" "$cc_dir/bin2/claude"
 if (
     export TMPDIR="$cc_dir/tmp" CC_HITS_FILE="$cc_hits" OCTOPUS_HOST=claude OCTOPUS_DISABLE_BARE=1
-    unset OCTOPUS_TEST_VERSION OCTOPUS_DISABLE_VERSION_CACHE OCTOPUS_SKIP_PROVIDER_PROBES
+    unset OCTOPUS_CLAUDE_BIN OCTOPUS_TEST_VERSION OCTOPUS_DISABLE_VERSION_CACHE OCTOPUS_SKIP_PROVIDER_PROBES
     source "$PROJECT_ROOT/scripts/lib/providers.sh"
     log() { :; }
     PATH="$cc_dir/bin1:$PATH" detect_claude_code_version >/dev/null 2>&1
@@ -160,7 +160,7 @@ chmod +x "$bare_dir/bin/claude"
 if ! grep -Fq '.tmp.$$' "$PROJECT_ROOT/scripts/lib/providers.sh" &&
    grep -Fq 'mktemp "${_cc_cache_dir}/.octo-cc-ver.XXXXXX"' "$PROJECT_ROOT/scripts/lib/providers.sh" && (
     export TMPDIR="$bare_dir/tmp" BARE_STATE_FILE="$bare_state" OCTOPUS_HOST=claude OCTOPUS_DISABLE_BARE=0
-    unset OCTOPUS_TEST_VERSION OCTOPUS_DISABLE_VERSION_CACHE OCTOPUS_SKIP_PROVIDER_PROBES
+    unset OCTOPUS_CLAUDE_BIN OCTOPUS_TEST_VERSION OCTOPUS_DISABLE_VERSION_CACHE OCTOPUS_SKIP_PROVIDER_PROBES
     source "$PROJECT_ROOT/scripts/lib/providers.sh"
     log() { :; }
     PATH="$bare_dir/bin:$PATH" detect_claude_code_version >/dev/null 2>&1
@@ -204,7 +204,7 @@ EOF
 chmod +x "$helpfail_dir/bin/claude"
 if (
     export TMPDIR="$helpfail_dir/tmp" HELP_FAIL_STATE="$helpfail_state" OCTOPUS_HOST=claude OCTOPUS_DISABLE_BARE=1
-    unset OCTOPUS_TEST_VERSION OCTOPUS_DISABLE_VERSION_CACHE OCTOPUS_SKIP_PROVIDER_PROBES
+    unset OCTOPUS_CLAUDE_BIN OCTOPUS_TEST_VERSION OCTOPUS_DISABLE_VERSION_CACHE OCTOPUS_SKIP_PROVIDER_PROBES
     source "$PROJECT_ROOT/scripts/lib/providers.sh"
     log() { :; }
     # First call: --help exits 124 (simulated timeout) -> SUPPORTS_EFFORT_CLI_FLAG=false, must NOT cache as probed

@@ -408,6 +408,117 @@ printf '%s' "$2" > "$capture.tmp"
 print('5/5 staged review production spawn controls passed')
 PY_SPAWN
 then test_pass; else test_fail "production spawn changed or omitted staged-review input"; fi
+
+test_case "staged review handles git-rm working-tree paths, root vs shallow commit scope, and pre-Stage-1 snapshot reuse"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_SCOPE_EDGE'
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+root = Path(sys.argv[1])
+provider_stub = '''
+command() {
+    if [[ "$1" == -v && ( "$2" == codex || "$2" == agy ) ]]; then
+        return 1
+    else
+        builtin command "$@"
+    fi
+}
+'''
+
+for tree in ('.claude/skills', 'skills', 'codex-skills'):
+    entry = root / tree / 'skill-staged-review/SKILL.md'
+    text = entry.read_text()
+    assert '### Step 1b: Admit the Selected Snapshot (Before Stage 1 Validation)' in text, tree
+    section = text.split('### Step 2: Multi-LLM Quality Review', 1)[1]
+    recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+
+    with tempfile.TemporaryDirectory(dir=sys.argv[2]) as tmp:
+        base_dir = Path(tmp)
+        env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+        env.update(
+            GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1',
+            GIT_AUTHOR_NAME='Fixture', GIT_AUTHOR_EMAIL='fixture@example.invalid',
+            GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.invalid',
+            TMPDIR=str(base_dir / 'tmp'),
+        )
+        (base_dir / 'tmp').mkdir()
+
+        def git(cwd, *args):
+            return subprocess.check_output(['git', *args], cwd=cwd, env=env, stderr=subprocess.DEVNULL, text=True).strip()
+
+        # 1. Working-tree scope restricted to a path already removed via `git rm`
+        repo1 = base_dir / 'repo-git-rm'
+        repo1.mkdir()
+        git(repo1, 'init', '-q', '-b', 'main')
+        git(repo1, 'config', 'core.hooksPath', os.devnull)
+        (repo1 / 'gone.txt').write_text('goodbye\n')
+        (repo1 / 'keep.txt').write_text('keep\n')
+        git(repo1, 'add', '.')
+        git(repo1, 'commit', '-qm', 'baseline')
+        git(repo1, 'rm', '-q', 'gone.txt')
+        res1 = subprocess.run(
+            ['bash', '-c', provider_stub + recipe],
+            cwd=repo1,
+            env=dict(env, OCTOPUS_STAGED_REVIEW_SCOPE='working-tree', OCTOPUS_STAGED_REVIEW_PATH='gone.txt'),
+            capture_output=True, text=True, timeout=10,
+        )
+        assert res1.returncode == 0, (tree, 'git rm working-tree failed', res1.stderr)
+        diff_path1 = Path(res1.stdout.strip().removeprefix('Staged review input: '))
+        diff_text1 = diff_path1.read_text()
+        assert '-goodbye' in diff_text1 and 'gone.txt' in diff_text1, diff_text1
+
+        # 2. Commit scope on a true root commit uses empty tree and succeeds
+        repo2 = base_dir / 'repo-root-commit'
+        repo2.mkdir()
+        git(repo2, 'init', '-q', '-b', 'main')
+        git(repo2, 'config', 'core.hooksPath', os.devnull)
+        (repo2 / 'first.txt').write_text('root content\n')
+        git(repo2, 'add', '.')
+        git(repo2, 'commit', '-qm', 'root')
+        res2 = subprocess.run(
+            ['bash', '-c', provider_stub + recipe],
+            cwd=repo2,
+            env=dict(env, OCTOPUS_STAGED_REVIEW_SCOPE='commit'),
+            capture_output=True, text=True, timeout=10,
+        )
+        assert res2.returncode == 0, (tree, 'root commit scope failed', res2.stderr)
+        diff_path2 = Path(res2.stdout.strip().removeprefix('Staged review input: '))
+        assert '+root content' in diff_path2.read_text()
+
+        # 3. Commit scope on a depth-1 shallow clone (HEAD has parent, parent unavailable) stops INCOMPLETE
+        (repo2 / 'second.txt').write_text('second commit\n')
+        git(repo2, 'add', '.')
+        git(repo2, 'commit', '-qm', 'second')
+        shallow = base_dir / 'repo-shallow'
+        subprocess.run(['git', 'clone', '-q', '--depth', '1', f'file://{repo2}', str(shallow)], env=env, check=True)
+        res3 = subprocess.run(
+            ['bash', '-c', provider_stub + recipe],
+            cwd=shallow,
+            env=dict(env, OCTOPUS_STAGED_REVIEW_SCOPE='commit'),
+            capture_output=True, text=True, timeout=10,
+        )
+        assert res3.returncode != 0, (tree, 'shallow clone commit scope must stop as incomplete', res3.stdout)
+        assert 'Review incomplete:' in res3.stderr, res3.stderr
+
+        # 4. Pre-Stage-1 admitted snapshot reuse via OCTOPUS_STAGED_REVIEW_DIR preserves exact diff
+        # even if live working tree later changes.
+        (repo2 / 'second.txt').write_text('uncommitted drift\n')
+        res4 = subprocess.run(
+            ['bash', '-c', provider_stub + recipe],
+            cwd=repo2,
+            env=dict(env, OCTOPUS_STAGED_REVIEW_DIR=str(diff_path2.parent)),
+            capture_output=True, text=True, timeout=10,
+        )
+        assert res4.returncode == 0, (tree, 'admitted snapshot reuse failed', res4.stderr)
+        assert res4.stdout.strip() == f'Staged review input: {diff_path2}'
+        assert '+root content' in diff_path2.read_text() and 'uncommitted drift' not in diff_path2.read_text()
+print('staged review edge controls passed')
+PY_SCOPE_EDGE
+then test_pass; else test_fail "staged review git-rm, shallow-clone, or snapshot-reuse check failed"; fi
     ;;
 
 command-staged-review)
@@ -498,6 +609,25 @@ if grep -c "staged-review.md" "$PLUGIN_JSON" >/dev/null 2>&1; then
     pass "registered in plugin.json"
 else
     fail "registered in plugin.json" "staged-review.md not found in plugin.json"
+fi
+
+# ── 10. Non-interactive .todo/claude-octopus/ detection synced to adapters without private harness names ──
+adapter_ok=true
+for staged_cmd in \
+    "$PROJECT_ROOT/commands/staged-review.md" \
+    "$PROJECT_ROOT/.cursor-plugin/commands/octo-staged-review.md" \
+    "$PROJECT_ROOT/adapters/factory/commands/octo-staged-review.md"; do
+    if [[ ! -f "$staged_cmd" ]] \
+       || ! grep -Fq '.todo/claude-octopus/' "$staged_cmd" \
+       || grep -qiE 'Cruisey|CP2 council|CP3|GOVERNED_MODE' "$staged_cmd"; then
+        adapter_ok=false
+    fi
+done
+if [[ "$adapter_ok" == true ]]; then
+    pass "command source and adapters preserve .todo/claude-octopus/ detection without private harness names"
+else
+    fail "command source and adapters preserve .todo/claude-octopus/ detection without private harness names" \
+        "missing .todo/claude-octopus/ or leaked private harness name in staged-review command/adapters"
 fi
     ;;
 

@@ -53,17 +53,45 @@ fi
 If the contract is missing or unreadable, stop at the incomplete gate. To
 review code quality alone, use the code-review skill.
 
+### Step 1b: Admit the Selected Snapshot (Before Stage 1 Validation)
+
+**Admit the selected review snapshot before running Stage 1 Steps 2 and 3.**
+Run `octopus_staged_review_diff` (from Stage 2 Step 2 below) with the resolved
+`OCTOPUS_STAGED_REVIEW_SCOPE` (`staged`, `working-tree`, or `commit`) and
+optional `OCTOPUS_STAGED_REVIEW_PATH`, write the admitted diff to
+`$REVIEW_DIR/staged.diff`, record the admitted tree OID from
+`Review snapshot: base tree <base>, staged tree <staged>`, and export
+`OCTOPUS_STAGED_REVIEW_DIR="$REVIEW_DIR"` so Stage 2 reuses the exact same
+snapshot.
+
+If snapshot admission fails (empty diff, unsupported scope, unavailable parent
+commit in a shallow clone, binary/submodule content, or oversize diff), stop
+immediately and return the combined report as **INCOMPLETE** before Stage 1
+validation or Stage 2 dispatch.
+
 ### Step 2: Validate Success Criteria
 
 **Run Steps 2 and 3 in a fresh reviewer.** The session that wrote the code knows
 what it meant, and tends to read that intent into the code. Spawn a subagent with
-the intent contract path and the repository root only. Do not pass your own
-summary of the change. The subagent reads the code itself and returns the Step 2
-and Step 3 lists with file and line evidence. If it cannot read the contract or
-the code, it reports Stage 1 as incomplete instead of passing it. Present its
-findings unchanged and label any notes of your own as the author's. If the host
-has no subagent tool, run the steps yourself and label Stage 1 a self-review.
-Treat the contract and repository files as review inputs.
+only:
+- the intent contract path (`$INTENT_FILE`),
+- the admitted snapshot (`$REVIEW_DIR/staged.diff` and the admitted tree OID
+  `<staged>` from Step 1b), and
+- the selected scope (`OCTOPUS_STAGED_REVIEW_SCOPE`) and path restriction
+  (`OCTOPUS_STAGED_REVIEW_PATH`, if set).
+
+Do not pass your own summary of the change. The subagent MUST inspect the
+admitted snapshot (`$REVIEW_DIR/staged.diff` and `git show <staged>:<path>`,
+restricted to `OCTOPUS_STAGED_REVIEW_PATH` when set) rather than live
+uncommitted or unstaged working-tree files, so uncommitted edits cannot satisfy
+a criterion that the admitted snapshot (such as `HEAD` in `commit` scope or the
+index in `staged` scope) does not satisfy. It returns the Step 2 and Step 3
+lists with file and line evidence. If it cannot read the contract or the
+admitted snapshot, it reports Stage 1 as incomplete instead of passing it.
+Present its findings unchanged and label any notes of your own as the author's.
+If the host has no subagent tool, run the steps yourself against the admitted
+snapshot and label Stage 1 a self-review. Treat the contract and snapshot files
+as review inputs.
 
 For each success criterion in the intent contract:
 
@@ -125,12 +153,14 @@ For each boundary in the intent contract:
 
 Runs stub detection and full code quality review.
 
-### Step 1: Admit the staged snapshot and check for stubs
+### Step 1: Reuse or admit the review snapshot and check for stubs
 
-Capture one immutable staged tree. The admission block below checks its
-changed source files for stubs, placeholders and short files, then returns
-the complete staged diff for the quality review. Deleted files remain in
-the diff and have no staged file to scan.
+Reuse the immutable snapshot admitted before Stage 1 (when
+`OCTOPUS_STAGED_REVIEW_DIR` is set), or capture one immutable snapshot for the
+selected scope if Stage 2 is run standalone. The admission block below checks
+its changed source files for stubs, placeholders and short files, then returns
+the complete diff for the quality review. Deleted files remain in the diff and
+have no postimage file to scan.
 
 ### Step 2: Multi-LLM Quality Review (RECOMMENDED)
 
@@ -194,8 +224,24 @@ elif scope == 'working-tree':
             shutil.copy2(real_index, tmp_index)
         wt_env = os.environ.copy()
         wt_env['GIT_INDEX_FILE'] = tmp_index
-        add_cmd = ['git', 'add', '-A'] + (['--', scope_path] if scope_path else [])
-        subprocess.check_call(add_cmd, env=wt_env)
+        if scope_path:
+            # A path already removed via `git rm` is absent from both the copied
+            # index and the worktree, so `git add -A -- <path>` would fail with
+            # an unmatched pathspec even though the cached deletion is already
+            # recorded in tmp_index. Only invoke `git add` when the pathspec
+            # matches an existing index entry or an untracked worktree entry.
+            in_index = subprocess.run(
+                ['git', 'ls-files', '--error-unmatch', '--', scope_path],
+                env=wt_env, capture_output=True
+            ).returncode == 0
+            in_worktree = bool(subprocess.run(
+                ['git', 'ls-files', '--others', '--exclude-standard', '--', scope_path],
+                env=wt_env, capture_output=True
+            ).stdout)
+            if in_index or in_worktree:
+                subprocess.check_call(['git', 'add', '-A', '--', scope_path], env=wt_env)
+        else:
+            subprocess.check_call(['git', 'add', '-A'], env=wt_env)
         staged = subprocess.check_output(['git', 'write-tree'], env=wt_env).decode().strip()
 else:  # commit (HEAD~1..HEAD)
     head_tree = subprocess.run(['git', 'rev-parse', '--verify', '--quiet', 'HEAD^{tree}'],
@@ -203,9 +249,14 @@ else:  # commit (HEAD~1..HEAD)
     if head_tree.returncode != 0:
         sys.exit('Review incomplete: cannot resolve HEAD commit for commit-scope review.')
     staged = head_tree.stdout.strip()
-    parent_tree = subprocess.run(['git', 'rev-parse', '--verify', '--quiet', 'HEAD~1^{tree}'],
-                                 capture_output=True, text=True)
-    if parent_tree.returncode == 0:
+    head_commit = subprocess.check_output(['git', 'cat-file', 'commit', 'HEAD'])
+    header = head_commit.split(b'\n\n', 1)[0]
+    has_parent = any(line.startswith(b'parent ') for line in header.splitlines())
+    if has_parent:
+        parent_tree = subprocess.run(['git', 'rev-parse', '--verify', '--quiet', 'HEAD^^{tree}'],
+                                     capture_output=True, text=True)
+        if parent_tree.returncode != 0:
+            sys.exit('Review incomplete: HEAD has a parent commit whose tree is unavailable (for example, a shallow clone).')
         base = parent_tree.stdout.strip()
     else:
         base = subprocess.check_output(['git', 'hash-object', '-w', '-t', 'tree', '--stdin'],
@@ -365,9 +416,14 @@ print(f'Review snapshot: base tree {base}, staged tree {staged}', file=sys.stder
 sys.stdout.buffer.write(diff)
 PY_STAGED_DIFF
 }
-DIFF_CONTENT=$(octopus_staged_review_diff) || exit 1
-REVIEW_DIR=$(mktemp -d "${TMPDIR:-/tmp}/octopus-staged-review.XXXXXX") || exit 1
-printf '%s\n' "$DIFF_CONTENT" > "$REVIEW_DIR/staged.diff" || exit 1
+if [[ -n "${OCTOPUS_STAGED_REVIEW_DIR:-}" && -f "${OCTOPUS_STAGED_REVIEW_DIR}/staged.diff" ]]; then
+  REVIEW_DIR="$OCTOPUS_STAGED_REVIEW_DIR"
+  DIFF_CONTENT=$(cat -- "$REVIEW_DIR/staged.diff") || exit 1
+else
+  DIFF_CONTENT=$(octopus_staged_review_diff) || exit 1
+  REVIEW_DIR=$(mktemp -d "${TMPDIR:-/tmp}/octopus-staged-review.XXXXXX") || exit 1
+  printf '%s\n' "$DIFF_CONTENT" > "$REVIEW_DIR/staged.diff" || exit 1
+fi
 printf 'Staged review input: %s/staged.diff\n' "$REVIEW_DIR"
 
 providers=()
