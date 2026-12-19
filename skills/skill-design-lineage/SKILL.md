@@ -235,12 +235,12 @@ DESIGNS_DIR=$(bash "$OCTO_ROOT/scripts/helpers/design-storage-path.sh") || exit 
 
 # Search for designs matching keywords (case-insensitive)
 KEYWORDS="auth refactor"
-grep -li "$KEYWORDS" "${DESIGNS_DIR}"/*.md 2>/dev/null | head -10
+grep -Fli -- "$KEYWORDS" "${DESIGNS_DIR}"/*.md 2>/dev/null | head -10
 ```
 
 Constraints:
 - Keyword search is limited to **10 results** to avoid overwhelming context
-- Search is case-insensitive via `grep -li`
+- Search matches literal text, ignoring case.
 - Only searches within the current checkout's design store
 
 When prior designs are found, present them to the user:
