@@ -348,11 +348,62 @@ class Artifacts(unittest.TestCase):
             "TOKEN='[REDACTED]' # comment",
             'TOKEN="[REDACTED]" PASSWORD="[REDACTED]"',
             '{"TOKEN": "[REDACTED]", "PASSWORD": "[REDACTED]"}',
+            '{"PASSWORD": "[REDACTED]", "ok": 1}',
             'API_KEY=${API_KEY}',
         ):
             with self.subTest(safe=safe):
                 self.assertTrue(mod.certify(safe))
                 self.assertEqual(mod.redact_assignments(safe), safe)
+
+        # Thread 5: JSON whitespace (including newlines) around ':' must still be detected,
+        # while empty-value handling stays fail-closed.
+        for json_nl in (
+            '{"PASSWORD"\n: "inert-secret-value"}',
+            '{"PASSWORD":\n "inert-secret-value"}',
+            '{"PASSWORD"\n:\n "inert-secret-value", "ok": 1}',
+        ):
+            with self.subTest(json_nl=json_nl):
+                self.assertFalse(mod.certify(json_nl))
+                redacted = mod.redact_assignments(json_nl)
+                self.assertNotIn('inert-secret-value', redacted)
+                self.assertTrue(mod.certify(redacted), redacted)
+        for empty_fail_closed in ('{"PASSWORD":\n}', 'API_KEY=\n[REDACTED]', 'PASSWORD:\n[REDACTED]'):
+            with self.subTest(empty_fail_closed=empty_fail_closed):
+                self.assertFalse(mod.certify(empty_fail_closed))
+
+        # Thread 6: Unquoted '=' assignments must NOT truncate at literal commas,
+        # while JSON ':' separators (',' / '}' / ']') remain intact.
+        for comma_val in (
+            'PASSWORD=prefix,private-suffix',
+            'PASSWORD=[REDACTED],private-suffix',
+        ):
+            with self.subTest(comma_val=comma_val):
+                self.assertFalse(mod.certify(comma_val))
+                redacted = mod.redact_assignments(comma_val)
+                self.assertEqual(redacted, 'PASSWORD=[REDACTED]')
+                self.assertTrue(mod.certify(redacted))
+        json_obj = '{"PASSWORD": "inert-secret-value", "ok": 1}'
+        redacted_json_obj = mod.redact_assignments(json_obj)
+        self.assertEqual(redacted_json_obj, '{"PASSWORD": [REDACTED], "ok": 1}')
+        self.assertTrue(mod.certify(redacted_json_obj))
+
+        # Thread 7: Iterative parsing must handle 1,500+ words and concatenations without RecursionError.
+        long_redacted_words = 'PASSWORD=[REDACTED] ' + 'word ' * 1500
+        self.assertTrue(mod.certify(long_redacted_words))
+
+        long_secret_words = 'PASSWORD=inert-secret ' + 'word ' * 1500
+        self.assertFalse(mod.certify(long_secret_words))
+        redacted_long_secret = mod.redact_assignments(long_secret_words)
+        self.assertNotIn('inert-secret', redacted_long_secret)
+        self.assertTrue(mod.certify(redacted_long_secret))
+
+        long_plus_concat = 'PASSWORD="a"' + ' + "b"' * 1500
+        self.assertFalse(mod.certify(long_plus_concat))
+        self.assertEqual(mod.redact_assignments(long_plus_concat), 'PASSWORD=[REDACTED]')
+
+        long_adj_concat = 'PASSWORD="[REDACTED]"' + ' "b"' * 1500
+        self.assertFalse(mod.certify(long_adj_concat))
+        self.assertEqual(mod.redact_assignments(long_adj_concat), 'PASSWORD=[REDACTED]')
 
 
 if __name__ == '__main__':

@@ -12,9 +12,13 @@ JWT = re.compile(r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")
 URL_AUTH = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s@/:]*:[^\s@/]+@")
 AUTH_HEADER = re.compile(r"Authorization[\"']?\s*:\s*[\"']?(?:Bearer|Basic)\s+[A-Za-z0-9._~+/-]+={0,2}", re.I)
 PRIVATE_START = re.compile(r'-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----')
-ASSIGNMENT = re.compile(r'''(?im)["']?\b([A-Za-z][A-Za-z0-9_]*(?:API_KEY|ACCESS_TOKEN|REFRESH_TOKEN|SECRET|PASSWORD|PRIVATE_KEY)|API_KEY|ACCESS_TOKEN|REFRESH_TOKEN|PRIVATE_KEY|TOKEN|SECRET|PASSWORD)["']?\s*[:=]\s*(.*)''')
+_KEY_PATTERN = (
+    r'(?:[A-Za-z][A-Za-z0-9_]*(?:API_KEY|ACCESS_TOKEN|REFRESH_TOKEN|SECRET|PASSWORD|PRIVATE_KEY)'
+    r'|API_KEY|ACCESS_TOKEN|REFRESH_TOKEN|PRIVATE_KEY|TOKEN|SECRET|PASSWORD)'
+)
+ASSIGNMENT = re.compile(rf'''(?im)["']?\b({_KEY_PATTERN})["']?\s*[:=]\s*(.*)''')
 ASSIGNMENT_HEAD = re.compile(
-    r'''(?i)["']?\b([A-Za-z][A-Za-z0-9_]*(?:API_KEY|ACCESS_TOKEN|REFRESH_TOKEN|SECRET|PASSWORD|PRIVATE_KEY)|API_KEY|ACCESS_TOKEN|REFRESH_TOKEN|PRIVATE_KEY|TOKEN|SECRET|PASSWORD)["']?[ \t]*[:=][ \t]*'''
+    rf'''(?i)(?:(?P<jq>["'])\b(?P<jkey>{_KEY_PATTERN})(?P=jq)\s*:\s*|["']?\b(?P<key>{_KEY_PATTERN})["']?[ \t]*[:=][ \t]*)'''
 )
 NEXT_ASSIGNMENT_LOOKAHEAD = re.compile(r'''["']?[A-Za-z_][A-Za-z0-9_]*["']?[ \t]*[:=]''')
 
@@ -41,7 +45,7 @@ def auth_prose(match):
 def _is_policy_prose(text, head_match, line_end):
     # Only unquoted bare prose keys and complete policy phrases qualify.
     # Unknown values, quoted assignments and environment identifiers fail closed.
-    name = head_match.group(1)
+    name = head_match.group('jkey') or head_match.group('key')
     line_start = text.rfind('\n', 0, head_match.start()) + 1
     prefix = text[line_start:head_match.start()]
     if (head_match.group(0).startswith(('"', "'")) or name.isupper()
@@ -72,21 +76,13 @@ def policy_prose(match):
     return bool(pattern and re.fullmatch(pattern, value, re.I))
 
 
-def _parse_assignment_value(text, start, line_end):
-    """Parse one assignment value with quote-aware boundary handling.
-
-    Returns (end_index, is_safe_placeholder). Concatenated suffixes (e.g.
-    `'[REDACTED]'private-suffix`, `"[REDACTED]" + "real"`, `"[REDACTED]" "real"`)
-    are consumed as part of the value and fail the placeholder check, while
-    subsequent assignments on the same line remain for the caller to inspect.
-    """
+def _scan_value_token(text, start, line_end, stop_at_comma):
+    """Iteratively scan one contiguous value token (adjacent quoted/unquoted/expr pieces)."""
     i = start
-    if i >= line_end:
-        return i, False
-
     segments = []
     unclosed = False
     bracket_depth = 0
+    brace_depth = 0
 
     while i < line_end:
         ch = text[i]
@@ -121,7 +117,9 @@ def _parse_assignment_value(text, start, line_end):
                 break
             segments.append(('expr', text[i:close + 2]))
             i = close + 2
-        elif ch in (' ', '\t', ',', ';', '}'):
+        elif ch in (' ', '\t', ';') or (stop_at_comma and ch == ','):
+            break
+        elif ch == '}' and brace_depth == 0:
             break
         elif ch in (')', ']') and bracket_depth == 0:
             break
@@ -131,9 +129,15 @@ def _parse_assignment_value(text, start, line_end):
                 c = text[i]
                 if c in ('"', "'") or text.startswith('${{', i):
                     break
-                if c in (' ', '\t', ',', ';', '}'):
+                if c in (' ', '\t', ';') or (stop_at_comma and c == ','):
                     break
-                if c == '[':
+                if c == '{':
+                    brace_depth += 1
+                elif c == '}':
+                    if brace_depth == 0:
+                        break
+                    brace_depth -= 1
+                elif c == '[':
                     bracket_depth += 1
                 elif c == ']':
                     if bracket_depth == 0:
@@ -144,6 +148,21 @@ def _parse_assignment_value(text, start, line_end):
                 i += 1
             segments.append(('unquoted', text[seg_start:i]))
 
+    return i, segments, unclosed
+
+
+def _parse_assignment_value(text, start, line_end, stop_at_comma=False):
+    """Iteratively parse one assignment value with quote-aware boundary handling.
+
+    Returns (end_index, is_safe_placeholder). Concatenated suffixes (e.g.
+    `'[REDACTED]'private-suffix`, `"[REDACTED]" + "real"`, `"[REDACTED]" "real"`)
+    are consumed as part of the value and fail the placeholder check, while
+    subsequent assignments on the same line remain for the caller to inspect.
+    """
+    if start >= line_end:
+        return start, False
+
+    i, segments, unclosed = _scan_value_token(text, start, line_end, stop_at_comma)
     if unclosed or not segments:
         return i, False
 
@@ -152,8 +171,9 @@ def _parse_assignment_value(text, start, line_end):
             pos += 1
         return pos
 
-    # Consume explicit string concatenation (`+ <rhs>`) or adjacent quoted literal
-    # concatenation (`"[REDACTED]" "secret"`), stopping before another assignment.
+    # Iteratively consume explicit string concatenation (`+ <rhs>`) or adjacent
+    # quoted literal concatenation (`"[REDACTED]" "secret"`), stopping before
+    # another assignment.
     while True:
         ws_next = _skip_ws(i)
         if ws_next >= line_end:
@@ -164,20 +184,24 @@ def _parse_assignment_value(text, start, line_end):
                 segments.append(('concat', text[ws_next:line_end]))
                 i = line_end
                 break
-            rhs_end, _ = _parse_assignment_value(text, rhs_start, line_end)
+            rhs_end, _, rhs_unclosed = _scan_value_token(text, rhs_start, line_end, stop_at_comma)
             if rhs_end <= rhs_start:
                 break
             segments.append(('concat', text[ws_next:rhs_end]))
             i = rhs_end
+            if rhs_unclosed:
+                break
             continue
         if (segments[0][0] == 'quoted'
                 and text[ws_next] in ('"', "'")
                 and not NEXT_ASSIGNMENT_LOOKAHEAD.match(text, ws_next, line_end)):
-            rhs_end, _ = _parse_assignment_value(text, ws_next, line_end)
+            rhs_end, _, rhs_unclosed = _scan_value_token(text, ws_next, line_end, stop_at_comma)
             if rhs_end <= ws_next:
                 break
             segments.append(('concat', text[ws_next:rhs_end]))
             i = rhs_end
+            if rhs_unclosed:
+                break
             continue
         break
 
@@ -193,23 +217,26 @@ def _parse_assignment_value(text, start, line_end):
         is_safe = False
 
     if not is_safe and segments[0][0] == 'unquoted':
-        # Extend unquoted non-placeholder values through remaining plain words
-        # (e.g. `secret = unknown inert words`) while stopping before comments,
-        # structural delimiters, or another assignment on the same line.
+        # Iteratively extend unquoted non-placeholder values through remaining
+        # plain words (e.g. `secret = unknown inert words`) while stopping
+        # before comments, structural delimiters, or another assignment.
+        stop_chars = ('#', ';', '}', ']', ')') + ((',',) if stop_at_comma else ())
         while True:
             nxt = _skip_ws(i)
             if nxt >= line_end:
                 break
-            if text[nxt] in ('#', ',', ';', '}', ']', ')'):
+            if text[nxt] in stop_chars:
                 break
             if text.startswith('//', nxt):
                 break
             if NEXT_ASSIGNMENT_LOOKAHEAD.match(text, nxt, line_end):
                 break
-            word_end, _ = _parse_assignment_value(text, nxt, line_end)
+            word_end, _, word_unclosed = _scan_value_token(text, nxt, line_end, stop_at_comma)
             if word_end <= nxt:
                 break
             i = word_end
+            if word_unclosed:
+                break
 
     return i, is_safe
 
@@ -225,11 +252,16 @@ def _iter_assignments(text):
         line_end = text.find('\n', head_match.end())
         if line_end < 0:
             line_end = length
+        elif line_end > head_match.end() and text[line_end - 1] == '\r':
+            line_end -= 1
         if _is_policy_prose(text, head_match, line_end):
             cursor = line_end
             continue
+        is_json_colon = head_match.group('jkey') is not None
         val_start = head_match.end()
-        val_end, is_safe = _parse_assignment_value(text, val_start, line_end)
+        val_end, is_safe = _parse_assignment_value(
+            text, val_start, line_end, stop_at_comma=is_json_colon
+        )
         yield head_match, val_start, val_end, is_safe
         cursor = max(val_end, head_match.end())
 

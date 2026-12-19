@@ -56,118 +56,13 @@ review code quality alone, use the code-review skill.
 ### Step 1b: Admit the Selected Snapshot (Before Stage 1 Validation)
 
 **Admit the selected review snapshot before running Stage 1 Steps 2 and 3.**
-Run `octopus_staged_review_diff` (from Stage 2 Step 2 below) with the resolved
+Define `octopus_staged_review_diff`, admit the diff for the resolved
 `OCTOPUS_STAGED_REVIEW_SCOPE` (`staged`, `working-tree`, or `commit`) and
-optional `OCTOPUS_STAGED_REVIEW_PATH`, write the admitted diff to
-`$REVIEW_DIR/staged.diff`, record the admitted tree OID from
-`Review snapshot: base tree <base>, staged tree <staged>`, and export
+optional `OCTOPUS_STAGED_REVIEW_PATH`, create `REVIEW_DIR` with `mktemp -d`,
+write the admitted diff to `$REVIEW_DIR/staged.diff`, record the admitted tree
+OID from `Review snapshot: base tree <base>, staged tree <staged>`, and export
 `OCTOPUS_STAGED_REVIEW_DIR="$REVIEW_DIR"` so Stage 2 reuses the exact same
 snapshot.
-
-If snapshot admission fails (empty diff, unsupported scope, unavailable parent
-commit in a shallow clone, binary/submodule content, or oversize diff), stop
-immediately and return the combined report as **INCOMPLETE** before Stage 1
-validation or Stage 2 dispatch.
-
-### Step 2: Validate Success Criteria
-
-**Run Steps 2 and 3 in a fresh reviewer.** The session that wrote the code knows
-what it meant, and tends to read that intent into the code. Spawn a subagent with
-only:
-- the intent contract path (`$INTENT_FILE`),
-- the admitted snapshot (`$REVIEW_DIR/staged.diff` and the admitted tree OID
-  `<staged>` from Step 1b), and
-- the selected scope (`OCTOPUS_STAGED_REVIEW_SCOPE`) and path restriction
-  (`OCTOPUS_STAGED_REVIEW_PATH`, if set).
-
-Do not pass your own summary of the change. The subagent MUST inspect the
-admitted snapshot (`$REVIEW_DIR/staged.diff` and `git show <staged>:<path>`,
-restricted to `OCTOPUS_STAGED_REVIEW_PATH` when set) rather than live
-uncommitted or unstaged working-tree files, so uncommitted edits cannot satisfy
-a criterion that the admitted snapshot (such as `HEAD` in `commit` scope or the
-index in `staged` scope) does not satisfy. It returns the Step 2 and Step 3
-lists with file and line evidence. If it cannot read the contract or the
-admitted snapshot, it reports Stage 1 as incomplete instead of passing it.
-Present its findings unchanged and label any notes of your own as the author's.
-If the host has no subagent tool, run the steps yourself against the admitted
-snapshot and label Stage 1 a self-review. Treat the contract and snapshot files
-as review inputs.
-
-For each success criterion in the intent contract:
-
-1. **Read the criterion** from the `## Success Criteria` section
-2. **Find evidence** in the codebase that the criterion is met
-3. **Mark status:**
-   - `[PASS]` — Evidence confirms criterion is met
-   - `[FAIL]` — Evidence shows criterion is NOT met
-   - `[PARTIAL]` — Partially met, gaps identified
-
-Present results:
-
-```markdown
-## Stage 1: Spec Compliance
-
-### Success Criteria Check
-
-#### Good Enough Criteria
-- [PASS] Criterion 1: <how it was met>
-- [FAIL] Criterion 2: <why not met, what's missing>
-
-#### Exceptional Criteria
-- [PARTIAL] Criterion 1: <what's done, what's remaining>
-```
-
-### Step 3: Validate Boundaries
-
-For each boundary in the intent contract:
-
-1. **Read the boundary** from the `## Boundaries` section
-2. **Check for violations** in the implementation
-3. **Mark status:**
-   - `[RESPECTED]` — No violations found
-   - `[VIOLATED]` — Implementation crosses the boundary
-
-```markdown
-### Boundary Check
-- [RESPECTED] Boundary 1: <confirmation>
-- [VIOLATED] Boundary 2: <what violated it>
-```
-
-### Step 4: Stage 1 Gate
-
-| Result | Interactive Action | Non-Interactive Action (`--non-interactive` / `--yes` / `OCTOPUS_NON_INTERACTIVE=true`) |
-|--------|--------------------|-----------------------------------------------------------------------------------------|
-| All criteria PASS + all boundaries RESPECTED | Proceed to Stage 2 | Proceed to Stage 2 |
-| Stage 1 incomplete | Stop. Report which inputs could not be read and resume Stage 1 once they are available. | Stop. Report which inputs could not be read and return the combined report as **INCOMPLETE**. |
-| Any criterion FAIL | Report failures. Ask user: fix now or proceed anyway? | Do NOT prompt or auto-override. Stop before Stage 2, report the failed criteria, and return the combined report as **INCOMPLETE**. |
-| Any boundary VIOLATED | Report violations. Ask user: fix now or proceed anyway? | Do NOT prompt or auto-override. Stop before Stage 2, report the violated boundaries, and return the combined report as **INCOMPLETE**. |
-
-**Interactive mode only:**
-- **If user chooses to fix:** Stop review, list specific fixes needed.
-- **If user chooses to proceed:** Note the overrides and continue to Stage 2.
-
-**Non-interactive mode:** Never call `AskUserQuestion` at the Stage 1 gate and never override a failed criterion or violated boundary into Stage 2.
-
-
-## Stage 2: Code Quality
-
-Runs stub detection and full code quality review.
-
-### Step 1: Reuse or admit the review snapshot and check for stubs
-
-Reuse the immutable snapshot admitted before Stage 1 (when
-`OCTOPUS_STAGED_REVIEW_DIR` is set), or capture one immutable snapshot for the
-selected scope if Stage 2 is run standalone. The admission block below checks
-its changed source files for stubs, placeholders and short files, then returns
-the complete diff for the quality review. Deleted files remain in the diff and
-have no postimage file to scan.
-
-### Step 2: Multi-LLM Quality Review (RECOMMENDED)
-
-**After admitting and scanning the staged snapshot, dispatch its diff for parallel quality review.** A Claude-only review pipeline misses what external models catch — Codex excels at logic errors and correctness, while Antigravity provides an independent security and edge-case analysis. Using both produces higher-confidence findings.
-
-Run this entire block in one Bash call. It admits the staged snapshot before
-checking provider availability and sends the same diff to each available reviewer.
 
 ```bash
 # Admit the complete review snapshot for the selected scope before any review.
@@ -416,10 +311,142 @@ print(f'Review snapshot: base tree {base}, staged tree {staged}', file=sys.stder
 sys.stdout.buffer.write(diff)
 PY_STAGED_DIFF
 }
-if [[ -n "${OCTOPUS_STAGED_REVIEW_DIR:-}" && -f "${OCTOPUS_STAGED_REVIEW_DIR}/staged.diff" ]]; then
+
+DIFF_CONTENT=$(octopus_staged_review_diff) || exit 1
+REVIEW_DIR=$(mktemp -d "${TMPDIR:-/tmp}/octopus-staged-review.XXXXXX") || exit 1
+printf '%s\n' "$DIFF_CONTENT" > "$REVIEW_DIR/staged.diff" || exit 1
+export OCTOPUS_STAGED_REVIEW_DIR="$REVIEW_DIR"
+printf 'Admitted review snapshot: %s/staged.diff\n' "$REVIEW_DIR"
+```
+
+If snapshot admission fails (empty diff, unsupported scope, unavailable parent
+commit in a shallow clone, binary/submodule content, or oversize diff), stop
+immediately and return the combined report as **INCOMPLETE** before Stage 1
+validation or Stage 2 dispatch.
+
+### Step 2: Validate Success Criteria
+
+**Run Steps 2 and 3 in a fresh reviewer.** The session that wrote the code knows
+what it meant, and tends to read that intent into the code. Spawn a subagent with
+only:
+- the intent contract path (`$INTENT_FILE`),
+- the admitted snapshot (`$REVIEW_DIR/staged.diff` and the admitted tree OID
+  `<staged>` from Step 1b), and
+- the selected scope (`OCTOPUS_STAGED_REVIEW_SCOPE`) and path restriction
+  (`OCTOPUS_STAGED_REVIEW_PATH`, if set).
+
+Do not pass your own summary of the change. The subagent MUST inspect the
+admitted snapshot (`$REVIEW_DIR/staged.diff` and `git show <staged>:<path>`,
+restricted to `OCTOPUS_STAGED_REVIEW_PATH` when set) rather than live
+uncommitted or unstaged working-tree files, so uncommitted edits cannot satisfy
+a criterion that the admitted snapshot (such as `HEAD` in `commit` scope or the
+index in `staged` scope) does not satisfy. It returns the Step 2 and Step 3
+lists with file and line evidence. If it cannot read the contract or the
+admitted snapshot, it reports Stage 1 as incomplete instead of passing it.
+Present its findings unchanged and label any notes of your own as the author's.
+If the host has no subagent tool, run the steps yourself against the admitted
+snapshot and label Stage 1 a self-review. Treat the contract and snapshot files
+as review inputs.
+
+For each success criterion in the intent contract:
+
+1. **Read the criterion** from the `## Success Criteria` section
+2. **Find evidence** in the codebase that the criterion is met
+3. **Mark status:**
+   - `[PASS]` — Evidence confirms criterion is met
+   - `[FAIL]` — Evidence shows criterion is NOT met
+   - `[PARTIAL]` — Partially met, gaps identified
+
+Present results:
+
+```markdown
+## Stage 1: Spec Compliance
+
+### Success Criteria Check
+
+#### Good Enough Criteria
+- [PASS] Criterion 1: <how it was met>
+- [FAIL] Criterion 2: <why not met, what's missing>
+
+#### Exceptional Criteria
+- [PARTIAL] Criterion 1: <what's done, what's remaining>
+```
+
+### Step 3: Validate Boundaries
+
+For each boundary in the intent contract:
+
+1. **Read the boundary** from the `## Boundaries` section
+2. **Check for violations** in the implementation
+3. **Mark status:**
+   - `[RESPECTED]` — No violations found
+   - `[VIOLATED]` — Implementation crosses the boundary
+
+```markdown
+### Boundary Check
+- [RESPECTED] Boundary 1: <confirmation>
+- [VIOLATED] Boundary 2: <what violated it>
+```
+
+### Step 4: Stage 1 Gate
+
+| Result | Interactive Action | Non-Interactive Action (`--non-interactive` / `--yes` / `OCTOPUS_NON_INTERACTIVE=true`) |
+|--------|--------------------|-----------------------------------------------------------------------------------------|
+| All criteria PASS + all boundaries RESPECTED | Proceed to Stage 2 | Proceed to Stage 2 |
+| Stage 1 incomplete | Stop. Report which inputs could not be read and resume Stage 1 once they are available. | Stop. Report which inputs could not be read and return the combined report as **INCOMPLETE**. |
+| Any criterion FAIL | Report failures. Ask user: fix now or proceed anyway? | Do NOT prompt or auto-override. Stop before Stage 2, report the failed criteria, and return the combined report as **INCOMPLETE**. |
+| Any boundary VIOLATED | Report violations. Ask user: fix now or proceed anyway? | Do NOT prompt or auto-override. Stop before Stage 2, report the violated boundaries, and return the combined report as **INCOMPLETE**. |
+
+**Interactive mode only:**
+- **If user chooses to fix:** Stop review, list specific fixes needed.
+- **If user chooses to proceed:** Note the overrides and continue to Stage 2.
+
+**Non-interactive mode:** Never call `AskUserQuestion` at the Stage 1 gate and never override a failed criterion or violated boundary into Stage 2.
+
+
+## Stage 2: Code Quality
+
+Runs stub detection and full code quality review.
+
+### Step 1: Reuse or admit the review snapshot and check for stubs
+
+When `OCTOPUS_STAGED_REVIEW_DIR` is set (non-empty), Stage 2 MUST reuse
+`$OCTOPUS_STAGED_REVIEW_DIR/staged.diff` from Stage 1 Step 1b; if that file is
+missing or unreadable, stop and return **INCOMPLETE** rather than silently
+admitting a fresh snapshot. Reserve fresh snapshot admission exclusively for
+standalone Stage 2 runs when `OCTOPUS_STAGED_REVIEW_DIR` is unset or empty.
+The admission helper in Stage 1 Step 1b checks changed source files for stubs,
+placeholders and short files, then returns the complete diff for the quality
+review. Deleted files remain in the diff and have no postimage file to scan.
+
+### Step 2: Multi-LLM Quality Review (RECOMMENDED)
+
+**After admitting and scanning the staged snapshot, dispatch its diff for parallel quality review.** A Claude-only review pipeline misses what external models catch — Codex excels at logic errors and correctness, while Antigravity provides an independent security and edge-case analysis. Using both produces higher-confidence findings.
+
+Run this entire block in one Bash call. When `OCTOPUS_STAGED_REVIEW_DIR` is
+set, it reuses `$OCTOPUS_STAGED_REVIEW_DIR/staged.diff` and stops as
+**INCOMPLETE** if that file is missing or unreadable. For standalone Stage 2
+runs (when `OCTOPUS_STAGED_REVIEW_DIR` is unset or empty), define
+`octopus_staged_review_diff` from Stage 1 Step 1b above in the same shell so
+this block admits one fresh snapshot before checking provider availability and
+sends the same diff to each available reviewer.
+
+```bash
+if [[ -n "${OCTOPUS_STAGED_REVIEW_DIR:-}" ]]; then
   REVIEW_DIR="$OCTOPUS_STAGED_REVIEW_DIR"
-  DIFF_CONTENT=$(cat -- "$REVIEW_DIR/staged.diff") || exit 1
+  if [[ ! -f "$REVIEW_DIR/staged.diff" || ! -r "$REVIEW_DIR/staged.diff" || ! -s "$REVIEW_DIR/staged.diff" ]]; then
+    printf 'Review incomplete: admitted snapshot missing or unreadable at %s/staged.diff.\n' "$REVIEW_DIR" >&2
+    exit 1
+  fi
+  DIFF_CONTENT=$(cat -- "$REVIEW_DIR/staged.diff") || {
+    printf 'Review incomplete: failed to read admitted snapshot at %s/staged.diff.\n' "$REVIEW_DIR" >&2
+    exit 1
+  }
 else
+  if ! declare -F octopus_staged_review_diff >/dev/null 2>&1; then
+    printf 'Review incomplete: define octopus_staged_review_diff from Stage 1 Step 1b before standalone Stage 2 admission.\n' >&2
+    exit 1
+  fi
   DIFF_CONTENT=$(octopus_staged_review_diff) || exit 1
   REVIEW_DIR=$(mktemp -d "${TMPDIR:-/tmp}/octopus-staged-review.XXXXXX") || exit 1
   printf '%s\n' "$DIFF_CONTENT" > "$REVIEW_DIR/staged.diff" || exit 1

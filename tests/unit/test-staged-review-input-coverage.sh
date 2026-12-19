@@ -74,8 +74,12 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
     entry = root / tree / 'skill-staged-review/SKILL.md'
     if not entry.exists():
         continue
-    section = entry.read_text().split('### Step 2: Multi-LLM Quality Review', 1)[1]
-    recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+    text = entry.read_text()
+    step1b = text.split('### Step 1b: Admit the Selected Snapshot (Before Stage 1 Validation)', 1)[1]
+    step1b_code = re.search(r'```bash\n(.*?)\n```', step1b, re.S)[1]
+    helper_def = re.search(r'(octopus_staged_review_diff\(\) \{.*?\nPY_STAGED_DIFF\n\})', step1b_code, re.S)[1]
+    section = text.split('### Step 2: Multi-LLM Quality Review', 1)[1]
+    recipe = helper_def + '\n' + re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
     for scenario in ('text', 'long text', 'unborn', 'empty', 'binary added',
                      'binary removed', 'binary attribute', 'forced text binary',
                      'gitlink added', 'gitlink removed', 'gitlink updated',
@@ -331,8 +335,11 @@ import tempfile
 
 root = Path(sys.argv[1])
 skill = (root / '.claude/skills/skill-staged-review/SKILL.md').read_text()
+step1b = skill.split('### Step 1b: Admit the Selected Snapshot (Before Stage 1 Validation)', 1)[1]
+step1b_code = re.search(r'```bash\n(.*?)\n```', step1b, re.S)[1]
+helper_def = re.search(r'(octopus_staged_review_diff\(\) \{.*?\nPY_STAGED_DIFF\n\})', step1b_code, re.S)[1]
 section = skill.split('### Step 2: Multi-LLM Quality Review', 1)[1]
-recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+recipe = helper_def + '\n' + re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
 for scenario in ('fitting', 'oversized', 'codex failed', 'codex empty', 'agy failed'):
     oversized = scenario == 'oversized'
     with tempfile.TemporaryDirectory(dir=sys.argv[2]) as location:
@@ -433,8 +440,12 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
     entry = root / tree / 'skill-staged-review/SKILL.md'
     text = entry.read_text()
     assert '### Step 1b: Admit the Selected Snapshot (Before Stage 1 Validation)' in text, tree
+    step1b = text.split('### Step 1b: Admit the Selected Snapshot (Before Stage 1 Validation)', 1)[1]
+    step1b_code = re.search(r'```bash\n(.*?)\n```', step1b, re.S)[1]
+    helper_def = re.search(r'(octopus_staged_review_diff\(\) \{.*?\nPY_STAGED_DIFF\n\})', step1b_code, re.S)[1]
     section = text.split('### Step 2: Multi-LLM Quality Review', 1)[1]
-    recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+    stage2_code = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+    recipe = helper_def + '\n' + stage2_code
 
     with tempfile.TemporaryDirectory(dir=sys.argv[2]) as tmp:
         base_dir = Path(tmp)
@@ -504,18 +515,49 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
         assert res3.returncode != 0, (tree, 'shallow clone commit scope must stop as incomplete', res3.stdout)
         assert 'Review incomplete:' in res3.stderr, res3.stderr
 
-        # 4. Pre-Stage-1 admitted snapshot reuse via OCTOPUS_STAGED_REVIEW_DIR preserves exact diff
-        # even if live working tree later changes.
+        # 4. Pre-Stage-1 admitted snapshot via Step 1b defines octopus_staged_review_diff,
+        # creates REVIEW_DIR, writes staged.diff, exports OCTOPUS_STAGED_REVIEW_DIR, and
+        # Stage 2 reuses that exact diff even if live working tree later changes.
+        res4_step1b = subprocess.run(
+            ['bash', '-c', step1b_code + '\nprintf "EXPORTED=%s\\n" "$OCTOPUS_STAGED_REVIEW_DIR"'],
+            cwd=repo2,
+            env=dict(env, OCTOPUS_STAGED_REVIEW_SCOPE='commit'),
+            capture_output=True, text=True, timeout=10,
+        )
+        assert res4_step1b.returncode == 0, (tree, 'Step 1b admission failed', res4_step1b.stderr)
+        exported_dir = next(
+            line.removeprefix('EXPORTED=')
+            for line in res4_step1b.stdout.splitlines()
+            if line.startswith('EXPORTED=')
+        )
+        diff_path4 = Path(exported_dir) / 'staged.diff'
+        assert diff_path4.is_file() and '+second commit' in diff_path4.read_text(), diff_path4
         (repo2 / 'second.txt').write_text('uncommitted drift\n')
         res4 = subprocess.run(
-            ['bash', '-c', provider_stub + recipe],
+            ['bash', '-c', provider_stub + stage2_code],
             cwd=repo2,
-            env=dict(env, OCTOPUS_STAGED_REVIEW_DIR=str(diff_path2.parent)),
+            env=dict(env, OCTOPUS_STAGED_REVIEW_DIR=exported_dir),
             capture_output=True, text=True, timeout=10,
         )
         assert res4.returncode == 0, (tree, 'admitted snapshot reuse failed', res4.stderr)
-        assert res4.stdout.strip() == f'Staged review input: {diff_path2}'
-        assert '+root content' in diff_path2.read_text() and 'uncommitted drift' not in diff_path2.read_text()
+        assert res4.stdout.strip() == f'Staged review input: {diff_path4}'
+        assert '+second commit' in diff_path4.read_text() and 'uncommitted drift' not in diff_path4.read_text()
+
+        # 5. Stage 2 MUST stop as INCOMPLETE (never silently admit a fresh snapshot)
+        # when OCTOPUS_STAGED_REVIEW_DIR is set but staged.diff is missing.
+        missing_dir = base_dir / 'missing-snapshot-dir'
+        missing_dir.mkdir(exist_ok=True)
+        before_tmp = set((base_dir / 'tmp').glob('octopus-staged-review.*'))
+        res5 = subprocess.run(
+            ['bash', '-c', provider_stub + recipe],
+            cwd=repo2,
+            env=dict(env, OCTOPUS_STAGED_REVIEW_SCOPE='working-tree', OCTOPUS_STAGED_REVIEW_DIR=str(missing_dir)),
+            capture_output=True, text=True, timeout=10,
+        )
+        after_tmp = set((base_dir / 'tmp').glob('octopus-staged-review.*'))
+        assert res5.returncode != 0, (tree, 'Stage 2 must fail when OCTOPUS_STAGED_REVIEW_DIR/staged.diff is missing')
+        assert 'Review incomplete:' in res5.stderr, res5.stderr
+        assert after_tmp == before_tmp, (tree, 'Stage 2 silently created a fresh snapshot directory')
 print('staged review edge controls passed')
 PY_SCOPE_EDGE
 then test_pass; else test_fail "staged review git-rm, shallow-clone, or snapshot-reuse check failed"; fi

@@ -572,6 +572,23 @@ EOF
         test_fail "escaped JSON payload was not decoded accurately: $(cat "$sub_esc_home/.claude-octopus/usage/subagent-usage.jsonl" 2>/dev/null || echo missing)"
     fi
 
+    test_case "subagent-stop-dispatch.sh handles 150KB escaped payload via stdin without E2BIG"
+    local sub_big_home="$TEST_TMP_DIR/sub-big-home"
+    mkdir -p "$sub_big_home"
+    python3 -I -c '
+import json
+msg = "a" * 150000 + "\n" + "\u00e9" * 8
+payload = "{\"hook_event_name\":\"SubagentStop\",\"agent_id\":\"big-150k\",\"agent_type\":\"\\u0063odex-reviewer\",\"last_assistant_message\":" + json.dumps(msg, ensure_ascii=True) + "}"
+print(payload, end="")
+' | HOME="$sub_big_home" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" \
+        bash "$PROJECT_ROOT/hooks/subagent-stop-dispatch.sh"
+    if [[ -f "$sub_big_home/.claude-octopus/usage/subagent-usage.jsonl" ]] && \
+       jq -e '.agent_id == "big-150k" and .provider == "codex" and .chars_out == 150009 and .est_tokens_out == 37502' "$sub_big_home/.claude-octopus/usage/subagent-usage.jsonl" >/dev/null 2>&1; then
+        test_pass
+    else
+        test_fail "150KB escaped payload was dropped or miscounted: $(cat "$sub_big_home/.claude-octopus/usage/subagent-usage.jsonl" 2>/dev/null || echo missing)"
+    fi
+
     test_case "scheduler-security-gate.sh denies >64KiB Bash commands without SIGPIPE bypass under pipefail"
     local sigpipe_home="$TEST_TMP_DIR/sigpipe-home"
     mkdir -p "$sigpipe_home/.claude-octopus/scheduler/jobs" "$sigpipe_home/ws"

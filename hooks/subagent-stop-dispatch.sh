@@ -191,16 +191,17 @@ _sub_log_usage_fast() {
     # match subagent-stop-gate.sh exactly while keeping the plain-ASCII fast path zero-spawn.
     if [[ "$_raw" == *\\* ]]; then
         if command -v python3 >/dev/null 2>&1; then
-            _SUB_INPUT="$_raw" \
+            printf '%s' "$_raw" | \
             _SUB_USAGE_DIR="$_usage_dir" \
             _SUB_MODEL="${OCTOPUS_RESOLVED_MODEL:-${OCTOPUS_MODEL:-}}" \
             _SUB_SKILL="${OCTOPUS_ACTIVE_SKILL:-}" \
             _SUB_PHASE="${OCTOPUS_WORKFLOW_PHASE:-}" \
-            python3 -I - <<'PY_SUB_USAGE' 2>/dev/null || true
+            python3 -I -c '
 import json, os, sys, time
 
+raw = sys.stdin.read()
 try:
-    d = json.loads(os.environ.get("_SUB_INPUT", "") or "{}")
+    d = json.loads(raw or "{}")
 except Exception:
     sys.exit(0)
 if not isinstance(d, dict):
@@ -253,7 +254,7 @@ if usage_dir:
     os.makedirs(usage_dir, exist_ok=True)
     with open(os.path.join(usage_dir, "subagent-usage.jsonl"), "a", encoding="utf-8") as f:
         f.write(json.dumps(record, ensure_ascii=False) + "\n")
-PY_SUB_USAGE
+' 2>/dev/null || true
             return 0
         elif command -v jq >/dev/null 2>&1; then
             local _ts_jq=""

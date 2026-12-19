@@ -47,7 +47,7 @@ When non-interactive mode is active or an explicit scope flag/path argument is p
   - At the **Stage 1 gate**: if any success criterion is `[FAIL]` or any boundary is `[VIOLATED]`, **do NOT ask "fix now or proceed anyway?" and do NOT auto-override to Stage 2**. Stop before Stage 2, report the failed criteria and/or violated boundaries, and return the combined report with verdict **INCOMPLETE**.
   - After completion: skip the "Post-Completion — Interactive Next Steps" prompt and return the combined report directly so callers can continue cleanly.
 
-Otherwise (interactive invocation with no flags, no path argument, and no `.todo/claude-octopus/` directory — or with explicit `--interactive`), run the interactive prompts below as normal and export the chosen `OCTOPUS_STAGED_REVIEW_SCOPE` (and `OCTOPUS_STAGED_REVIEW_PATH` if applicable) before Step 2.
+Otherwise (interactive invocation with no explicit scope flag or path argument — either without `.todo/claude-octopus/`, or with `--interactive` overriding non-interactive detection), run the Step 1 "Review Scope" prompt below as normal and export the chosen `OCTOPUS_STAGED_REVIEW_SCOPE` (and `OCTOPUS_STAGED_REVIEW_PATH` if applicable) before Step 2. When `--interactive` is combined with an explicit scope flag or path argument (for example, `--interactive --staged`), `--interactive` only overrides non-interactive detection (re-enabling interactive Stage 1 gate and post-completion prompts) while preserving the explicit scope and skipping the Step 1 scope prompt.
 
 ## Step 1: Determine Review Scope
 
