@@ -156,7 +156,7 @@ _factory_scenario_lines() {
             }
             return 0
         }
-        function open_list_items(line, indent,    marker, width, padding) {
+        function open_list_items(line, indent, interrupting,    marker, width, padding) {
             # A thematic break takes precedence over a new list item.
             pending_empty_item = 0
             while (!thematic_break(line) && match(line, /^ ? ? ?([-+*]|[0-9]+[.)])( |$)/)) {
@@ -169,8 +169,9 @@ _factory_scenario_lines() {
                 line = substr(line, width + 1)
                 match(line, /^ */)
                 padding = RLENGTH
-                if (indent == paragraph_indent &&
+                if (interrupting &&
                     (length(line) == padding || marker ~ /^[0-9]/ && marker !~ /^0*1[.)]$/)) break
+                interrupting = 0
                 list_starts[list_depth + 1] = indent
                 if (length(line) == padding) {
                     # A marker alone permits content only on the next line.
@@ -243,13 +244,13 @@ _factory_scenario_lines() {
                 } else {
                     # For a new block, retire any list items the outdent ended.
                     list_depth = enclosing_depth
-                    fence_indent = open_list_items(content, list_indent)
+                    fence_indent = open_list_items(content, list_indent, list_indent == paragraph_indent)
                     content = substr(line, fence_indent + 1)
                     fence = fence_marker(content, 0)
-                    example = (fence != "")
+                    same_item = (paragraph_indent == fence_indent && list_depth == enclosing_depth)
+                    same_paragraph = same_item && !in_quoted_paragraph
+                    example = (fence != "" || (!same_paragraph && content ~ /^    /))
                     if (!example && !pending_empty_item) {
-                        same_item = (paragraph_indent == fence_indent && list_depth == enclosing_depth)
-                        same_paragraph = same_item && !in_quoted_paragraph
                         html_end = html_terminator(content, !same_paragraph)
                         html_indent = fence_indent
                         if (html_end == "") {
