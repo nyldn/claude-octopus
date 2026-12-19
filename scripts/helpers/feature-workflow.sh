@@ -45,10 +45,11 @@ case "$operation" in
             fi
         fi
         rc=0
+        # Use the same point-in-time decisions for the gate and the host response.
         if [[ "$phase" == develop ]]; then
-            feature_workflow_preimplement || rc=$?
+            feature_workflow_preimplement "$clarification_context" || rc=$?
         else
-            feature_workflow_gate "$phase" || rc=$?
+            feature_workflow_gate --clarification-snapshot "$clarification_context" "$phase" || rc=$?
         fi
         printf '%s\n' "${clarification_context:-'{"feature_context":false,"batch":[]}'}"
         exit "$rc"

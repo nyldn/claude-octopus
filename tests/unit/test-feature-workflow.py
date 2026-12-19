@@ -883,6 +883,41 @@ jq() {
         self.assertEqual(len(self.adapter('boundary', 'plan', export)['batch']), 1)
         self.assertNotIn('Which format should exports use?', (self.root / search / 'spec.md').read_text())
 
+    def test_develop_boundary_gates_the_questions_it_returns(self):
+        feature = self.adapter('prepare', 'spec', 'export')['feature']
+        challenge = self.base / 'challenge.md'
+        challenge.write_text('[NEEDS CLARIFICATION: Which format should exports use?]\n')
+        self.adapter('save', 'spec', str(self.spec), 'claude', 'unknown', 'export', feature, str(challenge))
+        answers = self.base / 'answers.json'
+        answers.write_text(json.dumps({'answers': [{'question_id': 'C001', 'answer': 'CSV only.',
+                           'provenance': {'kind': 'native_question_response', 'actor': 'user', 'response_id': 'fixture'}}]}))
+        calls = self.base / 'clarification-calls'
+        startup = self.base / 'answer-after-boundary-refresh.sh'
+        startup.write_text('''python3() {
+    if [[ "$1" == */feature-clarifications.py && "${2:-}" == collect ]]; then
+        printf '%s\n' collect >> "$COLLECTION_CALLS"
+    fi
+    command python3 "$@" || return
+    if [[ "$1" == */feature-contract.py && "${2:-}" == with-lock && "${@: -3:1}" == boundary ]]; then
+        # Commit the answer after the boundary releases its feature lock.
+        BASH_ENV= /bin/bash "$TEST_ADAPTER" answer "$TEST_ANSWERS" "$TEST_FEATURE" >/dev/null
+    fi
+}
+''')
+        result = subprocess.run(
+            ['/bin/bash', str(ADAPTER), 'boundary', 'develop', feature],
+            cwd=self.root, env=dict(self.env, BASH_ENV=str(startup), COLLECTION_CALLS=str(calls),
+                                    TEST_ADAPTER=str(ADAPTER), TEST_ANSWERS=str(answers), TEST_FEATURE=feature),
+            capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        response = json.loads(result.stdout.splitlines()[-1])
+        self.assertEqual(len(response['batch']), 1)
+        self.assertIn('"open_count": 1', result.stderr)
+        self.assertEqual(calls.read_text().splitlines(), ['collect'])
+        manifest = json.loads((self.root / feature / 'feature.json').read_text())
+        self.assertEqual(manifest['clarifications']['markers'][0]['status'], 'answered')
+
     def test_clarification_refresh_failure_defers_development(self):
         feature = self.adapter('prepare', 'spec', 'export')['feature']
         self.adapter('save', 'spec', str(self.spec), 'claude', 'unknown', 'export', feature)

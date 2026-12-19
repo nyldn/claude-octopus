@@ -270,6 +270,11 @@ feature_workflow_snapshot_plan() {
 }
 
 feature_workflow_gate() {
+    local clarification_snapshot=''
+    if [[ "$1" == --clarification-snapshot ]]; then
+        clarification_snapshot="$2"
+        shift 2
+    fi
     local phase="$1" task="${2:-}" rc=0 plan findings verification
     local plan_path="${3:-${FEATURE_SELECTED:+${FEATURE_SELECTED}/}plan.md}"
     local reviewed_plan_digest="${4:-}"
@@ -329,7 +334,11 @@ feature_workflow_gate() {
         fi
         local gate
         gate="$(set -o pipefail
-            feature_contract clarifications --root "$FEATURE_SOURCE_ROOT" --feature "$FEATURE_SELECTED" |
+            if [[ -n "$clarification_snapshot" ]]; then
+                jq -c '{schema_version:1,markers,umbrella}' <<< "$clarification_snapshot"
+            else
+                feature_contract clarifications --root "$FEATURE_SOURCE_ROOT" --feature "$FEATURE_SELECTED"
+            fi |
                 python3 "${_octo_feature_lib}/../helpers/feature-clarifications.py" "${args[@]}")" || {
             feature_workflow_warning 'clarification gate unavailable; deferring implementation'
             return 1
@@ -431,21 +440,22 @@ feature_workflow_save_spec_locked() {
 }
 
 feature_workflow_preimplement() {
+    local clarification_snapshot="${1:-}"
     [[ "${FEATURE_AMBIGUOUS:-false}" != true ]] || return 1
     if [[ "${FEATURE_ACTIVE:-false}" != true ]]; then
         feature_workflow_gate develop
         return $?
     fi
-    feature_workflow_refresh_clarifications "" || {
+    if [[ -z "$clarification_snapshot" ]] && ! feature_workflow_refresh_clarifications ""; then
         feature_workflow_warning 'could not refresh clarification decisions; deferring implementation'
         return 1
-    }
+    fi
     if [[ -f "${_octo_feature_lib}/feature-analysis-runtime.sh" ]]; then
         source "${_octo_feature_lib}/feature-analysis-runtime.sh"
         feature_analysis_preimplement || true
         feature_workflow_analysis_completed || true
     fi
-    feature_workflow_gate develop
+    feature_workflow_gate --clarification-snapshot "$clarification_snapshot" develop
 }
 
 feature_workflow_research_completed() {
