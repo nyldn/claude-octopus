@@ -1845,3 +1845,140 @@ test('probeVersion passes options.cwd to injected synchronous execFile (R2 Threa
   assert.equal(res.version, '4.5.6');
   assert.equal(seenOpts?.cwd, targetCwd);
 });
+
+// ── 9. Wave 2 CodeRabbit Round 3 regressions (Threads #1, #2, #3, #5) ───────
+
+test('Windows readiness matches adapt validator line limits, tiers, JSON BOM rejection, and hook lookup failures (R3 Threads #1-#3)', t => {
+  const dir = makeTmpDir(t);
+  const root = path.join(dir, 'plugin');
+  fs.cpSync(path.join(installedRoot, 'runtime'), path.join(root, 'runtime'), {recursive: true});
+  fs.mkdirSync(path.join(root, 'bin'), {recursive: true});
+  fs.copyFileSync(path.join(installedRoot, 'bin', 'octopus.cmd'), path.join(root, 'bin', 'octopus.cmd'));
+  fs.mkdirSync(path.join(root, '.claude-plugin'), {recursive: true});
+  fs.writeFileSync(path.join(root, '.claude-plugin', 'plugin.json'), '{"version":"1.0.0"}\n');
+  for (const rel of WINDOWS_ROUTED_COMMAND_FILES) {
+    if (rel === 'config/adapters.json') continue;
+    const dst = path.join(root, ...rel.split('/'));
+    fs.mkdirSync(path.dirname(dst), {recursive: true});
+    fs.copyFileSync(path.join(installedRoot, ...rel.split('/')), dst);
+  }
+  const cursorManifest = path.join(root, '.cursor-plugin', 'plugin.json');
+  fs.mkdirSync(path.dirname(cursorManifest), {recursive: true});
+  fs.writeFileSync(cursorManifest, '{"name":"claude-octopus","version":"1.0.0"}\n');
+  fs.mkdirSync(path.join(root, 'portable-skills'), {recursive: true});
+
+  const validRegistry = {
+    schema_version: 1,
+    portable_instructions: 'portable/OCTOPUS.md',
+    portable_skills_dir: 'portable-skills',
+    tiers: {'1': 'Native', '2': 'Static', '3': 'Rule'},
+    adapters: [{
+      id: 'cursor',
+      name: 'Cursor',
+      tier: 2,
+      integration_mode: 'static-manifest',
+      bundled_hooks: false,
+      hooks_manifest: null,
+      manifest_paths: ['.cursor-plugin/plugin.json'],
+      skills_dir: 'portable-skills',
+      target_skills_dir: 'portable-skills',
+      context_file: 'portable/OCTOPUS.md',
+      rule_target: null,
+      invocation: '/octo-<command>',
+      implemented: true,
+      status: 'static',
+      verification_basis: null,
+      notes: 'Test cursor adapter',
+    }],
+  };
+  const registryPath = path.join(root, 'config', 'adapters.json');
+  const portablePath = path.join(root, 'portable', 'OCTOPUS.md');
+  const origPortable = fs.readFileSync(portablePath, 'utf8');
+  fs.mkdirSync(path.dirname(registryPath), {recursive: true});
+  fs.writeFileSync(registryPath, JSON.stringify(validRegistry, null, 2) + '\n');
+
+  const runAdaptList = () => spawnSync(
+    process.execPath,
+    [path.join(root, 'runtime', 'cli.mjs'), 'adapt', '--list', '--json'],
+    {encoding: 'utf8', env: {HOME: dir, USERPROFILE: dir, PATH: process.env.PATH, OCTOPUS_PLUGIN_ROOT: root}},
+  );
+
+  // Baseline valid checkout passes both readiness and adapt --list.
+  assert.equal(getHostRuntimeDiagnostic(root, {OCTOPUS_HOST: 'standalone'}, 'win32').windowsReady, true);
+  assert.equal(runAdaptList().status, 0);
+
+  // Thread #1a: 61-line portable/OCTOPUS.md fails both readiness and adapt --list (60-line limit).
+  fs.writeFileSync(portablePath, Array.from({length: 61}, (_, i) => `line ${i + 1}`).join('\n') + '\n');
+  assert.equal(getHostRuntimeDiagnostic(root, {OCTOPUS_HOST: 'standalone'}, 'win32').windowsReady, false);
+  assert.ok(missingWindowsCommandFiles(root).includes('portable/OCTOPUS.md'));
+  assert.equal(runAdaptList().status, 1);
+  fs.writeFileSync(portablePath, origPortable);
+
+  // Thread #1b: registry omitting tiers fails both readiness and adapt --list without throwing.
+  const noTiers = {...validRegistry};
+  delete /** @type {any} */ (noTiers).tiers;
+  fs.writeFileSync(registryPath, JSON.stringify(noTiers, null, 2) + '\n');
+  const noTiersMissing = missingWindowsCommandFiles(root);
+  assert.ok(noTiersMissing.length > 0 && noTiersMissing.some(m => m.includes('tiers')));
+  assert.equal(getHostRuntimeDiagnostic(root, {OCTOPUS_HOST: 'standalone'}, 'win32').windowsReady, false);
+  assert.equal(runAdaptList().status, 1);
+  fs.writeFileSync(registryPath, JSON.stringify(validRegistry, null, 2) + '\n');
+
+  // Thread #2: UTF-8 BOM in adapters.json or an implemented JSON manifest fails both readiness and adapt --list.
+  fs.writeFileSync(registryPath, '\uFEFF' + JSON.stringify(validRegistry, null, 2) + '\n');
+  assert.ok(missingWindowsCommandFiles(root).includes('config/adapters.json'));
+  assert.equal(runAdaptList().status, 1);
+  fs.writeFileSync(registryPath, JSON.stringify(validRegistry, null, 2) + '\n');
+
+  fs.writeFileSync(cursorManifest, '\uFEFF{"name":"claude-octopus","version":"1.0.0"}\n');
+  assert.ok(missingWindowsCommandFiles(root).includes('.cursor-plugin/plugin.json'));
+  assert.equal(runAdaptList().status, 1);
+  fs.writeFileSync(cursorManifest, '{"name":"claude-octopus","version":"1.0.0"}\n');
+
+  // Thread #3: regular file at `hooks` causes lstatSync('hooks/hooks.json') ENOTDIR; must report as diagnostic without throwing.
+  const hooksPath = path.join(root, 'hooks');
+  fs.writeFileSync(hooksPath, 'not a directory\n');
+  assert.ok(missingWindowsCommandFiles(root).includes('hooks/hooks.json'));
+  const docReport = runDoctor({
+    category: 'installation',
+    platform: 'win32',
+    nodeVersion: '22.0.0',
+    env: {HOME: dir, USERPROFILE: dir, PATH: process.env.PATH, OCTOPUS_HOST: 'standalone', CLAUDE_PLUGIN_ROOT: root},
+  });
+  assert.equal(docReport.results.find(r => r.name === 'windows-readiness')?.status, 'fail');
+  assert.match(docReport.results.find(r => r.name === 'windows-readiness')?.message || '', /hooks\/hooks\.json/);
+
+  // Forbidden root hooks/hooks.json is still rejected as a diagnostic.
+  fs.unlinkSync(hooksPath);
+  fs.mkdirSync(hooksPath);
+  fs.writeFileSync(path.join(hooksPath, 'hooks.json'), '{}\n');
+  assert.ok(missingWindowsCommandFiles(root).includes('hooks/hooks.json'));
+  assert.equal(getHostRuntimeDiagnostic(root, {OCTOPUS_HOST: 'standalone'}, 'win32').windowsReady, false);
+});
+
+test('doctor state check succeeds with explicit CLAUDE_PLUGIN_DATA even when HOME is unset and process.cwd throws ENOENT (R3 Thread #5)', {skip: !test.mock?.method}, t => {
+  const dir = makeTmpDir(t);
+  const dataDir = path.join(dir, 'plugin-data');
+  fs.mkdirSync(dataDir, {recursive: true});
+
+  const cwdMock = t.mock.method(process, 'cwd', () => {
+    throw Object.assign(Error('ENOENT: uv_cwd'), {code: 'ENOENT'});
+  });
+  const logs = [];
+  const logMock = t.mock.method(console, 'log', (/** @type {unknown} */ msg) => { logs.push(String(msg)); });
+  const rc = doctor(['state', '--json'], {
+    CLAUDE_PLUGIN_DATA: dataDir,
+    PATH: process.env.PATH,
+    OCTOPUS_HOST: 'standalone',
+    CLAUDE_PLUGIN_ROOT: installedRoot,
+  });
+  cwdMock.mock.restore();
+  logMock.mock.restore();
+
+  assert.equal(rc, 0);
+  const parsed = JSON.parse(logs.at(-1) || '{}');
+  assert.equal(parsed.schema_version, '10.0');
+  const stateCheck = parsed.results.find((/** @type {any} */ r) => r.name === 'state-directory');
+  assert.equal(stateCheck?.status, 'pass');
+  assert.equal(stateCheck?.detail, dataDir);
+});

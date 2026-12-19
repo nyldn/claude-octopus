@@ -1885,8 +1885,55 @@ test('Windows validation and repair check native command entrypoints and adapt d
   assert.ok(Array.isArray(JSON.parse(adaptList.stdout).adapters));
 });
 
-test('POSIX repair preserves successor entries when atomic exchange is unavailable', {skip: nativeWindows || !test.mock?.method}, t => {
-  const {dir, root, stable, env} = repairFixture(t);
+test('POSIX repair leaves existing link usable and untouched when atomic exchange is unavailable', posix, t => {
+  const {dir, stable, env} = repairFixture(t);
+  const previous = path.join(dir, 'previous');
+  fs.mkdirSync(previous);
+  fs.symlinkSync(previous, stable);
+
+  // Case 1: python3 absent (ENOENT) leaves stale symlink in place and reports unsupported repair.
+  const noPyBin = path.join(dir, 'no-py-bin');
+  fs.mkdirSync(noPyBin);
+  linkFixtureTool(noPyBin, 'node');
+  const noPyRes = spawnSync(process.execPath, [cli, 'repair', '--apply', '--json'], {
+    encoding: 'utf8',
+    env: {...env, PATH: noPyBin},
+  });
+  assert.equal(noPyRes.status, 1);
+  const noPyReport = JSON.parse(noPyRes.stdout);
+  assert.equal(noPyReport.result, 'failed');
+  assert.equal(noPyReport.status, 'mismatch');
+  assert.equal(noPyReport.recovery_path, undefined);
+  assert.match(noPyReport.failure_detail, /atomic exchange/);
+  assert.equal(fs.realpathSync.native(stable), previous);
+  assert.equal(fs.readdirSync(dir).some(name => name.startsWith('.octo-link.')), false);
+
+  // Case 2: RENAME_EXCHANGE unsupported (exit 76 -> ENOTSUP) also leaves stale symlink untouched.
+  const noExclBin = path.join(dir, 'no-excl-bin');
+  fs.mkdirSync(noExclBin);
+  linkFixtureTool(noExclBin, 'node');
+  fs.writeFileSync(path.join(noExclBin, 'python3'), '#!/bin/sh\nexit 76\n', {mode: 0o755});
+  const noExclRes = spawnSync(process.execPath, [cli, 'repair', '--apply', '--json'], {
+    encoding: 'utf8',
+    env: {...env, PATH: noExclBin},
+  });
+  assert.equal(noExclRes.status, 1);
+  const noExclReport = JSON.parse(noExclRes.stdout);
+  assert.equal(noExclReport.result, 'failed');
+  assert.equal(noExclReport.status, 'mismatch');
+  assert.equal(noExclReport.recovery_path, undefined);
+  assert.match(noExclReport.failure_detail, /atomic exchange/);
+  assert.equal(fs.realpathSync.native(stable), previous);
+  assert.equal(fs.readdirSync(dir).some(name => name.startsWith('.octo-link.')), false);
+});
+
+test('POSIX repair never displaces a successor directory without atomic exchange and protects backups on post-exchange inspection failure', {skip: nativeWindows || !test.mock?.method}, t => {
+  const {dir, stable, env} = repairFixture(t);
+  const previous = path.join(dir, 'previous');
+  fs.mkdirSync(previous);
+  fs.symlinkSync(previous, stable);
+
+  // Case 1: python3 unavailable + concurrent directory replacement -> directory stays in place, never moved.
   const noPyBin = path.join(dir, 'no-py-bin');
   fs.mkdirSync(noPyBin);
   linkFixtureTool(noPyBin, 'node');
@@ -1894,80 +1941,81 @@ test('POSIX repair preserves successor entries when atomic exchange is unavailab
   process.env.PATH = noPyBin;
   t.after(() => { process.env.PATH = savedPath; });
 
-  // Case 1: another writer replaces stable with a user file before the fallback moves stable aside.
-  const previous = path.join(dir, 'previous-1');
-  fs.mkdirSync(previous);
-  fs.symlinkSync(previous, stable);
-  const realRename = fs.renameSync;
-  let injectedFileRace = false;
-  const renameMock1 = t.mock.method(fs, 'renameSync', (from, to) => {
-    if (!injectedFileRace && from === stable && path.basename(String(to)) === 'previous') {
-      injectedFileRace = true;
+  const realLstat = fs.lstatSync;
+  let checked = 0;
+  const dirRaceMock = t.mock.method(fs, 'lstatSync', (file, options) => {
+    const entry = realLstat(file, options);
+    if (file === stable && options?.bigint && ++checked === 2) {
       fs.unlinkSync(stable);
-      fs.writeFileSync(stable, 'user important file');
+      fs.mkdirSync(stable);
+      fs.writeFileSync(path.join(stable, 'keep.txt'), 'user dir');
     }
-    return realRename(from, to);
+    return entry;
   });
   const log = t.mock.method(console, 'log', () => {});
   assert.equal(repair(['--apply', '--json'], env), 1);
-  assert.equal(injectedFileRace, true);
-  assert.equal(fs.readFileSync(stable, 'utf8'), 'user important file');
-  renameMock1.mock.restore();
+  const dirReport = JSON.parse(log.mock.calls.at(-1).arguments[0]);
+  assert.equal(dirReport.result, 'failed');
+  assert.equal(dirReport.recovery_path, undefined);
+  assert.equal(realLstat(stable).isDirectory(), true);
+  assert.equal(fs.readFileSync(path.join(stable, 'keep.txt'), 'utf8'), 'user dir');
+  assert.equal(fs.readdirSync(dir).some(name => name.startsWith('.octo-link.')), false);
+  dirRaceMock.mock.restore();
 
-  // Case 2: another writer replaces stable with a newer symlink before the fallback moves stable aside.
-  const newerTarget = path.join(dir, 'newer-target');
-  fs.mkdirSync(newerTarget);
-  fs.unlinkSync(stable);
+  // Case 2: post-exchange lstatSync failure keeps backup protected and reports recovery_path.
+  process.env.PATH = savedPath;
+  fs.rmSync(stable, {recursive: true, force: true});
   fs.symlinkSync(previous, stable);
-  let injectedSymlinkRace = false;
-  const renameMock2 = t.mock.method(fs, 'renameSync', (from, to) => {
-    if (!injectedSymlinkRace && from === stable && path.basename(String(to)) === 'previous') {
-      injectedSymlinkRace = true;
-      fs.unlinkSync(stable);
-      fs.symlinkSync(newerTarget, stable);
+  let linkStats = 0;
+  const inspectFailMock = t.mock.method(fs, 'lstatSync', (file, options) => {
+    if (path.basename(String(file)) === 'link' && options?.bigint && ++linkStats === 2) {
+      throw Object.assign(Error('I/O failure during inspection'), {code: 'EIO'});
     }
-    return realRename(from, to);
+    return realLstat(file, options);
   });
   assert.equal(repair(['--apply', '--json'], env), 1);
-  assert.equal(injectedSymlinkRace, true);
-  assert.equal(fs.realpathSync.native(stable), newerTarget);
-  renameMock2.mock.restore();
-
-  // Case 3: another writer puts a file at stable during the gap after moving stale link aside.
-  fs.unlinkSync(stable);
-  fs.symlinkSync(previous, stable);
-  let injectedGapRace = false;
-  const renameMock3 = t.mock.method(fs, 'renameSync', (from, to) => {
-    realRename(from, to);
-    if (!injectedGapRace && from === stable && path.basename(String(to)) === 'previous') {
-      injectedGapRace = true;
-      fs.writeFileSync(stable, 'gap successor file');
-    }
-  });
-  assert.equal(repair(['--apply', '--json'], env), 1);
-  assert.equal(injectedGapRace, true);
-  assert.equal(fs.readFileSync(stable, 'utf8'), 'gap successor file');
-  renameMock3.mock.restore();
+  const inspectReport = JSON.parse(log.mock.calls.at(-1).arguments[0]);
+  assert.equal(inspectReport.result, 'failed');
+  assert.ok(inspectReport.recovery_path, 'expected recovery_path when post-exchange inspection fails');
+  assert.ok(realLstat(inspectReport.recovery_path, {throwIfNoEntry: false}), 'backup must remain intact');
+  inspectFailMock.mock.restore();
   log.mock.restore();
 });
 
-test('POSIX repair replaces a stale symlink even without python3 on PATH', posix, t => {
-  const {dir, root, stable, env} = repairFixture(t);
-  const previous = path.join(dir, 'previous');
-  fs.mkdirSync(previous);
-  fs.symlinkSync(previous, stable);
-  const noPyBin = path.join(dir, 'no-py-bin');
-  fs.mkdirSync(noPyBin);
-  linkFixtureTool(noPyBin, 'node');
-  const res = spawnSync(process.execPath, [cli, 'repair', '--apply', '--json'], {
-    encoding: 'utf8',
-    env: {...env, PATH: noPyBin},
+test('resolveStateDir preserves logical PWD with dot segments and returns explicit overrides without calling process.cwd', {skip: !test.mock?.method}, t => {
+  const dir = fixture(t);
+  const realDir = path.join(dir, 'project');
+  const subDir = path.join(realDir, 'sub');
+  const otherDir = path.join(dir, 'other');
+  fs.mkdirSync(subDir, {recursive: true});
+  fs.mkdirSync(otherDir, {recursive: true});
+
+  // Thread #5: explicit non-tilde override must succeed even if process.cwd() throws ENOENT (removed cwd, HOME unset).
+  const cwdMock = t.mock.method(process, 'cwd', () => {
+    throw Object.assign(Error('ENOENT: uv_cwd'), {code: 'ENOENT'});
   });
-  // Stale symlink is repaired even though receipt locking requires python3.
-  assert.equal(fs.realpathSync.native(stable), root);
-  const report = JSON.parse(res.stdout);
-  assert.equal(report.status, 'ok');
-  assert.equal(report.result, 'state-write-failed');
+  assert.equal(resolveStateDir({CLAUDE_PLUGIN_DATA: otherDir}, 'linux'), otherDir);
+  assert.equal(resolveStateDir({CLAUDE_OCTOPUS_WORKSPACE: otherDir}, 'linux'), otherDir);
+  assert.equal(cwdMock.mock.callCount(), 0);
+  cwdMock.mock.restore();
+
+  if (!nativeWindows) {
+    // Thread #4: logical PWD containing '.' or '..' that identifies cwd is preserved (matching Bash).
+    const aliasDir = path.join(dir, 'alias');
+    fs.symlinkSync(realDir, aliasDir);
+    const origCwd = process.cwd();
+    process.chdir(realDir);
+    try {
+      const dotPwd = `${aliasDir}/.`;
+      const dotDotPwd = `${aliasDir}/sub/..`;
+      assert.equal(resolveStateDir({PWD: dotPwd, CLAUDE_OCTOPUS_WORKSPACE: '~octopus'}, 'linux'), `${dotPwd}octopus`);
+      assert.equal(resolveStateDir({PWD: dotDotPwd, CLAUDE_OCTOPUS_WORKSPACE: '~octopus'}, 'linux'), `${dotDotPwd}octopus`);
+      // Non-matching PWD still falls back to process.cwd().
+      assert.equal(resolveStateDir({PWD: otherDir, CLAUDE_OCTOPUS_WORKSPACE: '~octopus'}, 'linux'), `${realDir}octopus`);
+    } finally {
+      process.chdir(origCwd);
+    }
+  }
 });
 
 test('fallback-lock recovery keeps sidecar recognizable if a reclaimer exits before owner creation', {skip: nativeWindows || !test.mock?.method}, t => {

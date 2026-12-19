@@ -110,13 +110,27 @@ export const WINDOWS_ROUTED_COMMAND_FILES = Object.freeze([
   'scripts/statusline-migrate.mjs',
 ]);
 
-const MAX_PORTABLE_INSTRUCTIONS_LINES = 120;
+async function loadAdapterValidator() {
+  const realInstalled = canonicalRealpath(installedRoot);
+  if (!realInstalled || !contained(realInstalled, 'scripts/generate-compatibility-table.mjs', 'file')) {
+    return null;
+  }
+  try {
+    return await import('../scripts/generate-compatibility-table.mjs');
+  } catch {
+    return null;
+  }
+}
+
+const adapterValidator = await loadAdapterValidator();
+const MAX_PORTABLE_INSTRUCTIONS_LINES = adapterValidator?.MAX_PORTABLE_INSTRUCTIONS_LINES ?? 60;
 
 /**
  * Validate the adapter registry prerequisites required by `scripts/adapt.mjs`
- * (`adapt --list` runs `validateAdapterRegistry` before listing hosts):
- * `config/adapters.json` schema, `portable_instructions` file & line budget,
- * absence of forbidden auto-discovered root hook manifests, and every
+ * (`adapt --list` runs `loadAdapterRegistry` and `validateAdapterRegistry`
+ * before listing hosts): exact JSON decoding, `config/adapters.json` schema
+ * and `tiers`, `portable_instructions` file & line budget, absence/accessibility
+ * of forbidden auto-discovered root hook manifests, and containment of every
  * implemented adapter's `manifest_paths`, `context_file`, and `skills_dir`.
  *
  * @param {string} resolvedRoot
@@ -128,13 +142,13 @@ function missingAdaptRegistryAssets(resolvedRoot) {
   /** @type {any} */
   let registry;
   try {
-    const raw = fs.readFileSync(path.join(resolvedRoot, registryRel), 'utf8').replace(/^\uFEFF/, '');
-    registry = JSON.parse(raw);
+    registry = adapterValidator
+      ? adapterValidator.loadAdapterRegistry(resolvedRoot)
+      : JSON.parse(fs.readFileSync(path.join(resolvedRoot, registryRel), 'utf8'));
   } catch {
     return [registryRel];
   }
-  if (!registry || typeof registry !== 'object' || Array.isArray(registry) ||
-      registry.schema_version !== 1 || !Array.isArray(registry.adapters) || registry.adapters.length === 0) {
+  if (!registry || typeof registry !== 'object' || Array.isArray(registry)) {
     return [registryRel];
   }
   /** @type {string[]} */
@@ -144,9 +158,14 @@ function missingAdaptRegistryAssets(resolvedRoot) {
     if (!missing.includes(rel)) missing.push(rel);
   };
 
-  if (fs.lstatSync(path.join(resolvedRoot, 'hooks', 'hooks.json'), {throwIfNoEntry: false}) ||
-      fs.lstatSync(path.join(resolvedRoot, 'hooks.json'), {throwIfNoEntry: false})) {
-    addMissing(registryRel);
+  for (const hookRel of ['hooks/hooks.json', 'hooks.json']) {
+    try {
+      if (fs.lstatSync(path.join(resolvedRoot, ...hookRel.split('/')), {throwIfNoEntry: false})) {
+        addMissing(hookRel);
+      }
+    } catch {
+      addMissing(hookRel);
+    }
   }
 
   if (typeof registry.portable_instructions !== 'string' || !registry.portable_instructions) {
@@ -163,35 +182,58 @@ function missingAdaptRegistryAssets(resolvedRoot) {
     }
   }
 
-  for (const adapter of registry.adapters) {
-    if (!adapter || typeof adapter !== 'object' || adapter.implemented !== true) continue;
-    if (Array.isArray(adapter.manifest_paths)) {
-      for (const rel of adapter.manifest_paths) {
-        if (typeof rel !== 'string' || !rel || !contained(resolvedRoot, rel, 'file')) {
-          addMissing(typeof rel === 'string' && rel ? rel : registryRel);
-          continue;
-        }
-        if (rel.endsWith('.json')) {
-          try {
-            const parsed = JSON.parse(fs.readFileSync(path.join(resolvedRoot, rel), 'utf8').replace(/^\uFEFF/, ''));
-            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) addMissing(rel);
-          } catch {
-            addMissing(rel);
+  if (Array.isArray(registry.adapters)) {
+    for (const adapter of registry.adapters) {
+      if (!adapter || typeof adapter !== 'object' || adapter.implemented !== true) continue;
+      if (Array.isArray(adapter.manifest_paths)) {
+        for (const rel of adapter.manifest_paths) {
+          if (typeof rel !== 'string' || !rel || !contained(resolvedRoot, rel, 'file')) {
+            addMissing(typeof rel === 'string' && rel ? rel : registryRel);
+            continue;
+          }
+          if (rel.endsWith('.json')) {
+            try {
+              const parsed = JSON.parse(fs.readFileSync(path.join(resolvedRoot, rel), 'utf8'));
+              if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) addMissing(rel);
+            } catch {
+              addMissing(rel);
+            }
           }
         }
       }
-    }
-    if (typeof adapter.context_file === 'string' && adapter.context_file) {
-      if (!contained(resolvedRoot, adapter.context_file, 'file')) {
-        addMissing(adapter.context_file);
+      if (typeof adapter.context_file === 'string' && adapter.context_file) {
+        if (!contained(resolvedRoot, adapter.context_file, 'file')) {
+          addMissing(adapter.context_file);
+        }
       }
-    }
-    if (typeof adapter.skills_dir === 'string' && adapter.skills_dir) {
-      if (!contained(resolvedRoot, adapter.skills_dir, 'directory')) {
-        addMissing(adapter.skills_dir);
+      if (typeof adapter.skills_dir === 'string' && adapter.skills_dir) {
+        if (!contained(resolvedRoot, adapter.skills_dir, 'directory')) {
+          addMissing(adapter.skills_dir);
+        }
       }
     }
   }
+
+  if (adapterValidator) {
+    try {
+      adapterValidator.validateAdapterRegistry(resolvedRoot, registry);
+    } catch (error) {
+      if (missing.length === 0) {
+        const rawMessage = error instanceof Error ? error.message : String(error);
+        const detail = rawMessage.split('\n').slice(1).map(line => line.replace(/^- /, '').trim()).find(Boolean) || rawMessage;
+        addMissing(`${registryRel} (${detail})`);
+      }
+    }
+  } else if (
+    registry.schema_version !== 1 ||
+    typeof registry.portable_skills_dir !== 'string' || !registry.portable_skills_dir ||
+    !registry.tiers || typeof registry.tiers !== 'object' || Array.isArray(registry.tiers) ||
+    !['1', '2', '3'].every(k => typeof registry.tiers[k] === 'string' && registry.tiers[k].trim()) ||
+    !Array.isArray(registry.adapters) || registry.adapters.length === 0
+  ) {
+    addMissing(registryRel);
+  }
+
   return missing;
 }
 

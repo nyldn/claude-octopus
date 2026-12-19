@@ -42,10 +42,10 @@ function posixWorkspaceBase(env, cwd) {
   if (cwd) return cwd;
   const actualCwd = process.cwd();
   const logicalPwd = env.PWD;
-  if (logicalPwd && logicalPwd.startsWith('/') && !logicalPwd.split('/').some(seg => seg === '.' || seg === '..')) {
+  if (logicalPwd && logicalPwd.startsWith('/')) {
     try {
-      const a = fs.statSync(logicalPwd);
-      const b = fs.statSync(actualCwd);
+      const a = fs.statSync(logicalPwd, {bigint: true});
+      const b = fs.statSync(actualCwd, {bigint: true});
       if (a.dev === b.dev && a.ino === b.ino) return logicalPwd;
     } catch {}
   }
@@ -67,19 +67,19 @@ function posixWorkspaceBase(env, cwd) {
  */
 export function resolveStateDir(env = process.env, platform = process.platform, cwd) {
   const win = isWindows(platform);
-  const home = win ? homeDir(env, platform) : posixWorkspaceBase(env, cwd);
   const override = env.CLAUDE_PLUGIN_DATA || env.CLAUDE_OCTOPUS_WORKSPACE;
+  const resolveBase = () => (win ? homeDir(env, platform) : posixWorkspaceBase(env, cwd));
   if (override) {
-    if (override === '~') return home;
+    if (override === '~') return resolveBase();
     if (override.startsWith('~/') || (win && override.startsWith('~\\'))) {
-      return childPath(home, override.slice(2), platform);
+      return childPath(resolveBase(), override.slice(2), platform);
     }
     if (!win && override.startsWith('~')) {
-      return home + override.slice(1);
+      return resolveBase() + override.slice(1);
     }
     return override;
   }
-  return childPath(home, '.claude-octopus', platform);
+  return childPath(resolveBase(), '.claude-octopus', platform);
 }
 
 /** @param {NodeJS.ProcessEnv} [env] @param {string} [platform] */
