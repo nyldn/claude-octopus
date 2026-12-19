@@ -443,6 +443,7 @@ class Artifacts(unittest.TestCase):
             'PASSWORD="[REDACTED]" realsecret',
             'PASSWORD=${{ secrets.PW }} realsecret',
             'PASSWORD=$(printf prefix; printf private-suffix)',
+            '"PASSWORD": prefix;part=private-suffix',
         ):
             with self.subTest(trailing=trailing):
                 self.assertFalse(mod.certify(trailing))

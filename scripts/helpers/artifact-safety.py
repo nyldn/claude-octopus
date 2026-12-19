@@ -130,7 +130,7 @@ def _scan_value_token(text, start, line_end, stop_at_struct):
             i = close + 2
         elif (not containers
               and (ch in (' ', '\t')
-                   or (ch == ';' and _semicolon_ends_assignment(text, i, line_end))
+                   or (not stop_at_struct and ch == ';' and _semicolon_ends_assignment(text, i, line_end))
                    or (stop_at_struct and ch in (',', '}', ']')))):
             break
         else:
@@ -149,7 +149,7 @@ def _scan_value_token(text, start, line_end, stop_at_struct):
                     break
                 if not containers and (
                         c in (' ', '\t')
-                        or (c == ';' and _semicolon_ends_assignment(text, i, line_end))
+                        or (not stop_at_struct and c == ';' and _semicolon_ends_assignment(text, i, line_end))
                         or (stop_at_struct and c == ',')):
                     break
                 if stop_at_struct:
@@ -266,7 +266,7 @@ def _parse_assignment_value(text, start, line_end, stop_at_struct=False):
             break
         if text[nxt] in stop_chars:
             break
-        if text[nxt] == ';' and _semicolon_ends_assignment(text, nxt, line_end):
+        if not stop_at_struct and text[nxt] == ';' and _semicolon_ends_assignment(text, nxt, line_end):
             break
         if text.startswith('//', nxt):
             break
