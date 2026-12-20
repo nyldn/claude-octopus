@@ -12,7 +12,7 @@
 
 **Quality rules:**
 - Every factual claim MUST use one of three attribution forms: (1) a numbered source from `## Sources` (`[Source N]`, e.g., `[Source 1]`, resolved through `## Sources` via its ledger ID `[S00N]` or canonical source URL) or a direct ledger ID (`[S001]` / `[source:S001]`), (2) a verifiable workspace `path:line` citation (e.g., `scripts/lib/review.sh:42` or `scripts/lib/review.sh:40-48`) for claims supported solely by local repository files, OR (3) an explicit `[Inference]` (case-insensitive `[inference]`) tag when reasoned rather than directly observed
-- Mechanical vs manual verification boundary: `research-verify` mechanically audits body-line claims containing numbers, straight double-quoted quotations of at least 5 characters, workspace `path:line` citations, or ledger citations (`[Source N]` / `[S001]` / `[source:S001]`) outside `## Sources`, skipping column-zero Markdown headings (`#...`) and column-zero triple-backtick (` ``` `) fenced code blocks (indented headings/fences and tilde fences are audited as body lines). Uncited qualitative/non-numeric claims, curly or shorter (<5-character) quotations, and any factual/numeric claims or citations in skipped headings or fenced code blocks are not automatically audited by `research-verify` and require explicit manual/reviewer attribution review before final delivery. Unsupported claims without a valid source citation (`[Source N]`, `[S001]`, or workspace `path:line`) or `[Inference]` / `[inference]` fail the research quality gate and MUST be verified or re-tagged before delivery
+- Mechanical vs manual verification boundary: `research-verify` mechanically audits body-line claims containing numbers, straight double-quoted quotations of at least 4 characters, workspace `path:line` citations, or ledger citations (`[Source N]` / `[S001]` / `[source:S001]`) outside `## Sources`, skipping `## Sources` body lines, column-zero Markdown headings (`#...`), and column-zero triple-backtick (` ``` `) fenced code blocks (indented headings/fences and tilde fences are audited as body lines). Uncited qualitative/non-numeric claims, curly or shorter (<4-character) quotations, and any factual/numeric claims or citations inside `## Sources`, skipped headings, or skipped fenced code blocks are not automatically audited by `research-verify` and require explicit manual/reviewer attribution review before final delivery. Unsupported claims without a valid source citation (`[Source N]`, `[S001]`, or workspace `path:line`) or `[Inference]` / `[inference]` fail the research quality gate and MUST be verified or re-tagged before delivery
 - Write tickets, issues and requirements by their full ID (`PLAT-1931`, not `1931`) and probe results as `probe-4` (not `probe 4`). The evidence gate checks numbers classified as numeric claims unless explicitly marked `[Inference]` / `[inference]`; standalone ordinal references are not quantities
 - Short but specific findings may be MORE valuable than lengthy general analysis
 - Minority opinions and dissenting views MUST be preserved — they often contain critical insights
@@ -77,6 +77,19 @@ if ! key_findings=$(awk '
         pending_heading = ""
     }
     { sub(/\r$/, "") }
+    /^[[:blank:]]*(`{3,}|~{3,})/ {
+        m = $0; sub(/^[[:blank:]]*/, "", m)
+        ch = substr(m, 1, 1)
+        len = 0
+        while (substr(m, len + 1, 1) == ch) len++
+        if (!in_fence) {
+            in_fence = 1; fch = ch; flen = len
+        } else if (ch == fch && len >= flen && substr(m, len + 1) ~ /^[[:blank:]]*$/) {
+            in_fence = 0
+        }
+        next
+    }
+    in_fence { next }
     /^##?[[:blank:]]/ {
         flush_heading()
         section = ""

@@ -781,8 +781,14 @@ expected_conf_ref='${OCTO_ROOT:-${OCTOPUS_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:-${C
 for tree in skills .claude/skills; do
     for skill in skill-iterative-loop flow-develop skill-debug; do
         sfile="$PROJECT_ROOT/$tree/$skill/SKILL.md"
-        grep -Fq "$expected_root_ref" "$sfile" || skill_ok=false
-        grep -Fq "$expected_conf_ref" "$sfile" || skill_ok=false
+        if [[ "$skill" == "flow-develop" ]]; then
+            grep -Fq '"$OCTO_ROOT/scripts/lib/loop-regulation.sh"' "$sfile" || skill_ok=false
+            grep -Fq '"$OCTO_ROOT/config/loop-config.conf.example"' "$sfile" || skill_ok=false
+            grep -Fq 'validated `OCTO_ROOT` exported by the preamble' "$sfile" || skill_ok=false
+        else
+            grep -Fq "$expected_root_ref" "$sfile" || skill_ok=false
+            grep -Fq "$expected_conf_ref" "$sfile" || skill_ok=false
+        fi
         grep -q 'loop-config.conf' "$sfile" || skill_ok=false
         grep -Fq 'octo_loop_reg_init' "$sfile" || skill_ok=false
         grep -Fq 'octo_loop_reg_record' "$sfile" || skill_ok=false

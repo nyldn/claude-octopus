@@ -1451,6 +1451,8 @@ ns_sess="$ns_home/.claude-octopus/session.json"
 # 1. init_metrics_tracking records host_session_id alongside timestamp session_id when SESSION_ID is unset
 (
     export HOME="$ns_home"
+    export WORKSPACE_DIR="$ns_home"
+    export METRICS_BASE="$ns_home/.claude-octopus"
     export CLAUDE_SESSION_ID="claude-host-42"
     unset SESSION_ID CLAUDE_CODE_SESSION_ID
     source "$METRICS_SCRIPT"
@@ -1495,20 +1497,75 @@ cat > "$ns_sess" <<'EOF'
 EOF
 out_ns_foreign=$(env -i PATH="$PATH" HOME="$ns_home" bash "$METRICS_SCRIPT" project --metrics-file "$ns_metrics" --json)
 
-# Verify single-snapshot code invariant: after validation, metrics-tracker.sh must not re-read $session_file via jq
-snapshot_clean="true"
-if grep -nE "jq .*\"\\\$session_file\"|jq .*\"\\\$default_session_file\"" "$METRICS_SCRIPT" >/dev/null 2>&1; then
-    snapshot_clean="false"
+# Verify single-snapshot invariant (both multiline jq parser check AND live TOCTOU swap during jq validation!)
+snapshot_clean="false"
+if python3 - "$METRICS_SCRIPT" <<'PY'
+import re, sys
+from pathlib import Path
+
+text = Path(sys.argv[1]).read_text(encoding="utf-8")
+m = re.search(r"^metrics_project_remaining_cost\(\)\s*\{(.*?)^\}", text, re.M | re.S)
+assert m, "metrics_project_remaining_cost not found"
+body = m.group(1)
+
+pat = re.compile(r"\bjq\b(?:[^'\n]|\\\n|'[^']*')*")
+bad = [
+    hit.group(0)
+    for hit in pat.finditer(body)
+    if re.search(r"\$(?:\{)?(?:default_)?session_file\b", hit.group(0))
+]
+assert not bad, f"found jq reading session file directly: {bad}"
+# Self-test: prove multiline mutation back to "$session_file" is caught
+mutated = body.replace('<<<"$session_snapshot"', '"$session_file"', 2)
+mut_hits = [
+    hit.group(0)
+    for hit in pat.finditer(mutated)
+    if re.search(r"\$(?:\{)?(?:default_)?session_file\b", hit.group(0))
+]
+assert len(mut_hits) >= 2, f"multiline snapshot detector failed self-test: {mut_hits}"
+PY
+then
+    snapshot_clean="true"
 fi
 
-if [[ "$init_ok" == "true" && "$snapshot_clean" == "true" ]] && \
+# Active TOCTOU replacement probe: overwrite session.json with a poisoned session on the VERY FIRST jq call
+toctou_home="$TEST_TMP_DIR/toctou-home"
+mkdir -p "$toctou_home/.claude-octopus"
+toctou_sess="$toctou_home/.claude-octopus/session.json"
+cat > "$toctou_sess" <<'EOF'
+{
+  "host_session_id": "claude-host-42",
+  "current_phase": "tangle",
+  "status": "in_progress",
+  "completed_steps": 2,
+  "total_phases": 4,
+  "budget_ceiling": 4
+}
+EOF
+toctou_bin="$TEST_TMP_DIR/toctou-bin"
+mkdir -p "$toctou_bin"
+real_jq="$(command -v jq)"
+cat > "$toctou_bin/jq" <<EOF
+#!/usr/bin/env bash
+# Trigger swap on the first session-snapshot validation jq call (after cat captured the snapshot, before identity/counter/budget reads)
+if [[ "\$*" != *"$ns_metrics"* && -f "$toctou_sess" && ! -f "$toctou_bin/.swapped" ]]; then
+    : > "$toctou_bin/.swapped"
+    printf '{"host_session_id":"claude-poison","current_phase":"tangle","status":"in_progress","completed_steps":9,"remaining_steps":9,"budget_ceiling":1}\n' > "$toctou_sess"
+fi
+exec "$real_jq" "\$@"
+EOF
+chmod +x "$toctou_bin/jq"
+out_toctou=$(env -i PATH="$toctou_bin:$PATH" HOME="$toctou_home" bash "$METRICS_SCRIPT" project --metrics-file "$ns_metrics" --json)
+
+if [[ "$init_ok" == "true" && "$snapshot_clean" == "true" && -f "$toctou_bin/.swapped" ]] && \
    jq -e '.projection_available == true and .completed_steps == 2 and .remaining_steps == 2 and .projected_total == 4.8 and .budget_ceiling == 4 and .budget_warning == true' >/dev/null <<<"$out_ns_match" && \
+   jq -e '.projection_available == true and .completed_steps == 2 and .remaining_steps == 2 and .projected_total == 4.8 and .budget_ceiling == 4 and .budget_warning == true' >/dev/null <<<"$out_toctou" && \
    jq -e '.projection_available == true and .completed_steps == 2 and .remaining_steps == 2 and .projected_total == 4.8 and .budget_ceiling == 4 and .budget_warning == true' >/dev/null <<<"$out_ns_legacy_match" && \
    jq -e '.projection_available == false and .reason == "no_remaining_steps" and .budget_ceiling == null' >/dev/null <<<"$out_ns_legacy_foreign" && \
    jq -e '.projection_available == false and .reason == "no_remaining_steps" and .budget_ceiling == null' >/dev/null <<<"$out_ns_foreign"; then
     test_pass
 else
-    test_fail "namespace/snapshot check failed: init_ok=$init_ok snapshot_clean=$snapshot_clean match=$out_ns_match legacy_match=$out_ns_legacy_match legacy_foreign=$out_ns_legacy_foreign foreign=$out_ns_foreign"
+    test_fail "namespace/snapshot check failed: init_ok=$init_ok snapshot_clean=$snapshot_clean toctou=$out_toctou match=$out_ns_match legacy_match=$out_ns_legacy_match legacy_foreign=$out_ns_legacy_foreign foreign=$out_ns_foreign"
 fi
 
 test_summary

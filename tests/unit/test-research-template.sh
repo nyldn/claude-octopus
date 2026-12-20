@@ -869,16 +869,19 @@ for raw_path in sys.argv[1:]:
     assert re.search(r"manual/reviewer\s+attribution\s+review", text, re.IGNORECASE), (
         f"{path}: must document manual/reviewer attribution review for uncited qualitative/non-numeric claims"
     )
-    assert re.search(r"numbers,\s*straight\s+double-quoted\s+quotations\s+of\s+at\s+least\s+5\s+characters", text, re.IGNORECASE | re.DOTALL), (
-        f"{path}: must accurately state straight double-quoted >=5 char quotation audit limit"
+    assert re.search(r"numbers,\s*straight\s+double-quoted\s+quotations\s+of\s+at\s+least\s+4\s+characters", text, re.IGNORECASE | re.DOTALL), (
+        f"{path}: must accurately state straight double-quoted >=4 char quotation audit limit"
     )
-    assert re.search(r"curly\s+or\s+shorter\s+\(<5-character\)\s+quotations", text, re.IGNORECASE | re.DOTALL), (
-        f"{path}: must state that curly or shorter quotations require manual attribution review"
+    assert re.search(r"curly\s+or\s+shorter\s+\(<4-character\)\s+quotations", text, re.IGNORECASE | re.DOTALL), (
+        f"{path}: must state that curly or shorter (<4-character) quotations require manual attribution review"
     )
-    assert re.search(r"skipping\s+column-zero\s+Markdown\s+headings.*column-zero\s+triple-backtick.*fenced\s+code\s+blocks", text, re.IGNORECASE | re.DOTALL), (
+    assert re.search(r"## Sources", text), (
+        f"{path}: must state the ## Sources section exclusion"
+    )
+    assert re.search(r"skipping\s+(?:`?## Sources`?\s+body\s+lines,\s*)?column-zero\s+Markdown\s+headings.*column-zero\s+triple-backtick.*fenced\s+code\s+blocks", text, re.IGNORECASE | re.DOTALL), (
         f"{path}: must document that research-verify skips column-zero Markdown headings and column-zero triple-backtick fenced code blocks"
     )
-    assert re.search(r"headings\s+or\s+(?:triple-backtick\s+)?fenced(?:\s+code)?\s+blocks", text, re.IGNORECASE), (
+    assert re.search(r"headings,?\s+or\s+(?:skipped\s+|triple-backtick\s+)?fenced(?:\s+code)?\s+blocks", text, re.IGNORECASE | re.DOTALL), (
         f"{path}: must require manual attribution review for claims or citations in headings or fenced blocks"
     )
 
