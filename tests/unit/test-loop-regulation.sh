@@ -784,6 +784,8 @@ for tree in skills .claude/skills; do
         grep -Fq "$expected_root_ref" "$sfile" || skill_ok=false
         grep -Fq "$expected_conf_ref" "$sfile" || skill_ok=false
         grep -q 'loop-config.conf' "$sfile" || skill_ok=false
+        grep -Fq 'octo_loop_reg_init' "$sfile" || skill_ok=false
+        grep -Fq 'octo_loop_reg_record' "$sfile" || skill_ok=false
         grep -Fq 'octo_loop_reg_evaluate' "$sfile" || skill_ok=false
         grep -Fq 'all_low_sev' "$sfile" || skill_ok=false
         # Ensure no bare backticked relative path remains

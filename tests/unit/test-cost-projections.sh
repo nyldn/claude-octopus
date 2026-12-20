@@ -1318,4 +1318,100 @@ else
     test_fail "Thread 17 no_remaining_steps check failed: total=$out_total_done file=$out_file_done plain=$plain_file_done"
 fi
 
+test_case "metrics-tracker.sh ignores stale (>24h) or terminal/inactive default session.json while explicit --session-file remains authoritative"
+stale_metrics="$TEST_TMP_DIR/t5-metrics.json"
+cat > "$stale_metrics" <<'EOF'
+{
+  "session_id": "sess-t5",
+  "completed_steps": 2,
+  "remaining_steps": 3,
+  "budget_ceiling": 10,
+  "totals": { "estimated_cost_usd": 2.40 }
+}
+EOF
+
+t5_ok="true"
+for t5_case in expired status_completed status_failed wf_finished phase_failed phase_done missing_phase; do
+    t5_home="$TEST_TMP_DIR/t5-${t5_case}"
+    mkdir -p "$t5_home/.claude-octopus"
+    t5_sess="$t5_home/.claude-octopus/session.json"
+    case "$t5_case" in
+        expired)
+            cat > "$t5_sess" <<'EOF'
+{
+  "host_session_id": "sess-t5",
+  "current_phase": "tangle",
+  "status": "in_progress",
+  "completed_steps": 1,
+  "remaining_steps": 4,
+  "budget_ceiling": 3
+}
+EOF
+            touch -d "25 hours ago" "$t5_sess" 2>/dev/null || python3 -c 'import os, sys, time; t = time.time() - 25 * 3600; os.utimes(sys.argv[1], (t, t))' "$t5_sess"
+            ;;
+        status_completed)
+            printf '{"host_session_id":"sess-t5","current_phase":"tangle","status":"completed","completed_steps":1,"remaining_steps":4,"budget_ceiling":3}\n' > "$t5_sess"
+            ;;
+        status_failed)
+            printf '{"host_session_id":"sess-t5","current_phase":"tangle","status":"failed","completed_steps":1,"remaining_steps":4,"budget_ceiling":3}\n' > "$t5_sess"
+            ;;
+        wf_finished)
+            printf '{"host_session_id":"sess-t5","current_phase":"tangle","workflow_status":"finished","completed_steps":1,"remaining_steps":4,"budget_ceiling":3}\n' > "$t5_sess"
+            ;;
+        phase_failed)
+            printf '{"host_session_id":"sess-t5","current_phase":"tangle","status":"in_progress","phase_status":"failed","completed_steps":1,"remaining_steps":4,"budget_ceiling":3}\n' > "$t5_sess"
+            ;;
+        phase_done)
+            printf '{"host_session_id":"sess-t5","current_phase":"done","status":"in_progress","completed_steps":1,"remaining_steps":4,"budget_ceiling":3}\n' > "$t5_sess"
+            ;;
+        missing_phase)
+            printf '{"host_session_id":"sess-t5","status":"in_progress","completed_steps":1,"remaining_steps":4,"budget_ceiling":3}\n' > "$t5_sess"
+            ;;
+    esac
+
+    # Implicit default lookup (both HOME/.claude-octopus/session.json and OCTOPUS_SESSION_FILE) MUST ignore stale/terminal session
+    out_def_home=$(env -i PATH="$PATH" HOME="$t5_home" bash "$METRICS_SCRIPT" project --metrics-file "$stale_metrics" --json)
+    out_def_env=$(env -i PATH="$PATH" HOME="$TEST_TMP_DIR/empty-home" OCTOPUS_SESSION_FILE="$t5_sess" bash "$METRICS_SCRIPT" project --metrics-file "$stale_metrics" --json)
+    if ! jq -e '
+        .projection_available == true and
+        .completed_steps == 2 and
+        .remaining_steps == 3 and
+        .projected_total == 6 and
+        .budget_ceiling == 10 and
+        .budget_warning == false
+    ' >/dev/null <<<"$out_def_home" || ! jq -e '
+        .projection_available == true and
+        .completed_steps == 2 and
+        .remaining_steps == 3 and
+        .projected_total == 6 and
+        .budget_ceiling == 10 and
+        .budget_warning == false
+    ' >/dev/null <<<"$out_def_env"; then
+        test_fail "default session lookup failed to ignore ${t5_case}: home=$out_def_home env=$out_def_env"
+        t5_ok="false"
+        break
+    fi
+
+    # Explicit --session-file remains authoritative (skips default freshness/activity check)
+    out_explicit=$(env -i PATH="$PATH" HOME="$TEST_TMP_DIR/empty-home" bash "$METRICS_SCRIPT" project --metrics-file "$stale_metrics" --session-file "$t5_sess" --json)
+    if ! jq -e '
+        .projection_available == false and
+        .reason == "insufficient_samples" and
+        .completed_steps == 1 and
+        .remaining_steps == 4 and
+        .budget_ceiling == 3
+    ' >/dev/null <<<"$out_explicit"; then
+        test_fail "explicit --session-file was not authoritative for ${t5_case}: $out_explicit"
+        t5_ok="false"
+        break
+    fi
+done
+
+t5_help=$(bash "$METRICS_SCRIPT" project --help)
+if [[ "$t5_ok" == "true" ]] && \
+   assert_contains "$t5_help" "explicit --session-file is authoritative" "--help must note explicit --session-file is authoritative" && \
+   assert_contains "$t5_help" "skips the default" "--help must note explicit --session-file skips default freshness check"; then
+    test_pass
+fi
+
 test_summary

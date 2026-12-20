@@ -89,9 +89,11 @@ Align final research reports with `commands/research.md`'s 5-section template
 and attribute every factual claim with `[Source N]` (resolved through `## Sources`
 via its ledger ID `[S00N]` or canonical source URL), a verifiable workspace
 `path:line` citation for local-only files, or `[Inference]`. `research-verify`
-mechanically audits claims containing numbers, quotations, workspace `path:line`
-citations, or ledger citations; uncited qualitative/non-numeric claims require
-explicit manual/reviewer attribution review before final delivery.
+mechanically audits body-line claims containing numbers, quotations, workspace
+`path:line` citations, or ledger citations while skipping Markdown headings and
+fenced code blocks; uncited qualitative/non-numeric claims and any factual/numeric
+claims or citations in headings or fenced blocks require explicit
+manual/reviewer attribution review before final delivery.
 
 Load `skills/flow-discover/references/guidance.md` when selecting context-specific
 presentation, handling errors, checking quality, or consulting examples. It

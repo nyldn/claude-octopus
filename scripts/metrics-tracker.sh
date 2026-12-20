@@ -716,7 +716,9 @@ Requires at least 2 completed steps and > 0 remaining steps to emit a numeric pr
 Step count resolution precedence:
   1. Explicit --completed-steps flag (step_source: "explicit_completed_steps")
   2. Authoritative completed_steps / completed_phases from readable, matching --session-file
-     (step_source: "explicit_completed_steps" / "explicit_completed_phases")
+     (step_source: "explicit_completed_steps" / "explicit_completed_phases"); default
+     session lookup requires an active, non-terminal session updated within 24h, while
+     explicit --session-file is authoritative and skips the default freshness check
   3. Explicit completed_steps / completed_phases in --metrics-file
      (step_source: "explicit_completed_steps" / "explicit_completed_phases")
   4. Fallback to distinct phase names in --metrics-file .phases[]
@@ -731,7 +733,7 @@ Options:
   --spent USD             Total spend so far in USD (non-negative number)
   --budget USD            Optional budget ceiling in USD (overrides OCTOPUS_BUDGET_CEILING / OCTO_BUDGET_CEILING / OCTOPUS_MAX_COST_USD)
   --metrics-file PATH     Read completed steps / spent / optional total from session metrics JSON
-  --session-file PATH     Read authoritative step counts and budget ceiling before metrics file (defaults to OCTOPUS_SESSION_FILE or ~/.claude-octopus/session.json when --metrics-file is used)
+  --session-file PATH     Read authoritative step counts and budget ceiling before metrics file; explicit --session-file is authoritative and skips the default 24h freshness and active-status check (defaults to OCTOPUS_SESSION_FILE or ~/.claude-octopus/session.json when --metrics-file is used)
   --json                  Emit structured JSON output (includes step_source metadata)
   -h, --help              Show this help
 EOF
@@ -802,7 +804,52 @@ EOF
         if [[ "$has_session_file_flag" != "true" ]]; then
             local default_session_file="${OCTOPUS_SESSION_FILE:-${HOME}/.claude-octopus/session.json}"
             if [[ -f "$default_session_file" && -r "$default_session_file" ]]; then
-                session_file="$default_session_file"
+                local _default_session_active="true"
+                # 1. Freshness: reject default sessions expired > 24h (> 86400s, matching octopus-statusline.sh / band-state.mjs)
+                local _mt_mtime="" _mt_now=""
+                case "${OSTYPE:-}" in
+                    darwin*|*bsd*) _mt_mtime="$(stat -f '%m' "$default_session_file" 2>/dev/null || true)" ;;
+                    *) _mt_mtime="$(stat -c '%Y' -- "$default_session_file" 2>/dev/null || true)" ;;
+                esac
+                if [[ ! "$_mt_mtime" =~ ^[0-9]+$ ]]; then
+                    _mt_mtime="$(stat -f '%m' "$default_session_file" 2>/dev/null || true)"
+                fi
+                printf -v _mt_now '%(%s)T' -1 2>/dev/null || _mt_now=""
+                if [[ ! "$_mt_now" =~ ^[0-9]+$ ]]; then
+                    _mt_now="$(date +%s 2>/dev/null || true)"
+                fi
+                if [[ "$_mt_mtime" =~ ^[0-9]+$ && "$_mt_now" =~ ^[0-9]+$ ]] && (( _mt_now - _mt_mtime > 86400 )); then
+                    _default_session_active="false"
+                fi
+
+                # 2. Active non-terminal workflow phase and status(es) (matching octopus-hud.mjs / octopus-statusline.sh)
+                if [[ "$_default_session_active" == "true" ]]; then
+                    if ! jq -e '
+                        type == "object"
+                        and (
+                            ((if (.current_phase | type) == "string" and (.current_phase | length) > 0 then .current_phase
+                              elif (.phase | type) == "string" and (.phase | length) > 0 then .phase
+                              else "" end) | gsub("^[[:space:]]+|[[:space:]]+$"; "") | ascii_downcase) as $ph
+                            | ($ph != "" and $ph != "complete" and $ph != "completed" and $ph != "finished" and $ph != "done")
+                        )
+                        and (
+                            def clean_status:
+                                select(type == "string") | gsub("^[[:space:]]+|[[:space:]]+$"; "") | select(length > 0) | ascii_downcase;
+                            def is_active_workflow_status:
+                                . == "in_progress" or . == "active" or . == "running" or . == "started" or . == "starting" or . == "waiting" or . == "paused" or . == "waiting_approval" or . == "awaiting_approval";
+                            def is_active_phase_status:
+                                is_active_workflow_status or . == "completed" or . == "complete" or . == "warning";
+                            ([.status, .workflow_status] | map(clean_status) | all(is_active_workflow_status))
+                            and ([.phase_status] | map(clean_status) | all(is_active_phase_status))
+                        )
+                    ' "$default_session_file" >/dev/null 2>&1; then
+                        _default_session_active="false"
+                    fi
+                fi
+
+                if [[ "$_default_session_active" == "true" ]]; then
+                    session_file="$default_session_file"
+                fi
             fi
         fi
     fi

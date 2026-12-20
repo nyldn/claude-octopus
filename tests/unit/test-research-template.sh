@@ -684,8 +684,179 @@ else
     test_fail "local-only workspace path:line citations did not verify cleanly inline and through ## Sources"
 fi
 
+test_case "research_verify_synthesis rejects [Source N] absent from ## Sources while keeping ledger fallback when ## Sources is absent"
+if (
+    # shellcheck source=../../scripts/lib/research-evidence.sh
+    source "$PROJECT_ROOT/scripts/lib/research-evidence.sh"
+
+    miss_dir="$TEST_TMP_DIR/missing-source-entry"
+    mkdir -p "$miss_dir/snapshots"
+    cat > "$miss_dir/sources.jsonl" <<'EOF'
+{"source_id":"S001","url":"https://example.test/one","canonical_url":"https://example.test/one","publisher":"example.test","independence_key":"content:s001"}
+{"source_id":"S002","url":"https://example.test/two","canonical_url":"https://example.test/two","publisher":"example.test","independence_key":"content:s002"}
+EOF
+    printf '%s\n' '<p>Baseline adoption reached 42%.</p>' > "$miss_dir/snapshots/S001.body"
+    printf '%s\n' '<p>Peak reliability reached 99%.</p>' > "$miss_dir/snapshots/S002.body"
+
+    # 1. ## Sources lists ONLY Source 1; citing [Source 2] MUST fail with unknown_source (never fall back to ledger S002)
+    cat > "$miss_dir/only-one.md" <<'EOF'
+## Themes
+Baseline adoption reached 42% [Source 1].
+Peak reliability reached 99% [Source 2].
+
+## Sources
+1. [S001] `https://example.test/one` — Baseline Telemetry (accessed 2026-12-20, Codex)
+EOF
+    miss_rc=0
+    RESEARCH_RUN_DIR="$miss_dir" research_verify_synthesis "$miss_dir/only-one.md" || miss_rc=$?
+    [[ "$miss_rc" -ne 0 ]] || exit 1
+    python3 - "$miss_dir/verification.json" <<'PY' || exit 1
+import json
+import sys
+from pathlib import Path
+
+report = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+assert report["status"] == "failed", report
+assert [(c["line"], c["kind"], c["detail"]) for c in report["checks"]] == [
+    (3, "unknown_source", "Source 2"),
+], report
+PY
+
+    # 2. Empty ## Sources section still rejects [Source 1] with unknown_source
+    cat > "$miss_dir/empty-sources.md" <<'EOF'
+## Themes
+Baseline adoption reached 42% [Source 1].
+
+## Sources
+
+## Methodology
+- Standard run
+EOF
+    empty_rc=0
+    RESEARCH_RUN_DIR="$miss_dir" research_verify_synthesis "$miss_dir/empty-sources.md" || empty_rc=$?
+    [[ "$empty_rc" -ne 0 ]] || exit 1
+    python3 - "$miss_dir/verification.json" <<'PY' || exit 1
+import json
+import sys
+from pathlib import Path
+
+report = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+assert report["status"] == "failed", report
+assert [(c["line"], c["kind"], c["detail"]) for c in report["checks"]] == [
+    (2, "unknown_source", "Source 1"),
+], report
+PY
+
+    # 3. Without a ## Sources section, [Source 1] and [Source 2] still resolve via ledger fallback (and S1 compatibility remains)
+    cat > "$miss_dir/no-sources-section.md" <<'EOF'
+Baseline adoption reached 42% [Source 1].
+Peak reliability reached 99% [Source 2].
+EOF
+    RESEARCH_RUN_DIR="$miss_dir" research_verify_synthesis "$miss_dir/no-sources-section.md" || exit 1
+    python3 - "$miss_dir/verification.json" "$miss_dir/claims.jsonl" <<'PY' || exit 1
+import json
+import sys
+from pathlib import Path
+
+report = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+assert report["status"] == "passed" and report["failures"] == 0 and report["claims_checked"] == 2, report
+claims = [json.loads(line) for line in Path(sys.argv[2]).read_text(encoding="utf-8").splitlines() if line.strip()]
+assert [c["source_ids"] for c in claims] == [["S001"], ["S002"]], claims
+PY
+)
+then
+    test_pass
+else
+    test_fail "research_verify_synthesis did not enforce ## Sources membership vs no-section ledger fallback"
+fi
+
+test_case "local workspace citations verify numbers and quotations strictly within cited line ranges"
+if (
+    # shellcheck source=../../scripts/lib/research-evidence.sh
+    source "$PROJECT_ROOT/scripts/lib/research-evidence.sh"
+
+    range_run="$TEST_TMP_DIR/local-range-run"
+    range_ws="$TEST_TMP_DIR/local-range-ws"
+    mkdir -p "$range_run/snapshots" "$range_ws/scripts/lib"
+    : > "$range_run/sources.jsonl"
+    cat > "$range_ws/scripts/lib/review.sh" <<'EOF'
+TIMEOUT=42 # "timeout guard"
+RETRIES=99 # "retry budget"
+# "fail-closed review gate"
+EOF
+
+    # (a) Number on line 1 passes when citing file:1 (mapped & inline) and (d) number/quote in range file:2-3 passes
+    cat > "$range_run/pass.md" <<'EOF'
+## Themes
+Default timeout is 42 seconds with "timeout guard" [Source 1].
+Inline first-line timeout is 42 seconds (`scripts/lib/review.sh:1`).
+Retries reach 99 with "retry budget" and "fail-closed review gate" [Source 2].
+Inline later-lines range confirms 99 retries and "fail-closed review gate" (`scripts/lib/review.sh:2-3`).
+Non-contiguous selection confirms 42 seconds and "fail-closed review gate" (`scripts/lib/review.sh:1,3`).
+
+## Sources
+1. `scripts/lib/review.sh:1` — Timeout line only (Claude)
+2. `scripts/lib/review.sh:2-3` — Retry and review gate lines (Claude)
+EOF
+    RESEARCH_RUN_DIR="$range_run" RESEARCH_PROJECT_ROOT="$range_ws" \
+        research_verify_synthesis "$range_run/pass.md" || exit 1
+    python3 - "$range_run/verification.json" <<'PY' || exit 1
+import json
+import sys
+from pathlib import Path
+
+report = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+assert report["status"] == "passed" and report["failures"] == 0 and report["claims_checked"] == 5, report
+PY
+
+    # (b) Number only on line 2 FAILS when citing file:1, (c) quote only on line 2 FAILS when citing file:1,
+    # and cached file:1 / file:2-3 excerpts never bleed across ranges
+    cat > "$range_run/fail.md" <<'EOF'
+## Themes
+Default timeout is 42 seconds [Source 1].
+Mapped first-line claim with second-line number 99 [Source 1].
+Inline first-line claim with second-line number 99 (`scripts/lib/review.sh:1`).
+Mapped first-line claim with second-line quote "retry budget" [Source 1].
+Inline first-line claim with second-line quote "retry budget" (`scripts/lib/review.sh:1`).
+Mapped later-lines claim with first-line number 42 and first-line quote "timeout guard" [Source 2].
+Non-contiguous selection with skipped middle number 99 (`scripts/lib/review.sh:1,3`).
+
+## Sources
+1. `scripts/lib/review.sh:1` — Timeout line only (Claude)
+2. `scripts/lib/review.sh:2-3` — Retry and review gate lines (Claude)
+EOF
+    range_fail_rc=0
+    RESEARCH_RUN_DIR="$range_run" RESEARCH_PROJECT_ROOT="$range_ws" \
+        research_verify_synthesis "$range_run/fail.md" || range_fail_rc=$?
+    [[ "$range_fail_rc" -ne 0 ]] || exit 1
+    python3 - "$range_run/verification.json" <<'PY' || exit 1
+import json
+import sys
+from pathlib import Path
+
+report = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+assert report["status"] == "failed", report
+expected = [
+    (3, "number_mismatch", "99"),
+    (4, "number_mismatch", "99"),
+    (5, "quote_mismatch", "retry budget"),
+    (6, "quote_mismatch", "retry budget"),
+    (7, "number_mismatch", "42"),
+    (7, "quote_mismatch", "timeout guard"),
+    (8, "number_mismatch", "99"),
+]
+actual = [(c["line"], c["kind"], c["detail"]) for c in report["checks"]]
+assert actual == expected, f"expected {expected}, got {actual}"
+PY
+)
+then
+    test_pass
+else
+    test_fail "local workspace citations did not enforce line-range boundaries for numbers and quotations"
+fi
+
 test_case "research template surfaces accurately document research-verify scope and workspace path:line citations"
-if python3 - "$RESEARCH_CMD" "$DEEP_RESEARCH_SKILL" "$DISCOVER_SKILL_CLAUDE" "$DISCOVER_SKILL_SHARED" "$DISCOVER_SYNTHESIZE" <<'PY'
+if python3 - "$RESEARCH_CMD" "$DEEP_RESEARCH_SKILL" "$PROJECT_ROOT/skills/octopus-research/SKILL.md" "$DISCOVER_SKILL_CLAUDE" "$DISCOVER_SKILL_SHARED" "$DISCOVER_SYNTHESIZE" <<'PY'
 import re
 import sys
 from pathlib import Path
@@ -700,8 +871,14 @@ for raw_path in sys.argv[1:]:
     assert re.search(r"numbers,\s*quotations", text, re.IGNORECASE), (
         f"{path}: must accurately state what research-verify mechanically audits"
     )
+    assert re.search(r"skipping\s+Markdown\s+headings\s+and\s+fenced\s+code\s+blocks", text, re.IGNORECASE), (
+        f"{path}: must document that research-verify skips Markdown headings and fenced code blocks"
+    )
+    assert re.search(r"headings\s+or\s+fenced(?:\s+code)?\s+blocks", text, re.IGNORECASE), (
+        f"{path}: must require manual attribution review for claims or citations in headings or fenced blocks"
+    )
 
-for raw_path in (sys.argv[1], sys.argv[2], sys.argv[5]):
+for raw_path in (sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[6]):
     path = Path(raw_path)
     text = path.read_text(encoding="utf-8")
     assert "scripts/lib/review.sh:42" in text, f"{path}: missing concrete workspace path:line example"
@@ -709,7 +886,7 @@ PY
 then
     test_pass
 else
-    test_fail "research template surfaces must accurately document research-verify scope and workspace path:line citations"
+    test_fail "research template surfaces must accurately document research-verify scope, heading/fence exclusions, and workspace path:line citations"
 fi
 
 test_summary
