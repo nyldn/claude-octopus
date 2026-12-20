@@ -541,6 +541,12 @@ except OSError as error:
 }
 
 _factory_publish_json() (
+    local verify_holdout=false expected_reply
+    if [[ "$1" == --holdout ]]; then
+        verify_holdout=true
+        expected_reply="$2"
+        shift 2
+    fi
     local destination="$1" filename="${1##*/}" payload="$2" temporary
     # Turn the file-size signal into a write error only in this subshell.
     trap '' XFSZ
@@ -549,7 +555,40 @@ _factory_publish_json() (
     # shellcheck disable=SC2064
     trap "rm -f -- $(builtin printf '%q' "$temporary")" EXIT
     printf '%s\n' "$payload" > "$temporary" || exit 1
-    if [[ $# -ge 3 ]]; then
+    if [[ "$verify_holdout" == true ]]; then
+        python3 -I -c '
+import os
+import stat
+import sys
+
+source, destination = sys.argv[1:]
+holdout = os.path.join(os.path.dirname(destination), "holdout-results.md")
+expected = sys.stdin.buffer.read()
+
+def matches_reply():
+    try:
+        read_flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+        fd = os.open(holdout, read_flags)
+        with os.fdopen(fd, "rb") as reply:
+            return (stat.S_ISREG(os.fstat(reply.fileno()).st_mode)
+                    and reply.read(len(expected) + 1) == expected)
+    except OSError:
+        return False
+
+staged = os.stat(source)
+if not matches_reply():
+    sys.exit("Factory holdout evaluation changed during satisfaction scorecard publication")
+os.replace(source, destination)
+if not matches_reply():
+    try:
+        current = os.lstat(destination)
+        if os.path.samestat(staged, current):
+            os.unlink(destination)
+    except FileNotFoundError:
+        pass
+    sys.exit("Factory holdout evaluation changed during satisfaction scorecard publication")
+' "$temporary" "$destination" < <(printf '%s\n' "$expected_reply")
+    elif [[ $# -ge 3 ]]; then
         _factory_replace_session "$temporary" "$destination" "${4:?missing Factory report digest}" < <(printf '%s' "$3")
     else
         # Refuse a directory at the destination instead of moving into it.
@@ -767,18 +806,13 @@ justification: <2-3 sentences>"
         log ERROR "Factory holdout evaluation changed before satisfaction scorecard publication: $holdout_path"
         return 1
     fi
-    local scorecard_path="$run_dir/satisfaction-scores.json"
-    if ! _factory_publish_json "$scorecard_path" "$scorecard"; then
-        log ERROR "Could not save satisfaction scorecard in $run_dir"
-        return 1
+    local publication_args=()
+    if [[ $# -ge 7 ]]; then
+        publication_args=(--holdout "$expected_holdout_reply")
     fi
-    if [[ $# -ge 7 ]] && ! _factory_holdout_reply_matches "$holdout_path" "$expected_holdout_reply"; then
-        if [[ -f "$scorecard_path" ]] && cmp -s -- "$scorecard_path" <(printf '%s\n' "$scorecard"); then
-            if ! rm -f -- "$scorecard_path"; then
-                log ERROR "Could not remove the stale satisfaction scorecard: $scorecard_path"
-            fi
-        fi
-        log ERROR "Factory holdout evaluation changed during satisfaction scorecard publication: $holdout_path"
+    if ! _factory_publish_json ${publication_args[@]+"${publication_args[@]}"} \
+            "$run_dir/satisfaction-scores.json" "$scorecard"; then
+        log ERROR "Could not save satisfaction scorecard in $run_dir"
         return 1
     fi
 

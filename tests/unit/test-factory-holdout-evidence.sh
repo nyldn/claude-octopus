@@ -2188,7 +2188,8 @@ done
 for scoring_case in initial:removed retry:replaced publication:removed publication:replaced \
                     quality:initial:removed quality:retry:replaced quality:publication:removed \
                     holdout:initial:removed holdout:retry:replaced holdout:publication:removed \
-                    holdout:publishing:removed holdout:publishing:replaced; do
+                    holdout:publishing:removed holdout:publishing:replaced holdout:publishing:preserve \
+                    holdout:publishing:remove-after-rename; do
     test_case "Factory stops satisfaction scoring when admitted evidence changes ($scoring_case)"
     if (
         case_dir="$TEST_TMP_DIR/satisfaction-evidence-${scoring_case//:/-}"
@@ -2231,10 +2232,24 @@ for scoring_case in initial:removed retry:replaced publication:removed publicati
             command awk "$@"
         }
         python3() {
-            if [[ "$scoring_case" == publishing:* && "$#" == 5 &&
+            if [[ "$scoring_case" == publishing:* && "$#" -ge 5 &&
                   "$3" == *os.replace* && "$5" == */satisfaction-scores.json ]]; then
                 local evidence="${5%/*}/$artifact"
-                if [[ "$scoring_case" == publishing:removed ]]; then
+                if [[ "$scoring_case" == publishing:remove-after-rename ]]; then
+                    local replace_hook='
+import os
+replace = os.replace
+def replace_then_remove_reply(source, destination):
+    replace(source, destination)
+    os.unlink(os.path.join(os.path.dirname(destination), "holdout-results.md"))
+os.replace = replace_then_remove_reply
+'
+                    command python3 "$1" "$2" "$replace_hook$3" "${@:4}"
+                    return $?
+                elif [[ "$scoring_case" == publishing:preserve ]]; then
+                    printf '%s\n' '{"previous":true}' > previous-scorecard &&
+                        command cp -- previous-scorecard "$5" && rm -- "$evidence" || return 42
+                elif [[ "$scoring_case" == publishing:removed ]]; then
                     rm -- "$evidence" || return 42
                 else
                     printf '%s\n' 'Replacement evaluation' > replacement.json &&
@@ -2277,7 +2292,12 @@ for scoring_case in initial:removed retry:replaced publication:removed publicati
         else
             [[ ! -e "${run_dirs[0]}/$artifact" ]] || exit 1
         fi
-        if [[ "$rc" != 1 || "$(<events)" != "$expected" || -e "${run_dirs[0]}/satisfaction-scores.json" ||
+        if [[ "$scoring_case" == publishing:preserve ]]; then
+            cmp -s -- previous-scorecard "${run_dirs[0]}/satisfaction-scores.json" || exit 1
+        else
+            [[ ! -e "${run_dirs[0]}/satisfaction-scores.json" ]] || exit 1
+        fi
+        if [[ "$rc" != 1 || "$(<events)" != "$expected" ||
               -e "${run_dirs[0]}/factory-report.md" ||
               -n ${OCTOPUS_FACTORY_MODE+x} || -n ${OCTOPUS_SKIP_PHASE_COST_PROMPT+x} ]]; then
             cat events output >&2
