@@ -5,9 +5,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
-import {spawn, spawnSync} from 'node:child_process';
+import childProcess, {spawn, spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {EventEmitter} from 'node:events';
+import {syncBuiltinESMExports} from 'node:module';
+import {PassThrough} from 'node:stream';
 import {
   WINDOWS_ROUTED_COMMAND_FILES,
   getHostRuntimeDiagnostic,
@@ -1641,21 +1643,43 @@ test('runProcess cleanup deadline reports only observed exit code/signal without
   assert.equal(noExitRes.signal, null);
 });
 
-test('Windows process cleanup does not taskkill a PID after the child has exited', async () => {
-  let killCalls = 0;
-  const result = await runProcess(process.execPath, ['-e', [
-    'const {spawn} = require("node:child_process");',
-    'spawn(process.execPath, ["-e", "setTimeout(() => {}, 1800)"], {stdio: ["ignore", 1, 2]}).unref();',
-    'process.exit(0);',
-  ].join('\n')], {
-    platform: 'win32',
-    timeoutMs: 900,
-    cleanupDeadlineMs: 100,
-    runTaskkill: () => { killCalls += 1; },
+test('Windows process cleanup does not taskkill a PID after the child has exited', async t => {
+  const child = Object.assign(new EventEmitter(), {
+    pid: 12345,
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    kill: t.mock.fn(),
   });
+  const taskkill = t.mock.fn();
+  const spawnMock = t.mock.method(childProcess, 'spawn', () => child);
+  t.mock.timers.enable({apis: ['setTimeout']});
+  syncBuiltinESMExports();
+  let pending;
+  try {
+    pending = runProcess(process.execPath, [], {
+      platform: 'win32',
+      timeoutMs: 50,
+      cleanupDeadlineMs: 25,
+      runTaskkill: taskkill,
+    });
+  } finally {
+    spawnMock.mock.restore();
+    syncBuiltinESMExports();
+  }
+
+  // A descendant can keep the pipes open after the process we started exits.
+  child.emit('exit', 0, null);
+  t.mock.timers.tick(50);
+  t.mock.timers.tick(25);
+  const result = await pending;
   assert.equal(result.timedOut, true);
+  assert.equal(result.timeoutReason, 'wall');
   assert.equal(result.exitCode, 0);
-  assert.equal(killCalls, 0);
+  assert.equal(taskkill.mock.callCount(), 0);
+  assert.equal(child.kill.mock.callCount(), 0);
+  assert.ok(child.stdout.destroyed);
+  assert.ok(child.stderr.destroyed);
 });
 
 test('provider-detect preserves explicit relative executable paths as absolute paths (Thread #29)', {skip: IS_WIN}, t => {
