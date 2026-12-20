@@ -576,17 +576,42 @@ def matches_reply():
         return False
 
 staged = os.stat(source)
-if not matches_reply():
-    sys.exit("Factory holdout evaluation changed during satisfaction scorecard publication")
-os.replace(source, destination)
-if not matches_reply():
+previous = source + ".previous"
+try:
+    os.link(destination, previous, follow_symlinks=False)
+except FileNotFoundError:
+    previous = None
+
+changed = "Factory holdout evaluation changed during satisfaction scorecard publication"
+try:
+    if not matches_reply():
+        sys.exit(changed)
+    os.replace(source, destination)
+    if matches_reply():
+        sys.exit(0)
+
     try:
-        current = os.lstat(destination)
-        if os.path.samestat(staged, current):
-            os.unlink(destination)
-    except FileNotFoundError:
-        pass
-    sys.exit("Factory holdout evaluation changed during satisfaction scorecard publication")
+        try:
+            current = os.lstat(destination)
+            if os.path.samestat(staged, current):
+                os.unlink(destination)
+        except FileNotFoundError:
+            pass
+        if previous is not None:
+            # Restore only into an empty destination. Keep a newer publication.
+            try:
+                os.link(previous, destination, follow_symlinks=False)
+            except FileExistsError:
+                pass
+    except OSError as error:
+        if previous is not None:
+            retained, previous = previous, None
+            sys.exit(f"{changed}; previous scorecard retained at {retained}: {error}")
+        raise
+    sys.exit(changed)
+finally:
+    if previous is not None:
+        os.unlink(previous)
 ' "$temporary" "$destination" < <(printf '%s\n' "$expected_reply")
     elif [[ $# -ge 3 ]]; then
         _factory_replace_session "$temporary" "$destination" "${4:?missing Factory report digest}" < <(printf '%s' "$3")

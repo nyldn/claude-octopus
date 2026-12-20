@@ -2189,7 +2189,8 @@ for scoring_case in initial:removed retry:replaced publication:removed publicati
                     quality:initial:removed quality:retry:replaced quality:publication:removed \
                     holdout:initial:removed holdout:retry:replaced holdout:publication:removed \
                     holdout:publishing:removed holdout:publishing:replaced holdout:publishing:preserve \
-                    holdout:publishing:remove-after-rename; do
+                    holdout:publishing:remove-after-rename holdout:publishing:preserve-after-rename \
+                    holdout:publishing:newer-after-rename; do
     test_case "Factory stops satisfaction scoring when admitted evidence changes ($scoring_case)"
     if (
         case_dir="$TEST_TMP_DIR/satisfaction-evidence-${scoring_case//:/-}"
@@ -2235,16 +2236,27 @@ for scoring_case in initial:removed retry:replaced publication:removed publicati
             if [[ "$scoring_case" == publishing:* && "$#" -ge 5 &&
                   "$3" == *os.replace* && "$5" == */satisfaction-scores.json ]]; then
                 local evidence="${5%/*}/$artifact"
-                if [[ "$scoring_case" == publishing:remove-after-rename ]]; then
+                if [[ "$scoring_case" == publishing:*-after-rename ]]; then
+                    if [[ "$scoring_case" != publishing:remove-after-rename ]]; then
+                        printf '%s\n' '{"previous":true}' > previous-scorecard &&
+                            command cp -- previous-scorecard "$5" || return 42
+                    fi
                     local replace_hook='
 import os
+import sys
+fixture_case = sys.argv.pop()
 replace = os.replace
 def replace_then_remove_reply(source, destination):
     replace(source, destination)
     os.unlink(os.path.join(os.path.dirname(destination), "holdout-results.md"))
+    if fixture_case == "publishing:newer-after-rename":
+        newer = destination + ".newer"
+        with open(newer, "w", encoding="utf-8") as scorecard:
+            scorecard.write("newer scorecard\n")
+        replace(newer, destination)
 os.replace = replace_then_remove_reply
 '
-                    command python3 "$1" "$2" "$replace_hook$3" "${@:4}"
+                    command python3 "$1" "$2" "$replace_hook$3" "${@:4}" "$scoring_case"
                     return $?
                 elif [[ "$scoring_case" == publishing:preserve ]]; then
                     printf '%s\n' '{"previous":true}' > previous-scorecard &&
@@ -2292,8 +2304,10 @@ os.replace = replace_then_remove_reply
         else
             [[ ! -e "${run_dirs[0]}/$artifact" ]] || exit 1
         fi
-        if [[ "$scoring_case" == publishing:preserve ]]; then
+        if [[ "$scoring_case" == publishing:preserve || "$scoring_case" == publishing:preserve-after-rename ]]; then
             cmp -s -- previous-scorecard "${run_dirs[0]}/satisfaction-scores.json" || exit 1
+        elif [[ "$scoring_case" == publishing:newer-after-rename ]]; then
+            grep -qxF 'newer scorecard' "${run_dirs[0]}/satisfaction-scores.json" || exit 1
         else
             [[ ! -e "${run_dirs[0]}/satisfaction-scores.json" ]] || exit 1
         fi
@@ -2301,6 +2315,10 @@ os.replace = replace_then_remove_reply
               -e "${run_dirs[0]}/factory-report.md" ||
               -n ${OCTOPUS_FACTORY_MODE+x} || -n ${OCTOPUS_SKIP_PHASE_COST_PROMPT+x} ]]; then
             cat events output >&2
+            exit 1
+        fi
+        if compgen -G "${run_dirs[0]}/.satisfaction-scores.*" >/dev/null; then
+            printf 'Factory left staged scorecard files after rejected publication\n' >&2
             exit 1
         fi
         if [[ "$scoring_case" == publication:* ]]; then
