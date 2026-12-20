@@ -276,6 +276,21 @@ class RefinementScoreTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertTrue(result["target_met"])
         self.assertEqual(result["score"], 95)
+        self.assertEqual(result["score_exact"], "95/1")
+        self.assertEqual(result["blocker_counts"], {"claude": 0, "codex": 0})
+
+    def test_exact_score_and_per_provider_blocker_counts(self):
+        def mutate(a):
+            a["judges"][1]["criteria"][0]["score"] = 3.799999999
+            a["judges"][0]["blockers"] = ["claude issue 1", "claude issue 2"]
+            a["judges"][1]["blockers"] = ["codex issue 1"]
+        rc, result = self.run_score(mutate)
+        self.assertEqual(rc, 0)
+        self.assertEqual(result["score"], 95.0)
+        self.assertNotEqual(result["score_exact"], "95/1")
+        self.assertEqual(result["score_exact"], "4749999999/50000000")
+        self.assertEqual(result["blocker_counts"], {"claude": 2, "codex": 1})
+        self.assertFalse(result["target_met"])
 
     def test_lower_judge_controls_score(self):
         rc, result = self.run_score(lambda a: a["judges"][1]["criteria"][0].update(score=3.6))

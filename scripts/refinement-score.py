@@ -123,15 +123,21 @@ def evaluate(rubric, assessment, rubric_hash, artifact_hash):
         text(guard.get("evidence"), f"{key} guard evidence")
         if guard["status"] != "pass":
             failed_guards.append(key)
-    score = min(t["score"] for t in totals)
+    score = Fraction(min(t["score"] for t in totals))
     disagreement = max(t["score"] for t in totals) - score
+    blocker_counts = {provider: 0 for provider in sorted(providers)}
+    for blocker in blockers:
+        blocker_counts[blocker["provider"]] += 1
     # Compare the unrounded values. Display rounding must never create a pass.
     met = (score >= target and not failures and not blockers and
            not failed_guards and disagreement <= max_disagreement)
     return {"valid": True, "rubric_sha256": rubric_hash, "artifact_sha256": artifact_hash,
-            "score": float(round(score, 6)), "target": float(target), "target_met": met,
+            "score": float(round(score, 6)),
+            "score_exact": f"{score.numerator}/{score.denominator}",
+            "target": float(target), "target_met": met,
             "judges": [dict(t, score=float(round(t["score"], 6))) for t in totals],
             "criterion_failures": failures, "blockers": blockers,
+            "blocker_counts": blocker_counts,
             "failed_guards": failed_guards, "disagreement": float(round(disagreement, 6)),
             "max_disagreement": float(round(max_disagreement, 6))}
 
@@ -145,9 +151,15 @@ def unique_object(pairs):
     return result
 
 
+def reject_constant(value):
+    """Reject non-standard JSON constants (NaN, Infinity, -Infinity)."""
+    raise ValueError(f"invalid JSON constant: {value}")
+
+
 def load_json(data):
-    """Parse decimal scores exactly and reject duplicate keys."""
-    return json.loads(data, object_pairs_hook=unique_object, parse_float=Decimal)
+    """Parse decimal scores exactly and reject duplicate keys and non-finite constants."""
+    return json.loads(data, object_pairs_hook=unique_object, parse_float=Decimal,
+                      parse_constant=reject_constant)
 
 
 def main(argv):
@@ -162,7 +174,7 @@ def main(argv):
                           hashlib.sha256(rubric_bytes).hexdigest(),
                           hashlib.sha256(artifact_bytes).hexdigest())
     except (ValueError, OSError, TypeError, OverflowError) as error:
-        print(json.dumps({"valid": False, "target_met": False, "error": str(error)}))
+        print(json.dumps({"valid": False, "target_met": False, "error": str(error)}, allow_nan=False))
         return 2
     print(json.dumps(result, allow_nan=False))
     return 0

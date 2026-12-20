@@ -507,12 +507,12 @@ class RunControlTest(unittest.TestCase):
         """Dispatch inert judges with fixed identities and optional correction metadata."""
         return subprocess.run([sys.executable,str(self.scripts/'refinement-pair.py'),str(self.run),name,str(self.prompt),str(candidate),str(self.rubric),str(self.deadline),str(self.budget if budget is None else budget),'claude:claude-fixed','high','codex:codex-fixed','high'] + (['--rubric-correction',correction,'repair an omitted criterion'] if correction else []),env=dict(os.environ,**env),capture_output=True,text=True)
 
-    def score_custom(self, name, judge_specs, artifact=None, budget=None):
+    def score_custom(self, name, judge_specs, artifact=None, budget=None, correction=None):
         """Dispatch and record one pair with explicit per-judge criterion scores and blockers."""
         artifact = artifact or (self.original if name == 'baseline' else self.candidate)
         self.cli('begin', self.run, name)
         self.cli('prepare', self.run, artifact, self.guards)
-        result = self.pair(name, artifact, budget=budget)
+        result = self.pair(name, artifact, correction=correction, budget=budget)
         self.assertEqual(result.returncode, 0, result.stderr)
         manifest = json.loads((self.run/name/'manifest.json').read_text())
         assessment = {'artifact_sha256': manifest['hashes']['candidate'],
@@ -902,12 +902,17 @@ class RunControlTest(unittest.TestCase):
         module = self.controller()
         state = module.load(self.run)
         frozen = {'candidate':state['pending']['candidate_hash'], 'rubric':state['pending']['rubric_hash']}
+        entry = {'reservation_id':'baseline','pair_id':'baseline','kind':'pair','calls':2,'budget_version':0,
+                 'deadline':self.deadline,'max_calls':14,'hashes':frozen,'seats':state['seats'],
+                 'rubric_version':1,'state':'reserved','score_validated':False}
         with module.locked(self.run):
             state = module.admit(self.run,'baseline',frozen,self.deadline,14,state['seats'])
-            module.dispatched(self.run,state,{})
+            with (self.run/'calls.jsonl').open('a') as stream:
+                stream.write(json.dumps(entry) + '\n')
+            module.dispatched(self.run,state,entry)
         (self.run/'baseline').mkdir()
         manifest = self.run/'baseline'/'manifest.json'
-        manifest.write_text(json.dumps({'pair_id':'baseline','state':'failed'}))
+        manifest.write_text(json.dumps({'pair_id':'baseline','state':'reserved'}))
         self.assertEqual(self.cli('status',self.run)['pending']['phase'],'judging')
         manifest.write_text(json.dumps({'pair_id':'baseline','state':'refused','refusals':['seat 0 refused before launch: budget']}))
         status = self.cli('status',self.run)
@@ -1297,6 +1302,638 @@ class RunControlTest(unittest.TestCase):
         # Raising both succeeds.
         reopened = self.cli('extend', self.run, '--reason', 'both raised', '--max-rounds', 3, '--max-calls', 8)
         self.assertIsNone(reopened['stop_reason'])
+
+    def test_forged_journal_transitions_exact_types_and_sticky_terminal_states(self):
+        """Reject forged extensions, rewritten history, sticky-stop clears, and bad numeric types."""
+        module = self.controller()
+        self.cli('reserve', self.run, 'res1', 12)
+        journal_path = self.run / 'iterations.jsonl'
+        calls_path = self.run / 'calls.jsonl'
+        good_journal = journal_path.read_bytes()
+        good_calls = calls_path.read_bytes()
+
+        # Probe 1 (Astra P1-1): relabel reservation event as budget-extended and bump max_calls to 99.
+        rows = [json.loads(line) for line in good_journal.decode().splitlines()]
+        rows[-1]['event'] = 'budget-extended'
+        rows[-1]['state']['max_calls'] = 99
+        journal_path.write_text('\n'.join(json.dumps(r) for r in rows) + '\n')
+        with self.assertRaises(ValueError):
+            module.load(self.run)
+        journal_path.write_bytes(good_journal)
+
+        # Probe 2 (Astra P1-1): alter legitimate extension limit & clear rounds/best/next_round.
+        self.cli('extend', self.run, '--reason', 'legit extend', '--max-calls', 16)
+        ext_journal = journal_path.read_bytes()
+        rows = [json.loads(line) for line in ext_journal.decode().splitlines()]
+        tampered = json.loads(json.dumps(rows))
+        tampered[-1]['state']['max_calls'] = 99
+        journal_path.write_text('\n'.join(json.dumps(r) for r in tampered) + '\n')
+        with self.assertRaises(ValueError):
+            module.load(self.run)
+        tampered = json.loads(json.dumps(rows))
+        tampered[-1]['state']['next_round'] = 1
+        journal_path.write_text('\n'.join(json.dumps(r) for r in tampered) + '\n')
+        with self.assertRaises(ValueError):
+            module.load(self.run)
+        journal_path.write_bytes(ext_journal)
+
+        # Probe 3 (Astra P2-10): boolean sequence / schema_version, float max_calls, dup keys, NaN.
+        for mutate_name, mutate in [
+            ('bool_seq', lambda rs: rs[0].update(sequence=False)),
+            ('bool_schema', lambda rs: rs[0]['state'].update(schema_version=True)),
+            ('float_max_calls', lambda rs: rs[0]['state'].update(max_calls=14.0)),
+            ('bool_stalls', lambda rs: rs[0]['state'].update(stalls=False)),
+        ]:
+            with self.subTest(mutate=mutate_name):
+                bad_rows = json.loads(json.dumps(rows))
+                mutate(bad_rows)
+                journal_path.write_text('\n'.join(json.dumps(r) for r in bad_rows) + '\n')
+                with self.assertRaises(ValueError):
+                    module.load(self.run)
+        # Duplicate JSON key and NaN constant in iterations.jsonl.
+        journal_path.write_text(ext_journal.decode().replace('"schema_version": 1', '"schema_version": 1, "schema_version": 1', 1))
+        with self.assertRaisesRegex(ValueError, 'duplicate JSON key'):
+            module.load(self.run)
+        journal_path.write_text(ext_journal.decode().replace('"stalls": 0', '"stalls": NaN', 1))
+        with self.assertRaisesRegex(ValueError, 'invalid JSON constant'):
+            module.load(self.run)
+        journal_path.write_bytes(ext_journal)
+
+        # Float max_calls, duplicate key, and NaN in calls.jsonl.
+        call_rows = [json.loads(line) for line in good_calls.decode().splitlines()]
+        bad_call = dict(call_rows[0], max_calls=14.0)
+        calls_path.write_text(json.dumps(bad_call) + '\n')
+        with self.assertRaises(ValueError):
+            module.load(self.run)
+        calls_path.write_text(good_calls.decode().replace('"calls": 12', '"calls": 12, "calls": 12', 1))
+        with self.assertRaisesRegex(ValueError, 'duplicate JSON key'):
+            module.load(self.run)
+        calls_path.write_text(good_calls.decode().replace('"calls": 12', '"calls": Infinity', 1))
+        with self.assertRaisesRegex(ValueError, 'invalid JSON constant'):
+            module.load(self.run)
+        calls_path.write_bytes(good_calls)
+
+        # Probe 4 (Opus P2-5): forged "stopped" record clearing stop_reason after "target reached".
+        t_run = self.base / 'sticky-target'; t_run.mkdir()
+        self.run = t_run
+        self.budget = 14
+        self.cli('init', self.run, self.original, self.rubric, '--deadline', self.deadline,
+                 '--max-calls', 14, '--max-rounds', 5,
+                 '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+        self.score('baseline', 4.0)
+        t_journal = self.run / 'iterations.jsonl'
+        t_rows = [json.loads(line) for line in t_journal.read_text().splitlines()]
+        forged_state = json.loads(json.dumps(t_rows[-1]['state']))
+        forged_state['stop_reason'] = None
+        t_rows.append({'event': 'stopped', 'sequence': len(t_rows), 'time': time.time(), 'state': forged_state})
+        t_journal.write_text('\n'.join(json.dumps(r) for r in t_rows) + '\n')
+        with self.assertRaises(ValueError):
+            module.load(self.run)
+
+        # Probe 5 (Astra P1-1): altering retained best's failure keys / blocker count fails closed.
+        b_run = self.base / 'tamper-best'; b_run.mkdir()
+        self.run = b_run
+        self.cli('init', self.run, self.original, self.rubric, '--deadline', self.deadline,
+                 '--max-calls', 14, '--max-rounds', 5,
+                 '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+        self.score('baseline', 2.8, blockers=['real blocker'])
+        b_journal = self.run / 'iterations.jsonl'
+        b_good = b_journal.read_bytes()
+        b_rows = [json.loads(line) for line in b_good.decode().splitlines()]
+        b_rows[-1]['state']['best']['blocker_count'] = 0
+        b_rows[-1]['state']['best']['blocker_counts'] = {'claude': 0, 'codex': 0}
+        b_rows[-1]['state']['best']['criterion_failures'] = []
+        b_journal.write_text('\n'.join(json.dumps(r) for r in b_rows) + '\n')
+        with self.assertRaises(ValueError):
+            module.load(self.run)
+        b_journal.write_bytes(b_good)
+
+        # Monotonic max_stalls: 0 -> N tightening is refused; N -> 0 loosening is allowed.
+        z_run = self.base / 'monotonic-stalls'; z_run.mkdir()
+        self.run = z_run
+        self.cli('init', self.run, self.original, self.rubric, '--deadline', self.deadline,
+                 '--max-calls', 14, '--max-rounds', 5, '--max-stalls', 0,
+                 '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+        self.cli('extend', self.run, '--reason', 'tighten 0 to 3', '--max-stalls', 3, ok=False)
+        n_run = self.base / 'loosen-stalls'; n_run.mkdir()
+        self.run = n_run
+        self.cli('init', self.run, self.original, self.rubric, '--deadline', self.deadline,
+                 '--max-calls', 14, '--max-rounds', 5, '--max-stalls', 3,
+                 '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+        self.cli('extend', self.run, '--reason', 'tighten 3 to 2', '--max-stalls', 2, ok=False)
+        loosened = self.cli('extend', self.run, '--reason', 'disable stalls', '--max-stalls', 0)
+        self.assertEqual(loosened['max_stalls'], 0)
+
+    def test_authoritative_call_ledger_reconciliation_and_crash_recovery(self):
+        """Reject reduced, deleted, truncated, or restamped call entries; recover interrupted writes."""
+        module = self.controller()
+        self.score('baseline', 3.0)
+        self.cli('extend', self.run, '--reason', 'ext 1', '--max-calls', 16)
+        self.budget = 16
+        self.candidate.write_text('v1')
+        self.score('r1', 3.2)
+        self.cli('extend', self.run, '--reason', 'ext 2', '--max-calls', 18)
+        self.budget = 18
+        self.candidate.write_text('v2')
+        self.score('r2', 3.4)
+
+        calls_path = self.run / 'calls.jsonl'
+        good_calls = calls_path.read_bytes()
+        rows = [json.loads(line) for line in good_calls.decode().splitlines()]
+
+        # 1) Reduce paired reservation calls 2 -> 1.
+        tampered = json.loads(json.dumps(rows))
+        tampered[1]['calls'] = 1
+        calls_path.write_text('\n'.join(json.dumps(r) for r in tampered) + '\n')
+        with self.assertRaises(ValueError):
+            module.load(self.run)
+
+        # 2) Restamp latest reservation with preceding limit (18 -> 16) or budget_version (2 -> 1).
+        tampered = json.loads(json.dumps(rows))
+        tampered[-1]['max_calls'] = 16
+        calls_path.write_text('\n'.join(json.dumps(r) for r in tampered) + '\n')
+        with self.assertRaises(ValueError):
+            module.load(self.run)
+        tampered = json.loads(json.dumps(rows))
+        tampered[-1]['budget_version'] = 1
+        tampered[-1]['max_calls'] = 16
+        calls_path.write_text('\n'.join(json.dumps(r) for r in tampered) + '\n')
+        with self.assertRaises(ValueError):
+            module.load(self.run)
+
+        # 3) Truncate last calls.jsonl entry.
+        calls_path.write_text('\n'.join(json.dumps(r) for r in rows[:-1]) + '\n')
+        with self.assertRaises(ValueError):
+            module.load(self.run)
+
+        # 4) Delete calls.jsonl entirely.
+        calls_path.unlink()
+        with self.assertRaises(ValueError):
+            module.load(self.run)
+        calls_path.write_bytes(good_calls)
+
+        # 5) Crash recovery: trailing valid uncommitted external reservation is counted and reconciled.
+        trailing = {
+            'reservation_id': 'crashed-ext', 'pair_id': 'crashed-ext', 'kind': 'external',
+            'calls': 4, 'budget_version': 2, 'deadline': self.deadline, 'max_calls': 18,
+        }
+        calls_path.write_text(good_calls.decode() + json.dumps(trailing) + '\n')
+        status = self.cli('status', self.run)
+        self.assertEqual(status['calls_consumed'], 10)
+        self.assertEqual(status['reservations'][-1]['reservation_id'], 'crashed-ext')
+
+        # 6) Legacy ledger (no reservations key) still rejects missing/truncated calls.jsonl.
+        leg = self.base / 'legacy-calls-check'; leg.mkdir()
+        self.run = leg
+        self.budget = 14
+        self.cli('init', self.run, self.original, self.rubric, '--deadline', self.deadline,
+                 '--max-calls', 14, '--max-rounds', 5,
+                 '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+        self.score('baseline', 3.0)
+        self.candidate.write_text('leg-v1')
+        self.score('r1', 3.2)
+        j_path = self.run / 'iterations.jsonl'
+        j_rows = [json.loads(line) for line in j_path.read_text().splitlines()]
+        for rec in j_rows:
+            rec['state'].pop('reservations', None)
+            rec['state'].pop('calls_consumed', None)
+        j_path.write_text('\n'.join(json.dumps(r) for r in j_rows) + '\n')
+        c_path = self.run / 'calls.jsonl'
+        c_lines = c_path.read_text().splitlines()
+        # Intact legacy ledger loads cleanly.
+        self.assertEqual(len(module.load(self.run)['rounds']), 2)
+        # Deleting last line fails closed.
+        c_path.write_text(c_lines[0] + '\n')
+        with self.assertRaises(ValueError):
+            module.load(self.run)
+
+    def test_rubric_correction_provisional_target_and_live_expiry_extend(self):
+        """Never expose best.target_met=true mid-correction; refuse expired correction extend directly."""
+        self.score('baseline', 3.0)
+        self.candidate.write_text('retained best')
+        self.score('better', 3.5)
+        previous = hashlib.sha256(self.rubric.read_bytes()).hexdigest()
+        data = json.loads(self.rubric.read_text())
+        data['criteria'][0]['description'] = 'Corrected requirement'
+        self.rubric.write_text(json.dumps(data))
+        mid = self.score('corrected-original', 4.0, artifact=self.original, correction=previous)
+        self.assertEqual(mid['correction']['phase'], 'best')
+        self.assertIsNone(mid['stop_reason'])
+        # Astra P1-3: both trajectory and best must keep target_met=False until correction completes.
+        self.assertFalse(mid['best']['target_met'])
+        self.assertFalse(mid['rounds'][-1]['target_met'])
+        status = self.cli('status', self.run)
+        self.assertFalse(status['best']['target_met'])
+
+        # Opus P2-2: direct extend after deadline expiry mid-correction (without calling status first) must fail.
+        module = self.controller()
+        with patch.object(module.time, 'time', return_value=self.deadline + 10):
+            with self.assertRaisesRegex(ValueError, 'incomplete rubric correction'):
+                module.extend(self.run, module.load(self.run), 'extend expired correction',
+                              deadline=self.deadline + 120)
+
+        # Completing correction-best before deadline promotes corrected-original to target_met=True.
+        final = self.score('corrected-best', 3.9)
+        self.assertIsNone(final['correction'])
+        self.assertEqual(final['stop_reason'], 'target reached')
+        self.assertTrue(final['best']['target_met'])
+        self.assertTrue(final['rounds'][-2]['target_met'])
+
+    def test_terminal_failure_persists_across_expiry_and_reconciles_failed_manifests(self):
+        """Provider failure stays non-extendable even after expiry or interrupted manifest save."""
+        module = self.controller()
+        # 1) Provider failure occurring after deadline still sets terminal_failure=True and blocks extend.
+        self.cli('begin', self.run, 'baseline')
+        self.cli('prepare', self.run, self.original, self.guards)
+        self.assertEqual(self.pair('baseline', self.original).returncode, 0)
+        with patch.object(module.time, 'time', return_value=self.deadline + 5):
+            aborted = module.abort(self.run, module.PROVIDER_FAILURE_REASON)
+        self.assertEqual(aborted['stop_reason'], 'elapsed time limit')
+        self.assertTrue(aborted['terminal_failure'])
+        self.cli('extend', self.run, '--reason', 'try reopen after expired failure',
+                 '--deadline', self.deadline + 120, ok=False)
+
+        # 2) Interrupted failed manifest (before abort journaled) reconciled by status, stop, and extend.
+        for first_cmd in ('status', 'stop', 'extend'):
+            with self.subTest(first_cmd=first_cmd):
+                f_run = self.base / f'failed-manifest-{first_cmd}'; f_run.mkdir()
+                self.run = f_run
+                self.cli('init', self.run, self.original, self.rubric, '--deadline', self.deadline,
+                         '--max-calls', 14, '--max-rounds', 5,
+                         '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+                self.cli('begin', self.run, 'baseline')
+                self.cli('prepare', self.run, self.original, self.guards)
+                st = module.load(self.run)
+                frozen = {'candidate': st['pending']['candidate_hash'], 'rubric': st['pending']['rubric_hash']}
+                entry = {
+                    'reservation_id': 'baseline', 'pair_id': 'baseline', 'kind': 'pair', 'calls': 2,
+                    'budget_version': 0, 'deadline': self.deadline, 'max_calls': 14,
+                    'hashes': frozen, 'seats': st['seats'], 'rubric_version': 1,
+                    'state': 'reserved', 'score_validated': False,
+                }
+                with module.locked(self.run):
+                    st = module.admit(self.run, 'baseline', frozen, self.deadline, 14, st['seats'])
+                    with (self.run / 'calls.jsonl').open('a') as stream:
+                        stream.write(json.dumps(entry) + '\n')
+                    module.dispatched(self.run, st, entry)
+                (self.run / 'baseline').mkdir()
+                (self.run / 'baseline' / 'manifest.json').write_text(
+                    json.dumps({'pair_id': 'baseline', 'state': 'failed', 'exit_codes': [0, 1]}))
+                if first_cmd == 'status':
+                    res = self.cli('status', self.run)
+                    self.assertTrue(res['terminal_failure'])
+                    self.assertIsNone(res['pending'])
+                    self.assertEqual(res['stop_reason'], module.PROVIDER_FAILURE_REASON)
+                elif first_cmd == 'stop':
+                    res = self.cli('stop', self.run, 'manual pause')
+                    self.assertTrue(res['terminal_failure'])
+                    self.assertIsNone(res['pending'])
+                else:
+                    self.cli('extend', self.run, '--reason', 'try reopen', '--max-calls', 20, ok=False)
+                # In all cases, extend must be refused.
+                self.cli('extend', self.run, '--reason', 'reopen failed run', '--max-calls', 20, ok=False)
+
+        # 3) Interrupted failed manifest reconciled AFTER deadline preserves elapsed time limit AND terminal_failure.
+        ef_run = self.base / 'expired-failed-manifest'; ef_run.mkdir()
+        self.run = ef_run
+        self.cli('init', self.run, self.original, self.rubric, '--deadline', self.deadline,
+                 '--max-calls', 14, '--max-rounds', 5,
+                 '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+        self.cli('begin', self.run, 'baseline')
+        self.cli('prepare', self.run, self.original, self.guards)
+        st = module.load(self.run)
+        frozen = {'candidate': st['pending']['candidate_hash'], 'rubric': st['pending']['rubric_hash']}
+        entry = {
+            'reservation_id': 'baseline', 'pair_id': 'baseline', 'kind': 'pair', 'calls': 2,
+            'budget_version': 0, 'deadline': self.deadline, 'max_calls': 14,
+            'hashes': frozen, 'seats': st['seats'], 'rubric_version': 1,
+            'state': 'reserved', 'score_validated': False,
+        }
+        with module.locked(self.run):
+            st = module.admit(self.run, 'baseline', frozen, self.deadline, 14, st['seats'])
+            with (self.run / 'calls.jsonl').open('a') as stream:
+                stream.write(json.dumps(entry) + '\n')
+            module.dispatched(self.run, st, entry)
+        (self.run / 'baseline').mkdir()
+        (self.run / 'baseline' / 'manifest.json').write_text(
+            json.dumps({'pair_id': 'baseline', 'state': 'failed', 'exit_codes': [0, 1]}))
+        with patch.object(module.time, 'time', return_value=self.deadline + 5):
+            with module.locked(self.run):
+                reconciled = module.reconcile(self.run, module.load(self.run))
+        self.assertEqual(reconciled['stop_reason'], 'elapsed time limit')
+        self.assertTrue(reconciled['terminal_failure'])
+        self.assertIsNone(reconciled['pending'])
+        self.cli('extend', self.run, '--reason', 'reopen expired failed manifest',
+                 '--deadline', self.deadline + 120, ok=False)
+
+    def test_exact_score_per_provider_blockers_disagreement_resolution_and_legacy_best(self):
+        """Enforce exact scores, per-provider blockers, equal-score target resolution, and legacy best."""
+        # 1) Astra P1-5: resolving disagreement at unchanged score 95 with max_disagreement=0 reaches target.
+        d_run = self.base / 'disagreement-resolve'; d_run.mkdir()
+        self.run = d_run
+        self.rubric.write_text(json.dumps({
+            'schema_version': 1, 'target': 95, 'max_disagreement': 0,
+            'criteria': [{'id': 'correctness', 'description': 'Works', 'weight': 100, 'minimum': 3,
+                          'anchors': {str(i): str(i) for i in range(5)}}],
+            'guards': [{'id': 'tests', 'description': 'Tests pass'}],
+        }))
+        self.budget = 20
+        self.cli('init', self.run, self.original, self.rubric, '--deadline', self.deadline,
+                 '--max-calls', 20, '--max-rounds', 8,
+                 '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+        self.score_custom('baseline', [{'criteria': {'correctness': 3.2}}, {'criteria': {'correctness': 3.2}}])
+        self.candidate.write_text('95 vs 100')
+        r1 = self.score_custom('r1', [{'criteria': {'correctness': 3.8}}, {'criteria': {'correctness': 4.0}}])
+        self.assertEqual(r1['rounds'][-1]['decision'], 'accepted')
+        self.assertFalse(r1['best']['target_met'])
+        self.candidate.write_text('95 vs 95 resolved')
+        r2 = self.score_custom('r2', [{'criteria': {'correctness': 3.8}}, {'criteria': {'correctness': 3.8}}])
+        self.assertEqual(r2['rounds'][-1]['decision'], 'accepted')
+        self.assertTrue(r2['best']['target_met'])
+        self.assertEqual(r2['stop_reason'], 'target reached')
+
+        # 2) Astra P1-5 in correction-best: equal score resolving disagreement is accepted.
+        cb_run = self.base / 'corr-best-disagreement'; cb_run.mkdir()
+        self.run = cb_run
+        self.cli('init', self.run, self.original, self.rubric, '--deadline', self.deadline,
+                 '--max-calls', 20, '--max-rounds', 8,
+                 '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+        self.score_custom('baseline', [{'criteria': {'correctness': 3.0}}, {'criteria': {'correctness': 3.0}}])
+        self.candidate.write_text('kept-best')
+        self.score_custom('r1', [{'criteria': {'correctness': 3.5}}, {'criteria': {'correctness': 3.5}}])
+        prev_hash = hashlib.sha256(self.rubric.read_bytes()).hexdigest()
+        rdata = json.loads(self.rubric.read_text())
+        rdata['criteria'][0]['description'] = 'Corrected strict rubric'
+        self.rubric.write_text(json.dumps(rdata))
+        self.score_custom('corr-orig', [{'criteria': {'correctness': 3.8}}, {'criteria': {'correctness': 4.0}}],
+                          artifact=self.original, correction=prev_hash)
+        res = self.score_custom('corr-best', [{'criteria': {'correctness': 3.8}}, {'criteria': {'correctness': 3.8}}])
+        self.assertEqual(res['rounds'][-1]['decision'], 'accepted')
+        self.assertTrue(res['best']['target_met'])
+        self.assertEqual(res['stop_reason'], 'target reached')
+
+        # 2b) correction-best cannot replace a target-meeting corrected-original with a disagreement-failing candidate.
+        cb2_run = self.base / 'corr-best-keep-passing-orig'; cb2_run.mkdir()
+        self.run = cb2_run
+        self.cli('init', self.run, self.original, self.rubric, '--deadline', self.deadline,
+                 '--max-calls', 20, '--max-rounds', 8,
+                 '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+        self.score_custom('baseline', [{'criteria': {'correctness': 3.0}}, {'criteria': {'correctness': 3.0}}])
+        self.candidate.write_text('kept-best-2')
+        self.score_custom('r1', [{'criteria': {'correctness': 3.5}}, {'criteria': {'correctness': 3.5}}])
+        prev_hash = hashlib.sha256(self.rubric.read_bytes()).hexdigest()
+        rdata = json.loads(self.rubric.read_text())
+        rdata['criteria'][0]['description'] = 'Corrected strict rubric 2'
+        self.rubric.write_text(json.dumps(rdata))
+        mid2 = self.score_custom('corr-orig', [{'criteria': {'correctness': 3.8}}, {'criteria': {'correctness': 3.8}}],
+                                 artifact=self.original, correction=prev_hash)
+        self.assertFalse(mid2['best']['target_met'])
+        res2 = self.score_custom('corr-best', [{'criteria': {'correctness': 3.9}}, {'criteria': {'correctness': 4.0}}])
+        self.assertEqual(res2['rounds'][-1]['decision'], 'rejected')
+        self.assertTrue(res2['best']['target_met'])
+        self.assertEqual(res2['best']['artifact_sha256'], mid2['original_sha256'])
+        self.assertEqual(res2['stop_reason'], 'target reached')
+
+        # 3) Astra P2-6: display rounding (3.8 vs 3.799999999 -> both 95.0) must reject actual regression.
+        ex_run = self.base / 'exact-score'; ex_run.mkdir()
+        self.run = ex_run
+        self.cli('init', self.run, self.original, self.rubric, '--deadline', self.deadline,
+                 '--max-calls', 20, '--max-rounds', 8,
+                 '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+        base = self.score_custom('baseline', [
+            {'criteria': {'correctness': 3.8}, 'blockers': ['b1']},
+            {'criteria': {'correctness': 3.8}, 'blockers': []},
+        ])
+        self.assertEqual(base['best']['score'], 95.0)
+        self.assertEqual(base['best']['score_exact'], '95/1')
+        self.candidate.write_text('slightly lower 3.799999999')
+        reg = self.score_custom('r1', [
+            {'criteria': {'correctness': 3.799999999}, 'blockers': []},
+            {'criteria': {'correctness': 3.799999999}, 'blockers': []},
+        ])
+        self.assertEqual(reg['rounds'][-1]['score'], 95.0)
+        self.assertEqual(reg['rounds'][-1]['decision'], 'rejected')
+        self.assertEqual(reg['best']['round'], 0)
+
+        # 4) Opus P2-1: per-provider blocker counts reject blockers jumping between judges.
+        bp_run = self.base / 'per-provider-blockers'; bp_run.mkdir()
+        self.run = bp_run
+        self.cli('init', self.run, self.original, self.rubric, '--deadline', self.deadline,
+                 '--max-calls', 20, '--max-rounds', 8,
+                 '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+        self.score_custom('baseline', [
+            {'criteria': {'correctness': 2.0}, 'blockers': []},
+            {'criteria': {'correctness': 2.0}, 'blockers': ['codex blocker']},
+        ])
+        # Moving blocker from codex (1->0) to claude (0->1) with higher score must be rejected.
+        self.candidate.write_text('moved blocker to claude')
+        moved = self.score_custom('r1', [
+            {'criteria': {'correctness': 2.4}, 'blockers': ['claude blocker']},
+            {'criteria': {'correctness': 2.4}, 'blockers': []},
+        ])
+        self.assertEqual(moved['rounds'][-1]['decision'], 'rejected')
+        self.assertEqual(moved['best']['round'], 0)
+
+        # 5) Opus N-1: legacy best missing deficit fields reconstructs them from validated score.json.
+        leg_run = self.base / 'legacy-best-reconstruct'; leg_run.mkdir()
+        self.run = leg_run
+        self.cli('init', self.run, self.original, self.rubric, '--deadline', self.deadline,
+                 '--max-calls', 20, '--max-rounds', 8,
+                 '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+        self.score_custom('baseline', [
+            {'criteria': {'correctness': 2.0}, 'blockers': ['b1']},
+            {'criteria': {'correctness': 2.0}, 'blockers': ['b2']},
+        ])
+        j_path = self.run / 'iterations.jsonl'
+        j_rows = [json.loads(line) for line in j_path.read_text().splitlines()]
+        for key in ('blocker_count', 'blocker_counts', 'criterion_failures', 'score_exact',
+                    'strict_target_eligible', 'score_report'):
+            j_rows[-1]['state']['best'].pop(key, None)
+        j_path.write_text('\n'.join(json.dumps(r) for r in j_rows) + '\n')
+        self.candidate.write_text('improved with same baseline deficits')
+        acc = self.score_custom('r1', [
+            {'criteria': {'correctness': 2.5}, 'blockers': ['b1']},
+            {'criteria': {'correctness': 2.5}, 'blockers': ['b2']},
+        ])
+        self.assertEqual(acc['rounds'][-1]['decision'], 'accepted')
+        self.assertEqual(acc['best']['score'], 62.5)
+
+    def test_interrupted_baseline_recovery_refused_exhausted_extend_and_correction_reserve(self):
+        """Recover interrupted baselines, refused-exhausted rounds, correction reserve, selective stalls, late target."""
+        # 1) Astra P2-7: interrupted baseline resumes baseline assessment after extend.
+        ib_run = self.base / 'interrupted-baseline'; ib_run.mkdir()
+        self.run = ib_run
+        self.budget = 14
+        self.cli('init', self.run, self.original, self.rubric, '--deadline', self.deadline,
+                 '--max-calls', 14, '--max-rounds', 5,
+                 '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+        self.cli('begin', self.run, 'baseline')
+        self.cli('prepare', self.run, self.original, self.guards)
+        stopped = self.cli('stop', self.run, 'manual pause')
+        self.assertIsNone(stopped['best'])
+        self.assertEqual(stopped['next_round'], 1)
+        self.cli('extend', self.run, '--reason', 'resume baseline')
+        # Wrong candidate bytes on resumed baseline must be rejected.
+        self.cli('begin', self.run, 'baseline-wrong')
+        self.cli('prepare', self.run, self.candidate, self.guards, ok=False)
+        self.cli('stop', self.run, 'abort wrong bytes')
+        self.cli('extend', self.run, '--reason', 'resume with original')
+        resumed = self.score('baseline-retry', 4.0, artifact=self.original)
+        self.assertEqual(resumed['rounds'][-1]['decision'], 'baseline retained')
+        self.assertEqual(resumed['best']['score'], 100.0)
+        self.assertTrue(resumed['best']['target_met'])
+        self.assertEqual(resumed['stop_reason'], 'target reached')
+        self.assertEqual(resumed['next_round'], 3)
+
+        # 2) Astra P2-8 Path A: refused before launch with exhausted budget extends directly while pending.
+        rf_run = self.base / 'refused-exhausted-direct'; rf_run.mkdir()
+        self.run = rf_run
+        self.budget = 14
+        self.cli('init', self.run, self.original, self.rubric, '--deadline', self.deadline,
+                 '--max-calls', 14, '--max-rounds', 5,
+                 '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+        self.score('baseline', 3.0)
+        self.cli('reserve', self.run, 'research-10', 10)
+        self.candidate.write_text('refused candidate bytes')
+        self.cli('begin', self.run, 'r1')
+        self.cli('prepare', self.run, self.candidate, self.guards)
+        self.assertNotEqual(self.pair('r1', self.candidate, REFUSE_ALL='1').returncode, 0)
+        # All 14 calls are now spent; redispatch fails, direct extend succeeds preserving pending!
+        self.assertNotEqual(self.pair('r1-retry', self.candidate).returncode, 0)
+        ext = self.cli('extend', self.run, '--reason', 'more calls after refusal', '--max-calls', 16)
+        self.assertEqual(ext['pending']['phase'], 'prepared')
+        self.assertEqual(ext['pending']['refused_pairs'], ['r1'])
+        self.budget = 16
+        self.assertEqual(self.pair('r1-retry', self.candidate).returncode, 0)
+        manifest = json.loads((self.run / 'r1-retry' / 'manifest.json').read_text())
+        assessment = {
+            'artifact_sha256': manifest['hashes']['candidate'],
+            'guards': json.loads(self.guards.read_text()),
+            'judges': [{
+                'provider': p, 'model': p + '-fixed', 'effort': 'high',
+                'rubric_sha256': manifest['hashes']['rubric'],
+                'artifact_sha256': manifest['hashes']['candidate'],
+                'criteria': [{'id': 'correctness', 'score': 3.5, 'evidence': 'inert checks'}],
+                'blockers': [],
+            } for p in ('claude', 'codex')],
+        }
+        ap = self.base / 'r1-retry-assess.json'; ap.write_text(json.dumps(assessment))
+        rec = self.cli('record', self.run, ap)
+        self.assertEqual(rec['rounds'][-1]['decision'], 'accepted')
+        self.assertEqual(rec['calls_consumed'], 16)
+
+        # 3) Astra P2-8 Path B: close -> extend -> prepare identical bytes is NOT rejected as unchanged.
+        rf2_run = self.base / 'refused-exhausted-close'; rf2_run.mkdir()
+        self.run = rf2_run
+        self.budget = 14
+        self.cli('init', self.run, self.original, self.rubric, '--deadline', self.deadline,
+                 '--max-calls', 14, '--max-rounds', 5,
+                 '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+        self.score('baseline', 3.0)
+        self.cli('reserve', self.run, 'research-10', 10)
+        self.candidate.write_text('never-scored candidate')
+        self.cli('begin', self.run, 'r1')
+        self.cli('prepare', self.run, self.candidate, self.guards)
+        self.assertNotEqual(self.pair('r1', self.candidate, REFUSE_ALL='1').returncode, 0)
+        self.cli('stop', self.run, 'close exhausted refused round')
+        self.cli('extend', self.run, '--reason', 'extend after close', '--max-calls', 18)
+        self.budget = 18
+        self.cli('begin', self.run, 'r2')
+        prep = self.cli('prepare', self.run, self.candidate, self.guards)
+        self.assertEqual(prep['pending']['phase'], 'prepared')
+
+        # 4) Astra P2-9: reserve protects 4 calls during correction-original preparation and 2 during correction-best.
+        cr_run = self.base / 'correction-reserve'; cr_run.mkdir()
+        self.run = cr_run
+        self.budget = 14
+        self.cli('init', self.run, self.original, self.rubric, '--deadline', self.deadline,
+                 '--max-calls', 14, '--max-rounds', 5,
+                 '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+        self.score('baseline', 3.0)
+        self.candidate.write_text('distinct best')
+        self.score('r1', 3.5)
+        prev_hash = hashlib.sha256(self.rubric.read_bytes()).hexdigest()
+        rdata = json.loads(self.rubric.read_text())
+        rdata['criteria'][0]['description'] = 'Updated rubric'
+        self.rubric.write_text(json.dumps(rdata))
+        self.cli('begin', self.run, 'corr-orig')
+        self.cli('prepare', self.run, self.original, self.guards)
+        # 4 calls spent of 14; 4 must stay reserved for correction -> 8 fails, 6 succeeds!
+        self.cli('reserve', self.run, 'too-big', 8, ok=False)
+        self.cli('reserve', self.run, 'fits', 6)
+        self.assertEqual(self.pair('corr-orig', self.original, correction=prev_hash).returncode, 0)
+        # 12 spent of 14; 2 must stay reserved for correction-best -> 1 fails!
+        self.cli('reserve', self.run, 'steal-best', 1, ok=False)
+
+        # 5) Opus P2-3: selective stall reset in extend.
+        ss_run = self.base / 'selective-stalls'; ss_run.mkdir()
+        self.run = ss_run
+        self.budget = 20
+        self.cli('init', self.run, self.original, self.rubric, '--deadline', self.deadline,
+                 '--max-calls', 20, '--max-rounds', 8, '--max-stalls', 3,
+                 '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+        self.score('baseline', 3.2)
+        self.candidate.write_text('s1'); self.score('r1', 3.0)
+        self.candidate.write_text('s2'); st = self.score('r2', 3.0)
+        self.assertEqual(st['stalls'], 2)
+        # Call-only extend on open run preserves stalls=2!
+        ext1 = self.cli('extend', self.run, '--reason', 'more calls', '--max-calls', 24)
+        self.assertEqual(ext1['stalls'], 2)
+        # Changing max_stalls resets stalls=0!
+        ext2 = self.cli('extend', self.run, '--reason', 'raise stalls', '--max-stalls', 4)
+        self.assertEqual(ext2['stalls'], 0)
+
+        # 6) Opus P2-4: refuse extend when retained best already met target late under current rubric.
+        lt_run = self.base / 'late-target-extend'; lt_run.mkdir()
+        self.run = lt_run
+        self.budget = 14
+        self.cli('init', self.run, self.original, self.rubric, '--deadline', self.deadline,
+                 '--max-calls', 14, '--max-rounds', 5,
+                 '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+        late_status = self.score('baseline', 4.0, late=True)
+        self.assertEqual(late_status['stop_reason'], 'elapsed time limit')
+        self.assertFalse(late_status['best']['target_met'])
+        res = self.cli('extend', self.run, '--reason', 'extend after late target',
+                       '--deadline', self.deadline + 120, ok=False)
+        self.assertIn('report the best candidate as late', res.stderr)
+        # Late baseline BELOW target can still be extended cleanly.
+        lt2_run = self.base / 'late-non-target-extend'; lt2_run.mkdir()
+        self.run = lt2_run
+        self.cli('init', self.run, self.original, self.rubric, '--deadline', self.deadline,
+                 '--max-calls', 14, '--max-rounds', 5,
+                 '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+        self.score('baseline', 3.0, late=True)
+        ok_ext = self.cli('extend', self.run, '--reason', 'extend late non-target',
+                          '--deadline', self.deadline + 120)
+        self.assertIsNone(ok_ext['stop_reason'])
+
+        # 7) Astra P2-11: phase-4 extend bash block is executable (no literal optional brackets)
+        #    and phase-3 instructs refreshing RUN_DEADLINE_UNIX and MAX_CALLS after extend.
+        phase4 = (ROOT / 'skills/skill-refine/references/phase-4.md').read_text()
+        self.assertNotIn('[--deadline', phase4)
+        self.assertNotIn('[--max-calls', phase4)
+        blocks = [b for b in phase4.split('```bash\n')[1:] if 'refinement-run.py" extend' in b]
+        self.assertEqual(len(blocks), 1)
+        cmd_block = blocks[0].split('\n```', 1)[0]
+        syntax = subprocess.run(['bash', '-n', '-c', cmd_block], capture_output=True, text=True)
+        self.assertEqual(syntax.returncode, 0, syntax.stderr)
+        exec_env = dict(
+            os.environ,
+            OCTO_ROOT=str(ROOT),
+            RUN_DIR=str(lt2_run),
+            EXTENSION_REASON='executable phase-4 doc check',
+            NEW_DEADLINE_UNIX=str(self.deadline + 240),
+            NEW_MAX_CALLS='20',
+            NEW_MAX_ROUNDS='8',
+            NEW_MAX_STALLS='4',
+        )
+        exec_res = subprocess.run(['bash', '-eu', '-c', cmd_block], env=exec_env, capture_output=True, text=True)
+        self.assertEqual(exec_res.returncode, 0, exec_res.stderr)
+        self.assertEqual(json.loads(exec_res.stdout)['max_calls'], 20)
+        phase3 = (ROOT / 'skills/skill-refine/references/phase-3.md').read_text()
+        self.assertIn('RUN_DEADLINE_UNIX', phase3)
+        self.assertIn('MAX_CALLS', phase3)
+        self.assertIn('refinement-run.py extend', phase3)
 
 if __name__ == '__main__': unittest.main()
 PY_RUN

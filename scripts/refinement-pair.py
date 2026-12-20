@@ -29,7 +29,7 @@ def digest(path):
 def save(path, data):
     """Publish a JSON record through an atomic rename."""
     temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(data, indent=2) + "\n")
+    temporary.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n")
     temporary.replace(path)
 
 
@@ -160,9 +160,9 @@ def main():
         if any(e["deadline"] > deadline or e["max_calls"] > budget for e in entries):
             raise ValueError("resume cannot reset run budget or deadline")
         # Pairs refused before launch scored nothing; skip them for versioning.
-        refused_pairs = set(run_state["pending"].get("refused_pairs", []))
+        refused_pairs = set(run_state.get("refused_pairs", [])) | set(run_state["pending"].get("refused_pairs", []))
         revision = rubric_transition([e for e in entries if e["pair_id"] not in refused_pairs], frozen, correction)
-        required_calls = 4 if correction is not None else 2
+        required_calls = control.required_scoring_calls(run_state, correcting_original=(correction is not None))
         if any(type(e["calls"]) is not int or e["calls"] < 1 for e in entries) or sum(e["calls"] for e in entries) + required_calls > budget:
             raise ValueError("call budget exhausted or malformed")
         output = run / pair
@@ -179,11 +179,13 @@ def main():
             snapshot.chmod(0o400)
             if digest(snapshot) != frozen[name]:
                 raise ValueError(f"{name} changed while freezing")
-        manifest = dict(pair_id=pair, calls=2, deadline=deadline, max_calls=budget,
+        manifest = dict(reservation_id=pair, pair_id=pair, kind="pair", calls=2,
+                        budget_version=len(run_state.get("extensions", [])),
+                        deadline=deadline, max_calls=budget,
                         hashes=frozen, seats=seats, **revision,
                         state="reserved", score_validated=False)
         with ledger.open("a") as stream:
-            stream.write(json.dumps(manifest) + "\n")
+            stream.write(json.dumps(manifest, allow_nan=False) + "\n")
             stream.flush()
             os.fsync(stream.fileno())
         save(output / "manifest.json", manifest)

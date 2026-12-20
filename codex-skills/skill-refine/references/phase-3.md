@@ -64,9 +64,11 @@ python3 "$OCTO_ROOT/scripts/refinement-pair.py" "$RUN_DIR" "$PAIR_ID" \
 ```
 
 Use the same absolute run deadline and total budget on every round and resume.
+After any user-authorized `refinement-run.py extend`, refresh
+`RUN_DEADLINE_UNIX` and `MAX_CALLS` from the `extend` (or `status`) JSON output
+before calling `refinement-pair.py`.
 Use `refinement-run.py reserve` for research, model-assisted edits, retries,
-and other external calls. Preserve the deadline and total budget on resume.
-The helper reserves
+and other external calls. The helper reserves
 two calls and writes the manifest before either launch. Failed, interrupted, or
 reserved calls remain spent. Never reuse a pair ID or retry a failed pair outside
 the remaining budget. A stale lock requires inspection, never automatic deletion.
@@ -129,9 +131,11 @@ totals. Final target attainment (`target_met: true`) requires `score >= target`,
 each criterion meeting its minimum, zero blocking findings, passing guards, and
 total-score disagreement within `max_disagreement` (optional in `rubric.json`,
 default 10 points). Intermediate rounds can still be accepted as the new best
-when all guards pass, no already-passing criterion regresses, blocker count does
-not increase, and the conservative score improves (or ties while reducing
-blockers or criterion failures), while keeping `target_met: false`.
+when all guards pass, no already-passing criterion regresses, no judge's
+blocker count increases (count-based per provider; free-text blocker identity is
+not tracked), and the exact rational conservative score improves — or ties while
+reducing total blockers, reducing criterion failures, or newly achieving strict
+target eligibility — while keeping `target_met: false`.
 Never average away a failing test or unsupported requirement. Verify model
 findings against the artifact before making changes. Do not delete a finding
 from the assessment just because the other judge did not mention it.

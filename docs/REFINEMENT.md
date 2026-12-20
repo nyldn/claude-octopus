@@ -69,9 +69,12 @@ capability gap. A scratch directory or a prompt instruction alone is insufficien
 Authentication retries remain disabled and every reserved call counts as an attempt.
 
 The workflow keeps the best verified candidate. Intermediate rounds are accepted
-when all guards pass, no already-passing criterion drops below its minimum,
-blocker count does not increase, and either the conservative score improves or
-an equal score reduces blockers or criterion failures. Final target attainment
+when all guards pass, no already-passing criterion drops below its minimum, no
+judge's blocker count increases (count-based per provider; free-text blocker
+identity is not tracked), and either the exact rational conservative score
+improves or an equal exact score reduces total blockers, reduces criterion
+failures, or newly achieves strict target eligibility (for example, resolving
+judge disagreement within `max_disagreement`). Final target attainment
 (`target_met: true`) remains strictly gated: it cannot pass with a blocking
 finding, failed or unverified required check, a criterion below its minimum, or
 a total-score gap above `max_disagreement` (optional in `rubric.json`, default
@@ -249,15 +252,24 @@ its prepared round instead; see [judge request size](#judge-request-size).
 prepared guards. It recomputes the score from the assessment and distinguishes
 intermediate progress from final target attainment:
 
-- **Intermediate acceptance**: requires all guards to pass, no already-passing
-  criterion to fall below its minimum, no increase in blocker count, and
-  verified progress — either `score > best.score`, or `score == best.score`
-  with fewer blockers or fewer criterion failures. Genuine intermediate
-  progress can be retained even when baseline criterion failures, blockers, or
-  judge disagreement above `max_disagreement` remain.
+- **Intermediate acceptance**: compares exact rational scores (`score_exact`,
+  never 6-decimal display rounding) in both ordinary rounds and
+  `correction-best` selection. Acceptance requires all guards to pass, no
+  already-passing criterion to fall below its minimum, no judge's blocker count
+  to increase (per-provider `blocker_counts`; count-based rather than free-text
+  blocker identity), no loss of strict target eligibility, and verified
+  progress — either `score_exact > best.score_exact`, or
+  `score_exact == best.score_exact` with fewer total blockers, fewer criterion
+  failures, or newly achieved strict target eligibility (such as resolving
+  judge disagreement within `max_disagreement`). Genuine intermediate progress
+  can be retained even when baseline criterion failures, blockers, or judge
+  disagreement above `max_disagreement` remain.
 - **Final target attainment (`target_met: true`)**: remains strictly gated on
   `score >= target`, zero criterion failures, zero blockers, all guards passing,
-  and `disagreement <= max_disagreement` before the deadline.
+  and `disagreement <= max_disagreement` before the deadline. While a rubric
+  correction with a distinct retained best is active, provisional eligibility
+  stays internal and `best.target_met` remains `false` until both required
+  rescoring phases finish cleanly.
 
 The best snapshot stays separate from later rejected attempts.
 Rubric corrections retain the existing explicit transition and rescore the
@@ -274,25 +286,45 @@ python3 "$OCTO_ROOT/scripts/refinement-run.py" extend "$RUN_DIR" \
   --deadline "$NEW_DEADLINE" --max-calls 40 --max-rounds 12 --max-stalls 3
 ```
 
-`extend` validates a bounded reason (1..2000 chars), requires no pending round,
-forbids extending `"target reached"`, provider-failure stops, or incomplete
-rubric corrections, enforces monotonic non-decreasing `deadline`, `max_calls`,
-and `max_rounds` (up to 50) plus `max_stalls` in `0..20`, and requires remaining
-capacity for at least one round and two scoring calls. It records a
-`budget-extended` event in `iterations.jsonl`, clears soft stops and stall
-count, and never resets `calls.jsonl`, `original.snapshot`, `original_sha256`,
-`started_at`, `seats`, `rounds`, or `best`. Any limit change outside a valid
-`budget-extended` event, or any `calls.jsonl` entry outside the journal's
-authorized limit history, fails closed.
+`extend` validates a bounded reason (1..2000 chars), evaluates live expiration
+before allowing extension, enforces monotonic non-decreasing `deadline`,
+`max_calls`, `max_rounds` (up to 50), and `max_stalls` (`0..20`, where `0`
+disables stall-halting and is more permissive than any positive limit, so
+`N -> 0` is allowed and `0 -> N` is refused), and requires remaining capacity
+for scoring (`4` calls during `correction-original` preparation, `2` calls
+otherwise) plus another round when no pending round is open. It resets
+`stalls` to `0` only when reopening a stall stop or changing `--max-stalls`;
+otherwise it preserves the existing stall count. It forbids extending
+`"target reached"`, provider/judge failures (persisted independently via
+`terminal_failure` even after deadline expiry, with failed manifests reconciled
+under `.dispatch-lock`), incomplete or expired rubric corrections, a
+late-scored `best` that already met target under the current rubric (instructing
+the host to report it as late instead of spending more calls), and non-refused
+pending rounds. When a prepared round was refused before launch with exhausted
+call budget, `extend` is permitted directly on that reconciled pending round
+(keeping `pending` intact for immediate redispatch under a new pair ID), and
+unscored attempts are excluded from `"unchanged candidate"` duplicate detection
+so close-then-extend recovery also works. If a run stopped before a validated
+baseline was recorded and is later extended, the next round resumes baseline
+assessment against `original_sha256` while preserving spent calls and earlier
+attempt rows. Refresh `RUN_DEADLINE_UNIX` and `MAX_CALLS` from the `extend`
+(or `status`) output before calling `refinement-pair.py`. It records a
+`budget-extended` event in `iterations.jsonl`, never resets `calls.jsonl`,
+`original.snapshot`, `original_sha256`, `started_at`, `seats`, `rounds`,
+`reservations`, or `best`, and reconciles `calls.jsonl` against the journal's
+authoritative `reservations` and per-version budget history (failing closed on
+deleted, truncated, count-reduced, restamped, or forged entries).
 
 Use `reserve RUN_DIR UNIQUE_ID COUNT` before research or model-assisted edits.
-It protects capacity for two scoring calls. All calls share `calls.jsonl` and
-`.dispatch-lock`. Use `status RUN_DIR` after interruption and `stop RUN_DIR
-REASON` when ending an incomplete run. `iterations.jsonl` is authoritative;
-`trajectory.json` is a derived view. Never hand-write decisions in either file.
-Existing unmanaged runs are preserved as read-only evidence. Initialization
-refuses an existing call or iteration ledger. Do not move a stopped run to a
-new directory to bypass a limit.
+It protects required remaining scoring capacity (`4` calls during
+`correction-original` preparation, `2` calls for ordinary rounds or
+`correction-best`). All calls share `calls.jsonl`, authoritative journal
+`reservations`, and `.dispatch-lock`. Use `status RUN_DIR` after interruption
+and `stop RUN_DIR REASON` when ending an incomplete run. `iterations.jsonl` is
+authoritative; `trajectory.json` is a derived view. Never hand-write decisions
+in either file. Existing unmanaged runs are preserved as read-only evidence.
+Initialization refuses an existing call or iteration ledger. Do not move a
+stopped run to a new directory to bypass a limit.
 
 The host still verifies secret inspection, declared guard evidence, original
 source preservation and manifest backing files. The controller cannot prove a
@@ -409,11 +441,12 @@ deadline and cancellation. It invokes no live models. Root integration runs
 establish installed-host acceptance or authorize publishing a release.
 
 A rubric correction recalibrates the original, including any known failed
-baseline guards, before rescoring the retained best. Success remains pending
-until both distinct artifacts have been rescored. If the retained best is the
-original itself, the original pair covers both; do not score identical bytes
-again. A correction preserves stalled-round counts and needs capacity for both
-rescores before it starts.
+baseline guards, before rescoring the retained best. Provisional target
+eligibility stays internal and `best.target_met` remains `false` until both
+distinct artifacts have been rescored cleanly before the deadline. If the
+retained best is the original itself, the original pair covers both; do not
+score identical bytes again. A correction preserves stalled-round counts and
+needs capacity for both rescores before it starts.
 
 If correction stops before both rescores finish, the controller retains the
 previously accepted artifact and its score under the previous rubric. It marks

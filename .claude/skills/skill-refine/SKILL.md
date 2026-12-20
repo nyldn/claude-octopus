@@ -155,8 +155,10 @@ Bind assessment identities to actual dispatch metadata, exactly one canonical
 `scripts/refinement-score.py` on both valid assessments. Distinguish
 intermediate acceptance from final target attainment: an intermediate round is
 accepted when all guards pass, no already-passing criterion drops below its
-minimum, blocker count does not increase, and either the conservative score
-improves or an equal score reduces blockers or criterion failures. Final target
+minimum, no judge's blocker count increases (count-based per provider), and
+either the exact conservative score improves or an equal exact score reduces
+total blockers, reduces criterion failures, or achieves strict target
+eligibility. Final target
 success (`target_met: true`) remains strictly gated on `score >= target`, zero
 criterion failures, zero blockers, passing guards, and total-score disagreement
 within `max_disagreement` (optional in `rubric.json`, default 10 points). Verify
