@@ -1630,13 +1630,23 @@ research_verify_synthesis() {
             printf 'false_consensus|%s|independent_groups=%s\n' "$line_no" "${unique_groups:-0}" >> "$findings"
         fi
         if [[ "$invalid" == "false" && ( -n "$numbers" || -n "$quotes" ) ]]; then
+            # Recollection can reuse a source ID while leaving its former body on disk.
+            # Only the current ledger can admit a snapshot for claim checks.
+            local fetched_ids=""
+            while IFS= read -r id; do
+                [[ -n "$id" && -r "$run_dir/snapshots/${id}.body" ]] || continue
+                if [[ $(research_source_field "$sources" "$id" fetch_status) == fetched ]]; then
+                    fetched_ids+="${id}"$'\n'
+                fi
+            done <<< "$ids"
             while IFS= read -r number; do
                 [[ -n "$number" ]] || continue
                 local checked=false matched=false
                 while IFS= read -r id; do
+                    [[ -n "$id" ]] || continue
                     snapshot="$run_dir/snapshots/${id}.body"; [[ -r "$snapshot" ]] || continue
                     checked=true; research_number_in_snapshot "$number" "$snapshot" 2>/dev/null && matched=true
-                done <<< "$ids"
+                done <<< "$fetched_ids"
                 while IFS= read -r local_entry; do
                     [[ -n "$local_entry" ]] || continue
                     evidence_file="${local_entry%|*}"
@@ -1659,13 +1669,14 @@ research_verify_synthesis() {
                     [[ -n "$quote" ]] || continue
                     local checked=false matched=false
                     while IFS= read -r id; do
+                        [[ -n "$id" ]] || continue
                         snapshot="$run_dir/snapshots/${id}.body"; [[ -r "$snapshot" ]] || continue
                         checked=true
                         normalized="$run_dir/.normalized-${id}.$$"
                         research_normalize_snapshot "$snapshot" > "$normalized"
                         grep -Fic -- "$quote" "$normalized" >/dev/null 2>&1 && matched=true
                         rm -f "$normalized"
-                    done <<< "$ids"
+                    done <<< "$fetched_ids"
                     while IFS= read -r local_entry; do
                         [[ -n "$local_entry" ]] || continue
                         evidence_file="${local_entry%|*}"
