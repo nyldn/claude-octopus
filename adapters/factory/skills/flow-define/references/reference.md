@@ -126,7 +126,7 @@ Never fall back to direct analysis if orchestrate.sh execution fails. Report the
 
 ### Problem Definition Format
 
-After successful execution, present problem definition with:
+Use the validated report to present the problem definition. Credit a provider for a perspective only when the run evidence identifies its contribution.
    ```
    # Problem Definition: <task>
 
@@ -147,10 +147,10 @@ After successful execution, present problem definition with:
 
    ## Perspectives
 
-   ### Codex Analysis (Technical)
+   ### Technical Perspective
    [Technical requirements and constraints]
 
-   ### Antigravity Analysis (Business/User)
+   ### User and Business Perspective
    [User needs and business context]
 
    ### Consensus Synthesis
@@ -244,14 +244,14 @@ Claude:
 
 ## Perspectives
 
-### Codex Analysis (Technical)
+### Technical Perspective
 - JWT structure: { userId, role, exp, iat, jti }
 - Database schema for users, refresh_tokens, password_resets
 - API endpoints: POST /register, POST /login, POST /logout, POST /refresh, POST /reset-password
 - Middleware for auth verification
 - Security: HTTPS only, secure cookies, CSRF protection
 
-### Antigravity Analysis (Business/User)
+### User and Business Perspective
 - User journey: Registration -> Email verification -> Login -> Access app
 - Error handling: Clear messages without security leaks
 - Performance: Auth checks < 50ms
