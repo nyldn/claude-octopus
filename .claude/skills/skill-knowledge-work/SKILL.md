@@ -39,7 +39,10 @@ codex_short_description: "Apply research and writing guidance to knowledge tasks
 Verify the installed plugin root, export `OCTO_ROOT`, then run the command for
 the requested action. With no action, run the status command. Base the response
 on the helper's exit status and output. Report a failed write as an error.
-Successful changes are saved in the Octopus user workspace for later workflows.
+The mode is saved in the `knowledge_work_mode` field of `USER_CONFIG_FILE`
+when set, otherwise in `.user-config` in the resolved Octopus workspace.
+Context Detection reads this field through `km status`. Setting `auto`
+returns subsequent workflows to automatic detection.
 
 | Action | Shell command |
 | --- | --- |

@@ -425,6 +425,9 @@ auto auto
 status auto
 MODES
 
+    local workflow_state="$env_dir/workflow-state"
+    mkdir -p "$workflow_state"
+    mode_env+=("OCTOPUS_WORKFLOW_STATE_DIR=$workflow_state")
     local tree heading
     for tree in skills .claude/skills codex-skills portable-skills adapters/factory/skills; do
         recipe=$(awk '/^### Step 1: Check for Explicit Override/ { step = 1 }
@@ -439,12 +442,35 @@ MODES
                 auto) heading='Auto-Detect Mode' ;;
             esac
             printf 'knowledge_work_mode: "%s"\n' "$mode" > "$config"
+            printf '%s\n' '{"interrupted":' > "$workflow_state/state.json"
             if [[ -n "$recipe" ]] &&
                 output=$(cd "$env_dir" && "${mode_env[@]}" bash -c "$recipe" 2>&1) &&
-                [[ "$output" == *"$heading"* ]]; then
+                [[ "$output" == *"$heading"* ]] &&
+                grep -Fxq '{"interrupted":' "$workflow_state/state.json"; then
                 test_pass
             else
-                test_fail "expected $heading from the current workspace configuration"
+                test_fail "expected $heading and unchanged workflow state"
+            fi
+        done
+    done
+
+    local -a status_args
+    local command
+    for command in km knowledge knowledge-mode; do
+        for action in status implicit-status flagged-status; do
+            status_args=("$command")
+            case "$action" in
+                status) status_args+=(status) ;;
+                flagged-status) status_args+=(--verbose --tier standard status) ;;
+            esac
+            test_case "$command $action does not initialize workflow state"
+            printf '%s\n' '{"interrupted":' > "$workflow_state/state.json"
+            if output=$(cd "$env_dir" && "${mode_env[@]}" bash "$PROJECT_ROOT/scripts/orchestrate.sh" "${status_args[@]}" 2>&1) &&
+                [[ "$output" == *"Auto-Detect Mode"* ]] &&
+                grep -Fxq '{"interrupted":' "$workflow_state/state.json"; then
+                test_pass
+            else
+                test_fail "expected read-only mode status from $command"
             fi
         done
     done

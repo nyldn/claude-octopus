@@ -6,9 +6,7 @@
 set -eo pipefail
 _octo_orchestrator_source="${BASH_SOURCE[0]}"
 
-# Detect artifact-only run inspection before any persistent self-healing or
-# workspace probing. This is intentionally a small parser for global options;
-# it never guesses from prompt text.
+# Parse read-only commands before persistent self-healing or workspace probing.
 OCTOPUS_EARLY_ARTIFACT_READ_ONLY=false
 _octo_early_args=("$@")
 _octo_early_index=0
@@ -30,16 +28,6 @@ if [[ "$_octo_early_command" == "council" && "${OCTOPUS_COUNCIL_ACTIVE:-}" == "1
     printf '%s\n' "ERROR: Refusing to start a nested council: this process was spawned by an Octopus council seat dispatch (re-entrancy guard OCTOPUS_COUNCIL_ACTIVE=1). A council seat must review the task and emit a single VERDICT line directly." >&2
     exit 2
 fi
-case "$_octo_early_command" in
-    guide|doctor|capabilities|cache-check|check-cache|security-audit|repair|handoff|profile|install-state|agent-summary|summary|cost|usage|cost-json|cost-csv)
-        OCTOPUS_EARLY_ARTIFACT_READ_ONLY=true
-        ;;
-    explain|status)
-        [[ "${_octo_early_args[$((_octo_early_index + 1))]:-}" == "--run" ]] && \
-            OCTOPUS_EARLY_ARTIFACT_READ_ONLY=true
-        ;;
-esac
-
 # Resolve the physical path (pwd -P) so SCRIPT_DIR points at the real install
 # directory even when the script is invoked through the ~/.claude-octopus/plugin
 # convenience symlink. Without -P, PLUGIN_DIR would equal the symlink itself,
@@ -47,6 +35,21 @@ esac
 # at itself (ELOOP). See #371.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 PLUGIN_DIR="$(dirname "$SCRIPT_DIR")"
+source "${SCRIPT_DIR}/lib/config-display.sh" 2>/dev/null || true
+case "$_octo_early_command" in
+    guide|doctor|capabilities|cache-check|check-cache|security-audit|repair|handoff|profile|install-state|agent-summary|summary|cost|usage|cost-json|cost-csv)
+        OCTOPUS_EARLY_ARTIFACT_READ_ONLY=true
+        ;;
+    knowledge|knowledge-mode|km)
+        if knowledge_mode_status_requested "${_octo_early_args[@]:$((_octo_early_index + 1))}" 2>/dev/null; then
+            OCTOPUS_EARLY_ARTIFACT_READ_ONLY=true
+        fi ;;
+    explain|status)
+        [[ "${_octo_early_args[$((_octo_early_index + 1))]:-}" == "--run" ]] && \
+            OCTOPUS_EARLY_ARTIFACT_READ_ONLY=true
+        ;;
+esac
+
 source "${SCRIPT_DIR}/lib/plugin-root.sh" 2>/dev/null || true
 if declare -f octo_require_supported_workflow_host >/dev/null 2>&1; then
     octo_require_supported_workflow_host "$_octo_early_command" "${_octo_early_args[$((_octo_early_index + 1))]:-}" || exit $?
@@ -288,7 +291,6 @@ source "${SCRIPT_DIR}/lib/cost.sh" 2>/dev/null || true
 # Usage help & shell completion functions (v9.7.x extraction)
 source "${SCRIPT_DIR}/lib/usage-help.sh" 2>/dev/null || true
 source "${SCRIPT_DIR}/lib/smoke.sh" 2>/dev/null || true
-source "${SCRIPT_DIR}/lib/config-display.sh" 2>/dev/null || true
 source "${SCRIPT_DIR}/lib/yaml-workflow.sh" 2>/dev/null || true
 _octo_env_max_parallel="${MAX_PARALLEL:-${OCTOPUS_MAX_PARALLEL:-}}"
 source "${SCRIPT_DIR}/lib/quality.sh" 2>/dev/null || true

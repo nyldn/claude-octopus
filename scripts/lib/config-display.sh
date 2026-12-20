@@ -150,6 +150,22 @@ show_config_summary() {
     echo ""
 }
 
+# Classify the mode action before bootstrap. Skip the leading options that
+# the orchestrator's late parser consumes before dispatch.
+knowledge_mode_status_requested() {
+    while :; do
+        case "${1:-status}" in
+            status) return 0 ;;
+            -n|--dry-run|--debug|-v|--verbose|-Q|--quick|-P|--premium|--cost-first|--quality-first|--openrouter-nitro|--openrouter-floor|--intensity=*|--breadth=*|--research-run=*|--resume-research=*)
+                shift ;;
+            --tier|--provider|--intensity|--breadth|--research-run|--resume-research)
+                [[ -n "${2:-}" ]] || return 1
+                shift 2 ;;
+            *) return 1 ;;
+        esac
+    done
+}
+
 toggle_knowledge_work_mode() {
     local action="${1:-status}"
 
