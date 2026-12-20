@@ -200,33 +200,39 @@ if ! key_findings=$(LC_ALL=C awk '
         }
         return d
     }
-    function is_para_list_break(s,    m) {
+    function is_para_list_break(s,    m, mlen) {
         if (is_thematic_break(s)) return 0
         m = s; sub(/^ +/, "", m)
-        return (m ~ /^([-*+]|1[.)]) [[:blank:]]*[^[:blank:]]/)
+        if (m ~ /^[-*+] [[:blank:]]*[^[:blank:]]/) return 1
+        if (m ~ /^0*1[.)] [[:blank:]]*[^[:blank:]]/) {
+            mlen = 1
+            while (substr(m, mlen, 1) ~ /[0-9]/) mlen++
+            return (mlen - 1 <= 9)
+        }
+        return 0
     }
-    function scan_para_ticks(sr, max_ind, key,    rr, ln, sln, base_ind, prev_bq, ln_bq, trim, n, i, w, p, mlen, stop_r) {
+    function is_para_break_line(sln, base_ind, pbq,    ln_bq, trim) {
+        if (sln ~ /^[[:blank:]]*$/) return 1
+        ln_bq = bq_prefix(sln, base_ind)
+        if (ln_bq > pbq) return 1
+        if (bq_rest ~ /^[[:blank:]]*$/) return 1
+        if (lead_cols(bq_rest) <= 3) {
+            trim = bq_rest; sub(/^ +/, "", trim)
+            if (trim ~ /^(#|##|###|####|#####|######)([[:blank:]]|$)/) return 1
+            if (trim ~ /^<!--/) return 1
+            if (is_thematic_break(bq_rest)) return 1
+            if (is_fence_open(bq_rest, 3)) return 1
+            if (is_para_list_break(bq_rest)) return 1
+        }
+        return 0
+    }
+    function scan_para_ticks(sr, max_ind, pbq, key,    rr, ln, sln, base_ind, n, i, w, p, mlen, stop_r) {
         base_ind = max_ind - 3
-        prev_bq = sr_bq_depth(slines[sr])
         stop_r = total + 1
         for (rr = sr; rr <= total; rr++) {
             ln = lines[rr]
             sln = slines[rr]
-            if (rr > sr) {
-                if (sln ~ /^[[:blank:]]*$/) { stop_r = rr; break }
-                ln_bq = bq_prefix(sln, base_ind)
-                if (ln_bq > prev_bq) { stop_r = rr; break }
-                prev_bq = ln_bq
-                if (bq_rest ~ /^[[:blank:]]*$/) { stop_r = rr; break }
-                if (lead_cols(bq_rest) <= 3) {
-                    trim = bq_rest; sub(/^ +/, "", trim)
-                    if (trim ~ /^(#|##|###|####|#####|######)([[:blank:]]|$)/) { stop_r = rr; break }
-                    if (trim ~ /^<!--/) { stop_r = rr; break }
-                    if (is_thematic_break(bq_rest)) { stop_r = rr; break }
-                    if (is_fence_open(bq_rest, 3)) { stop_r = rr; break }
-                    if (is_para_list_break(bq_rest)) { stop_r = rr; break }
-                }
-            }
+            if (rr > sr && is_para_break_line(sln, base_ind, pbq)) { stop_r = rr; break }
             if (index(ln, "`") == 0) continue
             n = length(ln)
             i = 1
@@ -249,7 +255,7 @@ if ! key_findings=$(LC_ALL=C awk '
     }
     function has_closing_ticks(r, sp, k, max_ind,    key) {
         key = para_id ":" max_ind
-        if (!(key in tick_stop) || r >= tick_stop[key]) scan_para_ticks(r, max_ind, key)
+        if (!(key in tick_stop) || r >= tick_stop[key]) scan_para_ticks(r, max_ind, para_bq, key)
         if (!((key, k) in last_tick_r)) return 0
         return (last_tick_r[key, k] > r || (last_tick_r[key, k] == r && last_tick_p[key, k] >= sp))
     }
@@ -375,9 +381,11 @@ if ! key_findings=$(LC_ALL=C awk '
                 continue
             }
             ind = lead_cols(sline)
+            para_reset = 0
             if (!in_comment && code_ticks == 0) {
                 while (list_depth > 0 && ind < list_cols[list_depth]) list_depth--
                 base_col = (list_depth > 0 ? list_cols[list_depth] : 0)
+                prev_base_col = base_col
                 if (!in_para && ind >= base_col + 4) {
                     in_indented = 1
                     indent_min = base_col + 4
@@ -432,6 +440,14 @@ if ! key_findings=$(LC_ALL=C awk '
                     base_col = ltot
                     lcur = substr(lcur, lcol + 1)
                 }
+                if (!in_para) {
+                    para_bq = sr_bq_depth(sline)
+                } else if (is_para_break_line(sline, prev_base_col, para_bq)) {
+                    para_id++
+                    para_bq = sr_bq_depth(sline)
+                }
+                if (bq_prefix(lcur, 0) > 0 && bq_rest ~ /^[[:blank:]]*$/) para_reset = 1
+                else if (lead_cols(bq_rest) <= 3 && is_thematic_break(bq_rest)) para_reset = 1
             } else {
                 base_col = (list_depth > 0 ? list_cols[list_depth] : 0)
             }
@@ -467,7 +483,12 @@ if ! key_findings=$(LC_ALL=C awk '
                 list_depth = 0
                 continue
             }
-            in_para = 1
+            if (para_reset) {
+                in_para = 0
+                para_id++
+            } else {
+                in_para = 1
+            }
             pending_heading = ""
             save(line)
         }

@@ -1102,12 +1102,27 @@ cases = [
         "> A stray ` Real recommendation",
     ),
     (
+        "leading_zero_ordered_list_interrupts_blockquote_code_span",
+        "## Key Takeaways\n> A stray `\n> 01. <!-- hidden `\n>     secret -->\nReal recommendation\n",
+        "> A stray ` Real recommendation",
+    ),
+    (
+        "ten_digit_leading_zero_marker_does_not_interrupt_code_span",
+        "## Executive Summary\nSummary fallback\n## Themes\n> `example\n> 0000000001. <!-- marker\n> end`\n## Key Takeaways\nReal takeaway\n",
+        "Real takeaway",
+    ),
+    (
+        "lazy_blockquote_continuation_preserves_multiline_code_span",
+        "## Executive Summary\nSummary fallback\n## Themes\n> `example\nlazy <!-- marker\n> end`\n## Key Takeaways\nReal takeaway\n",
+        "Real takeaway",
+    ),
+    (
         "blank_blockquote_line_stops_multiline_code_span",
         "## Executive Summary\nSummary fallback\n## Themes\n> A stray `\n>\n> note <!-- `\n## Key Takeaways\nFake inside comment\n-->\n## Key Takeaways\nReal takeaway\n",
         "Real takeaway",
     ),
     (
-        "decreasing_blockquote_depth_tick_cache_linear_time",
+        "decreasing_blockquote_depths_preserve_findings",
         "## Themes\n" + "".join(("> " * (200 - i)) + "`x\n" for i in range(200)) + "## Key Takeaways\nReal takeaway\n",
         "Real takeaway",
     ),
