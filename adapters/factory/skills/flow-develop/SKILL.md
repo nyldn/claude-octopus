@@ -409,7 +409,7 @@ Read the synthesis file and present:
 
 ## Loop Self-Regulation
 
-When implementation enters iterative fix/retry rounds, source `scripts/lib/loop-regulation.sh` (configured via `~/.claude-octopus/loop-config.conf`, template in `config/loop-config.conf.example`) to track sliding-window oscillation cycles (`A->B->A->B`, `A->B->C->A->B->C`) and WTF-likelihood scores (+15% revert, +20% unrelated file, >20% threshold). Strike 1 triggers `diagnostic_retry` with score and pattern context; Strike 2 or hard cap (50 iterations) halts with a structured report.
+When implementation enters iterative fix/retry rounds, source `"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-$HOME/.claude-octopus/plugin}}/scripts/lib/loop-regulation.sh"` (configured via `~/.claude-octopus/loop-config.conf`, template in `"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-$HOME/.claude-octopus/plugin}}/config/loop-config.conf.example"`) to track sliding-window oscillation cycles (`A->B->A->B`, `A->B->C->A->B->C`) and cumulative WTF-likelihood scores (per-iteration `reverts`, `unrelated_files`, wide-fix flags, and `fix_count` accumulate across iterations in the state file: +15% revert, +20% unrelated file, >20% threshold). Strike 1 triggers `diagnostic_retry` with score and pattern context (clean recovery resets strikes); Strike 2 or hard cap (50 iterations) halts with a structured report.
 
 ## Reference & Templates
 

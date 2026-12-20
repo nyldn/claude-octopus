@@ -412,22 +412,22 @@ If the strategy-rotation hook fires, immediately change approach. Do not retry t
 
 ## Self-Regulation (MANDATORY)
 
-Every iterative loop MUST track a **Self-Regulation Score** and sliding-window state via `scripts/lib/loop-regulation.sh` (`octo_loop_reg_init`, `octo_loop_reg_record`, `octo_loop_reg_score`, `octo_loop_reg_evaluate`). This prevents runaway loops where the agent keeps "fixing" things without real progress.
+Every iterative loop MUST track a **Self-Regulation Score** and sliding-window state by sourcing `"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-$HOME/.claude-octopus/plugin}}/scripts/lib/loop-regulation.sh"` (`octo_loop_reg_init`, `octo_loop_reg_record`, `octo_loop_reg_score`, `octo_loop_reg_evaluate`). This prevents runaway loops where the agent keeps "fixing" things without real progress.
 
 ### Sliding-Window Stuck Detection
 
-Maintain a sliding window of the **last 10 iterations** (configurable via `WINDOW_SIZE` in `~/.claude-octopus/loop-config.conf`). After each iteration, record modified files, error signature, and metric value with `octo_loop_reg_record` to check for:
+Maintain a sliding window of the **last 10 iterations** (configurable via `WINDOW_SIZE` in `~/.claude-octopus/loop-config.conf`). After each iteration, record modified files, error signature, and metric value with `octo_loop_reg_record` to check for (only when the latest iteration participates):
 
-- **Single-state repetition:** Same normalized state fingerprint occurring 2+ times consecutively or 3+ times in the window → **STUCK**
+- **Single-state repetition:** Latest normalized state fingerprint occurring 2+ times consecutively or 3+ times in the window → **STUCK**
 - **Multi-step cycle detection:** Oscillation cycles such as `A→B→A→B` (period-2) or `A→B→C→A→B→C` (period-3) at the tail of the window → **CYCLE DETECTED**
 
 **2-strike decision engine (`octo_loop_reg_evaluate`):**
-- **On first detection (Strike 1 -> `diagnostic_retry`):** Announce the detected pattern and WTF score breakdown. Attempt ONE diagnostic retry with an explicit change of strategy.
-- **On second detection (Strike 2 -> `halt`):** **HALT immediately** with a structured diagnostic report (iteration, hard cap, strikes, score breakdown, detected pattern, recent window summary) and ask the user whether to switch approaches or stop.
+- **On first detection (Strike 1 -> `diagnostic_retry`):** Announce the detected pattern and WTF score breakdown. Attempt ONE diagnostic retry with an explicit change of strategy. If the next iteration evaluates cleanly (`decision=continue`), strikes reset to `0`.
+- **On second detection (Strike 2 -> `halt`):** **HALT immediately** with a structured diagnostic report (iteration, hard cap, strikes, score breakdown, detected pattern, recent window summary) and ask the user whether to switch approaches or stop. Re-evaluating without a new record is idempotent and returns the cached decision without incrementing strikes.
 
 ### WTF-Likelihood Score
 
-Compute the cumulative WTF score via `octo_loop_reg_score` using defaults (or overrides from `~/.claude-octopus/loop-config.conf`, copied from `config/loop-config.conf.example`):
+Compute the cumulative WTF score via `octo_loop_reg_record` + `octo_loop_reg_evaluate` (or `octo_loop_reg_score`) using defaults or overrides from `~/.claude-octopus/loop-config.conf` (copied from `"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-$HOME/.claude-octopus/plugin}}/config/loop-config.conf.example"`). Per-iteration `reverts`, `unrelated_files`, wide-fix flags, and `fix_count` passed to `octo_loop_reg_record` accumulate across iterations in the state file independently of the sliding window:
 
 | Event | Config Key | Default Impact |
 |-------|------------|----------------|
@@ -439,11 +439,11 @@ Compute the cumulative WTF score via `octo_loop_reg_score` using defaults (or ov
 
 **If WTF score exceeds 20% (`WTF_THRESHOLD=20`):** Trigger the 2-strike decision engine (Strike 1: `diagnostic_retry`; Strike 2: **STOP/HALT** immediately with score breakdown, work completed, and next-step options).
 
-**Hard cap (`HARD_CAP=50`):** 50 iterations regardless of score or progress — halts immediately (`reason=hard_cap`).
+**Hard cap (`HARD_CAP=50`):** 50 iterations (capped against the larger of `record_count` and caller-passed `iteration`) regardless of score or progress — halts immediately (`reason=hard_cap`).
 
 ### Configurable Weights
 
-`scripts/lib/loop-regulation.sh` safely parses numeric `key=value` pairs from `~/.claude-octopus/loop-config.conf` (never sourcing or executing the file) and falls back to defaults if the file does not exist. Copy `config/loop-config.conf.example` to customize:
+`"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-$HOME/.claude-octopus/plugin}}/scripts/lib/loop-regulation.sh"` safely parses numeric `key=value` pairs (bounded `<= 10000`) from `~/.claude-octopus/loop-config.conf` (never sourcing or executing the file) and falls back to defaults if the file does not exist. Copy `"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-$HOME/.claude-octopus/plugin}}/config/loop-config.conf.example"` to customize:
 
 ```conf
 WINDOW_SIZE=10
@@ -460,7 +460,7 @@ WEIGHT_ALL_LOW_SEVERITY=10
 
 ### How to Track
 
-After each iteration, record state with `octo_loop_reg_record` and evaluate with `octo_loop_reg_evaluate` (pass `--json` for machine-readable output). Report both the iteration count AND the visible self-regulation score and reasoning in each iteration summary:
+After each iteration, record per-iteration deltas (`reverts`, `unrelated_files`, `fix_count`, and current `all_low_sev`, which accumulate across iterations in the state file) with `octo_loop_reg_record` and evaluate with `octo_loop_reg_evaluate` (pass `--json` for machine-readable output). Report both the iteration count AND the visible self-regulation score and reasoning in each iteration summary:
 
 ```
 Iteration 5/20 | Self-regulation: 15% (reverts:+15) | decision=continue

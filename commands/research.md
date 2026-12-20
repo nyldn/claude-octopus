@@ -136,7 +136,7 @@ All `/octo:research` output MUST follow this canonical 5-section structure in ex
 ### Section Requirements
 
 1. **`## Executive Summary`** — Concise synthesis of headline findings directly answering the research prompt, paired with an explicit confidence level (`High`, `Medium`, or `Low`) grounded in evidence quality.
-2. **`## Themes`** — Group **Key Themes** (typically 3-5 themed clusters) with supporting evidence, cross-provider consensus markers, and preserved dissent markers when providers disagree.
+2. **`## Themes`** — Group **Key Themes** (typically 3-5 themed clusters) with supporting evidence, cross-provider consensus markers, and preserved dissent markers when providers disagree. Render alternate views (such as comparison matrices, priority tables, or deep-dive tables) as `###` subsections inside `## Themes` rather than replacing the canonical 5 top-level sections.
 3. **`## Key Takeaways`** — Actionable, prioritized conclusions tied directly to the themes above so readers can act without re-deriving decisions.
 4. **`## Sources`** — Numbered **Sources & Attribution** list recording each source's URL or local path, publication/access context, and provider attribution (`[Source 1]`, `[Source 2]`, ...).
 5. **`## Methodology`** — Providers queried, search and synthesis approach, explicit scope bounds, and known blind spots, gaps, or limitations.

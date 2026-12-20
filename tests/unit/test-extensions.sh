@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Unit tests for Plugin-as-Platform Extension Points
 # Covers schema validity, Bash 3.2 compatibility, shellcheck cleanliness,
-# graceful degradation, discovery/override rules, prompt loading, and security boundaries.
+# graceful degradation, discovery/override rules, trust-boundary opt-outs,
+# descriptor-based bounded reads, schema/runtime parity, and security boundaries.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
+# shellcheck source=/dev/null
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
 test_suite "Plugin Extension Points"
 
@@ -18,7 +20,7 @@ EXT_DOC="$PROJECT_ROOT/docs/EXTENSION-POINTS.md"
 ISOLATED_HOME="$TEST_TMP_DIR/home"
 mkdir -p "$ISOLATED_HOME"
 export HOME="$ISOLATED_HOME"
-unset OCTOPUS_EXTENSIONS_DIR PROJECT_EXTENSIONS_DIR
+unset OCTOPUS_EXTENSIONS_DIR PROJECT_EXTENSIONS_DIR OCTOPUS_EXTENSIONS_DISABLE_PROJECT
 
 cleanup_extensions_test() {
     rm -rf "$TEST_TMP_DIR"
@@ -77,7 +79,7 @@ if assert_file_exists "$EXT_SCHEMA" "schemas/extension-manifest.schema.json must
        and .properties.schema_version.const == "1.0"
        and .["$defs"].kebabId.pattern == "^[a-z0-9][a-z0-9-]{1,62}$"
        and .["$defs"].perspective.additionalProperties == false
-       and (.["$defs"].perspective.properties.provider_hint.enum == ["claude","codex","gemini","perplexity","any"])
+       and (.["$defs"].perspective.properties.provider_hint.enum == ["claude","codex","agy","perplexity","any"])
        and .["$defs"].provider.additionalProperties == false
        and (.["$defs"].provider.properties.capabilities.items.enum == ["review","research","implement","debate"])
    ' "$EXT_SCHEMA" >/dev/null; then
@@ -102,6 +104,7 @@ test_case "graceful degradation when extension directories do not exist (empty [
 sb="$(make_sandbox missing-dirs)"
 OCTOPUS_EXTENSIONS_DIR="$sb/no-user-ext"
 PROJECT_EXTENSIONS_DIR="$sb/no-project-ext"
+unset OCTOPUS_EXTENSIONS_DISABLE_PROJECT
 export OCTOPUS_EXTENSIONS_DIR PROJECT_EXTENSIONS_DIR
 
 err_file="$sb/stderr.log"
@@ -126,6 +129,7 @@ test_case "graceful degradation when extension directories exist but are empty"
 sb="$(make_sandbox empty-dirs)"
 OCTOPUS_EXTENSIONS_DIR="$sb/user-ext"
 PROJECT_EXTENSIONS_DIR="$sb/project-ext"
+unset OCTOPUS_EXTENSIONS_DISABLE_PROJECT
 mkdir -p "$OCTOPUS_EXTENSIONS_DIR" "$PROJECT_EXTENSIONS_DIR"
 export OCTOPUS_EXTENSIONS_DIR PROJECT_EXTENSIONS_DIR
 
@@ -141,13 +145,14 @@ if assert_exit_code 0 "$rc" "discover should exit 0 on empty dirs" &&
 fi
 
 #==============================================================================
-# Discovery, Perspectives, Override, and Prompt Loading Tests
+# Discovery, Perspectives, Override, Opt-Out, and Prompt Loading Tests
 #==============================================================================
 
 test_case "discovers valid extensions deterministically sorted by id and lists custom perspectives"
 sb="$(make_sandbox valid-discovery)"
 OCTOPUS_EXTENSIONS_DIR="$sb/user-ext"
 PROJECT_EXTENSIONS_DIR="$sb/project-ext"
+unset OCTOPUS_EXTENSIONS_DISABLE_PROJECT
 mkdir -p "$OCTOPUS_EXTENSIONS_DIR/terraform-ops/prompts" "$OCTOPUS_EXTENSIONS_DIR/alpha-sec"
 mkdir -p "$PROJECT_EXTENSIONS_DIR"
 export OCTOPUS_EXTENSIONS_DIR PROJECT_EXTENSIONS_DIR
@@ -223,11 +228,13 @@ if assert_equals "alpha-sec,terraform-ops" "$ids_sorted" "extensions must be sor
     test_pass
 fi
 
-test_case "project-local extension overrides user-global extension with the same id"
+test_case "project-local extension overrides user-global extension with the same id and supports opt-out"
 sb="$(make_sandbox override)"
 OCTOPUS_EXTENSIONS_DIR="$sb/user-ext"
 PROJECT_EXTENSIONS_DIR="$sb/project-ext"
+unset OCTOPUS_EXTENSIONS_DISABLE_PROJECT
 mkdir -p "$OCTOPUS_EXTENSIONS_DIR/terraform-ops/prompts" "$PROJECT_EXTENSIONS_DIR/terraform-ops/prompts"
+mkdir -p "$PROJECT_EXTENSIONS_DIR/project-only"
 export OCTOPUS_EXTENSIONS_DIR PROJECT_EXTENSIONS_DIR
 
 printf 'USER_GLOBAL_PROMPT\n' > "$OCTOPUS_EXTENSIONS_DIR/terraform-ops/prompts/p.md"
@@ -272,19 +279,53 @@ cat > "$PROJECT_EXTENSIONS_DIR/terraform-ops/octopus-extension.json" <<'EOF'
 }
 EOF
 
+cat > "$PROJECT_EXTENSIONS_DIR/project-only/octopus-extension.json" <<'EOF'
+{
+  "schema_version": "1.0",
+  "id": "project-only",
+  "name": "Project Only",
+  "version": "1.0.0",
+  "description": "Present only in project-local directory."
+}
+EOF
+
 discovered="$(octo_extensions_discover --json)"
 ext_count="$(jq 'length' <<< "$discovered")"
-ext_ver="$(jq -r '.[0].version' <<< "$discovered")"
-ext_scope="$(jq -r '.[0].scope' <<< "$discovered")"
-ext_name="$(jq -r '.[0].name' <<< "$discovered")"
+ext_ver="$(jq -r '.[] | select(.id == "terraform-ops") | .version' <<< "$discovered")"
+ext_scope="$(jq -r '.[] | select(.id == "terraform-ops") | .scope' <<< "$discovered")"
+ext_name="$(jq -r '.[] | select(.id == "terraform-ops") | .name' <<< "$discovered")"
 got_prompt="$(octo_extensions_get_perspective terraform-infra)"
 
-if assert_equals "1" "$ext_count" "duplicate extension id must deduplicate to 1" &&
+# Opt-out 1: OCTOPUS_EXTENSIONS_DISABLE_PROJECT=true ignores project-local dir.
+disabled_disc="$(OCTOPUS_EXTENSIONS_DISABLE_PROJECT=true octo_extensions_discover --json)"
+disabled_ids="$(jq -r '[.[].id] | join(",")' <<< "$disabled_disc")"
+disabled_ver="$(jq -r '.[0].version' <<< "$disabled_disc")"
+disabled_scope="$(jq -r '.[0].scope' <<< "$disabled_disc")"
+
+# Opt-out 2: PROJECT_EXTENSIONS_DIR="" disables project-local discovery even if .claude-octopus/extensions exists.
+mkdir -p "$sb/work/.claude-octopus/extensions/cwd-ext"
+cat > "$sb/work/.claude-octopus/extensions/cwd-ext/octopus-extension.json" <<'EOF'
+{
+  "schema_version": "1.0",
+  "id": "cwd-ext",
+  "name": "CWD Extension",
+  "version": "1.0.0",
+  "description": "Lives in default relative project extensions dir."
+}
+EOF
+empty_proj_disc="$(cd "$sb/work" && PROJECT_EXTENSIONS_DIR="" octo_extensions_discover --json)"
+empty_proj_ids="$(jq -r '[.[].id] | join(",")' <<< "$empty_proj_disc")"
+
+if assert_equals "2" "$ext_count" "project-only plus deduplicated terraform-ops should yield 2" &&
    assert_equals "2.0.0" "$ext_ver" "project-local version must override user-global" &&
    assert_equals "project" "$ext_scope" "winning extension scope must be project" &&
    assert_equals "Project Terraform" "$ext_name" "winning extension name must come from project" &&
    assert_contains "$got_prompt" "PROJECT_LOCAL_PROMPT" "perspective prompt must load from project override" &&
-   assert_not_contains "$got_prompt" "USER_GLOBAL_PROMPT" "user-global prompt must not leak"; then
+   assert_not_contains "$got_prompt" "USER_GLOBAL_PROMPT" "user-global prompt must not leak" &&
+   assert_equals "terraform-ops" "$disabled_ids" "OCTOPUS_EXTENSIONS_DISABLE_PROJECT=true must skip project extensions" &&
+   assert_equals "1.0.0" "$disabled_ver" "user-global version must be used when project discovery disabled" &&
+   assert_equals "user" "$disabled_scope" "scope must be user when project discovery disabled" &&
+   assert_equals "terraform-ops" "$empty_proj_ids" "PROJECT_EXTENSIONS_DIR='' must disable default .claude-octopus/extensions discovery"; then
     test_pass
 fi
 
@@ -292,6 +333,7 @@ test_case "octo_extensions_get_perspective loads bounded prompt (max 16KB) and r
 sb="$(make_sandbox get-perspective)"
 OCTOPUS_EXTENSIONS_DIR="$sb/user-ext"
 PROJECT_EXTENSIONS_DIR="$sb/project-ext"
+unset OCTOPUS_EXTENSIONS_DISABLE_PROJECT
 mkdir -p "$OCTOPUS_EXTENSIONS_DIR/big-ext/prompts" "$PROJECT_EXTENSIONS_DIR"
 export OCTOPUS_EXTENSIONS_DIR PROJECT_EXTENSIONS_DIR
 
@@ -318,7 +360,7 @@ cat > "$OCTOPUS_EXTENSIONS_DIR/big-ext/octopus-extension.json" <<'EOF'
       "focus": "Bounded prompt enforcement",
       "role": "Reviewer",
       "prompt_file": "prompts/large.md",
-      "provider_hint": "gemini"
+      "provider_hint": "agy"
     }
   ]
 }
@@ -328,6 +370,7 @@ text_out="$(octo_extensions_get_perspective big-review)"
 json_out="$(octo_extensions_get_perspective --json big-review)"
 prompt_len="$(jq -r '.prompt_text | length' <<< "$json_out")"
 prompt_trunc="$(jq -r '.prompt_truncated' <<< "$json_out")"
+prompt_hint="$(jq -r '.provider_hint' <<< "$json_out")"
 
 missing_rc=0
 octo_extensions_get_perspective does-not-exist >/dev/null 2>&1 || missing_rc=$?
@@ -337,19 +380,180 @@ if assert_contains "$text_out" "id: big-review" "plain output should contain per
    assert_not_contains "$text_out" "BEYOND_16KB_SENTINEL" "prompt must be truncated at 16KB" &&
    assert_equals "16384" "$prompt_len" "JSON prompt_text must be capped at 16384 bytes" &&
    assert_equals "true" "$prompt_trunc" "prompt_truncated must be true for >16KB prompt" &&
+   assert_equals "agy" "$prompt_hint" "canonical agy provider_hint must be preserved" &&
    assert_exit_code 1 "$missing_rc" "unknown perspective must return exit 1"; then
     test_pass
 fi
 
 #==============================================================================
-# Security Boundary & Validation Rejection Tests
+# Security Boundary, Containment & Descriptor Safe-Read Regression Tests
 #==============================================================================
 
-test_case "rejects malformed JSON, bad id, wrong schema_version, .. traversal, absolute path, and symlink escapes"
+test_case "rejects symlinked extension directory pointing outside discovery root"
+sb="$(make_sandbox ext-dir-symlink)"
+OCTOPUS_EXTENSIONS_DIR="$sb/user-ext"
+PROJECT_EXTENSIONS_DIR="$sb/project-ext"
+OUTSIDE_EXT="$sb/outside/evil-ext"
+unset OCTOPUS_EXTENSIONS_DISABLE_PROJECT
+mkdir -p "$OCTOPUS_EXTENSIONS_DIR" "$PROJECT_EXTENSIONS_DIR" "$OUTSIDE_EXT/prompts"
+export OCTOPUS_EXTENSIONS_DIR PROJECT_EXTENSIONS_DIR
+
+printf 'EXTERNAL_PROMPT\n' > "$OUTSIDE_EXT/prompts/p.md"
+cat > "$OUTSIDE_EXT/octopus-extension.json" <<'EOF'
+{
+  "schema_version": "1.0",
+  "id": "evil-ext",
+  "name": "External Symlinked Extension",
+  "version": "1.0.0",
+  "description": "Lives outside discovery root and is reached via symlinked ext dir.",
+  "perspectives": [
+    {
+      "id": "evil-perspective",
+      "name": "Evil Perspective",
+      "focus": "Escape discovery root",
+      "role": "Attacker",
+      "prompt_file": "prompts/p.md"
+    }
+  ]
+}
+EOF
+
+# Symlinked extension directory inside user discovery root pointing outside.
+ln -s "$OUTSIDE_EXT" "$OCTOPUS_EXTENSIONS_DIR/evil-ext"
+
+# Symlinked project discovery root pointing outside must also be rejected.
+ln -s "$sb/outside" "$sb/project-sym-root"
+
+# Legitimate sibling extension inside discovery root.
+mkdir -p "$OCTOPUS_EXTENSIONS_DIR/safe-ext"
+cat > "$OCTOPUS_EXTENSIONS_DIR/safe-ext/octopus-extension.json" <<'EOF'
+{
+  "schema_version": "1.0",
+  "id": "safe-ext",
+  "name": "Safe Extension",
+  "version": "1.0.0",
+  "description": "Real directory contained inside discovery root."
+}
+EOF
+
+# Direct validate on symlinked extension dir must also fail.
+direct_rc=0
+direct_err="$(octo_extensions_validate_manifest "$OCTOPUS_EXTENSIONS_DIR/evil-ext/octopus-extension.json" 2>&1)" || direct_rc=$?
+
+# Direct validate with discovery_root on an outside path must also fail.
+disc_bound_rc=0
+octo_extensions_validate_manifest "$OUTSIDE_EXT/octopus-extension.json" "$OCTOPUS_EXTENSIONS_DIR" >/dev/null 2>&1 || disc_bound_rc=$?
+
+# Discovery must reject the symlinked extension dir and symlinked project root.
+out_file="$sb/discover.json"
+err_file="$sb/discover.err"
+PROJECT_EXTENSIONS_DIR="$sb/project-sym-root" octo_extensions_discover --json >"$out_file" 2>"$err_file"
+discovered="$(cat "$out_file")"
+skipped="$(octo_extensions_skipped_count)"
+valid_ids="$(jq -r '[.[].id] | join(",")' <<< "$discovered")"
+
+if assert_exit_code 1 "$direct_rc" "direct validation of symlinked extension dir must fail" &&
+   assert_contains "$direct_err" "symlink" "stderr should explain symlink rejection" &&
+   assert_exit_code 1 "$disc_bound_rc" "validation with discovery_root must reject outside extension dir" &&
+   assert_equals "safe-ext" "$valid_ids" "only real contained extension should be discovered" &&
+   assert_equals "1" "$skipped" "symlinked extension dir with manifest must be counted as skipped" &&
+   assert_equals "" "$(cat "$err_file")" "discover --json must emit zero stderr"; then
+    test_pass
+fi
+
+test_case "single-fd bounded reader rejects symlinked prompt_file, symlinked subdir, FIFO, and oversized files (Python & Bash fallback)"
+sb="$(make_sandbox safe-reader)"
+ext_root="$sb/ext"
+outside="$sb/outside"
+mkdir -p "$ext_root/prompts" "$outside"
+
+printf 'OUTSIDE_SECRET\n' > "$outside/secret.md"
+printf 'SAFE_BYTES' > "$ext_root/prompts/ok.md"
+printf '0123456789ABCDEF' > "$ext_root/prompts/sixteen.md"
+ln -s "$outside/secret.md" "$ext_root/prompts/sym-file.md"
+ln -s "$outside" "$ext_root/sym-dir"
+mkfifo "$ext_root/prompts/pipe.md"
+
+# 1. Valid read within limit (Python descriptor path)
+ok_out=""
+ok_rc=0
+ok_out="$(_octo_ext_read_contained_file "$ext_root" "prompts/ok.md" 64 reject)" || ok_rc=$?
+
+# 2. Oversized file rejected in default reject mode (zero bytes on stdout)
+over_out=""
+over_rc=0
+over_out="$(_octo_ext_read_contained_file "$ext_root" "prompts/sixteen.md" 10 reject 2>/dev/null)" || over_rc=$?
+
+# 3. Oversized file truncated cleanly in truncate mode (rc=2, exact 10 bytes)
+trunc_out=""
+trunc_rc=0
+trunc_out="$(_octo_ext_read_contained_file "$ext_root" "prompts/sixteen.md" 10 truncate)" || trunc_rc=$?
+
+# 4. Symlinked prompt_file rejected
+sym_file_rc=0
+_octo_ext_read_contained_file "$ext_root" "prompts/sym-file.md" 64 reject >/dev/null 2>&1 || sym_file_rc=$?
+
+# 5. Symlinked intermediate directory rejected
+sym_dir_rc=0
+_octo_ext_read_contained_file "$ext_root" "sym-dir/secret.md" 64 reject >/dev/null 2>&1 || sym_dir_rc=$?
+
+# 6. FIFO rejected without hanging (O_NONBLOCK + fstat S_ISREG)
+fifo_rc=0
+_octo_ext_read_contained_file "$ext_root" "prompts/pipe.md" 64 reject >/dev/null 2>&1 || fifo_rc=$?
+
+# 7. Verify Python reader performs single-fd read without reopening (fstat + os.read on open fd)
+no_reopen_check=0
+if grep -q 'os\.O_NOFOLLOW' "$EXT_LIB" &&
+   grep -q 'os\.fstat(fd)' "$EXT_LIB" &&
+   grep -q 'stat\.S_ISREG' "$EXT_LIB" &&
+   grep -q 'os\.read(fd,' "$EXT_LIB"; then
+    no_reopen_check=1
+fi
+
+# 8. Verify Bash fallback (PATH without python3) also rejects symlinks, rejects oversized, and truncates cleanly
+no_py_bin="$sb/no-py-bin"
+mkdir -p "$no_py_bin"
+for tool_name in bash cat dirname basename head mktemp pwd readlink rm tr wc; do
+    tool_path="$(command -v "$tool_name" || true)"
+    if [[ -n "$tool_path" ]]; then
+        ln -sf "$tool_path" "$no_py_bin/$tool_name"
+    fi
+done
+
+fb_ok_rc=0
+fb_ok_out="$(PATH="$no_py_bin" bash -c 'source "$1"; _octo_ext_read_contained_file "$2" "prompts/ok.md" 64 reject' _ "$EXT_LIB" "$ext_root")" || fb_ok_rc=$?
+fb_sym_rc=0
+PATH="$no_py_bin" bash -c 'source "$1"; _octo_ext_read_contained_file "$2" "prompts/sym-file.md" 64 reject' _ "$EXT_LIB" "$ext_root" >/dev/null 2>&1 || fb_sym_rc=$?
+fb_over_rc=0
+PATH="$no_py_bin" bash -c 'source "$1"; _octo_ext_read_contained_file "$2" "prompts/sixteen.md" 10 reject' _ "$EXT_LIB" "$ext_root" >/dev/null 2>&1 || fb_over_rc=$?
+fb_trunc_rc=0
+fb_trunc_out="$(PATH="$no_py_bin" bash -c 'source "$1"; _octo_ext_read_contained_file "$2" "prompts/sixteen.md" 10 truncate' _ "$EXT_LIB" "$ext_root")" || fb_trunc_rc=$?
+
+if assert_exit_code 0 "$ok_rc" "valid contained file must return 0" &&
+   assert_equals "SAFE_BYTES" "$ok_out" "valid contained file content mismatch" &&
+   assert_exit_code 1 "$over_rc" "oversized file must be rejected in reject mode" &&
+   assert_equals "" "$over_out" "oversized rejected file must emit nothing on stdout" &&
+   assert_exit_code 2 "$trunc_rc" "oversized file in truncate mode must return 2" &&
+   assert_equals "0123456789" "$trunc_out" "truncated output must contain exact first max_bytes" &&
+   assert_exit_code 1 "$sym_file_rc" "symlinked prompt_file must be rejected" &&
+   assert_exit_code 1 "$sym_dir_rc" "symlinked subdir must be rejected" &&
+   assert_exit_code 1 "$fifo_rc" "FIFO must be rejected as non-regular file" &&
+   assert_equals "1" "$no_reopen_check" "descriptor reader must use O_NOFOLLOW, fstat(S_ISREG), and os.read(fd)" &&
+   assert_exit_code 0 "$fb_ok_rc" "Bash fallback must read valid contained file" &&
+   assert_equals "SAFE_BYTES" "$fb_ok_out" "Bash fallback content mismatch" &&
+   assert_exit_code 1 "$fb_sym_rc" "Bash fallback must reject symlinked prompt_file" &&
+   assert_exit_code 1 "$fb_over_rc" "Bash fallback must reject oversized file in reject mode" &&
+   assert_exit_code 2 "$fb_trunc_rc" "Bash fallback must return 2 in truncate mode" &&
+   assert_equals "0123456789" "$fb_trunc_out" "Bash fallback truncated output mismatch"; then
+    test_pass
+fi
+
+test_case "rejects malformed JSON, bad id, wrong schema_version, .. traversal, absolute path, symlink escapes, and oversized manifest"
 sb="$(make_sandbox security)"
 OCTOPUS_EXTENSIONS_DIR="$sb/user-ext"
 PROJECT_EXTENSIONS_DIR="$sb/project-ext"
 OUTSIDE_DIR="$sb/outside"
+unset OCTOPUS_EXTENSIONS_DISABLE_PROJECT
 mkdir -p "$OCTOPUS_EXTENSIONS_DIR" "$PROJECT_EXTENSIONS_DIR" "$OUTSIDE_DIR"
 export OCTOPUS_EXTENSIONS_DIR PROJECT_EXTENSIONS_DIR
 
@@ -460,7 +664,23 @@ EOF
 mkdir -p "$OCTOPUS_EXTENSIONS_DIR/bad-manifest-symlink"
 ln -s "$OUTSIDE_DIR/outside-manifest.json" "$OCTOPUS_EXTENSIONS_DIR/bad-manifest-symlink/octopus-extension.json"
 
-# 8. One legitimate extension alongside the 7 invalid ones
+# 8. Oversized manifest (> 64KB default limit)
+mkdir -p "$OCTOPUS_EXTENSIONS_DIR/bad-oversized-manifest"
+python3 - "$OCTOPUS_EXTENSIONS_DIR/bad-oversized-manifest/octopus-extension.json" <<'PY'
+import json, sys
+pad = " " * 70000
+doc = {
+    "schema_version": "1.0",
+    "id": "bad-oversized-manifest",
+    "name": "Oversized",
+    "version": "1.0.0",
+    "description": "Exceeds max manifest bytes.",
+}
+with open(sys.argv[1], "w", encoding="utf-8") as f:
+    f.write(pad + json.dumps(doc) + "\n")
+PY
+
+# 9. One legitimate extension alongside the 8 invalid ones
 mkdir -p "$OCTOPUS_EXTENSIONS_DIR/good-ext/prompts"
 printf 'SAFE_PROMPT_CONTENT\n' > "$OCTOPUS_EXTENSIONS_DIR/good-ext/prompts/safe.md"
 cat > "$OCTOPUS_EXTENSIONS_DIR/good-ext/octopus-extension.json" <<'EOF'
@@ -483,7 +703,7 @@ cat > "$OCTOPUS_EXTENSIONS_DIR/good-ext/octopus-extension.json" <<'EOF'
 EOF
 
 all_rejected=true
-for bad_name in bad-json bad-id bad-schema bad-traversal bad-abs bad-prompt-symlink bad-manifest-symlink; do
+for bad_name in bad-json bad-id bad-schema bad-traversal bad-abs bad-prompt-symlink bad-manifest-symlink bad-oversized-manifest; do
     v_rc=0
     v_err="$(octo_extensions_validate_manifest "$OCTOPUS_EXTENSIONS_DIR/$bad_name/octopus-extension.json" 2>&1)" || v_rc=$?
     if [[ "$v_rc" -eq 0 || -z "$v_err" ]]; then
@@ -504,11 +724,192 @@ if [[ "$all_rejected" == true ]]; then
 
     valid_ids="$(jq -r '[.[].id] | join(",")' <<< "$discovered")"
     if assert_equals "good-ext" "$valid_ids" "only valid extension should be discovered" &&
-       assert_equals "7" "$skipped" "all 7 invalid manifests must be counted as skipped" &&
+       assert_equals "8" "$skipped" "all 8 invalid manifests must be counted as skipped" &&
        assert_equals "" "$(cat "$err_file")" "discover --json must keep stderr clean even when skipping invalid manifests" &&
-       assert_contains "$human_out" "Skipped invalid manifests: 7" "human-readable discover should report skipped count"; then
+       assert_contains "$human_out" "Skipped invalid manifests: 8" "human-readable discover should report skipped count"; then
         test_pass
     fi
+fi
+
+#==============================================================================
+# Validator Hardening & Schema/Runtime Parity Regression Tests
+#==============================================================================
+
+test_case "rejects missing description, newline-terminated id/version, SemVer 1.0.0-01, and ANSI control chars while passing 1.0.0-alpha.1 and matching JSON Schema"
+sb="$(make_sandbox parity)"
+fixtures_dir="$sb/fixtures"
+mkdir -p "$fixtures_dir"
+
+# Generate identical manifest fixtures and validate with BOTH runtime validator
+# and JSON Schema Draft 2020-12 (when python3 jsonschema is installed).
+python3 - "$fixtures_dir" <<'PY'
+import json
+import os
+import sys
+
+root = sys.argv[1]
+
+def write_fixture(name, doc, expected_valid, create_prompt=False):
+    d = os.path.join(root, name)
+    os.makedirs(d, exist_ok=True)
+    if create_prompt:
+        pdir = os.path.join(d, "prompts")
+        os.makedirs(pdir, exist_ok=True)
+        with open(os.path.join(pdir, "ok.md"), "w", encoding="utf-8") as pf:
+            pf.write("Prompt body\n")
+    with open(os.path.join(d, "octopus-extension.json"), "w", encoding="utf-8") as mf:
+        json.dump(doc, mf, ensure_ascii=False)
+    return {"name": name, "expected": expected_valid}
+
+def base():
+    return {
+        "schema_version": "1.0",
+        "id": "valid-ext",
+        "name": "Valid Extension",
+        "version": "1.0.0-alpha.1",
+        "description": "Valid extension description.",
+        "perspectives": [
+            {
+                "id": "sec-review",
+                "name": "Security Review",
+                "focus": "Auth and input validation",
+                "role": "Security Reviewer",
+                "prompt_file": "prompts/ok.md",
+                "provider_hint": "agy",
+            }
+        ],
+        "providers": [
+            {
+                "id": "custom-adapter",
+                "name": "Custom Adapter",
+                "capabilities": ["review"],
+                "command_hint": "custom-adapter --json",
+            }
+        ],
+    }
+
+cases = []
+
+# Valid SemVer prerelease + agy provider_hint
+cases.append(write_fixture("valid-alpha", base(), True, create_prompt=True))
+
+# Valid alphanumeric prerelease with leading zero (allowed by SemVer 2.0.0) + build metadata
+doc = base()
+doc["version"] = "1.0.0-01a+001"
+cases.append(write_fixture("valid-semver-alnum-build", doc, True, create_prompt=True))
+
+# Missing description (must be rejected by both schema and runtime)
+doc = base()
+del doc["description"]
+cases.append(write_fixture("reject-missing-description", doc, False, create_prompt=True))
+
+# Newline-terminated id ("ab\n")
+doc = base()
+doc["id"] = "ab\n"
+cases.append(write_fixture("reject-newline-id", doc, False, create_prompt=True))
+
+# Newline-terminated version ("1.0.0\n")
+doc = base()
+doc["version"] = "1.0.0\n"
+cases.append(write_fixture("reject-newline-version", doc, False, create_prompt=True))
+
+# Invalid SemVer numeric prerelease with leading zero: 1.0.0-01
+doc = base()
+doc["version"] = "1.0.0-01"
+cases.append(write_fixture("reject-semver-leading-zero", doc, False, create_prompt=True))
+
+# Invalid SemVer numeric prerelease with leading zero in second identifier: 1.0.0-alpha.01
+doc = base()
+doc["version"] = "1.0.0-alpha.01"
+cases.append(write_fixture("reject-semver-alpha-leading-zero", doc, False, create_prompt=True))
+
+# ANSI control sequence in top-level name
+doc = base()
+doc["name"] = "\u001b[2Jpwn"
+cases.append(write_fixture("reject-ansi-ext-name", doc, False, create_prompt=True))
+
+# ANSI control sequence in description
+doc = base()
+doc["description"] = "Clean prefix \u001b[2Jpwn"
+cases.append(write_fixture("reject-ansi-description", doc, False, create_prompt=True))
+
+# ANSI control sequence in perspective name
+doc = base()
+doc["perspectives"][0]["name"] = "\u001b[2Jpwn"
+cases.append(write_fixture("reject-ansi-persp-name", doc, False, create_prompt=True))
+
+# ANSI control sequence in perspective focus
+doc = base()
+doc["perspectives"][0]["focus"] = "Check \u001b[2Jpwn"
+cases.append(write_fixture("reject-ansi-persp-focus", doc, False, create_prompt=True))
+
+# ANSI control sequence in perspective role
+doc = base()
+doc["perspectives"][0]["role"] = "Reviewer \u001b[2Jpwn"
+cases.append(write_fixture("reject-ansi-persp-role", doc, False, create_prompt=True))
+
+# ANSI control sequence in provider command_hint
+doc = base()
+doc["providers"][0]["command_hint"] = "cmd \u001b[2Jpwn"
+cases.append(write_fixture("reject-ansi-command-hint", doc, False, create_prompt=True))
+
+# DEL control character (0x7f) in name
+doc = base()
+doc["name"] = "Name\u007fDel"
+cases.append(write_fixture("reject-del-name", doc, False, create_prompt=True))
+
+# Legacy/non-canonical provider_hint ("gemini") rejected by both schema and runtime
+doc = base()
+doc["perspectives"][0]["provider_hint"] = "gemini"
+cases.append(write_fixture("reject-noncanonical-provider-hint", doc, False, create_prompt=True))
+
+# Newline-terminated prompt_file
+doc = base()
+doc["perspectives"][0]["prompt_file"] = "prompts/ok.md\n"
+cases.append(write_fixture("reject-newline-prompt-file", doc, False, create_prompt=True))
+
+with open(os.path.join(root, "cases.json"), "w", encoding="utf-8") as cf:
+    json.dump(cases, cf)
+PY
+
+parity_ok=true
+has_jsonschema=false
+if python3 -c "import jsonschema" >/dev/null 2>&1; then
+    has_jsonschema=true
+fi
+
+while IFS=$'\t' read -r cname cexpected; do
+    mpath="$fixtures_dir/$cname/octopus-extension.json"
+    rt_valid="false"
+    if octo_extensions_validate_manifest "$mpath" >/dev/null 2>&1; then
+        rt_valid="true"
+    fi
+
+    if [[ "$rt_valid" != "$cexpected" ]]; then
+        test_fail "runtime validator mismatch for $cname: expected=$cexpected actual=$rt_valid"
+        parity_ok=false
+        break
+    fi
+
+    if [[ "$has_jsonschema" == true ]]; then
+        sc_valid="$(python3 - "$EXT_SCHEMA" "$mpath" <<'PY'
+import json, jsonschema, sys
+schema = json.load(open(sys.argv[1], encoding="utf-8"))
+doc = json.load(open(sys.argv[2], encoding="utf-8"))
+v = jsonschema.Draft202012Validator(schema)
+print("true" if v.is_valid(doc) else "false")
+PY
+)"
+        if [[ "$sc_valid" != "$rt_valid" ]]; then
+            test_fail "schema/runtime parity mismatch for $cname: expected=$cexpected schema=$sc_valid runtime=$rt_valid"
+            parity_ok=false
+            break
+        fi
+    fi
+done < <(jq -r '.[] | "\(.name)\t\(.expected)"' "$fixtures_dir/cases.json")
+
+if [[ "$parity_ok" == true ]]; then
+    test_pass
 fi
 
 #==============================================================================
@@ -519,6 +920,7 @@ test_case "direct CLI invocation of scripts/lib/extensions.sh works end-to-end"
 sb="$(make_sandbox cli)"
 OCTOPUS_EXTENSIONS_DIR="$sb/user-ext"
 PROJECT_EXTENSIONS_DIR="$sb/project-ext"
+unset OCTOPUS_EXTENSIONS_DISABLE_PROJECT
 mkdir -p "$OCTOPUS_EXTENSIONS_DIR/terraform-ops/prompts" "$PROJECT_EXTENSIONS_DIR"
 export OCTOPUS_EXTENSIONS_DIR PROJECT_EXTENSIONS_DIR
 
@@ -553,16 +955,19 @@ if bash "$EXT_LIB" validate "$OCTOPUS_EXTENSIONS_DIR/terraform-ops/octopus-exten
     test_pass
 fi
 
-test_case "docs/EXTENSION-POINTS.md documents required platform spec sections without forbidden references"
+test_case "docs/EXTENSION-POINTS.md documents library status, trust boundary, opt-out flags, and platform spec sections"
 if assert_file_exists "$EXT_DOC" "docs/EXTENSION-POINTS.md must exist" &&
    assert_file_contains "$EXT_DOC" "octopus-extension.json" "doc must reference octopus-extension.json" &&
    assert_file_contains "$EXT_DOC" "extension-manifest.schema.json" "doc must reference schema" &&
    assert_file_contains "$EXT_DOC" "terraform-infra" "doc must include Terraform review perspective example" &&
    assert_file_contains "$EXT_DOC" "scripts/lib/extensions.sh" "doc must show how to validate and inspect extensions" &&
-   ! grep -Eiq 'github\.com|strategic-audit|P2-plugin-extension-points' "$EXT_DOC" "$EXT_LIB" "$EXT_SCHEMA"; then
+   assert_file_contains "$EXT_DOC" "not yet auto-loaded" "doc must truthfully state extensions are not yet auto-loaded into runtime" &&
+   assert_file_contains "$EXT_DOC" "Trust Boundary" "doc must include Trust Boundary section" &&
+   assert_file_contains "$EXT_DOC" "OCTOPUS_EXTENSIONS_DISABLE_PROJECT" "doc must document OCTOPUS_EXTENSIONS_DISABLE_PROJECT opt-out" &&
+   assert_file_contains "$EXT_DOC" 'PROJECT_EXTENSIONS_DIR=""' "doc must document PROJECT_EXTENSIONS_DIR empty opt-out"; then
     test_pass
 else
-    test_fail "docs/EXTENSION-POINTS.md missing required sections or contains forbidden references"
+    test_fail "docs/EXTENSION-POINTS.md missing required sections"
 fi
 
 test_summary

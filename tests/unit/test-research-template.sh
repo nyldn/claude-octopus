@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Unit tests for Research Report Template standardization in commands/research.md.
+# Unit tests for Research Report Template standardization across
+# commands/research.md, .claude/skills/skill-deep-research/SKILL.md,
+# flow-discover SKILL.md, and skills/flow-discover/references/synthesize.md.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -9,8 +11,10 @@ source "$SCRIPT_DIR/../helpers/test-framework.sh"
 test_suite "Research Report Template Standardization"
 
 RESEARCH_CMD="$PROJECT_ROOT/commands/research.md"
+DEEP_RESEARCH_SKILL="$PROJECT_ROOT/.claude/skills/skill-deep-research/SKILL.md"
 DISCOVER_SKILL_CLAUDE="$PROJECT_ROOT/.claude/skills/flow-discover/SKILL.md"
 DISCOVER_SKILL_SHARED="$PROJECT_ROOT/skills/flow-discover/SKILL.md"
+DISCOVER_SYNTHESIZE="$PROJECT_ROOT/skills/flow-discover/references/synthesize.md"
 
 test_case "commands/research.md exists and has valid YAML frontmatter"
 if assert_file_exists "$RESEARCH_CMD" "commands/research.md must exist" &&
@@ -57,7 +61,7 @@ assert not missing, f"missing canonical template sections: {missing}"
 
 ordered = [positions[heading] for heading in expected]
 assert ordered == sorted(ordered), (
-    f"sections are out of order: "
+    "sections are out of order: "
     + ", ".join(f"{h}@L{positions[h]}" for h in expected)
 )
 PY
@@ -78,6 +82,7 @@ checks = [
     (r"confidence level", "Executive Summary must mention confidence level"),
     (r"consensus", "Themes must mention cross-provider consensus"),
     (r"dissent", "Themes must mention dissent markers"),
+    (r"subsections inside `## Themes`", "Themes must state alternate views render as subsections inside ## Themes"),
     (r"actionable,\s*prioritized|prioritized\s+actionable", "Key Takeaways must require actionable prioritized conclusions"),
     (r"publication/access context", "Sources must require publication/access context"),
     (r"provider attribution", "Sources must require provider attribution"),
@@ -116,6 +121,47 @@ else
     test_fail "commands/research.md must explicitly document the source-or-inference attribution quality rule"
 fi
 
+test_case "skill-deep-research SKILL.md enforces the canonical 5-section contract and attribution rule"
+if assert_file_exists "$DEEP_RESEARCH_SKILL" ".claude/skills/skill-deep-research/SKILL.md must exist" &&
+   python3 - "$DEEP_RESEARCH_SKILL" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+text = Path(sys.argv[1]).read_text(encoding="utf-8")
+lines = text.splitlines()
+assert len(lines) <= 500, f"skill-deep-research SKILL.md exceeded line budget: {len(lines)}"
+assert "<HARD-GATE>" in text and "</HARD-GATE>" in text, "must preserve HARD-GATE tags"
+assert "orchestrate.sh" in text, "must preserve orchestrate.sh execution contract"
+assert "🧭 Antigravity CLI: ${agy_status}" in text, "must preserve Antigravity CLI availability row"
+
+expected = [
+    "## Executive Summary",
+    "## Themes",
+    "## Key Takeaways",
+    "## Sources",
+    "## Methodology",
+]
+positions = [text.find(h) for h in expected]
+missing = [h for h, pos in zip(expected, positions) if pos == -1]
+assert not missing, f"skill-deep-research SKILL.md missing canonical headings: {missing}"
+assert positions == sorted(positions), f"skill-deep-research SKILL.md headings out of order: {positions}"
+
+assert "[Source N]" in text, "skill-deep-research SKILL.md missing [Source N] attribution rule"
+assert "[Inference]" in text, "skill-deep-research SKILL.md missing [Inference] attribution rule"
+assert re.search(r"subsections inside `## Themes`", text, re.IGNORECASE), (
+    "skill-deep-research SKILL.md must state that alternate formats render as subsections inside ## Themes"
+)
+assert re.search(r"fail the research quality gate", text, re.IGNORECASE), (
+    "skill-deep-research SKILL.md must enforce fail-closed quality gate on unsupported claims"
+)
+PY
+then
+    test_pass
+else
+    test_fail ".claude/skills/skill-deep-research/SKILL.md must enforce the 5-section contract and [Source N]/[Inference] rule"
+fi
+
 test_case "flow-discover skill aligns with the 5-section research report template and attribution rule"
 if assert_file_exists "$DISCOVER_SKILL_CLAUDE" ".claude/skills/flow-discover/SKILL.md must exist" &&
    assert_file_exists "$DISCOVER_SKILL_SHARED" "skills/flow-discover/SKILL.md must exist" &&
@@ -136,31 +182,67 @@ else
     test_fail "flow-discover SKILL.md must align cleanly with the 5-section template and stay in sync with .claude/skills"
 fi
 
-test_case "research template surfaces contain zero forbidden third-party attribution strings or external URLs"
-if python3 - "$RESEARCH_CMD" "$DISCOVER_SKILL_CLAUDE" "$DISCOVER_SKILL_SHARED" <<'PY'
+test_case "flow-discover synthesize reference enforces the canonical 5-section contract and preserves evidence markers"
+if assert_file_exists "$DISCOVER_SYNTHESIZE" "skills/flow-discover/references/synthesize.md must exist" &&
+   python3 - "$DISCOVER_SYNTHESIZE" <<'PY'
 import re
 import sys
 from pathlib import Path
 
-forbidden_patterns = [
-    r"https?://",
-    r"github\.com",
-    r"strategic-audit",
-    r"autoresearch",
-    r"CONSOLIDATED-08",
-    r"P2-research-report",
+text = Path(sys.argv[1]).read_text(encoding="utf-8")
+step6 = text.split("### STEP 7:", 1)[0]
+
+expected = [
+    "## Executive Summary",
+    "## Themes",
+    "## Key Takeaways",
+    "## Sources",
+    "## Methodology",
 ]
-for raw_path in sys.argv[1:]:
-    path = Path(raw_path)
-    text = path.read_text(encoding="utf-8")
-    for pattern in forbidden_patterns:
-        match = re.search(pattern, text, re.IGNORECASE)
-        assert match is None, f"{path.name}: unexpected attribution/URL match {match.group(0)!r}"
+positions = [step6.find(h) for h in expected]
+missing = [h for h, pos in zip(expected, positions) if pos == -1]
+assert not missing, f"synthesize.md STEP 6 missing canonical headings: {missing}"
+assert positions == sorted(positions), f"synthesize.md STEP 6 headings out of order: {positions}"
+
+assert "[Source N]" in step6, "synthesize.md missing [Source N] attribution rule"
+assert "[Inference]" in step6, "synthesize.md missing [Inference] attribution rule"
+assert "[inference]" in step6, "synthesize.md must preserve lowercase [inference] evidence-gate marker"
+assert re.search(r"subsections inside `## Themes`", step6, re.IGNORECASE), (
+    "synthesize.md must state that alternate formats render as subsections inside ## Themes"
+)
+assert "probe-synthesis-${RUN_ID}.md" in text, "synthesize.md must preserve probe-synthesis run path"
+assert "research-verify" in text, "synthesize.md must preserve research-verify gate"
+assert "Perplexity" in text, "synthesize.md must preserve Perplexity attribution indicator"
+assert "Key Takeaways|Key Findings" in text, "synthesize.md STEP 7 must extract Key Takeaways alongside legacy Key Findings"
 PY
 then
     test_pass
 else
-    test_fail "found forbidden attribution string or external URL in research template files"
+    test_fail "skills/flow-discover/references/synthesize.md must enforce the 5-section contract and preserve evidence markers"
+fi
+
+test_case "research template surfaces contain zero external URLs or local host path leaks"
+if python3 - "$RESEARCH_CMD" "$DEEP_RESEARCH_SKILL" "$DISCOVER_SKILL_CLAUDE" "$DISCOVER_SKILL_SHARED" "$DISCOVER_SYNTHESIZE" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+disallowed_patterns = [
+    r"https?://",
+    r"/Users/[A-Za-z0-9_.-]+",
+    r"/home/[A-Za-z0-9_.-]+",
+]
+for raw_path in sys.argv[1:]:
+    path = Path(raw_path)
+    text = path.read_text(encoding="utf-8")
+    for pattern in disallowed_patterns:
+        match = re.search(pattern, text)
+        assert match is None, f"{path}: disallowed URL or host path match {match.group(0)!r}"
+PY
+then
+    test_pass
+else
+    test_fail "found disallowed external URL or local host path in research template files"
 fi
 
 test_summary

@@ -547,18 +547,49 @@ display_per_phase_cost_table() {
     done
 }
 
-# Validate non-negative integer (Bash 3.2 compatible)
-_metrics_is_nonneg_int() {
+# Normalize non-negative base-10 integer (< 1e15, Bash 3.2 compatible).
+# Strips leading zeros so values like 08/010 never trigger Bash octal parsing or invalid JSON.
+_metrics_normalize_nonneg_int() {
     local val="${1:-}"
     local re='^[0-9]+$'
-    [[ "$val" =~ $re ]]
+    [[ "$val" =~ $re ]] || return 1
+    val="${val#"${val%%[!0]*}"}"
+    val="${val:-0}"
+    if (( ${#val} > 15 )); then
+        return 1
+    fi
+    printf '%s\n' "$((10#$val))"
 }
 
-# Validate non-negative finite decimal number (Bash 3.2 compatible)
+# Validate non-negative integer (Bash 3.2 compatible)
+_metrics_is_nonneg_int() {
+    _metrics_normalize_nonneg_int "${1:-}" >/dev/null
+}
+
+# Validate non-negative finite decimal/scientific number (< 1e15, Bash 3.2 compatible)
 _metrics_is_nonneg_number() {
     local val="${1:-}"
     local re='^([0-9]+(\.[0-9]+)?|\.[0-9]+)([eE][+-]?[0-9]+)?$'
-    [[ "$val" =~ $re ]]
+    [[ "$val" =~ $re ]] || return 1
+    LC_ALL=C awk -v x="$val" 'BEGIN {
+        v = x + 0
+        exit !(v == v && (v - v) == 0 && v >= 0 && v < 1e15)
+    }'
+}
+
+# Parse a strict positive finite budget ceiling (> 0 and < 1e15, Bash 3.2 compatible)
+_metrics_parse_positive_ceiling() {
+    local val="${1:-}"
+    local re='^([0-9]+(\.[0-9]+)?|\.[0-9]+)([eE][+-]?[0-9]+)?$'
+    [[ "$val" =~ $re ]] || return 1
+    LC_ALL=C awk -v x="$val" 'BEGIN {
+        v = x + 0
+        if (v == v && (v - v) == 0 && v > 0 && v < 1e15) {
+            printf "%.15g\n", v
+            exit 0
+        }
+        exit 1
+    }'
 }
 
 # Project remaining workflow cost from completed work using awk (portable, no bc).
@@ -672,7 +703,7 @@ Options:
   --remaining-steps M     Number of remaining steps/phases (non-negative integer)
   --total-steps K         Total workflow steps (derives remaining if --remaining-steps omitted)
   --spent USD             Total spend so far in USD (non-negative number)
-  --budget USD            Optional budget ceiling in USD (overrides OCTOPUS_BUDGET_CEILING)
+  --budget USD            Optional budget ceiling in USD (overrides OCTOPUS_BUDGET_CEILING / OCTO_BUDGET_CEILING / OCTOPUS_MAX_COST_USD)
   --metrics-file PATH     Read completed steps / spent / optional total from session metrics JSON
   --json                  Emit structured JSON output
   -h, --help              Show this help
@@ -685,6 +716,29 @@ EOF
                 ;;
         esac
     done
+
+    local norm_int
+    if [[ "$has_completed" == "true" ]]; then
+        if ! norm_int=$(_metrics_normalize_nonneg_int "$completed_steps"); then
+            echo "Error: --completed-steps must be a non-negative integer (got '${completed_steps}')" >&2
+            return 1
+        fi
+        completed_steps="$norm_int"
+    fi
+    if [[ "$has_remaining" == "true" ]]; then
+        if ! norm_int=$(_metrics_normalize_nonneg_int "$remaining_steps"); then
+            echo "Error: --remaining-steps must be a non-negative integer (got '${remaining_steps}')" >&2
+            return 1
+        fi
+        remaining_steps="$norm_int"
+    fi
+    if [[ "$has_total" == "true" ]]; then
+        if ! norm_int=$(_metrics_normalize_nonneg_int "$total_steps"); then
+            echo "Error: --total-steps must be a non-negative integer (got '${total_steps}')" >&2
+            return 1
+        fi
+        total_steps="$norm_int"
+    fi
 
     # Read defaults from session metrics JSON when --metrics-file is supplied
     if [[ -n "$metrics_file" ]]; then
@@ -703,13 +757,18 @@ EOF
 
         if [[ "$has_completed" != "true" ]]; then
             completed_steps=$(jq -r '
-                if (.completed_steps | type) == "number" then .completed_steps
-                elif (.completed_phases | type) == "number" then .completed_phases
-                elif (.phases | type) == "array" then (.phases | length)
+                if (.completed_phases | type) == "number" then .completed_phases
+                elif (.completed_steps | type) == "number" then .completed_steps
+                elif (.phases | type) == "array" then ([.phases[] | select(type == "object") | (.phase // .name // .id) | select(. != null and . != "")] | unique | length)
                 elif (.totals.agent_calls | type) == "number" then .totals.agent_calls
                 else 0
                 end
             ' "$metrics_file")
+            if ! norm_int=$(_metrics_normalize_nonneg_int "$completed_steps"); then
+                echo "Error: --completed-steps must be a non-negative integer (got '${completed_steps}')" >&2
+                return 1
+            fi
+            completed_steps="$norm_int"
             has_completed="true"
         fi
 
@@ -720,7 +779,7 @@ EOF
                 elif (.total_cost_usd | type) == "number" then .total_cost_usd
                 elif (.spent_usd | type) == "number" then .spent_usd
                 elif (.spent | type) == "number" then .spent
-                elif (.phases | type) == "array" then ([.phases[] | (.estimated_cost_usd // .cost_usd // .cost // 0) | select(type == "number")] | add // 0)
+                elif (.phases | type) == "array" then ([.phases[] | select(type == "object") | (.estimated_cost_usd // .cost_usd // .cost // 0) | select(type == "number")] | add // 0)
                 else 0
                 end
             ' "$metrics_file")
@@ -728,10 +787,6 @@ EOF
         fi
 
         if [[ "$has_remaining" != "true" && "$has_total" != "true" ]]; then
-            if ! _metrics_is_nonneg_int "$completed_steps"; then
-                echo "Error: --completed-steps must be a non-negative integer (got '${completed_steps}')" >&2
-                return 1
-            fi
             remaining_steps=$(jq -r --argjson c "$completed_steps" '
                 if (.remaining_steps | type) == "number" then .remaining_steps
                 elif (.remaining_phases | type) == "number" then .remaining_phases
@@ -740,30 +795,12 @@ EOF
                 else 0
                 end
             ' "$metrics_file")
-            has_remaining="true"
-        fi
-
-        if [[ "$has_budget_flag" != "true" && -z "${OCTOPUS_BUDGET_CEILING:-}" && -z "${OCTO_BUDGET_CEILING:-}" ]]; then
-            local file_budget
-            file_budget=$(jq -r '
-                if (.budget_ceiling | type) == "number" then .budget_ceiling
-                elif (.budget_usd | type) == "number" then .budget_usd
-                elif (.budget | type) == "number" then .budget
-                else empty
-                end
-            ' "$metrics_file")
-            if [[ -n "$file_budget" ]]; then
-                budget="$file_budget"
+            if ! norm_int=$(_metrics_normalize_nonneg_int "$remaining_steps"); then
+                echo "Error: --remaining-steps must be a non-negative integer (got '${remaining_steps}')" >&2
+                return 1
             fi
-        fi
-    fi
-
-    # Resolve budget from environment if not set by --budget
-    if [[ "$has_budget_flag" != "true" && -z "$budget" ]]; then
-        if [[ -n "${OCTOPUS_BUDGET_CEILING:-}" ]]; then
-            budget="${OCTOPUS_BUDGET_CEILING}"
-        elif [[ -n "${OCTO_BUDGET_CEILING:-}" ]]; then
-            budget="${OCTO_BUDGET_CEILING}"
+            remaining_steps="$norm_int"
+            has_remaining="true"
         fi
     fi
 
@@ -772,18 +809,10 @@ EOF
         echo "Error: --completed-steps is required (or supply --metrics-file)" >&2
         return 1
     fi
-    if ! _metrics_is_nonneg_int "$completed_steps"; then
-        echo "Error: --completed-steps must be a non-negative integer (got '${completed_steps}')" >&2
-        return 1
-    fi
 
     if [[ "$has_remaining" != "true" && "$has_total" == "true" ]]; then
-        if ! _metrics_is_nonneg_int "$total_steps"; then
-            echo "Error: --total-steps must be a non-negative integer (got '${total_steps}')" >&2
-            return 1
-        fi
-        if (( total_steps > completed_steps )); then
-            remaining_steps=$((total_steps - completed_steps))
+        if (( 10#$total_steps > 10#$completed_steps )); then
+            remaining_steps=$(( 10#$total_steps - 10#$completed_steps ))
         else
             remaining_steps=0
         fi
@@ -794,35 +823,64 @@ EOF
         echo "Error: --remaining-steps is required (or supply --total-steps / --metrics-file)" >&2
         return 1
     fi
-    if ! _metrics_is_nonneg_int "$remaining_steps"; then
-        echo "Error: --remaining-steps must be a non-negative integer (got '${remaining_steps}')" >&2
-        return 1
-    fi
 
     if [[ "$has_spent" != "true" ]]; then
         echo "Error: --spent is required (or supply --metrics-file)" >&2
         return 1
     fi
     if ! _metrics_is_nonneg_number "$spent"; then
-        echo "Error: --spent must be a non-negative number (got '${spent}')" >&2
+        echo "Error: --spent must be a finite non-negative number (got '${spent}')" >&2
         return 1
     fi
 
+    # Unified budget ceiling precedence:
+    # explicit --budget > OCTOPUS_BUDGET_CEILING > OCTO_BUDGET_CEILING > OCTOPUS_MAX_COST_USD > metrics file
+    # Explicit invalid --budget fails nonzero; invalid ambient env vars are safely ignored.
     local has_budget="false"
     local budget_num="0"
-    if [[ "$has_budget_flag" == "true" || -n "$budget" ]]; then
+    if [[ "$has_budget_flag" == "true" ]]; then
         if ! _metrics_is_nonneg_number "$budget"; then
-            echo "Error: --budget must be a non-negative number (got '${budget}')" >&2
+            echo "Error: --budget must be a finite non-negative number (got '${budget}')" >&2
             return 1
         fi
-        if LC_ALL=C awk -v b="$budget" 'BEGIN { exit !((b + 0) > 0) }'; then
+        if LC_ALL=C awk -v b="$budget" 'BEGIN { v = b + 0; exit !(v == v && (v - v) == 0 && v > 0 && v < 1e15) }'; then
+            has_budget="true"
+            budget_num=$(LC_ALL=C awk -v b="$budget" 'BEGIN { printf "%.6f", b + 0 }')
+        else
+            budget=""
+        fi
+    else
+        local candidate parsed_ceiling=""
+        for candidate in "${OCTOPUS_BUDGET_CEILING:-}" "${OCTO_BUDGET_CEILING:-}" "${OCTOPUS_MAX_COST_USD:-}"; do
+            if [[ -n "$candidate" ]] && parsed_ceiling=$(_metrics_parse_positive_ceiling "$candidate"); then
+                break
+            fi
+            parsed_ceiling=""
+        done
+        if [[ -z "$parsed_ceiling" && -n "$metrics_file" ]]; then
+            while IFS= read -r candidate; do
+                if [[ -n "$candidate" ]] && parsed_ceiling=$(_metrics_parse_positive_ceiling "$candidate"); then
+                    break
+                fi
+                parsed_ceiling=""
+            done < <(jq -r '
+                [.budget_ceiling, .budget_usd, .budget]
+                | map(select(
+                    (type == "number") or
+                    (type == "string" and (contains("\n") | not) and (contains("\r") | not) and test("^([0-9]+(\\.[0-9]+)?|\\.[0-9]+)([eE][+-]?[0-9]+)?$"))
+                ))
+                | .[] | tostring
+            ' "$metrics_file" 2>/dev/null || true)
+        fi
+        if [[ -n "$parsed_ceiling" ]]; then
+            budget="$parsed_ceiling"
             has_budget="true"
             budget_num=$(LC_ALL=C awk -v b="$budget" 'BEGIN { printf "%.6f", b + 0 }')
         fi
     fi
 
     # Minimum sample guard: require at least 2 completed steps
-    if (( completed_steps < 2 )); then
+    if (( 10#$completed_steps < 2 )); then
         local spent_num spent_fmt hud_text
         spent_num=$(LC_ALL=C awk -v s="$spent" 'BEGIN { printf "%.6f", s + 0 }')
         spent_fmt=$(LC_ALL=C awk -v s="$spent" 'BEGIN { printf "%.2f", s + 0 }')
@@ -867,32 +925,40 @@ EOF
 
     # Compute projection using awk (portable floating-point math, no bc)
     local calc_out
-    calc_out=$(LC_ALL=C awk \
+    if ! calc_out=$(LC_ALL=C awk \
         -v spent="$spent" \
         -v completed="$completed_steps" \
         -v remaining="$remaining_steps" \
         -v budget="${budget:-0}" \
         -v has_budget="$has_budget" \
-        'BEGIN {
+        'function ok_num(v) { return (v == v && (v - v) == 0 && v >= 0 && v < 1e15) }
+        BEGIN {
             s = spent + 0
             c = completed + 0
             r = remaining + 0
             b = budget + 0
+            if (!ok_num(s) || !ok_num(c) || c < 2 || !ok_num(r)) exit 2
+            if (has_budget == "true" && !(ok_num(b) && b > 0)) exit 2
             avg = s / c
             proj_rem = avg * r
             proj_tot = s + proj_rem
+            if (!ok_num(avg) || !ok_num(proj_rem) || !ok_num(proj_tot)) exit 2
             warn = 0
             overage = 0
             if (has_budget == "true" && b > 0) {
                 if ((sprintf("%.6f", proj_tot) + 0) > (sprintf("%.6f", b) + 0)) {
                     warn = 1
                     overage = proj_tot - b
+                    if (!ok_num(overage)) exit 2
                 }
             }
             printf "%.6f|%.6f|%.6f|%.6f|%d|%.6f|%.2f|%.2f|%.2f|%.2f|%.2f\n", \
                 s, avg, proj_rem, proj_tot, warn, overage, \
                 s, proj_rem, proj_tot, b, overage
-        }')
+        }'); then
+        echo "Error: computed cost projection is non-finite or out of range" >&2
+        return 1
+    fi
 
     local spent_num avg_num rem_num tot_num warn_flag overage_num
     local spent_fmt rem_fmt tot_fmt budget_fmt overage_fmt
@@ -978,8 +1044,10 @@ export -f display_phase_metrics
 export -f display_session_metrics
 export -f display_provider_breakdown
 export -f display_per_phase_cost_table
+export -f _metrics_normalize_nonneg_int
 export -f _metrics_is_nonneg_int
 export -f _metrics_is_nonneg_number
+export -f _metrics_parse_positive_ceiling
 export -f metrics_project_remaining_cost
 
 # Direct CLI entrypoint

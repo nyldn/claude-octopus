@@ -40,6 +40,7 @@ if (
 
 const HOME = homedir();
 const SESSION_FILE = join(HOME, ".claude-octopus", "session.json");
+const METRICS_FILE = join(HOME, ".claude-octopus", "metrics-session.json");
 const CACHE_DIR = join(HOME, ".claude-octopus", ".hud-cache");
 const USAGE_CACHE_PATH = join(CACHE_DIR, "usage-cache.json");
 const VERSION_CACHE_PATH = join(CACHE_DIR, "version-check.json");
@@ -835,33 +836,95 @@ function qualityGate(session) {
   return "";
 }
 
+const STRICT_BUDGET_CEILING_RE = /^([0-9]+(\.[0-9]+)?|\.[0-9]+)([eE][+-]?[0-9]+)?$/;
+const MAX_PROJECTION_VALUE = 1e15;
+
+function parsePositiveBudgetCeiling(raw) {
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) && raw > 0 && raw < MAX_PROJECTION_VALUE ? raw : null;
+  }
+  if (typeof raw !== "string" || !STRICT_BUDGET_CEILING_RE.test(raw)) return null;
+  const val = Number(raw);
+  return Number.isFinite(val) && val > 0 && val < MAX_PROJECTION_VALUE ? val : null;
+}
+
+function readMetricsFile() {
+  try {
+    if (!existsSync(METRICS_FILE)) return null;
+    const parsed = JSON.parse(readFileSync(METRICS_FILE, "utf8"));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+// Unified budget ceiling precedence:
+// OCTOPUS_BUDGET_CEILING > OCTO_BUDGET_CEILING > OCTOPUS_MAX_COST_USD > session/metrics file
+function resolveBudgetCeiling(session) {
+  for (const candidate of [
+    process.env.OCTOPUS_BUDGET_CEILING,
+    process.env.OCTO_BUDGET_CEILING,
+    process.env.OCTOPUS_MAX_COST_USD,
+    session?.budget_ceiling,
+    session?.budget_usd,
+    session?.budget,
+  ]) {
+    const parsed = parsePositiveBudgetCeiling(candidate);
+    if (parsed !== null) return parsed;
+  }
+  const metrics = readMetricsFile();
+  if (metrics) {
+    for (const candidate of [metrics.budget_ceiling, metrics.budget_usd, metrics.budget]) {
+      const parsed = parsePositiveBudgetCeiling(candidate);
+      if (parsed !== null) return parsed;
+    }
+  }
+  return null;
+}
+
 // Cost projection from completed workflow steps/phases (requires >= 2 completed & > 0 remaining)
 function costProjection(session, inputCost) {
   try {
-    const rawCompleted = session?.completed_steps ?? session?.completed_phases ?? 0;
-    const completed = Number.isInteger(rawCompleted) && rawCompleted >= 0 ? rawCompleted : 0;
-    const rawTotal = session?.total_steps ?? session?.total_phases ?? 4;
-    const total = Number.isInteger(rawTotal) && rawTotal >= 0 ? rawTotal : 4;
-    const rawRemaining = session?.remaining_steps;
-    const remaining = (Number.isInteger(rawRemaining) && rawRemaining >= 0)
-      ? rawRemaining
-      : Math.max(0, total - completed);
-    const rawSpent = inputCost?.total_cost_usd ?? session?.spent_usd ?? session?.total_cost_usd ?? 0;
-    const spent = typeof rawSpent === "number" && Number.isFinite(rawSpent) && rawSpent >= 0 ? rawSpent : 0;
+    const isStepInt = (v) => Number.isSafeInteger(v) && v >= 0 && v < MAX_PROJECTION_VALUE;
+    const completed = isStepInt(session?.completed_steps)
+      ? session.completed_steps
+      : isStepInt(session?.completed_phases)
+        ? session.completed_phases
+        : 0;
+    let remaining = 0;
+    if (isStepInt(session?.remaining_steps)) {
+      remaining = session.remaining_steps;
+    } else if (isStepInt(session?.remaining_phases)) {
+      remaining = session.remaining_phases;
+    } else if (isStepInt(session?.total_steps)) {
+      remaining = Math.max(0, session.total_steps - completed);
+    } else if (isStepInt(session?.total_phases)) {
+      remaining = Math.max(0, session.total_phases - completed);
+    }
+    const rawSpent = inputCost?.total_cost_usd ?? session?.spent_usd ?? session?.total_cost_usd;
+    const spent = typeof rawSpent === "number" && Number.isFinite(rawSpent) && rawSpent >= 0 && rawSpent < MAX_PROJECTION_VALUE
+      ? rawSpent
+      : null;
 
-    if (spent <= 0) return "";
+    if (spent === null || spent <= 0) return "";
     if (completed < 2 || remaining <= 0) {
-      // Need 2+ completed steps and remaining work to project
+      // Need 2+ completed steps and explicit remaining/total steps to project
       return `${C.green}Spent: $${spent.toFixed(2)}${C.reset}`;
     }
     const avg = spent / completed;
     const estRemaining = avg * remaining;
     const projected = spent + estRemaining;
+    if (
+      !Number.isFinite(avg) || avg < 0 || avg >= MAX_PROJECTION_VALUE ||
+      !Number.isFinite(estRemaining) || estRemaining < 0 || estRemaining >= MAX_PROJECTION_VALUE ||
+      !Number.isFinite(projected) || projected < 0 || projected >= MAX_PROJECTION_VALUE
+    ) {
+      return `${C.green}Spent: $${spent.toFixed(2)}${C.reset}`;
+    }
     const costColor = projected >= 5 ? C.red : projected >= 1 ? C.yellow : C.green;
     let seg = `${costColor}Spent: $${spent.toFixed(2)} | Est. remaining: $${estRemaining.toFixed(2)}${C.reset}`;
-    const rawCeiling = process.env.OCTOPUS_BUDGET_CEILING || process.env.OCTO_BUDGET_CEILING || "";
-    const ceiling = rawCeiling !== "" ? Number(rawCeiling) : NaN;
-    if (Number.isFinite(ceiling) && ceiling > 0 && Number(projected.toFixed(6)) > Number(ceiling.toFixed(6))) {
+    const ceiling = resolveBudgetCeiling(session);
+    if (ceiling !== null && Number(projected.toFixed(6)) > Number(ceiling.toFixed(6))) {
       seg += ` | ${C.red}\u26A0\uFE0F Est. $${projected.toFixed(2)} > $${ceiling.toFixed(2)} budget${C.reset}`;
     }
     return seg;

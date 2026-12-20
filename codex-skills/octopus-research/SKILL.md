@@ -187,11 +187,23 @@ ownership require a fresh run before presenting them through this skill.
 
 ### STEP 5: Present Results (Only After Steps 1-4 Complete)
 
-Read the synthesis file and format according to `format_choice`:
-- **Summary**: 2-3 paragraph overview with key recommendations
-- **Detailed report**: Full synthesis with all perspectives
-- **Comparison table**: Side-by-side analysis in markdown table
-- **Recommendations**: Actionable next steps with rationale
+Read the synthesis file and present the final report using the canonical 5-section contract (aligned with `commands/research.md`) in exact top-level order:
+
+1. **`## Executive Summary`** — Concise 2-4 sentence synthesis directly answering the research prompt, paired with an explicit confidence level (`High`, `Medium`, or `Low`) and rationale.
+2. **`## Themes`** — Grouped findings across key themes with cross-provider consensus and preserved dissent markers. Alternate views requested via `format_choice` (such as comparison matrices, side-by-side tables, or deep-dive breakdowns) render as `###` subsections inside `## Themes` rather than replacing the 5 canonical top-level headings.
+3. **`## Key Takeaways`** — Prioritized, actionable conclusions tied directly to the themes above.
+4. **`## Sources`** — Numbered source list (`[Source 1]`, `[Source 2]`, ...) with URL or repository path, publication/access context, and provider attribution.
+5. **`## Methodology`** — Providers queried, resolved intensity/breadth tier, search and synthesis approach, scope bounds, and known blind spots or limitations.
+
+**Citation & Attribution Quality Rule (MANDATORY):**
+- Every factual claim MUST either cite a numbered source from `## Sources` (`[Source N]`) OR be explicitly tagged `[Inference]` when reasoned rather than directly observed.
+- Unsupported claims without `[Source N]` or `[Inference]` fail the research quality gate and MUST be verified or re-tagged before delivery.
+
+**Apply `format_choice` within the canonical 5-section structure:**
+- **Detailed report**: Full 5-section synthesis with comprehensive themed subsections and all provider perspectives.
+- **Summary**: Concise 5-section synthesis keeping `## Executive Summary` and `## Key Takeaways` tight while retaining all 5 headings.
+- **Comparison table**: 5-section synthesis with side-by-side markdown comparison matrices rendered as `###` subsections inside `## Themes`.
+- **Recommendations**: 5-section synthesis emphasizing decision trade-offs in `## Themes` and prioritized next steps with rationale in `## Key Takeaways`.
 
 **Include attribution:**
 ```

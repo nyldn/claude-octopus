@@ -1,8 +1,10 @@
 # Extension Points Specification
 
-Octopus supports third-party extensions through a declarative manifest and safe local discovery layer. External plugins can contribute custom review perspectives and custom provider adapters without modifying core Octopus files.
+> **Implementation status:** This specification documents the **discovery & validation library (`scripts/lib/extensions.sh`)** and manifest schema (`schemas/extension-manifest.schema.json`). Extensions discovered by this library are **not yet auto-loaded into `/octo:review` or other Octopus workflow runtimes without explicit integration**.
 
-When no extensions are installed, Octopus degrades gracefully with zero errors and zero stderr noise.
+Octopus defines a declarative manifest format and local discovery & validation library so external plugins can describe custom review perspectives and provider adapter hints without modifying core Octopus files.
+
+When no extensions are installed, `scripts/lib/extensions.sh` degrades gracefully with exit code `0`, empty JSON `[]` (under `--json`), and zero stderr noise.
 
 ---
 
@@ -15,55 +17,86 @@ Every extension lives in its own directory and declares a root `octopus-extensio
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `schema_version` | string | Yes | Must equal `"1.0"` |
-| `id` | string | Yes | Kebab-case identifier matching `^[a-z0-9][a-z0-9-]{1,62}$` |
-| `name` | string | Yes | 1–100 characters |
-| `version` | string | Yes | Valid SemVer 2.0.0 string (e.g. `1.0.0`, `1.2.0-beta.1`) |
-| `description` | string | Yes | 1–300 characters |
+| `id` | string | Yes | Kebab-case identifier matching `^[a-z0-9][a-z0-9-]{1,62}$` (no newlines or ASCII control characters) |
+| `name` | string | Yes | 1–100 characters; no ASCII control characters (`\u0000-\u001f`, `\u007f`) |
+| `version` | string | Yes | Strict SemVer 2.0.0 string (e.g. `1.0.0`, `1.2.0-alpha.1`; numeric prerelease identifiers must not have leading zeroes such as `1.0.0-01`, no newlines) |
+| `description` | string | Yes | 1–300 characters; no ASCII control characters (`\u0000-\u001f`, `\u007f`) |
 | `perspectives` | array | No | List of custom review perspective definitions |
 | `providers` | array | No | List of custom provider adapter definitions |
 
-Unknown top-level or nested properties are rejected.
+Unknown top-level or nested properties are rejected. Both the JSON Schema and runtime validator reject ASCII control characters (`[\u0000-\u001f\u007f]`), preventing ANSI escape sequences or embedded newlines from reaching terminal output.
 
 ### Perspective Object (`perspectives[]`)
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `id` | string | Yes | Kebab-case identifier matching `^[a-z0-9][a-z0-9-]{1,62}$`; unique within the manifest |
-| `name` | string | Yes | Display name (1–100 characters) |
-| `focus` | string | Yes | Domain review criteria and focus summary (1–300 characters) |
-| `role` | string | Yes | Reviewer persona or role title (1–120 characters) |
-| `prompt_file` | string | No | Relative path within the extension root (1–256 chars, no leading `/`, no `\`, no `..` traversal) |
-| `provider_hint` | string | No | One of `claude`, `codex`, `gemini`, `perplexity`, or `any` (defaults to `any` when omitted) |
+| `name` | string | Yes | Display name (1–100 characters; no ASCII control characters) |
+| `focus` | string | Yes | Domain review criteria and focus summary (1–300 characters; no ASCII control characters) |
+| `role` | string | Yes | Reviewer persona or role title (1–120 characters; no ASCII control characters) |
+| `prompt_file` | string | No | Relative path within the extension root (1–256 chars, no leading `/`, no trailing `/`, no `//`, no `\`, no `..` traversal, no ASCII control characters) |
+| `provider_hint` | string | No | One of `claude`, `codex`, `agy`, `perplexity`, or `any` (defaults to `any` when omitted; aligned with `scripts/lib/provider-registry.sh`) |
 
 ### Provider Adapter Object (`providers[]`)
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `id` | string | Yes | Kebab-case identifier matching `^[a-z0-9][a-z0-9-]{1,62}$`; unique within the manifest |
-| `name` | string | Yes | Display name (1–100 characters) |
+| `name` | string | Yes | Display name (1–100 characters; no ASCII control characters) |
 | `capabilities` | array | Yes | Non-empty unique array of `review`, `research`, `implement`, or `debate` |
-| `command_hint` | string | Yes | Invocation hint for the adapter entry point (1–256 characters) |
+| `command_hint` | string | Yes | Invocation hint for the adapter entry point (1–256 characters; no ASCII control characters) |
 
 ---
 
 ## 2. Discovery Locations and Precedence
 
-Octopus discovers extensions from two standard roots:
+`scripts/lib/extensions.sh` discovers extensions from two standard roots:
 
 1. **User-global extensions** (default: `~/.claude-octopus/extensions/<id>/octopus-extension.json`)
    - Overridable via `OCTOPUS_EXTENSIONS_DIR`.
 2. **Project-local extensions** (default: `.claude-octopus/extensions/<id>/octopus-extension.json`)
    - Overridable via `PROJECT_EXTENSIONS_DIR`.
+   - Opt out via `OCTOPUS_EXTENSIONS_DISABLE_PROJECT=true` or `PROJECT_EXTENSIONS_DIR=""`.
 
 ### Resolution Rules
 
 - **Deduplication by `id`**: When both user-global and project-local directories provide a valid extension with the same `id`, the **project-local** extension deterministically overrides the user-global extension.
 - **Deterministic ordering**: Discovered extensions are sorted ascending by `id`. Discovered perspectives are sorted ascending by perspective `id`, then `extension_id`.
-- **Isolated failures**: Invalid manifests are skipped and counted rather than halting discovery of valid extensions.
+- **Isolated failures**: Invalid manifests and rejected symlinked directories are skipped and counted rather than halting discovery of valid extensions.
 
 ---
 
-## 3. Example: Terraform Infrastructure Review Extension
+## 3. Trust Boundary
+
+> **Warning:** Project-local extensions under `.claude-octopus/extensions/` **override user-global extensions with the same `id`** and **supply arbitrary prompt text** via `prompt_file` (as well as `focus`, `role`, and `command_hint` metadata).
+
+When working on an untrusted repository, a committed `.claude-octopus/extensions/` directory could replace a trusted user-global review perspective or inject adversarial review instructions if an integrator feeds discovered prompts into a model.
+
+- **Only enable project-local extension discovery on trusted repositories.**
+- **Opt out of project-local discovery** whenever scanning untrusted repositories by setting either environment variable:
+  ```bash
+  export OCTOPUS_EXTENSIONS_DISABLE_PROJECT=true
+  # or
+  export PROJECT_EXTENSIONS_DIR=""
+  ```
+- Review extension manifests and prompt files before integrating `scripts/lib/extensions.sh` output into automated workflows or `/octo:review` hooks.
+
+---
+
+## 4. Security Boundaries
+
+Extension loading in `scripts/lib/extensions.sh` enforces strict filesystem containment and fail-closed validation:
+
+- **Extension directory containment**: During discovery, every extension directory entry inside a discovery root (`<disc_root>/<entry>`) must be a real directory contained inside `<disc_root>`. Symlinked extension directories (`-L`) and any canonical target escaping `<disc_root>` are rejected. A symlinked project discovery root (or relative project root escaping `$PWD`) is also rejected.
+- **TOCTOU-free descriptor-based reads**: When `python3` is available, both `octopus-extension.json` (max 64 KB) and `prompt_file` (capped at 16 KB / 16,384 bytes) are opened by walking directory file descriptors with `O_RDONLY | O_DIRECTORY | O_NOFOLLOW`, opening the target with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK`, verifying `S_ISREG` via `fstat(fd)`, and reading bounded bytes from that exact open descriptor without reopening. Validated manifest snapshot bytes are consumed directly without re-reading the file from disk. When `python3` is unavailable, a Bash fallback verifies `! -L` on the root and every path segment plus `-f` and canonical containment before performing a single bounded read.
+- **Symlink rejection**: Symlinked extension directories, symlinked `octopus-extension.json` manifests, symlinked subdirectories along `prompt_file`, symlinked `prompt_file` targets, broken symlinks, and non-regular files (FIFOs, directories, devices) are all rejected.
+- **Lexical path checks**: `prompt_file` values containing leading `/`, trailing `/`, `//`, backslashes (`\`), ASCII control characters, trailing `.`, or `..` path traversal segments (`..`, `../`, `/../`, `/..`) are rejected before any file read.
+- **Strict schema & runtime parity**: Malformed JSON, concatenated JSON streams, unsupported `schema_version`, missing `description`, non-kebab-case or newline-terminated IDs, invalid SemVer 2.0.0 versions (such as `1.0.0-01`), ASCII control characters (`\u0000-\u001f`, `\u007f`), unknown fields, and invalid `provider_hint` or `capabilities` values are rejected identically by the schema and runtime validator.
+- **Graceful degradation**: When extension directories do not exist or contain no valid extensions, discovery and perspective listing return exit code `0`, empty JSON `[]` (under `--json`), and zero stderr output.
+
+---
+
+## 5. Example: Terraform Infrastructure Review Extension
 
 Directory layout:
 
@@ -117,23 +150,7 @@ Review the proposed Terraform changes with focus on production safety:
 
 ---
 
-## 4. Security Boundaries
-
-Extension loading in `scripts/lib/extensions.sh` enforces strict containment and fail-closed validation:
-
-- **Path containment**: Every `octopus-extension.json` and every declared `prompt_file` is canonicalized and verified to reside strictly inside its extension's canonical root directory.
-- **Symlink rejection**:
-  - Any `octopus-extension.json` symlink whose resolved target escapes the extension root directory is rejected.
-  - Any `prompt_file` (or parent directory along its path) whose symlink resolves outside the extension root is rejected.
-  - Broken symlinks and symlink loops (>40 hops) are rejected.
-- **Lexical path checks**: `prompt_file` values containing leading `/`, backslashes (`\`), ASCII control characters, or `..` path traversal segments (`..`, `../`, `/../`, `/..`) are rejected before any file read.
-- **Bounded prompt loading**: `octo_extensions_get_perspective` caps prompt output at **16 KB (16,384 bytes)** and re-verifies canonical root containment before reading.
-- **Strict schema checks**: Malformed JSON, unsupported `schema_version`, non-kebab-case IDs, unknown fields, and invalid `provider_hint` or `capabilities` values are rejected.
-- **Graceful degradation**: When extension directories do not exist or contain no extensions, discovery and perspective listing return exit code `0`, empty JSON `[]` (under `--json`), and zero stderr output.
-
----
-
-## 5. Validating and Inspecting Extensions
+## 6. Validating and Inspecting Extensions
 
 `scripts/lib/extensions.sh` is Bash 3.2 compatible and can be sourced in shell workflows or executed directly as a CLI.
 
@@ -148,6 +165,9 @@ octo_extensions_validate_manifest ~/.claude-octopus/extensions/terraform-ops/oct
 # Discover all valid extensions (human-readable or JSON array)
 octo_extensions_discover
 octo_extensions_discover --json
+
+# Disable project-local extension discovery on untrusted repositories
+OCTOPUS_EXTENSIONS_DISABLE_PROJECT=true octo_extensions_discover --json
 
 # Check how many invalid manifests were skipped in the last discovery call
 octo_extensions_skipped_count

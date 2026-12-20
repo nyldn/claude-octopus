@@ -24,18 +24,27 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 100,
-      "description": "Human-readable extension name."
+      "not": {
+        "pattern": "[\u0000-\u001f\u007f]"
+      },
+      "description": "Human-readable extension name (no ASCII control characters)."
     },
     "version": {
       "type": "string",
-      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$",
-      "description": "Semantic version (SemVer 2.0.0) of the extension."
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$",
+      "not": {
+        "pattern": "[\u0000-\u001f\u007f]"
+      },
+      "description": "Semantic version (strict SemVer 2.0.0) of the extension."
     },
     "description": {
       "type": "string",
       "minLength": 1,
       "maxLength": 300,
-      "description": "Concise description of the extension's purpose."
+      "not": {
+        "pattern": "[\u0000-\u001f\u007f]"
+      },
+      "description": "Concise description of the extension's purpose (no ASCII control characters)."
     },
     "perspectives": {
       "type": "array",
@@ -55,7 +64,10 @@
   "$defs": {
     "kebabId": {
       "type": "string",
-      "pattern": "^[a-z0-9][a-z0-9-]{1,62}$"
+      "pattern": "^[a-z0-9][a-z0-9-]{1,62}$",
+      "not": {
+        "pattern": "[\u0000-\u001f\u007f]"
+      }
     },
     "perspective": {
       "type": "object",
@@ -75,40 +87,49 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 100,
-          "description": "Display name of the review perspective."
+          "not": {
+            "pattern": "[\u0000-\u001f\u007f]"
+          },
+          "description": "Display name of the review perspective (no ASCII control characters)."
         },
         "focus": {
           "type": "string",
           "minLength": 1,
           "maxLength": 300,
-          "description": "Primary review focus and domain criteria."
+          "not": {
+            "pattern": "[\u0000-\u001f\u007f]"
+          },
+          "description": "Primary review focus and domain criteria (no ASCII control characters)."
         },
         "role": {
           "type": "string",
           "minLength": 1,
           "maxLength": 120,
-          "description": "Reviewer persona or role title."
+          "not": {
+            "pattern": "[\u0000-\u001f\u007f]"
+          },
+          "description": "Reviewer persona or role title (no ASCII control characters)."
         },
         "prompt_file": {
           "type": "string",
           "minLength": 1,
           "maxLength": 256,
-          "pattern": "^[^/\\\\\u0000-\u001f][^\\\\\u0000-\u001f]*$",
+          "pattern": "^[^/\\\\\u0000-\u001f\u007f][^\\\\\u0000-\u001f\u007f]*$",
           "not": {
-            "pattern": "(^|/)\\.\\.($|/)"
+            "pattern": "(^|/)\\.\\.($|/)|(^|/)\\.$|/$|//|[\u0000-\u001f\u007f]"
           },
-          "description": "Optional path to a prompt file relative to the extension root (no absolute paths, no .. traversal)."
+          "description": "Optional path to a prompt file relative to the extension root (no absolute paths, no .. traversal, no ASCII control characters)."
         },
         "provider_hint": {
           "type": "string",
           "enum": [
             "claude",
             "codex",
-            "gemini",
+            "agy",
             "perplexity",
             "any"
           ],
-          "description": "Optional preferred provider for executing this perspective."
+          "description": "Optional preferred canonical provider for executing this perspective."
         }
       }
     },
@@ -130,7 +151,10 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 100,
-          "description": "Human-readable provider adapter name."
+          "not": {
+            "pattern": "[\u0000-\u001f\u007f]"
+          },
+          "description": "Human-readable provider adapter name (no ASCII control characters)."
         },
         "capabilities": {
           "type": "array",
@@ -151,7 +175,10 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 256,
-          "description": "Invocation hint for the provider command or adapter entry point."
+          "not": {
+            "pattern": "[\u0000-\u001f\u007f]"
+          },
+          "description": "Invocation hint for the provider command or adapter entry point (no ASCII control characters)."
         }
       }
     }

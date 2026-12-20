@@ -1,14 +1,20 @@
 #!/usr/bin/env bash
 # Loop self-regulation helpers for Claude Octopus.
-# Provides sliding-window pattern/cycle detection, configurable WTF-likelihood
-# scoring, 2-strike diagnostic-retry-to-halt evaluation, and hard iteration cap.
-# Pure Bash 3.2 + awk (no declare -A, no mapfile/readarray, no Python/jq).
+# Provides sliding-window pattern/cycle detection, cumulative configurable
+# WTF-likelihood scoring, idempotent 2-strike diagnostic-retry-to-halt
+# evaluation, and hard iteration cap.
+# Pure Bash 3.2 + POSIX awk (no declare -A, no mapfile/readarray, no Python/jq).
 # Source-safe: defines functions and default variables only.
 
 if [[ "${_OCTO_LOOP_REGULATION_LOADED:-}" == "true" ]]; then
     return 0
 fi
 _OCTO_LOOP_REGULATION_LOADED="true"
+
+# Bounds: config values saturate at 10000; runtime counters/scores saturate at 10^9
+# (safe for 32-bit and 64-bit integer arithmetic without zero-reset).
+_OCTO_LOOP_MAX_CONFIG_VAL=10000
+_OCTO_LOOP_MAX_SCORE=1000000000
 
 # Default configuration values (populated/reset by octo_loop_reg_load_config)
 OCTO_LOOP_WINDOW_SIZE=10
@@ -21,6 +27,38 @@ OCTO_LOOP_WIDE_FIX_FILE_THRESHOLD=3
 OCTO_LOOP_WEIGHT_OVER_FIX_CAP=1
 OCTO_LOOP_FIX_CAP_THRESHOLD=15
 OCTO_LOOP_WEIGHT_ALL_LOW_SEVERITY=10
+
+# Single portable character-by-character JSON string encoder shared across all
+# JSON emitters (identical behavior across GNU awk, BSD awk, and mawk).
+_OCTO_LOOP_REG_AWK_JSON_LIB='
+function octo_json_init(    i) {
+    for (i = 1; i < 32; i++) {
+        _octo_jctrl[sprintf("%c", i)] = sprintf("\\u%04x", i)
+    }
+    _octo_jctrl[sprintf("%c", 8)]  = "\\b"
+    _octo_jctrl[sprintf("%c", 9)]  = "\\t"
+    _octo_jctrl[sprintf("%c", 10)] = "\\n"
+    _octo_jctrl[sprintf("%c", 12)] = "\\f"
+    _octo_jctrl[sprintf("%c", 13)] = "\\r"
+}
+function octo_json_str(s,    i, n, ch, out) {
+    out = "\""
+    n = length(s)
+    for (i = 1; i <= n; i++) {
+        ch = substr(s, i, 1)
+        if (ch == "\\") {
+            out = out "\\\\"
+        } else if (ch == "\"") {
+            out = out "\\\""
+        } else if (ch in _octo_jctrl) {
+            out = out _octo_jctrl[ch]
+        } else {
+            out = out ch
+        }
+    }
+    return out "\""
+}
+'
 
 _octo_loop_reg_reset_defaults() {
     OCTO_LOOP_WINDOW_SIZE=10
@@ -35,9 +73,65 @@ _octo_loop_reg_reset_defaults() {
     OCTO_LOOP_WEIGHT_ALL_LOW_SEVERITY=10
 }
 
+# Parses a config file non-negative integer and bounds it to <= 10000.
+# Returns non-zero if the input is not a valid unsigned integer.
+_octo_loop_reg_parse_config_uint() {
+    local raw="${1:-}"
+    local LC_ALL=C
+    local trimmed num
+
+    if [[ ! "$raw" =~ ^[0-9]+$ ]]; then
+        return 1
+    fi
+
+    trimmed="${raw#"${raw%%[!0]*}"}"
+    if [[ -z "$trimmed" ]]; then
+        printf '0\n'
+        return 0
+    fi
+
+    if [[ "${#trimmed}" -gt 5 ]]; then
+        printf '%d\n' "$_OCTO_LOOP_MAX_CONFIG_VAL"
+    else
+        num="$((10#$trimmed))"
+        if [[ "$num" -gt "$_OCTO_LOOP_MAX_CONFIG_VAL" ]]; then
+            printf '%d\n' "$_OCTO_LOOP_MAX_CONFIG_VAL"
+        else
+            printf '%d\n' "$num"
+        fi
+    fi
+}
+
+# Validates/saturates a computed score (separate from config bounds).
+# Preserves valid computed scores up to _OCTO_LOOP_MAX_SCORE (1000000000) and
+# saturates larger valid integers instead of resetting them to 0.
+_octo_loop_reg_parse_score() {
+    local raw="${1:-0}"
+    local LC_ALL=C
+    local trimmed
+
+    if [[ ! "$raw" =~ ^[0-9]+$ ]]; then
+        printf '0\n'
+        return 0
+    fi
+
+    trimmed="${raw#"${raw%%[!0]*}"}"
+    if [[ -z "$trimmed" ]]; then
+        printf '0\n'
+    elif [[ "${#trimmed}" -ge 10 ]]; then
+        printf '%d\n' "$_OCTO_LOOP_MAX_SCORE"
+    else
+        printf '%d\n' "$((10#$trimmed))"
+    fi
+}
+
+# Parses runtime unsigned integers/booleans, saturating huge valid integers at
+# _OCTO_LOOP_MAX_SCORE rather than overflowing or resetting to 0.
 _octo_loop_reg_to_uint() {
     local raw="${1:-0}"
     local LC_ALL=C
+    local trimmed
+
     case "$raw" in
         true|TRUE|yes|YES)
             printf '1\n'
@@ -48,27 +142,87 @@ _octo_loop_reg_to_uint() {
             return 0
             ;;
     esac
-    if [[ "$raw" =~ ^[0-9]+$ ]] && [[ "${#raw}" -le 9 ]]; then
-        printf '%d\n' "$((10#$raw))"
-    else
+
+    if [[ ! "$raw" =~ ^[0-9]+$ ]]; then
         printf '0\n'
+        return 0
+    fi
+
+    trimmed="${raw#"${raw%%[!0]*}"}"
+    if [[ -z "$trimmed" ]]; then
+        printf '0\n'
+    elif [[ "${#trimmed}" -ge 10 ]]; then
+        printf '%d\n' "$_OCTO_LOOP_MAX_SCORE"
+    else
+        printf '%d\n' "$((10#$trimmed))"
     fi
 }
 
+_octo_loop_reg_sat_mul() {
+    local a="${1:-0}"
+    local b="${2:-0}"
+    local cap="$_OCTO_LOOP_MAX_SCORE"
+
+    if [[ "$a" -le 0 || "$b" -le 0 ]]; then
+        printf '0\n'
+        return 0
+    fi
+    if [[ "$a" -ge "$cap" || "$b" -ge "$cap" ]] || (( a > cap / b )); then
+        printf '%d\n' "$cap"
+    else
+        printf '%d\n' "$((a * b))"
+    fi
+}
+
+_octo_loop_reg_sat_add() {
+    local a="${1:-0}"
+    local b="${2:-0}"
+    local cap="$_OCTO_LOOP_MAX_SCORE"
+
+    if [[ "$a" -ge "$cap" || "$b" -ge "$cap" ]] || (( a > cap - b )); then
+        printf '%d\n' "$cap"
+    else
+        printf '%d\n' "$((a + b))"
+    fi
+}
+
+_octo_loop_reg_validate_state_path() {
+    local state_file="${1:-}"
+    if [[ -z "$state_file" ]]; then
+        printf 'ERROR: loop regulation requires a state_file path\n' >&2
+        return 1
+    fi
+    if [[ -L "$state_file" ]]; then
+        printf 'ERROR: refusing symlink state_file: %s\n' "$state_file" >&2
+        return 1
+    fi
+    if [[ -e "$state_file" && ! -f "$state_file" ]]; then
+        printf 'ERROR: state_file is not a regular file: %s\n' "$state_file" >&2
+        return 1
+    fi
+    return 0
+}
+
+_octo_loop_reg_mktemp_for() {
+    local state_file="$1"
+    local parent_dir
+    parent_dir="$(dirname "$state_file")"
+    if [[ ! -d "$parent_dir" ]]; then
+        mkdir -p "$parent_dir" || return 1
+    fi
+    mktemp "${parent_dir}/.octo-loop-reg.XXXXXX"
+}
+
 _octo_loop_reg_json_escape() {
-    _OCTO_LR_RAW="${1:-}" LC_ALL=C awk 'BEGIN {
-        s = ENVIRON["_OCTO_LR_RAW"]
-        gsub(/\\/, "\\\\", s)
-        gsub(/"/, "\\\"", s)
-        gsub(/\r/, "\\r", s)
-        gsub(/\n/, "\\n", s)
-        gsub(/\t/, "\\t", s)
-        printf "\"%s\"", s
+    _OCTO_LR_RAW="${1:-}" LC_ALL=C awk "${_OCTO_LOOP_REG_AWK_JSON_LIB}"'BEGIN {
+        octo_json_init()
+        printf "%s", octo_json_str(ENVIRON["_OCTO_LR_RAW"])
     }'
 }
 
 # Usage: octo_loop_reg_load_config [config_file]
-# Safely parses known numeric key=value pairs without sourcing or executing the file.
+# Safely parses known numeric key=value pairs (bounded <= 10000) without
+# sourcing or executing the file.
 octo_loop_reg_load_config() {
     local cfg_file="${1:-${OCTOPUS_LOOP_CONFIG:-${HOME}/.claude-octopus/loop-config.conf}}"
     local LC_ALL=C
@@ -98,10 +252,9 @@ octo_loop_reg_load_config() {
         val="${val#"${val%%[![:space:]]*}"}"
         val="${val%"${val##*[![:space:]]}"}"
 
-        if [[ ! "$val" =~ ^[0-9]+$ ]] || [[ "${#val}" -gt 9 ]]; then
+        if ! num="$(_octo_loop_reg_parse_config_uint "$val")"; then
             continue
         fi
-        num="$((10#$val))"
 
         case "$key" in
             WINDOW_SIZE)
@@ -143,8 +296,10 @@ octo_loop_reg_load_config() {
 _octo_loop_reg_normalize_text() {
     _OCTO_LR_RAW="${1:-}" LC_ALL=C awk 'BEGIN {
         raw = ENVIRON["_OCTO_LR_RAW"]
+        gsub(/\033\[[0-9;:?]*[A-Za-z]/, "", raw)
         gsub(/[\r\n\t]+/, " ", raw)
-        gsub(/[[:space:]]+/, " ", raw)
+        gsub(/[\001-\037\177]/, "", raw)
+        gsub(/ +/, " ", raw)
         sub(/^ /, "", raw)
         sub(/ $/, "", raw)
         printf "%s\n", raw
@@ -154,12 +309,14 @@ _octo_loop_reg_normalize_text() {
 _octo_loop_reg_normalize_files() {
     _OCTO_LR_RAW="${1:-}" LC_ALL=C awk 'BEGIN {
         raw = ENVIRON["_OCTO_LR_RAW"]
+        gsub(/\033\[[0-9;:?]*[A-Za-z]/, "", raw)
         gsub(/[\r\n\t]+/, " ", raw)
+        gsub(/[\001-\037\177]/, "", raw)
         n = split(raw, parts, ",")
         count = 0
         for (i = 1; i <= n; i++) {
             item = parts[i]
-            gsub(/[[:space:]]+/, " ", item)
+            gsub(/ +/, " ", item)
             sub(/^ /, "", item)
             sub(/ $/, "", item)
             if (item != "" && !(item in seen)) {
@@ -217,42 +374,46 @@ octo_loop_reg_fingerprint() {
 }
 
 # Usage: octo_loop_reg_init <state_file>
-# Initializes a clean loop self-regulation state file.
+# Initializes a clean loop self-regulation state file atomically.
 octo_loop_reg_init() {
     local state_file="${1:-}"
-    local parent_dir tmp_file
+    local tmp_file
 
-    if [[ -z "$state_file" ]]; then
-        printf 'ERROR: octo_loop_reg_init requires a state_file path\n' >&2
-        return 1
-    fi
+    _octo_loop_reg_validate_state_path "$state_file" || return 1
 
-    parent_dir="$(dirname "$state_file")"
-    if [[ ! -d "$parent_dir" ]]; then
-        mkdir -p "$parent_dir" || return 1
-    fi
-
-    tmp_file="${state_file}.tmp.$$"
-    {
+    tmp_file="$(_octo_loop_reg_mktemp_for "$state_file")" || return 1
+    if ! {
         printf '# octo-loop-regulation-state v1\n'
-        printf 'META\tstrikes=0\tlast_iteration=0\n'
-    } > "$tmp_file" || {
+        printf 'META\tstrikes=0\tlast_iteration=0\trecord_count=0\tcum_reverts=0\tcum_unrelated_files=0\tcum_wide_fixes=0\tcum_fix_count=0\tlast_eval_seq=0\tlast_decision=none\tlast_reason=none\n'
+    } > "$tmp_file"; then
         rm -f "$tmp_file"
         return 1
-    }
-    mv -f "$tmp_file" "$state_file"
+    fi
+    if [[ -L "$state_file" ]]; then
+        rm -f "$tmp_file"
+        printf 'ERROR: refusing symlink state_file: %s\n' "$state_file" >&2
+        return 1
+    fi
+    if ! mv -f "$tmp_file" "$state_file"; then
+        rm -f "$tmp_file"
+        return 1
+    fi
 }
 
 # Usage: octo_loop_reg_detect_pattern <state_file>
 # Prints "<pattern>\t<detail>" for the current sliding window.
-# Detects:
-#   - repeated_single_state (same fingerprint >=2 consecutively or >=3 in window)
+# Detects ONLY when the latest entry participates in:
+#   - repeated_single_state (latest state repeated >=2 consecutively or >=3 in window)
 #   - oscillation_cycle_period_2 (A->B->A->B at tail of window)
 #   - oscillation_cycle_period_3 (A->B->C->A->B->C at tail of window)
 #   - none
 octo_loop_reg_detect_pattern() {
     local state_file="${1:-}"
 
+    if [[ -L "$state_file" ]]; then
+        printf 'ERROR: refusing symlink state_file: %s\n' "$state_file" >&2
+        return 1
+    fi
     if [[ -z "$state_file" || ! -f "$state_file" ]]; then
         printf 'none\tno state recorded\n'
         return 0
@@ -291,16 +452,10 @@ octo_loop_reg_detect_pattern() {
                 printf "oscillation_cycle_period_3\t3-step oscillation cycle A->B->C->A->B->C detected (iter %s..%s)\n", iters[n - 5], iters[n]
                 exit 0
             }
-            # 4. Non-consecutive repeated single state (>= 3 occurrences in sliding window)
+            # 4. Non-consecutive repeated single state involving the latest entry (>= 3 in window)
             if (counts[fps[n]] >= 3) {
                 printf "repeated_single_state\tsame state appeared %d times in sliding window (latest iter %s)\n", counts[fps[n]], iters[n]
                 exit 0
-            }
-            for (i = n; i >= 1; i--) {
-                if (counts[fps[i]] >= 3) {
-                    printf "repeated_single_state\trepeated state appeared %d times in sliding window\n", counts[fps[i]]
-                    exit 0
-                }
             }
             printf "none\tno repeating pattern detected\n"
         }
@@ -308,20 +463,18 @@ octo_loop_reg_detect_pattern() {
 }
 
 # Usage: octo_loop_reg_record <state_file> <iteration> <files_csv> <error_sig> <metric_val> [reverts] [unrelated_files] [fix_count] [all_low_sev]
-# Records one iteration into the state file, maintains sliding window of WINDOW_SIZE,
-# and prints normalized fingerprint and detected pattern.
+# Records one iteration into the state file, accumulates per-iteration reverts,
+# unrelated_files, wide-fix flag, and fix_count in META independently of the
+# sliding window, trims entries to WINDOW_SIZE, and prints fingerprint/pattern.
 octo_loop_reg_record() {
     local state_file="${1:-}"
     local iteration files_csv error_sig metric_val
     local reverts unrelated_files fix_count all_low_sev
     local files_info file_count files_norm err_norm metric_norm
-    local f_esc e_esc m_esc fingerprint
-    local strikes=0 tmp_file pattern_line pattern pattern_detail
+    local wide_fix_flag f_esc e_esc m_esc fingerprint
+    local tmp_file pattern_line pattern pattern_detail
 
-    if [[ -z "$state_file" ]]; then
-        printf 'ERROR: octo_loop_reg_record requires a state_file path\n' >&2
-        return 1
-    fi
+    _octo_loop_reg_validate_state_path "$state_file" || return 1
 
     octo_loop_reg_load_config
 
@@ -344,67 +497,109 @@ octo_loop_reg_record() {
     err_norm="$(_octo_loop_reg_normalize_text "$error_sig")"
     metric_norm="$(_octo_loop_reg_normalize_text "$metric_val")"
 
+    if [[ "$file_count" -gt "$OCTO_LOOP_WIDE_FIX_FILE_THRESHOLD" ]]; then
+        wide_fix_flag=1
+    else
+        wide_fix_flag=0
+    fi
+
     f_esc="$(_octo_loop_reg_escape_pipe "$files_norm")"
     e_esc="$(_octo_loop_reg_escape_pipe "$err_norm")"
     m_esc="$(_octo_loop_reg_escape_pipe "$metric_norm")"
     fingerprint="${f_esc}|${e_esc}|${m_esc}"
 
-    strikes="$(LC_ALL=C awk -F '\t' '
-        $1 == "META" {
-            for (i = 2; i <= NF; i++) {
-                if ($i ~ /^strikes=[0-9]+$/) {
-                    sub(/^strikes=/, "", $i)
-                    print $i
-                    found = 1
-                    exit 0
+    tmp_file="$(_octo_loop_reg_mktemp_for "$state_file")" || return 1
+    if ! _OCTO_LR_FP="$fingerprint" \
+        _OCTO_LR_FN="$files_norm" \
+        _OCTO_LR_EN="$err_norm" \
+        _OCTO_LR_MN="$metric_norm" \
+        LC_ALL=C awk -F '\t' \
+            -v win="$OCTO_LOOP_WINDOW_SIZE" \
+            -v cap="$_OCTO_LOOP_MAX_SCORE" \
+            -v iter="$iteration" \
+            -v fcnt="$file_count" \
+            -v rev="$reverts" \
+            -v unrel="$unrelated_files" \
+            -v wflag="$wide_fix_flag" \
+            -v fixes="$fix_count" \
+            -v low="$all_low_sev" '
+            function clamp_cap(v) {
+                if (v < 0) return 0
+                if (v > cap) return cap
+                return v
+            }
+            BEGIN {
+                strikes = 0
+                record_count = 0
+                has_record_count = 0
+                cum_reverts = 0
+                cum_unrelated = 0
+                cum_wide = 0
+                cum_fixes = 0
+                last_eval_seq = 0
+                last_decision = "none"
+                last_reason = "none"
+            }
+            $1 == "META" {
+                for (i = 2; i <= NF; i++) {
+                    if ($i ~ /^strikes=[0-9]+$/) { v = $i; sub(/^strikes=/, "", v); strikes = v + 0 }
+                    else if ($i ~ /^record_count=[0-9]+$/) { v = $i; sub(/^record_count=/, "", v); record_count = v + 0; has_record_count = 1 }
+                    else if ($i ~ /^cum_reverts=[0-9]+$/) { v = $i; sub(/^cum_reverts=/, "", v); cum_reverts = v + 0 }
+                    else if ($i ~ /^cum_unrelated_files=[0-9]+$/) { v = $i; sub(/^cum_unrelated_files=/, "", v); cum_unrelated = v + 0 }
+                    else if ($i ~ /^cum_wide_fixes=[0-9]+$/) { v = $i; sub(/^cum_wide_fixes=/, "", v); cum_wide = v + 0 }
+                    else if ($i ~ /^cum_fix_count=[0-9]+$/) { v = $i; sub(/^cum_fix_count=/, "", v); cum_fixes = v + 0 }
+                    else if ($i ~ /^last_eval_seq=[0-9]+$/) { v = $i; sub(/^last_eval_seq=/, "", v); last_eval_seq = v + 0 }
+                    else if ($i ~ /^last_decision=[a-z_]+$/) { v = $i; sub(/^last_decision=/, "", v); last_decision = v }
+                    else if ($i ~ /^last_reason=[a-z0-9_]+$/) { v = $i; sub(/^last_reason=/, "", v); last_reason = v }
                 }
             }
-        }
-        END { if (!found) print 0 }
-    ' "$state_file")"
-    strikes="$(_octo_loop_reg_to_uint "$strikes")"
+            $1 == "ENTRY" {
+                n++
+                lines[n] = $0
+            }
+            END {
+                fp = ENVIRON["_OCTO_LR_FP"]
+                fn = ENVIRON["_OCTO_LR_FN"]
+                en = ENVIRON["_OCTO_LR_EN"]
+                mn = ENVIRON["_OCTO_LR_MN"]
 
-    tmp_file="${state_file}.tmp.$$"
-    _OCTO_LR_FP="$fingerprint" \
-    _OCTO_LR_FN="$files_norm" \
-    _OCTO_LR_EN="$err_norm" \
-    _OCTO_LR_MN="$metric_norm" \
-    LC_ALL=C awk -F '\t' -v win="$OCTO_LOOP_WINDOW_SIZE" \
-        -v strikes="$strikes" \
-        -v iter="$iteration" \
-        -v fcnt="$file_count" \
-        -v rev="$reverts" \
-        -v unrel="$unrelated_files" \
-        -v fixes="$fix_count" \
-        -v low="$all_low_sev" '
-        $1 == "ENTRY" {
-            n++
-            lines[n] = $0
-        }
-        END {
-            fp = ENVIRON["_OCTO_LR_FP"]
-            fn = ENVIRON["_OCTO_LR_FN"]
-            en = ENVIRON["_OCTO_LR_EN"]
-            mn = ENVIRON["_OCTO_LR_MN"]
-            n++
-            lines[n] = "ENTRY\t" iter "\t" fp "\t" fcnt "\t" rev "\t" unrel "\t" fixes "\t" low "\t" fn "\t" en "\t" mn
-            start = 1
-            if (n > win) {
-                start = n - win + 1
+                if (!has_record_count) {
+                    record_count = n
+                }
+                record_count = clamp_cap(record_count + 1)
+                cum_reverts = clamp_cap(cum_reverts + rev)
+                cum_unrelated = clamp_cap(cum_unrelated + unrel)
+                cum_wide = clamp_cap(cum_wide + wflag)
+                cum_fixes = clamp_cap(cum_fixes + fixes)
+
+                n++
+                lines[n] = "ENTRY\t" iter "\t" fp "\t" fcnt "\t" rev "\t" unrel "\t" fixes "\t" low "\t" fn "\t" en "\t" mn
+                start = 1
+                if (n > win) {
+                    start = n - win + 1
+                }
+                printf "# octo-loop-regulation-state v1\n"
+                printf "META\tstrikes=%d\tlast_iteration=%d\trecord_count=%d\tcum_reverts=%d\tcum_unrelated_files=%d\tcum_wide_fixes=%d\tcum_fix_count=%d\tlast_eval_seq=%d\tlast_decision=%s\tlast_reason=%s\n", \
+                    strikes, iter, record_count, cum_reverts, cum_unrelated, cum_wide, cum_fixes, last_eval_seq, last_decision, last_reason
+                for (i = start; i <= n; i++) {
+                    printf "%s\n", lines[i]
+                }
             }
-            printf "# octo-loop-regulation-state v1\n"
-            printf "META\tstrikes=%d\tlast_iteration=%d\n", strikes, iter
-            for (i = start; i <= n; i++) {
-                printf "%s\n", lines[i]
-            }
-        }
-    ' "$state_file" > "$tmp_file" || {
+        ' "$state_file" > "$tmp_file"; then
         rm -f "$tmp_file"
         return 1
-    }
-    mv -f "$tmp_file" "$state_file" || return 1
+    fi
+    if [[ -L "$state_file" ]]; then
+        rm -f "$tmp_file"
+        printf 'ERROR: refusing symlink state_file: %s\n' "$state_file" >&2
+        return 1
+    fi
+    if ! mv -f "$tmp_file" "$state_file"; then
+        rm -f "$tmp_file"
+        return 1
+    fi
 
-    pattern_line="$(octo_loop_reg_detect_pattern "$state_file")"
+    pattern_line="$(octo_loop_reg_detect_pattern "$state_file")" || return 1
     pattern="${pattern_line%%$'\t'*}"
     pattern_detail="${pattern_line#*$'\t'}"
 
@@ -412,58 +607,60 @@ octo_loop_reg_record() {
         "$iteration" "$pattern" "$pattern_detail" "$fingerprint"
 }
 
-# Usage: octo_loop_reg_score <reverts> <unrelated_files> <wide_fix_files_count> <fix_count> <all_low_sev>
-# Computes integer WTF-likelihood percentage and human-readable breakdown using configured weights.
-octo_loop_reg_score() {
-    local reverts unrelated_files wide_fix_files_count fix_count all_low_sev
+# Internal score calculator taking cumulative wide_fix_events count directly.
+# Assumes octo_loop_reg_load_config has already populated OCTO_LOOP_* weights.
+_octo_loop_reg_compute_score() {
+    local reverts unrelated_files wide_fix_events fix_count all_low_sev
     local revert_pts=0 unrelated_pts=0 wide_fix_pts=0 over_cap_pts=0 all_low_pts=0
     local total_score=0
     local breakdown=""
 
-    octo_loop_reg_load_config
-
     reverts="$(_octo_loop_reg_to_uint "${1:-0}")"
     unrelated_files="$(_octo_loop_reg_to_uint "${2:-0}")"
-    wide_fix_files_count="$(_octo_loop_reg_to_uint "${3:-0}")"
+    wide_fix_events="$(_octo_loop_reg_to_uint "${3:-0}")"
     fix_count="$(_octo_loop_reg_to_uint "${4:-0}")"
     all_low_sev="$(_octo_loop_reg_to_uint "${5:-0}")"
 
     if [[ "$reverts" -gt 0 ]]; then
-        revert_pts=$((reverts * OCTO_LOOP_WEIGHT_REVERT))
+        revert_pts="$(_octo_loop_reg_sat_mul "$reverts" "$OCTO_LOOP_WEIGHT_REVERT")"
         if [[ "$revert_pts" -gt 0 ]]; then
             breakdown="${breakdown:+${breakdown}, }reverts:+${revert_pts}"
         fi
     fi
 
     if [[ "$unrelated_files" -gt 0 ]]; then
-        unrelated_pts=$((unrelated_files * OCTO_LOOP_WEIGHT_UNRELATED_FILE))
+        unrelated_pts="$(_octo_loop_reg_sat_mul "$unrelated_files" "$OCTO_LOOP_WEIGHT_UNRELATED_FILE")"
         if [[ "$unrelated_pts" -gt 0 ]]; then
             breakdown="${breakdown:+${breakdown}, }unrelated_files:+${unrelated_pts}"
         fi
     fi
 
-    if [[ "$wide_fix_files_count" -gt "$OCTO_LOOP_WIDE_FIX_FILE_THRESHOLD" ]]; then
-        wide_fix_pts="$OCTO_LOOP_WEIGHT_WIDE_FIX"
+    if [[ "$wide_fix_events" -gt 0 ]]; then
+        wide_fix_pts="$(_octo_loop_reg_sat_mul "$wide_fix_events" "$OCTO_LOOP_WEIGHT_WIDE_FIX")"
         if [[ "$wide_fix_pts" -gt 0 ]]; then
             breakdown="${breakdown:+${breakdown}, }wide_fix:+${wide_fix_pts}"
         fi
     fi
 
     if [[ "$fix_count" -gt "$OCTO_LOOP_FIX_CAP_THRESHOLD" ]]; then
-        over_cap_pts=$(((fix_count - OCTO_LOOP_FIX_CAP_THRESHOLD) * OCTO_LOOP_WEIGHT_OVER_FIX_CAP))
+        over_cap_pts="$(_octo_loop_reg_sat_mul "$((fix_count - OCTO_LOOP_FIX_CAP_THRESHOLD))" "$OCTO_LOOP_WEIGHT_OVER_FIX_CAP")"
         if [[ "$over_cap_pts" -gt 0 ]]; then
             breakdown="${breakdown:+${breakdown}, }over_fix_cap:+${over_cap_pts}"
         fi
     fi
 
     if [[ "$all_low_sev" -gt 0 ]]; then
-        all_low_pts="$OCTO_LOOP_WEIGHT_ALL_LOW_SEVERITY"
+        all_low_pts="$(_octo_loop_reg_parse_score "$OCTO_LOOP_WEIGHT_ALL_LOW_SEVERITY")"
         if [[ "$all_low_pts" -gt 0 ]]; then
             breakdown="${breakdown:+${breakdown}, }all_low_severity:+${all_low_pts}"
         fi
     fi
 
-    total_score=$((revert_pts + unrelated_pts + wide_fix_pts + over_cap_pts + all_low_pts))
+    total_score="$(_octo_loop_reg_sat_add "$total_score" "$revert_pts")"
+    total_score="$(_octo_loop_reg_sat_add "$total_score" "$unrelated_pts")"
+    total_score="$(_octo_loop_reg_sat_add "$total_score" "$wide_fix_pts")"
+    total_score="$(_octo_loop_reg_sat_add "$total_score" "$over_cap_pts")"
+    total_score="$(_octo_loop_reg_sat_add "$total_score" "$all_low_pts")"
 
     if [[ -z "$breakdown" ]]; then
         breakdown="none"
@@ -472,34 +669,78 @@ octo_loop_reg_score() {
     printf 'score=%d%% (%s)\n' "$total_score" "$breakdown"
 }
 
-_octo_loop_reg_update_strikes() {
+# Usage: octo_loop_reg_score <reverts> <unrelated_files> <wide_fix_files_count> <fix_count> <all_low_sev>
+# Computes integer WTF-likelihood percentage and human-readable breakdown using configured weights.
+octo_loop_reg_score() {
+    local wide_fix_files_count wide_fix_events=0
+
+    octo_loop_reg_load_config
+
+    wide_fix_files_count="$(_octo_loop_reg_to_uint "${3:-0}")"
+    if [[ "$wide_fix_files_count" -gt "$OCTO_LOOP_WIDE_FIX_FILE_THRESHOLD" ]]; then
+        wide_fix_events=1
+    fi
+
+    _octo_loop_reg_compute_score "${1:-0}" "${2:-0}" "$wide_fix_events" "${4:-0}" "${5:-0}"
+}
+
+_octo_loop_reg_update_meta() {
     local state_file="$1"
     local new_strikes="$2"
-    local last_iter="$3"
-    local tmp_file="${state_file}.tmp.$$"
+    local new_eval_seq="$3"
+    local new_decision="$4"
+    local new_reason="$5"
+    local tmp_file
 
-    LC_ALL=C awk -F '\t' -v s="$new_strikes" -v iter="$last_iter" '
+    _octo_loop_reg_validate_state_path "$state_file" || return 1
+    tmp_file="$(_octo_loop_reg_mktemp_for "$state_file")" || return 1
+
+    if ! _OCTO_LR_DEC="$new_decision" \
+        _OCTO_LR_RSN="$new_reason" \
+        LC_ALL=C awk -F '\t' \
+            -v s="$new_strikes" \
+            -v seq="$new_eval_seq" '
         $1 == "META" {
-            printf "META\tstrikes=%d\tlast_iteration=%d\n", s, iter
+            li = 0; rc = 0; cr = 0; cu = 0; cw = 0; cf = 0
+            for (i = 2; i <= NF; i++) {
+                if ($i ~ /^last_iteration=[0-9]+$/) { v = $i; sub(/^last_iteration=/, "", v); li = v + 0 }
+                else if ($i ~ /^record_count=[0-9]+$/) { v = $i; sub(/^record_count=/, "", v); rc = v + 0 }
+                else if ($i ~ /^cum_reverts=[0-9]+$/) { v = $i; sub(/^cum_reverts=/, "", v); cr = v + 0 }
+                else if ($i ~ /^cum_unrelated_files=[0-9]+$/) { v = $i; sub(/^cum_unrelated_files=/, "", v); cu = v + 0 }
+                else if ($i ~ /^cum_wide_fixes=[0-9]+$/) { v = $i; sub(/^cum_wide_fixes=/, "", v); cw = v + 0 }
+                else if ($i ~ /^cum_fix_count=[0-9]+$/) { v = $i; sub(/^cum_fix_count=/, "", v); cf = v + 0 }
+            }
+            printf "META\tstrikes=%d\tlast_iteration=%d\trecord_count=%d\tcum_reverts=%d\tcum_unrelated_files=%d\tcum_wide_fixes=%d\tcum_fix_count=%d\tlast_eval_seq=%d\tlast_decision=%s\tlast_reason=%s\n", \
+                s, li, rc, cr, cu, cw, cf, seq, ENVIRON["_OCTO_LR_DEC"], ENVIRON["_OCTO_LR_RSN"]
             updated = 1
             next
         }
         { print }
         END {
             if (!updated) {
-                printf "META\tstrikes=%d\tlast_iteration=%d\n", s, iter
+                printf "META\tstrikes=%d\tlast_iteration=0\trecord_count=%d\tcum_reverts=0\tcum_unrelated_files=0\tcum_wide_fixes=0\tcum_fix_count=0\tlast_eval_seq=%d\tlast_decision=%s\tlast_reason=%s\n", \
+                    s, seq, seq, ENVIRON["_OCTO_LR_DEC"], ENVIRON["_OCTO_LR_RSN"]
             }
         }
-    ' "$state_file" > "$tmp_file" || {
+    ' "$state_file" > "$tmp_file"; then
         rm -f "$tmp_file"
         return 1
-    }
-    mv -f "$tmp_file" "$state_file"
+    fi
+    if [[ -L "$state_file" ]]; then
+        rm -f "$tmp_file"
+        printf 'ERROR: refusing symlink state_file: %s\n' "$state_file" >&2
+        return 1
+    fi
+    if ! mv -f "$tmp_file" "$state_file"; then
+        rm -f "$tmp_file"
+        return 1
+    fi
 }
 
 # Usage: octo_loop_reg_evaluate <state_file> [--json]
-# Evaluates current state against hard cap, sliding-window pattern detection,
-# and WTF-likelihood threshold using the 2-strike decision engine.
+# Idempotently evaluates current state against hard cap (max of record_count and
+# iteration), sliding-window pattern detection, and cumulative WTF-likelihood
+# threshold using the 2-strike decision engine with strike reset on recovery.
 octo_loop_reg_evaluate() {
     local state_file=""
     local json_mode="false"
@@ -516,69 +757,123 @@ octo_loop_reg_evaluate() {
         esac
     done
 
-    if [[ -z "$state_file" || ! -f "$state_file" ]]; then
+    _octo_loop_reg_validate_state_path "$state_file" || return 1
+    if [[ ! -f "$state_file" ]]; then
         printf 'ERROR: octo_loop_reg_evaluate requires an existing state_file\n' >&2
         return 1
     fi
 
     octo_loop_reg_load_config
 
-    local meta_line strikes iteration window_count
-    local latest_file_count latest_reverts latest_unrelated latest_fix_count latest_all_low
+    local meta_line strikes last_iteration record_count window_count
+    local cum_reverts cum_unrelated cum_wide cum_fixes latest_all_low
+    local last_eval_seq last_decision last_reason
+    local effective_iteration
     local pattern_line pattern pattern_detail
     local score_line wtf_score score_breakdown
     local decision reason guidance
-    local recent_window_text recent_window_json
+    local cached_valid="false" state_changed="false"
+    local recent_window_text
 
     meta_line="$(LC_ALL=C awk -F '\t' '
+        BEGIN {
+            s = 0; li = 0; rc = 0; has_rc = 0
+            cr = 0; cu = 0; cw = 0; cf = 0
+            les = 0; ldec = "none"; lrsn = "none"
+            e_iter = 0; e_low = 0; n = 0
+        }
         $1 == "META" {
             for (i = 2; i <= NF; i++) {
-                if ($i ~ /^strikes=[0-9]+$/) { s = $i; sub(/^strikes=/, "", s) }
-                if ($i ~ /^last_iteration=[0-9]+$/) { li = $i; sub(/^last_iteration=/, "", li) }
+                if ($i ~ /^strikes=[0-9]+$/) { v = $i; sub(/^strikes=/, "", v); s = v + 0 }
+                else if ($i ~ /^last_iteration=[0-9]+$/) { v = $i; sub(/^last_iteration=/, "", v); li = v + 0 }
+                else if ($i ~ /^record_count=[0-9]+$/) { v = $i; sub(/^record_count=/, "", v); rc = v + 0; has_rc = 1 }
+                else if ($i ~ /^cum_reverts=[0-9]+$/) { v = $i; sub(/^cum_reverts=/, "", v); cr = v + 0 }
+                else if ($i ~ /^cum_unrelated_files=[0-9]+$/) { v = $i; sub(/^cum_unrelated_files=/, "", v); cu = v + 0 }
+                else if ($i ~ /^cum_wide_fixes=[0-9]+$/) { v = $i; sub(/^cum_wide_fixes=/, "", v); cw = v + 0 }
+                else if ($i ~ /^cum_fix_count=[0-9]+$/) { v = $i; sub(/^cum_fix_count=/, "", v); cf = v + 0 }
+                else if ($i ~ /^last_eval_seq=[0-9]+$/) { v = $i; sub(/^last_eval_seq=/, "", v); les = v + 0 }
+                else if ($i ~ /^last_decision=[a-z_]+$/) { v = $i; sub(/^last_decision=/, "", v); ldec = v }
+                else if ($i ~ /^last_reason=[a-z0-9_]+$/) { v = $i; sub(/^last_reason=/, "", v); lrsn = v }
             }
         }
         $1 == "ENTRY" {
             n++
-            e_iter = $2
-            e_fcnt = $4
-            e_rev = $5
-            e_unrel = $6
-            e_fixes = $7
-            e_low = $8
+            e_iter = $2 + 0
+            e_low = $8 + 0
         }
         END {
-            if (s == "") s = 0
-            if (li == "") li = (e_iter != "" ? e_iter : 0)
-            if (e_fcnt == "") e_fcnt = 0
-            if (e_rev == "") e_rev = 0
-            if (e_unrel == "") e_unrel = 0
-            if (e_fixes == "") e_fixes = 0
-            if (e_low == "") e_low = 0
-            printf "%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n", s, li, n + 0, e_fcnt, e_rev, e_unrel, e_fixes, e_low
+            if (!has_rc) rc = n
+            if (li == 0 && e_iter > 0) li = e_iter
+            printf "%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%s\t%s\n", \
+                s, li, rc, n, cr, cu, cw, cf, e_low, les, ldec, lrsn
         }
     ' "$state_file")"
 
-    IFS=$'\t' read -r strikes iteration window_count latest_file_count latest_reverts latest_unrelated latest_fix_count latest_all_low <<< "$meta_line"
-    strikes="$(_octo_loop_reg_to_uint "$strikes")"
-    iteration="$(_octo_loop_reg_to_uint "$iteration")"
-    window_count="$(_octo_loop_reg_to_uint "$window_count")"
+    IFS=$'\t' read -r strikes last_iteration record_count window_count \
+        cum_reverts cum_unrelated cum_wide cum_fixes latest_all_low \
+        last_eval_seq last_decision last_reason <<< "$meta_line"
 
-    pattern_line="$(octo_loop_reg_detect_pattern "$state_file")"
+    strikes="$(_octo_loop_reg_to_uint "$strikes")"
+    if [[ "$strikes" -gt 2 ]]; then
+        strikes=2
+    fi
+    last_iteration="$(_octo_loop_reg_to_uint "$last_iteration")"
+    record_count="$(_octo_loop_reg_to_uint "$record_count")"
+    window_count="$(_octo_loop_reg_to_uint "$window_count")"
+    cum_reverts="$(_octo_loop_reg_to_uint "$cum_reverts")"
+    cum_unrelated="$(_octo_loop_reg_to_uint "$cum_unrelated")"
+    cum_wide="$(_octo_loop_reg_to_uint "$cum_wide")"
+    cum_fixes="$(_octo_loop_reg_to_uint "$cum_fixes")"
+    latest_all_low="$(_octo_loop_reg_to_uint "$latest_all_low")"
+    last_eval_seq="$(_octo_loop_reg_to_uint "$last_eval_seq")"
+
+    if [[ "$record_count" -gt "$last_iteration" ]]; then
+        effective_iteration="$record_count"
+    else
+        effective_iteration="$last_iteration"
+    fi
+
+    pattern_line="$(octo_loop_reg_detect_pattern "$state_file")" || return 1
     pattern="${pattern_line%%$'\t'*}"
     pattern_detail="${pattern_line#*$'\t'}"
 
-    score_line="$(octo_loop_reg_score "$latest_reverts" "$latest_unrelated" "$latest_file_count" "$latest_fix_count" "$latest_all_low")"
+    score_line="$(_octo_loop_reg_compute_score "$cum_reverts" "$cum_unrelated" "$cum_wide" "$cum_fixes" "$latest_all_low")"
     wtf_score="${score_line#score=}"
     wtf_score="${wtf_score%%%*}"
-    wtf_score="$(_octo_loop_reg_to_uint "$wtf_score")"
+    wtf_score="$(_octo_loop_reg_parse_score "$wtf_score")"
 
     score_breakdown="${score_line#*\(}"
     score_breakdown="${score_breakdown%\)}"
 
-    if [[ "$iteration" -ge "$OCTO_LOOP_HARD_CAP" ]]; then
+    case "$last_decision" in
+        continue|diagnostic_retry|halt) cached_valid="true" ;;
+    esac
+
+    if [[ "$cached_valid" == "true" && "$last_eval_seq" -eq "$record_count" ]]; then
+        decision="$last_decision"
+        reason="$last_reason"
+        if [[ -z "$reason" || "$reason" == "none" ]]; then
+            reason="within_thresholds"
+        fi
+    elif [[ "$effective_iteration" -ge "$OCTO_LOOP_HARD_CAP" || ( "$last_decision" == "halt" && "$last_reason" == "hard_cap" ) ]]; then
         decision="halt"
         reason="hard_cap"
-        guidance="Hard iteration cap (${OCTO_LOOP_HARD_CAP}) reached at iteration ${iteration}. Halt immediately and report progress to the user."
+        state_changed="true"
+    elif [[ "$strikes" -ge 2 ]]; then
+        strikes=2
+        decision="halt"
+        if [[ "$pattern" != "none" && "$wtf_score" -gt "$OCTO_LOOP_WTF_THRESHOLD" ]]; then
+            reason="pattern_and_wtf_threshold"
+        elif [[ "$pattern" != "none" ]]; then
+            reason="$pattern"
+        elif [[ "$wtf_score" -gt "$OCTO_LOOP_WTF_THRESHOLD" ]]; then
+            reason="wtf_threshold"
+        elif [[ -n "$last_reason" && "$last_reason" != "none" && "$last_reason" != "within_thresholds" ]]; then
+            reason="$last_reason"
+        else
+            reason="max_strikes"
+        fi
+        state_changed="true"
     elif [[ "$pattern" != "none" || "$wtf_score" -gt "$OCTO_LOOP_WTF_THRESHOLD" ]]; then
         if [[ "$pattern" != "none" && "$wtf_score" -gt "$OCTO_LOOP_WTF_THRESHOLD" ]]; then
             reason="pattern_and_wtf_threshold"
@@ -589,72 +884,96 @@ octo_loop_reg_evaluate() {
         fi
 
         strikes=$((strikes + 1))
-        _octo_loop_reg_update_strikes "$state_file" "$strikes" "$iteration" || return 1
-
         if [[ "$strikes" -eq 1 ]]; then
             decision="diagnostic_retry"
-            guidance="Strike 1/2 (${reason}): pause normal loop progression, inspect ${pattern} (${pattern_detail}) and ${score_line}, and apply a materially different strategy before retrying."
         else
+            strikes=2
             decision="halt"
-            guidance="Strike ${strikes}/2 (${reason}): repeated regulation trigger detected (${pattern_detail}; ${score_line}). Halting loop with diagnostic report."
         fi
+        state_changed="true"
     else
+        strikes=0
         decision="continue"
         reason="within_thresholds"
-        guidance="No stuck pattern detected and WTF score (${wtf_score}%) is within threshold (${OCTO_LOOP_WTF_THRESHOLD}%)."
+        state_changed="true"
     fi
 
-    recent_window_text="$(LC_ALL=C awk -F '\t' '
-        $1 == "ENTRY" {
-            if (out != "") out = out "; "
-            out = out $2 ":" $3
-        }
-        END {
-            if (out == "") out = "empty"
-            printf "%s\n", out
-        }
-    ' "$state_file")"
+    if [[ "$state_changed" == "true" ]]; then
+        _octo_loop_reg_update_meta "$state_file" "$strikes" "$record_count" "$decision" "$reason" || return 1
+    fi
+
+    case "$decision" in
+        halt)
+            if [[ "$reason" == "hard_cap" ]]; then
+                guidance="Hard iteration cap (${OCTO_LOOP_HARD_CAP}) reached at iteration ${effective_iteration}. Halt immediately and report progress to the user."
+            else
+                guidance="Strike ${strikes}/2 (${reason}): repeated regulation trigger detected (${pattern_detail}; ${score_line}). Halting loop with diagnostic report."
+            fi
+            ;;
+        diagnostic_retry)
+            guidance="Strike ${strikes}/2 (${reason}): pause normal loop progression, inspect ${pattern} (${pattern_detail}) and ${score_line}, and apply a materially different strategy before retrying."
+            ;;
+        *)
+            guidance="No stuck pattern detected and WTF score (${wtf_score}%) is within threshold (${OCTO_LOOP_WTF_THRESHOLD}%)."
+            ;;
+    esac
 
     if [[ "$json_mode" == "true" ]]; then
-        recent_window_json="$(LC_ALL=C awk -F '\t' '
-            function jesc(s) {
-                gsub(/\\/, "\\\\", s)
-                gsub(/"/, "\\\"", s)
-                gsub(/\r/, "\\r", s)
-                gsub(/\n/, "\\n", s)
-                gsub(/\t/, "\\t", s)
-                return "\"" s "\""
+        _OCTO_LR_DEC="$decision" \
+        _OCTO_LR_RSN="$reason" \
+        _OCTO_LR_SL="$score_line" \
+        _OCTO_LR_SB="$score_breakdown" \
+        _OCTO_LR_PAT="$pattern" \
+        _OCTO_LR_PD="$pattern_detail" \
+        _OCTO_LR_GD="$guidance" \
+        LC_ALL=C awk -F '\t' \
+            -v iter="$effective_iteration" \
+            -v rc="$record_count" \
+            -v hcap="$OCTO_LOOP_HARD_CAP" \
+            -v st="$strikes" \
+            -v ws="$wtf_score" \
+            -v wt="$OCTO_LOOP_WTF_THRESHOLD" \
+            -v wc="$window_count" \
+            -v wsz="$OCTO_LOOP_WINDOW_SIZE" \
+            "${_OCTO_LOOP_REG_AWK_JSON_LIB}"'
+            BEGIN {
+                octo_json_init()
+                arr = ""
             }
             $1 == "ENTRY" {
-                item = jesc($2 ":" $3)
+                item = octo_json_str($2 ":" $3)
                 if (arr != "") arr = arr ","
                 arr = arr item
             }
             END {
-                printf "[%s]\n", arr
+                printf "{\"decision\":%s,\"reason\":%s,\"iteration\":%d,\"record_count\":%d,\"hard_cap\":%d,\"strikes\":%d,\"wtf_score\":%d,\"wtf_threshold\":%d,\"score_line\":%s,\"score_breakdown\":%s,\"pattern\":%s,\"pattern_detail\":%s,\"window_count\":%d,\"window_size\":%d,\"guidance\":%s,\"recent_window\":[%s]}\n", \
+                    octo_json_str(ENVIRON["_OCTO_LR_DEC"]), \
+                    octo_json_str(ENVIRON["_OCTO_LR_RSN"]), \
+                    iter, rc, hcap, st, ws, wt, \
+                    octo_json_str(ENVIRON["_OCTO_LR_SL"]), \
+                    octo_json_str(ENVIRON["_OCTO_LR_SB"]), \
+                    octo_json_str(ENVIRON["_OCTO_LR_PAT"]), \
+                    octo_json_str(ENVIRON["_OCTO_LR_PD"]), \
+                    wc, wsz, \
+                    octo_json_str(ENVIRON["_OCTO_LR_GD"]), \
+                    arr
+            }
+        ' "$state_file"
+    else
+        recent_window_text="$(LC_ALL=C awk -F '\t' '
+            $1 == "ENTRY" {
+                if (out != "") out = out "; "
+                out = out $2 ":" $3
+            }
+            END {
+                if (out == "") out = "empty"
+                printf "%s\n", out
             }
         ' "$state_file")"
 
-        printf '{"decision":%s,"reason":%s,"iteration":%d,"hard_cap":%d,"strikes":%d,"wtf_score":%d,"wtf_threshold":%d,"score_line":%s,"score_breakdown":%s,"pattern":%s,"pattern_detail":%s,"window_count":%d,"window_size":%d,"guidance":%s,"recent_window":%s}\n' \
-            "$(_octo_loop_reg_json_escape "$decision")" \
-            "$(_octo_loop_reg_json_escape "$reason")" \
-            "$iteration" \
-            "$OCTO_LOOP_HARD_CAP" \
-            "$strikes" \
-            "$wtf_score" \
-            "$OCTO_LOOP_WTF_THRESHOLD" \
-            "$(_octo_loop_reg_json_escape "$score_line")" \
-            "$(_octo_loop_reg_json_escape "$score_breakdown")" \
-            "$(_octo_loop_reg_json_escape "$pattern")" \
-            "$(_octo_loop_reg_json_escape "$pattern_detail")" \
-            "$window_count" \
-            "$OCTO_LOOP_WINDOW_SIZE" \
-            "$(_octo_loop_reg_json_escape "$guidance")" \
-            "$recent_window_json"
-    else
         printf 'decision=%s\n' "$decision"
         printf 'reason=%s\n' "$reason"
-        printf 'iteration=%d/%d\n' "$iteration" "$OCTO_LOOP_HARD_CAP"
+        printf 'iteration=%d/%d\n' "$effective_iteration" "$OCTO_LOOP_HARD_CAP"
         printf 'strikes=%d/2\n' "$strikes"
         printf 'wtf_score=%d%% (threshold=%d%%)\n' "$wtf_score" "$OCTO_LOOP_WTF_THRESHOLD"
         printf 'score_line=%s\n' "$score_line"

@@ -956,14 +956,14 @@ function readUsageLogIncremental(dir) {
  * Spend sources in one state directory, most detailed first, plus ledger read coverage.
  * @param {string} dir
  * @returns {{
- *   candidates: { totals: { cost: number, calls: number, tokens: number, byProvider: Map<string, ProviderSpend> }, source: string, records?: Record<string, any>[] }[],
+ *   candidates: { totals: { cost: number, calls: number, tokens: number, byProvider: Map<string, ProviderSpend> }, measuredCost: number | null, source: string, records?: Record<string, any>[] }[],
  *   ledgerCoverage: 'complete' | 'absent' | 'unavailable',
  * }}
  */
 function spendCandidates(dir) {
     const candidates = [];
     const { ledgerCoverage, candidate: logCandidate } = readUsageLogIncremental(dir);
-    if (logCandidate) candidates.push(logCandidate);
+    if (logCandidate) candidates.push({ ...logCandidate, measuredCost: logCandidate.totals.cost });
     const usage = parseObject(readStateFile(dir, 'usage-session.json'));
     if (usage) {
         /** @type {Map<string, ProviderSpend>} */
@@ -975,13 +975,15 @@ function spendCandidates(dir) {
                 }
             }
         }
+        const measuredCost = nonNegative(usage.total_cost_usd ?? usage.total_cost_estimated);
         candidates.push({
             totals: {
-                cost: nonNegative(usage.total_cost_usd ?? usage.total_cost_estimated) ?? 0,
+                cost: measuredCost ?? 0,
                 calls: count(usage.total_calls),
                 tokens: count(usage.total_tokens ?? usage.total_tokens_estimated),
                 byProvider,
             },
+            measuredCost,
             source: 'usage-session.json',
         });
     }
@@ -997,13 +999,15 @@ function spendCandidates(dir) {
                 }
             }
         }
+        const measuredCost = nonNegative(totals.estimated_cost_usd);
         candidates.push({
             totals: {
-                cost: nonNegative(totals.estimated_cost_usd) ?? 0,
+                cost: measuredCost ?? 0,
                 calls: count(totals.agent_calls),
                 tokens: count(totals.estimated_tokens),
                 byProvider,
             },
+            measuredCost,
             source: 'metrics-session.json',
         });
     }
@@ -1396,13 +1400,34 @@ export function readConsensus(dirs, options = {}) {
     return best ? best.consensus : null;
 }
 
+const STRICT_BUDGET_CEILING_RE = /^([0-9]+(\.[0-9]+)?|\.[0-9]+)([eE][+-]?[0-9]+)?$/;
+const MAX_PROJECTION_VALUE = 1e15;
+
 /**
- * Compute remaining cost projection from cached session step counts and spend.
- * Requires completed_steps >= 2 and remaining_steps > 0; returns null otherwise.
+ * Parse a strict positive finite budget ceiling (> 0 and < 1e15) matching the
+ * cross-consumer grammar (^([0-9]+(\.[0-9]+)?|\.[0-9]+)([eE][+-]?[0-9]+)?$).
+ * Rejects whitespace, hex, Infinity, NaN, >= 1e15, and <= 0.
+ * @param {unknown} raw
+ * @returns {number | null}
+ */
+function parsePositiveCeiling(raw) {
+    if (typeof raw === 'number') {
+        return Number.isFinite(raw) && raw > 0 && raw < MAX_PROJECTION_VALUE ? raw : null;
+    }
+    if (typeof raw !== 'string' || !STRICT_BUDGET_CEILING_RE.test(raw)) return null;
+    const val = Number(raw);
+    return Number.isFinite(val) && val > 0 && val < MAX_PROJECTION_VALUE ? val : null;
+}
+
+/**
+ * Compute remaining cost projection from cached session step counts and measured spend.
+ * Requires an active workflow session, actual measured spend (not null/undefined),
+ * completed_steps >= 2, and remaining_steps > 0; returns null otherwise.
  * @param {string[]} dirs
- * @param {number} spent
+ * @param {number | null | undefined} spent
  * @param {number | null} budget
  * @param {NodeJS.ProcessEnv} env
+ * @param {{ workflowActive?: boolean, sessionId?: string | null, now?: number }} [options]
  * @returns {{
  *   completed_steps: number,
  *   remaining_steps: number,
@@ -1414,45 +1439,101 @@ export function readConsensus(dirs, options = {}) {
  *   budget_overage: number,
  * } | null}
  */
-export function computeCostProjection(dirs, spent, budget, env) {
+export function computeCostProjection(dirs, spent, budget, env, options = {}) {
+    const isActive = typeof options.workflowActive === 'boolean'
+        ? options.workflowActive
+        : readWorkflow(
+            dirs,
+            env,
+            options.sessionId ?? env.CLAUDE_CODE_SESSION_ID ?? env.CLAUDE_SESSION_ID ?? null,
+            options.now ?? Date.now(),
+        ).active;
+    if (!isActive) return null;
+
+    if (typeof spent !== 'number' || !Number.isFinite(spent) || spent < 0 || spent >= MAX_PROJECTION_VALUE) {
+        return null;
+    }
+
     const session = parseObject(firstCached(dirs, 'session.json'));
     if (!session) return null;
-    const rawCompleted = session.completed_steps ?? session.completed_phases;
-    if (typeof rawCompleted !== 'number' || !Number.isSafeInteger(rawCompleted) || rawCompleted < 2) {
+    const isStepInt = (/** @type {unknown} */ v) => (
+        typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 && v < MAX_PROJECTION_VALUE
+    );
+    const rawCompleted = isStepInt(session.completed_steps)
+        ? session.completed_steps
+        : isStepInt(session.completed_phases)
+            ? session.completed_phases
+            : null;
+    if (rawCompleted === null || rawCompleted < 2) {
         return null;
     }
     let remaining = 0;
-    if (typeof session.remaining_steps === 'number' && Number.isSafeInteger(session.remaining_steps) && session.remaining_steps >= 0) {
+    if (isStepInt(session.remaining_steps)) {
         remaining = session.remaining_steps;
-    } else if (typeof session.total_steps === 'number' && Number.isSafeInteger(session.total_steps) && session.total_steps >= 0) {
+    } else if (isStepInt(session.remaining_phases)) {
+        remaining = session.remaining_phases;
+    } else if (isStepInt(session.total_steps)) {
         remaining = Math.max(0, session.total_steps - rawCompleted);
-    } else if (typeof session.total_phases === 'number' && Number.isSafeInteger(session.total_phases) && session.total_phases >= 0) {
+    } else if (isStepInt(session.total_phases)) {
         remaining = Math.max(0, session.total_phases - rawCompleted);
     }
     if (remaining <= 0) return null;
 
-    const safeSpent = typeof spent === 'number' && Number.isFinite(spent) && spent >= 0 ? spent : 0;
-    const avg = safeSpent / rawCompleted;
+    const avg = spent / rawCompleted;
     const projectedRemaining = avg * remaining;
-    const projectedTotal = safeSpent + projectedRemaining;
+    const projectedTotal = spent + projectedRemaining;
+    if (
+        !Number.isFinite(avg) || avg < 0 || avg >= MAX_PROJECTION_VALUE
+        || !Number.isFinite(projectedRemaining) || projectedRemaining < 0 || projectedRemaining >= MAX_PROJECTION_VALUE
+        || !Number.isFinite(projectedTotal) || projectedTotal < 0 || projectedTotal >= MAX_PROJECTION_VALUE
+    ) {
+        return null;
+    }
 
+    // Unified budget ceiling precedence:
+    // OCTOPUS_BUDGET_CEILING > OCTO_BUDGET_CEILING > OCTOPUS_MAX_COST_USD > session/metrics file (> resolved config budget)
     /** @type {number | null} */
     let ceiling = null;
-    const rawEnvCeiling = stripTrailingNewlines(env.OCTOPUS_BUDGET_CEILING || env.OCTO_BUDGET_CEILING || '');
-    if (rawEnvCeiling !== '') {
-        const normalized = rawEnvCeiling.startsWith('.') ? `0${rawEnvCeiling}` : rawEnvCeiling;
-        if (/^[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?$/.test(normalized)) {
-            const parsed = Number(normalized);
-            if (Number.isFinite(parsed) && parsed > 0) ceiling = parsed;
+    for (const candidate of [env.OCTOPUS_BUDGET_CEILING, env.OCTO_BUDGET_CEILING, env.OCTOPUS_MAX_COST_USD]) {
+        const parsed = parsePositiveCeiling(candidate);
+        if (parsed !== null) {
+            ceiling = parsed;
+            break;
         }
-    } else if (budget !== null && Number.isFinite(budget) && budget > 0) {
-        ceiling = budget;
+    }
+    if (ceiling === null) {
+        for (const candidate of [session.budget_ceiling, session.budget_usd, session.budget]) {
+            const parsed = parsePositiveCeiling(candidate);
+            if (parsed !== null) {
+                ceiling = parsed;
+                break;
+            }
+        }
+    }
+    if (ceiling === null) {
+        const metrics = parseObject(firstCached(dirs, 'metrics-session.json'));
+        if (metrics) {
+            for (const candidate of [metrics.budget_ceiling, metrics.budget_usd, metrics.budget]) {
+                const parsed = parsePositiveCeiling(candidate);
+                if (parsed !== null) {
+                    ceiling = parsed;
+                    break;
+                }
+            }
+        }
+    }
+    if (ceiling === null && !env.OCTOPUS_MAX_COST_USD) {
+        const parsed = parsePositiveCeiling(budget);
+        if (parsed !== null) ceiling = parsed;
     }
 
     const budgetWarning = ceiling !== null
-        && Number.isFinite(projectedTotal)
         && Number(projectedTotal.toFixed(6)) > Number(ceiling.toFixed(6));
-    const budgetOverage = budgetWarning && ceiling !== null ? money(projectedTotal - ceiling) : 0;
+    const rawOverage = budgetWarning && ceiling !== null ? projectedTotal - ceiling : 0;
+    if (!Number.isFinite(rawOverage) || rawOverage < 0 || rawOverage >= MAX_PROJECTION_VALUE) {
+        return null;
+    }
+    const budgetOverage = budgetWarning ? money(rawOverage) : 0;
 
     return {
         completed_steps: rawCompleted,
@@ -1487,13 +1568,16 @@ export function collectBandState(options = {}) {
     const chosen = candidates.find(c => c.totals.calls > 0 || c.totals.cost > 0) ?? candidates[0] ?? null;
     const usageLog = candidates.find(c => c.records);
     const rawCost = chosen?.totals.cost ?? 0;
+    const measuredSpend = chosen ? chosen.measuredCost : null;
     const budget = resolveBudget(env, home, options.stateDir);
-    const projection = computeCostProjection(dirs, rawCost, budget, env);
+    const workflow = readWorkflow(dirs, env, sessionId, now);
+    const projection = workflow.active && measuredSpend !== null
+        ? computeCostProjection(dirs, measuredSpend, budget, env, { workflowActive: true })
+        : null;
     // fromEntries defines own properties, so ids like __proto__ never touch a prototype.
     const byProvider = Object.fromEntries([...(chosen?.totals.byProvider ?? [])]
         .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
         .map(([id, row]) => [id, { ...row, cost_usd: money(row.cost_usd) }]));
-    const workflow = readWorkflow(dirs, env, sessionId, now);
     const activeRunId = str(options.runId) ?? str(env.OCTOPUS_RUN_ID) ?? readActiveRunId(dirs);
     const consensus = readConsensus(dirs, {
         sessionId: sessionId ?? workflow.session_id,

@@ -2,20 +2,16 @@
 
 **You (the host model) synthesize the collected results directly in conversation.** This replaces the previous direct-provider synthesis call that frequently timed out.
 
-**Use this exact structure** (structured research report format):
+**Use this exact canonical 5-section structure** (aligned with `commands/research.md`) in exact top-level order:
 
-1. **Executive Summary** — 2-3 sentence overview answering the original question directly
-2. **Key Findings** — Top 3-5 actionable insights, ranked by relevance to the original question
-3. **Themes & Patterns** — Where multiple sources agree, grouped by theme
-4. **Conflicts & Trade-offs** — Where sources disagree, with your reasoned resolution
-5. **Gaps** — What's still unknown and needs more research
-6. **Priority Matrix** — Rank findings by impact (High/Medium/Low) and effort (Low/Medium/High) in a table
-7. **Recommended Approach** — Specific next steps based on findings
-8. **Sources** — List each source with provider attribution and what it contributed
-9. **Methodology** — Brief note on providers used, intensity level, and research approach
+1. **`## Executive Summary`** — 2-4 sentence synthesis directly answering the original question, paired with an explicit confidence level (`High`, `Medium`, or `Low`) and rationale
+2. **`## Themes`** — Grouped findings across key themes showing cross-provider consensus and explicit dissent/conflicts with reasoned resolution. Render alternate analytical formats (such as comparison matrices, impact/effort priority tables, or deep-dive tables) as `###` subsections inside `## Themes` rather than adding extra top-level sections
+3. **`## Key Takeaways`** — Prioritized, actionable conclusions and recommended next steps tied directly to the themes above
+4. **`## Sources`** — Numbered source list (`[Source 1]`, `[Source 2]`, ...) with URL or repository path, publication/access context, provider attribution, and what each source contributed
+5. **`## Methodology`** — Providers queried, intensity/breadth tier, search and synthesis approach, scope bounds, and known blind spots, gaps, or limitations
 
 **Quality rules:**
-- Every claim MUST cite its source provider or be explicitly marked as `[inference]`
+- Every factual claim MUST either cite a numbered source from `## Sources` (`[Source N]`) OR be explicitly marked `[Inference]` (the mechanical evidence gate also accepts `[source:S001]` / `[inference]` when verifying durable runs). Unsupported claims without `[Source N]` or `[Inference]` fail the research quality gate and MUST be verified or re-tagged before delivery
 - Write tickets, issues and requirements by their full ID (`PLAT-1931`, not `1931`) and probe results as `probe-4` (not `probe 4`). The evidence gate checks numbers classified as numeric claims unless explicitly marked `[inference]`; standalone ordinal references are not quantities
 - Short but specific findings may be MORE valuable than lengthy general analysis
 - Minority opinions and dissenting views MUST be preserved — they often contain critical insights
@@ -61,11 +57,11 @@ fi
 echo "✅ VALIDATION PASSED: $SYNTHESIS_FILE"
 ```
 
-**Update state:** Save up to three nonblank lines from Key Findings. If that
-section is empty or missing, use Executive Summary or the older Summary
-heading. If neither section has content, stop before updating state and
-correct the synthesis. A subsection heading counts as a finding when it has
-no body text.
+**Update state:** Save up to three nonblank lines from Key Takeaways (or legacy
+Key Findings). If that section is empty or missing, use Executive Summary or
+the older Summary heading. If neither section has content, stop before updating
+state and correct the synthesis. A subsection heading counts as a finding when
+it has no body text.
 
 ```bash
 if ! key_findings=$(awk '
@@ -83,7 +79,7 @@ if ! key_findings=$(awk '
     /^##?[[:blank:]]/ {
         flush_heading()
         section = ""
-        if ($0 ~ /^##[[:blank:]]+Key Findings[[:blank:]]*$/) section = "findings"
+        if ($0 ~ /^##[[:blank:]]+(Key Takeaways|Key Findings)[[:blank:]]*$/) section = "findings"
         if ($0 ~ /^##[[:blank:]]+(Executive Summary|Summary)[[:blank:]]*$/) section = "summary"
         next
     }
@@ -106,7 +102,7 @@ if ! key_findings=$(awk '
   exit 1
 fi
 if [[ -z "$key_findings" ]]; then
-  echo "VALIDATION FAILED: Synthesis needs a non-empty Key Findings or Summary section" >&2
+  echo "VALIDATION FAILED: Synthesis needs a non-empty Key Takeaways, Key Findings, or Summary section" >&2
   exit 1
 fi
 
@@ -124,21 +120,17 @@ inspection. On recovery, resume at the failed operation with the same synthesis
 and provider list. Do not repeat successful provider counts or the completed-phase
 increment. Do not rerun the entire state block after a partial success.
 
-**Present results** formatted according to context (Dev vs Knowledge):
+**Present results** using the canonical 5-section structure (`## Executive Summary`, `## Themes`, `## Key Takeaways`, `## Sources`, `## Methodology`), tailored to context (Dev vs Knowledge):
 
 **For Dev Context:**
-- Technical research summary
-- Recommended implementation approach
-- Library/tool comparison (if applicable)
-- Perspectives from all providers
-- Next steps
+- `## Executive Summary`: Technical research summary and confidence level
+- `## Themes`: Perspectives from all providers, with library/tool comparison matrices or deep-dive tables as `###` subsections inside `## Themes`
+- `## Key Takeaways`: Recommended implementation approach and prioritized next steps
 
 **For Knowledge Context:**
-- Strategic research summary
-- Recommended approach with business rationale
-- Framework analysis (if applicable)
-- Perspectives from all providers
-- Next steps
+- `## Executive Summary`: Strategic research summary and confidence level
+- `## Themes`: Perspectives from all providers, with framework analysis or comparison matrices as `###` subsections inside `## Themes`
+- `## Key Takeaways`: Recommended approach with business rationale and prioritized next steps
 
 **Include attribution:**
 ```
