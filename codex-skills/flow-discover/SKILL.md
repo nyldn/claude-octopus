@@ -89,7 +89,9 @@ after compaction, reload the current phase resource before resuming execution.
    research cannot substitute. Wait for all dispatched agents and collect outputs.
 3. Read `codex-skills/flow-discover/references/synthesize.md`. Before synthesis run
    `scripts/orchestrate.sh agent-summary`. Use only `ok`, `degraded`, or `timeout`
-   records with usable output. One usable result supports reduced-coverage synthesis
+   records with usable output from this invocation. The summary’s available-output
+   count excludes timeout seats. Check their returned artifacts for usable partial
+   output before counting contributions. One usable result supports reduced-coverage synthesis
    after warning the user. With no usable results, stop before synthesis. Report
    failed/rejected seats as gaps. Preserve provider/result identity and cite actual
    evidence.

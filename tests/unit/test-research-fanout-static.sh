@@ -16,12 +16,11 @@ import sys
 root = Path(sys.argv[1])
 for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills'):
     discover = root / tree / 'flow-discover'
-    if not discover.is_dir() and tree != 'skills':
-        continue
     entry = (discover / 'SKILL.md').read_text(encoding='utf-8')
     resource = root / 'skills/flow-discover' if tree == '.claude/skills' else discover
     dispatch = (resource / 'references/dispatch.md').read_text(encoding='utf-8')
     assert 'One usable result supports reduced-coverage synthesis' in entry, tree
+    assert 'count excludes timeout seats' in entry, tree
     assert 'Two usable results are recommended' in dispatch, tree
     assert '0 usable results: Stop' in dispatch, tree
     assert '1 usable result: Warn the user and proceed with reduced coverage' in dispatch, tree
