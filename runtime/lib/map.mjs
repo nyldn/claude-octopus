@@ -343,14 +343,20 @@ function runMapGit(root, args) {
 /** @param {string} root @param {boolean} trackedOnly */
 function getGitFiles(root, trackedOnly) {
     const args = ['ls-files', '--cached', '-z'];
-    if (!trackedOnly) args.push('--others', '--exclude-standard');
+    if (trackedOnly) {
+        const worktree = runMapGit(root, ['rev-parse', '--is-inside-work-tree']);
+        if (worktree.status !== 0 || worktree.stdout.trim() !== 'true') {
+            throw new Error('A Git worktree is required for --tracked-only');
+        }
+    } else {
+        args.push('--others', '--exclude-standard');
+    }
     const res = runMapGit(root, args);
     const error = /** @type {NodeJS.ErrnoException | undefined} */ (res.error);
     const unavailable = error?.code === 'ENOENT' || (res.status === 128 && res.stderr?.includes('not a git repository'));
     if (unavailable && !trackedOnly) {
         return null;
     }
-    if (unavailable) throw new Error('A Git worktree is required for --tracked-only');
     if (res.status !== 0) {
         const reason = error?.code ?? res.signal ?? res.status;
         throw new Error('Unable to enumerate repository files with Git (ls-files: ' + reason + ')');

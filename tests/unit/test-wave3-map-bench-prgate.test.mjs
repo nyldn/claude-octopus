@@ -222,6 +222,25 @@ test('map.mjs reports a broken Git inventory and requires Git for a tracked-only
     assert.match(err, /Unable to enumerate repository files with Git/);
 });
 
+test('map.mjs tracked-only rejects Git metadata roots and accepts empty worktree subdirectories', t => {
+    const bare = makeTmp(t, 'octo-map-bare-');
+    assert.equal(spawnSync('git', ['init', '--bare', '-q'], {cwd: bare}).status, 0);
+    const repo = makeTmp(t, 'octo-map-worktree-');
+    assert.equal(spawnSync('git', ['init', '-q'], {cwd: repo}).status, 0);
+
+    for (const root of [bare, path.join(repo, '.git')]) {
+        assert.throws(() => generateRepoMap({root, trackedOnly: true}), /Git worktree is required/);
+    }
+
+    const subdir = path.join(repo, 'src');
+    writeFile(path.join(subdir, 'app.mjs'), 'export function outline() {}\n');
+    writeFile(path.join(repo, 'outside.mjs'), 'export function outside() {}\n');
+    assert.deepEqual(generateRepoMap({root: subdir, trackedOnly: true}).entries, []);
+    assert.equal(spawnSync('git', ['add', '.'], {cwd: repo}).status, 0);
+    const mapped = generateRepoMap({root: subdir, trackedOnly: true});
+    assert.deepEqual(mapped.entries.map(entry => entry.path), ['app.mjs']);
+});
+
 test('map.mjs resists ReDoS on pathological Markdown and Rust lines and skips >1000-char lines', () => {
     const mdAttack = `# a${' '.repeat(20000)}x\n# Safe Heading ## \n## Sub Heading   ###\n`;
     const t0 = performance.now();
