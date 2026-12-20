@@ -951,6 +951,36 @@ cases = [
         "Real takeaway",
     ),
     (
+        "multiline_code_span_comment_marker",
+        "## Executive Summary\nSummary fallback\n## Themes\n`example\ntext <!-- marker\nend`\n## Key Takeaways\nReal takeaway\n",
+        "Real takeaway",
+    ),
+    (
+        "multiline_double_backtick_code_span_comment_marker",
+        "## Executive Summary\nSummary fallback\n## Themes\n``example\n` <!-- marker `\nend``\n## Key Takeaways\nReal takeaway\n",
+        "Real takeaway",
+    ),
+    (
+        "unmatched_backtick_before_multiline_comment",
+        "## Executive Summary\nSummary fallback\n## Themes\nA stray ` in text\n<!--\n## Key Takeaways\nFake takeaway\n-->\n## Key Takeaways\nReal takeaway\n",
+        "Real takeaway",
+    ),
+    (
+        "indented_code_comment_after_heading",
+        "## Executive Summary\nSummary fallback\n## Themes\n    <!--\n## Key Takeaways\nReal takeaway\n",
+        "Real takeaway",
+    ),
+    (
+        "indented_code_comment_after_blank_line",
+        "## Executive Summary\nSummary fallback\n## Themes\nIntro line\n\n    <!--\n    ## Key Takeaways\n    Fake indented takeaway\n## Key Takeaways\nReal takeaway\n",
+        "Real takeaway",
+    ),
+    (
+        "tab_indented_code_comment",
+        "## Executive Summary\nSummary fallback\n## Themes\n\t<!--\n## Key Takeaways\nReal takeaway\n",
+        "Real takeaway",
+    ),
+    (
         "fence_info_string_comment_marker",
         "## Executive Summary\nSummary fallback\n## Themes\n```html <!-- sample\n## Key Takeaways\nFake inside fence\n```\n## Key Takeaways\nReal takeaway\n",
         "Real takeaway",

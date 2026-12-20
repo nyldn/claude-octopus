@@ -76,7 +76,53 @@ if ! key_findings=$(awk '
         if (pending_heading != "") save(pending_heading)
         pending_heading = ""
     }
-    function strip_comments(s,    out, i, n, ch, k, j, p, mlen) {
+    function lead_cols(s,    i, n, cols, c) {
+        cols = 0
+        n = length(s)
+        for (i = 1; i <= n; i++) {
+            c = substr(s, i, 1)
+            if (c == " ") cols++
+            else if (c == "\t") cols += 4 - (cols % 4)
+            else break
+        }
+        return cols
+    }
+    function is_fence_open(s,    m, ch, len, rest) {
+        if (s !~ /^ ? ? ?(```|~~~)/) return 0
+        m = s; sub(/^ */, "", m)
+        ch = substr(m, 1, 1)
+        len = 0
+        while (substr(m, len + 1, 1) == ch) len++
+        rest = substr(m, len + 1)
+        return (ch == "~" || index(rest, "`") == 0)
+    }
+    function has_closing_ticks(sr, sp, k,    rr, ln, n, i, mlen) {
+        for (rr = sr; rr <= total; rr++) {
+            ln = lines[rr]
+            if (rr > sr) {
+                if (ln ~ /^[[:blank:]]*$/) return 0
+                if (ln ~ /^ ? ? ?(#|##|###|####|#####|######)([[:blank:]]|$)/) return 0
+                if (is_fence_open(ln)) return 0
+                i = 1
+            } else {
+                i = sp
+            }
+            n = length(ln)
+            while (i <= n) {
+                if (substr(ln, i, 1) == "`") {
+                    mlen = 0
+                    while (i + mlen <= n && substr(ln, i + mlen, 1) == "`") mlen++
+                    if (mlen == k) return 1
+                    i += mlen
+                } else {
+                    i++
+                }
+            }
+        }
+        return 0
+    }
+    function strip_comments_line(r,    s, out, i, n, ch, k, p, mlen) {
+        s = lines[r]
         out = ""
         i = 1
         n = length(s)
@@ -88,6 +134,19 @@ if ! key_findings=$(awk '
                 in_comment = 0
                 continue
             }
+            if (code_ticks > 0) {
+                if (substr(s, i, 1) == "`") {
+                    mlen = 0
+                    while (i + mlen <= n && substr(s, i + mlen, 1) == "`") mlen++
+                    out = out substr(s, i, mlen)
+                    i += mlen
+                    if (mlen == code_ticks) code_ticks = 0
+                    continue
+                }
+                out = out substr(s, i, 1)
+                i++
+                continue
+            }
             ch = substr(s, i, 1)
             if (ch == "\\" && i < n) {
                 out = out substr(s, i, 2)
@@ -97,26 +156,9 @@ if ! key_findings=$(awk '
             if (ch == "`") {
                 k = 0
                 while (i + k <= n && substr(s, i + k, 1) == "`") k++
-                j = i + k
-                while (j <= n) {
-                    if (substr(s, j, 1) == "`") {
-                        mlen = 0
-                        while (j + mlen <= n && substr(s, j + mlen, 1) == "`") mlen++
-                        if (mlen == k) {
-                            out = out substr(s, i, (j + mlen) - i)
-                            i = j + mlen
-                            k = 0
-                            break
-                        }
-                        j += mlen
-                    } else {
-                        j++
-                    }
-                }
-                if (k > 0) {
-                    out = out substr(s, i, k)
-                    i += k
-                }
+                out = out substr(s, i, k)
+                if (has_closing_ticks(r, i + k, k)) code_ticks = k
+                i += k
                 continue
             }
             if (substr(s, i, 4) == "<!--") {
@@ -135,59 +177,79 @@ if ! key_findings=$(awk '
         }
         return out
     }
-    { sub(/\r$/, "") }
-    in_fence {
-        if ($0 ~ /^ ? ? ?(```|~~~)/) {
-            m = $0; sub(/^ */, "", m)
-            ch = substr(m, 1, 1)
-            len = 0
-            while (substr(m, len + 1, 1) == ch) len++
-            rest = substr(m, len + 1)
-            if (ch == fch && len >= flen && rest ~ /^[[:blank:]]*$/) in_fence = 0
-        }
-        next
-    }
-    !in_comment && /^ ? ? ?(```|~~~)/ {
-        m = $0; sub(/^ */, "", m)
-        ch = substr(m, 1, 1)
-        len = 0
-        while (substr(m, len + 1, 1) == ch) len++
-        rest = substr(m, len + 1)
-        if (ch == "~" || index(rest, "`") == 0) {
-            in_fence = 1; fch = ch; flen = len
-            next
-        }
-    }
     {
-        had_comment = in_comment
-        orig = $0
-        $0 = strip_comments($0)
-        had_stripped = ($0 != orig)
-        if (had_comment || orig ~ /^[[:blank:]]*<!--/) sub(/^[[:blank:]]+/, "")
-        sub(/[[:blank:]]+$/, "")
-        if ($0 ~ /^[[:blank:]]*$/) next
-        if (had_stripped && $0 ~ /^[[:blank:]]*([-*+]|[0-9]+[.)])[[:blank:]]*$/) next
-    }
-    !had_comment && orig ~ /^##?[[:blank:]]/ {
-        flush_heading()
-        section = ""
-        if ($0 ~ /^##[[:blank:]]+Key Takeaways[[:blank:]]*$/ && counts["takeaways"] == 0) section = "takeaways"
-        else if ($0 ~ /^##[[:blank:]]+Key Findings[[:blank:]]*$/ && counts["findings"] == 0) section = "findings"
-        else if ($0 ~ /^##[[:blank:]]+Executive Summary[[:blank:]]*$/ && counts["exec_summary"] == 0) section = "exec_summary"
-        else if ($0 ~ /^##[[:blank:]]+Summary[[:blank:]]*$/ && counts["summary"] == 0) section = "summary"
-        next
-    }
-    !had_comment && orig ~ /^###+[[:blank:]]/ {
-        flush_heading()
-        pending_heading = $0
-        sub(/^###+[[:blank:]]*/, "", pending_heading)
-        next
-    }
-    NF {
-        pending_heading = ""
-        save($0)
+        sub(/\r$/, "")
+        lines[++total] = $0
     }
     END {
+        for (r = 1; r <= total; r++) {
+            line = lines[r]
+            if (in_fence) {
+                if (line ~ /^ ? ? ?(```|~~~)/) {
+                    m = line; sub(/^ */, "", m)
+                    ch = substr(m, 1, 1)
+                    len = 0
+                    while (substr(m, len + 1, 1) == ch) len++
+                    rest = substr(m, len + 1)
+                    if (ch == fch && len >= flen && rest ~ /^[[:blank:]]*$/) in_fence = 0
+                }
+                continue
+            }
+            if (in_indented) {
+                if (line ~ /^[[:blank:]]*$/ || lead_cols(line) >= 4) continue
+                in_indented = 0
+            }
+            if (!in_comment && code_ticks == 0) {
+                if (line ~ /^[[:blank:]]*$/) {
+                    in_para = 0
+                    continue
+                }
+                if (!in_para && lead_cols(line) >= 4) {
+                    in_indented = 1
+                    continue
+                }
+                if (is_fence_open(line)) {
+                    m = line; sub(/^ */, "", m)
+                    fch = substr(m, 1, 1)
+                    flen = 0
+                    while (substr(m, flen + 1, 1) == fch) flen++
+                    in_fence = 1
+                    in_para = 0
+                    continue
+                }
+            }
+            had_comment = in_comment
+            had_code = (code_ticks > 0)
+            orig = line
+            line = strip_comments_line(r)
+            had_stripped = (line != orig)
+            if (had_comment || orig ~ /^[[:blank:]]*<!--/) sub(/^[[:blank:]]+/, "", line)
+            sub(/[[:blank:]]+$/, "", line)
+            if (line ~ /^[[:blank:]]*$/ || (had_stripped && line ~ /^[[:blank:]]*([-*+]|[0-9]+[.)])[[:blank:]]*$/)) {
+                if (orig ~ /^ ? ? ?<!--/) in_para = 0
+                continue
+            }
+            if (!had_comment && !had_code && orig ~ /^##?[[:blank:]]/) {
+                flush_heading()
+                section = ""
+                in_para = 0
+                if (line ~ /^##[[:blank:]]+Key Takeaways[[:blank:]]*$/ && counts["takeaways"] == 0) section = "takeaways"
+                else if (line ~ /^##[[:blank:]]+Key Findings[[:blank:]]*$/ && counts["findings"] == 0) section = "findings"
+                else if (line ~ /^##[[:blank:]]+Executive Summary[[:blank:]]*$/ && counts["exec_summary"] == 0) section = "exec_summary"
+                else if (line ~ /^##[[:blank:]]+Summary[[:blank:]]*$/ && counts["summary"] == 0) section = "summary"
+                continue
+            }
+            if (!had_comment && !had_code && orig ~ /^###+[[:blank:]]/) {
+                flush_heading()
+                pending_heading = line
+                sub(/^###+[[:blank:]]*/, "", pending_heading)
+                in_para = 0
+                continue
+            }
+            in_para = 1
+            pending_heading = ""
+            save(line)
+        }
         flush_heading()
         if (counts["takeaways"]) print snippets["takeaways"]
         else if (counts["findings"]) print snippets["findings"]
