@@ -76,8 +76,34 @@ if ! key_findings=$(awk '
         if (pending_heading != "") save(pending_heading)
         pending_heading = ""
     }
-    { sub(/\r$/, "") }
-    /^(| |  |   )(```|~~~)/ {
+    {
+        sub(/\r$/, "")
+        if (!in_fence) {
+            if (in_comment) {
+                end_pos = index($0, "-->")
+                if (end_pos > 0) {
+                    $0 = substr($0, end_pos + 3)
+                    in_comment = 0
+                } else {
+                    next
+                }
+            }
+            while (match($0, /<!--/)) {
+                pre = substr($0, 1, RSTART - 1)
+                after = substr($0, RSTART + 4)
+                end_pos = index(after, "-->")
+                if (end_pos > 0) {
+                    $0 = pre substr(after, end_pos + 3)
+                } else {
+                    $0 = pre
+                    in_comment = 1
+                    break
+                }
+            }
+            if (in_comment && $0 ~ /^[[:blank:]]*$/) next
+        }
+    }
+    /^ ? ? ?(```|~~~)/ {
         m = $0; sub(/^ */, "", m)
         ch = substr(m, 1, 1)
         len = 0
