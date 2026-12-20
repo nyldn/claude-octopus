@@ -59,13 +59,10 @@ without explicit user approval.
 Anti-rationalization check: “Should work now” means run the reproduction and
 the original scenario. Confidence is not verification.
 
-For multi-attempt debugging, report a WTF score using the defaults in
-`~/.claude-octopus/loop-config.conf`: +15% per revert and +20% for touching
-unrelated files. If the score exceeds 20%, STOP and show the evidence before
-continuing. Include the score with every retry, for example:
+For multi-attempt debugging, source `"${OCTO_ROOT:-${OCTOPUS_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-$HOME/.claude-octopus/plugin}}}}/scripts/lib/loop-regulation.sh"` (`octo_loop_reg_init`, `octo_loop_reg_record`, `octo_loop_reg_evaluate`) and treat `octo_loop_reg_evaluate` as authoritative for threshold decisions, reporting the cumulative WTF score using `~/.claude-octopus/loop-config.conf` (template: `"${OCTO_ROOT:-${OCTOPUS_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-$HOME/.claude-octopus/plugin}}}}/config/loop-config.conf.example"`): +15% per revert and +20% for touching unrelated files (per-iteration cumulative penalties — `reverts`, `unrelated_files`, `wide_fixes`, and `fix_count` — accumulate across iterations in the state file, whereas `all_low_sev` is a latest-entry flag only). Sliding-window tracking catches repeated single states and `A->B->A->B` / `A->B->C->A->B->C` cycles involving the latest attempt; when pattern detection OR WTF score > 20% triggers, **Strike 1 -> `diagnostic_retry`** (re-diagnose and change strategy; clean recovery resets strikes — only cumulative penalties stay permanently elevated once they exceed 20%, whereas `all_low_sev` applies only to the latest recorded entry, so 1 revert `15%` + `all_low_sev=1` `+10%` = `25%` Strike 1 followed by a clean entry with `all_low_sev=0` drops to `15%`, returns `continue`, and resets strikes to `0`) and **Strike 2 -> `halt`** (STOP and show the diagnostic report before continuing). The independent `HARD_CAP=50` ceiling (may be lowered below 50; values above 50 clamp to 50) always halts immediately. Include the score with every retry, for example:
 
 ```text
-Fix attempt 2 | Self-regulation: 15% (1 revert, 0 unrelated files)
+Fix attempt 2 | Self-regulation: 15% (reverts:+15) | decision=continue
 ```
 
 ## Scoped freeze guard

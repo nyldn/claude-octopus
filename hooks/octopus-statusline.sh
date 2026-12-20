@@ -70,14 +70,28 @@ if command -v jq &>/dev/null; then
     PCT=$(echo "$input" | jq -r '.context_window.used_percentage // 0' | cut -d. -f1)
 
     # Context bridge for cross-hook awareness
-    _SESSION_ID=$(echo "$input" | jq -r '.session_id // empty' 2>/dev/null)
-    _SESSION_ID="${_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-${CLAUDE_SESSION_ID:-unknown}}}"
+    _RAW_SESSION_ID=$(echo "$input" | jq -r '.session_id // empty' 2>/dev/null)
+    _CALLER_SESSION_ID="${_RAW_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-${CLAUDE_SESSION_ID:-}}}"
+    _SESSION_ID="${_CALLER_SESSION_ID:-unknown}"
     _BRIDGE="/tmp/octopus-ctx-${_SESSION_ID}.json"
     (umask 0177; printf '{"session_id":"%s","used_pct":%s,"remaining_pct":%s,"ts":%s}\n' \
         "$_SESSION_ID" "$PCT" "$((100-PCT))" "$(date +%s)" \
         > "$_BRIDGE") 2>/dev/null || true
 
-    COST=$(echo "$input" | jq -r '.cost.total_cost_usd // 0')
+    # Preserve whether input cost was explicitly present & numeric before display fallback to 0
+    _RAW_MEASURED_COST=$(printf '%s' "$input" | jq -r '
+        if (.cost | type) == "object" and (.cost.total_cost_usd | type) == "number" then (.cost.total_cost_usd | tostring)
+        else empty
+        end
+    ' 2>/dev/null) || _RAW_MEASURED_COST=""
+    _COST_RE='^([0-9]+(\.[0-9]+)?|\.[0-9]+)([eE][+-]?[0-9]+)?$'
+    _HAS_MEASURED_COST="false"
+    if [[ -n "$_RAW_MEASURED_COST" && "$_RAW_MEASURED_COST" =~ $_COST_RE ]]; then
+        _HAS_MEASURED_COST="true"
+        COST="$_RAW_MEASURED_COST"
+    else
+        COST="0"
+    fi
 
     # Worktree branch
     WORKTREE=$(echo "$input" | jq -r '.worktree.branch // empty' 2>/dev/null)
@@ -103,13 +117,180 @@ if command -v jq &>/dev/null; then
     [ "$PCT" -ge 80 ] && [ "$PCT" -lt 90 ] && WARN_PREFIX="⚠️ "
 
     COST_FMT=$(printf '$%.2f' "$COST")
+    COST_DISPLAY="$COST_FMT"
     wt_suffix=""
     [[ -n "$WORKTREE" && "$WORKTREE" != "null" ]] && wt_suffix=" | 🌿 ${WORKTREE}"
 
-    # Check for active workflow phase
+    # Parse a strict positive finite budget ceiling (> 0 and < 1e15)
+    _sl_parse_positive_ceiling() {
+        local val="${1:-}"
+        local re='^([0-9]+(\.[0-9]+)?|\.[0-9]+)([eE][+-]?[0-9]+)?$'
+        [[ "$val" =~ $re ]] || return 1
+        LC_ALL=C awk -v x="$val" 'BEGIN {
+            v = x + 0
+            if (v == v && (v - v) == 0 && v > 0 && v < 1e15) {
+                printf "%.15g\n", v
+                exit 0
+            }
+            exit 1
+        }'
+    }
+
+    # Check for active, fresh, matching workflow session and optional cost projection (>= 2 completed & > 0 remaining)
     PHASE=""
-    if [[ -f "$SESSION_FILE" ]]; then
-        PHASE=$(jq -r '.current_phase // .phase // empty' "$SESSION_FILE" 2>/dev/null) || PHASE=""
+    if [[ -f "$SESSION_FILE" && -r "$SESSION_FILE" ]]; then
+        _SESSION_ACTIVE="true"
+
+        # 1. Freshness: reject sessions expired > 24h (> 86400s, matching hook-activation.sh / band-state.mjs)
+        _sl_mtime="" _sl_now=""
+        case "${OSTYPE:-}" in
+            darwin*|*bsd*) _sl_mtime="$(stat -f '%m' "$SESSION_FILE" 2>/dev/null || true)" ;;
+            *) _sl_mtime="$(stat -c '%Y' -- "$SESSION_FILE" 2>/dev/null || true)" ;;
+        esac
+        printf -v _sl_now '%(%s)T' -1 2>/dev/null || _sl_now=""
+        if [[ ! "$_sl_now" =~ ^[0-9]+$ ]]; then
+            _sl_now="$(date +%s 2>/dev/null || true)"
+        fi
+        if [[ "$_sl_mtime" =~ ^[0-9]+$ && "$_sl_now" =~ ^[0-9]+$ ]] && (( _sl_now - _sl_mtime > 86400 )); then
+            _SESSION_ACTIVE="false"
+        fi
+
+        # 2. Validate JSON object, active phase, running status(es), and matching session_id
+        if [[ "$_SESSION_ACTIVE" == "true" ]]; then
+            if ! jq -e 'type == "object"' "$SESSION_FILE" >/dev/null 2>&1; then
+                _SESSION_ACTIVE="false"
+            fi
+        fi
+
+        if [[ "$_SESSION_ACTIVE" == "true" ]]; then
+            PHASE=$(jq -r '
+                ((if (.current_phase | type) == "string" and (.current_phase | length) > 0 then .current_phase
+                  elif (.phase | type) == "string" and (.phase | length) > 0 then .phase
+                  else "" end) | gsub("^[[:space:]]+|[[:space:]]+$"; ""))
+            ' "$SESSION_FILE" 2>/dev/null) || PHASE=""
+            _PHASE_LC=$(printf '%s' "$PHASE" | tr '[:upper:]' '[:lower:]')
+            case "$_PHASE_LC" in
+                ""|complete|completed|finished|done)
+                    _SESSION_ACTIVE="false"
+                    PHASE=""
+                    ;;
+            esac
+        fi
+
+        if [[ "$_SESSION_ACTIVE" == "true" ]]; then
+            # Match octopus-hud.mjs: distinguish completed phase_status (e.g. supervised approval
+            # checkpoint after grasp) from terminal/failed workflow status.
+            if ! jq -e '
+                def clean_status:
+                    select(type == "string") | gsub("^[[:space:]]+|[[:space:]]+$"; "") | select(length > 0) | ascii_downcase;
+                def is_active_workflow_status:
+                    . == "in_progress" or . == "active" or . == "running" or . == "started" or . == "starting" or . == "waiting" or . == "paused" or . == "waiting_approval" or . == "awaiting_approval";
+                def is_active_phase_status:
+                    is_active_workflow_status or . == "completed" or . == "complete" or . == "warning";
+                ([.status, .workflow_status] | map(clean_status) | all(is_active_workflow_status))
+                and ([.phase_status] | map(clean_status) | all(is_active_phase_status))
+            ' "$SESSION_FILE" >/dev/null 2>&1; then
+                _SESSION_ACTIVE="false"
+                PHASE=""
+            fi
+        fi
+
+        if [[ "$_SESSION_ACTIVE" == "true" ]]; then
+            _STATE_SESSION_ID=$(jq -r '
+                ((if (.host_session_id | type) == "string" and (.host_session_id | gsub("^[[:space:]]+|[[:space:]]+$"; "") | length) > 0 then .host_session_id
+                  elif (.session_id | type) == "string" and (.session_id | gsub("^[[:space:]]+|[[:space:]]+$"; "") | length) > 0 then .session_id
+                  else "" end) | gsub("^[[:space:]]+|[[:space:]]+$"; ""))
+            ' "$SESSION_FILE" 2>/dev/null) || _STATE_SESSION_ID=""
+            _CLEAN_CALLER_SID=$(printf '%s' "$_CALLER_SESSION_ID" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+            if [[ -n "$_STATE_SESSION_ID" && "$_STATE_SESSION_ID" != "$_CLEAN_CALLER_SID" ]]; then
+                _SESSION_ACTIVE="false"
+                PHASE=""
+            fi
+        fi
+
+        if [[ "$_SESSION_ACTIVE" == "true" ]]; then
+            COMPLETED_STEPS=$(jq -r '
+                if (.completed_steps | type) == "number" and (.completed_steps | floor) == .completed_steps and .completed_steps >= 0 and .completed_steps < 1e15 then (.completed_steps | floor)
+                elif (.completed_phases | type) == "number" and (.completed_phases | floor) == .completed_phases and .completed_phases >= 0 and .completed_phases < 1e15 then (.completed_phases | floor)
+                else 0
+                end
+            ' "$SESSION_FILE" 2>/dev/null) || COMPLETED_STEPS=0
+            if [[ "$COMPLETED_STEPS" =~ ^[0-9]+$ ]]; then
+                COMPLETED_STEPS="${COMPLETED_STEPS#"${COMPLETED_STEPS%%[!0]*}"}"
+                COMPLETED_STEPS="${COMPLETED_STEPS:-0}"
+            fi
+            if [[ "$COMPLETED_STEPS" =~ ^[0-9]+$ ]] && (( ${#COMPLETED_STEPS} <= 15 )) && (( 10#$COMPLETED_STEPS >= 2 )); then
+                REMAINING_STEPS=$(jq -r --argjson c "$COMPLETED_STEPS" '
+                    if (.remaining_steps | type) == "number" and (.remaining_steps | floor) == .remaining_steps and .remaining_steps >= 0 and .remaining_steps < 1e15 then (.remaining_steps | floor)
+                    elif (.remaining_phases | type) == "number" and (.remaining_phases | floor) == .remaining_phases and .remaining_phases >= 0 and .remaining_phases < 1e15 then (.remaining_phases | floor)
+                    elif (.total_steps | type) == "number" and (.total_steps | floor) == .total_steps and .total_steps >= 0 and .total_steps < 1e15 then (if .total_steps > $c then ((.total_steps - $c) | floor) else 0 end)
+                    elif (.total_phases | type) == "number" and (.total_phases | floor) == .total_phases and .total_phases >= 0 and .total_phases < 1e15 then (if .total_phases > $c then ((.total_phases - $c) | floor) else 0 end)
+                    else 0
+                    end
+                ' "$SESSION_FILE" 2>/dev/null) || REMAINING_STEPS=0
+                if [[ "$REMAINING_STEPS" =~ ^[0-9]+$ ]]; then
+                    REMAINING_STEPS="${REMAINING_STEPS#"${REMAINING_STEPS%%[!0]*}"}"
+                    REMAINING_STEPS="${REMAINING_STEPS:-0}"
+                fi
+                if [[ "$_HAS_MEASURED_COST" == "true" && "$REMAINING_STEPS" =~ ^[0-9]+$ ]] && (( ${#REMAINING_STEPS} <= 15 )) && (( 10#$REMAINING_STEPS > 0 )) && [[ "$COST" =~ $_COST_RE ]]; then
+                    # Unified budget ceiling precedence:
+                    # OCTOPUS_BUDGET_CEILING > OCTO_BUDGET_CEILING > OCTOPUS_MAX_COST_USD > session/metrics file
+                    METRICS_FILE="${HOME}/.claude-octopus/metrics-session.json"
+                    BUDGET_CEILING=""
+                    for _cand in "${OCTOPUS_BUDGET_CEILING:-}" "${OCTO_BUDGET_CEILING:-}" "${OCTOPUS_MAX_COST_USD:-}"; do
+                        if [[ -n "$_cand" ]] && BUDGET_CEILING=$(_sl_parse_positive_ceiling "$_cand"); then
+                            break
+                        fi
+                        BUDGET_CEILING=""
+                    done
+                    if [[ -z "$BUDGET_CEILING" ]]; then
+                        for _bfile in "$SESSION_FILE" "$METRICS_FILE"; do
+                            [[ -f "$_bfile" ]] || continue
+                            while IFS= read -r _cand; do
+                                if [[ -n "$_cand" ]] && BUDGET_CEILING=$(_sl_parse_positive_ceiling "$_cand"); then
+                                    break 2
+                                fi
+                                BUDGET_CEILING=""
+                            done < <(jq -r '
+                                select(type == "object")
+                                | [.budget_ceiling, .budget_usd, .budget]
+                                | map(select(
+                                    (type == "number") or
+                                    (type == "string" and (contains("\n") | not) and (contains("\r") | not) and test("^([0-9]+(\\.[0-9]+)?|\\.[0-9]+)([eE][+-]?[0-9]+)?$"))
+                                ))
+                                | .[] | tostring
+                            ' "$_bfile" 2>/dev/null || true)
+                        done
+                    fi
+                    PROJ_LINE=$(LC_ALL=C awk \
+                        -v spent="$COST" \
+                        -v completed="$COMPLETED_STEPS" \
+                        -v remaining="$REMAINING_STEPS" \
+                        -v ceiling="$BUDGET_CEILING" \
+                        'function ok_num(v) { return (v == v && (v - v) == 0 && v >= 0 && v < 1e15) }
+                        BEGIN {
+                            s = spent + 0
+                            if (!ok_num(s)) exit 0
+                            c_steps = completed + 0
+                            r_steps = remaining + 0
+                            if (!ok_num(c_steps) || c_steps < 2 || !ok_num(r_steps) || r_steps <= 0) exit 0
+                            avg = s / c_steps
+                            rem = avg * r_steps
+                            tot = s + rem
+                            if (!ok_num(avg) || !ok_num(rem) || !ok_num(tot)) exit 0
+                            out = sprintf("Spent: $%.2f | Est. remaining: $%.2f", s, rem)
+                            if (ceiling != "") {
+                                b = ceiling + 0
+                                if (ok_num(b) && b > 0 && (sprintf("%.6f", tot) + 0) > (sprintf("%.6f", b) + 0)) {
+                                    out = out sprintf(" | ⚠️ Est. $%.2f > $%.2f budget", tot, b)
+                                }
+                            }
+                            print out
+                        }' 2>/dev/null) || PROJ_LINE=""
+                    [[ -n "$PROJ_LINE" ]] && COST_DISPLAY="$PROJ_LINE"
+                fi
+            fi
+        fi
     fi
 
     if [[ -n "$PHASE" && "$PHASE" != "null" ]]; then
@@ -118,9 +299,9 @@ if command -v jq &>/dev/null; then
             probe) PHASE_EMOJI="🔍" ;; grasp) PHASE_EMOJI="🎯" ;;
             tangle) PHASE_EMOJI="🛠️" ;; ink) PHASE_EMOJI="✅" ;;
         esac
-        echo -e "${CYAN}[🐙 Octopus]${RESET} ${PHASE_EMOJI} ${PHASE} | ${WARN_PREFIX}${BAR_COLOR}${BAR}${RESET} ${PCT}% | ${YELLOW}${COST_FMT}${RESET}${wt_suffix}"
+        echo -e "${CYAN}[🐙 Octopus]${RESET} ${PHASE_EMOJI} ${PHASE} | ${WARN_PREFIX}${BAR_COLOR}${BAR}${RESET} ${PCT}% | ${YELLOW}${COST_DISPLAY}${RESET}${wt_suffix}"
     else
-        echo -e "${CYAN}[🐙 Octopus]${RESET} ${WARN_PREFIX}${BAR_COLOR}${BAR}${RESET} ${PCT}% | ${YELLOW}${COST_FMT}${RESET}${wt_suffix}"
+        echo -e "${CYAN}[🐙 Octopus]${RESET} ${WARN_PREFIX}${BAR_COLOR}${BAR}${RESET} ${PCT}% | ${YELLOW}${COST_DISPLAY}${RESET}${wt_suffix}"
     fi
     exit 0
 fi
