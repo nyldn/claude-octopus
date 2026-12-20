@@ -209,7 +209,7 @@ if ! key_findings=$(awk '
                 continue
             }
             rem = substr(s, i)
-            if (match(rem, /[\\`<]/) == 0) return out rem
+            if (match(rem, /\\[`<\\]|`|<!--/) == 0) return out rem
             if (RSTART > 1) {
                 out = out substr(rem, 1, RSTART - 1)
                 i += RSTART - 1

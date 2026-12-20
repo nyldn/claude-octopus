@@ -1056,6 +1056,11 @@ cases = [
         ("Résumé 漢字 " * 16384) + "`code`  tail",
     ),
     (
+        "long_html_tags_line_with_comment_linear_time",
+        "## Key Takeaways\n" + ("<span>x</span>" * 40000) + "<!-- drop -->\n",
+        "<span>x</span>" * 40000,
+    ),
+    (
         "list_tab_plus_two_spaces_not_closing_fence",
         "## Executive Summary\nSummary fallback\n## Themes\n- ```bash\n\t  ```\n  ## Key Takeaways\n  Fake still inside fence\n  ```\n## Key Takeaways\nReal takeaway\n",
         "Real takeaway",
