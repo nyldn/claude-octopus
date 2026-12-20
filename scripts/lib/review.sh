@@ -1249,7 +1249,7 @@ review_collect_no_index_file_diff() {
     local file_diff=""
     local rc=0
 
-    if file_diff=$(git -C "$repo_root" diff --no-index -- /dev/null "$path" 2>/dev/null); then
+    if file_diff=$(git -C "$repo_root" diff --src-prefix=a/ --dst-prefix=b/ --no-index -- /dev/null "$path" 2>/dev/null); then
         :
     else
         rc=$?
@@ -1311,7 +1311,7 @@ review_collect_working_tree_diff() {
     local untracked_content=""
     local rc=0
 
-    if diff_content=$(git diff 2>/dev/null); then
+    if diff_content=$(git diff --src-prefix=a/ --dst-prefix=b/ 2>/dev/null); then
         :
     else
         rc=$?
@@ -1393,14 +1393,14 @@ review_collect_all_changes_diff() {
 
     if git rev-parse --verify HEAD >/dev/null 2>&1; then
         if [[ -n "$exclude_path" ]]; then
-            if diff_content=$(git diff HEAD -- ":(top)" ":(top,exclude,literal)${exclude_path}" 2>/dev/null); then
+            if diff_content=$(git diff --src-prefix=a/ --dst-prefix=b/ HEAD -- ":(top)" ":(top,exclude,literal)${exclude_path}" 2>/dev/null); then
                 :
             else
                 rc=$?
                 return "$rc"
             fi
         else
-            if diff_content=$(git diff HEAD 2>/dev/null); then
+            if diff_content=$(git diff --src-prefix=a/ --dst-prefix=b/ HEAD 2>/dev/null); then
                 :
             else
                 rc=$?
@@ -1443,18 +1443,17 @@ review_collect_all_changes_diff() {
 # Targets can be built-in scopes (staged, working-tree, all-changes), a PR number,
 # a git pathspec, or an already-generated .diff/.patch file.
 review_collect_diff() {
-    local target="$1" exclude_path="${2:-}" diff_content="" rc=0 _nopfx="git"
-    if [[ "$(git config --bool diff.noprefix 2>/dev/null || true)" == "true" ]]; then _nopfx="no-prefix"; fi
+    local target="$1" exclude_path="${2:-}" diff_content="" rc=0
 
     case "$target" in
         staged)
-            OCTOPUS_REVIEW_DIFF_PREFIX_MODE="$_nopfx"; if diff_content=$(git diff --cached 2>/dev/null); then :; else rc=$?; return "$rc"; fi
+            OCTOPUS_REVIEW_DIFF_PREFIX_MODE="git"; if diff_content=$(git diff --src-prefix=a/ --dst-prefix=b/ --cached 2>/dev/null); then :; else rc=$?; return "$rc"; fi
             ;;
         working-tree)
-            OCTOPUS_REVIEW_DIFF_PREFIX_MODE="$_nopfx"; if diff_content=$(review_collect_working_tree_diff); then :; else rc=$?; return "$rc"; fi
+            OCTOPUS_REVIEW_DIFF_PREFIX_MODE="git"; if diff_content=$(review_collect_working_tree_diff); then :; else rc=$?; return "$rc"; fi
             ;;
         all-changes)
-            OCTOPUS_REVIEW_DIFF_PREFIX_MODE="$_nopfx"; if diff_content=$(review_collect_all_changes_diff "$exclude_path"); then :; else rc=$?; return "$rc"; fi
+            OCTOPUS_REVIEW_DIFF_PREFIX_MODE="git"; if diff_content=$(review_collect_all_changes_diff "$exclude_path"); then :; else rc=$?; return "$rc"; fi
             ;;
         [0-9]*)
             OCTOPUS_REVIEW_DIFF_PREFIX_MODE="git"; if diff_content=$(gh pr diff "$target" 2>/dev/null); then :; else rc=$?; return "$rc"; fi
@@ -1463,7 +1462,7 @@ review_collect_diff() {
             if [[ -f "$target" ]] && [[ -r "$target" ]] && head -n 20 "$target" 2>/dev/null | grep -Ec "^(diff --git|--- |\+\+\+ |@@ )" >/dev/null; then
                 OCTOPUS_REVIEW_DIFF_PREFIX_MODE="external"; if diff_content=$(cat "$target" 2>/dev/null); then :; else rc=$?; return "$rc"; fi
             else
-                OCTOPUS_REVIEW_DIFF_PREFIX_MODE="$_nopfx"; if diff_content=$(git diff HEAD -- "$target" 2>/dev/null); then :; else rc=$?; return "$rc"; fi
+                OCTOPUS_REVIEW_DIFF_PREFIX_MODE="git"; if diff_content=$(git diff --src-prefix=a/ --dst-prefix=b/ HEAD -- "$target" 2>/dev/null); then :; else rc=$?; return "$rc"; fi
             fi
             ;;
     esac
@@ -2362,14 +2361,15 @@ ${agent_prompt_base}"
                 continue
             fi
             local round1_pid=""
-            if ! round1_pid=$(spawn_agent_capture_pid "$agent_type" "$agent_prompt" "$task_id" "$role" "review"); then
+            if ! round1_pid=$(spawn_agent_capture_pid "$agent_type" "$agent_prompt" "$task_id" "$role" "review" || { _rc=$?; printf '__OCTO_CAP_RC=%d' "$_rc"; exit "$_rc"; }); then
+                if [[ "$round1_pid" == *__OCTO_CAP_RC=75 ]]; then _r1_dispatch_rc=75; log ERROR "review_run: spawn_agent_capture_pid could not verify stop for ${agent_type}/${role}; aborting Round 1"; break; fi
                 log WARN "review_run: spawn_agent_capture_pid failed for ${agent_type}/${role}; continuing Round 1 with remaining fleet"
                 round1_pid=""
             fi
             round1_pids+=("$round1_pid")
         done <<< "$fleet"
     fi
-    if [[ "$_r1_dispatch_rc" -ne 0 ]]; then if declare -F octo_review_modes_abort_dispatch >/dev/null 2>&1; then octo_review_modes_abort_dispatch "$_r1_dispatch_rc" "$_old_agy_research_only_set" "$_old_agy_research_only" "$findings_file" "$proof_dir" "$provider_status_file"; else fleet_dispatch_end; return "$_r1_dispatch_rc"; fi; return $?; fi
+    if [[ "$_r1_dispatch_rc" -ne 0 ]]; then if declare -F octo_review_modes_abort_dispatch >/dev/null 2>&1; then octo_review_modes_abort_dispatch "$_r1_dispatch_rc" "$_old_agy_research_only_set" "$_old_agy_research_only" "$findings_file" "$proof_dir" "$provider_status_file"; else fleet_dispatch_end; if declare -F review_fail_closed >/dev/null 2>&1 && [[ -n "${findings_file:-}" ]]; then review_fail_closed "$findings_file" "${proof_dir:-}" "${provider_status_file:-}" "Round 1 review dispatch failed with status ${_r1_dispatch_rc}" || true; fi; return "$_r1_dispatch_rc"; fi; return $?; fi
     if [[ -n "$_old_agy_research_only_set" ]]; then export OCTOPUS_AGY_RESEARCH_ONLY="$_old_agy_research_only"; else unset OCTOPUS_AGY_RESEARCH_ONLY; fi
 
     if [[ -n "$proof_dir" ]]; then
