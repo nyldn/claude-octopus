@@ -236,6 +236,9 @@
         },
         "source": {
           "enum": ["review", "council"]
+        },
+        "basis": {
+          "enum": ["parallel-independent", "sequential-chain"]
         }
       }
     }

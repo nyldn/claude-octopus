@@ -230,4 +230,6 @@ unit/test-cloud-setup.sh	5
 unit/test-cost-projections.sh	15
 unit/test-extensions.sh	5
 unit/test-loop-regulation.sh	5
+unit/test-prompt-prefix.sh	5
 unit/test-research-template.sh	5
+unit/test-review-modes.sh	5

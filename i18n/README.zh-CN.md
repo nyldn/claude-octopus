@@ -14,7 +14,7 @@
 
 ![OctoBench 多模型共识基准测试](../assets/octobench-hero.svg)
 
-*确定性离线评测基线（桩数据夹具，无实时模型 API 调用）。方法论与实时复现说明见 **[docs/BENCHMARKS.md](../docs/BENCHMARKS.md)**。*
+*自报、未验证的 24 任务盲测 A/B 实时基准（由 Opus 综合 `claude-sonnet-5-5` + `gpt-6.2-sol` + `gemini-4-neon`，`gpt-6.3-astra` + `claude-opus-5-5` 双裁判评分：88.1% 对比 81.1%，+7.0 个百分点；同时包含离线 `--stub` 测试基线）。详见 **[docs/BENCHMARKS.md](../docs/BENCHMARKS.md)**。*
 
 ---
 

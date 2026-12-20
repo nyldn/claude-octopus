@@ -7,6 +7,7 @@ source "${_agent_spec_lib_dir}/secure.sh" 2>/dev/null || true
 source "${_agent_spec_lib_dir}/consensus.sh" 2>/dev/null || true
 source "${_agent_spec_lib_dir}/repo-map.sh" 2>/dev/null || true
 source "${_agent_spec_lib_dir}/result-file.sh"
+source "${_agent_spec_lib_dir}/review-modes.sh" 2>/dev/null || true
 # Claude Octopus — Code Review Pipeline
 # Extracted from orchestrate.sh
 # Source-safe: no main execution block.
@@ -845,14 +846,12 @@ review_parse_provider_status_record() {
 
 # review_wait_for_result_status: waits for one result file to become terminal,
 # using the same progress-stall semantics as Round 1. No wall-clock cap.
+# shellcheck disable=SC2034
 review_wait_for_result_status() {
-    local result_file="$1"
-    local pid="$2"
-    local label="$3"
-    local results_dir="${4:-${RESULTS_DIR:-${HOME}/.claude-octopus/results}}"
-    local stall_window="${5:-${OCTOPUS_REVIEW_STALL_WINDOW:-1800}}"
-    local poll_secs="${6:-${OCTOPUS_REVIEW_POLL_SECS:-30}}"
-    local poll_start last_progress last_fp current_fp
+    local result_file="$1" pid="$2" label="$3"
+    local results_dir="${4:-${RESULTS_DIR:-${HOME}/.claude-octopus/results}}" stall_window="${5:-${OCTOPUS_REVIEW_STALL_WINDOW:-1800}}"
+    local poll_secs="${6:-${OCTOPUS_REVIEW_POLL_SECS:-30}}" expected_identity="${7:-}" require_identity="${8:-false}"
+    local poll_start last_progress last_fp current_fp _term_rc=0; REVIEW_WAIT_STATUS="settled"
     [[ "$stall_window" =~ ^[0-9]+$ ]] || stall_window=1800
     [[ "$poll_secs" =~ ^[0-9]+$ ]] || poll_secs=30
     stall_window=$((10#$stall_window))
@@ -877,9 +876,11 @@ review_wait_for_result_status() {
             last_progress=$(date +%s)
             log INFO "review_run: ${label} progress observed"
         elif [[ "$stall_window" -gt 0 && $(( $(date +%s) - last_progress )) -ge "$stall_window" ]]; then
-            log WARN "review_run: ${label} stalled after ${stall_window}s — stopping retry"
-            review_terminate_process_tree "$pid" 5
-            break
+            log WARN "review_run: ${label} stalled after ${stall_window}s — stopping worker"
+            if [[ "$require_identity" == "true" && -z "$expected_identity" ]]; then log WARN "review_run: ${label} missing launch identity; refusing to signal bare PID ${pid}"; OCTO_PROCESS_CLEANUP_RESULT="unverified"; REVIEW_WAIT_STATUS="unverified_stop"; return 75; fi
+            OCTO_PROCESS_CLEANUP_RESULT=""; _term_rc=0; if [[ -n "$expected_identity" ]]; then review_terminate_process_tree "$pid" 5 "$expected_identity" || _term_rc=$?; else review_terminate_process_tree "$pid" 5 || _term_rc=$?; fi
+            if [[ "$_term_rc" -ne 0 || "${OCTO_PROCESS_CLEANUP_RESULT:-}" == "survived" || "${OCTO_PROCESS_CLEANUP_RESULT:-}" == "unverified" ]]; then REVIEW_WAIT_STATUS="unverified_stop"; return 75; fi
+            REVIEW_WAIT_STATUS="stalled_stopped"; break
         fi
         sleep "$poll_secs"
     done
@@ -1246,7 +1247,7 @@ review_collect_no_index_file_diff() {
     local file_diff=""
     local rc=0
 
-    if file_diff=$(git -C "$repo_root" diff --no-index -- /dev/null "$path" 2>/dev/null); then
+    if file_diff=$(git -C "$repo_root" diff --src-prefix=a/ --dst-prefix=b/ --no-index -- /dev/null "$path" 2>/dev/null); then
         :
     else
         rc=$?
@@ -1308,7 +1309,7 @@ review_collect_working_tree_diff() {
     local untracked_content=""
     local rc=0
 
-    if diff_content=$(git diff 2>/dev/null); then
+    if diff_content=$(git diff --src-prefix=a/ --dst-prefix=b/ 2>/dev/null); then
         :
     else
         rc=$?
@@ -1390,14 +1391,14 @@ review_collect_all_changes_diff() {
 
     if git rev-parse --verify HEAD >/dev/null 2>&1; then
         if [[ -n "$exclude_path" ]]; then
-            if diff_content=$(git diff HEAD -- ":(top)" ":(top,exclude,literal)${exclude_path}" 2>/dev/null); then
+            if diff_content=$(git diff HEAD --src-prefix=a/ --dst-prefix=b/ -- ":(top)" ":(top,exclude,literal)${exclude_path}" 2>/dev/null); then
                 :
             else
                 rc=$?
                 return "$rc"
             fi
         else
-            if diff_content=$(git diff HEAD 2>/dev/null); then
+            if diff_content=$(git diff HEAD --src-prefix=a/ --dst-prefix=b/ 2>/dev/null); then
                 :
             else
                 rc=$?
@@ -1440,29 +1441,26 @@ review_collect_all_changes_diff() {
 # Targets can be built-in scopes (staged, working-tree, all-changes), a PR number,
 # a git pathspec, or an already-generated .diff/.patch file.
 review_collect_diff() {
-    local target="$1"
-    local exclude_path="${2:-}"
-    local diff_content=""
-    local rc=0
+    local target="$1" exclude_path="${2:-}" diff_content="" rc=0
 
     case "$target" in
         staged)
-            if diff_content=$(git diff --cached 2>/dev/null); then :; else rc=$?; return "$rc"; fi
+            OCTOPUS_REVIEW_DIFF_PREFIX_MODE="git"; if diff_content=$(git diff --cached --src-prefix=a/ --dst-prefix=b/ 2>/dev/null); then :; else rc=$?; return "$rc"; fi
             ;;
         working-tree)
-            if diff_content=$(review_collect_working_tree_diff); then :; else rc=$?; return "$rc"; fi
+            OCTOPUS_REVIEW_DIFF_PREFIX_MODE="git"; if diff_content=$(review_collect_working_tree_diff); then :; else rc=$?; return "$rc"; fi
             ;;
         all-changes)
-            if diff_content=$(review_collect_all_changes_diff "$exclude_path"); then :; else rc=$?; return "$rc"; fi
+            OCTOPUS_REVIEW_DIFF_PREFIX_MODE="git"; if diff_content=$(review_collect_all_changes_diff "$exclude_path"); then :; else rc=$?; return "$rc"; fi
             ;;
         [0-9]*)
-            if diff_content=$(gh pr diff "$target" 2>/dev/null); then :; else rc=$?; return "$rc"; fi
+            OCTOPUS_REVIEW_DIFF_PREFIX_MODE="git"; if diff_content=$(gh pr diff "$target" 2>/dev/null); then :; else rc=$?; return "$rc"; fi
             ;;
         *)
             if [[ -f "$target" ]] && [[ -r "$target" ]] && head -n 20 "$target" 2>/dev/null | grep -Ec "^(diff --git|--- |\+\+\+ |@@ )" >/dev/null; then
-                if diff_content=$(cat "$target" 2>/dev/null); then :; else rc=$?; return "$rc"; fi
+                OCTOPUS_REVIEW_DIFF_PREFIX_MODE="external"; if diff_content=$(cat "$target" 2>/dev/null); then :; else rc=$?; return "$rc"; fi
             else
-                if diff_content=$(git diff HEAD -- "$target" 2>/dev/null); then :; else rc=$?; return "$rc"; fi
+                OCTOPUS_REVIEW_DIFF_PREFIX_MODE="git"; if diff_content=$(git diff HEAD --src-prefix=a/ --dst-prefix=b/ -- "$target" 2>/dev/null); then :; else rc=$?; return "$rc"; fi
             fi
             ;;
     esac
@@ -1934,19 +1932,18 @@ review_verify_findings() (
 #   target, focus, provenance, autonomy, publish, debate
 # Close failed review proof/report paths, optionally preserving saved findings.
 review_fail_closed() {
-    local findings="$1" proof="$2" providers="$3" message="$4"
-    local preserve_findings="${5:-false}"
+    local findings="$1" proof="$2" providers="$3" message="$4" preserve_findings="${5:-false}" _fc=""
     log ERROR "review_run: $message"
-    if [[ "$preserve_findings" != true ]]; then
-        review_local_synthesis_json "[]" "$message" > "$findings" || true
-    fi
+    [[ "$preserve_findings" == true ]] || review_local_synthesis_json "[]" "$message" > "$findings" || true
+    _fc="$(review_consensus_summary_json 0 0 0)"
+    if declare -F octo_review_modes_annotate_consensus_json >/dev/null 2>&1; then _fc="$(octo_review_modes_annotate_consensus_json "$_fc" || printf '%s' "$_fc")"; fi
+    review_write_latest_pointer "$_fc" "review-${timestamp:-failed}" "$findings" || true
     if [[ -n "$proof" ]]; then
         [[ ! -s "$findings" ]] || octo_proof_artifact "$proof" "review-findings" "$findings" "$message" || true
         octo_proof_capture_provider_status "$proof" "$providers" || true
         octo_proof_finalize "$proof" fail "$message" || true
     fi
-    render_terminal_report "$findings" || true
-    print_provider_report "$providers" || true
+    render_terminal_report "$findings" || true; print_provider_report "$providers" || true
     rm -f "$providers"
     return 1
 }
@@ -1991,6 +1988,7 @@ review_run() {
         target="working-tree"
         history="fresh"
     fi
+    octo_review_modes_init_from_profile "$profile_json" ${2+"${@:2}"} || return $?
 
     # v9.0: Provider status tracking for post-run report card
     local provider_status_file
@@ -2145,8 +2143,9 @@ ${fenced_review_rules}"
     fi
 
     # ── Collect diff ─────────────────────────────────────────────────────────
-    local diff_content=""
-    diff_content=$(review_collect_diff "$target")
+    local diff_content="" OCTOPUS_REVIEW_DIFF_PREFIX_MODE=""
+    # shellcheck disable=SC2034 # read by review-modes.sh via dynamic scope
+    if declare -F octo_review_modes_resolve_diff_prefix_mode >/dev/null 2>&1; then OCTOPUS_REVIEW_DIFF_PREFIX_MODE="$(octo_review_modes_resolve_diff_prefix_mode "$target")"; fi; diff_content=$(review_collect_diff "$target")
     local review_input_diff="$diff_content"
     if ! diff_content=$(printf '%s' "$diff_content" | review_filter_diff); then
         review_fail_closed "$findings_file" "$proof_dir" "$provider_status_file" "Could not apply REVIEW.md skip patterns"
@@ -2313,7 +2312,8 @@ CRITICAL OUTPUT FORMAT: Return ONLY a valid JSON object. No markdown, no prose, 
     local round1_roles=()
     local round1_task_ids=()
     local round1_prompts=()
-    local round1_pids=()
+    # shellcheck disable=SC2034 # round1_identities & OCTOPUS_CAPTURE_IDENTITY_FILE are read by helpers via dynamic scope
+    local round1_pids=() round1_identities=() OCTOPUS_CAPTURE_IDENTITY_FILE=""
     local round1_previewed=0
 
     local _old_agy_research_only_set="${OCTOPUS_AGY_RESEARCH_ONLY+x}"
@@ -2324,57 +2324,53 @@ CRITICAL OUTPUT FORMAT: Return ONLY a valid JSON object. No markdown, no prose, 
         octo_ensure_earned_skills_nonce >/dev/null
     fi
     fleet_dispatch_begin
-    while IFS=: read -r agent_type role specialty; do
-        [[ -z "$agent_type" ]] && continue
-        agent_type="$(review_agent_for_seat "$agent_type" "$role")" || {
-            if [[ -n "$_old_agy_research_only_set" ]]; then export OCTOPUS_AGY_RESEARCH_ONLY="$_old_agy_research_only"; else unset OCTOPUS_AGY_RESEARCH_ONLY; fi
-            return 1
-        }
-        local task_id="review-r1-${role}-${timestamp}"
-        # Use spawn_agent's actual output path convention: ${RESULTS_DIR}/$(octo_agent_spec_slug "$agent_type")-${task_id}.md
-        local result_file
-        result_file="${RESULTS_DIR}/$(octo_agent_spec_slug "$agent_type")-${task_id}.md"
-        round1_files+=("$result_file")
-        round1_agent_types+=("$agent_type")
-        round1_roles+=("$role")
-        round1_task_ids+=("$task_id")
-
-        local agent_prompt="You are the ${role} specialist. Focus on: ${specialty}.
+    local _r1_dispatch_rc=0
+    if declare -F octo_review_modes_is_chain >/dev/null 2>&1 && octo_review_modes_is_chain; then
+        octo_review_modes_dispatch_chain "$fleet" "$agent_prompt_base" "$timestamp" "$review_stall_window" "$review_poll_secs" || _r1_dispatch_rc=$?
+    else
+        local _r1_pre_resolved=false
+        if declare -F octo_review_modes_prepare_round1 >/dev/null 2>&1; then
+            octo_review_modes_prepare_round1 "$fleet" "$diff_content" || _r1_dispatch_rc=$?
+            [[ "$_r1_dispatch_rc" -eq 0 ]] && _r1_pre_resolved=true
+        fi
+        local _r1_seat_idx=0
+        while [[ "$_r1_dispatch_rc" -eq 0 ]] && IFS=: read -r agent_type role specialty; do
+            [[ -z "$agent_type" ]] && continue
+            if [[ "$_r1_pre_resolved" == "true" ]]; then
+                agent_type="${OCTO_REVIEW_SEAT_AGENTS[$_r1_seat_idx]}"
+            else
+                agent_type="$(review_agent_for_seat "$agent_type" "$role")" || { _r1_dispatch_rc=$?; break; }
+            fi
+            local task_id="review-r1-${role}-${timestamp}" result_file
+            result_file="${RESULTS_DIR}/$(octo_agent_spec_slug "$agent_type")-${task_id}.md"
+            round1_files+=("$result_file"); round1_agent_types+=("$agent_type"); round1_roles+=("$role"); round1_task_ids+=("$task_id")
+            local agent_prompt="You are the ${role} specialist. Focus on: ${specialty}.
 
 ${agent_prompt_base}"
-        round1_prompts+=("$agent_prompt")
-
-        # spawn_agent's dry-run branch only prints a command preview, so there
-        # is no provider PID to capture. Keep it off stdin, which carries the
-        # remaining fleet.
-        if [[ "${DRY_RUN:-false}" == "true" ]]; then
-            if spawn_agent "$agent_type" "$agent_prompt" "$task_id" "$role" "review" </dev/null; then
-                ((round1_previewed++)) || true
-            else
-                log WARN "review_run: could not render a command preview for ${agent_type}/${role}; continuing with remaining fleet"
+            if declare -F octo_review_modes_augment_prompt_for_seat >/dev/null 2>&1; then
+                agent_prompt="$(octo_review_modes_augment_prompt_for_seat "$_r1_seat_idx" "$agent_prompt")"
             fi
-            continue
-        fi
-
-        # A single provider failing PID capture (e.g. a huge diff pushes prompt
-        # summarization past the wait budget) must not abort the whole round via
-        # `set -e` — that skips every remaining fleet member and leaves
-        # state.json stuck at status "running" forever (#736). Treat it the same
-        # as any other Round 1 agent that produced no result file: the existing
-        # missing-result accounting below already counts it toward
-        # round1_partial_count / _r1_failed and drives octo_proof_finalize.
-        local round1_pid=""
-        if ! round1_pid=$(spawn_agent_capture_pid "$agent_type" "$agent_prompt" "$task_id" "$role" "review"); then
-            log WARN "review_run: spawn_agent_capture_pid failed for ${agent_type}/${role}; continuing Round 1 with remaining fleet"
-            round1_pid=""
-        fi
-        round1_pids+=("$round1_pid")
-    done <<< "$fleet"
-    if [[ -n "$_old_agy_research_only_set" ]]; then
-        export OCTOPUS_AGY_RESEARCH_ONLY="$_old_agy_research_only"
-    else
-        unset OCTOPUS_AGY_RESEARCH_ONLY
+            _r1_seat_idx=$((_r1_seat_idx + 1))
+            round1_prompts+=("$agent_prompt")
+            if [[ "${DRY_RUN:-false}" == "true" ]]; then
+                if spawn_agent "$agent_type" "$agent_prompt" "$task_id" "$role" "review" </dev/null; then
+                    ((round1_previewed++)) || true
+                else
+                    log WARN "review_run: could not render a command preview for ${agent_type}/${role}; continuing with remaining fleet"
+                fi
+                continue
+            fi
+            local round1_pid="" round1_id="" _r1_id_file=""; _r1_id_file="$(mktemp "${TMPDIR:-/tmp}/octo-capture-id.XXXXXX" 2>/dev/null || true)"; OCTOPUS_CAPTURE_IDENTITY_FILE="$_r1_id_file"
+            if ! round1_pid=$(spawn_agent_capture_pid "$agent_type" "$agent_prompt" "$task_id" "$role" "review" || { _rc=$?; printf '__OCTO_CAP_RC=%d' "$_rc"; exit "$_rc"; }); then
+                OCTOPUS_CAPTURE_IDENTITY_FILE=""; [[ -z "$_r1_id_file" ]] || rm -f "$_r1_id_file" 2>/dev/null || true; if [[ "$round1_pid" == *__OCTO_CAP_RC=75 ]]; then _r1_dispatch_rc=75; log ERROR "review_run: spawn_agent_capture_pid could not verify stop for ${agent_type}/${role}; aborting Round 1" || true; break; fi
+                log WARN "review_run: spawn_agent_capture_pid failed for ${agent_type}/${role}; continuing Round 1 with remaining fleet"
+                round1_pid=""
+            elif [[ -n "$OCTOPUS_CAPTURE_IDENTITY_FILE" && -s "$OCTOPUS_CAPTURE_IDENTITY_FILE" ]]; then round1_id=$(head -n 1 "$OCTOPUS_CAPTURE_IDENTITY_FILE" 2>/dev/null || true); fi; OCTOPUS_CAPTURE_IDENTITY_FILE=""; [[ -z "$_r1_id_file" ]] || rm -f "$_r1_id_file" 2>/dev/null || true
+            round1_pids+=("$round1_pid"); round1_identities+=("$round1_id")
+        done <<< "$fleet"
     fi
+    if [[ "$_r1_dispatch_rc" -ne 0 ]]; then if declare -F octo_review_modes_abort_dispatch >/dev/null 2>&1; then octo_review_modes_abort_dispatch "$_r1_dispatch_rc" "$_old_agy_research_only_set" "$_old_agy_research_only" "$findings_file" "$proof_dir" "$provider_status_file"; else fleet_dispatch_end; if declare -F review_fail_closed >/dev/null 2>&1 && [[ -n "${findings_file:-}" ]]; then review_fail_closed "$findings_file" "${proof_dir:-}" "${provider_status_file:-}" "Round 1 review dispatch failed with status ${_r1_dispatch_rc}" || true; fi; return "$_r1_dispatch_rc"; fi; return $?; fi
+    if [[ -n "$_old_agy_research_only_set" ]]; then export OCTOPUS_AGY_RESEARCH_ONLY="$_old_agy_research_only"; else unset OCTOPUS_AGY_RESEARCH_ONLY; fi
 
     if [[ -n "$proof_dir" ]]; then
         local resolved_provider_fleet_json="[]"
@@ -2401,7 +2397,6 @@ ${agent_prompt_base}"
     # A healthy provider or unrelated RESULTS_DIR activity must not reset a
     # hung peer's timer.
     review_supervise_round1 "$review_stall_window" "$review_poll_secs" "$RESULTS_DIR"
-
     # Retry transient OpenAI-compatible adapter Empty output failures once after backoff. We
     # only do this for Round 1 review specialists and only when the artifact shows
     # reconnects, because provider-side 180s empty responses can be recoverable
@@ -2412,13 +2407,13 @@ ${agent_prompt_base}"
     [[ "$openai_compat_empty_retry_backoff" =~ ^[0-9]+$ ]] || openai_compat_empty_retry_backoff=90
     openai_compat_empty_retry_max=$((10#$openai_compat_empty_retry_max))
     openai_compat_empty_retry_backoff=$((10#$openai_compat_empty_retry_backoff))
-    if [[ "$openai_compat_empty_retry_max" -gt 0 ]]; then
+    if [[ "$openai_compat_empty_retry_max" -gt 0 ]] && ! octo_review_modes_is_chain; then
         local retry_idx=0
         while [[ "$retry_idx" -lt "${#round1_files[@]}" ]]; do
             local retry_file="${round1_files[$retry_idx]}"
             local retry_agent_type="${round1_agent_types[$retry_idx]}"
             if review_openai_compat_empty_output_retryable "$retry_file" "$retry_agent_type"; then
-                local reconnect_count retry_role retry_task_id retry_prompt retry_result_file retry_pid archived_file
+                local reconnect_count retry_role retry_task_id retry_prompt retry_result_file retry_pid retry_id="" retry_id_file="" _retry_cap_rc=0 archived_file
                 reconnect_count=$(grep -c 'Reconnecting' "$retry_file" 2>/dev/null || true)
                 reconnect_count=${reconnect_count:-0}
                 reconnect_count=${reconnect_count%%$'\n'*}
@@ -2432,9 +2427,13 @@ ${agent_prompt_base}"
                 retry_prompt="RETRY NOTICE: the previous ${retry_agent_type}/${retry_role} review attempt ended with Empty output after adapter reconnects. Review only the supplied diff/context; do not inspect the workspace unless strictly necessary. Return ONLY the required JSON object.
 
 ${round1_prompts[$retry_idx]}"
-                OCTOPUS_AGY_RESEARCH_ONLY="${OCTOPUS_AGY_RESEARCH_ONLY:-1}" spawn_agent "$retry_agent_type" "$retry_prompt" "$retry_task_id" "$retry_role" "review" &
-                retry_pid="$!"
-                review_wait_for_result_status "$retry_result_file" "$retry_pid" "Round 1 ${retry_agent_type}/${retry_role} retry" "$RESULTS_DIR" "$review_stall_window" "$review_poll_secs"
+                retry_id_file="$(mktemp "${TMPDIR:-/tmp}/octo-capture-id.XXXXXX" 2>/dev/null || true)"; _retry_cap_rc=0; retry_id=""; retry_pid=""
+                retry_pid=$(OCTOPUS_AGY_RESEARCH_ONLY="${OCTOPUS_AGY_RESEARCH_ONLY:-1}" OCTOPUS_CAPTURE_IDENTITY_FILE="$retry_id_file" spawn_agent_capture_pid "$retry_agent_type" "$retry_prompt" "$retry_task_id" "$retry_role" "review") || _retry_cap_rc=$?
+                if [[ -n "$retry_id_file" && -s "$retry_id_file" ]]; then retry_id=$(head -n 1 "$retry_id_file" 2>/dev/null || true); fi; [[ -z "$retry_id_file" ]] || rm -f "$retry_id_file" 2>/dev/null || true
+                if [[ "$_retry_cap_rc" -eq 75 ]] || { [[ "$_retry_cap_rc" -eq 0 && -n "$retry_pid" ]] && ! review_wait_for_result_status "$retry_result_file" "$retry_pid" "Round 1 ${retry_agent_type}/${retry_role} retry" "$RESULTS_DIR" "$review_stall_window" "$review_poll_secs" "$retry_id" "true"; }; then
+                    review_append_provider_status "$provider_status_file" "$retry_agent_type" "$retry_role" fallback "Retry stop could not be verified" || true
+                    review_fail_closed "$findings_file" "$proof_dir" "$provider_status_file" "Could not verify that the Round 1 retry stopped" || return 75
+                fi
                 round1_files[$retry_idx]="$retry_result_file"
                 if review_result_completed_successfully "$retry_result_file"; then
                     log INFO "review_run: ${retry_agent_type}/${retry_role} retry recovered after Empty output"
@@ -2447,7 +2446,6 @@ ${round1_prompts[$retry_idx]}"
     fi
 
     log INFO "review_run: Round 1 complete"
-
     # Collect Round 1 findings — robustly extract the last JSON object with a
     # findings array. Some providers echo the full prompt before the final JSON;
     # a strict jq of the whole ## Output block silently loses those findings.
@@ -2503,7 +2501,7 @@ ${round1_prompts[$retry_idx]}"
             review_append_provider_status "$provider_status_file" "$atype" "${round1_roles[$idx]}" fallback "Round 1 answered, but no findings JSON parsed"
         else
             round1_ok_providers="${round1_ok_providers} ${provider_key}"
-            round1_provider_attribution=$(printf '%s\n%s' "$round1_provider_attribution" "$agent_findings" | jq -sc --arg p "$provider_key" '.[0] + [{provider:$p, findings:(.[1] // [])}]' 2>/dev/null || echo "$round1_provider_attribution")
+            round1_provider_attribution=$(printf '%s\n%s' "$round1_provider_attribution" "$agent_findings" | jq -sc --arg p "$provider_key" --argjson si "$idx" '.[0] + [{provider:$p, seat_index:$si, findings:(.[1] // [])}]' 2>/dev/null || echo "$round1_provider_attribution")
             review_append_provider_status "$provider_status_file" "$atype" "${round1_roles[$idx]}" ok "Round 1 completed"
         fi
         ((idx++)) || true
@@ -2539,6 +2537,7 @@ ${round1_prompts[$retry_idx]}"
         log ERROR "review_run: ALL Round 1 providers failed ($_r1_failed/$_r1_total). Review output is unreliable."
         local _r1_fail_consensus
         _r1_fail_consensus="$(review_consensus_summary_json 0 "$r1_fleet_provider_count" 0)"
+        _r1_fail_consensus="$(octo_review_modes_annotate_consensus_json "$_r1_fail_consensus")"
         jq -cn --arg warning "All $_r1_total review providers failed. No code was actually reviewed. Run octopus doctor to diagnose provider issues." --argjson consensus "$_r1_fail_consensus" '{findings:[], warning:$warning, consensus:$consensus}' > "$findings_file"
         review_write_latest_pointer "$_r1_fail_consensus" "review-${timestamp}" "$findings_file"
         if [[ -n "$proof_dir" ]]; then
@@ -2549,6 +2548,7 @@ ${round1_prompts[$retry_idx]}"
             echo "Proof packet: $proof_dir"
         fi
         render_terminal_report "$findings_file"
+        octo_review_modes_summary_if_active
         print_provider_report "$provider_status_file"
         return 1
     fi
@@ -2623,7 +2623,7 @@ ${round1_prompts[$retry_idx]}"
         fi
         if [[ "$debate_count" -gt 0 ]]; then
             log INFO "review_run: debating $debate_count contested findings"
-            local debate_prompt="Evaluate these $debate_count contested code review findings. Check the code and supplied diff before deciding. Consider evidence for and against each finding. Exclude only a demonstrated false positive; keep uncertain findings.
+            local debate_prompt; debate_prompt="Evaluate these $debate_count contested code review findings. Check the code and supplied diff before deciding. Consider evidence for and against each finding. Exclude only a demonstrated false positive; keep uncertain findings.
 ${review_contract_context}
 Findings: $(echo "$debate_candidates" | jq -c '.')
 
@@ -2744,6 +2744,7 @@ Return ONLY JSON: {\"findings\": [...ranked, unchanged findings...]}"
     local _review_consensus_json
     _review_consensus_json="$(review_compute_consensus_json "$final_json" "$round1_provider_attribution" "$r1_fleet_provider_count" "$r1_ok_provider_count")"
     if [[ -n "$_review_consensus_json" ]]; then
+        _review_consensus_json="$(octo_review_modes_annotate_consensus_json "$_review_consensus_json" "$final_json" "$round1_provider_attribution")"
         final_json=$(printf '%s' "$final_json" | jq -c --argjson consensus "$_review_consensus_json" '. + {consensus:$consensus}' 2>/dev/null || printf '%s' "$final_json")
     fi
 
@@ -2859,6 +2860,7 @@ Return ONLY JSON: {\"findings\": [...ranked, unchanged findings...]}"
     fi
 
     # v9.0: Print provider report card — always last, impossible to miss
+    octo_review_modes_summary_if_active
     print_provider_report "$provider_status_file" || return $?
     [[ "$publication_failed" != true && "$verification_incomplete" != true ]]
 }
@@ -3182,11 +3184,12 @@ render_review_summary() {
     echo "| Nit | $nit_count |"
     echo "| Pre-existing | $preexisting_count |"
     echo ""
-    local consensus_level agreement_ratio
+    local consensus_level agreement_ratio consensus_basis
     consensus_level=$(printf '%s' "$findings_json" | jq -r '.consensus.consensus_level // empty' 2>/dev/null || true)
     agreement_ratio=$(printf '%s' "$findings_json" | jq -r '.consensus.agreement_ratio // empty' 2>/dev/null || true)
+    consensus_basis=$(printf '%s' "$findings_json" | jq -r '.consensus.consensus_basis // empty' 2>/dev/null || true)
     if [[ -n "$consensus_level" && -n "$agreement_ratio" ]]; then
-        echo "Consensus: \`${consensus_level}\` (agreement_ratio=${agreement_ratio})"
+        echo "Consensus: \`${consensus_level}\` (agreement_ratio=${agreement_ratio}${consensus_basis:+, basis=${consensus_basis}})"
         echo ""
     fi
     review_render_debate_exclusions "$findings_json"

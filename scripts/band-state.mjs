@@ -19,6 +19,7 @@ const RUNNING_STATUSES = new Set(['in_progress', 'active', 'running', 'started']
 const DONE_PHASES = new Set(['complete', 'completed', 'finished', 'done']);
 const CONSENSUS_LEVELS = new Set(['confirmed', 'needs-verification', 'unverified']);
 const CONSENSUS_SOURCES = new Set(['review', 'council']);
+const CONSENSUS_BASES = new Set(['parallel-independent', 'sequential-chain']);
 const CONSENSUS_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const CONSENSUS_MAX_FUTURE_SKEW_MS = 5 * 60 * 1000;
 const CONSENSUS_SUMMARY_PATHS = [
@@ -1337,7 +1338,7 @@ function readActiveRunId(dirs) {
  * selects the newest valid matching entry across all candidates.
  * @param {string[]} dirs
  * @param {{ sessionId?: string | null, runId?: string | null, now?: number }} [options]
- * @returns {{ level: 'confirmed' | 'needs-verification' | 'unverified', agreement_ratio: number, consensus_score: number, agreeing: number, total: number, source: 'review' | 'council' } | null}
+ * @returns {{ level: 'confirmed' | 'needs-verification' | 'unverified', agreement_ratio: number, consensus_score: number, agreeing: number, total: number, source: 'review' | 'council', basis?: 'parallel-independent' | 'sequential-chain' } | null}
  */
 export function readConsensus(dirs, options = {}) {
     const nowMs = typeof options.now === 'number' && Number.isFinite(options.now) ? options.now : Date.now();
@@ -1372,7 +1373,7 @@ export function readConsensus(dirs, options = {}) {
         return 'review';
     };
 
-    /** @type {{ consensus: { level: 'confirmed' | 'needs-verification' | 'unverified', agreement_ratio: number, consensus_score: number, agreeing: number, total: number, source: 'review' | 'council' }, timestampMs: number } | null} */
+    /** @type {{ consensus: { level: 'confirmed' | 'needs-verification' | 'unverified', agreement_ratio: number, consensus_score: number, agreeing: number, total: number, source: 'review' | 'council', basis?: 'parallel-independent' | 'sequential-chain' }, timestampMs: number } | null} */
     let best = null;
 
     for (const dir of dirs) {
@@ -1418,6 +1419,10 @@ export function readConsensus(dirs, options = {}) {
             if (agreeing > total) continue;
 
             const source = resolveSource(relPath, doc, node);
+            const rawBasis = str(node.consensus_basis) ?? str(node.basis) ?? str(doc.consensus_basis) ?? str(doc.basis);
+            const basis = rawBasis && CONSENSUS_BASES.has(rawBasis)
+                ? /** @type {'parallel-independent' | 'sequential-chain'} */ (rawBasis)
+                : undefined;
             if (!best || entryMs > best.timestampMs) {
                 best = {
                     consensus: {
@@ -1427,6 +1432,7 @@ export function readConsensus(dirs, options = {}) {
                         agreeing,
                         total,
                         source,
+                        ...(basis ? { basis } : {}),
                     },
                     timestampMs: entryMs,
                 };
@@ -1736,9 +1742,10 @@ export function formatSummary(state) {
         const level = state.consensus.level;
         const ratio = state.consensus.agreement_ratio;
         const pct = typeof ratio === 'number' ? `${Math.round(ratio * 100)}%` : null;
-        if (level && pct) consensusPart = ` | consensus ${level} (${pct})`;
-        else if (level) consensusPart = ` | consensus ${level}`;
-        else if (pct) consensusPart = ` | consensus ${pct}`;
+        const label = state.consensus.basis === 'sequential-chain' ? 'chain' : 'consensus';
+        if (level && pct) consensusPart = ` | ${label} ${level} (${pct})`;
+        else if (level) consensusPart = ` | ${label} ${level}`;
+        else if (pct) consensusPart = ` | ${label} ${pct}`;
     }
     // Cache text such as a phase name must not break the one-line contract.
     return `octopus: ${workflow} | spend ${spend}${projectionPart} | providers ${providers}${consensusPart}`
