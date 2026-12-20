@@ -1,0 +1,155 @@
+name: Publish npm Package
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Run npm publish with --dry-run (no registry upload)'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish @nyldn/octopus
+    runs-on: ubuntu-latest
+    environment: npm-publish
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        # Node 24 LTS satisfies engines.node (>=20) and ships npm >= 11.5.1
+        # required for npm OIDC Trusted Publishing without external upgrades.
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Validate package identity and release tag gate
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          GIT_REF_TYPE: ${{ github.ref_type }}
+          GIT_REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          pkg_name="$(node -p "require('./package.json').name")"
+          pkg_version="$(node -p "require('./package.json').version")"
+
+          if [[ "$pkg_name" != "@nyldn/octopus" ]]; then
+            echo "::error::Unexpected package name in package.json: ${pkg_name} (expected @nyldn/octopus)"
+            exit 1
+          fi
+
+          node -e '
+            const v = process.argv[1];
+            const semverRe = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
+            if (!semverRe.test(v)) {
+              console.error(`::error::Invalid semver version in package.json: ${v}`);
+              process.exit(1);
+            }
+          ' "$pkg_version"
+
+          expected_tag="v${pkg_version}"
+          is_dry_run="false"
+          if [[ "$EVENT_NAME" == "workflow_dispatch" && "$DRY_RUN" == "true" ]]; then
+            is_dry_run="true"
+          fi
+
+          if [[ "$is_dry_run" == "false" ]]; then
+            if [[ "$GIT_REF_TYPE" != "tag" ]]; then
+              echo "::error::Non-dry-run publish requires a git tag ref (got ref_type='${GIT_REF_TYPE}', ref_name='${GIT_REF_NAME}')"
+              exit 1
+            fi
+            if [[ "$GIT_REF_NAME" != "$expected_tag" ]]; then
+              echo "::error::Checked-out tag '${GIT_REF_NAME}' does not match package.json version '${pkg_version}' (expected '${expected_tag}')"
+              exit 1
+            fi
+            if [[ "$EVENT_NAME" == "release" && "$RELEASE_TAG" != "$expected_tag" ]]; then
+              echo "::error::Release tag '${RELEASE_TAG}' does not match package.json version '${pkg_version}' (expected '${expected_tag}')"
+              exit 1
+            fi
+            echo "Verified ${pkg_name}@${pkg_version} matches tag ${expected_tag} for publish."
+          else
+            echo "Dry-run validated package identity ${pkg_name}@${pkg_version} on ${GIT_REF_TYPE:-unknown}:${GIT_REF_NAME:-unknown}."
+          fi
+
+      - name: Verify package contract and tarball contents
+        run: |
+          set -euo pipefail
+          node --version
+          npm --version
+          node --test tests/unit/test-wave3-brand-install-docs.test.mjs
+          npm pack --dry-run
+
+      - name: Publish @nyldn/octopus to npm
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          RELEASE_PRERELEASE: ${{ github.event.release.prerelease }}
+          GH_TOKEN: ${{ github.token }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          pkg_version="$(node -p "require('./package.json').version")"
+          is_dry_run="false"
+          if [[ "$EVENT_NAME" == "workflow_dispatch" && "$DRY_RUN" == "true" ]]; then
+            is_dry_run="true"
+          fi
+
+          release_prerelease="${RELEASE_PRERELEASE:-}"
+          if [[ "$EVENT_NAME" == "workflow_dispatch" && "$is_dry_run" == "false" ]]; then
+            if ! release_prerelease="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${GITHUB_REF_NAME}" --jq '.prerelease')"; then
+              echo "::error::Failed to query GitHub Release metadata for tag '${GITHUB_REF_NAME}' in '${GITHUB_REPOSITORY}' (a published GitHub Release is required for workflow_dispatch recovery)."
+              exit 1
+            fi
+            if [[ "$release_prerelease" != "true" && "$release_prerelease" != "false" ]]; then
+              echo "::error::Unexpected GitHub Release prerelease value for tag '${GITHUB_REF_NAME}': '${release_prerelease}' (expected 'true' or 'false')."
+              exit 1
+            fi
+            echo "Resolved GitHub Release prerelease=${release_prerelease} for tag ${GITHUB_REF_NAME}."
+          fi
+
+          if [[ -z "${NODE_AUTH_TOKEN:-}" ]]; then
+            unset NODE_AUTH_TOKEN
+            echo "Configured auth: NPM_TOKEN secret unset (relying on npm OIDC Trusted Publishing during live upload)."
+          else
+            echo "Configured auth: NPM_TOKEN secret configured via NODE_AUTH_TOKEN."
+          fi
+
+          publish_args=(--provenance --access public)
+
+          if [[ "$release_prerelease" == "true" || "${pkg_version%%+*}" == *-* ]]; then
+            publish_args+=(--tag next)
+            echo "Prerelease version or GitHub prerelease detected; publishing under npm dist-tag 'next'."
+          else
+            publish_args+=(--tag latest)
+            echo "Stable release detected; publishing under npm dist-tag 'latest'."
+          fi
+
+          if [[ "$is_dry_run" == "true" ]]; then
+            publish_args+=(--dry-run)
+            echo "Dry-run enabled; skipping registry upload (does not attest OIDC or registry authentication)."
+          fi
+
+          npm publish "${publish_args[@]}"

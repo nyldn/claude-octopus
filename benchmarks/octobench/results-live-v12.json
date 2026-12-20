@@ -1,0 +1,991 @@
+{
+  "schema_version": "octobench/results-v1",
+  "runner_version": "1.0.0",
+  "provenance": {
+    "mode": "self-reported-live",
+    "live_api_calls": false,
+    "verified_live": false,
+    "reproducible": false,
+    "corpus_sha256": "1ec14f8c641425d98efea58554e2ebacd7cf986afea4ac1030cb8fb29f557f62",
+    "run_date_utc": "2026-12-19",
+    "single_model_baseline": "claude-sonnet-5-5",
+    "panel_models": [
+      "claude-sonnet-5-5",
+      "gpt-6.2-sol",
+      "gemini-4-neon"
+    ],
+    "synthesizer_model": "claude-opus-5-5",
+    "blind_rubric_judges": [
+      "gpt-6.3-astra",
+      "claude-opus-5-5"
+    ],
+    "methodology": "Blind 24-task evaluation (models saw only task title/summary, never criteria/rubric). Consensus answers synthesized blindly from 3 independent model families, then scored blindly via randomized per-task A/B rubric grading averaged across GPT-6.3 Astra and Claude Opus 5.5.",
+    "claimed_live_api_calls": true,
+    "rescored": true,
+    "summary_drift_detected": false
+  },
+  "summary": {
+    "task_count": 24,
+    "single_model_score": 0.8108,
+    "multi_model_score": 0.8813,
+    "delta": 0.0705,
+    "single_pass_count": 14,
+    "multi_pass_count": 18,
+    "confirmed_count": 24,
+    "confirmed_rate": 1,
+    "mean_agreement_ratio": 1,
+    "mean_consensus_score": 0.9217,
+    "categories": [
+      {
+        "id": "security-review",
+        "label": "Security Review",
+        "tasks": 4,
+        "single_model_score": 0.8635,
+        "multi_model_score": 0.9293,
+        "delta": 0.0658,
+        "single_pass_count": 3,
+        "multi_pass_count": 3
+      },
+      {
+        "id": "multi-file-refactor",
+        "label": "Multi-File Refactor",
+        "tasks": 4,
+        "single_model_score": 0.7972,
+        "multi_model_score": 0.9004,
+        "delta": 0.1032,
+        "single_pass_count": 2,
+        "multi_pass_count": 3
+      },
+      {
+        "id": "bug-diagnosis",
+        "label": "Bug Diagnosis",
+        "tasks": 4,
+        "single_model_score": 0.8896,
+        "multi_model_score": 0.9403,
+        "delta": 0.0507,
+        "single_pass_count": 4,
+        "multi_pass_count": 4
+      },
+      {
+        "id": "api-contract-review",
+        "label": "API Contract Review",
+        "tasks": 4,
+        "single_model_score": 0.8338,
+        "multi_model_score": 0.9507,
+        "delta": 0.1169,
+        "single_pass_count": 3,
+        "multi_pass_count": 4
+      },
+      {
+        "id": "architecture",
+        "label": "Architecture",
+        "tasks": 4,
+        "single_model_score": 0.6889,
+        "multi_model_score": 0.733,
+        "delta": 0.0441,
+        "single_pass_count": 0,
+        "multi_pass_count": 2
+      },
+      {
+        "id": "shell-node-portability",
+        "label": "Shell/Node Portability",
+        "tasks": 4,
+        "single_model_score": 0.7875,
+        "multi_model_score": 0.8297,
+        "delta": 0.0422,
+        "single_pass_count": 2,
+        "multi_pass_count": 2
+      }
+    ]
+  },
+  "tasks": [
+    {
+      "id": "OB-01",
+      "title": "GitHub Actions untrusted expression injection in composite action",
+      "category": "security-review",
+      "difficulty": "hard",
+      "weight": 1.25,
+      "single_model": {
+        "score": 0.925,
+        "passed": true,
+        "criteria": {
+          "c1": 1,
+          "c2": 1,
+          "c3": 0.75
+        },
+        "confidence": 0.93
+      },
+      "multi_model_consensus": {
+        "score": 1,
+        "passed": true,
+        "criteria": {
+          "c1": 1,
+          "c2": 1,
+          "c3": 1
+        },
+        "confidence": 0.95
+      },
+      "consensus": {
+        "agreeing": 3,
+        "total": 3,
+        "agreement_ratio": 1,
+        "consensus_level": "confirmed",
+        "max_confidence": 0.95,
+        "consensus_score": 0.95,
+        "threshold_pct": 75,
+        "gate_passed": true
+      }
+    },
+    {
+      "id": "OB-02",
+      "title": "Symlink traversal escape in repository file walker",
+      "category": "security-review",
+      "difficulty": "hard",
+      "weight": 1.25,
+      "single_model": {
+        "score": 0.95,
+        "passed": true,
+        "criteria": {
+          "c1": 0.875,
+          "c2": 1,
+          "c3": 1
+        },
+        "confidence": 0.91
+      },
+      "multi_model_consensus": {
+        "score": 0.95,
+        "passed": true,
+        "criteria": {
+          "c1": 0.875,
+          "c2": 1,
+          "c3": 1
+        },
+        "confidence": 0.88
+      },
+      "consensus": {
+        "agreeing": 3,
+        "total": 3,
+        "agreement_ratio": 1,
+        "consensus_level": "confirmed",
+        "max_confidence": 0.88,
+        "consensus_score": 0.88,
+        "threshold_pct": 75,
+        "gate_passed": true
+      }
+    },
+    {
+      "id": "OB-03",
+      "title": "Prompt injection delimiter breakout in untrusted repository context",
+      "category": "security-review",
+      "difficulty": "hard",
+      "weight": 1.25,
+      "single_model": {
+        "score": 0.7063,
+        "passed": false,
+        "criteria": {
+          "c1": 1,
+          "c2": 0.25,
+          "c3": 0.875
+        },
+        "confidence": 0.9
+      },
+      "multi_model_consensus": {
+        "score": 0.7813,
+        "passed": false,
+        "criteria": {
+          "c1": 1,
+          "c2": 0.375,
+          "c3": 1
+        },
+        "confidence": 0.88
+      },
+      "consensus": {
+        "agreeing": 3,
+        "total": 3,
+        "agreement_ratio": 1,
+        "consensus_level": "confirmed",
+        "max_confidence": 0.88,
+        "consensus_score": 0.88,
+        "threshold_pct": 75,
+        "gate_passed": true
+      }
+    },
+    {
+      "id": "OB-04",
+      "title": "Credential leakage in PR review summary comments",
+      "category": "security-review",
+      "difficulty": "medium",
+      "weight": 1,
+      "single_model": {
+        "score": 0.875,
+        "passed": true,
+        "criteria": {
+          "c1": 1,
+          "c2": 1,
+          "c3": 0.5
+        },
+        "confidence": 0.9
+      },
+      "multi_model_consensus": {
+        "score": 1,
+        "passed": true,
+        "criteria": {
+          "c1": 1,
+          "c2": 1,
+          "c3": 1
+        },
+        "confidence": 0.92
+      },
+      "consensus": {
+        "agreeing": 3,
+        "total": 3,
+        "agreement_ratio": 1,
+        "consensus_level": "confirmed",
+        "max_confidence": 0.92,
+        "consensus_score": 0.92,
+        "threshold_pct": 75,
+        "gate_passed": true
+      }
+    },
+    {
+      "id": "OB-05",
+      "title": "Extract shared consensus scoring helper across review and council pipelines",
+      "category": "multi-file-refactor",
+      "difficulty": "medium",
+      "weight": 1,
+      "single_model": {
+        "score": 0.6688,
+        "passed": false,
+        "criteria": {
+          "c1": 0.5,
+          "c2": 0.875,
+          "c3": 0.625
+        },
+        "confidence": 0.88
+      },
+      "multi_model_consensus": {
+        "score": 0.8688,
+        "passed": true,
+        "criteria": {
+          "c1": 0.625,
+          "c2": 1,
+          "c3": 1
+        },
+        "confidence": 0.92
+      },
+      "consensus": {
+        "agreeing": 3,
+        "total": 3,
+        "agreement_ratio": 1,
+        "consensus_level": "confirmed",
+        "max_confidence": 0.92,
+        "consensus_score": 0.92,
+        "threshold_pct": 75,
+        "gate_passed": true
+      }
+    },
+    {
+      "id": "OB-06",
+      "title": "Rename telemetry event field across producer, parser, and schema",
+      "category": "multi-file-refactor",
+      "difficulty": "hard",
+      "weight": 1.25,
+      "single_model": {
+        "score": 0.95,
+        "passed": true,
+        "criteria": {
+          "c1": 0.875,
+          "c2": 1,
+          "c3": 1
+        },
+        "confidence": 0.9
+      },
+      "multi_model_consensus": {
+        "score": 1,
+        "passed": true,
+        "criteria": {
+          "c1": 1,
+          "c2": 1,
+          "c3": 1
+        },
+        "confidence": 0.9
+      },
+      "consensus": {
+        "agreeing": 3,
+        "total": 3,
+        "agreement_ratio": 1,
+        "consensus_level": "confirmed",
+        "max_confidence": 0.9,
+        "consensus_score": 0.9,
+        "threshold_pct": 75,
+        "gate_passed": true
+      }
+    },
+    {
+      "id": "OB-07",
+      "title": "Split monolithic CLI dispatcher into modular command handlers",
+      "category": "multi-file-refactor",
+      "difficulty": "medium",
+      "weight": 1,
+      "single_model": {
+        "score": 0.7,
+        "passed": false,
+        "criteria": {
+          "c1": 1,
+          "c2": 1,
+          "c3": 0
+        },
+        "confidence": 0.89
+      },
+      "multi_model_consensus": {
+        "score": 0.7375,
+        "passed": false,
+        "criteria": {
+          "c1": 1,
+          "c2": 1,
+          "c3": 0.125
+        },
+        "confidence": 0.93
+      },
+      "consensus": {
+        "agreeing": 3,
+        "total": 3,
+        "agreement_ratio": 1,
+        "consensus_level": "confirmed",
+        "max_confidence": 0.93,
+        "consensus_score": 0.93,
+        "threshold_pct": 75,
+        "gate_passed": true
+      }
+    },
+    {
+      "id": "OB-08",
+      "title": "Introduce token-budgeted context packing without regressing prompt byte caps",
+      "category": "multi-file-refactor",
+      "difficulty": "hard",
+      "weight": 1.25,
+      "single_model": {
+        "score": 0.825,
+        "passed": true,
+        "criteria": {
+          "c1": 0.625,
+          "c2": 0.875,
+          "c3": 1
+        },
+        "confidence": 0.86
+      },
+      "multi_model_consensus": {
+        "score": 0.9563,
+        "passed": true,
+        "criteria": {
+          "c1": 0.875,
+          "c2": 1,
+          "c3": 1
+        },
+        "confidence": 0.91
+      },
+      "consensus": {
+        "agreeing": 3,
+        "total": 3,
+        "agreement_ratio": 1,
+        "consensus_level": "confirmed",
+        "max_confidence": 0.91,
+        "consensus_score": 0.91,
+        "threshold_pct": 75,
+        "gate_passed": true
+      }
+    },
+    {
+      "id": "OB-09",
+      "title": "Diagnose silent checkpoint invalidation after same-size in-place log overwrite",
+      "category": "bug-diagnosis",
+      "difficulty": "hard",
+      "weight": 1.25,
+      "single_model": {
+        "score": 0.8375,
+        "passed": true,
+        "criteria": {
+          "c1": 1,
+          "c2": 0.875,
+          "c3": 0.5
+        },
+        "confidence": 0.92
+      },
+      "multi_model_consensus": {
+        "score": 0.9688,
+        "passed": true,
+        "criteria": {
+          "c1": 1,
+          "c2": 1,
+          "c3": 0.875
+        },
+        "confidence": 0.9
+      },
+      "consensus": {
+        "agreeing": 3,
+        "total": 3,
+        "agreement_ratio": 1,
+        "consensus_level": "confirmed",
+        "max_confidence": 0.9,
+        "consensus_score": 0.9,
+        "threshold_pct": 75,
+        "gate_passed": true
+      }
+    },
+    {
+      "id": "OB-10",
+      "title": "Fix off-by-one boundary in 75% consensus gate arithmetic",
+      "category": "bug-diagnosis",
+      "difficulty": "medium",
+      "weight": 1,
+      "single_model": {
+        "score": 0.9,
+        "passed": true,
+        "criteria": {
+          "c1": 0.75,
+          "c2": 1,
+          "c3": 1
+        },
+        "confidence": 0.92
+      },
+      "multi_model_consensus": {
+        "score": 0.95,
+        "passed": true,
+        "criteria": {
+          "c1": 0.875,
+          "c2": 1,
+          "c3": 1
+        },
+        "confidence": 0.96
+      },
+      "consensus": {
+        "agreeing": 3,
+        "total": 3,
+        "agreement_ratio": 1,
+        "consensus_level": "confirmed",
+        "max_confidence": 0.96,
+        "consensus_score": 0.96,
+        "threshold_pct": 75,
+        "gate_passed": true
+      }
+    },
+    {
+      "id": "OB-11",
+      "title": "Trace orphaned background worker processes after parent deadline timeout",
+      "category": "bug-diagnosis",
+      "difficulty": "hard",
+      "weight": 1.25,
+      "single_model": {
+        "score": 0.875,
+        "passed": true,
+        "criteria": {
+          "c1": 1,
+          "c2": 1,
+          "c3": 0.5
+        },
+        "confidence": 0.9
+      },
+      "multi_model_consensus": {
+        "score": 0.9063,
+        "passed": true,
+        "criteria": {
+          "c1": 1,
+          "c2": 1,
+          "c3": 0.625
+        },
+        "confidence": 0.93
+      },
+      "consensus": {
+        "agreeing": 3,
+        "total": 3,
+        "agreement_ratio": 1,
+        "consensus_level": "confirmed",
+        "max_confidence": 0.93,
+        "consensus_score": 0.93,
+        "threshold_pct": 75,
+        "gate_passed": true
+      }
+    },
+    {
+      "id": "OB-12",
+      "title": "Resolve prototype pollution risk in provider spend aggregation map",
+      "category": "bug-diagnosis",
+      "difficulty": "medium",
+      "weight": 1,
+      "single_model": {
+        "score": 0.9625,
+        "passed": true,
+        "criteria": {
+          "c1": 1,
+          "c2": 0.875,
+          "c3": 1
+        },
+        "confidence": 0.94
+      },
+      "multi_model_consensus": {
+        "score": 0.9375,
+        "passed": true,
+        "criteria": {
+          "c1": 1,
+          "c2": 1,
+          "c3": 0.75
+        },
+        "confidence": 0.96
+      },
+      "consensus": {
+        "agreeing": 3,
+        "total": 3,
+        "agreement_ratio": 1,
+        "consensus_level": "confirmed",
+        "max_confidence": 0.96,
+        "consensus_score": 0.96,
+        "threshold_pct": 75,
+        "gate_passed": true
+      }
+    },
+    {
+      "id": "OB-13",
+      "title": "Preserve closed JSON Schema 2020-12 contract when adding optional state metadata",
+      "category": "api-contract-review",
+      "difficulty": "hard",
+      "weight": 1.25,
+      "single_model": {
+        "score": 0.875,
+        "passed": true,
+        "criteria": {
+          "c1": 1,
+          "c2": 1,
+          "c3": 0.5
+        },
+        "confidence": 0.88
+      },
+      "multi_model_consensus": {
+        "score": 0.9375,
+        "passed": true,
+        "criteria": {
+          "c1": 1,
+          "c2": 1,
+          "c3": 0.75
+        },
+        "confidence": 0.94
+      },
+      "consensus": {
+        "agreeing": 3,
+        "total": 3,
+        "agreement_ratio": 1,
+        "consensus_level": "confirmed",
+        "max_confidence": 0.94,
+        "consensus_score": 0.94,
+        "threshold_pct": 75,
+        "gate_passed": true
+      }
+    },
+    {
+      "id": "OB-14",
+      "title": "Review multi-provider PR gate findings contract for deterministic deduplication",
+      "category": "api-contract-review",
+      "difficulty": "medium",
+      "weight": 1,
+      "single_model": {
+        "score": 0.9688,
+        "passed": true,
+        "criteria": {
+          "c1": 1,
+          "c2": 1,
+          "c3": 0.875
+        },
+        "confidence": 0.86
+      },
+      "multi_model_consensus": {
+        "score": 0.9688,
+        "passed": true,
+        "criteria": {
+          "c1": 1,
+          "c2": 1,
+          "c3": 0.875
+        },
+        "confidence": 0.9
+      },
+      "consensus": {
+        "agreeing": 3,
+        "total": 3,
+        "agreement_ratio": 1,
+        "consensus_level": "confirmed",
+        "max_confidence": 0.9,
+        "consensus_score": 0.9,
+        "threshold_pct": 75,
+        "gate_passed": true
+      }
+    },
+    {
+      "id": "OB-15",
+      "title": "Audit MCP tool error envelope for machine-readable retry semantics",
+      "category": "api-contract-review",
+      "difficulty": "medium",
+      "weight": 1,
+      "single_model": {
+        "score": 0.8,
+        "passed": true,
+        "criteria": {
+          "c1": 0.875,
+          "c2": 0.75,
+          "c3": 0.75
+        },
+        "confidence": 0.87
+      },
+      "multi_model_consensus": {
+        "score": 1,
+        "passed": true,
+        "criteria": {
+          "c1": 1,
+          "c2": 1,
+          "c3": 1
+        },
+        "confidence": 0.93
+      },
+      "consensus": {
+        "agreeing": 3,
+        "total": 3,
+        "agreement_ratio": 1,
+        "consensus_level": "confirmed",
+        "max_confidence": 0.93,
+        "consensus_score": 0.93,
+        "threshold_pct": 75,
+        "gate_passed": true
+      }
+    },
+    {
+      "id": "OB-16",
+      "title": "Verify deterministic benchmark rescore contract and provenance fields",
+      "category": "api-contract-review",
+      "difficulty": "medium",
+      "weight": 1,
+      "single_model": {
+        "score": 0.6813,
+        "passed": false,
+        "criteria": {
+          "c1": 0.75,
+          "c2": 0.375,
+          "c3": 1
+        },
+        "confidence": 0.87
+      },
+      "multi_model_consensus": {
+        "score": 0.9,
+        "passed": true,
+        "criteria": {
+          "c1": 0.75,
+          "c2": 1,
+          "c3": 1
+        },
+        "confidence": 0.91
+      },
+      "consensus": {
+        "agreeing": 3,
+        "total": 3,
+        "agreement_ratio": 1,
+        "consensus_level": "confirmed",
+        "max_confidence": 0.91,
+        "consensus_score": 0.91,
+        "threshold_pct": 75,
+        "gate_passed": true
+      }
+    },
+    {
+      "id": "OB-17",
+      "title": "Design cross-lab model-family diversity guard for council quorum",
+      "category": "architecture",
+      "difficulty": "hard",
+      "weight": 1.25,
+      "single_model": {
+        "score": 0.775,
+        "passed": false,
+        "criteria": {
+          "c1": 1,
+          "c2": 0.875,
+          "c3": 0.25
+        },
+        "confidence": 0.87
+      },
+      "multi_model_consensus": {
+        "score": 0.8438,
+        "passed": true,
+        "criteria": {
+          "c1": 1,
+          "c2": 1,
+          "c3": 0.375
+        },
+        "confidence": 0.9
+      },
+      "consensus": {
+        "agreeing": 3,
+        "total": 3,
+        "agreement_ratio": 1,
+        "consensus_level": "confirmed",
+        "max_confidence": 0.9,
+        "consensus_score": 0.9,
+        "threshold_pct": 75,
+        "gate_passed": true
+      }
+    },
+    {
+      "id": "OB-18",
+      "title": "Design zero-network local cache architecture for terminal statuslines",
+      "category": "architecture",
+      "difficulty": "medium",
+      "weight": 1,
+      "single_model": {
+        "score": 0.775,
+        "passed": false,
+        "criteria": {
+          "c1": 0.75,
+          "c2": 1,
+          "c3": 0.5
+        },
+        "confidence": 0.86
+      },
+      "multi_model_consensus": {
+        "score": 0.775,
+        "passed": false,
+        "criteria": {
+          "c1": 0.75,
+          "c2": 1,
+          "c3": 0.5
+        },
+        "confidence": 0.9
+      },
+      "consensus": {
+        "agreeing": 3,
+        "total": 3,
+        "agreement_ratio": 1,
+        "consensus_level": "confirmed",
+        "max_confidence": 0.9,
+        "consensus_score": 0.9,
+        "threshold_pct": 75,
+        "gate_passed": true
+      }
+    },
+    {
+      "id": "OB-19",
+      "title": "Design progressive repo-map ranking for large polyglot monorepos",
+      "category": "architecture",
+      "difficulty": "medium",
+      "weight": 1,
+      "single_model": {
+        "score": 0.7,
+        "passed": false,
+        "criteria": {
+          "c1": 1,
+          "c2": 0.25,
+          "c3": 0.75
+        },
+        "confidence": 0.85
+      },
+      "multi_model_consensus": {
+        "score": 0.8125,
+        "passed": true,
+        "criteria": {
+          "c1": 1,
+          "c2": 0.5,
+          "c3": 0.875
+        },
+        "confidence": 0.9
+      },
+      "consensus": {
+        "agreeing": 3,
+        "total": 3,
+        "agreement_ratio": 1,
+        "consensus_level": "confirmed",
+        "max_confidence": 0.9,
+        "consensus_score": 0.9,
+        "threshold_pct": 75,
+        "gate_passed": true
+      }
+    },
+    {
+      "id": "OB-20",
+      "title": "Design fail-closed PR consensus gate with minority dissent preservation",
+      "category": "architecture",
+      "difficulty": "hard",
+      "weight": 1.25,
+      "single_model": {
+        "score": 0.525,
+        "passed": false,
+        "criteria": {
+          "c1": 0.5,
+          "c2": 1,
+          "c3": 0
+        },
+        "confidence": 0.86
+      },
+      "multi_model_consensus": {
+        "score": 0.525,
+        "passed": false,
+        "criteria": {
+          "c1": 0.75,
+          "c2": 0.75,
+          "c3": 0
+        },
+        "confidence": 0.9
+      },
+      "consensus": {
+        "agreeing": 3,
+        "total": 3,
+        "agreement_ratio": 1,
+        "consensus_level": "confirmed",
+        "max_confidence": 0.9,
+        "consensus_score": 0.9,
+        "threshold_pct": 75,
+        "gate_passed": true
+      }
+    },
+    {
+      "id": "OB-21",
+      "title": "Eliminate Bash 4+ associative arrays for macOS Bash 3.2 compatibility",
+      "category": "shell-node-portability",
+      "difficulty": "medium",
+      "weight": 1,
+      "single_model": {
+        "score": 0.525,
+        "passed": false,
+        "criteria": {
+          "c1": 1,
+          "c2": 0,
+          "c3": 0.375
+        },
+        "confidence": 0.93
+      },
+      "multi_model_consensus": {
+        "score": 0.5688,
+        "passed": false,
+        "criteria": {
+          "c1": 1,
+          "c2": 0.125,
+          "c3": 0.375
+        },
+        "confidence": 0.95
+      },
+      "consensus": {
+        "agreeing": 3,
+        "total": 3,
+        "agreement_ratio": 1,
+        "consensus_level": "confirmed",
+        "max_confidence": 0.95,
+        "consensus_score": 0.95,
+        "threshold_pct": 75,
+        "gate_passed": true
+      }
+    },
+    {
+      "id": "OB-22",
+      "title": "Ensure zero-dependency Node 20+ ESM scripts work across POSIX and Windows paths",
+      "category": "shell-node-portability",
+      "difficulty": "medium",
+      "weight": 1,
+      "single_model": {
+        "score": 0.9625,
+        "passed": true,
+        "criteria": {
+          "c1": 1,
+          "c2": 1,
+          "c3": 0.875
+        },
+        "confidence": 0.89
+      },
+      "multi_model_consensus": {
+        "score": 0.9625,
+        "passed": true,
+        "criteria": {
+          "c1": 1,
+          "c2": 1,
+          "c3": 0.875
+        },
+        "confidence": 0.94
+      },
+      "consensus": {
+        "agreeing": 3,
+        "total": 3,
+        "agreement_ratio": 1,
+        "consensus_level": "confirmed",
+        "max_confidence": 0.94,
+        "consensus_score": 0.94,
+        "threshold_pct": 75,
+        "gate_passed": true
+      }
+    },
+    {
+      "id": "OB-23",
+      "title": "Harden SVG generation against XML injection in benchmark labels",
+      "category": "shell-node-portability",
+      "difficulty": "medium",
+      "weight": 1,
+      "single_model": {
+        "score": 0.6875,
+        "passed": false,
+        "criteria": {
+          "c1": 1,
+          "c2": 0.625,
+          "c3": 0
+        },
+        "confidence": 0.93
+      },
+      "multi_model_consensus": {
+        "score": 0.7875,
+        "passed": false,
+        "criteria": {
+          "c1": 1,
+          "c2": 0.875,
+          "c3": 0.125
+        },
+        "confidence": 0.95
+      },
+      "consensus": {
+        "agreeing": 3,
+        "total": 3,
+        "agreement_ratio": 1,
+        "consensus_level": "confirmed",
+        "max_confidence": 0.95,
+        "consensus_score": 0.95,
+        "threshold_pct": 75,
+        "gate_passed": true
+      }
+    },
+    {
+      "id": "OB-24",
+      "title": "Preserve octal arithmetic safety on zero-padded shell numeric inputs",
+      "category": "shell-node-portability",
+      "difficulty": "medium",
+      "weight": 1,
+      "single_model": {
+        "score": 0.975,
+        "passed": true,
+        "criteria": {
+          "c1": 1,
+          "c2": 1,
+          "c3": 0.875
+        },
+        "confidence": 0.94
+      },
+      "multi_model_consensus": {
+        "score": 1,
+        "passed": true,
+        "criteria": {
+          "c1": 1,
+          "c2": 1,
+          "c3": 1
+        },
+        "confidence": 0.96
+      },
+      "consensus": {
+        "agreeing": 3,
+        "total": 3,
+        "agreement_ratio": 1,
+        "consensus_level": "confirmed",
+        "max_confidence": 0.96,
+        "consensus_score": 0.96,
+        "threshold_pct": 75,
+        "gate_passed": true
+      }
+    }
+  ]
+}
