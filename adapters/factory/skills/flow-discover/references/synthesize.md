@@ -87,22 +87,56 @@ if ! key_findings=$(awk '
         }
         return cols
     }
-    function is_fence_open(s,    m, ch, len, rest) {
-        if (s !~ /^ ? ? ?(```|~~~)/) return 0
-        m = s; sub(/^ */, "", m)
+    function is_thematic_break(s,    m) {
+        m = s; sub(/^[ \t]+/, "", m)
+        return (m ~ /^(\*[ \t]*\*[ \t]*\*[\* \t]*|-[ \t]*-[ \t]*-[- \t]*|_[ \t]*_[ \t]*_[_ \t]*)$/)
+    }
+    function is_fence_open(s, max_ind,    m, ch, len, rest) {
+        if (lead_cols(s) > max_ind) return 0
+        m = s; sub(/^[ \t]+/, "", m)
+        if (m !~ /^(```|~~~)/) return 0
         ch = substr(m, 1, 1)
         len = 0
         while (substr(m, len + 1, 1) == ch) len++
         rest = substr(m, len + 1)
         return (ch == "~" || index(rest, "`") == 0)
     }
-    function has_closing_ticks(sr, sp, k,    rr, ln, n, i, mlen) {
+    function list_content_col(s, ind,    rest, mlen, sp, p, c, cols) {
+        if (is_thematic_break(s)) return 0
+        rest = s; sub(/^[ \t]+/, "", rest)
+        if (rest ~ /^[-*+]([ \t]|$)/) {
+            mlen = 1
+        } else if (rest ~ /^[0-9]+[.)]([ \t]|$)/) {
+            mlen = 1
+            while (substr(rest, mlen, 1) ~ /[0-9]/) mlen++
+        } else {
+            return 0
+        }
+        cols = ind + mlen
+        p = mlen + 1
+        sp = 0
+        while (p <= length(rest)) {
+            c = substr(rest, p, 1)
+            if (c == " ") { cols++; sp++; p++ }
+            else if (c == "\t") { sp += 4 - (cols % 4); cols += 4 - (cols % 4); p++ }
+            else break
+        }
+        if (p > length(rest) || sp > 4) return ind + mlen + 1
+        return cols
+    }
+    function has_closing_ticks(sr, sp, k, max_ind,    rr, ln, trim, n, i, mlen) {
         for (rr = sr; rr <= total; rr++) {
             ln = lines[rr]
             if (rr > sr) {
                 if (ln ~ /^[[:blank:]]*$/) return 0
-                if (ln ~ /^ ? ? ?(#|##|###|####|#####|######)([[:blank:]]|$)/) return 0
-                if (is_fence_open(ln)) return 0
+                if (lead_cols(ln) <= max_ind) {
+                    trim = ln; sub(/^[ \t]+/, "", trim)
+                    if (trim ~ /^(#|##|###|####|#####|######)([[:blank:]]|$)/) return 0
+                    if (trim ~ /^<!--/) return 0
+                    if (trim ~ /^>/) return 0
+                    if (is_thematic_break(ln)) return 0
+                    if (is_fence_open(ln, max_ind)) return 0
+                }
                 i = 1
             } else {
                 i = sp
@@ -121,7 +155,7 @@ if ! key_findings=$(awk '
         }
         return 0
     }
-    function strip_comments_line(r,    s, out, i, n, ch, k, p, mlen) {
+    function strip_comments_line(r, max_ind,    s, out, i, n, ch, k, p, mlen) {
         s = lines[r]
         out = ""
         i = 1
@@ -157,7 +191,7 @@ if ! key_findings=$(awk '
                 k = 0
                 while (i + k <= n && substr(s, i + k, 1) == "`") k++
                 out = out substr(s, i, k)
-                if (has_closing_ticks(r, i + k, k)) code_ticks = k
+                if (has_closing_ticks(r, i + k, k, max_ind)) code_ticks = k
                 i += k
                 continue
             }
@@ -185,43 +219,54 @@ if ! key_findings=$(awk '
         for (r = 1; r <= total; r++) {
             line = lines[r]
             if (in_fence) {
-                if (line ~ /^ ? ? ?(```|~~~)/) {
-                    m = line; sub(/^ */, "", m)
-                    ch = substr(m, 1, 1)
-                    len = 0
-                    while (substr(m, len + 1, 1) == ch) len++
-                    rest = substr(m, len + 1)
-                    if (ch == fch && len >= flen && rest ~ /^[[:blank:]]*$/) in_fence = 0
+                if (lead_cols(line) <= fence_max_ind) {
+                    m = line; sub(/^[ \t]+/, "", m)
+                    if (m ~ /^(```|~~~)/) {
+                        ch = substr(m, 1, 1)
+                        len = 0
+                        while (substr(m, len + 1, 1) == ch) len++
+                        rest = substr(m, len + 1)
+                        if (ch == fch && len >= flen && rest ~ /^[[:blank:]]*$/) in_fence = 0
+                    }
                 }
                 continue
             }
             if (in_indented) {
-                if (line ~ /^[[:blank:]]*$/ || lead_cols(line) >= 4) continue
+                if (line ~ /^[[:blank:]]*$/ || lead_cols(line) >= indent_min) continue
                 in_indented = 0
             }
+            if (!in_comment && code_ticks == 0 && line ~ /^[[:blank:]]*$/) {
+                in_para = 0
+                continue
+            }
+            ind = lead_cols(line)
             if (!in_comment && code_ticks == 0) {
-                if (line ~ /^[[:blank:]]*$/) {
-                    in_para = 0
-                    continue
-                }
-                if (!in_para && lead_cols(line) >= 4) {
+                while (list_depth > 0 && ind < list_cols[list_depth]) list_depth--
+                base_col = (list_depth > 0 ? list_cols[list_depth] : 0)
+                if (!in_para && ind >= base_col + 4) {
                     in_indented = 1
+                    indent_min = base_col + 4
                     continue
                 }
-                if (is_fence_open(line)) {
-                    m = line; sub(/^ */, "", m)
+                if (is_fence_open(line, base_col + 3)) {
+                    m = line; sub(/^[ \t]+/, "", m)
                     fch = substr(m, 1, 1)
                     flen = 0
                     while (substr(m, flen + 1, 1) == fch) flen++
                     in_fence = 1
+                    fence_max_ind = base_col + 3
                     in_para = 0
                     continue
                 }
+                lcol = list_content_col(line, ind)
+                if (lcol > 0) list_cols[++list_depth] = lcol
+            } else {
+                base_col = (list_depth > 0 ? list_cols[list_depth] : 0)
             }
             had_comment = in_comment
             had_code = (code_ticks > 0)
             orig = line
-            line = strip_comments_line(r)
+            line = strip_comments_line(r, base_col + 3)
             had_stripped = (line != orig)
             if (had_comment || orig ~ /^[[:blank:]]*<!--/) sub(/^[[:blank:]]+/, "", line)
             sub(/[[:blank:]]+$/, "", line)
@@ -233,6 +278,7 @@ if ! key_findings=$(awk '
                 flush_heading()
                 section = ""
                 in_para = 0
+                list_depth = 0
                 if (line ~ /^##[[:blank:]]+Key Takeaways[[:blank:]]*$/ && counts["takeaways"] == 0) section = "takeaways"
                 else if (line ~ /^##[[:blank:]]+Key Findings[[:blank:]]*$/ && counts["findings"] == 0) section = "findings"
                 else if (line ~ /^##[[:blank:]]+Executive Summary[[:blank:]]*$/ && counts["exec_summary"] == 0) section = "exec_summary"
@@ -244,6 +290,7 @@ if ! key_findings=$(awk '
                 pending_heading = line
                 sub(/^###+[[:blank:]]*/, "", pending_heading)
                 in_para = 0
+                list_depth = 0
                 continue
             }
             in_para = 1

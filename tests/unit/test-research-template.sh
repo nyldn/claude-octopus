@@ -966,6 +966,21 @@ cases = [
         "Real takeaway",
     ),
     (
+        "unmatched_backtick_stopped_by_block_html_comment_containing_backtick",
+        "## Executive Summary\nSummary fallback\n## Themes\nA stray `\n<!-- `\n## Key Takeaways\nFake takeaway\n-->\n## Key Takeaways\nReal takeaway\n",
+        "Real takeaway",
+    ),
+    (
+        "nested_list_items_after_blank_line_preserved",
+        "## Key Takeaways\n- Plan:\n\n    - Use A\n    - Use B\n",
+        "- Plan:     - Use A     - Use B",
+    ),
+    (
+        "indented_code_inside_list_at_list_col_plus_4",
+        "## Executive Summary\nSummary fallback\n## Themes\n- Plan:\n\n      <!-- indented code inside list item\n## Key Takeaways\nReal takeaway\n",
+        "Real takeaway",
+    ),
+    (
         "indented_code_comment_after_heading",
         "## Executive Summary\nSummary fallback\n## Themes\n    <!--\n## Key Takeaways\nReal takeaway\n",
         "Real takeaway",
