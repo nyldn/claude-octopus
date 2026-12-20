@@ -425,6 +425,30 @@ auto auto
 status auto
 MODES
 
+    local tree heading
+    for tree in skills .claude/skills codex-skills portable-skills adapters/factory/skills; do
+        recipe=$(awk '/^### Step 1: Check for Explicit Override/ { step = 1 }
+            step && /^```bash$/ { block = 1; next }
+            block && /^```$/ { exit }
+            block { print }' "$PROJECT_ROOT/$tree/skill-context-detection/SKILL.md")
+        for mode in true false auto; do
+            test_case "$tree reads the saved context override ($mode)"
+            case "$mode" in
+                true) heading='Knowledge Mode' ;;
+                false) heading='Dev Mode' ;;
+                auto) heading='Auto-Detect Mode' ;;
+            esac
+            printf 'knowledge_work_mode: "%s"\n' "$mode" > "$config"
+            if [[ -n "$recipe" ]] &&
+                output=$(cd "$env_dir" && "${mode_env[@]}" bash -c "$recipe" 2>&1) &&
+                [[ "$output" == *"$heading"* ]]; then
+                test_pass
+            else
+                test_fail "expected $heading from the current workspace configuration"
+            fi
+        done
+    done
+
     test_case "initializing an empty linked config leaves the backing file untouched"
     local backing_file="$env_dir/empty-config"
     rm "$config"
