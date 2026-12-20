@@ -1393,14 +1393,14 @@ review_collect_all_changes_diff() {
 
     if git rev-parse --verify HEAD >/dev/null 2>&1; then
         if [[ -n "$exclude_path" ]]; then
-            if diff_content=$(git diff --src-prefix=a/ --dst-prefix=b/ HEAD -- ":(top)" ":(top,exclude,literal)${exclude_path}" 2>/dev/null); then
+            if diff_content=$(git diff HEAD --src-prefix=a/ --dst-prefix=b/ -- ":(top)" ":(top,exclude,literal)${exclude_path}" 2>/dev/null); then
                 :
             else
                 rc=$?
                 return "$rc"
             fi
         else
-            if diff_content=$(git diff --src-prefix=a/ --dst-prefix=b/ HEAD 2>/dev/null); then
+            if diff_content=$(git diff HEAD --src-prefix=a/ --dst-prefix=b/ 2>/dev/null); then
                 :
             else
                 rc=$?
@@ -1447,7 +1447,7 @@ review_collect_diff() {
 
     case "$target" in
         staged)
-            OCTOPUS_REVIEW_DIFF_PREFIX_MODE="git"; if diff_content=$(git diff --src-prefix=a/ --dst-prefix=b/ --cached 2>/dev/null); then :; else rc=$?; return "$rc"; fi
+            OCTOPUS_REVIEW_DIFF_PREFIX_MODE="git"; if diff_content=$(git diff --cached --src-prefix=a/ --dst-prefix=b/ 2>/dev/null); then :; else rc=$?; return "$rc"; fi
             ;;
         working-tree)
             OCTOPUS_REVIEW_DIFF_PREFIX_MODE="git"; if diff_content=$(review_collect_working_tree_diff); then :; else rc=$?; return "$rc"; fi
@@ -1462,7 +1462,7 @@ review_collect_diff() {
             if [[ -f "$target" ]] && [[ -r "$target" ]] && head -n 20 "$target" 2>/dev/null | grep -Ec "^(diff --git|--- |\+\+\+ |@@ )" >/dev/null; then
                 OCTOPUS_REVIEW_DIFF_PREFIX_MODE="external"; if diff_content=$(cat "$target" 2>/dev/null); then :; else rc=$?; return "$rc"; fi
             else
-                OCTOPUS_REVIEW_DIFF_PREFIX_MODE="git"; if diff_content=$(git diff --src-prefix=a/ --dst-prefix=b/ HEAD -- "$target" 2>/dev/null); then :; else rc=$?; return "$rc"; fi
+                OCTOPUS_REVIEW_DIFF_PREFIX_MODE="git"; if diff_content=$(git diff HEAD --src-prefix=a/ --dst-prefix=b/ -- "$target" 2>/dev/null); then :; else rc=$?; return "$rc"; fi
             fi
             ;;
     esac
@@ -2145,8 +2145,9 @@ ${fenced_review_rules}"
     fi
 
     # ── Collect diff ─────────────────────────────────────────────────────────
-    local diff_content="" OCTOPUS_REVIEW_DIFF_PREFIX_MODE="${OCTOPUS_REVIEW_DIFF_PREFIX_MODE:-}"
-    if [[ -z "$OCTOPUS_REVIEW_DIFF_PREFIX_MODE" ]] && declare -F octo_review_modes_resolve_diff_prefix_mode >/dev/null 2>&1; then OCTOPUS_REVIEW_DIFF_PREFIX_MODE="$(octo_review_modes_resolve_diff_prefix_mode "$target")"; fi; diff_content=$(review_collect_diff "$target")
+    local diff_content="" OCTOPUS_REVIEW_DIFF_PREFIX_MODE=""
+    # shellcheck disable=SC2034 # read by review-modes.sh via dynamic scope
+    if declare -F octo_review_modes_resolve_diff_prefix_mode >/dev/null 2>&1; then OCTOPUS_REVIEW_DIFF_PREFIX_MODE="$(octo_review_modes_resolve_diff_prefix_mode "$target")"; fi; diff_content=$(review_collect_diff "$target")
     local review_input_diff="$diff_content"
     if ! diff_content=$(printf '%s' "$diff_content" | review_filter_diff); then
         review_fail_closed "$findings_file" "$proof_dir" "$provider_status_file" "Could not apply REVIEW.md skip patterns"
@@ -2313,7 +2314,8 @@ CRITICAL OUTPUT FORMAT: Return ONLY a valid JSON object. No markdown, no prose, 
     local round1_roles=()
     local round1_task_ids=()
     local round1_prompts=()
-    local round1_pids=()
+    # shellcheck disable=SC2034 # round1_identities & OCTOPUS_CAPTURE_IDENTITY_FILE are read by helpers via dynamic scope
+    local round1_pids=() round1_identities=() OCTOPUS_CAPTURE_IDENTITY_FILE=""
     local round1_previewed=0
 
     local _old_agy_research_only_set="${OCTOPUS_AGY_RESEARCH_ONLY+x}"
@@ -2360,13 +2362,13 @@ ${agent_prompt_base}"
                 fi
                 continue
             fi
-            local round1_pid=""
+            local round1_pid="" round1_id="" _r1_id_file="${RESULTS_DIR:-/tmp}/.octo-r1-id-$$-${task_id}"; OCTOPUS_CAPTURE_IDENTITY_FILE="$_r1_id_file"; rm -f "$OCTOPUS_CAPTURE_IDENTITY_FILE" 2>/dev/null || true
             if ! round1_pid=$(spawn_agent_capture_pid "$agent_type" "$agent_prompt" "$task_id" "$role" "review" || { _rc=$?; printf '__OCTO_CAP_RC=%d' "$_rc"; exit "$_rc"; }); then
-                if [[ "$round1_pid" == *__OCTO_CAP_RC=75 ]]; then _r1_dispatch_rc=75; log ERROR "review_run: spawn_agent_capture_pid could not verify stop for ${agent_type}/${role}; aborting Round 1"; break; fi
+                OCTOPUS_CAPTURE_IDENTITY_FILE=""; rm -f "$_r1_id_file" 2>/dev/null || true; if [[ "$round1_pid" == *__OCTO_CAP_RC=75 ]]; then _r1_dispatch_rc=75; log ERROR "review_run: spawn_agent_capture_pid could not verify stop for ${agent_type}/${role}; aborting Round 1" || true; break; fi
                 log WARN "review_run: spawn_agent_capture_pid failed for ${agent_type}/${role}; continuing Round 1 with remaining fleet"
                 round1_pid=""
-            fi
-            round1_pids+=("$round1_pid")
+            elif [[ -s "$OCTOPUS_CAPTURE_IDENTITY_FILE" ]]; then round1_id=$(head -n 1 "$OCTOPUS_CAPTURE_IDENTITY_FILE" 2>/dev/null || true); fi; OCTOPUS_CAPTURE_IDENTITY_FILE=""; rm -f "$_r1_id_file" 2>/dev/null || true
+            round1_pids+=("$round1_pid"); round1_identities+=("$round1_id")
         done <<< "$fleet"
     fi
     if [[ "$_r1_dispatch_rc" -ne 0 ]]; then if declare -F octo_review_modes_abort_dispatch >/dev/null 2>&1; then octo_review_modes_abort_dispatch "$_r1_dispatch_rc" "$_old_agy_research_only_set" "$_old_agy_research_only" "$findings_file" "$proof_dir" "$provider_status_file"; else fleet_dispatch_end; if declare -F review_fail_closed >/dev/null 2>&1 && [[ -n "${findings_file:-}" ]]; then review_fail_closed "$findings_file" "${proof_dir:-}" "${provider_status_file:-}" "Round 1 review dispatch failed with status ${_r1_dispatch_rc}" || true; fi; return "$_r1_dispatch_rc"; fi; return $?; fi

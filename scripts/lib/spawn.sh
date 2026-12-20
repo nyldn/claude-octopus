@@ -2500,7 +2500,8 @@ sys.stdout.buffer.write(sys.stdin.buffer.read().decode("utf-8", errors="ignore")
             review_kill_process_tree_frozen "$pid" || true
         fi
         wait "$pid" 2>/dev/null || true
-        rm -f "$_spawn_ready_file"
+        if [[ -n "${OCTOPUS_SPAWN_IDENTITY_FILE:-}" && -s "$_spawn_ready_file" ]]; then cp "$_spawn_ready_file" "$OCTOPUS_SPAWN_IDENTITY_FILE" 2>/dev/null || true; fi
+    rm -f "$_spawn_ready_file"
         octo_spawn_contract_finish "$_contract_seat_id" failed "" "" \
             "Worker registration failed or timed out" 74 "" >/dev/null 2>&1 || true
         [[ -n "$metrics_id" ]] && record_agent_failure "$metrics_id" 0 \
@@ -2508,6 +2509,7 @@ sys.stdout.buffer.write(sys.stdin.buffer.read().decode("utf-8", errors="ignore")
         log ERROR "Worker registration failed for $task_id"
         return 74
     fi
+    if [[ -n "${OCTOPUS_SPAWN_IDENTITY_FILE:-}" && -s "$_spawn_ready_file" ]]; then cp "$_spawn_ready_file" "$OCTOPUS_SPAWN_IDENTITY_FILE" 2>/dev/null || true; fi
     rm -f "$_spawn_ready_file"
 
     _octopus_agent_lifecycle_event "spawned" "$agent_type" "$task_id" "$role" "$phase" "$pid" "$result_file" "" "running"
@@ -2589,7 +2591,7 @@ spawn_agent_capture_pid() {
         # This invocation has not started preparation or launched a worker.
         return 75
     fi
-    local pid_file err_file
+    local pid_file err_file id_file
     if ! pid_file=$(mktemp "${TMPDIR:-/tmp}/octo-spawn-pid.XXXXXX"); then
         return 1
     fi
@@ -2597,6 +2599,7 @@ spawn_agent_capture_pid() {
         rm -f "$pid_file" 2>/dev/null || true
         return 1
     fi
+    id_file="${pid_file}.identity"
     if [[ "${OCTOPUS_SPAWN_PID_HANDOFF_FD:-}" == "9" ]]; then
         printf 'capture-file:%s\n' "$pid_file" >&9
     fi
@@ -2609,7 +2612,8 @@ spawn_agent_capture_pid() {
 
     local report_prelaunch_refusal=false
     [[ "$phase" != tangle ]] || report_prelaunch_refusal=true
-    spawn_agent "$agent_type" "$prompt" "$task_id" "$role" "$phase" "$use_fork" "$contract_task_id" "$report_prelaunch_refusal" \
+    OCTOPUS_SPAWN_IDENTITY_FILE="$id_file" \
+        spawn_agent "$agent_type" "$prompt" "$task_id" "$role" "$phase" "$use_fork" "$contract_task_id" "$report_prelaunch_refusal" \
         8>&- >"$pid_file" 2>"$err_file" &
     local wrapper_pid=$!
     if [[ "${OCTOPUS_SPAWN_PID_HANDOFF_FD:-}" == "9" ]]; then
@@ -2644,104 +2648,63 @@ spawn_agent_capture_pid() {
         ((attempts++)) || true
     done
 
-    # Reconcile pid_file right after the polling loop exits: on the non-deadline
-    # path, a late registered worker PID is handed off cleanly; on the deadline
-    # path, never hand off after the deadline — use any late PID for stop verification.
+    # Reconcile pid_file right after polling: hand off a late PID unless deadline expired.
+    if [[ "$deadline_reached" != true && "$deadline" -gt 0 ]] && (( $(date +%s) >= deadline )); then deadline_reached=true; fi
     if [[ -z "$pid" && "$deadline_reached" != true && -s "$pid_file" ]]; then
         pid=$(awk '/^[1-9][0-9]*$/ { value=$1 } END { print value }' "$pid_file" 2>/dev/null || true)
     fi
 
     if [[ -z "$pid" ]]; then
         # Only the launcher's explicit, finished refusal permits replacement.
-        # Other exit codes and an expired PID wait leave launch state unknown.
         if [[ "$phase" == tangle && "$wrapper_status" -eq 1 ]] &&
            grep -Fxq 'octopus: refused before worker launch' "$pid_file"; then
             cat "$err_file" >&2 2>/dev/null || true
-            rm -f "$pid_file" "$err_file"
+            rm -f "$pid_file" "$err_file" "$id_file"
             return 75
         fi
-        # #736: the wait budget can expire while $wrapper_pid is still blocked
-        # inside the provider pipeline (e.g. summarization outran the PID-wait
-        # window). A bare `kill "$wrapper_pid"` only signals that one process —
-        # any already-forked pipeline children (timeout/codex/gemini) become
-        # orphans that keep running and spending tokens. Reap the whole tree
-        # with the same helper review.sh uses for stalled providers, falling
-        # back to the old single-PID kill if review.sh wasn't sourced (e.g.
-        # a test harness that loads only this file).
-        local _unverified_stop_rc=75
-        if [[ "$phase" == tangle ]]; then
-            _unverified_stop_rc=1
-        fi
+        local _unverified_stop_rc=75 _term_rc=0 late_pid="" late_id=""
+        [[ "$phase" == tangle ]] && _unverified_stop_rc=1
+        # #736: reap the whole wrapper process tree (and any late worker PID on deadline).
         if [[ "$deadline_reached" == true ]] && declare -F review_kill_process_tree_frozen >/dev/null 2>&1; then
             if _octopus_spawn_job_is_running "$wrapper_pid"; then
-                local _term_rc=0
-                OCTO_PROCESS_CLEANUP_RESULT=""
+                OCTO_PROCESS_CLEANUP_RESULT=""; _term_rc=0
                 review_kill_process_tree_frozen "$wrapper_pid" || _term_rc=$?
                 if [[ "$_term_rc" -ne 0 || "${OCTO_PROCESS_CLEANUP_RESULT:-}" == "survived" || "${OCTO_PROCESS_CLEANUP_RESULT:-}" == "unverified" ]]; then
-                    cat "$err_file" >&2 2>/dev/null || true
-                    log ERROR "Could not verify cleanup after the spawn deadline for $task_id" >&2
-                    rm -f "$pid_file" "$err_file"
-                    return "$_unverified_stop_rc"
+                    cat "$err_file" >&2 2>/dev/null || true; log ERROR "Could not verify cleanup after the spawn deadline for $task_id" >&2
+                    rm -f "$pid_file" "$err_file" "$id_file"; return "$_unverified_stop_rc"
                 fi
             fi
         elif declare -F review_terminate_process_tree >/dev/null 2>&1; then
-            local _term_rc=0
-            OCTO_PROCESS_CLEANUP_RESULT=""
+            OCTO_PROCESS_CLEANUP_RESULT=""; _term_rc=0
             review_terminate_process_tree "$wrapper_pid" 5 || _term_rc=$?
             if [[ "$_term_rc" -ne 0 || "${OCTO_PROCESS_CLEANUP_RESULT:-}" == "survived" || "${OCTO_PROCESS_CLEANUP_RESULT:-}" == "unverified" ]]; then
-                cat "$err_file" >&2 2>/dev/null || true
-                log ERROR "Could not verify cleanup after failed spawn for $task_id (${OCTO_PROCESS_CLEANUP_RESULT:-unverified})" >&2
-                rm -f "$pid_file" "$err_file"
-                return "$_unverified_stop_rc"
+                cat "$err_file" >&2 2>/dev/null || true; log ERROR "Could not verify cleanup after failed spawn for $task_id (${OCTO_PROCESS_CLEANUP_RESULT:-unverified})" >&2
+                rm -f "$pid_file" "$err_file" "$id_file"; return "$_unverified_stop_rc"
             fi
         else
             kill "$wrapper_pid" 2>/dev/null || true
         fi
         wait "$wrapper_pid" 2>/dev/null || true
 
-        # Re-read pid_file once more after the wrapper exits to catch a late
-        # worker PID registered between the last poll and wrapper termination.
-        local late_pid=""
-        if [[ -s "$pid_file" ]]; then
-            late_pid=$(awk '/^[1-9][0-9]*$/ { value=$1 } END { print value }' "$pid_file" 2>/dev/null || true)
-        fi
+        # Re-read pid_file after wrapper exit to catch a late registered worker PID.
+        if [[ "$deadline_reached" != true && "$deadline" -gt 0 ]] && (( $(date +%s) >= deadline )); then deadline_reached=true; fi
+        [[ -s "$pid_file" ]] && late_pid=$(awk '/^[1-9][0-9]*$/ { value=$1 } END { print value }' "$pid_file" 2>/dev/null || true)
         if [[ -n "$late_pid" ]]; then
             if [[ "$deadline_reached" != true ]]; then
                 pid="$late_pid"
             else
-                if declare -F review_kill_process_tree_frozen >/dev/null 2>&1; then
-                    local _late_rc=0
-                    OCTO_PROCESS_CLEANUP_RESULT=""
-                    review_kill_process_tree_frozen "$late_pid" || _late_rc=$?
-                    if [[ "$_late_rc" -ne 0 || "${OCTO_PROCESS_CLEANUP_RESULT:-}" == "survived" || "${OCTO_PROCESS_CLEANUP_RESULT:-}" == "unverified" ]]; then
-                        cat "$err_file" >&2 2>/dev/null || true
-                        log ERROR "Could not verify cleanup of late worker $late_pid after the spawn deadline for $task_id" >&2
-                        rm -f "$pid_file" "$err_file"
-                        return "$_unverified_stop_rc"
+                [[ -s "$id_file" ]] && late_id=$(head -n 1 "$id_file" 2>/dev/null || true)
+                OCTO_PROCESS_CLEANUP_RESULT="unverified"; _term_rc=1
+                if [[ -n "$late_id" ]]; then
+                    if declare -F review_kill_process_tree_frozen >/dev/null 2>&1; then
+                        OCTO_PROCESS_CLEANUP_RESULT=""; _term_rc=0; review_kill_process_tree_frozen "$late_pid" "$late_id" || _term_rc=$?
+                    elif declare -F review_terminate_process_tree >/dev/null 2>&1; then
+                        OCTO_PROCESS_CLEANUP_RESULT=""; _term_rc=0; review_terminate_process_tree "$late_pid" 5 "$late_id" || _term_rc=$?
                     fi
-                elif declare -F review_terminate_process_tree >/dev/null 2>&1; then
-                    local _late_rc=0
-                    OCTO_PROCESS_CLEANUP_RESULT=""
-                    review_terminate_process_tree "$late_pid" 5 || _late_rc=$?
-                    if [[ "$_late_rc" -ne 0 || "${OCTO_PROCESS_CLEANUP_RESULT:-}" == "survived" || "${OCTO_PROCESS_CLEANUP_RESULT:-}" == "unverified" ]]; then
-                        cat "$err_file" >&2 2>/dev/null || true
-                        log ERROR "Could not verify cleanup of late worker $late_pid after the spawn deadline for $task_id" >&2
-                        rm -f "$pid_file" "$err_file"
-                        return "$_unverified_stop_rc"
-                    fi
-                else
-                    kill "$late_pid" 2>/dev/null || true
-                    sleep 0.05
-                    if kill -0 "$late_pid" 2>/dev/null; then
-                        kill -9 "$late_pid" 2>/dev/null || true
-                        sleep 0.05
-                    fi
-                    if kill -0 "$late_pid" 2>/dev/null; then
-                        cat "$err_file" >&2 2>/dev/null || true
-                        log ERROR "Could not verify cleanup of late worker $late_pid after the spawn deadline for $task_id" >&2
-                        rm -f "$pid_file" "$err_file"
-                        return "$_unverified_stop_rc"
-                    fi
+                fi
+                if [[ "$_term_rc" -ne 0 || "${OCTO_PROCESS_CLEANUP_RESULT:-}" == "survived" || "${OCTO_PROCESS_CLEANUP_RESULT:-}" == "unverified" ]]; then
+                    cat "$err_file" >&2 2>/dev/null || true; log ERROR "Could not verify cleanup of late worker $late_pid after the spawn deadline for $task_id (${OCTO_PROCESS_CLEANUP_RESULT:-unverified})" >&2
+                    rm -f "$pid_file" "$err_file" "$id_file"; return "$_unverified_stop_rc"
                 fi
             fi
         fi
@@ -2749,11 +2712,8 @@ spawn_agent_capture_pid() {
         if [[ -z "$pid" ]]; then
             cat "$err_file" >&2 2>/dev/null || true
             log "ERROR" "spawn_agent produced no provider PID for $task_id; refusing to track wrapper PID $wrapper_pid" >&2
-            if [[ -s "$pid_file" ]]; then
-                tail -20 "$pid_file" >&2 || true
-            fi
-            rm -f "$pid_file" "$err_file"
-            return 1
+            [[ -s "$pid_file" ]] && { tail -20 "$pid_file" >&2 || true; }
+            rm -f "$pid_file" "$err_file" "$id_file"; return 1
         fi
     fi
 
@@ -2766,6 +2726,7 @@ spawn_agent_capture_pid() {
     fi
     wait "$wrapper_pid" 2>/dev/null || true
     cat "$err_file" >&2 2>/dev/null || true
-    rm -f "$pid_file" "$err_file"
+    if [[ -n "${OCTOPUS_CAPTURE_IDENTITY_FILE:-}" && -s "$id_file" ]]; then cp "$id_file" "$OCTOPUS_CAPTURE_IDENTITY_FILE" 2>/dev/null || true; fi
+    rm -f "$pid_file" "$err_file" "$id_file"
     echo "$pid"
 }

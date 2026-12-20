@@ -2532,12 +2532,14 @@ _cr56_dl_out="$(
         if [[ -e "$CR56_FLAG" ]]; then printf "200\n"; else printf "199\n"; fi
     }
     spawn_agent() {
-        # Wrapper writes late worker PID and exits immediately right as deadline trips
-        printf '616161\n'
+        # Wrapper trips deadline and writes registered identity + late worker PID during poll sleep
+        sleep 0.05
         : > "$CR56_FLAG"
+        [[ -n "${OCTOPUS_SPAWN_IDENTITY_FILE:-}" ]] && printf 'id-616161\n' > "$OCTOPUS_SPAWN_IDENTITY_FILE"
+        printf '616161\n'
     }
     review_kill_process_tree_frozen() {
-        printf 'KILL:%s\n' "$1" >> "$_cr56_dl_log"
+        printf 'KILL:%s:%s\n' "$1" "${2:-}" >> "$_cr56_dl_log"
         if [[ "$1" == "616161" ]]; then
             OCTO_PROCESS_CLEANUP_RESULT="survived"
             return 1
@@ -2551,7 +2553,7 @@ _cr56_dl_out="$(
 )" || _cr56_dl_rc=$?
 assert_equals "75" "$_cr56_dl_rc" "deadline path returns 75 when late worker PID stop cannot be verified (review)"
 assert_equals "" "$_cr56_dl_out" "deadline path never hands off late worker PID on stdout"
-assert_contains "$(cat "$_cr56_dl_log")" "KILL:616161" "deadline path runs stop verification on late worker PID even after wrapper exited"
+assert_contains "$(cat "$_cr56_dl_log")" "KILL:616161:id-616161" "deadline path runs stop verification with registered identity on late worker PID even after wrapper exited"
 
 # C: Deadline path preserves Tangle's status 1 when late worker PID stop cannot be verified
 _cr56_tangle_rc=0
@@ -2568,8 +2570,10 @@ _cr56_tangle_rc=0
         if [[ -e "$CR56_TFLAG" ]]; then printf "200\n"; else printf "199\n"; fi
     }
     spawn_agent() {
-        printf '717171\n'
+        sleep 0.05
         : > "$CR56_TFLAG"
+        [[ -n "${OCTOPUS_SPAWN_IDENTITY_FILE:-}" ]] && printf 'id-717171\n' > "$OCTOPUS_SPAWN_IDENTITY_FILE"
+        printf '717171\n'
     }
     review_kill_process_tree_frozen() {
         if [[ "$1" == "717171" ]]; then
@@ -2584,6 +2588,389 @@ _cr56_tangle_rc=0
     spawn_agent_capture_pid codex "prompt" "cr56-dl-tangle" "implementer" "tangle" false "cr56-dl-tangle" 200 >/dev/null 2>&1
 ) || _cr56_tangle_rc=$?
 assert_equals "1" "$_cr56_tangle_rc" "deadline path preserves Tangle status 1 on unverified late worker stop"
+test_pass
+
+test_case "CR6-1: review_run overrides ambient OCTOPUS_REVIEW_DIFF_PREFIX_MODE=no-prefix for local diffs and keeps external for patch files"
+_cr61_repo="${TEST_TMP_DIR}/cr61-repo"
+_cr61_home="${TEST_TMP_DIR}/cr61-home"
+mkdir -p "$_cr61_repo" "$_cr61_home"
+git -C "$_cr61_repo" init -q
+git -C "$_cr61_repo" config user.email "test@example.com"
+git -C "$_cr61_repo" config user.name "Test"
+git -C "$_cr61_repo" config diff.noprefix true
+mkdir -p "$_cr61_repo/a" "$_cr61_repo/src"
+printf 'v1\n' > "$_cr61_repo/a/example.txt"
+printf 'v1\n' > "$_cr61_repo/src/app.sh"
+git -C "$_cr61_repo" add a/example.txt src/app.sh
+git -C "$_cr61_repo" commit -q -m "init"
+printf 'v2\n' > "$_cr61_repo/a/example.txt"
+printf 'v2\n' > "$_cr61_repo/src/app.sh"
+git -C "$_cr61_repo" add a/example.txt src/app.sh
+_cr61_patch="${TEST_TMP_DIR}/cr61-external.patch"
+cat > "$_cr61_patch" <<'EOF'
+diff --git a/ext.txt b/ext.txt
+--- a/ext.txt
++++ b/ext.txt
+@@ -1 +1 @@
+-old
++new
+EOF
+_cr61_out="$(HOME="$_cr61_home" OCTOPUS_REVIEW_DIFF_PREFIX_MODE="no-prefix" bash -c '
+    set -euo pipefail
+    cd "$3"
+    source "$1"
+    source "$2"
+    _collect_src="$(sed -n "/^    # ── Collect diff/,/^    local review_input_diff=/p" "$1")"
+    eval "run_collect() {
+        local target=\"\$1\"
+${_collect_src}
+        printf \"%s|%s\n\" \"\$OCTOPUS_REVIEW_DIFF_PREFIX_MODE\" \"\$(octo_review_divide_files \"codex,claude\" \"\" \"\" \"\$diff_content\")\"
+    }"
+    _staged="$(run_collect staged)"
+    _ext="$(run_collect "$4")"
+    printf "%s@@%s\n" "$_staged" "$_ext"
+' _ "${PROJECT_ROOT}/scripts/lib/review.sh" "${PROJECT_ROOT}/scripts/lib/review-modes.sh" "$_cr61_repo" "$_cr61_patch")"
+_cr61_staged="${_cr61_out%%@@*}"
+_cr61_ext="${_cr61_out##*@@}"
+assert_equals "git" "${_cr61_staged%%|*}" "review_run overrides ambient no-prefix to git for local staged target"
+assert_contains "${_cr61_staged#*|}" "a/example.txt" "staged diff assignment preserves a/example.txt cleanly under git mode"
+assert_not_contains "${_cr61_staged#*|}" "b/a/example.txt" "staged diff assignment never produces b/a/example.txt mismatch"
+assert_equals "external" "${_cr61_ext%%|*}" "review_run resolves external patch file to external mode"
+test_pass
+
+test_case "CR6-2: spawn_agent_capture_pid rechecks deadline after polling loop exit and after wrapper exit"
+# A: Deadline expires during final polling sleep (after max_attempts loop exits)
+_cr62_poll_log="${TEST_TMP_DIR}/cr62-poll.log"
+: > "$_cr62_poll_log"
+_cr62_poll_out=""
+_cr62_poll_rc=0
+_cr62_poll_out="$(
+    set -euo pipefail
+    eval "$(sed -n '/^_octopus_prune_task_id_reservations() {/,/^}/p' "${PROJECT_ROOT}/scripts/lib/spawn.sh")"
+    eval "$(sed -n '/^_octopus_next_spawn_task_id() {/,/^}/p' "${PROJECT_ROOT}/scripts/lib/spawn.sh")"
+    eval "$(sed -n '/^_octopus_spawn_job_is_running() {/,/^}/p' "${PROJECT_ROOT}/scripts/lib/spawn.sh")"
+    eval "$(sed -n '/^spawn_agent_capture_pid() {/,/^}/p' "${PROJECT_ROOT}/scripts/lib/spawn.sh")"
+    log() { :; }
+    export CR62_POLL_FLAG="${TEST_TMP_DIR}/cr62-poll-expired"
+    rm -f "$CR62_POLL_FLAG"
+    date() {
+        if [[ -e "$CR62_POLL_FLAG" ]]; then printf "200\n"; else printf "199\n"; fi
+    }
+    spawn_agent() {
+        sleep 0.05
+        [[ -n "${OCTOPUS_SPAWN_IDENTITY_FILE:-}" ]] && printf 'id-818181\n' > "$OCTOPUS_SPAWN_IDENTITY_FILE"
+        printf '818181\n'
+        : > "$CR62_POLL_FLAG"
+    }
+    review_kill_process_tree_frozen() {
+        printf 'KILL:%s:%s\n' "$1" "${2:-}" >> "$_cr62_poll_log"
+        if [[ "$1" == "818181" ]]; then
+            OCTO_PROCESS_CLEANUP_RESULT="survived"
+            return 1
+        fi
+        OCTO_PROCESS_CLEANUP_RESULT="terminated"
+        return 0
+    }
+    export OCTOPUS_SPAWN_PID_WAIT_ATTEMPTS=1
+    export WORKSPACE_DIR="$TEST_TMP_DIR"
+    spawn_agent_capture_pid codex "prompt" "cr62-poll" "logic" "review" false "cr62-poll" 200 2>/dev/null
+)" || _cr62_poll_rc=$?
+assert_equals "75" "$_cr62_poll_rc" "post-loop deadline recheck refuses late handoff and returns 75 when stop unverified"
+assert_equals "" "$_cr62_poll_out" "post-loop deadline recheck never hands off late PID on stdout"
+assert_contains "$(cat "$_cr62_poll_log")" "KILL:818181:id-818181" "post-loop deadline recheck verifies late worker stop with registered identity"
+
+# B: Deadline expires during wrapper cleanup / wait "$wrapper_pid"
+_cr62_wait_log="${TEST_TMP_DIR}/cr62-wait.log"
+: > "$_cr62_wait_log"
+_cr62_wait_out=""
+_cr62_wait_rc=0
+_cr62_wait_out="$(
+    set -euo pipefail
+    eval "$(sed -n '/^_octopus_prune_task_id_reservations() {/,/^}/p' "${PROJECT_ROOT}/scripts/lib/spawn.sh")"
+    eval "$(sed -n '/^_octopus_next_spawn_task_id() {/,/^}/p' "${PROJECT_ROOT}/scripts/lib/spawn.sh")"
+    eval "$(sed -n '/^_octopus_spawn_job_is_running() {/,/^}/p' "${PROJECT_ROOT}/scripts/lib/spawn.sh")"
+    eval "$(sed -n '/^spawn_agent_capture_pid() {/,/^}/p' "${PROJECT_ROOT}/scripts/lib/spawn.sh")"
+    log() { :; }
+    export CR62_WAIT_FLAG="${TEST_TMP_DIR}/cr62-wait-expired"
+    rm -f "$CR62_WAIT_FLAG"
+    date() {
+        if [[ -e "$CR62_WAIT_FLAG" ]]; then printf "200\n"; else printf "199\n"; fi
+    }
+    spawn_agent() {
+        trap '[[ -n "${OCTOPUS_SPAWN_IDENTITY_FILE:-}" ]] && printf "id-828282\n" > "$OCTOPUS_SPAWN_IDENTITY_FILE"; printf "828282\n"; : > "$CR62_WAIT_FLAG"; exit 0' TERM
+        sleep 5 &
+        wait $! 2>/dev/null || true
+    }
+    review_terminate_process_tree() {
+        printf 'TERM:%s:%s\n' "$1" "${3:-}" >> "$_cr62_wait_log"
+        if [[ "$1" == "828282" ]]; then
+            OCTO_PROCESS_CLEANUP_RESULT="survived"
+            return 1
+        fi
+        kill -TERM "$1" 2>/dev/null || true
+        OCTO_PROCESS_CLEANUP_RESULT="terminated"
+        return 0
+    }
+    export OCTOPUS_SPAWN_PID_WAIT_ATTEMPTS=2
+    export WORKSPACE_DIR="$TEST_TMP_DIR"
+    spawn_agent_capture_pid codex "prompt" "cr62-wait" "logic" "review" false "cr62-wait" 200 2>/dev/null
+)" || _cr62_wait_rc=$?
+assert_equals "75" "$_cr62_wait_rc" "post-wait deadline recheck refuses late handoff and returns 75 when stop unverified"
+assert_equals "" "$_cr62_wait_out" "post-wait deadline recheck never hands off late PID on stdout"
+assert_contains "$(cat "$_cr62_wait_log")" "TERM:828282:id-828282" "post-wait deadline recheck passes registered identity as 3rd arg to review_terminate_process_tree"
+
+# C: Non-expired deadline still hands off late PID cleanly and copies identity to OCTOPUS_CAPTURE_IDENTITY_FILE
+_cr62_ok_id_file="${TEST_TMP_DIR}/cr62-ok.identity"
+rm -f "$_cr62_ok_id_file"
+_cr62_ok_out=""
+_cr62_ok_rc=0
+_cr62_ok_out="$(
+    set -euo pipefail
+    eval "$(sed -n '/^_octopus_prune_task_id_reservations() {/,/^}/p' "${PROJECT_ROOT}/scripts/lib/spawn.sh")"
+    eval "$(sed -n '/^_octopus_next_spawn_task_id() {/,/^}/p' "${PROJECT_ROOT}/scripts/lib/spawn.sh")"
+    eval "$(sed -n '/^_octopus_spawn_job_is_running() {/,/^}/p' "${PROJECT_ROOT}/scripts/lib/spawn.sh")"
+    eval "$(sed -n '/^spawn_agent_capture_pid() {/,/^}/p' "${PROJECT_ROOT}/scripts/lib/spawn.sh")"
+    log() { :; }
+    date() { printf "199\n"; }
+    spawn_agent() {
+        trap '[[ -n "${OCTOPUS_SPAWN_IDENTITY_FILE:-}" ]] && printf "id-838383\n" > "$OCTOPUS_SPAWN_IDENTITY_FILE"; printf "838383\n"; exit 0' TERM
+        sleep 5 &
+        wait $! 2>/dev/null || true
+    }
+    review_terminate_process_tree() {
+        kill -TERM "$1" 2>/dev/null || true
+        OCTO_PROCESS_CLEANUP_RESULT="terminated"
+        return 0
+    }
+    export OCTOPUS_SPAWN_PID_WAIT_ATTEMPTS=2
+    export WORKSPACE_DIR="$TEST_TMP_DIR"
+    OCTOPUS_CAPTURE_IDENTITY_FILE="$_cr62_ok_id_file" spawn_agent_capture_pid codex "prompt" "cr62-ok" "logic" "review" false "cr62-ok" 200 2>/dev/null
+)" || _cr62_ok_rc=$?
+assert_equals "0" "$_cr62_ok_rc" "non-expired deadline preserves successful late-PID handoff"
+assert_equals "838383" "$_cr62_ok_out" "non-expired deadline returns late PID on stdout without contamination"
+assert_equals "id-838383" "$(cat "$_cr62_ok_id_file" 2>/dev/null || true)" "normal handoff copies registered worker identity to OCTOPUS_CAPTURE_IDENTITY_FILE"
+test_pass
+
+test_case "CR6-3: spawn_agent_capture_pid refuses to signal late_pid when identity or tree-kill helper is missing"
+# A: Missing identity on deadline late_pid -> returns 75 without calling kill or tree-kill helper
+_cr63_noid_log="${TEST_TMP_DIR}/cr63-noid.log"
+: > "$_cr63_noid_log"
+_cr63_noid_out=""
+_cr63_noid_rc=0
+_cr63_noid_out="$(
+    set -euo pipefail
+    eval "$(sed -n '/^_octopus_prune_task_id_reservations() {/,/^}/p' "${PROJECT_ROOT}/scripts/lib/spawn.sh")"
+    eval "$(sed -n '/^_octopus_next_spawn_task_id() {/,/^}/p' "${PROJECT_ROOT}/scripts/lib/spawn.sh")"
+    eval "$(sed -n '/^_octopus_spawn_job_is_running() {/,/^}/p' "${PROJECT_ROOT}/scripts/lib/spawn.sh")"
+    eval "$(sed -n '/^spawn_agent_capture_pid() {/,/^}/p' "${PROJECT_ROOT}/scripts/lib/spawn.sh")"
+    log() { :; }
+    export CR63_FLAG="${TEST_TMP_DIR}/cr63-noid-flag"
+    rm -f "$CR63_FLAG"
+    date() {
+        if [[ -e "$CR63_FLAG" ]]; then printf "200\n"; else printf "199\n"; fi
+    }
+    spawn_agent() {
+        sleep 0.05
+        : > "$CR63_FLAG"
+        # Intentionally write PID WITHOUT writing OCTOPUS_SPAWN_IDENTITY_FILE
+        printf '919191\n'
+    }
+    review_kill_process_tree_frozen() {
+        printf 'FROZEN:%s:%s\n' "$1" "${2:-}" >> "$_cr63_noid_log"
+        OCTO_PROCESS_CLEANUP_RESULT="terminated"
+        return 0
+    }
+    review_terminate_process_tree() {
+        printf 'TERM:%s:%s\n' "$1" "${3:-}" >> "$_cr63_noid_log"
+        OCTO_PROCESS_CLEANUP_RESULT="terminated"
+        return 0
+    }
+    export OCTOPUS_SPAWN_PID_WAIT_ATTEMPTS=20
+    export WORKSPACE_DIR="$TEST_TMP_DIR"
+    spawn_agent_capture_pid codex "prompt" "cr63-noid" "logic" "review" false "cr63-noid" 200 2>/dev/null
+)" || _cr63_noid_rc=$?
+assert_equals "75" "$_cr63_noid_rc" "missing identity on deadline late_pid returns 75 (unverified)"
+assert_equals "" "$_cr63_noid_out" "missing identity on deadline late_pid produces no stdout PID"
+assert_not_contains "$(cat "$_cr63_noid_log")" "919191" "missing identity never signals bare late_pid via frozen or terminate helper"
+
+# B: Identity present, but neither tree-kill helper is declared -> returns 75 without bare kill
+_cr63_nohelper_log="${TEST_TMP_DIR}/cr63-nohelper.log"
+: > "$_cr63_nohelper_log"
+_cr63_nohelper_rc=0
+(
+    set -euo pipefail
+    eval "$(sed -n '/^_octopus_prune_task_id_reservations() {/,/^}/p' "${PROJECT_ROOT}/scripts/lib/spawn.sh")"
+    eval "$(sed -n '/^_octopus_next_spawn_task_id() {/,/^}/p' "${PROJECT_ROOT}/scripts/lib/spawn.sh")"
+    eval "$(sed -n '/^_octopus_spawn_job_is_running() {/,/^}/p' "${PROJECT_ROOT}/scripts/lib/spawn.sh")"
+    eval "$(sed -n '/^spawn_agent_capture_pid() {/,/^}/p' "${PROJECT_ROOT}/scripts/lib/spawn.sh")"
+    unset -f review_kill_process_tree_frozen review_terminate_process_tree 2>/dev/null || true
+    log() { :; }
+    kill() {
+        if [[ "${1:-}" != "-0" ]]; then
+            printf 'BARE_KILL:%s\n' "$*" >> "$_cr63_nohelper_log"
+        fi
+        builtin kill "$@"
+    }
+    export CR63_NH_FLAG="${TEST_TMP_DIR}/cr63-nh-flag"
+    rm -f "$CR63_NH_FLAG"
+    date() {
+        if [[ -e "$CR63_NH_FLAG" ]]; then printf "200\n"; else printf "199\n"; fi
+    }
+    spawn_agent() {
+        sleep 0.05
+        : > "$CR63_NH_FLAG"
+        [[ -n "${OCTOPUS_SPAWN_IDENTITY_FILE:-}" ]] && printf 'id-929292\n' > "$OCTOPUS_SPAWN_IDENTITY_FILE"
+        printf '929292\n'
+    }
+    export OCTOPUS_SPAWN_PID_WAIT_ATTEMPTS=20
+    export WORKSPACE_DIR="$TEST_TMP_DIR"
+    spawn_agent_capture_pid codex "prompt" "cr63-nh" "logic" "review" false "cr63-nh" 200 >/dev/null 2>&1
+) || _cr63_nohelper_rc=$?
+assert_equals "75" "$_cr63_nohelper_rc" "missing tree-kill helpers returns 75 on deadline late_pid"
+assert_not_contains "$(cat "$_cr63_nohelper_log")" "929292" "missing tree-kill helpers never falls back to bare kill on late_pid"
+test_pass
+
+test_case "CR6-4: review.sh Round 1 loop completes rc=75 abort cleanup even when diagnostic log ERROR fails under set -e"
+_cr64_log="${TEST_TMP_DIR}/cr64.log"
+_cr64_ff="${TEST_TMP_DIR}/cr64-findings.json"
+_cr64_ps="${TEST_TMP_DIR}/cr64-provider.status"
+: > "$_cr64_log"
+: > "$_cr64_ps"
+rm -f "$_cr64_ff"
+_cr64_rc=0
+(
+    set -euo pipefail
+    source "${PROJECT_ROOT}/scripts/lib/agent-spec.sh"
+    RESULTS_DIR="${TEST_TMP_DIR}/cr64-results"
+    mkdir -p "$RESULTS_DIR"
+    timestamp="ts_cr64"
+    fleet="$(printf 'claude:arch:design\ncodex:logic:bugs\n')"
+    diff_content=""
+    findings_file="$_cr64_ff"
+    proof_dir=""
+    provider_status_file="$_cr64_ps"
+    _old_agy_research_only_set=""
+    _old_agy_research_only=""
+    round1_files=(); round1_agent_types=(); round1_roles=(); round1_task_ids=(); round1_prompts=(); round1_pids=(); round1_identities=()
+    agent_prompt_base="base"
+    log() {
+        printf 'LOG:%s\n' "${1:-}" >> "$_cr64_log"
+        # Simulate unwritable stderr causing log ERROR to fail under set -e
+        [[ "${1:-}" == "ERROR" ]] && return 1
+        return 0
+    }
+    fleet_dispatch_begin() { :; }
+    fleet_dispatch_end() { printf 'END_CALLED\n' >> "$_cr64_log"; }
+    review_agent_for_seat() { printf '%s' "$1"; }
+    spawn_agent_capture_pid() {
+        printf 'SPAWN:%s\n' "$1" >> "$_cr64_log"
+        return 75
+    }
+    _loop_src="$(sed -n '/^    fleet_dispatch_begin$/,/^    fleet_dispatch_end$/p' "${PROJECT_ROOT}/scripts/lib/review.sh")"
+    eval "run_loop() {
+${_loop_src}
+}"
+    run_loop
+) || _cr64_rc=$?
+assert_equals "75" "$_cr64_rc" "review.sh Round 1 loop returns 75 even when log ERROR fails under set -e"
+assert_contains "$(cat "$_cr64_log")" "END_CALLED" "fleet_dispatch_end still ran after failing log ERROR"
+assert_contains "$(cat "$_cr64_ff")" "status 75" "failure findings JSON still written after failing log ERROR"
+assert_equals "gone" "$([[ -e "$_cr64_ps" ]] && echo present || echo gone)" "provider_status_file still removed after failing log ERROR"
+test_pass
+
+test_case "CR6-5: octo_review_modes_abort_dispatch signals only siblings with registered launch identity (zero bare kill)"
+# A: Direct abort_dispatch with mixed identities (seat 0 has identity, seat 1 has no identity)
+_cr65_term_log="${TEST_TMP_DIR}/cr65-term.log"
+_cr65_kill_log="${TEST_TMP_DIR}/cr65-kill.log"
+: > "$_cr65_term_log"
+: > "$_cr65_kill_log"
+_cr65_rc=0
+(
+    set -euo pipefail
+    round1_pids=("55001" "55002" "")
+    round1_identities=("tok-55001" "" "")
+    round1_task_ids=("review-r1-arch-ts" "review-r1-logic-ts" "review-r1-sec-ts")
+    PID_FILE=""
+    log() { :; }
+    fleet_dispatch_end() { :; }
+    review_terminate_process_tree() {
+        printf 'TERM:%s:%s:%s\n' "$1" "$2" "${3:-}" >> "$_cr65_term_log"
+        return 0
+    }
+    kill() {
+        printf 'BARE_KILL:%s\n' "$*" >> "$_cr65_kill_log"
+        return 0
+    }
+    octo_review_modes_abort_dispatch 75 "" "" "${TEST_TMP_DIR}/cr65-ff.json" "" ""
+) || _cr65_rc=$?
+assert_equals "75" "$_cr65_rc" "abort_dispatch returns 75"
+assert_contains "$(cat "$_cr65_term_log")" "TERM:55001:5:tok-55001" "abort_dispatch passes registered launch identity to review_terminate_process_tree"
+assert_not_contains "$(cat "$_cr65_term_log")" "55002" "abort_dispatch refuses to call review_terminate_process_tree for PID without identity"
+assert_equals "" "$(cat "$_cr65_kill_log")" "abort_dispatch never falls back to bare kill"
+
+# B: Even when review_terminate_process_tree is unset, abort_dispatch never calls bare kill
+: > "$_cr65_kill_log"
+_cr65_b_rc=0
+(
+    set -euo pipefail
+    unset -f review_terminate_process_tree 2>/dev/null || true
+    round1_pids=("55003")
+    round1_identities=("tok-55003")
+    PID_FILE=""
+    log() { :; }
+    fleet_dispatch_end() { :; }
+    kill() {
+        printf 'BARE_KILL:%s\n' "$*" >> "$_cr65_kill_log"
+        return 0
+    }
+    octo_review_modes_abort_dispatch 75 "" "" "${TEST_TMP_DIR}/cr65-b-ff.json" "" ""
+) || _cr65_b_rc=$?
+assert_equals "75" "$_cr65_b_rc" "abort_dispatch returns 75 when review_terminate_process_tree is absent"
+assert_equals "" "$(cat "$_cr65_kill_log")" "abort_dispatch never falls back to bare kill when review_terminate_process_tree is absent"
+
+# C: End-to-end review.sh Round 1 loop captures seat 1 identity via OCTOPUS_CAPTURE_IDENTITY_FILE and passes it to review_terminate_process_tree when seat 2 fails with rc=75
+_cr65_e2e_log="${TEST_TMP_DIR}/cr65-e2e.log"
+: > "$_cr65_e2e_log"
+_cr65_e2e_rc=0
+(
+    set -euo pipefail
+    source "${PROJECT_ROOT}/scripts/lib/agent-spec.sh"
+    RESULTS_DIR="${TEST_TMP_DIR}/cr65-results"
+    mkdir -p "$RESULTS_DIR"
+    timestamp="ts_cr65"
+    fleet="$(printf 'claude:arch:design\ncodex:logic:bugs\n')"
+    diff_content=""
+    findings_file="${TEST_TMP_DIR}/cr65-e2e-ff.json"
+    proof_dir=""
+    provider_status_file=""
+    _old_agy_research_only_set=""
+    _old_agy_research_only=""
+    round1_files=(); round1_agent_types=(); round1_roles=(); round1_task_ids=(); round1_prompts=(); round1_pids=(); round1_identities=()
+    agent_prompt_base="base"
+    log() { :; }
+    fleet_dispatch_begin() { :; }
+    fleet_dispatch_end() { :; }
+    review_agent_for_seat() { printf '%s' "$1"; }
+    spawn_agent_capture_pid() {
+        if [[ "$1" == "claude" ]]; then
+            [[ -n "${OCTOPUS_CAPTURE_IDENTITY_FILE:-}" ]] && printf 'launch-tok-claude\n' > "$OCTOPUS_CAPTURE_IDENTITY_FILE"
+            printf '66001\n'
+            return 0
+        fi
+        return 75
+    }
+    review_terminate_process_tree() {
+        printf 'E2E_TERM:%s:%s:%s\n' "$1" "$2" "${3:-}" >> "$_cr65_e2e_log"
+        return 0
+    }
+    _loop_src="$(sed -n '/^    fleet_dispatch_begin$/,/^    fleet_dispatch_end$/p' "${PROJECT_ROOT}/scripts/lib/review.sh")"
+    eval "run_loop() {
+${_loop_src}
+}"
+    run_loop
+) || _cr65_e2e_rc=$?
+assert_equals "75" "$_cr65_e2e_rc" "end-to-end Round 1 loop aborts with 75 when seat 2 fails stop verification"
+assert_contains "$(cat "$_cr65_e2e_log")" "E2E_TERM:66001:5:launch-tok-claude" "end-to-end Round 1 abort terminates seat 1 using its captured registered launch identity"
 test_pass
 
 test_summary
