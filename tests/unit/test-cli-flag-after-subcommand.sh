@@ -425,6 +425,118 @@ auto auto
 status auto
 MODES
 
+    local workflow_state="$env_dir/workflow-state"
+    local interrupted_state="$env_dir/interrupted-state.json"
+    mkdir -p "$workflow_state"
+    printf '%s\n' '{"interrupted":' > "$interrupted_state"
+    mode_env+=("OCTOPUS_WORKFLOW_STATE_DIR=$workflow_state")
+    local tree heading
+    for tree in skills .claude/skills codex-skills portable-skills adapters/factory/skills; do
+        recipe=$(awk '/^### Step 1: Check for Explicit Override/ { step = 1 }
+            step && /^```bash$/ { block = 1; next }
+            block && /^```$/ { exit }
+            block { print }' "$PROJECT_ROOT/$tree/skill-context-detection/SKILL.md")
+        for mode in true false auto; do
+            test_case "$tree reads the saved context override ($mode)"
+            case "$mode" in
+                true) heading='Knowledge Mode' ;;
+                false) heading='Dev Mode' ;;
+                auto) heading='Auto-Detect Mode' ;;
+            esac
+            printf 'knowledge_work_mode: "%s"\n' "$mode" > "$config"
+            cp "$interrupted_state" "$workflow_state/state.json"
+            if [[ -n "$recipe" ]] &&
+                output=$(cd "$env_dir" && "${mode_env[@]}" bash -c "$recipe" 2>&1) &&
+                [[ "$output" == *"$heading"* ]] &&
+                [[ "$mode" == auto || "$output" == *"FORCED"* ]] &&
+                cmp -s "$interrupted_state" "$workflow_state/state.json"; then
+                test_pass
+            else
+                test_fail "expected $heading and unchanged workflow state"
+            fi
+        done
+    done
+
+    local -a status_args
+    local command
+    for command in km knowledge knowledge-mode; do
+        for action in status implicit-status flagged-status; do
+            status_args=("$command")
+            case "$action" in
+                status) status_args+=(status) ;;
+                flagged-status) status_args+=(--verbose --tier standard status) ;;
+            esac
+            test_case "$command $action does not initialize workflow state"
+            cp "$interrupted_state" "$workflow_state/state.json"
+            if output=$(cd "$env_dir" && "${mode_env[@]}" bash "$PROJECT_ROOT/scripts/orchestrate.sh" "${status_args[@]}" 2>&1) &&
+                [[ "$output" == *"Auto-Detect Mode"* ]] &&
+                cmp -s "$interrupted_state" "$workflow_state/state.json"; then
+                test_pass
+            else
+                test_fail "expected read-only mode status from $command"
+            fi
+        done
+    done
+
+    test_case "a global option before km status keeps workflow state intact"
+    cp "$interrupted_state" "$workflow_state/state.json"
+    if output=$(cd "$env_dir" && "${mode_env[@]}" bash "$PROJECT_ROOT/scripts/orchestrate.sh" --dir "$env_dir" km status 2>&1) &&
+        [[ "$output" == *"Auto-Detect Mode"* ]] &&
+        cmp -s "$interrupted_state" "$workflow_state/state.json"; then
+        test_pass
+    else
+        test_fail "expected read-only status with --dir before km"
+    fi
+
+    test_case "a rejected global option after km leaves workflow state intact"
+    cp "$interrupted_state" "$workflow_state/state.json"
+    if ! output=$(cd "$env_dir" && "${mode_env[@]}" bash "$PROJECT_ROOT/scripts/orchestrate.sh" km --dir "$env_dir" status 2>&1) &&
+        [[ "$output" == *"Invalid action: "*"--dir"* ]] &&
+        cmp -s "$interrupted_state" "$workflow_state/state.json"; then
+        test_pass
+    else
+        test_fail "expected a rejected option and unchanged workflow state"
+    fi
+
+    test_case "km status reports an unreadable configuration without falling back to auto"
+    local config_directory="$env_dir/config-directory"
+    mkdir -p "$config_directory"
+    if ! output=$(cd "$env_dir" && "${mode_env[@]}" "USER_CONFIG_FILE=$config_directory" bash "$PROJECT_ROOT/scripts/orchestrate.sh" km status 2>&1) &&
+        [[ "$output" == *"Could not read the knowledge work mode configuration."* && "$output" != *"Auto-Detect Mode"* ]] &&
+        cmp -s "$interrupted_state" "$workflow_state/state.json"; then
+        test_pass
+    else
+        test_fail "expected a read error and unchanged workflow state"
+    fi
+
+    test_case "km status reads a relative configuration whose name starts with a dash"
+    printf '%s\n' 'knowledge_work_mode: "true"' > "$env_dir/-mode.yaml"
+    if output=$(cd "$env_dir" && "${mode_env[@]}" USER_CONFIG_FILE=-mode.yaml bash "$PROJECT_ROOT/scripts/orchestrate.sh" km status 2>&1) &&
+        [[ "$output" == *"Knowledge Mode"*"FORCED"* ]] &&
+        cmp -s "$interrupted_state" "$workflow_state/state.json"; then
+        test_pass
+    else
+        test_fail "expected forced Knowledge mode and unchanged workflow state: $output"
+    fi
+
+    local private_config="$env_dir/private-config" configured_path
+    mkdir -p "$private_config/settings"
+    printf '%s\n' 'knowledge_work_mode: "true"' > "$private_config/settings/prefs"
+    chmod 000 "$private_config"
+    for configured_path in "$private_config/settings/prefs" private-config/settings/prefs; do
+        test_case "km status reports unsearchable configuration at $configured_path"
+        if [[ -x "$private_config" ]]; then
+            test_skip "caller can traverse mode 000 directories"
+        elif ! output=$(cd "$env_dir" && "${mode_env[@]}" "USER_CONFIG_FILE=$configured_path" bash "$PROJECT_ROOT/scripts/orchestrate.sh" km status 2>&1) &&
+            [[ "$output" == *"Could not read the knowledge work mode configuration."* && "$output" != *"Auto-Detect Mode"* ]] &&
+            cmp -s "$interrupted_state" "$workflow_state/state.json"; then
+            test_pass
+        else
+            test_fail "expected a traversal error and unchanged workflow state"
+        fi
+    done
+    chmod 700 "$private_config"
+
     test_case "initializing an empty linked config leaves the backing file untouched"
     local backing_file="$env_dir/empty-config"
     rm "$config"
