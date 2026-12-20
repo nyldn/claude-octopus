@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "12.0.0",
-  "description": "v12.0.0 — Structural codebase mapping (octopus map), OctoBench 24-task consensus harness, turnkey GitHub PR consensus gate, @nyldn/octopus installer with hook-free starter, and 10-command core surface trim. Run /octo:setup.",
+  "version": "12.1.0",
+  "description": "v12.1.0 — Loop self-regulation, workflow cost projections, standardized research reports, review divide/chain modes, flexible /octo:refine budgets, cloud setup, and plugin extension points. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"

@@ -2,6 +2,29 @@
 
 ## [Unreleased]
 
+## [12.1.0] - 2026-12-20
+
+### Added
+
+- **Loop Self-Regulation** (`scripts/lib/loop-regulation.sh`, `config/loop-config.conf.example`): session-scoped self-regulation tracker with repeated-error, diff-churn, and wall-clock stall budgets wired into `/octo:develop`, `/octo:debug`, and `skill-iterative-loop` across Claude, Codex, portable, and Factory skill trees. ([#1754](https://github.com/nyldn/claude-octopus/pull/1754))
+- **Workflow Cost Projections**: per-session cost projection (`scripts/metrics-tracker.sh project-cost`) surfaced in `scripts/band-state.mjs` (`schemas/band-state.schema.json`), `hooks/octopus-hud.mjs`, and `hooks/octopus-statusline.sh`. ([#1754](https://github.com/nyldn/claude-octopus/pull/1754))
+- **Standardized 5-Section Research Report Template & Verification**: canonical `## Executive Summary`, `## Themes`, `## Key Takeaways`, `## Sources`, and `## Methodology` contract across `/octo:research`, `skill-deep-research`, and `flow-discover`, paired with `[Source N]` / workspace `path:line` / `[Inference]` verification in `scripts/lib/research-evidence.sh` and portable `LC_ALL=C awk` synthesis context extraction. ([#1754](https://github.com/nyldn/claude-octopus/pull/1754))
+- **Cloud Session Setup** (`scripts/cloud-setup.sh`, `docs/CLOUD-SETUP.md`): non-interactive bootstrap for ephemeral cloud and CI coding environments with allowlist credential isolation and deterministic install verification. ([#1754](https://github.com/nyldn/claude-octopus/pull/1754))
+- **Plugin Extension Points** (`scripts/lib/extensions.sh`, `schemas/extension-manifest.schema.json`, `docs/EXTENSION-POINTS.md`): project-local `.claude-octopus/extensions/` discovery, manifest validation, and fail-closed security controls for custom personas, skills, and commands. ([#1754](https://github.com/nyldn/claude-octopus/pull/1754))
+- **Review Divide & Chain Modes** (`scripts/lib/review-modes.sh`, `scripts/lib/review.sh`, `commands/review.md`): orthogonal `--mode divide` category splitting and sequential `--mode chain` critic-to-verifier handoff across providers. ([#1750](https://github.com/nyldn/claude-octopus/pull/1750))
+- **Cache-Aligned Prompt Prefixes** (`scripts/lib/prompt-prefix.sh`, `scripts/lib/spawn.sh`): deterministic static-before-dynamic prompt prefix ordering across provider dispatch to improve cross-turn prompt cache hit rates. ([#1750](https://github.com/nyldn/claude-octopus/pull/1750))
+- **Automated npm Publish Workflow & OctoBench v12 Capture**: OIDC-first `.github/workflows/npm-publish.yml` with package-identity, tag, and prerelease verification, plus live OctoBench v12 evaluation capture (`benchmarks/octobench/runner.mjs`, `benchmarks/octobench/results-live-v12.json`, `docs/BENCHMARKS.md`). ([#1750](https://github.com/nyldn/claude-octopus/pull/1750))
+
+### Changed
+
+- **Flexible `/octo:refine` Convergence & Budgets** (`scripts/refinement-run.py`, `scripts/refinement-pair.py`, `scripts/refinement-score.py`, `docs/REFINEMENT.md`): separated intermediate non-regression improvement acceptance from strict `target_met` completion, added the `extend` subcommand, exposed configurable `--max-stalls` and round/call budgets, and hardened journal/ledger integrity across all skill adapters. ([#1757](https://github.com/nyldn/claude-octopus/pull/1757))
+
+### Fixed
+
+- Publish the verified research synthesis snapshot directly from the verified research artifact. ([#1751](https://github.com/nyldn/claude-octopus/pull/1751))
+- Retry Windows JSON state lock claims after a competing writer finishes (`runtime/json-store.mjs`). ([#1752](https://github.com/nyldn/claude-octopus/pull/1752))
+- Credit only evidenced Define perspectives in `flow-define` synthesis and reporting. ([#1756](https://github.com/nyldn/claude-octopus/pull/1756))
+
 ## [12.0.0] - 2026-12-19
 
 ### Breaking Changes
