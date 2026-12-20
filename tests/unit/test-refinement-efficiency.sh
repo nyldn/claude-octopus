@@ -1935,6 +1935,741 @@ class RunControlTest(unittest.TestCase):
         self.assertIn('MAX_CALLS', phase3)
         self.assertIn('refinement-run.py extend', phase3)
 
+    def legacy_origin_main_scripts(self):
+        """Materialize genuine origin/main refinement scripts into a temp dir for upgrade tests."""
+        check = subprocess.run(
+            ['git', '-C', str(ROOT), 'rev-parse', '--verify', 'origin/main'],
+            capture_output=True, text=True,
+        )
+        if check.returncode != 0:
+            return None
+        leg_scripts = self.base / 'origin-main-scripts'
+        if not leg_scripts.exists():
+            leg_scripts.mkdir()
+            for name in ('refinement-run.py', 'refinement-pair.py', 'refinement-judge.sh', 'refinement-score.py'):
+                content = subprocess.check_output(
+                    ['git', '-C', str(ROOT), 'show', f'origin/main:scripts/{name}']
+                )
+                target = leg_scripts / name
+                target.write_bytes(content)
+                target.chmod(0o755)
+            shutil.copy2(self.scripts / 'orchestrate.sh', leg_scripts / 'orchestrate.sh')
+            shutil.copytree(self.scripts / 'helpers', leg_scripts / 'helpers')
+            (leg_scripts / 'lib').symlink_to(ROOT / 'scripts/lib')
+        return leg_scripts
+
+    def legacy_cli(self, leg_scripts, *args, ok=True):
+        p = subprocess.run([sys.executable, str(leg_scripts / 'refinement-run.py'), *map(str, args)],
+                           text=True, capture_output=True)
+        if ok:
+            self.assertEqual(p.returncode, 0, p.stderr)
+        else:
+            self.assertNotEqual(p.returncode, 0, p.stdout)
+        return json.loads(p.stdout) if p.returncode == 0 else p
+
+    def legacy_score(self, leg_scripts, run_dir, name, value, artifact, deadline, budget=14, correction=None):
+        self.legacy_cli(leg_scripts, 'begin', run_dir, name)
+        self.legacy_cli(leg_scripts, 'prepare', run_dir, artifact, self.guards)
+        cmd = [
+            sys.executable, str(leg_scripts / 'refinement-pair.py'),
+            str(run_dir), name, str(self.prompt), str(artifact), str(self.rubric),
+            str(deadline), str(budget), 'claude:claude-fixed', 'high', 'codex:codex-fixed', 'high',
+        ]
+        if correction:
+            cmd += ['--rubric-correction', correction, 'repair an omitted criterion']
+        res = subprocess.run(cmd, env=dict(os.environ), capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        manifest = json.loads((run_dir / name / 'manifest.json').read_text())
+        assessment = {
+            'artifact_sha256': manifest['hashes']['candidate'],
+            'guards': json.loads(self.guards.read_text()),
+            'judges': [{
+                'provider': p, 'model': p + '-fixed', 'effort': 'high',
+                'rubric_sha256': manifest['hashes']['rubric'],
+                'artifact_sha256': manifest['hashes']['candidate'],
+                'criteria': [{'id': 'correctness', 'score': value, 'evidence': 'inert legacy checks'}],
+                'blockers': [],
+            } for p in ('claude', 'codex')],
+        }
+        ap = self.base / f'legacy-{name}-assessment.json'
+        ap.write_text(json.dumps(assessment))
+        return self.legacy_cli(leg_scripts, 'record', run_dir, ap)
+
+    def test_p1_1_legacy_upgrade_migrates_and_blocks_budget_replenishment(self):
+        """Upgraded legacy origin/main runs journal a one-time migration and bind spent calls immutably."""
+        leg_scripts = self.legacy_origin_main_scripts()
+        self.assertIsNotNone(leg_scripts, 'origin/main ref must be available in git checkout')
+        module = self.controller()
+
+        # 1) Create a genuine origin/main run with baseline (2), external reserve (4), and r1 (2) = 8/14 calls.
+        leg_run = self.base / 'origin-main-upgrade'; leg_run.mkdir()
+        d0 = time.time() + 120
+        self.legacy_cli(leg_scripts, 'init', leg_run, self.original, self.rubric,
+                        '--deadline', d0, '--max-calls', 14, '--max-rounds', 5,
+                        '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+        self.legacy_score(leg_scripts, leg_run, 'baseline', 3.0, self.original, d0, 14)
+        self.legacy_cli(leg_scripts, 'reserve', leg_run, 'ext1', 4)
+        self.candidate.write_text('legacy-r1')
+        self.legacy_score(leg_scripts, leg_run, 'r1', 3.4, self.candidate, d0, 14)
+
+        pre_rows = [json.loads(line) for line in (leg_run / 'iterations.jsonl').read_text().splitlines()]
+        self.assertNotIn('reservations', pre_rows[-1]['state'])
+
+        # Missing/truncated calls.jsonl BEFORE migration must refuse upgrade/load!
+        calls_path = leg_run / 'calls.jsonl'
+        orig_calls_bytes = calls_path.read_bytes()
+        calls_lines = orig_calls_bytes.decode().splitlines()
+        calls_path.write_text('\n'.join([calls_lines[0], calls_lines[2]]) + '\n')  # dropped ext1!
+        self.cli('reserve', leg_run, 'ext2', 2, ok=False)
+        calls_path.unlink()
+        self.cli('reserve', leg_run, 'ext2', 2, ok=False)
+        calls_path.write_bytes(orig_calls_bytes)
+
+        # Now run a mutating HEAD command (`reserve ext2 2`): must emit legacy-migrated first!
+        after = self.cli('reserve', leg_run, 'ext2', 2)
+        self.assertEqual(after['calls_consumed'], 10)
+        self.assertEqual([r['pair_id'] for r in after['reservations']], ['baseline', 'ext1', 'r1', 'ext2'])
+        post_rows = [json.loads(line) for line in (leg_run / 'iterations.jsonl').read_text().splitlines()]
+        self.assertEqual([r['event'] for r in post_rows[-2:]], ['legacy-migrated', 'external-call-reserved'])
+        self.assertEqual(post_rows[-2]['state']['calls_consumed'], 8)
+        self.assertEqual(post_rows[-2]['state']['rounds'], pre_rows[-1]['state']['rounds'])
+        self.assertEqual(post_rows[-2]['state']['best'], pre_rows[-1]['state']['best'])
+
+        # Deleting ANY calls.jsonl row or reducing calls on upgraded run MUST fail closed!
+        good_calls = calls_path.read_bytes()
+        good_journal = (leg_run / 'iterations.jsonl').read_bytes()
+        c_rows = [json.loads(l) for l in good_calls.decode().splitlines()]
+        # Delete legacy ext1:
+        calls_path.write_text('\n'.join(json.dumps(r) for r in [c_rows[0], c_rows[2], c_rows[3]]) + '\n')
+        self.cli('status', leg_run, ok=False)
+        self.cli('reserve', leg_run, 'replenish', 2, ok=False)
+        # Reduce legacy ext1 calls 4 -> 1:
+        reduced = json.loads(json.dumps(c_rows))
+        reduced[1]['calls'] = 1
+        calls_path.write_text('\n'.join(json.dumps(r) for r in reduced) + '\n')
+        self.cli('status', leg_run, ok=False)
+        # Modify legacy baseline rubric hash:
+        bad_hash = json.loads(json.dumps(c_rows))
+        bad_hash[0]['hashes']['rubric'] = '0' * 64
+        calls_path.write_text('\n'.join(json.dumps(r) for r in bad_hash) + '\n')
+        self.cli('status', leg_run, ok=False)
+        calls_path.write_bytes(good_calls)
+
+        # Forging a second legacy-migrated event in iterations.jsonl must fail closed!
+        j_rows = [json.loads(l) for l in good_journal.decode().splitlines()]
+        forged_mig = {
+            'event': 'legacy-migrated',
+            'sequence': len(j_rows),
+            'time': time.time(),
+            'state': json.loads(json.dumps(j_rows[-1]['state'])),
+        }
+        (leg_run / 'iterations.jsonl').write_text('\n'.join(json.dumps(r) for r in j_rows + [forged_mig]) + '\n')
+        with self.assertRaises(ValueError):
+            module.load(leg_run)
+        (leg_run / 'iterations.jsonl').write_bytes(good_journal)
+
+        # 2) Direct pair dispatch via HEAD refinement-pair.py on a legacy prepared round migrates first!
+        leg_pair_run = self.base / 'origin-main-pair-upgrade'; leg_pair_run.mkdir()
+        self.legacy_cli(leg_scripts, 'init', leg_pair_run, self.original, self.rubric,
+                        '--deadline', d0, '--max-calls', 14, '--max-rounds', 5,
+                        '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+        self.legacy_cli(leg_scripts, 'begin', leg_pair_run, 'baseline')
+        self.legacy_cli(leg_scripts, 'prepare', leg_pair_run, self.original, self.guards)
+        self.run = leg_pair_run
+        self.deadline = d0
+        self.budget = 14
+        res = self.pair('baseline', self.original)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        p_rows = [json.loads(l) for l in (leg_pair_run / 'iterations.jsonl').read_text().splitlines()]
+        self.assertEqual([r['event'] for r in p_rows[-2:]], ['legacy-migrated', 'pair-reserved'])
+        self.assertEqual(p_rows[-1]['state']['calls_consumed'], 2)
+
+        # 3) Crashed legacy origin/main pair (written to calls.jsonl before pair-reserved) recovers cleanly!
+        leg_crash = self.base / 'origin-main-crashed-pair'; leg_crash.mkdir()
+        self.legacy_cli(leg_scripts, 'init', leg_crash, self.original, self.rubric,
+                        '--deadline', d0, '--max-calls', 14, '--max-rounds', 5,
+                        '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+        self.legacy_cli(leg_scripts, 'begin', leg_crash, 'baseline')
+        prep = self.legacy_cli(leg_scripts, 'prepare', leg_crash, self.original, self.guards)
+        legacy_pair_entry = {
+            'pair_id': 'baseline', 'calls': 2, 'deadline': d0, 'max_calls': 14,
+            'hashes': {'prompt': 'p' * 64, 'candidate': prep['pending']['candidate_hash'],
+                       'rubric': prep['pending']['rubric_hash']},
+            'seats': prep['seats'], 'rubric_version': 1, 'state': 'reserved', 'score_validated': False,
+        }
+        (leg_crash / 'calls.jsonl').write_text(json.dumps(legacy_pair_entry) + '\n')
+        recovered = self.cli('status', leg_crash)
+        self.assertEqual(recovered['pending']['phase'], 'judging')
+        self.assertEqual(recovered['calls_consumed'], 2)
+        self.assertEqual(recovered['reservations'][0]['pair_id'], 'baseline')
+        # Subsequent load() succeeds and deleting calls.jsonl fails closed!
+        self.assertEqual(module.load(leg_crash)['calls_consumed'], 2)
+        (leg_crash / 'calls.jsonl').unlink()
+        with self.assertRaises(ValueError):
+            module.load(leg_crash)
+
+    def test_p1_2_opus_p2_strict_stop_correction_and_target_reached_invariants(self):
+        """Enforce strict stop->correction rollback, sticky incomplete, and bidirectional target reached."""
+        module = self.controller()
+        best = self.correction_with_retained_best()
+        j_path = self.run / 'iterations.jsonl'
+        mid_bytes = j_path.read_bytes()
+        mid_rows = [json.loads(l) for l in mid_bytes.decode().splitlines()]
+
+        # Opus P2-A: forged stopped event dropping correction to None (so extend could reopen!).
+        bad_drop = json.loads(json.dumps(mid_rows[-1]['state']))
+        bad_drop['stop_reason'] = 'manual stop'
+        bad_drop['correction'] = None
+        bad_drop['best'] = dict(best, target_met=False)
+        j_path.write_text('\n'.join(json.dumps(r) for r in mid_rows + [
+            {'event': 'stopped', 'sequence': len(mid_rows), 'time': time.time(), 'state': bad_drop}
+        ]) + '\n')
+        with self.assertRaisesRegex(ValueError, 'correction'):
+            module.load(self.run)
+
+        # Forged stopped event keeping correction.incomplete=False.
+        bad_flag = json.loads(json.dumps(mid_rows[-1]['state']))
+        bad_flag['stop_reason'] = 'manual stop'
+        bad_flag['correction']['incomplete'] = False
+        bad_flag['best'] = dict(best, target_met=False)
+        j_path.write_text('\n'.join(json.dumps(r) for r in mid_rows + [
+            {'event': 'stopped', 'sequence': len(mid_rows), 'time': time.time(), 'state': bad_flag}
+        ]) + '\n')
+        with self.assertRaisesRegex(ValueError, 'correction'):
+            module.load(self.run)
+        j_path.write_bytes(mid_bytes)
+
+        # Genuine stop marks correction.incomplete=True; subsequent event cannot clear it!
+        stopped = self.cli('stop', self.run, 'manual pause')
+        self.assertTrue(stopped['correction']['incomplete'])
+        stopped_bytes = j_path.read_bytes()
+        s_rows = [json.loads(l) for l in stopped_bytes.decode().splitlines()]
+        for clear_val in (None, dict(s_rows[-1]['state']['correction'], incomplete=False)):
+            with self.subTest(clear_val=clear_val):
+                bad_clear = json.loads(json.dumps(s_rows[-1]['state']))
+                bad_clear['correction'] = clear_val
+                j_path.write_text('\n'.join(json.dumps(r) for r in s_rows + [
+                    {'event': 'stopped', 'sequence': len(s_rows), 'time': time.time(), 'state': bad_clear}
+                ]) + '\n')
+                with self.assertRaisesRegex(ValueError, 'sticky|correction'):
+                    module.load(self.run)
+        j_path.write_bytes(stopped_bytes)
+
+        # Opus P2-B: CLI `stop RUN "target reached"` and forged stopped event claiming "target reached".
+        tr_run = self.base / 'forged-target-stop'; tr_run.mkdir()
+        self.run = tr_run
+        self.cli('init', self.run, self.original, self.rubric, '--deadline', self.deadline,
+                 '--max-calls', 14, '--max-rounds', 5,
+                 '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+        self.score('baseline', 3.0)
+        self.cli('stop', self.run, 'target reached', ok=False)
+        t_path = self.run / 'iterations.jsonl'
+        t_good = t_path.read_bytes()
+        t_rows = [json.loads(l) for l in t_good.decode().splitlines()]
+        # Variant 1: stop_reason="target reached" while best.target_met=False.
+        forged1 = json.loads(json.dumps(t_rows[-1]['state']))
+        forged1['stop_reason'] = 'target reached'
+        t_path.write_text('\n'.join(json.dumps(r) for r in t_rows + [
+            {'event': 'stopped', 'sequence': len(t_rows), 'time': time.time(), 'state': forged1}
+        ]) + '\n')
+        with self.assertRaises(ValueError):
+            module.load(self.run)
+        # Variant 2: stop_reason="target reached" AND forged best.target_met=True on stopped event.
+        forged2 = json.loads(json.dumps(t_rows[-1]['state']))
+        forged2['stop_reason'] = 'target reached'
+        forged2['best']['target_met'] = True
+        forged2['best']['strict_target_eligible'] = True
+        t_path.write_text('\n'.join(json.dumps(r) for r in t_rows + [
+            {'event': 'stopped', 'sequence': len(t_rows), 'time': time.time(), 'state': forged2}
+        ]) + '\n')
+        with self.assertRaises(ValueError):
+            module.load(self.run)
+        t_path.write_bytes(t_good)
+
+        # Invalid correction invention on scored accepted event.
+        self.candidate.write_text('normal-v1')
+        self.score('r1', 3.3)
+        t_rows2 = [json.loads(l) for l in t_path.read_text().splitlines()]
+        t_rows2[-1]['state']['correction'] = {
+            'phase': 'best', 'best': t_rows2[-1]['state']['best'],
+            'rubric_hash': t_rows2[-1]['state']['best']['rubric_sha256'],
+        }
+        t_path.write_text('\n'.join(json.dumps(r) for r in t_rows2) + '\n')
+        with self.assertRaises(ValueError):
+            module.load(self.run)
+
+    def test_p1_3_strict_pending_transitions_and_history_derived_baseline(self):
+        """Reject mutated pending fields across all events and derive baseline strictly from history."""
+        module = self.controller()
+        self.score('baseline', 3.4)
+        self.candidate.write_text('worse-candidate')
+        self.cli('begin', self.run, 'r1')
+        self.cli('prepare', self.run, self.candidate, self.guards)
+        self.assertEqual(self.pair('r1', self.candidate).returncode, 0)
+
+        j_path = self.run / 'iterations.jsonl'
+        good_journal = j_path.read_bytes()
+        rows = [json.loads(l) for l in good_journal.decode().splitlines()]
+
+        # 1) Tampering pending.baseline False -> True on pair-reserved fails closed.
+        for mutate_name, fn in [
+            ('flip_baseline', lambda p: p.update(baseline=True)),
+            ('change_round', lambda p: p.update(round=0)),
+            ('change_hash', lambda p: p.update(candidate_hash='0' * 64)),
+            ('change_purpose', lambda p: p.update(purpose='correction-original')),
+            ('stray_key', lambda p: p.update(injected='bad')),
+        ]:
+            with self.subTest(mutate=mutate_name):
+                tampered = json.loads(json.dumps(rows))
+                fn(tampered[-1]['state']['pending'])
+                j_path.write_text('\n'.join(json.dumps(r) for r in tampered) + '\n')
+                with self.assertRaises(ValueError):
+                    module.load(self.run)
+        j_path.write_bytes(good_journal)
+
+        # 2) Tampering pending on external-call-reserved fails closed.
+        self.cli('reserve', self.run, 'ext-mid', 2)
+        ext_journal = j_path.read_bytes()
+        e_rows = [json.loads(l) for l in ext_journal.decode().splitlines()]
+        e_rows[-1]['state']['pending']['baseline'] = True
+        j_path.write_text('\n'.join(json.dumps(r) for r in e_rows) + '\n')
+        with self.assertRaises(ValueError):
+            module.load(self.run)
+        j_path.write_bytes(ext_journal)
+
+        # 3) Direct record() ignores in-memory pending['baseline']=True when best is already retained!
+        manifest = json.loads((self.run / 'r1' / 'manifest.json').read_text())
+        assessment = {
+            'artifact_sha256': manifest['hashes']['candidate'],
+            'guards': json.loads(self.guards.read_text()),
+            'judges': [{
+                'provider': p, 'model': p + '-fixed', 'effort': 'high',
+                'rubric_sha256': manifest['hashes']['rubric'],
+                'artifact_sha256': manifest['hashes']['candidate'],
+                'criteria': [{'id': 'correctness', 'score': 2.0, 'evidence': 'lower score'}],
+                'blockers': [],
+            } for p in ('claude', 'codex')],
+        }
+        ap = self.base / 'r1-worse-assessment.json'; ap.write_text(json.dumps(assessment))
+        loaded = module.load(self.run)
+        loaded['pending']['baseline'] = True
+        recorded = module.record(self.run, loaded, ap)
+        self.assertEqual(recorded['rounds'][-1]['decision'], 'rejected')
+        self.assertEqual(recorded['best']['round'], 0)
+        self.assertEqual(recorded['best']['score'], 85.0)
+
+        # 4) Forging baseline=True on round-begun when best is not None fails closed.
+        self.cli('begin', self.run, 'r2')
+        r2_rows = [json.loads(l) for l in j_path.read_text().splitlines()]
+        r2_rows[-1]['state']['pending']['baseline'] = True
+        j_path.write_text('\n'.join(json.dumps(r) for r in r2_rows) + '\n')
+        with self.assertRaises(ValueError):
+            module.load(self.run)
+
+    def test_p1_4_historical_manifest_reconciliation_and_unresolved_launched_pairs(self):
+        """Reconcile all historical manifests and refuse reopening while any launched pair is unresolved."""
+        module = self.controller()
+
+        def stage_running_pair(run_dir, pair_id, manifest_state='reserved'):
+            self.cli('begin', run_dir, pair_id)
+            self.cli('prepare', run_dir, self.original, self.guards)
+            st = module.load(run_dir)
+            frozen = {'candidate': st['pending']['candidate_hash'], 'rubric': st['pending']['rubric_hash']}
+            entry = {
+                'reservation_id': pair_id, 'pair_id': pair_id, 'kind': 'pair', 'calls': 2,
+                'budget_version': len(st.get('extensions', [])),
+                'deadline': st['deadline'], 'max_calls': st['max_calls'],
+                'hashes': frozen, 'seats': st['seats'], 'rubric_version': 1,
+                'state': 'reserved', 'score_validated': False,
+            }
+            with module.locked(run_dir):
+                st = module.admit(run_dir, pair_id, frozen, st['deadline'], st['max_calls'], st['seats'])
+                module.append_jsonl(run_dir / 'calls.jsonl', entry)
+                module.dispatched(run_dir, st, entry)
+            pair_dir = run_dir / pair_id
+            pair_dir.mkdir(exist_ok=True)
+            if manifest_state is not None:
+                (pair_dir / 'manifest.json').write_text(json.dumps({
+                    'pair_id': pair_id, 'state': manifest_state,
+                    **({'exit_codes': [0, 0]} if manifest_state == 'raw-results' else {}),
+                }))
+            return pair_dir / 'manifest.json'
+
+        # 1) stop while pair is still running ('reserved', 'running', or missing manifest) blocks extend!
+        for mstate in ('reserved', 'running', None):
+            with self.subTest(manifest_state=mstate):
+                r_dir = self.base / f'unresolved-{mstate}'; r_dir.mkdir()
+                self.cli('init', r_dir, self.original, self.rubric, '--deadline', self.deadline,
+                         '--max-calls', 14, '--max-rounds', 5,
+                         '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+                mpath = stage_running_pair(r_dir, 'p1', manifest_state=mstate)
+                stopped = self.cli('stop', r_dir, 'manual pause while running')
+                self.assertIsNone(stopped['pending'])
+                self.assertEqual(stopped['stop_reason'], 'manual pause while running')
+                res = self.cli('extend', r_dir, '--reason', 'reopen before finalized', '--max-calls', 16, ok=False)
+                self.assertIn('unresolved launched pair', res.stderr)
+                # Once finalized cleanly as raw-results [0, 0], extend succeeds!
+                mpath.write_text(json.dumps({'pair_id': 'p1', 'state': 'raw-results', 'exit_codes': [0, 0]}))
+                ok_ext = self.cli('extend', r_dir, '--reason', 'reopen after clean finalize', '--max-calls', 16)
+                self.assertIsNone(ok_ext['stop_reason'])
+
+        # 2) Late failure published to historical pair manifest after stop -> status AND extend record terminal_failure!
+        for first_op in ('status', 'extend'):
+            with self.subTest(first_op=first_op):
+                f_dir = self.base / f'late-fail-{first_op}'; f_dir.mkdir()
+                self.cli('init', f_dir, self.original, self.rubric, '--deadline', self.deadline,
+                         '--max-calls', 14, '--max-rounds', 5,
+                         '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+                mpath = stage_running_pair(f_dir, 'p1', manifest_state='reserved')
+                self.cli('stop', f_dir, 'manual pause')
+                # Late failure arrives on historical pair p1 while pending is None.
+                mpath.write_text(json.dumps({'pair_id': 'p1', 'state': 'failed', 'exit_codes': [0, 1]}))
+                if first_op == 'status':
+                    st = self.cli('status', f_dir)
+                    self.assertTrue(st['terminal_failure'])
+                    self.assertEqual(st['stop_reason'], 'manual pause')
+                self.cli('extend', f_dir, '--reason', 'try reopen after late fail', '--max-calls', 18, ok=False)
+                st_after = self.cli('status', f_dir)
+                self.assertTrue(st_after['terminal_failure'])
+                self.cli('begin', f_dir, 'p2', ok=False)
+                self.cli('reserve', f_dir, 'ext1', 2, ok=False)
+
+        # 3) Late failure published on an earlier pair while a later pair is open blocks begin/prepare/reserve/admit/record!
+        m_dir = self.base / 'late-fail-mid-run'; m_dir.mkdir()
+        self.run = m_dir
+        self.cli('init', m_dir, self.original, self.rubric, '--deadline', self.deadline,
+                 '--max-calls', 14, '--max-rounds', 5,
+                 '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+        self.score('baseline', 3.0)
+        self.candidate.write_text('next-candidate')
+        self.cli('begin', m_dir, 'r1')
+        self.cli('prepare', m_dir, self.candidate, self.guards)
+        # Historical baseline manifest turns failed!
+        (m_dir / 'baseline' / 'manifest.json').write_text(
+            json.dumps({'pair_id': 'baseline', 'state': 'failed', 'exit_codes': [1, 0]}))
+        # Direct pair dispatch via refinement-pair.py must reconcile and refuse!
+        pair_res = self.pair('r1', self.candidate)
+        self.assertNotEqual(pair_res.returncode, 0)
+        st_final = self.cli('status', m_dir)
+        self.assertTrue(st_final['terminal_failure'])
+        self.assertIsNone(st_final['pending'])
+
+    def test_p2_1_stop_reason_cannot_collide_with_event_names(self):
+        """User-supplied stop reasons equal to event names persist event='stopped' and reload cleanly."""
+        for reason in ('rejected', 'budget-extended', 'legacy-migrated', 'pair-reserved', 'accepted'):
+            for with_pending in (True, False):
+                with self.subTest(reason=reason, with_pending=with_pending):
+                    s_dir = self.base / f'stop-collide-{reason}-{with_pending}'; s_dir.mkdir()
+                    self.cli('init', s_dir, self.original, self.rubric, '--deadline', self.deadline,
+                             '--max-calls', 14, '--max-rounds', 5,
+                             '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+                    if with_pending:
+                        self.cli('begin', s_dir, 'baseline')
+                        self.cli('prepare', s_dir, self.original, self.guards)
+                    stopped = self.cli('stop', s_dir, reason)
+                    self.assertEqual(stopped['stop_reason'], reason)
+                    rows = [json.loads(l) for l in (s_dir / 'iterations.jsonl').read_text().splitlines()]
+                    self.assertEqual(rows[-1]['event'], 'stopped')
+                    reloaded = self.cli('status', s_dir)
+                    self.assertEqual(reloaded['stop_reason'], reason)
+                    if with_pending:
+                        self.assertEqual(reloaded['rounds'][-1]['decision'], reason)
+
+    def test_p2_2_safe_jsonl_append_newline_repair_and_truncation_rejection(self):
+        """Repair missing trailing newlines before append and reject truncated JSONL lines."""
+        module = self.controller()
+        j_path = self.run / 'iterations.jsonl'
+        # Strip trailing newline from iterations.jsonl and run begin -> must repair cleanly.
+        j_path.write_bytes(j_path.read_bytes().rstrip(b'\n'))
+        self.assertFalse(j_path.read_bytes().endswith(b'\n'))
+        self.cli('begin', self.run, 'baseline')
+        self.assertTrue(j_path.read_bytes().endswith(b'\n'))
+        self.assertEqual(len(j_path.read_text().splitlines()), 2)
+
+        # Prepare and dispatch baseline, then strip trailing newline from calls.jsonl!
+        self.cli('prepare', self.run, self.original, self.guards)
+        self.assertEqual(self.pair('baseline', self.original).returncode, 0)
+        c_path = self.run / 'calls.jsonl'
+        c_path.write_bytes(c_path.read_bytes().rstrip(b'\n'))
+        self.assertFalse(c_path.read_bytes().endswith(b'\n'))
+        # Reserve appends via append_jsonl and repairs newline boundary cleanly.
+        self.cli('reserve', self.run, 'ext-boundary', 2)
+        self.assertEqual(len(c_path.read_text().splitlines()), 2)
+        # Complete baseline, strip calls.jsonl newline again, and dispatch r1 via refinement-pair.py!
+        manifest = json.loads((self.run / 'baseline' / 'manifest.json').read_text())
+        assessment = {
+            'artifact_sha256': manifest['hashes']['candidate'],
+            'guards': json.loads(self.guards.read_text()),
+            'judges': [{
+                'provider': p, 'model': p + '-fixed', 'effort': 'high',
+                'rubric_sha256': manifest['hashes']['rubric'],
+                'artifact_sha256': manifest['hashes']['candidate'],
+                'criteria': [{'id': 'correctness', 'score': 3.2, 'evidence': 'inert'}],
+                'blockers': [],
+            } for p in ('claude', 'codex')],
+        }
+        ap = self.base / 'b-assess.json'; ap.write_text(json.dumps(assessment))
+        self.cli('record', self.run, ap)
+        c_path.write_bytes(c_path.read_bytes().rstrip(b'\n'))
+        self.candidate.write_text('after-newline-repair')
+        self.cli('begin', self.run, 'r1')
+        self.cli('prepare', self.run, self.candidate, self.guards)
+        self.assertEqual(self.pair('r1', self.candidate).returncode, 0)
+        self.assertEqual(len(c_path.read_text().splitlines()), 3)
+        self.assertEqual(self.cli('status', self.run)['calls_consumed'], 6)
+
+        # Truncated JSON line must be rejected before appending!
+        trunc_file = self.base / 'truncated.jsonl'
+        trunc_file.write_text('{"ok": 1}\n{"half": ')
+        with self.assertRaises(ValueError):
+            module.append_jsonl(trunc_file, {'next': 2})
+        self.assertEqual(trunc_file.read_text(), '{"ok": 1}\n{"half": ')
+
+    def test_p2_3_genuine_origin_main_completed_and_inprogress_rubric_correction(self):
+        """Replay genuine origin/main completed & in-progress correction runs while keeping new runs strict."""
+        leg_scripts = self.legacy_origin_main_scripts()
+        self.assertIsNotNone(leg_scripts, 'origin/main ref must be available in git checkout')
+        module = self.controller()
+
+        # 1) Create a REAL completed rubric-correction run with origin/main scripts!
+        comp_run = self.base / 'origin-main-corr-completed'; comp_run.mkdir()
+        d0 = time.time() + 120
+        self.legacy_cli(leg_scripts, 'init', comp_run, self.original, self.rubric,
+                        '--deadline', d0, '--max-calls', 14, '--max-rounds', 5,
+                        '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+        self.legacy_score(leg_scripts, comp_run, 'baseline', 3.0, self.original, d0, 14)
+        self.candidate.write_text('legacy-best-candidate')
+        self.legacy_score(leg_scripts, comp_run, 'better', 3.5, self.candidate, d0, 14)
+        prev_hash = hashlib.sha256(self.rubric.read_bytes()).hexdigest()
+        rdata = json.loads(self.rubric.read_text())
+        rdata['criteria'][0]['description'] = 'Corrected legacy rubric'
+        self.rubric.write_text(json.dumps(rdata))
+        mid = self.legacy_score(leg_scripts, comp_run, 'corr-orig', 4.0, self.original, d0, 14, correction=prev_hash)
+        # Confirm origin/main genuinely persisted provisional best.target_met=True while correction was active!
+        self.assertTrue(mid['best']['target_met'])
+        self.assertEqual(mid['correction']['phase'], 'best')
+        final_leg = self.legacy_score(leg_scripts, comp_run, 'corr-best', 3.9, self.candidate, d0, 14)
+        self.assertEqual(final_leg['stop_reason'], 'target reached')
+        self.assertIsNone(final_leg['correction'])
+        self.assertTrue(final_leg['best']['target_met'])
+
+        # HEAD status reads genuine completed origin/main correction run cleanly and reports target reached!
+        head_status = self.cli('status', comp_run)
+        self.assertEqual(head_status['stop_reason'], 'target reached')
+        self.assertTrue(head_status['best']['target_met'])
+        self.assertIsNone(head_status['correction'])
+
+        # 2) In-progress origin/main correction run: HEAD status suppresses provisional target_met,
+        #    and completing correction-best on HEAD migrates and reaches target cleanly!
+        ip_run = self.base / 'origin-main-corr-ip'; ip_run.mkdir()
+        rubric_v1 = self.base / 'rubric-ip.json'
+        rubric_v1.write_text(json.dumps({
+            'schema_version': 1, 'target': 95,
+            'criteria': [{'id': 'correctness', 'description': 'v1', 'weight': 100, 'minimum': 3,
+                          'anchors': {str(i): str(i) for i in range(5)}}],
+            'guards': [{'id': 'tests', 'description': 'Tests pass'}],
+        }))
+        old_rubric = self.rubric
+        self.rubric = rubric_v1
+        self.legacy_cli(leg_scripts, 'init', ip_run, self.original, self.rubric,
+                        '--deadline', d0, '--max-calls', 14, '--max-rounds', 5,
+                        '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+        self.legacy_score(leg_scripts, ip_run, 'baseline', 3.0, self.original, d0, 14)
+        self.candidate.write_text('ip-best-candidate')
+        self.legacy_score(leg_scripts, ip_run, 'better', 3.5, self.candidate, d0, 14)
+        p_hash = hashlib.sha256(self.rubric.read_bytes()).hexdigest()
+        rd2 = json.loads(self.rubric.read_text())
+        rd2['criteria'][0]['description'] = 'v2 corrected'
+        self.rubric.write_text(json.dumps(rd2))
+        ip_mid = self.legacy_score(leg_scripts, ip_run, 'corr-orig', 4.0, self.original, d0, 14, correction=p_hash)
+        self.assertTrue(ip_mid['best']['target_met'])
+        # HEAD status suppresses provisional target_met=True while correction is active!
+        head_ip_status = self.cli('status', ip_run)
+        self.assertFalse(head_ip_status['best']['target_met'])
+        self.assertEqual(head_ip_status['correction']['phase'], 'best')
+        # Finish correction-best on HEAD -> migrates and promotes to target reached!
+        self.run = ip_run
+        self.deadline = d0
+        self.budget = 14
+        finished = self.score('corr-best', 3.9, artifact=self.candidate)
+        self.assertEqual(finished['stop_reason'], 'target reached')
+        self.assertTrue(finished['best']['target_met'])
+        self.assertIsNone(finished['correction'])
+        self.rubric = old_rubric
+
+        # 3) On NEW runs (with reservations), provisional best.target_met=True mid-correction is STILL rejected!
+        new_run = self.base / 'new-provisional-reject'; new_run.mkdir()
+        self.run = new_run
+        self.deadline = time.time() + 90
+        self.budget = 14
+        self.cli('init', new_run, self.original, self.rubric, '--deadline', self.deadline,
+                 '--max-calls', 14, '--max-rounds', 5,
+                 '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+        self.correction_with_retained_best(original_score=4.0)
+        nj_path = new_run / 'iterations.jsonl'
+        nj_rows = [json.loads(l) for l in nj_path.read_text().splitlines()]
+        nj_rows[-1]['state']['best']['target_met'] = True
+        nj_path.write_text('\n'.join(json.dumps(r) for r in nj_rows) + '\n')
+        with self.assertRaisesRegex(ValueError, 'provisional correction best'):
+            module.load(new_run)
+
+    def test_p2_4_crash_recovery_enforces_full_admission_invariants(self):
+        """Trailing uncommitted calls.jsonl rows must satisfy full external and pair admission invariants."""
+        module = self.controller()
+        self.cli('reserve', self.run, 'ext-12', 12)
+        c_path = self.run / 'calls.jsonl'
+        good_calls = c_path.read_bytes()
+
+        # 1) At 12/14 calls (2 reserved for scoring), trailing external reserve of 2 must FAIL!
+        steal_ext = {
+            'reservation_id': 'steal-2', 'pair_id': 'steal-2', 'kind': 'external',
+            'calls': 2, 'budget_version': 0, 'deadline': self.deadline, 'max_calls': 14,
+        }
+        c_path.write_text(good_calls.decode() + json.dumps(steal_ext) + '\n')
+        with self.assertRaisesRegex(ValueError, 'reserved scoring capacity'):
+            module.load(self.run)
+        self.cli('status', self.run, ok=False)
+        c_path.write_bytes(good_calls)
+
+        # 2) Fabricated rubric_correction on an ordinary trailing pair must FAIL (never initializes correction)!
+        p_run = self.base / 'trailing-pair-invariants'; p_run.mkdir()
+        self.run = p_run
+        self.cli('init', self.run, self.original, self.rubric, '--deadline', self.deadline,
+                 '--max-calls', 14, '--max-rounds', 5,
+                 '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+        self.score('baseline', 3.0)
+        self.candidate.write_text('ordinary-next')
+        self.cli('begin', self.run, 'r1')
+        prep = self.cli('prepare', self.run, self.candidate, self.guards)
+        pc_path = self.run / 'calls.jsonl'
+        pc_good = pc_path.read_bytes()
+        base_trailing = {
+            'reservation_id': 'r1', 'pair_id': 'r1', 'kind': 'pair', 'calls': 2,
+            'budget_version': 0, 'deadline': self.deadline, 'max_calls': 14,
+            'hashes': {'candidate': prep['pending']['candidate_hash'], 'rubric': prep['pending']['rubric_hash']},
+            'seats': prep['seats'], 'rubric_version': 1, 'state': 'reserved', 'score_validated': False,
+        }
+        for bad_name, patch_entry in [
+            ('fabricated_correction', lambda e: e.update(rubric_correction={
+                'previous_sha256': '0' * 64, 'new_sha256': prep['pending']['rubric_hash'], 'reason': 'fake'
+            })),
+            ('wrong_candidate_hash', lambda e: e['hashes'].update(candidate='1' * 64)),
+            ('wrong_rubric_hash', lambda e: e['hashes'].update(rubric='2' * 64)),
+            ('wrong_pair_id', lambda e: e.update(reservation_id='r99', pair_id='r99')),
+            ('wrong_calls', lambda e: e.update(calls=1)),
+            ('wrong_seats', lambda e: e.update(seats=[{'provider': 'claude:x', 'effort': 'high'}, prep['seats'][1]])),
+        ]:
+            with self.subTest(bad=bad_name):
+                bad_entry = json.loads(json.dumps(base_trailing))
+                patch_entry(bad_entry)
+                pc_path.write_text(pc_good.decode() + json.dumps(bad_entry) + '\n')
+                with self.assertRaises(ValueError):
+                    module.load(self.run)
+
+        # 3) Valid ordinary trailing pair recovers cleanly with hashes bound and correction=None!
+        pc_path.write_text(pc_good.decode() + json.dumps(base_trailing) + '\n')
+        rec = self.cli('status', self.run)
+        self.assertEqual(rec['pending']['phase'], 'judging')
+        self.assertIsNone(rec['correction'])
+        self.assertEqual(rec['reservations'][-1]['candidate_sha256'], prep['pending']['candidate_hash'])
+        self.assertEqual(rec['reservations'][-1]['rubric_sha256'], prep['pending']['rubric_hash'])
+
+    def test_p2_5_pair_hash_binding_and_prospective_persist_validation(self):
+        """Reject modified rubric/candidate hashes in calls.jsonl and block invalid transitions before write."""
+        module = self.controller()
+        self.score('baseline', 3.0)
+        c_path = self.run / 'calls.jsonl'
+        c_good = c_path.read_bytes()
+        c_rows = [json.loads(l) for l in c_good.decode().splitlines()]
+
+        # 1) Modifying hashes.rubric, hashes.candidate, or hashes.prompt in calls.jsonl fails closed!
+        for hkey in ('rubric', 'candidate', 'prompt'):
+            with self.subTest(hash_key=hkey):
+                bad = json.loads(json.dumps(c_rows))
+                bad[0]['hashes'][hkey] = 'f' * 64
+                c_path.write_text('\n'.join(json.dumps(r) for r in bad) + '\n')
+                with self.assertRaisesRegex(ValueError, 'differs? from committed reservation'):
+                    module.load(self.run)
+        c_path.write_bytes(c_good)
+
+        # 2) persist() validates prospective transitions in memory BEFORE touching iterations.jsonl!
+        j_path = self.run / 'iterations.jsonl'
+        j_before = j_path.read_bytes()
+        state = module.load(self.run)
+        bad_limit = json.loads(json.dumps(state))
+        bad_limit['max_calls'] = 999
+        with self.assertRaises(ValueError):
+            module.persist(self.run, bad_limit, 'round-begun')
+        self.assertEqual(j_path.read_bytes(), j_before)
+
+        bad_target = json.loads(json.dumps(state))
+        bad_target['stop_reason'] = 'target reached'
+        with self.assertRaises(ValueError):
+            module.persist(self.run, bad_target, 'stopped')
+        self.assertEqual(j_path.read_bytes(), j_before)
+
+    def test_p2_6_nonfinite_float_overflow_and_exact_type_comparisons(self):
+        """Reject 1e999/-1e999 across all JSON files and enforce type-sensitive historical equality."""
+        module = self.controller()
+        self.score('baseline', 3.0)
+        self.cli('extend', self.run, '--reason', 'ext 1', '--max-calls', 16)
+        self.budget = 16
+        self.cli('begin', self.run, 'r1')
+        self.cli('prepare', self.run, self.candidate, self.guards)
+
+        j_path = self.run / 'iterations.jsonl'
+        c_path = self.run / 'calls.jsonl'
+        m_path = self.run / 'baseline' / 'manifest.json'
+        s_path = self.run / 'baseline' / 'score.json'
+        j_good, c_good = j_path.read_bytes(), c_path.read_bytes()
+        m_good, s_good = m_path.read_bytes(), s_path.read_bytes()
+
+        # 1) Non-finite float overflow (1e999, -1e999) rejected in iterations, calls, manifest, and score!
+        for lit in ('1e999', '-1e999'):
+            with self.subTest(file='iterations', lit=lit):
+                j_path.write_text(j_good.decode().replace('"stalls": 0', f'"stalls": {lit}', 1))
+                with self.assertRaisesRegex(ValueError, 'non-finite'):
+                    module.load(self.run)
+                j_path.write_bytes(j_good)
+
+            with self.subTest(file='calls', lit=lit):
+                c_path.write_text(c_good.decode().replace('"calls": 2', f'"calls": {lit}', 1))
+                with self.assertRaisesRegex(ValueError, 'non-finite'):
+                    module.load(self.run)
+                c_path.write_bytes(c_good)
+
+            with self.subTest(file='manifest', lit=lit):
+                m_path.write_text(m_good.decode().replace('"calls": 2', f'"calls": {lit}', 1))
+                self.assertTrue(module.has_failed_manifest(self.run, module.load(self.run)))
+                m_path.write_bytes(m_good)
+
+            with self.subTest(file='score', lit=lit):
+                s_path.write_text(s_good.decode().replace('"score": 75.0', f'"score": {lit}', 1))
+                with self.assertRaises(ValueError):
+                    module.load(self.run)
+                s_path.write_bytes(s_good)
+
+        # 2) Exact type-sensitive historical comparisons (16 != 16.0, 0 != False, 1 != True).
+        rows = [json.loads(l) for l in j_good.decode().splitlines()]
+        for case_name, mutate in [
+            ('ext_prev_max_calls_float', lambda s: s['extensions'][0]['previous'].update(max_calls=14.0)),
+            ('ext_prev_stalls_bool', lambda s: s['extensions'][0]['previous'].update(stalls=False)),
+            ('round_num_bool', lambda s: s['rounds'][0].update(round=False)),
+            ('round_calls_float', lambda s: s['rounds'][0].update(calls_consumed=2.0)),
+            ('res_calls_float', lambda s: s['reservations'][0].update(calls=2.0)),
+            ('res_bv_bool', lambda s: s['reservations'][0].update(budget_version=False)),
+            ('best_round_bool', lambda s: s['best'].update(round=False)),
+            ('pending_round_bool', lambda s: s['pending'].update(round=True)),
+            ('max_calls_float', lambda s: s.update(max_calls=16.0)),
+        ]:
+            with self.subTest(case=case_name):
+                tampered = json.loads(json.dumps(rows))
+                mutate(tampered[-1]['state'])
+                j_path.write_text('\n'.join(json.dumps(r) for r in tampered) + '\n')
+                with self.assertRaises(ValueError):
+                    module.load(self.run)
+        j_path.write_bytes(j_good)
+
 if __name__ == '__main__': unittest.main()
 PY_RUN
 then

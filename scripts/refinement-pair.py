@@ -21,6 +21,39 @@ import sys
 import time
 
 
+def _unique_object(pairs):
+    """Reject duplicate JSON keys rather than silently replacing a value."""
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON key: {key}")
+        result[key] = value
+    return result
+
+
+def _parse_finite_float(value):
+    """Reject non-finite JSON floats such as 1e999."""
+    parsed = float(value)
+    if not math.isfinite(parsed):
+        raise ValueError(f"non-finite JSON number: {value}")
+    return parsed
+
+
+def _reject_constant(value):
+    """Reject non-standard JSON constants (NaN, Infinity, -Infinity)."""
+    raise ValueError(f"invalid JSON constant: {value}")
+
+
+def parse_json(text):
+    """Strictly parse JSON, rejecting duplicate keys and non-finite numbers/constants."""
+    return json.loads(
+        text,
+        object_pairs_hook=_unique_object,
+        parse_float=_parse_finite_float,
+        parse_constant=_reject_constant,
+    )
+
+
 def digest(path):
     """Hash artifact bytes to bind both judges to the same input."""
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
@@ -67,7 +100,7 @@ def check_admission(prompt, seats):
         if result.returncode == 0:
             continue
         try:
-            report = json.loads(result.stdout)
+            report = parse_json(result.stdout)
         except ValueError:
             raise ValueError(f"cannot check the {provider} judge context budget; nothing was reserved") from None
         refusals.append(f"{provider} needs about {report['estimated_tokens']} tokens but its judge "
@@ -155,7 +188,7 @@ def main():
         entries = control.calls(run, run_state)
         if any(e["pair_id"] == pair for e in entries):
             raise ValueError("pair already reserved; inspect saved results, never redispatch")
-        if any(e.get("seats", seats) != seats for e in entries):
+        if any(not control._exact_equal(e.get("seats", seats), seats) for e in entries):
             raise ValueError("resume cannot change panel, models, or efforts")
         if any(e["deadline"] > deadline or e["max_calls"] > budget for e in entries):
             raise ValueError("resume cannot reset run budget or deadline")
@@ -184,10 +217,7 @@ def main():
                         deadline=deadline, max_calls=budget,
                         hashes=frozen, seats=seats, **revision,
                         state="reserved", score_validated=False)
-        with ledger.open("a") as stream:
-            stream.write(json.dumps(manifest, allow_nan=False) + "\n")
-            stream.flush()
-            os.fsync(stream.fileno())
+        control.append_jsonl(ledger, manifest)
         save(output / "manifest.json", manifest)
         control.dispatched(run, run_state, manifest)
     finally:

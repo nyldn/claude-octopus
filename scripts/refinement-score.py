@@ -3,7 +3,8 @@
 
 import hashlib
 import json
-from decimal import Decimal
+import math
+from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from pathlib import Path
 import sys
@@ -156,9 +157,24 @@ def reject_constant(value):
     raise ValueError(f"invalid JSON constant: {value}")
 
 
+def parse_finite_decimal(value):
+    """Parse exact JSON decimal while rejecting non-finite or float-overflowing values."""
+    try:
+        decimal = Decimal(value)
+    except InvalidOperation:
+        raise ValueError(f"invalid JSON number: {value}") from None
+    require(decimal.is_finite(), f"non-finite JSON number: {value}")
+    try:
+        as_float = float(value)
+    except OverflowError:
+        raise ValueError(f"non-finite JSON number: {value}") from None
+    require(math.isfinite(as_float), f"non-finite JSON number: {value}")
+    return decimal
+
+
 def load_json(data):
-    """Parse decimal scores exactly and reject duplicate keys and non-finite constants."""
-    return json.loads(data, object_pairs_hook=unique_object, parse_float=Decimal,
+    """Parse decimal scores exactly and reject duplicate keys and non-finite numbers/constants."""
+    return json.loads(data, object_pairs_hook=unique_object, parse_float=parse_finite_decimal,
                       parse_constant=reject_constant)
 
 

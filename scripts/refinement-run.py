@@ -18,6 +18,51 @@ import time
 
 PROVIDER_FAILURE_REASON = "required provider failure or cancellation"
 
+STRUCTURED_NON_STOP_EVENTS = frozenset({
+    "initialized",
+    "legacy-migrated",
+    "budget-extended",
+    "round-begun",
+    "candidate-prepared",
+    "pair-reserved",
+    "external-call-reserved",
+    "pair refused before launch",
+    "guard failure",
+    "unchanged candidate",
+    "baseline retained",
+    "accepted",
+    "rejected",
+})
+
+ALLOWED_PENDING_KEYS = frozenset({
+    "round",
+    "pair_id",
+    "phase",
+    "baseline",
+    "candidate",
+    "candidate_hash",
+    "guards",
+    "rubric_hash",
+    "purpose",
+    "refused_pairs",
+    "last_refusal",
+    "score_report",
+})
+
+ALLOWED_RESERVATION_KEYS = frozenset({
+    "reservation_id",
+    "pair_id",
+    "kind",
+    "calls",
+    "budget_version",
+    "deadline",
+    "max_calls",
+    "candidate_sha256",
+    "rubric_sha256",
+    "prompt_sha256",
+    "legacy",
+})
+
 
 def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
@@ -38,14 +83,37 @@ def _unique_object(pairs):
     return result
 
 
+def _parse_finite_float(value):
+    """Reject non-finite JSON floats such as 1e999 or -1e999."""
+    parsed = float(value)
+    require(math.isfinite(parsed), f"non-finite JSON number: {value}")
+    return parsed
+
+
 def _reject_constant(value):
     """Reject non-standard JSON constants (NaN, Infinity, -Infinity)."""
     raise ValueError(f"invalid JSON constant: {value}")
 
 
 def parse_json(text):
-    """Strictly parse JSON, rejecting duplicate keys and non-finite constants."""
-    return json.loads(text, object_pairs_hook=_unique_object, parse_constant=_reject_constant)
+    """Strictly parse JSON, rejecting duplicate keys and non-finite numbers/constants."""
+    return json.loads(
+        text,
+        object_pairs_hook=_unique_object,
+        parse_float=_parse_finite_float,
+        parse_constant=_reject_constant,
+    )
+
+
+def _exact_equal(a, b):
+    """Compare JSON-compatible structures with strict type sensitivity (1 != 1.0, 0 != False)."""
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(_exact_equal(a[k], b[k]) for k in a)
+    if isinstance(a, (list, tuple)):
+        return len(a) == len(b) and all(_exact_equal(x, y) for x, y in zip(a, b))
+    return a == b
 
 
 def is_exact_int(value):
@@ -58,6 +126,50 @@ def is_finite_number(value):
 
 def is_exact_bool(value):
     return type(value) is bool
+
+
+def read_jsonl(path, error_msg="malformed JSONL ledger"):
+    """Read and strictly parse every line of a JSONL file."""
+    raw = Path(path).read_bytes()
+    if not raw:
+        return []
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError(error_msg) from None
+    body = text[:-1] if text.endswith("\n") else text
+    require(bool(body), error_msg)
+    raw_lines = body.split("\n")
+    require(all(bool(line.strip()) for line in raw_lines), error_msg)
+    return [parse_json(line) for line in raw_lines]
+
+
+def append_jsonl(path, payload):
+    """Verify existing JSONL integrity, repair a missing trailing newline, and fsync one row."""
+    path = Path(path)
+    serialized = json.dumps(payload, allow_nan=False)
+    parse_json(serialized)
+    needs_leading_newline = False
+    if path.exists():
+        existing = path.read_bytes()
+        if existing:
+            try:
+                text = existing.decode("utf-8")
+            except UnicodeDecodeError:
+                raise ValueError(f"malformed JSONL file before append: {path.name}") from None
+            body = text[:-1] if text.endswith("\n") else text
+            require(bool(body), f"malformed JSONL file before append: {path.name}")
+            raw_lines = body.split("\n")
+            require(all(bool(line.strip()) for line in raw_lines),
+                    f"malformed JSONL file before append: {path.name}")
+            for line in raw_lines:
+                parse_json(line)
+            needs_leading_newline = not existing.endswith(b"\n")
+    prefix = "\n" if needs_leading_newline else ""
+    with path.open("ab") as stream:
+        stream.write((prefix + serialized + "\n").encode("utf-8"))
+        stream.flush()
+        os.fsync(stream.fileno())
 
 
 def parse_exact_score(value):
@@ -123,7 +235,7 @@ def apply_stop(state, reason):
     reason = state["stop_reason"] or reason
     if reason is None:
         return False
-    changed = state["stop_reason"] != reason
+    changed = not _exact_equal(state["stop_reason"], reason)
     state["stop_reason"] = reason
     if reason == PROVIDER_FAILURE_REASON and state.get("terminal_failure") is not True:
         state["terminal_failure"] = True
@@ -131,7 +243,7 @@ def apply_stop(state, reason):
     correction = state.get("correction")
     if correction:
         retained = dict(copy.deepcopy(correction["best"]), target_met=False)
-        changed = changed or not correction.get("incomplete") or state["best"] != retained
+        changed = changed or not correction.get("incomplete") or not _exact_equal(state["best"], retained)
         correction["incomplete"] = True
         state["best"] = retained
     return changed
@@ -188,7 +300,7 @@ def locked(run, wait=0.0):
         lock.rmdir()
 
 
-def _validate_best(best, correction_active=False):
+def _validate_best(best, correction_active=False, allow_legacy_provisional=False):
     if best is None:
         return
     require(isinstance(best, dict), "malformed best state")
@@ -198,7 +310,7 @@ def _validate_best(best, correction_active=False):
     require(isinstance(best.get("artifact"), str) and bool(best["artifact"]), "malformed best artifact")
     require(isinstance(best.get("artifact_sha256"), str) and bool(best["artifact_sha256"]), "malformed best artifact hash")
     require(isinstance(best.get("rubric_sha256"), str) and bool(best["rubric_sha256"]), "malformed best rubric hash")
-    if correction_active:
+    if correction_active and not allow_legacy_provisional:
         require(best["target_met"] is False, "provisional correction best cannot expose target_met=true")
     if "score_exact" in best and best["score_exact"] is not None:
         exact = parse_exact_score(best["score_exact"])
@@ -226,15 +338,29 @@ def _validate_pending(pending):
     if pending is None:
         return
     require(isinstance(pending, dict), "malformed pending round")
+    require(set(pending.keys()) <= ALLOWED_PENDING_KEYS, "unexpected keys in pending round")
     require(is_exact_int(pending.get("round")) and pending["round"] >= 0, "malformed pending round number")
-    require(isinstance(pending.get("pair_id"), str) and bool(pending["pair_id"]), "malformed pending pair_id")
+    require(isinstance(pending.get("pair_id"), str) and bool(re.fullmatch(r"[A-Za-z0-9_-]+", pending["pair_id"])),
+            "malformed pending pair_id")
     require(pending.get("phase") in ("editing", "prepared", "judging"), "malformed pending phase")
     if "baseline" in pending:
         require(is_exact_bool(pending["baseline"]), "malformed pending baseline flag")
+    if "purpose" in pending:
+        require(pending["purpose"] in ("ordinary", "correction-original", "correction-best"),
+                "malformed pending purpose")
+    for field in ("candidate", "candidate_hash", "guards", "rubric_hash", "score_report"):
+        if field in pending and pending[field] is not None:
+            require(isinstance(pending[field], str) and bool(pending[field]), f"malformed pending {field}")
+    if "last_refusal" in pending:
+        lr = pending["last_refusal"]
+        require(isinstance(lr, str) and bool(lr.strip()) and len(lr) <= 2000, "malformed pending last_refusal")
     if "refused_pairs" in pending:
         rp = pending["refused_pairs"]
-        require(isinstance(rp, list) and all(isinstance(p, str) and bool(p) for p in rp),
-                "malformed pending refused_pairs")
+        require(
+            isinstance(rp, list)
+            and all(isinstance(p, str) and bool(re.fullmatch(r"[A-Za-z0-9_-]+", p)) for p in rp),
+            "malformed pending refused_pairs",
+        )
 
 
 def _validate_round_row(row):
@@ -281,16 +407,32 @@ def _validate_correction(correction):
         require(is_exact_bool(correction["original_target_met"]), "malformed correction original_target_met")
 
 
-def _validate_reservation(res, max_budget_version):
+def _validate_reservation(res, max_budget_version, allow_legacy=False):
     require(isinstance(res, dict), "malformed reservation entry")
-    require(isinstance(res.get("reservation_id"), str) and bool(res["reservation_id"]), "malformed reservation_id")
-    require(isinstance(res.get("pair_id"), str) and res["pair_id"] == res["reservation_id"], "malformed reservation pair_id")
+    require(set(res.keys()) <= ALLOWED_RESERVATION_KEYS, "unexpected keys in reservation entry")
+    require(isinstance(res.get("reservation_id"), str) and bool(re.fullmatch(r"[A-Za-z0-9_-]+", res["reservation_id"])),
+            "malformed reservation_id")
+    require(isinstance(res.get("pair_id"), str) and res["pair_id"] == res["reservation_id"],
+            "malformed reservation pair_id")
     require(res.get("kind") in ("pair", "external"), "malformed reservation kind")
     require(is_exact_int(res.get("calls")), "malformed reservation calls")
+    if "legacy" in res:
+        require(allow_legacy and res["legacy"] is True, "invalid legacy marker in reservation entry")
     if res["kind"] == "pair":
         require(res["calls"] == 2, "pair reservation must consume exactly 2 calls")
+        require(isinstance(res.get("candidate_sha256"), str) and bool(res["candidate_sha256"]),
+                "pair reservation missing candidate_sha256")
+        require(isinstance(res.get("rubric_sha256"), str) and bool(res["rubric_sha256"]),
+                "pair reservation missing rubric_sha256")
+        if "prompt_sha256" in res:
+            require(isinstance(res["prompt_sha256"], str) and bool(res["prompt_sha256"]),
+                    "malformed pair reservation prompt_sha256")
     else:
         require(res["calls"] >= 1, "external reservation must consume at least 1 call")
+        require(
+            "candidate_sha256" not in res and "rubric_sha256" not in res and "prompt_sha256" not in res,
+            "external reservation cannot carry pair hash metadata",
+        )
     require(
         is_exact_int(res.get("budget_version")) and 0 <= res["budget_version"] <= max_budget_version,
         "malformed reservation budget_version",
@@ -304,21 +446,21 @@ def _best_matches_row(best, row):
     if not isinstance(best, dict):
         return False
     if (
-        best.get("round") != row.get("round")
-        or best.get("score") != row.get("score")
-        or best.get("artifact_sha256") != row.get("artifact_sha256")
-        or best.get("rubric_sha256") != row.get("rubric_sha256")
+        not _exact_equal(best.get("round"), row.get("round"))
+        or not _exact_equal(best.get("score"), row.get("score"))
+        or not _exact_equal(best.get("artifact_sha256"), row.get("artifact_sha256"))
+        or not _exact_equal(best.get("rubric_sha256"), row.get("rubric_sha256"))
     ):
         return False
-    if "blocker_count" in best and row.get("blocker_count") is not None and best["blocker_count"] != row["blocker_count"]:
+    if "blocker_count" in best and row.get("blocker_count") is not None and not _exact_equal(best["blocker_count"], row["blocker_count"]):
         return False
-    if "blocker_counts" in best and row.get("blocker_counts") is not None and best["blocker_counts"] != row["blocker_counts"]:
+    if "blocker_counts" in best and row.get("blocker_counts") is not None and not _exact_equal(best["blocker_counts"], row["blocker_counts"]):
         return False
-    if "criterion_failures" in best and "criterion_failures" in row and best["criterion_failures"] != row["criterion_failures"]:
+    if "criterion_failures" in best and "criterion_failures" in row and not _exact_equal(best["criterion_failures"], row["criterion_failures"]):
         return False
-    if "score_exact" in best and row.get("score_exact") is not None and best["score_exact"] != row["score_exact"]:
+    if "score_exact" in best and row.get("score_exact") is not None and not _exact_equal(best["score_exact"], row["score_exact"]):
         return False
-    if "strict_target_eligible" in best and "strict_target_eligible" in row and best["strict_target_eligible"] != row["strict_target_eligible"]:
+    if "strict_target_eligible" in best and "strict_target_eligible" in row and not _exact_equal(best["strict_target_eligible"], row["strict_target_eligible"]):
         return False
     return True
 
@@ -338,13 +480,13 @@ def _rounds_prefix_valid(prev, curr):
     )
     promoted_count = 0
     for old_row, new_row in zip(prev_rounds, curr_rounds):
-        if new_row == old_row:
+        if _exact_equal(new_row, old_row):
             continue
         if (
             can_promote
-            and old_row.get("round") == curr["best"].get("round")
+            and _exact_equal(old_row.get("round"), curr["best"].get("round"))
             and old_row.get("target_met") is False
-            and new_row == dict(old_row, target_met=True)
+            and _exact_equal(new_row, dict(old_row, target_met=True))
         ):
             promoted_count += 1
             continue
@@ -352,567 +494,1124 @@ def _rounds_prefix_valid(prev, curr):
     return promoted_count <= 1
 
 
+def _validate_record_shape(record, index, init_state, has_reservations, version_limits, allow_legacy_res=False):
+    """Validate one journal record's schema, exact field types, limits, and invariants."""
+    require(isinstance(record, dict), "malformed iteration sequence")
+    event = record.get("event")
+    state = record.get("state")
+    require(
+        is_exact_int(record.get("sequence"))
+        and record["sequence"] == index
+        and is_finite_number(record.get("time"))
+        and isinstance(event, str)
+        and bool(event.strip())
+        and isinstance(state, dict)
+        and is_exact_int(state.get("schema_version"))
+        and state["schema_version"] == 1,
+        "malformed iteration sequence",
+    )
+    for field in ("seats", "original_sha256", "started_at", "rubric_path"):
+        require(_exact_equal(state.get(field), init_state.get(field)), "run limits or original changed")
+    require(is_finite_number(state.get("started_at")), "run limits or original changed")
+    require(isinstance(state.get("seats"), list) and len(state["seats"]) == 2, "run limits or original changed")
+    require(isinstance(state.get("original_sha256"), str) and bool(state["original_sha256"]),
+            "run limits or original changed")
+    require(isinstance(state.get("rubric_path"), str) and bool(state["rubric_path"]),
+            "run limits or original changed")
+
+    deadline = state.get("deadline")
+    max_calls = state.get("max_calls")
+    max_rounds = state.get("max_rounds")
+    if "max_stalls" in state:
+        require(is_exact_int(state["max_stalls"]) and 0 <= state["max_stalls"] <= 20,
+                "run limits or original changed")
+    max_stalls = state.get("max_stalls", 2)
+    require(
+        is_finite_number(deadline)
+        and is_exact_int(max_calls)
+        and max_calls > 0
+        and is_exact_int(max_rounds)
+        and 1 <= max_rounds <= 50
+        and is_exact_int(max_stalls)
+        and 0 <= max_stalls <= 20,
+        "run limits or original changed",
+    )
+    require(is_exact_int(state.get("next_round")) and state["next_round"] >= 0, "malformed iteration sequence")
+    require(is_exact_int(state.get("stalls")) and state["stalls"] >= 0, "malformed iteration sequence")
+    require(isinstance(state.get("rounds"), list), "malformed iteration sequence")
+    for row in state["rounds"]:
+        _validate_round_row(row)
+    stop = state.get("stop_reason")
+    require(stop is None or (isinstance(stop, str) and bool(stop.strip())), "malformed iteration sequence")
+    if "terminal_failure" in state:
+        require(is_exact_bool(state["terminal_failure"]), "malformed iteration sequence")
+    if "extensions" in state:
+        require(isinstance(state["extensions"], list), "malformed iteration sequence")
+    if "refused_pairs" in state:
+        rp = state["refused_pairs"]
+        require(isinstance(rp, list) and all(isinstance(p, str) and bool(p) for p in rp),
+                "malformed iteration sequence")
+    _validate_pending(state.get("pending"))
+    _validate_correction(state.get("correction"))
+
+    allow_legacy_provisional = bool(
+        not has_reservations
+        and isinstance(state.get("correction"), dict)
+        and state["correction"].get("phase") == "best"
+        and not state["correction"].get("incomplete")
+    )
+    _validate_best(
+        state.get("best"),
+        correction_active=state.get("correction") is not None,
+        allow_legacy_provisional=allow_legacy_provisional,
+    )
+
+    # Enforce both directions of target_met <-> "target reached".
+    if stop == "target reached":
+        require(
+            isinstance(state.get("best"), dict)
+            and state["best"].get("target_met") is True
+            and state.get("correction") is None
+            and state["best"].get("strict_target_eligible", True) is True,
+            "target reached stop requires verified target_met best and no active correction",
+        )
+    if isinstance(state.get("best"), dict) and state["best"].get("target_met") is True:
+        if not allow_legacy_provisional:
+            require(
+                stop == "target reached"
+                and state.get("correction") is None
+                and state["best"].get("strict_target_eligible", True) is True,
+                "target_met=true requires strict target eligibility and target reached stop",
+            )
+
+    exts = state.get("extensions", [])
+    if has_reservations:
+        require(isinstance(state.get("reservations"), list), "malformed reservation ledger in journal")
+        require(is_exact_int(state.get("calls_consumed")) and state["calls_consumed"] >= 0,
+                "malformed calls_consumed in journal")
+        seen_res_ids = set()
+        for res in state["reservations"]:
+            _validate_reservation(res, len(exts), allow_legacy=allow_legacy_res)
+            require(res["reservation_id"] not in seen_res_ids, "duplicate reservation_id in journal")
+            seen_res_ids.add(res["reservation_id"])
+            require(
+                res["budget_version"] < len(version_limits)
+                and _exact_equal((res["deadline"], res["max_calls"]), version_limits[res["budget_version"]]),
+                "reservation limits mismatch authorized budget version",
+            )
+        require(state["calls_consumed"] == sum(r["calls"] for r in state["reservations"]),
+                "journal calls_consumed mismatches reservations")
+        require(state["calls_consumed"] <= max_calls, "journal calls_consumed exceeds max_calls")
+    else:
+        require("reservations" not in state and "calls_consumed" not in state,
+                "inconsistent reservation ledger in journal")
+
+
+def _validate_initialized_record(record):
+    """Validate record 0 ('initialized') and return (has_reservations, version_limits)."""
+    require(isinstance(record, dict) and record.get("event") == "initialized",
+            "unmanaged or malformed iteration ledger")
+    init_state = record.get("state")
+    require(isinstance(init_state, dict), "malformed iteration sequence")
+    has_reservations = "reservations" in init_state
+    deadline = init_state.get("deadline")
+    max_calls = init_state.get("max_calls")
+    version_limits = [(deadline, max_calls)]
+    _validate_record_shape(record, 0, init_state, has_reservations, version_limits, allow_legacy_res=False)
+    exts = init_state.get("extensions", [])
+    require(
+        init_state["rounds"] == []
+        and init_state["best"] is None
+        and init_state["pending"] is None
+        and init_state["next_round"] == 0
+        and init_state["stalls"] == 0
+        and init_state["stop_reason"] is None
+        and init_state.get("terminal_failure", False) is False
+        and init_state.get("correction") is None
+        and exts == []
+        and init_state.get("refused_pairs", []) == [],
+        "malformed initialized state",
+    )
+    if has_reservations:
+        require(init_state["reservations"] == [] and init_state["calls_consumed"] == 0,
+                "malformed initialized reservation state")
+    return has_reservations, version_limits
+
+
+def _validate_transition(prev_record, record, index, init_state, version_limits,
+                         has_reservations, migrated, prior_records=None):
+    """Validate a single (prev_record -> record) journal transition.
+
+    Returns (next_has_reservations, next_migrated, appended_limit_or_None).
+    """
+    require(isinstance(record, dict), "malformed iteration sequence")
+    event = record.get("event")
+    state = record.get("state")
+    require(isinstance(event, str) and bool(event.strip()) and isinstance(state, dict),
+            "malformed iteration sequence")
+
+    prev = prev_record["state"]
+    prev_stalls_limit = prev.get("max_stalls", 2)
+    prev_exts = prev.get("extensions", [])
+    prev_refused = prev.get("refused_pairs", [])
+    prev_tf = is_terminal_failure(prev)
+
+    next_has_reservations = True if event == "legacy-migrated" else has_reservations
+    next_migrated = True if event == "legacy-migrated" else migrated
+    prospective_limits = (
+        version_limits + [(state.get("deadline"), state.get("max_calls"))]
+        if event == "budget-extended"
+        else version_limits
+    )
+    _validate_record_shape(
+        record, index, init_state, next_has_reservations, prospective_limits, allow_legacy_res=next_migrated
+    )
+
+    deadline = state["deadline"]
+    max_calls = state["max_calls"]
+    max_rounds = state["max_rounds"]
+    max_stalls = state.get("max_stalls", 2)
+    exts = state.get("extensions", [])
+    curr_refused = state.get("refused_pairs", [])
+
+    # Terminal failure and incomplete correction flags are strictly sticky.
+    if prev.get("terminal_failure") is True:
+        require(state.get("terminal_failure") is True, "cannot clear terminal_failure")
+    prev_corr = prev.get("correction")
+    if isinstance(prev_corr, dict) and prev_corr.get("incomplete") is True:
+        require(_exact_equal(state.get("correction"), prev_corr),
+                "incomplete correction state is sticky and cannot be cleared or altered")
+
+    # Terminal states ("target reached" or terminal provider failure) are immutable.
+    if prev["stop_reason"] == "target reached" or prev_tf:
+        require(event not in ("budget-extended", "legacy-migrated"),
+                "terminal refinement state cannot be extended or migrated")
+        is_stop_ev = event == "stopped" or (not has_reservations and event not in STRUCTURED_NON_STOP_EVENTS)
+        require(is_stop_ev, "terminal refinement state only permits idempotent stop records")
+        require(
+            _exact_equal(state["stop_reason"], prev["stop_reason"])
+            and _exact_equal(deadline, prev["deadline"])
+            and _exact_equal(max_calls, prev["max_calls"])
+            and _exact_equal(max_rounds, prev["max_rounds"])
+            and _exact_equal(max_stalls, prev_stalls_limit)
+            and _exact_equal(exts, prev_exts)
+            and _exact_equal(state["rounds"], prev["rounds"])
+            and _exact_equal(state["best"], prev["best"])
+            and _exact_equal(state["pending"], prev["pending"])
+            and _exact_equal(state["next_round"], prev["next_round"])
+            and _exact_equal(state["stalls"], prev["stalls"])
+            and _exact_equal(state.get("correction"), prev.get("correction"))
+            and _exact_equal(curr_refused, prev_refused),
+            "terminal refinement state cannot be reopened or altered",
+        )
+        if has_reservations:
+            require(
+                _exact_equal(state["reservations"], prev["reservations"])
+                and _exact_equal(state["calls_consumed"], prev["calls_consumed"]),
+                "terminal refinement state cannot alter reservations",
+            )
+        return has_reservations, migrated, None
+
+    # Append-only checks across all non-terminal transitions.
+    require(_rounds_prefix_valid(prev, state), "rounds history cannot be rewritten")
+    require(
+        len(curr_refused) >= len(prev_refused)
+        and _exact_equal(curr_refused[:len(prev_refused)], prev_refused),
+        "refused_pairs history cannot be rewritten",
+    )
+    if has_reservations:
+        prev_res = prev["reservations"]
+        curr_res = state["reservations"]
+        require(
+            len(curr_res) >= len(prev_res)
+            and _exact_equal(curr_res[:len(prev_res)], prev_res),
+            "reservations history cannot be rewritten",
+        )
+        require(state["calls_consumed"] >= prev["calls_consumed"], "calls_consumed cannot decrease")
+
+    if event == "legacy-migrated":
+        require(not has_reservations and not migrated,
+                "legacy-migrated is only allowed once on an unmigrated legacy ledger")
+        require("reservations" not in prev and "calls_consumed" not in prev,
+                "legacy-migrated requires unmigrated prior state")
+        require(
+            _exact_equal(deadline, prev["deadline"])
+            and _exact_equal(max_calls, prev["max_calls"])
+            and _exact_equal(max_rounds, prev["max_rounds"])
+            and _exact_equal(max_stalls, prev_stalls_limit)
+            and _exact_equal(exts, prev_exts)
+            and _exact_equal(state["rounds"], prev["rounds"])
+            and _exact_equal(state["next_round"], prev["next_round"])
+            and _exact_equal(state["stalls"], prev["stalls"])
+            and _exact_equal(state["pending"], prev["pending"])
+            and _exact_equal(state["stop_reason"], prev["stop_reason"])
+            and _exact_equal(curr_refused, prev_refused)
+            and _exact_equal(state.get("terminal_failure", False), prev_tf),
+            "legacy-migrated cannot alter historical run evidence, limits, or state",
+        )
+        legacy_provisional = bool(
+            isinstance(prev.get("correction"), dict)
+            and prev["correction"].get("phase") == "best"
+            and not prev["correction"].get("incomplete")
+            and isinstance(prev.get("best"), dict)
+            and prev["best"].get("target_met") is True
+        )
+        if legacy_provisional:
+            expected_best = dict(prev["best"], target_met=False)
+            expected_corr = dict(prev["correction"], original_target_met=True)
+        else:
+            expected_best = prev.get("best")
+            expected_corr = prev.get("correction")
+        require(_exact_equal(state.get("best"), expected_best), "legacy-migrated altered best unexpectedly")
+        require(_exact_equal(state.get("correction"), expected_corr),
+                "legacy-migrated altered correction unexpectedly")
+
+        # Validate bound reservations against all historical journal evidence.
+        res_list = state["reservations"]
+        prev_bv = 0
+        for res in res_list:
+            require(res.get("legacy") is True, "legacy-migrated reservations must carry legacy marker")
+            require(res["budget_version"] >= prev_bv, "legacy-migrated reservation budget_version regressed")
+            prev_bv = res["budget_version"]
+        res_by_id = {r["pair_id"]: r for r in res_list}
+        max_round_spent = max((r.get("calls_consumed", 0) for r in prev["rounds"]), default=0)
+        require(state["calls_consumed"] >= max_round_spent,
+                "legacy-migrated calls_consumed is below historical round spend")
+        if prior_records is not None:
+            num_ext_events = 0
+            for prior in prior_records:
+                pe = prior["event"]
+                ps = prior["state"]
+                if pe == "pair-reserved":
+                    pp = ps["pending"]
+                    res = res_by_id.get(pp["pair_id"])
+                    require(
+                        res is not None
+                        and res["kind"] == "pair"
+                        and res["calls"] == 2
+                        and _exact_equal(res["candidate_sha256"], pp.get("candidate_hash"))
+                        and _exact_equal(res["rubric_sha256"], pp.get("rubric_hash")),
+                        "legacy-migrated missing or mismatched prior pair reservation",
+                    )
+                elif pe == "external-call-reserved":
+                    num_ext_events += 1
+            ext_count = sum(1 for r in res_list if r["kind"] == "external")
+            require(ext_count >= num_ext_events,
+                    "legacy-migrated missing prior external call reservation")
+        for row in prev["rounds"]:
+            if row.get("score") is not None or row.get("score_report") is not None:
+                res = res_by_id.get(row["pair_id"])
+                require(res is not None and res["kind"] == "pair" and res["calls"] == 2,
+                        "legacy-migrated missing scored round reservation")
+                if row.get("artifact_sha256") is not None:
+                    require(_exact_equal(res["candidate_sha256"], row["artifact_sha256"]),
+                            "legacy-migrated scored round candidate hash mismatch")
+                if row.get("rubric_sha256") is not None:
+                    require(_exact_equal(res["rubric_sha256"], row["rubric_sha256"]),
+                            "legacy-migrated scored round rubric hash mismatch")
+        for rid in prev_refused:
+            res = res_by_id.get(rid)
+            require(res is not None and res["kind"] == "pair" and res["calls"] == 2,
+                    "legacy-migrated missing refused pair reservation")
+        if isinstance(prev.get("pending"), dict) and prev["pending"].get("phase") == "judging":
+            pp = prev["pending"]
+            res = res_by_id.get(pp["pair_id"])
+            require(
+                res is not None
+                and res["kind"] == "pair"
+                and res["calls"] == 2
+                and _exact_equal(res["candidate_sha256"], pp.get("candidate_hash"))
+                and _exact_equal(res["rubric_sha256"], pp.get("rubric_hash")),
+                "legacy-migrated missing active judging reservation",
+            )
+        return True, True, None
+
+    if event == "budget-extended":
+        require(
+            prev["pending"] is None or is_refused_pending(prev),
+            "run limits or original changed",
+        )
+        require(
+            prev["stop_reason"] not in ("target reached", PROVIDER_FAILURE_REASON)
+            and not prev_tf
+            and not (prev.get("correction") and prev["correction"].get("incomplete")),
+            "run limits or original changed",
+        )
+        require(
+            not (
+                prev.get("correction") is None
+                and isinstance(prev.get("best"), dict)
+                and prev["best"].get("strict_target_eligible") is True
+            ),
+            "run limits or original changed",
+        )
+        require(
+            deadline >= prev["deadline"]
+            and max_calls >= prev["max_calls"]
+            and max_rounds >= prev["max_rounds"]
+            and stalls_limit_monotonic(prev_stalls_limit, max_stalls),
+            "run limits or original changed",
+        )
+        require(len(exts) == len(prev_exts) + 1 and _exact_equal(exts[:-1], prev_exts),
+                "malformed budget extension record")
+        new_ext = exts[-1]
+        require(isinstance(new_ext, dict), "malformed budget extension record")
+        ext_reason = new_ext.get("reason")
+        require(isinstance(ext_reason, str) and bool(ext_reason.strip()) and len(ext_reason) <= 2000,
+                "malformed budget extension reason")
+        require(is_finite_number(new_ext.get("at")) and new_ext["at"] >= init_state["started_at"],
+                "malformed budget extension timestamp")
+        ext_prev = new_ext.get("previous")
+        ext_upd = new_ext.get("updated")
+        require(isinstance(ext_prev, dict) and isinstance(ext_upd, dict),
+                "malformed budget extension limits")
+        require(
+            is_finite_number(ext_prev.get("deadline"))
+            and _exact_equal(ext_prev["deadline"], prev["deadline"])
+            and is_exact_int(ext_prev.get("max_calls"))
+            and _exact_equal(ext_prev["max_calls"], prev["max_calls"])
+            and is_exact_int(ext_prev.get("max_rounds"))
+            and _exact_equal(ext_prev["max_rounds"], prev["max_rounds"])
+            and is_exact_int(ext_prev.get("max_stalls"))
+            and _exact_equal(ext_prev["max_stalls"], prev_stalls_limit)
+            and is_exact_int(ext_prev.get("stalls"))
+            and _exact_equal(ext_prev["stalls"], prev["stalls"]),
+            "budget extension previous limits mismatch journal",
+        )
+        ext_prev_stop = ext_prev.get("stop_reason")
+        require(ext_prev_stop is None or isinstance(ext_prev_stop, str),
+                "malformed budget extension previous stop_reason")
+        expected_prev_stop = stop_reason(prev, now=new_ext["at"])
+        require(_exact_equal(ext_prev_stop, expected_prev_stop),
+                "budget extension previous stop_reason mismatch")
+        require(
+            not (prev.get("correction") and (prev["correction"].get("incomplete") or expected_prev_stop is not None)),
+            "run limits or original changed",
+        )
+        require(
+            is_finite_number(ext_upd.get("deadline"))
+            and _exact_equal(ext_upd["deadline"], deadline)
+            and new_ext["at"] < deadline
+            and is_exact_int(ext_upd.get("max_calls"))
+            and _exact_equal(ext_upd["max_calls"], max_calls)
+            and is_exact_int(ext_upd.get("max_rounds"))
+            and _exact_equal(ext_upd["max_rounds"], max_rounds)
+            and is_exact_int(ext_upd.get("max_stalls"))
+            and _exact_equal(ext_upd["max_stalls"], max_stalls),
+            "budget extension updated limits mismatch journal",
+        )
+        limits_changed = (
+            deadline != prev["deadline"]
+            or max_calls != prev["max_calls"]
+            or max_rounds != prev["max_rounds"]
+            or max_stalls != prev_stalls_limit
+        )
+        require(limits_changed or ext_prev_stop is not None,
+                "budget extension must change a limit or reopen a soft stop")
+        if prev["pending"] is None:
+            require(prev["next_round"] <= max_rounds, "budget extension lacks round capacity")
+        require(
+            _exact_equal(state["rounds"], prev["rounds"])
+            and _exact_equal(state["best"], prev["best"])
+            and _exact_equal(state["next_round"], prev["next_round"])
+            and _exact_equal(state["pending"], prev["pending"])
+            and _exact_equal(state.get("correction"), prev.get("correction"))
+            and _exact_equal(curr_refused, prev_refused)
+            and _exact_equal(state.get("terminal_failure", False), prev.get("terminal_failure", False))
+            and state["stop_reason"] is None,
+            "budget extension cannot alter run evidence or state",
+        )
+        if has_reservations:
+            require(
+                _exact_equal(state["reservations"], prev["reservations"])
+                and _exact_equal(state["calls_consumed"], prev["calls_consumed"]),
+                "budget extension cannot alter reservations",
+            )
+            require(
+                state["calls_consumed"] + required_scoring_calls(prev) <= max_calls,
+                "budget extension lacks required scoring call capacity",
+            )
+        reopening_stall = is_stall_stop(ext_prev_stop)
+        stalls_limit_changed = max_stalls != prev_stalls_limit
+        expected_stalls = 0 if (reopening_stall or stalls_limit_changed) else prev["stalls"]
+        require(_exact_equal(state["stalls"], expected_stalls), "budget extension altered stalls unexpectedly")
+        require(max_stalls == 0 or state["stalls"] < max_stalls,
+                "budget extension stalls still at or above max_stalls")
+        return has_reservations, migrated, (deadline, max_calls)
+
+    # All non-budget-extended events must preserve limits and extension history,
+    # and cannot clear or change an existing stop_reason.
+    require(
+        _exact_equal(deadline, prev["deadline"])
+        and _exact_equal(max_calls, prev["max_calls"])
+        and _exact_equal(max_rounds, prev["max_rounds"])
+        and _exact_equal(max_stalls, prev_stalls_limit)
+        and _exact_equal(exts, prev_exts),
+        "run limits or original changed",
+    )
+    if prev["stop_reason"] is not None:
+        require(_exact_equal(state["stop_reason"], prev["stop_reason"]),
+                "non-extension event cannot clear or change stop_reason")
+    if state["stop_reason"] == "target reached" and prev["stop_reason"] != "target reached":
+        require(event in ("baseline retained", "accepted", "rejected"),
+                "only verified scoring events can record target reached")
+
+    if event == "round-begun":
+        require(
+            prev["pending"] is None
+            and prev["stop_reason"] is None
+            and state["pending"] is not None
+            and _exact_equal(state["next_round"], prev["next_round"] + 1)
+            and _exact_equal(state["rounds"], prev["rounds"])
+            and _exact_equal(state["best"], prev["best"])
+            and _exact_equal(state["stalls"], prev["stalls"])
+            and state["stop_reason"] is None
+            and _exact_equal(state.get("correction"), prev.get("correction"))
+            and _exact_equal(curr_refused, prev_refused)
+            and _exact_equal(state.get("terminal_failure", False), prev.get("terminal_failure", False)),
+            "invalid round-begun transition",
+        )
+        p = state["pending"]
+        pid = p["pair_id"]
+        require(
+            p["phase"] == "editing"
+            and _exact_equal(p["round"], prev["next_round"])
+            and pid not in prev_refused
+            and not any(r["pair_id"] == pid for r in prev["rounds"])
+            and (not has_reservations or not any(r["pair_id"] == pid for r in prev["reservations"])),
+            "invalid round-begun pending state",
+        )
+        expected_pending = {"round": prev["next_round"], "pair_id": pid, "phase": "editing"}
+        if "baseline" in p or has_reservations:
+            expected_pending["baseline"] = prev["best"] is None
+        require(_exact_equal(p, expected_pending), "invalid round-begun pending fields")
+        if has_reservations:
+            require(
+                _exact_equal(state["reservations"], prev["reservations"])
+                and _exact_equal(state["calls_consumed"], prev["calls_consumed"]),
+                "round-begun cannot alter reservations",
+            )
+
+    elif event == "candidate-prepared":
+        require(
+            prev["pending"] is not None
+            and prev["pending"]["phase"] == "editing"
+            and prev["stop_reason"] is None
+            and state["pending"] is not None
+            and state["pending"]["phase"] == "prepared"
+            and _exact_equal(state["next_round"], prev["next_round"])
+            and _exact_equal(state["rounds"], prev["rounds"])
+            and _exact_equal(state["best"], prev["best"])
+            and _exact_equal(state["stalls"], prev["stalls"])
+            and state["stop_reason"] is None
+            and _exact_equal(state.get("correction"), prev.get("correction"))
+            and _exact_equal(curr_refused, prev_refused)
+            and _exact_equal(state.get("terminal_failure", False), prev.get("terminal_failure", False)),
+            "invalid candidate-prepared transition",
+        )
+        pp = prev["pending"]
+        cp = state["pending"]
+        purpose = cp.get("purpose")
+        require(
+            purpose in ("ordinary", "correction-original", "correction-best")
+            and isinstance(cp.get("candidate"), str) and bool(cp["candidate"])
+            and isinstance(cp.get("candidate_hash"), str) and bool(cp["candidate_hash"])
+            and isinstance(cp.get("guards"), str) and bool(cp["guards"])
+            and isinstance(cp.get("rubric_hash"), str) and bool(cp["rubric_hash"]),
+            "malformed candidate-prepared pending fields",
+        )
+        expected_pending = dict(
+            pp,
+            phase="prepared",
+            purpose=purpose,
+            candidate=cp["candidate"],
+            candidate_hash=cp["candidate_hash"],
+            guards=cp["guards"],
+            rubric_hash=cp["rubric_hash"],
+        )
+        if "baseline" in pp:
+            require(pp["baseline"] is (prev["best"] is None), "pending baseline mismatches run history")
+            expected_pending["baseline"] = pp["baseline"]
+        elif "baseline" in cp or has_reservations:
+            expected_pending["baseline"] = prev["best"] is None
+        require(_exact_equal(cp, expected_pending), "candidate-prepared altered unexpected pending fields")
+        if prev["best"] is None:
+            require(
+                _exact_equal(cp["candidate_hash"], init_state["original_sha256"])
+                and purpose == "ordinary",
+                "initial baseline preparation must assess the original candidate",
+            )
+        if purpose == "correction-original":
+            require(
+                prev.get("correction") is None
+                and prev["best"] is not None
+                and _exact_equal(cp["candidate_hash"], init_state["original_sha256"]),
+                "correction-original preparation requires retained best and original candidate",
+            )
+        elif purpose == "correction-best":
+            require(
+                isinstance(prev.get("correction"), dict)
+                and prev["correction"].get("phase") == "best"
+                and _exact_equal(cp["candidate_hash"], prev["correction"]["best"]["artifact_sha256"])
+                and _exact_equal(cp["rubric_hash"], prev["correction"]["rubric_hash"]),
+                "correction-best preparation must match retained best and corrected rubric",
+            )
+        else:
+            require(prev.get("correction") is None, "ordinary preparation forbidden during active correction")
+        if has_reservations:
+            require(
+                _exact_equal(state["reservations"], prev["reservations"])
+                and _exact_equal(state["calls_consumed"], prev["calls_consumed"]),
+                "candidate-prepared cannot alter reservations",
+            )
+
+    elif event == "pair-reserved":
+        require(
+            prev["pending"] is not None
+            and prev["pending"]["phase"] == "prepared"
+            and prev["stop_reason"] is None
+            and state["pending"] is not None
+            and _exact_equal(state["next_round"], prev["next_round"])
+            and _exact_equal(state["rounds"], prev["rounds"])
+            and _exact_equal(state["best"], prev["best"])
+            and _exact_equal(state["stalls"], prev["stalls"])
+            and state["stop_reason"] is None
+            and _exact_equal(curr_refused, prev_refused)
+            and _exact_equal(state.get("terminal_failure", False), prev.get("terminal_failure", False)),
+            "invalid pair-reserved transition",
+        )
+        pp = prev["pending"]
+        cp = state["pending"]
+        expected_pending = dict(pp, phase="judging")
+        if is_refused_pending(prev) and cp["pair_id"] != pp["pair_id"]:
+            new_pid = cp["pair_id"]
+            require(
+                new_pid not in prev_refused
+                and new_pid not in pp.get("refused_pairs", [])
+                and not any(r["pair_id"] == new_pid for r in prev["rounds"])
+                and (not has_reservations or not any(r["pair_id"] == new_pid for r in prev["reservations"])),
+                "invalid redispatch pair_id on pair-reserved",
+            )
+            expected_pending["pair_id"] = new_pid
+        require(_exact_equal(cp, expected_pending), "pair-reserved altered unexpected pending fields")
+        if pp.get("purpose") == "correction-original":
+            require(
+                prev.get("correction") is None
+                and prev.get("best") is not None
+                and _exact_equal(
+                    state.get("correction"),
+                    {
+                        "phase": "original",
+                        "best": prev["best"],
+                        "rubric_hash": pp["rubric_hash"],
+                    },
+                ),
+                "invalid correction initialization on pair-reserved",
+            )
+        else:
+            require(_exact_equal(state.get("correction"), prev.get("correction")),
+                    "pair-reserved cannot initialize or alter correction on non-correction pair")
+        if has_reservations:
+            require(len(state["reservations"]) == len(prev["reservations"]) + 1,
+                    "pair-reserved must append one reservation")
+            added = state["reservations"][-1]
+            allow_legacy_recovery = prev_record.get("event") == "legacy-migrated"
+            require(
+                added["kind"] == "pair"
+                and added["calls"] == 2
+                and ("legacy" not in added or (allow_legacy_recovery and added["legacy"] is True))
+                and _exact_equal(added["pair_id"], cp["pair_id"])
+                and _exact_equal(added["reservation_id"], cp["pair_id"])
+                and _exact_equal(added["candidate_sha256"], cp["candidate_hash"])
+                and _exact_equal(added["rubric_sha256"], cp["rubric_hash"])
+                and _exact_equal(added["budget_version"], len(exts))
+                and _exact_equal(added["deadline"], deadline)
+                and _exact_equal(added["max_calls"], max_calls),
+                "invalid pair reservation record in journal",
+            )
+            needed = required_scoring_calls(prev, correcting_original=(pp.get("purpose") == "correction-original"))
+            require(prev["calls_consumed"] + needed <= max_calls,
+                    "pair-reserved exceeds available scoring call capacity")
+
+    elif event == "external-call-reserved":
+        require(
+            prev["stop_reason"] is None
+            and _exact_equal(state["pending"], prev["pending"])
+            and _exact_equal(state["next_round"], prev["next_round"])
+            and _exact_equal(state["rounds"], prev["rounds"])
+            and _exact_equal(state["best"], prev["best"])
+            and _exact_equal(state["stalls"], prev["stalls"])
+            and state["stop_reason"] is None
+            and _exact_equal(state.get("correction"), prev.get("correction"))
+            and _exact_equal(curr_refused, prev_refused)
+            and _exact_equal(state.get("terminal_failure", False), prev.get("terminal_failure", False)),
+            "invalid external-call-reserved transition",
+        )
+        if has_reservations:
+            require(len(state["reservations"]) == len(prev["reservations"]) + 1,
+                    "external-call-reserved must append one reservation")
+            added = state["reservations"][-1]
+            allow_legacy_recovery = prev_record.get("event") == "legacy-migrated"
+            require(
+                added["kind"] == "external"
+                and added["calls"] >= 1
+                and ("legacy" not in added or (allow_legacy_recovery and added["legacy"] is True))
+                and added["pair_id"] not in prev_refused
+                and not any(r["pair_id"] == added["pair_id"] for r in prev["rounds"])
+                and not (prev["pending"] and prev["pending"]["pair_id"] == added["pair_id"])
+                and _exact_equal(added["budget_version"], len(exts))
+                and _exact_equal(added["deadline"], deadline)
+                and _exact_equal(added["max_calls"], max_calls),
+                "invalid external reservation record in journal",
+            )
+            require(
+                prev["calls_consumed"] + added["calls"] + required_scoring_calls(prev) <= max_calls,
+                "external-call-reserved spends reserved scoring capacity",
+            )
+
+    elif event == "pair refused before launch":
+        require(
+            prev["pending"] is not None
+            and prev["pending"]["phase"] == "judging"
+            and prev["stop_reason"] is None
+            and state["pending"] is not None
+            and _exact_equal(curr_refused, prev_refused + [prev["pending"]["pair_id"]])
+            and _exact_equal(state["next_round"], prev["next_round"])
+            and _exact_equal(state["rounds"], prev["rounds"])
+            and _exact_equal(state["best"], prev["best"])
+            and _exact_equal(state["stalls"], prev["stalls"])
+            and state["stop_reason"] is None
+            and _exact_equal(state.get("correction"), prev.get("correction"))
+            and _exact_equal(state.get("terminal_failure", False), prev.get("terminal_failure", False)),
+            "invalid pair-refused transition",
+        )
+        last_refusal = state["pending"].get("last_refusal")
+        require(isinstance(last_refusal, str) and bool(last_refusal.strip()) and len(last_refusal) <= 2000,
+                "malformed last_refusal on pair-refused")
+        expected_pending = dict(
+            prev["pending"],
+            phase="prepared",
+            refused_pairs=prev["pending"].get("refused_pairs", []) + [prev["pending"]["pair_id"]],
+            last_refusal=last_refusal,
+        )
+        require(_exact_equal(state["pending"], expected_pending), "pair-refused altered unexpected pending fields")
+        if has_reservations:
+            require(
+                _exact_equal(state["reservations"], prev["reservations"])
+                and _exact_equal(state["calls_consumed"], prev["calls_consumed"]),
+                "pair-refused cannot alter reservations",
+            )
+
+    elif event in ("guard failure", "unchanged candidate"):
+        require(
+            prev["pending"] is not None
+            and prev["pending"]["phase"] == "editing"
+            and prev["stop_reason"] is None
+            and prev.get("correction") is None
+            and prev["best"] is not None
+            and state["pending"] is None
+            and state.get("correction") is None
+            and _exact_equal(state["next_round"], prev["next_round"])
+            and len(state["rounds"]) == len(prev["rounds"]) + 1
+            and _exact_equal(state["best"], prev["best"])
+            and _exact_equal(state["stalls"], prev["stalls"] + 1)
+            and _exact_equal(curr_refused, prev_refused)
+            and _exact_equal(state.get("terminal_failure", False), prev.get("terminal_failure", False)),
+            f"invalid {event} transition",
+        )
+        new_row = state["rounds"][-1]
+        require(
+            new_row["decision"] == event
+            and _exact_equal(new_row["round"], prev["pending"]["round"])
+            and _exact_equal(new_row["pair_id"], prev["pending"]["pair_id"])
+            and new_row["accepted"] is False
+            and new_row["score"] is None
+            and new_row["target_met"] is False,
+            f"malformed {event} round row",
+        )
+        if has_reservations:
+            require(
+                _exact_equal(state["reservations"], prev["reservations"])
+                and _exact_equal(state["calls_consumed"], prev["calls_consumed"]),
+                f"{event} cannot alter reservations",
+            )
+
+    elif event in ("baseline retained", "accepted", "rejected"):
+        require(
+            prev["pending"] is not None
+            and prev["pending"]["phase"] == "judging"
+            and state["pending"] is None
+            and _exact_equal(state["next_round"], prev["next_round"])
+            and len(state["rounds"]) == len(prev["rounds"]) + 1
+            and _exact_equal(curr_refused, prev_refused)
+            and _exact_equal(state.get("terminal_failure", False), prev.get("terminal_failure", False)),
+            f"invalid {event} transition",
+        )
+        pp = prev["pending"]
+        new_row = state["rounds"][-1]
+        require(
+            new_row["decision"] == event
+            and _exact_equal(new_row["round"], pp["round"])
+            and _exact_equal(new_row["pair_id"], pp["pair_id"])
+            and new_row["accepted"] is (event == "accepted")
+            and new_row["score"] is not None,
+            f"malformed {event} round row",
+        )
+        if state.get("correction") is not None:
+            require(new_row["target_met"] is False, "provisional correction round cannot expose target_met=true")
+
+        is_initial_baseline = prev["best"] is None
+        is_corr_orig = isinstance(prev_corr, dict) and prev_corr.get("phase") == "original"
+        is_corr_best = isinstance(prev_corr, dict) and prev_corr.get("phase") == "best"
+        if event == "baseline retained":
+            require(is_initial_baseline or is_corr_orig,
+                    "baseline retained requires missing best or correction-original")
+            require(_exact_equal(pp.get("candidate_hash"), init_state["original_sha256"]),
+                    "baseline retained must assess the original candidate")
+            if is_corr_orig:
+                require(pp.get("purpose") == "correction-original",
+                        "correction-original baseline must have correction-original purpose")
+        else:
+            require(not is_initial_baseline and not is_corr_orig,
+                    "initial baseline or correction-original must record baseline retained")
+
+        # Validate exact correction state transitions.
+        rolled_back = False
+        curr_corr = state.get("correction")
+        if prev_corr is None:
+            require(curr_corr is None, f"{event} cannot invent correction state")
+        elif is_corr_orig:
+            rollback_orig = dict(prev_corr, incomplete=True)
+            rollback_best_legacy = dict(prev_corr, phase="best", incomplete=True)
+            if (
+                state["stop_reason"] is not None
+                and isinstance(curr_corr, dict)
+                and curr_corr.get("incomplete") is True
+                and (
+                    _exact_equal(curr_corr, rollback_orig)
+                    or (not has_reservations and _exact_equal(curr_corr, rollback_best_legacy))
+                )
+            ):
+                require(_exact_equal(state["best"], dict(prev_corr["best"], target_met=False)),
+                        "correction-original rollback must restore previous best")
+                rolled_back = True
+            elif prev_corr["best"]["artifact_sha256"] == init_state["original_sha256"]:
+                require(curr_corr is None, "same-bytes rubric correction must clear correction")
+            else:
+                expected_corr = dict(prev_corr, phase="best")
+                if has_reservations or (isinstance(curr_corr, dict) and "original_target_met" in curr_corr):
+                    otm = curr_corr.get("original_target_met") if isinstance(curr_corr, dict) else None
+                    require(is_exact_bool(otm), "correction original->best requires boolean original_target_met")
+                    if "strict_target_eligible" in new_row and new_row["strict_target_eligible"] is False:
+                        require(otm is False, "original_target_met cannot be true without strict target eligibility")
+                    expected_corr["original_target_met"] = otm
+                require(_exact_equal(curr_corr, expected_corr),
+                        "invalid correction original->best transition")
+        elif is_corr_best:
+            require(pp.get("purpose") == "correction-best",
+                    "correction phase best requires correction-best pending purpose")
+            if (
+                state["stop_reason"] is not None
+                and isinstance(curr_corr, dict)
+                and curr_corr.get("incomplete") is True
+            ):
+                require(
+                    _exact_equal(curr_corr, dict(prev_corr, incomplete=True))
+                    and _exact_equal(state["best"], dict(prev_corr["best"], target_met=False)),
+                    "invalid correction-best rollback",
+                )
+                rolled_back = True
+            else:
+                require(curr_corr is None, "completed correction-best must clear correction")
+
+        if event == "baseline retained":
+            require(_exact_equal(state["stalls"], prev["stalls"]), "baseline retained cannot alter stalls")
+        elif event == "accepted":
+            expected_stalls = prev["stalls"] if is_corr_best else 0
+            require(_exact_equal(state["stalls"], expected_stalls), "accepted transition altered stalls unexpectedly")
+        else:
+            expected_stalls = prev["stalls"] if is_corr_best else prev["stalls"] + 1
+            require(_exact_equal(state["stalls"], expected_stalls), "rejected transition altered stalls unexpectedly")
+
+        if event in ("baseline retained", "accepted"):
+            require(_best_matches_row(state["best"], new_row) or rolled_back,
+                    f"best state mismatch on {event}")
+            if (
+                not rolled_back
+                and state.get("correction") is None
+                and isinstance(state.get("best"), dict)
+                and state["best"].get("target_met") is True
+            ):
+                require(new_row["target_met"] is True,
+                        f"{event} cannot set best.target_met=true while round target_met is false")
+        else:
+            promoted_new = bool(
+                is_corr_best
+                and curr_corr is None
+                and state["stop_reason"] == "target reached"
+                and prev_corr.get("original_target_met") is True
+                and prev["best"] is not None
+                and _exact_equal(state["best"], dict(prev["best"], target_met=True))
+            )
+            promoted_legacy = bool(
+                not has_reservations
+                and is_corr_best
+                and curr_corr is None
+                and state["stop_reason"] == "target reached"
+                and isinstance(prev.get("best"), dict)
+                and prev["best"].get("target_met") is True
+                and _exact_equal(state["best"], prev["best"])
+            )
+            require(_exact_equal(state["best"], prev["best"]) or rolled_back or promoted_new or promoted_legacy,
+                    "rejected event cannot alter retained best")
+        if has_reservations:
+            require(
+                _exact_equal(state["reservations"], prev["reservations"])
+                and _exact_equal(state["calls_consumed"], prev["calls_consumed"]),
+                f"{event} cannot alter reservations",
+            )
+
+    elif event == "stopped" or (not has_reservations and event not in STRUCTURED_NON_STOP_EVENTS):
+        require(state["stop_reason"] is not None, f"unrecognized non-stop event: {event}")
+        require(state["stop_reason"] != "target reached",
+                "stop event cannot transition run to target reached")
+        if state["stop_reason"] == PROVIDER_FAILURE_REASON and has_reservations:
+            require(state.get("terminal_failure") is True,
+                    "provider failure stop must record terminal_failure=true")
+        require(
+            _exact_equal(state["next_round"], prev["next_round"])
+            and _exact_equal(curr_refused, prev_refused),
+            "invalid stop transition",
+        )
+        if prev["pending"] is not None and state["pending"] is None:
+            require(len(state["rounds"]) == len(prev["rounds"]) + 1, "invalid stop close transition")
+            new_row = state["rounds"][-1]
+            require(
+                _exact_equal(new_row["decision"], state["stop_reason"])
+                and _exact_equal(new_row["round"], prev["pending"]["round"])
+                and _exact_equal(new_row["pair_id"], prev["pending"]["pair_id"])
+                and new_row["accepted"] is False
+                and new_row["score"] is None
+                and new_row["target_met"] is False,
+                "malformed stop close round row",
+            )
+            is_corr_best = prev["pending"].get("purpose") == "correction-best"
+            is_base_pending = prev["best"] is None or prev["pending"].get("round") == 0
+            expected_stalls = prev["stalls"] if (is_corr_best or is_base_pending) else prev["stalls"] + 1
+            require(_exact_equal(state["stalls"], expected_stalls), "stop close altered stalls unexpectedly")
+        else:
+            require(
+                _exact_equal(state["pending"], prev["pending"])
+                and _exact_equal(state["rounds"], prev["rounds"])
+                and _exact_equal(state["stalls"], prev["stalls"]),
+                "invalid stop transition",
+            )
+        if prev_corr is not None:
+            expected_correction = dict(prev_corr, incomplete=True)
+            expected_best = dict(prev_corr["best"], target_met=False)
+        else:
+            expected_correction = None
+            expected_best = prev.get("best")
+        require(_exact_equal(state.get("correction"), expected_correction), "stop event cannot alter correction")
+        require(_exact_equal(state.get("best"), expected_best), "stop event cannot alter retained best")
+        if has_reservations:
+            require(
+                _exact_equal(state["reservations"], prev["reservations"])
+                and _exact_equal(state["calls_consumed"], prev["calls_consumed"]),
+                "stop event cannot alter reservations",
+            )
+    else:
+        raise ValueError(f"unrecognized journal event: {event}")
+
+    return next_has_reservations, next_migrated, None
+
+
 def _journal_records(run):
     """Validate iteration ledger invariants and return records plus per-version limits."""
     path = run / "iterations.jsonl"
     require(path.is_file(), "initialize a managed refinement run before dispatch; legacy evidence stays unchanged")
-    raw_lines = path.read_text().splitlines()
-    require(bool(raw_lines) and all(bool(line.strip()) for line in raw_lines), "unmanaged or malformed iteration ledger")
-    records = [parse_json(line) for line in raw_lines]
-    require(isinstance(records[0], dict) and records[0].get("event") == "initialized",
-            "unmanaged or malformed iteration ledger")
-    init_state = records[0].get("state")
-    require(isinstance(init_state, dict), "malformed iteration sequence")
-    has_reservations = "reservations" in init_state
-    version_limits = []
-
-    for index, record in enumerate(records):
-        require(isinstance(record, dict), "malformed iteration sequence")
-        event = record.get("event")
-        state = record.get("state")
-        require(
-            is_exact_int(record.get("sequence"))
-            and record["sequence"] == index
-            and is_finite_number(record.get("time"))
-            and isinstance(event, str)
-            and bool(event.strip())
-            and isinstance(state, dict)
-            and is_exact_int(state.get("schema_version"))
-            and state["schema_version"] == 1,
-            "malformed iteration sequence",
+    records = read_jsonl(path, "unmanaged or malformed iteration ledger")
+    require(bool(records), "unmanaged or malformed iteration ledger")
+    has_reservations, version_limits = _validate_initialized_record(records[0])
+    init_state = records[0]["state"]
+    migrated = False
+    for index in range(1, len(records)):
+        has_reservations, migrated, appended = _validate_transition(
+            records[index - 1],
+            records[index],
+            index,
+            init_state,
+            version_limits,
+            has_reservations,
+            migrated,
+            prior_records=records[:index],
         )
-        for field in ("seats", "original_sha256", "started_at", "rubric_path"):
-            require(state.get(field) == init_state.get(field), "run limits or original changed")
-        require(is_finite_number(state.get("started_at")), "run limits or original changed")
-        require(isinstance(state.get("seats"), list) and len(state["seats"]) == 2, "run limits or original changed")
-        require(isinstance(state.get("original_sha256"), str) and bool(state["original_sha256"]),
-                "run limits or original changed")
-        require(isinstance(state.get("rubric_path"), str) and bool(state["rubric_path"]),
-                "run limits or original changed")
-
-        deadline = state.get("deadline")
-        max_calls = state.get("max_calls")
-        max_rounds = state.get("max_rounds")
-        if "max_stalls" in state:
-            require(is_exact_int(state["max_stalls"]) and 0 <= state["max_stalls"] <= 20,
-                    "run limits or original changed")
-        max_stalls = state.get("max_stalls", 2)
-        require(
-            is_finite_number(deadline)
-            and is_exact_int(max_calls)
-            and max_calls > 0
-            and is_exact_int(max_rounds)
-            and 1 <= max_rounds <= 50
-            and is_exact_int(max_stalls)
-            and 0 <= max_stalls <= 20,
-            "run limits or original changed",
-        )
-        require(is_exact_int(state.get("next_round")) and state["next_round"] >= 0, "malformed iteration sequence")
-        require(is_exact_int(state.get("stalls")) and state["stalls"] >= 0, "malformed iteration sequence")
-        require(isinstance(state.get("rounds"), list), "malformed iteration sequence")
-        for row in state["rounds"]:
-            _validate_round_row(row)
-        stop = state.get("stop_reason")
-        require(stop is None or (isinstance(stop, str) and bool(stop.strip())), "malformed iteration sequence")
-        if "terminal_failure" in state:
-            require(is_exact_bool(state["terminal_failure"]), "malformed iteration sequence")
-        if "extensions" in state:
-            require(isinstance(state["extensions"], list), "malformed iteration sequence")
-        if "refused_pairs" in state:
-            rp = state["refused_pairs"]
-            require(isinstance(rp, list) and all(isinstance(p, str) and bool(p) for p in rp),
-                    "malformed iteration sequence")
-        _validate_pending(state.get("pending"))
-        _validate_correction(state.get("correction"))
-        _validate_best(state.get("best"), correction_active=state.get("correction") is not None)
-
-        exts = state.get("extensions", [])
-        if has_reservations:
-            require(isinstance(state.get("reservations"), list), "malformed reservation ledger in journal")
-            require(is_exact_int(state.get("calls_consumed")) and state["calls_consumed"] >= 0,
-                    "malformed calls_consumed in journal")
-            seen_res_ids = set()
-            for res in state["reservations"]:
-                _validate_reservation(res, len(exts))
-                require(res["reservation_id"] not in seen_res_ids, "duplicate reservation_id in journal")
-                seen_res_ids.add(res["reservation_id"])
-            require(state["calls_consumed"] == sum(r["calls"] for r in state["reservations"]),
-                    "journal calls_consumed mismatches reservations")
-            require(state["calls_consumed"] <= max_calls, "journal calls_consumed exceeds max_calls")
-        else:
-            require("reservations" not in state, "inconsistent reservation ledger in journal")
-
-        if index == 0:
-            require(
-                state["rounds"] == []
-                and state["best"] is None
-                and state["pending"] is None
-                and state["next_round"] == 0
-                and state["stalls"] == 0
-                and state["stop_reason"] is None
-                and state.get("terminal_failure", False) is False
-                and state.get("correction") is None
-                and exts == []
-                and state.get("refused_pairs", []) == [],
-                "malformed initialized state",
-            )
-            if has_reservations:
-                require(state["reservations"] == [] and state["calls_consumed"] == 0,
-                        "malformed initialized reservation state")
-            version_limits.append((deadline, max_calls))
-            continue
-
-        prev = records[index - 1]["state"]
-        prev_stalls_limit = prev.get("max_stalls", 2)
-        prev_exts = prev.get("extensions", [])
-        prev_refused = prev.get("refused_pairs", [])
-        curr_refused = state.get("refused_pairs", [])
-        prev_tf = is_terminal_failure(prev)
-
-        # Terminal failure is strictly monotonic and sticky.
-        if prev.get("terminal_failure") is True:
-            require(state.get("terminal_failure") is True, "cannot clear terminal_failure")
-        if prev["stop_reason"] == "target reached" or prev_tf:
-            require(event != "budget-extended", "run limits or original changed")
-            require(
-                state["stop_reason"] == prev["stop_reason"]
-                and deadline == prev["deadline"]
-                and max_calls == prev["max_calls"]
-                and max_rounds == prev["max_rounds"]
-                and max_stalls == prev_stalls_limit
-                and exts == prev_exts
-                and state["rounds"] == prev["rounds"]
-                and state["best"] == prev["best"]
-                and state["pending"] == prev["pending"]
-                and state["next_round"] == prev["next_round"]
-                and state["stalls"] == prev["stalls"]
-                and state.get("correction") == prev.get("correction")
-                and curr_refused == prev_refused,
-                "terminal refinement state cannot be reopened or altered",
-            )
-            if has_reservations:
-                require(
-                    state["reservations"] == prev["reservations"]
-                    and state["calls_consumed"] == prev["calls_consumed"],
-                    "terminal refinement state cannot alter reservations",
-                )
-            continue
-
-        # Append-only checks across all transitions.
-        require(_rounds_prefix_valid(prev, state), "rounds history cannot be rewritten")
-        require(curr_refused[:len(prev_refused)] == prev_refused, "refused_pairs history cannot be rewritten")
-        if has_reservations:
-            prev_res = prev["reservations"]
-            curr_res = state["reservations"]
-            require(curr_res[:len(prev_res)] == prev_res, "reservations history cannot be rewritten")
-            require(state["calls_consumed"] >= prev["calls_consumed"], "calls_consumed cannot decrease")
-
-        if event == "budget-extended":
-            require(
-                prev["pending"] is None or is_refused_pending(prev),
-                "run limits or original changed",
-            )
-            require(
-                prev["stop_reason"] not in ("target reached", PROVIDER_FAILURE_REASON)
-                and not prev_tf
-                and not (prev.get("correction") and prev["correction"].get("incomplete")),
-                "run limits or original changed",
-            )
-            require(
-                not (
-                    prev.get("correction") is None
-                    and isinstance(prev.get("best"), dict)
-                    and prev["best"].get("strict_target_eligible") is True
-                ),
-                "run limits or original changed",
-            )
-            require(
-                deadline >= prev["deadline"]
-                and max_calls >= prev["max_calls"]
-                and max_rounds >= prev["max_rounds"]
-                and stalls_limit_monotonic(prev_stalls_limit, max_stalls),
-                "run limits or original changed",
-            )
-            require(len(exts) == len(prev_exts) + 1 and exts[:-1] == prev_exts,
-                    "malformed budget extension record")
-            new_ext = exts[-1]
-            require(isinstance(new_ext, dict), "malformed budget extension record")
-            ext_reason = new_ext.get("reason")
-            require(isinstance(ext_reason, str) and bool(ext_reason.strip()) and len(ext_reason) <= 2000,
-                    "malformed budget extension reason")
-            require(is_finite_number(new_ext.get("at")) and new_ext["at"] >= init_state["started_at"],
-                    "malformed budget extension timestamp")
-            ext_prev = new_ext.get("previous")
-            ext_upd = new_ext.get("updated")
-            require(isinstance(ext_prev, dict) and isinstance(ext_upd, dict),
-                    "malformed budget extension limits")
-            require(
-                is_finite_number(ext_prev.get("deadline"))
-                and ext_prev["deadline"] == prev["deadline"]
-                and is_exact_int(ext_prev.get("max_calls"))
-                and ext_prev["max_calls"] == prev["max_calls"]
-                and is_exact_int(ext_prev.get("max_rounds"))
-                and ext_prev["max_rounds"] == prev["max_rounds"]
-                and is_exact_int(ext_prev.get("max_stalls"))
-                and ext_prev["max_stalls"] == prev_stalls_limit
-                and is_exact_int(ext_prev.get("stalls"))
-                and ext_prev["stalls"] == prev["stalls"],
-                "budget extension previous limits mismatch journal",
-            )
-            ext_prev_stop = ext_prev.get("stop_reason")
-            require(ext_prev_stop is None or isinstance(ext_prev_stop, str),
-                    "malformed budget extension previous stop_reason")
-            expected_prev_stop = stop_reason(prev, now=new_ext["at"])
-            require(ext_prev_stop == expected_prev_stop,
-                    "budget extension previous stop_reason mismatch")
-            require(
-                not (prev.get("correction") and (prev["correction"].get("incomplete") or expected_prev_stop is not None)),
-                "run limits or original changed",
-            )
-            require(
-                is_finite_number(ext_upd.get("deadline"))
-                and ext_upd["deadline"] == deadline
-                and new_ext["at"] < deadline
-                and is_exact_int(ext_upd.get("max_calls"))
-                and ext_upd["max_calls"] == max_calls
-                and is_exact_int(ext_upd.get("max_rounds"))
-                and ext_upd["max_rounds"] == max_rounds
-                and is_exact_int(ext_upd.get("max_stalls"))
-                and ext_upd["max_stalls"] == max_stalls,
-                "budget extension updated limits mismatch journal",
-            )
-            limits_changed = (
-                deadline != prev["deadline"]
-                or max_calls != prev["max_calls"]
-                or max_rounds != prev["max_rounds"]
-                or max_stalls != prev_stalls_limit
-            )
-            require(limits_changed or ext_prev_stop is not None,
-                    "budget extension must change a limit or reopen a soft stop")
-            if prev["pending"] is None:
-                require(prev["next_round"] <= max_rounds, "budget extension lacks round capacity")
-            require(
-                state["rounds"] == prev["rounds"]
-                and state["best"] == prev["best"]
-                and state["next_round"] == prev["next_round"]
-                and state["pending"] == prev["pending"]
-                and state.get("correction") == prev.get("correction")
-                and curr_refused == prev_refused
-                and state.get("terminal_failure", False) == prev.get("terminal_failure", False)
-                and state["stop_reason"] is None,
-                "budget extension cannot alter run evidence or state",
-            )
-            if has_reservations:
-                require(
-                    state["reservations"] == prev["reservations"]
-                    and state["calls_consumed"] == prev["calls_consumed"],
-                    "budget extension cannot alter reservations",
-                )
-                require(
-                    state["calls_consumed"] + required_scoring_calls(prev) <= max_calls,
-                    "budget extension lacks required scoring call capacity",
-                )
-            reopening_stall = is_stall_stop(ext_prev_stop)
-            stalls_limit_changed = max_stalls != prev_stalls_limit
-            expected_stalls = 0 if (reopening_stall or stalls_limit_changed) else prev["stalls"]
-            require(state["stalls"] == expected_stalls, "budget extension altered stalls unexpectedly")
-            require(max_stalls == 0 or state["stalls"] < max_stalls,
-                    "budget extension stalls still at or above max_stalls")
-            version_limits.append((deadline, max_calls))
-            continue
-
-        # All non-budget-extended events must preserve limits and extension history,
-        # and cannot clear an existing stop_reason.
-        require(
-            deadline == prev["deadline"]
-            and max_calls == prev["max_calls"]
-            and max_rounds == prev["max_rounds"]
-            and max_stalls == prev_stalls_limit
-            and exts == prev_exts,
-            "run limits or original changed",
-        )
-        if prev["stop_reason"] is not None:
-            require(state["stop_reason"] == prev["stop_reason"],
-                    "non-extension event cannot clear or change stop_reason")
-
-        if event == "round-begun":
-            require(
-                prev["pending"] is None
-                and prev["stop_reason"] is None
-                and state["pending"] is not None
-                and state["pending"]["phase"] == "editing"
-                and state["pending"]["round"] == prev["next_round"]
-                and state["next_round"] == prev["next_round"] + 1
-                and state["rounds"] == prev["rounds"]
-                and state["best"] == prev["best"]
-                and state["stalls"] == prev["stalls"]
-                and state["stop_reason"] is None
-                and state.get("correction") == prev.get("correction")
-                and curr_refused == prev_refused
-                and state.get("terminal_failure", False) == prev.get("terminal_failure", False),
-                "invalid round-begun transition",
-            )
-            if has_reservations:
-                require(state["reservations"] == prev["reservations"], "round-begun cannot alter reservations")
-
-        elif event == "candidate-prepared":
-            require(
-                prev["pending"] is not None
-                and prev["pending"]["phase"] == "editing"
-                and prev["stop_reason"] is None
-                and state["pending"] is not None
-                and state["pending"]["phase"] == "prepared"
-                and state["pending"]["round"] == prev["pending"]["round"]
-                and state["pending"]["pair_id"] == prev["pending"]["pair_id"]
-                and state["next_round"] == prev["next_round"]
-                and state["rounds"] == prev["rounds"]
-                and state["best"] == prev["best"]
-                and state["stalls"] == prev["stalls"]
-                and state["stop_reason"] is None
-                and state.get("correction") == prev.get("correction")
-                and curr_refused == prev_refused
-                and state.get("terminal_failure", False) == prev.get("terminal_failure", False),
-                "invalid candidate-prepared transition",
-            )
-            if has_reservations:
-                require(state["reservations"] == prev["reservations"], "candidate-prepared cannot alter reservations")
-
-        elif event == "pair-reserved":
-            require(
-                prev["pending"] is not None
-                and prev["pending"]["phase"] == "prepared"
-                and prev["stop_reason"] is None
-                and state["pending"] is not None
-                and state["pending"]["phase"] == "judging"
-                and state["pending"]["round"] == prev["pending"]["round"]
-                and state["next_round"] == prev["next_round"]
-                and state["rounds"] == prev["rounds"]
-                and state["best"] == prev["best"]
-                and state["stalls"] == prev["stalls"]
-                and state["stop_reason"] is None
-                and curr_refused == prev_refused
-                and state.get("terminal_failure", False) == prev.get("terminal_failure", False),
-                "invalid pair-reserved transition",
-            )
-            if state.get("correction") != prev.get("correction"):
-                require(
-                    prev.get("correction") is None
-                    and isinstance(state.get("correction"), dict)
-                    and state["correction"].get("phase") == "original"
-                    and state["correction"].get("best") == prev["best"],
-                    "invalid correction initialization on pair-reserved",
-                )
-            if has_reservations:
-                require(len(state["reservations"]) == len(prev["reservations"]) + 1,
-                        "pair-reserved must append one reservation")
-                added = state["reservations"][-1]
-                require(
-                    added["kind"] == "pair"
-                    and added["calls"] == 2
-                    and added["pair_id"] == state["pending"]["pair_id"]
-                    and added["budget_version"] == len(exts)
-                    and added["deadline"] == deadline
-                    and added["max_calls"] == max_calls,
-                    "invalid pair reservation record in journal",
-                )
-
-        elif event == "external-call-reserved":
-            require(
-                prev["stop_reason"] is None
-                and state["pending"] == prev["pending"]
-                and state["next_round"] == prev["next_round"]
-                and state["rounds"] == prev["rounds"]
-                and state["best"] == prev["best"]
-                and state["stalls"] == prev["stalls"]
-                and state["stop_reason"] is None
-                and state.get("correction") == prev.get("correction")
-                and curr_refused == prev_refused
-                and state.get("terminal_failure", False) == prev.get("terminal_failure", False),
-                "invalid external-call-reserved transition",
-            )
-            if has_reservations:
-                require(len(state["reservations"]) == len(prev["reservations"]) + 1,
-                        "external-call-reserved must append one reservation")
-                added = state["reservations"][-1]
-                require(
-                    added["kind"] == "external"
-                    and added["calls"] >= 1
-                    and added["budget_version"] == len(exts)
-                    and added["deadline"] == deadline
-                    and added["max_calls"] == max_calls,
-                    "invalid external reservation record in journal",
-                )
-
-        elif event == "pair refused before launch":
-            require(
-                prev["pending"] is not None
-                and prev["pending"]["phase"] == "judging"
-                and prev["stop_reason"] is None
-                and state["pending"] is not None
-                and state["pending"]["phase"] == "prepared"
-                and state["pending"]["round"] == prev["pending"]["round"]
-                and state["pending"]["pair_id"] == prev["pending"]["pair_id"]
-                and curr_refused == prev_refused + [prev["pending"]["pair_id"]]
-                and state["next_round"] == prev["next_round"]
-                and state["rounds"] == prev["rounds"]
-                and state["best"] == prev["best"]
-                and state["stalls"] == prev["stalls"]
-                and state["stop_reason"] is None
-                and state.get("correction") == prev.get("correction")
-                and state.get("terminal_failure", False) == prev.get("terminal_failure", False),
-                "invalid pair-refused transition",
-            )
-            if has_reservations:
-                require(state["reservations"] == prev["reservations"], "pair-refused cannot alter reservations")
-
-        elif event in ("guard failure", "unchanged candidate"):
-            require(
-                prev["pending"] is not None
-                and prev["pending"]["phase"] == "editing"
-                and state["pending"] is None
-                and state["next_round"] == prev["next_round"]
-                and len(state["rounds"]) == len(prev["rounds"]) + 1
-                and state["best"] == prev["best"]
-                and state["stalls"] == prev["stalls"] + 1
-                and curr_refused == prev_refused
-                and state.get("terminal_failure", False) == prev.get("terminal_failure", False),
-                f"invalid {event} transition",
-            )
-            new_row = state["rounds"][-1]
-            require(
-                new_row["decision"] == event
-                and new_row["round"] == prev["pending"]["round"]
-                and new_row["pair_id"] == prev["pending"]["pair_id"]
-                and new_row["accepted"] is False
-                and new_row["score"] is None
-                and new_row["target_met"] is False,
-                f"malformed {event} round row",
-            )
-            if has_reservations:
-                require(state["reservations"] == prev["reservations"], f"{event} cannot alter reservations")
-
-        elif event in ("baseline retained", "accepted", "rejected"):
-            require(
-                prev["pending"] is not None
-                and prev["pending"]["phase"] == "judging"
-                and state["pending"] is None
-                and state["next_round"] == prev["next_round"]
-                and len(state["rounds"]) == len(prev["rounds"]) + 1
-                and curr_refused == prev_refused
-                and state.get("terminal_failure", False) == prev.get("terminal_failure", False),
-                f"invalid {event} transition",
-            )
-            new_row = state["rounds"][-1]
-            require(
-                new_row["decision"] == event
-                and new_row["round"] == prev["pending"]["round"]
-                and new_row["pair_id"] == prev["pending"]["pair_id"]
-                and new_row["accepted"] == (event == "accepted")
-                and new_row["score"] is not None,
-                f"malformed {event} round row",
-            )
-            if state.get("correction") is not None:
-                require(new_row["target_met"] is False, "provisional correction round cannot expose target_met=true")
-            if isinstance(state.get("best"), dict) and state["best"].get("target_met") is True:
-                require(
-                    state["stop_reason"] == "target reached"
-                    and state["best"].get("strict_target_eligible", True) is True,
-                    "target_met=true requires strict target eligibility and target reached stop",
-                )
-            is_corr_best = prev["pending"].get("purpose") == "correction-best"
-            is_base_pending = bool(prev["pending"].get("baseline")) or prev["pending"]["round"] == 0
-            if event == "baseline retained":
-                require(state["stalls"] == prev["stalls"], "baseline retained cannot alter stalls")
-            elif event == "accepted":
-                expected_stalls = prev["stalls"] if is_corr_best else 0
-                require(state["stalls"] == expected_stalls, "accepted transition altered stalls unexpectedly")
-            else:
-                expected_stalls = prev["stalls"] if (is_corr_best or is_base_pending) else prev["stalls"] + 1
-                require(state["stalls"] == expected_stalls, "rejected transition altered stalls unexpectedly")
-            rolled_back = (
-                prev.get("correction") is not None
-                and isinstance(state.get("correction"), dict)
-                and state["correction"].get("incomplete") is True
-                and state["best"] == dict(prev["correction"]["best"], target_met=False)
-            )
-            if event in ("baseline retained", "accepted"):
-                require(_best_matches_row(state["best"], new_row) or rolled_back,
-                        f"best state mismatch on {event}")
-            else:
-                promoted = (
-                    prev.get("correction") is not None
-                    and prev["correction"].get("phase") == "best"
-                    and state.get("correction") is None
-                    and state["stop_reason"] == "target reached"
-                    and prev["best"] is not None
-                    and state["best"] == dict(prev["best"], target_met=True)
-                )
-                require(state["best"] == prev["best"] or rolled_back or promoted,
-                        "rejected event cannot alter retained best")
-            if has_reservations:
-                require(state["reservations"] == prev["reservations"], f"{event} cannot alter reservations")
-
-        else:
-            # Stop event ("stopped" or recorded stop-reason string from stop/abort/reconcile).
-            require(state["stop_reason"] is not None, f"unrecognized non-stop event: {event}")
-            require(
-                state["next_round"] == prev["next_round"]
-                and curr_refused == prev_refused,
-                "invalid stop transition",
-            )
-            if prev["pending"] is not None and state["pending"] is None:
-                require(len(state["rounds"]) == len(prev["rounds"]) + 1, "invalid stop close transition")
-                new_row = state["rounds"][-1]
-                require(
-                    new_row["decision"] == state["stop_reason"]
-                    and new_row["round"] == prev["pending"]["round"]
-                    and new_row["pair_id"] == prev["pending"]["pair_id"]
-                    and new_row["accepted"] is False
-                    and new_row["score"] is None
-                    and new_row["target_met"] is False,
-                    "malformed stop close round row",
-                )
-                is_corr_best = prev["pending"].get("purpose") == "correction-best"
-                is_base_pending = bool(prev["pending"].get("baseline")) or prev["pending"]["round"] == 0
-                expected_stalls = prev["stalls"] if (is_corr_best or is_base_pending) else prev["stalls"] + 1
-                require(state["stalls"] == expected_stalls, "stop close altered stalls unexpectedly")
-            else:
-                require(
-                    state["pending"] == prev["pending"]
-                    and state["rounds"] == prev["rounds"]
-                    and state["stalls"] == prev["stalls"],
-                    "invalid stop transition",
-                )
-            rolled_back = (
-                prev.get("correction") is not None
-                and isinstance(state.get("correction"), dict)
-                and state["correction"].get("incomplete") is True
-                and state["best"] == dict(prev["correction"]["best"], target_met=False)
-            )
-            require(state["best"] == prev["best"] or rolled_back, "stop event cannot alter retained best")
-            if has_reservations:
-                require(state["reservations"] == prev["reservations"], "stop event cannot alter reservations")
-
+        if appended is not None:
+            version_limits.append(appended)
     return records, version_limits
 
 
-def calls(run, state, authorized_limits=None):
+def _entry_kind(entry):
+    if "kind" in entry:
+        require(entry["kind"] in ("pair", "external"), "call ledger differs from the frozen run limits")
+        return entry["kind"]
+    return "pair" if entry.get("hashes") else "external"
+
+
+def _validate_trailing_entries(state, committed_entries, trailing, authorized_limits,
+                               allow_legacy_format=False):
+    """Validate uncommitted trailing calls.jsonl rows under full admission invariants."""
+    if not trailing:
+        return
+    require(
+        state["stop_reason"] is None and not is_terminal_failure(state),
+        "call ledger differs from the frozen run limits",
+    )
+    max_stalls = state.get("max_stalls", 2)
+    require(
+        not (max_stalls > 0 and state["stalls"] >= max_stalls),
+        "call ledger differs from the frozen run limits",
+    )
+    require(
+        not (state["pending"] is None and state["next_round"] > state["max_rounds"]),
+        "call ledger differs from the frozen run limits",
+    )
+    active_bv = len(state.get("extensions", []))
+    active_limits = (state["deadline"], state["max_calls"])
+    sim_state = copy.deepcopy(state)
+    sim_spent = sum(e["calls"] for e in committed_entries)
+    refused = set(sim_state.get("refused_pairs", []))
+    scored_rubrics = [
+        e["hashes"]["rubric"]
+        for e in committed_entries
+        if _entry_kind(e) == "pair" and e["pair_id"] not in refused and e.get("hashes", {}).get("rubric")
+    ]
+    pending_pair_seen = False
+
+    for entry in trailing:
+        pair_id = entry["pair_id"]
+        require(re.fullmatch(r"[A-Za-z0-9_-]+", pair_id), "call ledger differs from the frozen run limits")
+        if allow_legacy_format:
+            entry_res_id = entry.get("reservation_id", pair_id)
+            kind = _entry_kind(entry)
+            bv = entry.get("budget_version", active_bv)
+        else:
+            require(
+                "reservation_id" in entry and "kind" in entry and "budget_version" in entry,
+                "call ledger differs from the frozen run limits",
+            )
+            entry_res_id = entry["reservation_id"]
+            kind = entry["kind"]
+            bv = entry["budget_version"]
+        require(
+            _exact_equal(entry_res_id, pair_id)
+            and kind in ("pair", "external")
+            and is_exact_int(bv)
+            and bv == active_bv
+            and _exact_equal((entry["deadline"], entry["max_calls"]), active_limits),
+            "call ledger differs from the frozen run limits",
+        )
+        if kind == "external":
+            pending = sim_state.get("pending")
+            require(
+                not (isinstance(pending, dict) and pending.get("pair_id") == pair_id)
+                and pair_id not in refused
+                and not any(r["pair_id"] == pair_id for r in sim_state.get("rounds", [])),
+                "call ledger differs from the frozen run limits",
+            )
+            needed = required_scoring_calls(sim_state)
+            require(
+                sim_spent + entry["calls"] + needed <= sim_state["max_calls"],
+                "trailing external call would spend reserved scoring capacity",
+            )
+            sim_spent += entry["calls"]
+        else:
+            require(not pending_pair_seen, "call ledger differs from the frozen run limits")
+            require(entry["calls"] == 2, "call ledger differs from the frozen run limits")
+            pending = sim_state.get("pending")
+            require(isinstance(pending, dict) and pending.get("phase") == "prepared",
+                    "call ledger differs from the frozen run limits")
+            if pair_id == pending["pair_id"]:
+                require(
+                    pair_id not in refused and pair_id not in pending.get("refused_pairs", []),
+                    "call ledger differs from the frozen run limits",
+                )
+            else:
+                require(
+                    is_refused_pending(sim_state)
+                    and pair_id not in refused
+                    and pair_id not in pending.get("refused_pairs", [])
+                    and not any(r["pair_id"] == pair_id for r in sim_state.get("rounds", [])),
+                    "call ledger differs from the frozen run limits",
+                )
+            hashes = entry.get("hashes")
+            require(
+                isinstance(hashes, dict)
+                and _exact_equal(hashes.get("candidate"), pending.get("candidate_hash"))
+                and _exact_equal(hashes.get("rubric"), pending.get("rubric_hash")),
+                "call ledger differs from the frozen run limits",
+            )
+            if "seats" in entry:
+                require(_exact_equal(entry["seats"], sim_state["seats"]),
+                        "call ledger differs from the frozen run limits")
+            is_corr_orig = pending.get("purpose") == "correction-original"
+            has_corr_marker = bool(entry.get("rubric_correction"))
+            require(has_corr_marker == is_corr_orig,
+                    "trailing pair rubric_correction does not match prepared purpose")
+            if is_corr_orig:
+                rc = entry["rubric_correction"]
+                require(
+                    sim_state.get("correction") is None
+                    and sim_state.get("best") is not None
+                    and _exact_equal(pending.get("candidate_hash"), sim_state["original_sha256"])
+                    and isinstance(rc, dict)
+                    and bool(scored_rubrics)
+                    and _exact_equal(rc.get("previous_sha256"), scored_rubrics[-1])
+                    and _exact_equal(rc.get("new_sha256"), pending.get("rubric_hash"))
+                    and rc["new_sha256"] != rc["previous_sha256"]
+                    and isinstance(rc.get("reason"), str)
+                    and bool(rc["reason"].strip())
+                    and len(rc["reason"]) <= 2000,
+                    "malformed trailing rubric correction metadata",
+                )
+            elif scored_rubrics:
+                require(
+                    _exact_equal(hashes["rubric"], scored_rubrics[-1]),
+                    "trailing pair cannot change rubric without explicit correction",
+                )
+            needed = required_scoring_calls(sim_state, correcting_original=is_corr_orig)
+            require(
+                sim_spent + needed <= sim_state["max_calls"],
+                "trailing pair exceeds available scoring call capacity",
+            )
+            sim_spent += 2
+            pending["pair_id"] = pair_id
+            pending["phase"] = "judging"
+            if is_corr_orig:
+                sim_state["correction"] = dict(
+                    phase="original",
+                    best=copy.deepcopy(sim_state["best"]),
+                    rubric_hash=hashes["rubric"],
+                )
+            scored_rubrics.append(hashes["rubric"])
+            pending_pair_seen = True
+
+
+def calls(run, state, authorized_limits=None, records=None):
     """Validate recorded spending against the authoritative journal and budget history."""
     path = run / "calls.jsonl"
     if path.exists():
-        raw_lines = path.read_text().splitlines()
-        require(all(bool(line.strip()) for line in raw_lines), "call ledger differs from the frozen run limits")
-        entries = [parse_json(line) for line in raw_lines]
+        entries = read_jsonl(path, "call ledger differs from the frozen run limits")
     else:
         entries = []
     if authorized_limits is None:
         if (run / "iterations.jsonl").is_file():
-            _, authorized_limits = _journal_records(run)
+            records, authorized_limits = _journal_records(run)
         else:
             authorized_limits = [(state["deadline"], state["max_calls"])]
     require(
         authorized_limits
-        and authorized_limits[-1] == (state["deadline"], state["max_calls"])
+        and _exact_equal(authorized_limits[-1], (state["deadline"], state["max_calls"]))
         and len(authorized_limits) == len(state.get("extensions", [])) + 1,
         "call ledger differs from the frozen run limits",
     )
@@ -932,13 +1631,16 @@ def calls(run, state, authorized_limits=None):
             and entry["max_calls"] > 0,
             "call ledger differs from the frozen run limits",
         )
-        if "kind" in entry:
-            require(entry["kind"] in ("pair", "external"), "call ledger differs from the frozen run limits")
-            kind = entry["kind"]
-        else:
-            kind = "pair" if entry.get("hashes") else "external"
+        kind = _entry_kind(entry)
         if kind == "pair":
             require(entry["calls"] == 2, "call ledger differs from the frozen run limits")
+            hashes = entry.get("hashes")
+            require(
+                isinstance(hashes, dict)
+                and isinstance(hashes.get("candidate"), str) and bool(hashes["candidate"])
+                and isinstance(hashes.get("rubric"), str) and bool(hashes["rubric"]),
+                "call ledger differs from the frozen run limits",
+            )
         if "reservation_id" in entry:
             require(
                 isinstance(entry["reservation_id"], str) and entry["reservation_id"] == pair_id,
@@ -948,7 +1650,7 @@ def calls(run, state, authorized_limits=None):
             bv = entry["budget_version"]
             require(is_exact_int(bv) and 0 <= bv < len(authorized_limits),
                     "call ledger differs from the frozen run limits")
-            require((entry["deadline"], entry["max_calls"]) == authorized_limits[bv],
+            require(_exact_equal((entry["deadline"], entry["max_calls"]), authorized_limits[bv]),
                     "call ledger differs from the frozen run limits")
 
     if "reservations" in state:
@@ -957,63 +1659,85 @@ def calls(run, state, authorized_limits=None):
                 "call ledger differs from committed reservations: missing or truncated entries")
         for idx, res in enumerate(reservations):
             entry = entries[idx]
+            if res.get("legacy") is True:
+                entry_res_id = entry.get("reservation_id", entry.get("pair_id"))
+                entry_kind = _entry_kind(entry)
+                entry_bv = entry["budget_version"] if "budget_version" in entry else res["budget_version"]
+            else:
+                require(
+                    "reservation_id" in entry and "kind" in entry and "budget_version" in entry,
+                    "call ledger differs from committed reservations",
+                )
+                entry_res_id = entry["reservation_id"]
+                entry_kind = entry["kind"]
+                entry_bv = entry["budget_version"]
             require(
-                entry.get("reservation_id") == res["reservation_id"]
-                and entry.get("pair_id") == res["pair_id"]
-                and entry.get("kind") == res["kind"]
+                _exact_equal(entry_res_id, res["reservation_id"])
+                and _exact_equal(entry.get("pair_id"), res["pair_id"])
+                and _exact_equal(entry_kind, res["kind"])
                 and is_exact_int(entry.get("calls"))
-                and entry["calls"] == res["calls"]
-                and is_exact_int(entry.get("budget_version"))
-                and entry["budget_version"] == res["budget_version"]
-                and entry["deadline"] == res["deadline"]
-                and entry["max_calls"] == res["max_calls"]
-                and authorized_limits[res["budget_version"]] == (res["deadline"], res["max_calls"]),
+                and _exact_equal(entry["calls"], res["calls"])
+                and is_exact_int(entry_bv)
+                and _exact_equal(entry_bv, res["budget_version"])
+                and _exact_equal(entry["deadline"], res["deadline"])
+                and _exact_equal(entry["max_calls"], res["max_calls"])
+                and _exact_equal(authorized_limits[res["budget_version"]], (res["deadline"], res["max_calls"])),
                 "call ledger differs from the frozen run limits",
             )
+            if res["kind"] == "pair":
+                hashes = entry.get("hashes")
+                require(
+                    isinstance(hashes, dict)
+                    and _exact_equal(hashes.get("candidate"), res["candidate_sha256"])
+                    and _exact_equal(hashes.get("rubric"), res["rubric_sha256"]),
+                    "call ledger pair hashes differ from committed reservation",
+                )
+                if "prompt_sha256" in res:
+                    require(
+                        _exact_equal(hashes.get("prompt"), res["prompt_sha256"]),
+                        "call ledger prompt hash differs from committed reservation",
+                    )
         trailing = entries[len(reservations):]
         if trailing:
-            require(state["stop_reason"] is None, "call ledger differs from the frozen run limits")
-            active_bv = len(state.get("extensions", []))
-            active_limits = (state["deadline"], state["max_calls"])
-            pending_pair_seen = False
-            for entry in trailing:
-                require(
-                    entry.get("reservation_id") == entry.get("pair_id")
-                    and entry.get("kind") in ("pair", "external")
-                    and is_exact_int(entry.get("budget_version"))
-                    and entry["budget_version"] == active_bv
-                    and (entry["deadline"], entry["max_calls"]) == active_limits,
-                    "call ledger differs from the frozen run limits",
-                )
-                if entry["kind"] == "pair":
-                    require(not pending_pair_seen, "call ledger differs from the frozen run limits")
-                    pending = state.get("pending")
-                    require(isinstance(pending, dict) and pending.get("phase") == "prepared",
-                            "call ledger differs from the frozen run limits")
-                    matches_pair = (
-                        entry["pair_id"] == pending["pair_id"]
-                        or (bool(pending.get("refused_pairs")) and pending["pair_id"] in pending["refused_pairs"])
-                    )
-                    hashes = entry.get("hashes")
-                    require(
-                        matches_pair
-                        and isinstance(hashes, dict)
-                        and hashes.get("candidate") == pending.get("candidate_hash")
-                        and hashes.get("rubric") == pending.get("rubric_hash"),
-                        "call ledger differs from the frozen run limits",
-                    )
-                    pending_pair_seen = True
-            require(sum(e["calls"] for e in entries) <= state["max_calls"],
-                    "call ledger differs from the frozen run limits")
+            allow_legacy_trailing = bool(
+                records and records[-1].get("event") == "legacy-migrated"
+            )
+            _validate_trailing_entries(
+                state,
+                entries[:len(reservations)],
+                trailing,
+                authorized_limits,
+                allow_legacy_format=allow_legacy_trailing,
+            )
     else:
         pos = 0
         for entry in entries:
             pair = (entry["deadline"], entry["max_calls"])
-            while pos < len(authorized_limits) and authorized_limits[pos] != pair:
+            while pos < len(authorized_limits) and not _exact_equal(authorized_limits[pos], pair):
                 pos += 1
             require(pos < len(authorized_limits), "call ledger differs from the frozen run limits")
         require(sum(e["calls"] for e in entries) <= state["max_calls"],
                 "call ledger differs from the frozen run limits")
+        if records is not None:
+            entry_by_id_check = {e["pair_id"]: e for e in entries}
+            num_ext_events = 0
+            for rec in records:
+                if rec["event"] == "pair-reserved":
+                    pp = rec["state"]["pending"]
+                    entry = entry_by_id_check.get(pp["pair_id"])
+                    require(
+                        entry is not None
+                        and _entry_kind(entry) == "pair"
+                        and entry["calls"] == 2
+                        and _exact_equal(entry["hashes"].get("candidate"), pp.get("candidate_hash"))
+                        and _exact_equal(entry["hashes"].get("rubric"), pp.get("rubric_hash")),
+                        "call ledger differs from the frozen run limits",
+                    )
+                elif rec["event"] == "external-call-reserved":
+                    num_ext_events += 1
+            ext_entries_count = sum(1 for e in entries if _entry_kind(e) == "external")
+            require(ext_entries_count >= num_ext_events,
+                    "call ledger differs from the frozen run limits")
 
     total_calls = sum(e["calls"] for e in entries)
     max_round_spent = max((r.get("calls_consumed", 0) for r in state.get("rounds", [])), default=0)
@@ -1054,9 +1778,9 @@ def _resolve_best_report_path(run, state):
     if not report_path:
         for row in reversed(state.get("rounds", [])):
             if (
-                row.get("round") == best.get("round")
-                and row.get("artifact_sha256") == best.get("artifact_sha256")
-                and row.get("rubric_sha256") == best.get("rubric_sha256")
+                _exact_equal(row.get("round"), best.get("round"))
+                and _exact_equal(row.get("artifact_sha256"), best.get("artifact_sha256"))
+                and _exact_equal(row.get("rubric_sha256"), best.get("rubric_sha256"))
                 and row.get("score_report")
             ):
                 report_path = row["score_report"]
@@ -1089,8 +1813,8 @@ def load_best_score_report(run, state, strict=False):
     valid = (
         isinstance(report, dict)
         and report.get("valid") is True
-        and report.get("artifact_sha256") == best.get("artifact_sha256")
-        and report.get("rubric_sha256") == best.get("rubric_sha256")
+        and _exact_equal(report.get("artifact_sha256"), best.get("artifact_sha256"))
+        and _exact_equal(report.get("rubric_sha256"), best.get("rubric_sha256"))
     )
     if not valid:
         if strict:
@@ -1116,8 +1840,6 @@ def best_metrics(run, state):
     elif report is not None and report.get("score_exact") is not None:
         exact = parse_exact_score(report["score_exact"])
     else:
-        # For legacy runs whose score.json predated score_exact, re-evaluate from frozen
-        # validated assessment bytes if available, otherwise fall back to stored score.
         exact = None
         resolved_report = _resolve_best_report_path(run, state)
         if resolved_report is not None:
@@ -1193,8 +1915,8 @@ def best_met_target_late(run, state):
     return bool(report and report.get("target_met") is True)
 
 
-def has_failed_manifest(run, state):
-    """Return True if any known pair manifest in this run recorded a terminal failure."""
+def _all_manifest_pair_ids(run, state, entries=None):
+    """Collect every known pair ID and any subdirectory carrying manifest.json under run."""
     pair_ids = set()
     pending = state.get("pending")
     if isinstance(pending, dict) and pending.get("pair_id"):
@@ -1202,25 +1924,114 @@ def has_failed_manifest(run, state):
     for row in state.get("rounds", []):
         if row.get("pair_id"):
             pair_ids.add(row["pair_id"])
+    for rid in state.get("refused_pairs", []):
+        if rid:
+            pair_ids.add(rid)
     for res in state.get("reservations", []):
         if res.get("kind") == "pair" and res.get("pair_id"):
             pair_ids.add(res["pair_id"])
-    for entry in calls(run, state):
-        if (entry.get("kind") == "pair" or entry.get("hashes")) and entry.get("pair_id"):
+    if entries is None:
+        entries = calls(run, state)
+    for entry in entries:
+        if _entry_kind(entry) == "pair" and entry.get("pair_id"):
             pair_ids.add(entry["pair_id"])
-    for pair_id in pair_ids:
-        if not re.fullmatch(r"[A-Za-z0-9_-]+", pair_id):
-            continue
-        manifest_path = run / pair_id / "manifest.json"
-        if not manifest_path.is_file():
-            continue
-        try:
-            manifest = parse_json(manifest_path.read_text())
-        except (OSError, ValueError):
-            return True
-        if isinstance(manifest, dict) and manifest.get("state") == "failed":
+    try:
+        for child in run.iterdir():
+            if child.name in (".dispatch-lock", "candidates") or not child.is_dir():
+                continue
+            if (child / "manifest.json").is_file() and re.fullmatch(r"[A-Za-z0-9_-]+", child.name):
+                pair_ids.add(child.name)
+    except OSError:
+        pass
+    return sorted(pid for pid in pair_ids if isinstance(pid, str) and re.fullmatch(r"[A-Za-z0-9_-]+", pid))
+
+
+def _launched_pair_ids(state, entries):
+    """Return ordered unique pair IDs that reserved judge calls."""
+    seen = set()
+    ordered = []
+    for res in state.get("reservations", []):
+        if res.get("kind") == "pair" and res.get("pair_id") and res["pair_id"] not in seen:
+            seen.add(res["pair_id"])
+            ordered.append(res["pair_id"])
+    for entry in entries:
+        if _entry_kind(entry) == "pair" and entry.get("pair_id") and entry["pair_id"] not in seen:
+            seen.add(entry["pair_id"])
+            ordered.append(entry["pair_id"])
+    return ordered
+
+
+def _inspect_manifest(run, pair_id):
+    """Classify one pair's manifest.json into missing/corrupt/failed/refused/raw-results/unresolved."""
+    manifest_path = run / pair_id / "manifest.json"
+    if not manifest_path.is_file():
+        return "missing", None
+    try:
+        manifest = parse_json(manifest_path.read_text())
+    except (OSError, ValueError):
+        return "corrupt", None
+    if not isinstance(manifest, dict) or manifest.get("pair_id") != pair_id:
+        return "corrupt", None
+    mstate = manifest.get("state")
+    if mstate == "failed":
+        return "failed", manifest
+    if mstate == "refused":
+        return "refused", manifest
+    if mstate == "raw-results":
+        if _exact_equal(manifest.get("exit_codes"), [0, 0]):
+            return "raw-results", manifest
+        return "failed", manifest
+    return "unresolved", manifest
+
+
+def has_failed_manifest(run, state, entries=None):
+    """Return True if any known or on-disk pair manifest recorded a terminal failure or corruption."""
+    for pair_id in _all_manifest_pair_ids(run, state, entries=entries):
+        status, _ = _inspect_manifest(run, pair_id)
+        if status in ("failed", "corrupt"):
             return True
     return False
+
+
+def unresolved_launched_pairs(run, state, entries=None):
+    """Return launched pair IDs whose manifests have not reached a finalized terminal outcome."""
+    if entries is None:
+        entries = calls(run, state)
+    pending = state.get("pending")
+    active_judging_id = (
+        pending["pair_id"]
+        if isinstance(pending, dict) and pending.get("phase") == "judging"
+        else None
+    )
+    recorded_ids = {row.get("pair_id") for row in state.get("rounds", [])}
+    refused_ids = set(state.get("refused_pairs", []))
+    unresolved = []
+    for pair_id in _launched_pair_ids(state, entries):
+        status, _ = _inspect_manifest(run, pair_id)
+        if status in ("missing", "unresolved", "failed", "corrupt"):
+            unresolved.append(pair_id)
+        elif status == "raw-results":
+            if pair_id != active_judging_id and pair_id not in recorded_ids:
+                unresolved.append(pair_id)
+        elif status == "refused":
+            if pair_id not in refused_ids and pair_id not in recorded_ids:
+                unresolved.append(pair_id)
+    return unresolved
+
+
+def _suppress_legacy_provisional(state):
+    """Suppress provisional best.target_met=True on in-progress legacy mid-correction states."""
+    if (
+        "reservations" not in state
+        and isinstance(state.get("correction"), dict)
+        and state["correction"].get("phase") == "best"
+        and not state["correction"].get("incomplete")
+        and isinstance(state.get("best"), dict)
+        and state["best"].get("target_met") is True
+    ):
+        state = copy.deepcopy(state)
+        state["best"]["target_met"] = False
+    return state
 
 
 def load(run):
@@ -1228,30 +2039,31 @@ def load(run):
     records, version_limits = _journal_records(run)
     state = records[-1]["state"]
     require(digest(run / "original.snapshot") == state["original_sha256"], "preserved original changed")
-    calls(run, state, version_limits)
+    calls(run, state, version_limits, records=records)
     if state.get("best") is not None:
         report = load_best_score_report(run, state, strict=True)
         if report is not None:
             best = state["best"]
-            require(best["score"] == report["score"], "retained best score differs from saved score report")
+            require(_exact_equal(best["score"], report["score"]),
+                    "retained best score differs from saved score report")
             if best.get("score_exact") is not None and report.get("score_exact") is not None:
                 require(
                     parse_exact_score(best["score_exact"]) == parse_exact_score(report["score_exact"]),
                     "retained best exact score differs from saved score report",
                 )
             if "blocker_count" in best:
-                require(best["blocker_count"] == len(report["blockers"]),
+                require(_exact_equal(best["blocker_count"], len(report["blockers"])),
                         "retained best blocker count differs from saved score report")
             if "blocker_counts" in best:
-                require(best["blocker_counts"] == blocker_counts_from_result(report),
+                require(_exact_equal(best["blocker_counts"], blocker_counts_from_result(report)),
                         "retained best blocker counts differ from saved score report")
             if "criterion_failures" in best:
-                require(best["criterion_failures"] == failure_keys(report),
+                require(_exact_equal(best["criterion_failures"], failure_keys(report)),
                         "retained best criterion failures differ from saved score report")
             if "strict_target_eligible" in best:
-                require(best["strict_target_eligible"] == bool(report["target_met"]),
+                require(_exact_equal(best["strict_target_eligible"], bool(report["target_met"])),
                         "retained best target eligibility differs from saved score report")
-    return state
+    return _suppress_legacy_provisional(state)
 
 
 def write_trajectory(run, state):
@@ -1262,14 +2074,30 @@ def write_trajectory(run, state):
 
 
 def persist(run, state, event):
-    """Fsync one state transition before refreshing its derived trajectory."""
+    """Validate a prospective transition in memory, fsync to journal, then refresh trajectory."""
     path = run / "iterations.jsonl"
-    sequence = len(path.read_text().splitlines()) if path.exists() else 0
-    record = dict(event=event, sequence=sequence, time=time.time(), state=state)
-    with path.open("a") as stream:
-        stream.write(json.dumps(record, allow_nan=False) + "\n")
-        stream.flush()
-        os.fsync(stream.fileno())
+    if path.exists():
+        existing_records, version_limits = _journal_records(run)
+        sequence = len(existing_records)
+        record = dict(event=event, sequence=sequence, time=time.time(), state=state)
+        prospective = parse_json(json.dumps(record, allow_nan=False))
+        has_reservations = "reservations" in existing_records[-1]["state"]
+        migrated = any(r["event"] == "legacy-migrated" for r in existing_records)
+        _validate_transition(
+            existing_records[-1],
+            prospective,
+            sequence,
+            existing_records[0]["state"],
+            version_limits,
+            has_reservations,
+            migrated,
+            prior_records=existing_records,
+        )
+    else:
+        record = dict(event=event, sequence=0, time=time.time(), state=state)
+        prospective = parse_json(json.dumps(record, allow_nan=False))
+        _validate_initialized_record(prospective)
+    append_jsonl(path, prospective)
     # The journal is authoritative. Status rebuilds a lost derived view.
     write_trajectory(run, state)
 
@@ -1363,30 +2191,177 @@ def initialize(run, original, rubric, deadline, max_calls, max_rounds, seats, ma
     return state
 
 
+def _make_pair_reservation(pair_id, budget_version, deadline, max_calls, hashes,
+                           reservation_id=None, legacy=False):
+    res = dict(
+        reservation_id=reservation_id or pair_id,
+        pair_id=pair_id,
+        kind="pair",
+        calls=2,
+        budget_version=budget_version,
+        deadline=deadline,
+        max_calls=max_calls,
+        candidate_sha256=hashes["candidate"],
+        rubric_sha256=hashes["rubric"],
+    )
+    if isinstance(hashes.get("prompt"), str) and hashes["prompt"]:
+        res["prompt_sha256"] = hashes["prompt"]
+    if legacy:
+        res["legacy"] = True
+    return res
+
+
+def _split_legacy_calls(records, state, entries):
+    """Split validated legacy calls.jsonl rows into committed history vs trailing uncommitted."""
+    reserved_pair_ids = {
+        rec["state"]["pending"]["pair_id"]
+        for rec in records
+        if rec["event"] == "pair-reserved"
+    }
+    num_ext_events = sum(1 for rec in records if rec["event"] == "external-call-reserved")
+    uncommitted_pair_indices = [
+        idx for idx, entry in enumerate(entries)
+        if _entry_kind(entry) == "pair" and entry["pair_id"] not in reserved_pair_ids
+    ]
+    if uncommitted_pair_indices:
+        require(
+            len(uncommitted_pair_indices) == 1 and uncommitted_pair_indices[0] == len(entries) - 1,
+            "legacy calls.jsonl contains unexpected uncommitted pair entries",
+        )
+        return entries[:-1], entries[-1:]
+
+    ext_count = sum(1 for e in entries if _entry_kind(e) == "external")
+    excess_ext = ext_count - num_ext_events
+    if (
+        excess_ext > 0
+        and state["stop_reason"] is None
+        and all(_entry_kind(e) == "external" for e in entries[-excess_ext:])
+    ):
+        max_round_spent = max((r.get("calls_consumed", 0) for r in state.get("rounds", [])), default=0)
+        if sum(e["calls"] for e in entries[:-excess_ext]) >= max_round_spent:
+            return entries[:-excess_ext], entries[-excess_ext:]
+    return entries, []
+
+
+def migrate_legacy(run, state):
+    """Bind a legacy run's historical calls.jsonl into immutable journaled reservations."""
+    if "reservations" in state:
+        return state
+    records, version_limits = _journal_records(run)
+    raw_state = copy.deepcopy(records[-1]["state"])
+    if "reservations" in raw_state:
+        return raw_state
+    require(
+        raw_state["stop_reason"] != "target reached" and not is_terminal_failure(raw_state),
+        "cannot migrate a terminal refinement run",
+    )
+    entries = calls(run, raw_state, version_limits, records=records)
+    committed, _ = _split_legacy_calls(records, raw_state, entries)
+
+    reservations = []
+    pos = 0
+    for entry in committed:
+        pair_limits = (entry["deadline"], entry["max_calls"])
+        if "budget_version" in entry:
+            bv = entry["budget_version"]
+            require(bv >= pos and _exact_equal(version_limits[bv], pair_limits),
+                    "legacy call ledger budget_version mismatch")
+            pos = bv
+        else:
+            while pos < len(version_limits) and not _exact_equal(version_limits[pos], pair_limits):
+                pos += 1
+            require(pos < len(version_limits), "legacy call ledger differs from authorized limits")
+            bv = pos
+        kind = _entry_kind(entry)
+        res_id = entry.get("reservation_id", entry["pair_id"])
+        if kind == "pair":
+            reservations.append(_make_pair_reservation(
+                entry["pair_id"], bv, entry["deadline"], entry["max_calls"], entry["hashes"],
+                reservation_id=res_id, legacy=True,
+            ))
+        else:
+            reservations.append(dict(
+                reservation_id=res_id,
+                pair_id=entry["pair_id"],
+                kind="external",
+                calls=entry["calls"],
+                budget_version=bv,
+                deadline=entry["deadline"],
+                max_calls=entry["max_calls"],
+                legacy=True,
+            ))
+
+    raw_state["reservations"] = reservations
+    raw_state["calls_consumed"] = sum(r["calls"] for r in reservations)
+    raw_state.setdefault("max_stalls", 2)
+    raw_state.setdefault("terminal_failure", is_terminal_failure(raw_state))
+    raw_state.setdefault("extensions", [])
+    if (
+        isinstance(raw_state.get("correction"), dict)
+        and raw_state["correction"].get("phase") == "best"
+        and not raw_state["correction"].get("incomplete")
+        and isinstance(raw_state.get("best"), dict)
+        and raw_state["best"].get("target_met") is True
+    ):
+        raw_state["best"] = dict(raw_state["best"], target_met=False)
+        raw_state["correction"] = dict(raw_state["correction"], original_target_met=True)
+
+    persist(run, raw_state, "legacy-migrated")
+    return raw_state
+
+
+def ensure_migrated(run, state):
+    """Migrate an open or soft-stopped legacy run before any mutating or spending operation."""
+    if "reservations" in state:
+        return state
+    if state["stop_reason"] == "target reached" or is_terminal_failure(state):
+        return state
+    return migrate_legacy(run, state)
+
+
 def reconcile_reservations(run, state):
     """Commit any valid trailing calls.jsonl rows interrupted before journal persistence."""
     if "reservations" not in state:
         return state
-    entries = calls(run, state)
+    records, version_limits = _journal_records(run)
+    entries = calls(run, state, version_limits, records=records)
     committed = len(state["reservations"])
     if len(entries) <= committed:
         return state
-    for entry in entries[committed:]:
-        reservation = dict(
-            reservation_id=entry["reservation_id"],
-            pair_id=entry["pair_id"],
-            kind=entry["kind"],
-            calls=entry["calls"],
-            budget_version=entry["budget_version"],
-            deadline=entry["deadline"],
-            max_calls=entry["max_calls"],
+    active_bv = len(state.get("extensions", []))
+    just_migrated = bool(records and records[-1].get("event") == "legacy-migrated")
+    for idx, entry in enumerate(entries[committed:]):
+        kind = _entry_kind(entry)
+        res_id = entry.get("reservation_id", entry["pair_id"])
+        bv = entry.get("budget_version", active_bv)
+        is_legacy_entry = (
+            just_migrated
+            and idx == 0
+            and not ("reservation_id" in entry and "kind" in entry and "budget_version" in entry)
         )
+        if kind == "pair":
+            reservation = _make_pair_reservation(
+                entry["pair_id"], bv, entry["deadline"], entry["max_calls"], entry["hashes"],
+                reservation_id=res_id, legacy=is_legacy_entry,
+            )
+        else:
+            reservation = dict(
+                reservation_id=res_id,
+                pair_id=entry["pair_id"],
+                kind="external",
+                calls=entry["calls"],
+                budget_version=bv,
+                deadline=entry["deadline"],
+                max_calls=entry["max_calls"],
+            )
+            if is_legacy_entry:
+                reservation["legacy"] = True
         state["reservations"].append(reservation)
         state["calls_consumed"] = state.get("calls_consumed", 0) + entry["calls"]
-        if entry["kind"] == "pair":
+        if kind == "pair":
             state["pending"]["pair_id"] = entry["pair_id"]
             state["pending"]["phase"] = "judging"
-            if entry.get("rubric_correction"):
+            if state["pending"].get("purpose") == "correction-original" and entry.get("rubric_correction"):
                 state["correction"] = dict(
                     phase="original",
                     best=copy.deepcopy(state["best"]),
@@ -1398,34 +2373,51 @@ def reconcile_reservations(run, state):
     return state
 
 
-def reconcile_manifest(run, state):
-    """Finish a failed or refused pair whose manifest was saved before journaling."""
+def reconcile_manifests(run, state, migrate_on_write=True):
+    """Reconcile ALL historical pair manifests; record terminal failure or reopen refused pairs."""
+    entries = calls(run, state)
+    if has_failed_manifest(run, state, entries=entries):
+        if state["stop_reason"] == "target reached":
+            raise ValueError("failed or corrupted pair manifest conflicts with target reached state")
+        if state.get("terminal_failure") is not True or state.get("pending") is not None:
+            if migrate_on_write and "reservations" not in state:
+                state = ensure_migrated(run, state)
+            reason = stop_reason(state) or PROVIDER_FAILURE_REASON
+            state["terminal_failure"] = True
+            apply_stop(state, reason)
+            if state["pending"] is not None:
+                close(run, state, state["stop_reason"], event="stopped")
+            else:
+                persist(run, state, "stopped")
+        return state
+
     pending = state.get("pending")
-    if not isinstance(pending, dict) or pending.get("phase") != "judging":
-        return state
-    manifest_path = run / pending["pair_id"] / "manifest.json"
-    if not manifest_path.is_file():
-        return state
-    try:
-        manifest = parse_json(manifest_path.read_text())
-    except (OSError, ValueError):
-        return state
-    if not isinstance(manifest, dict) or manifest.get("pair_id") != pending["pair_id"]:
-        return state
-    if manifest.get("state") == "failed":
-        reason = stop_reason(state) or PROVIDER_FAILURE_REASON
-        state["terminal_failure"] = True
-        apply_stop(state, reason)
-        close(run, state, state["stop_reason"])
-    elif manifest.get("state") == "refused" and stop_reason(state) is None:
-        reopen(run, state, pending["pair_id"], " ".join(manifest.get("refusals", [])) or "refused before launch")
+    if isinstance(pending, dict) and pending.get("phase") == "judging" and stop_reason(state) is None:
+        status, manifest = _inspect_manifest(run, pending["pair_id"])
+        if status == "refused":
+            if migrate_on_write and "reservations" not in state:
+                state = ensure_migrated(run, state)
+            reopen(run, state, pending["pair_id"],
+                   " ".join(manifest.get("refusals", [])) or "refused before launch")
     return state
 
 
-def reconcile(run, state):
-    """Reconcile interrupted call reservations and pair manifests under the dispatch lock."""
+def reconcile_manifest(run, state):
+    """Backward-compatible alias reconciling all pair manifests."""
+    return reconcile_manifests(run, state)
+
+
+def reconcile(run, state, migrate_on_write=True):
+    """Reconcile interrupted call reservations and all pair manifests under the dispatch lock."""
+    if "reservations" not in state and migrate_on_write:
+        if state["stop_reason"] != "target reached" and not is_terminal_failure(state):
+            records, version_limits = _journal_records(run)
+            entries = calls(run, state, version_limits, records=records)
+            _, trailing = _split_legacy_calls(records, state, entries)
+            if trailing:
+                state = migrate_legacy(run, state)
     state = reconcile_reservations(run, state)
-    state = reconcile_manifest(run, state)
+    state = reconcile_manifests(run, state, migrate_on_write=migrate_on_write)
     return state
 
 
@@ -1434,8 +2426,17 @@ def reconcile_refusal(run, state):
     return reconcile(run, state)
 
 
+def _require_no_unresolved_pairs(run, state):
+    unresolved = unresolved_launched_pairs(run, state)
+    require(
+        not unresolved,
+        f"unresolved launched pair(s) awaiting finalization: {', '.join(unresolved)}",
+    )
+
+
 def extend(run, state, reason, deadline=None, max_calls=None, max_rounds=None, max_stalls=None):
     """Monotonically extend an open or soft-stopped run without resetting evidence."""
+    state = ensure_migrated(run, state)
     state = reconcile(run, state)
     require(isinstance(reason, str) and bool(reason.strip()) and len(reason) <= 2000,
             "extension reason is required and must be at most 2000 characters")
@@ -1449,6 +2450,7 @@ def extend(run, state, reason, deadline=None, max_calls=None, max_rounds=None, m
             "cannot extend a run after an incomplete rubric correction")
     require(state["pending"] is None or is_refused_pending(state),
             "close the pending round before extending the run")
+    _require_no_unresolved_pairs(run, state)
     require(
         not best_met_target_late(run, state),
         "best candidate already met target under the current rubric after the deadline; "
@@ -1537,7 +2539,10 @@ def extend(run, state, reason, deadline=None, max_calls=None, max_rounds=None, m
 
 def begin(run, state, pair):
     """Open one editing round only when both judge calls still fit."""
+    state = ensure_migrated(run, state)
+    state = reconcile(run, state)
     available(state)
+    _require_no_unresolved_pairs(run, state)
     require(state["pending"] is None, "close the pending round before starting another")
     require(re.fullmatch(r"[A-Za-z0-9_-]+", pair), "safe unique pair ID required")
     require(
@@ -1559,7 +2564,7 @@ def begin(run, state, pair):
 
 
 def close(run, state, decision, result=None, accepted=False, baseline=False, now=None,
-          promote_correction_target=False):
+          promote_correction_target=False, event=None):
     """Retain the decision and best candidate without charging correction stalls."""
     now = time.time() if now is None else now
     pending = state["pending"]
@@ -1567,6 +2572,7 @@ def close(run, state, decision, result=None, accepted=False, baseline=False, now
     strict_met = bool(result and result["target_met"])
     active_correction = bool(state.get("correction"))
     spent = sum(e["calls"] for e in calls(run, state))
+    prior_best_missing = state["best"] is None
     row = dict(
         round=pending["round"],
         pair_id=pending["pair_id"],
@@ -1608,7 +2614,7 @@ def close(run, state, decision, result=None, accepted=False, baseline=False, now
     if pending.get("purpose") != "correction-best":
         if accepted:
             state["stalls"] = 0
-        elif not baseline and not pending.get("baseline") and pending["round"] > 0:
+        elif not baseline and not prior_best_missing and pending["round"] > 0:
             state["stalls"] += 1
     if expired:
         apply_stop(state, "elapsed time limit")
@@ -1621,13 +2627,16 @@ def close(run, state, decision, result=None, accepted=False, baseline=False, now
                 prior["target_met"] = True
     state["pending"] = None
     apply_stop(state, stop_reason(state, now=now))
-    persist(run, state, decision)
+    persist(run, state, decision if event is None else event)
     return state
 
 
 def prepare(run, state, candidate, guards, rubric=None):
     """Validate captured bytes before freezing a candidate and guard evidence."""
+    state = ensure_migrated(run, state)
+    state = reconcile(run, state)
     available(state)
+    _require_no_unresolved_pairs(run, state)
     pending = state["pending"]
     require(pending and pending["phase"] == "editing", "begin one round before preparing its candidate")
     rubric = Path(rubric or state["rubric_path"])
@@ -1658,7 +2667,7 @@ def prepare(run, state, candidate, guards, rubric=None):
         if e.get("pair_id") not in refused and e.get("hashes", {}).get("rubric")
     ]
     correction = state.get("correction")
-    is_baseline = pending["round"] == 0 or pending.get("baseline") is True or state["best"] is None
+    is_baseline = state["best"] is None
     correcting_original = bool(
         scored
         and state["best"] is not None
@@ -1681,7 +2690,7 @@ def prepare(run, state, candidate, guards, rubric=None):
         )
     if is_baseline:
         require(candidate_hash == state["original_sha256"], "baseline must assess the original")
-        pending["baseline"] = True
+    pending["baseline"] = is_baseline
     historical = is_baseline or correcting_original or correcting_best
     pending["purpose"] = (
         "correction-original" if correcting_original
@@ -1717,14 +2726,17 @@ def prepare(run, state, candidate, guards, rubric=None):
 def admit(run, pair, frozen, deadline, budget, seats, correction=None):
     """Called under the pair helper's dispatch lock before reserving or launching."""
     state = load(run)
+    state = ensure_migrated(run, state)
     state = reconcile(run, state)
+    require(not is_terminal_failure(state), "refinement stopped: " + PROVIDER_FAILURE_REASON)
     available(state)
+    _require_no_unresolved_pairs(run, state)
     require(
         is_finite_number(deadline)
         and is_exact_int(budget)
-        and deadline == state["deadline"]
-        and budget == state["max_calls"]
-        and seats == state["seats"],
+        and _exact_equal(deadline, state["deadline"])
+        and _exact_equal(budget, state["max_calls"])
+        and _exact_equal(seats, state["seats"]),
         "dispatch differs from frozen run limits or panel",
     )
     pending = state["pending"]
@@ -1756,6 +2768,8 @@ def admit(run, pair, frozen, deadline, budget, seats, correction=None):
 def dispatched(run, state, manifest):
     """Journal the reservation and retain the prior best during recalibration."""
     if manifest.get("rubric_correction"):
+        require(state["pending"].get("purpose") == "correction-original",
+                "rubric_correction requires prepared correction-original round")
         state["correction"] = dict(
             phase="original",
             best=copy.deepcopy(state["best"]),
@@ -1763,14 +2777,14 @@ def dispatched(run, state, manifest):
         )
     if "reservations" in state:
         pair_id = manifest.get("pair_id") or state["pending"]["pair_id"]
-        reservation = dict(
+        reservation = _make_pair_reservation(
+            pair_id,
+            len(state.get("extensions", [])),
+            state["deadline"],
+            state["max_calls"],
+            manifest["hashes"],
             reservation_id=manifest.get("reservation_id", pair_id),
-            pair_id=pair_id,
-            kind="pair",
-            calls=2,
-            budget_version=len(state.get("extensions", [])),
-            deadline=state["deadline"],
-            max_calls=state["max_calls"],
+            legacy=False,
         )
         state["reservations"].append(reservation)
         state["calls_consumed"] = state.get("calls_consumed", 0) + 2
@@ -1789,7 +2803,11 @@ def refuse(run, pair, reason):
     # Wait briefly: a concurrent status call must not strand the round in judging.
     with locked(run, wait=10):
         state = load(run)
+        state = ensure_migrated(run, state)
         state = reconcile_reservations(run, state)
+        if has_failed_manifest(run, state):
+            reconcile_manifests(run, state)
+            return False
         pending = state["pending"]
         # status may already have reopened this pair from its saved manifest,
         # and the host may have redispatched or even recorded the round since.
@@ -1802,9 +2820,9 @@ def refuse(run, pair, reason):
                 state["terminal_failure"] = True
             apply_stop(state, fallback)
             if state["pending"]:
-                close(run, state, state["stop_reason"])
+                close(run, state, state["stop_reason"], event="stopped")
             else:
-                persist(run, state, state["stop_reason"])
+                persist(run, state, "stopped")
             return False
         reopen(run, state, pair, reason)
         return True
@@ -1824,6 +2842,7 @@ def abort(run, reason):
     """End a failed pair while preserving the run's first stop reason and terminal failure."""
     with locked(run):
         state = load(run)
+        state = ensure_migrated(run, state)
         state = reconcile_reservations(run, state)
         if state.get("terminal_failure") is True and state["pending"] is None:
             return state
@@ -1831,19 +2850,23 @@ def abort(run, reason):
         state["terminal_failure"] = True
         apply_stop(state, reason_to_record)
         if state["pending"]:
-            close(run, state, state["stop_reason"])
+            close(run, state, state["stop_reason"], event="stopped")
         else:
-            persist(run, state, reason)
+            persist(run, state, "stopped")
         return state
 
 
 def record(run, state, assessment):
     """Validate both judges against frozen inputs before retaining a decision."""
+    state = ensure_migrated(run, state)
+    state = reconcile(run, state)
+    require(not is_terminal_failure(state), "cannot record after terminal provider failure")
     pending = state["pending"]
     require(pending and pending["phase"] == "judging", "no completed pair is awaiting assessment")
+    _require_no_unresolved_pairs(run, state)
     pair = run / pending["pair_id"]
     manifest = parse_json((pair / "manifest.json").read_text())
-    require(manifest["state"] == "raw-results" and manifest["exit_codes"] == [0, 0],
+    require(manifest["state"] == "raw-results" and _exact_equal(manifest["exit_codes"], [0, 0]),
             "both required judges must finish successfully")
     candidate_bytes = (pair / "candidate").read_bytes()
     rubric_bytes = (pair / "rubric").read_bytes()
@@ -1872,12 +2895,22 @@ def record(run, state, assessment):
     pending["score_report"] = str(report)
     now = time.time()
     best = state["best"]
-    baseline = (
-        pending["round"] == 0
-        or bool(pending.get("baseline"))
-        or best is None
-        or bool(manifest.get("rubric_correction"))
-    )
+    # Derive baseline eligibility strictly from validated history and original identity,
+    # never trusting a standalone pending["baseline"] flag when best is already retained.
+    is_initial_baseline = best is None
+    is_correction_original = bool(manifest.get("rubric_correction"))
+    if is_initial_baseline:
+        require(pending["candidate_hash"] == state["original_sha256"],
+                "baseline must assess the original")
+    if is_correction_original:
+        require(
+            isinstance(state.get("correction"), dict)
+            and state["correction"].get("phase") == "original"
+            and pending.get("purpose") == "correction-original"
+            and pending["candidate_hash"] == state["original_sha256"],
+            "rubric correction must assess the original during active recalibration",
+        )
+    baseline = is_initial_baseline or is_correction_original
     current_failures = set(failure_keys(result))
     current_blocker_counts = blocker_counts_from_result(result)
     current_blockers = sum(current_blocker_counts.values())
@@ -1917,7 +2950,7 @@ def record(run, state, assessment):
     live_stop = stop_reason(state, now=now)
     if state.get("correction") and live_stop:
         apply_stop(state, live_stop)
-    elif manifest.get("rubric_correction"):
+    elif is_correction_original:
         # The original calibrates the new rubric; success waits for the retained
         # best too. If best is original, this pair already assessed both.
         if state["correction"]["best"]["artifact_sha256"] == state["original_sha256"]:
@@ -1975,8 +3008,10 @@ def main(argv=None):
             )
         else:
             state = load(run)
-            state = reconcile(run, state)
-            if args.command == "begin":
+            if args.command == "status":
+                state = reconcile(run, state, migrate_on_write=True)
+                write_trajectory(run, state)
+            elif args.command == "begin":
                 state = begin(run, state, args.pair)
             elif args.command == "prepare":
                 state = prepare(run, state, args.candidate, args.guards, args.rubric)
@@ -1987,23 +3022,32 @@ def main(argv=None):
                     run, state, args.reason, deadline=args.deadline, max_calls=args.max_calls,
                     max_rounds=args.max_rounds, max_stalls=args.max_stalls,
                 )
-            elif args.command == "status":
-                write_trajectory(run, state)
             elif args.command == "stop":
                 require(bool(args.reason.strip()), "stop reason is required")
-                apply_stop(state, stop_reason(state) or args.reason)
+                state = ensure_migrated(run, state)
+                state = reconcile(run, state)
+                effective_reason = stop_reason(state) or args.reason.strip()
+                require(
+                    effective_reason != "target reached" or state["stop_reason"] == "target reached",
+                    "target reached can only be recorded by verified scoring",
+                )
+                apply_stop(state, effective_reason)
                 if state["pending"]:
-                    close(run, state, state["stop_reason"])
+                    close(run, state, state["stop_reason"], event="stopped")
                 else:
                     persist(run, state, "stopped")
             elif args.command == "reserve":
+                state = ensure_migrated(run, state)
+                state = reconcile(run, state)
                 available(state)
+                _require_no_unresolved_pairs(run, state)
                 entries = calls(run, state)
                 require(
                     re.fullmatch(r"[A-Za-z0-9_-]+", args.call_id)
                     and is_exact_int(args.count)
                     and args.count > 0
                     and not (state["pending"] and state["pending"]["pair_id"] == args.call_id)
+                    and args.call_id not in state.get("refused_pairs", [])
                     and not any(e["pair_id"] == args.call_id for e in entries)
                     and not any(r["pair_id"] == args.call_id for r in state["rounds"]),
                     "unique external call ID and positive count required",
@@ -2022,16 +3066,30 @@ def main(argv=None):
                     deadline=state["deadline"],
                     max_calls=state["max_calls"],
                 )
-                with (run / "calls.jsonl").open("a") as stream:
-                    stream.write(json.dumps(entry, allow_nan=False) + "\n")
-                    stream.flush()
-                    os.fsync(stream.fileno())
+                append_jsonl(run / "calls.jsonl", entry)
                 if "reservations" in state:
                     state["reservations"].append(dict(entry))
                     state["calls_consumed"] = state.get("calls_consumed", 0) + args.count
                 persist(run, state, "external-call-reserved")
-        if apply_stop(state, stop_reason(state)):
-            persist(run, state, "stopped")
+        pending_stop = stop_reason(state)
+        needs_stop_persist = (
+            pending_stop is not None
+            and (
+                not _exact_equal(state["stop_reason"], pending_stop)
+                or (pending_stop == PROVIDER_FAILURE_REASON and state.get("terminal_failure") is not True)
+                or (
+                    isinstance(state.get("correction"), dict)
+                    and (
+                        not state["correction"].get("incomplete")
+                        or not _exact_equal(state["best"], dict(state["correction"]["best"], target_met=False))
+                    )
+                )
+            )
+        )
+        if needs_stop_persist:
+            state = ensure_migrated(run, state)
+            if apply_stop(state, pending_stop):
+                persist(run, state, "stopped")
         print(json.dumps(state, allow_nan=False))
     return 0
 

@@ -487,6 +487,52 @@ class RefinementScoreTests(unittest.TestCase):
                 self.assertFalse(result["valid"])
                 self.assertFalse(result["target_met"])
 
+    def test_rejects_nonfinite_float_overflow_globally(self):
+        """Reject 1e999 / -1e999 in both scored fields and arbitrary extra JSON fields."""
+        rb = json.dumps(self.rubric).encode()
+        rh = hashlib.sha256(rb).hexdigest()
+        ah = hashlib.sha256(self.artifact).hexdigest()
+        data = copy.deepcopy(self.assessment)
+        data["artifact_sha256"] = ah
+        for judge in data["judges"]:
+            judge.update(rubric_sha256=rh, artifact_sha256=ah)
+        (self.root / "artifact").write_bytes(self.artifact)
+
+        for literal in ("1e999", "-1e999", "NaN", "Infinity", "-Infinity"):
+            with self.subTest(target="assessment", literal=literal):
+                (self.root / "rubric").write_bytes(rb)
+                raw = json.dumps(data)[:-1] + f', "extra": {literal}}}'
+                (self.root / "assessment").write_text(raw)
+                proc = subprocess.run(
+                    [sys.executable, str(ROOT / "scripts/refinement-score.py"),
+                     str(self.root / "rubric"), str(self.root / "artifact"),
+                     str(self.root / "assessment")],
+                    text=True, capture_output=True,
+                )
+                self.assertEqual(proc.returncode, 2)
+                res = json.loads(proc.stdout)
+                self.assertFalse(res["valid"])
+                self.assertFalse(res["target_met"])
+
+            with self.subTest(target="rubric", literal=literal):
+                raw_rubric = json.dumps(self.rubric)[:-1] + f', "extra": {literal}}}'
+                (self.root / "rubric").write_text(raw_rubric)
+                rh_bad = hashlib.sha256(raw_rubric.encode()).hexdigest()
+                bad_a = copy.deepcopy(data)
+                for judge in bad_a["judges"]:
+                    judge["rubric_sha256"] = rh_bad
+                (self.root / "assessment").write_text(json.dumps(bad_a))
+                proc = subprocess.run(
+                    [sys.executable, str(ROOT / "scripts/refinement-score.py"),
+                     str(self.root / "rubric"), str(self.root / "artifact"),
+                     str(self.root / "assessment")],
+                    text=True, capture_output=True,
+                )
+                self.assertEqual(proc.returncode, 2)
+                res = json.loads(proc.stdout)
+                self.assertFalse(res["valid"])
+                self.assertFalse(res["target_met"])
+
 
 unittest.main()
 PY
