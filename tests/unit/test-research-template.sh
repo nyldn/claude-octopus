@@ -1042,8 +1042,13 @@ cases = [
     ),
     (
         "blockquote_tab_fence_opener_and_closer",
-        "## Executive Summary\nSummary fallback\n## Themes\n>\t```bash\n>\t## Key Takeaways\n>\tFake inside quote tab fence\n>\t```\n## Key Takeaways\nReal takeaway\n",
-        "Real takeaway",
+        "## Key Takeaways\n>\t```bash\n>\tfenced line\n>\t```\n> Real takeaway\n",
+        "> Real takeaway",
+    ),
+    (
+        "ordered_list_over_nine_digits_not_list_marker",
+        "## Key Takeaways\n1234567890. ```bash\nReal takeaway\n",
+        "1234567890. ```bash Real takeaway",
     ),
     (
         "list_tab_plus_two_spaces_not_closing_fence",

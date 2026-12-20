@@ -137,6 +137,7 @@ if ! key_findings=$(awk '
         } else if (rest ~ /^[0-9]+[.)]( |$)/) {
             mlen = 1
             while (substr(rest, mlen, 1) ~ /[0-9]/) mlen++
+            if (mlen - 1 > 9) return 0
         } else {
             return 0
         }
