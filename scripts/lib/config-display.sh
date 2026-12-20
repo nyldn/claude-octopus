@@ -170,6 +170,18 @@ toggle_knowledge_work_mode() {
     local action="${1:-status}"
 
     KNOWLEDGE_WORK_MODE="auto"
+    # File tests also return false when a parent directory denies traversal.
+    if [[ "$action" == status && ! -e "$USER_CONFIG_FILE" && ! -L "$USER_CONFIG_FILE" ]]; then
+        local ancestor="$USER_CONFIG_FILE"
+        while [[ "$ancestor" == */* && ! -e "$ancestor" && ! -L "$ancestor" ]]; do
+            ancestor="${ancestor%/*}"
+            ancestor="${ancestor:-/}"
+        done
+        if [[ ( -e "$ancestor" || -L "$ancestor" ) && ( ! -d "$ancestor" || ! -x "$ancestor" ) ]]; then
+            printf '%s\n' 'Could not read the knowledge work mode configuration.' >&2
+            return 1
+        fi
+    fi
     if [[ "$action" == status && ( -e "$USER_CONFIG_FILE" || -L "$USER_CONFIG_FILE" ) ]]; then
         local mode_line rc=0
         if [[ ! -f "$USER_CONFIG_FILE" || ! -r "$USER_CONFIG_FILE" ]]; then
