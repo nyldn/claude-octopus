@@ -20,17 +20,20 @@ root = Path(sys.argv[1])
 plugin = Path(sys.argv[2]) / 'summary fixture'
 orchestrator = plugin / 'scripts/orchestrate.sh'
 orchestrator.parent.mkdir(parents=True)
-orchestrator.write_text('''
+orchestrator.write_text('''#!/usr/bin/env bash
 [[ "${OCTOPUS_RUN_ID:-}" == "$RUN_ID" ]] || exit 99
 if [[ "$1" == agent-summary ]]; then
   [[ "$OCTOPUS_REQUIRE_ALL" == false ]] || exit 98
   printf '%s' "${OCTOPUS_RUN_ID}"
   exit "${SUMMARY_STATUS:-0}"
+elif [[ "$1" == research-verify ]]; then
+  [[ "$2" == "$RUN_ID" && "$3" == "$SYNTHESIS_FILE" ]] || exit 97
 else
   [[ "$1" == --research-run && "$2" == "$RUN_ID" && "$3" == probe-single ]] || exit 2
   exit "$PROBE_STATUS"
 fi
 ''')
+orchestrator.chmod(0o755)
 state_manager = plugin / 'scripts/state-manager.sh'
 state_manager.write_text('#!/bin/sh\nprintf "%s\\n" "$0.fixture"\n')
 state_manager.chmod(0o755)
@@ -68,6 +71,9 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
     check = check.split('```bash\n', 1)[1].split('```', 1)[0]
     summary = dispatch.split('For diagnostics scoped to this invocation, run:', 1)[1]
     summary = summary.split('```bash\n', 1)[1].split('```', 1)[0]
+    verification = (resource / 'references/synthesize.md').read_text(encoding='utf-8')
+    verification = verification.split('Before presenting the synthesis', 1)[1]
+    verification = verification.split('```bash\n', 1)[1].split('```', 1)[0]
     env = dict(os.environ, OCTO_RESEARCH_ROOT=str(plugin), OCTO_ROOT=str(plugin), RUN_ID='fixture',
                AGENT_TYPE='codex', TASK_ID='first', DISCOVER_INPUT_DIR=str(seats),
                PERSPECTIVE_FILE='/unused-perspective', ORIGINAL_PROMPT_FILE='/unused-prompt')
@@ -82,6 +88,12 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
     assert (run.returncode, run.stdout) == (1, env['RUN_ID']), (tree, run)
     assert 'See the relevant logs' in run.stderr, (tree, run)
     assert 'Perform this cleanup even when either check exits nonzero.' in dispatch, tree
+    run = subprocess.run(['bash', '-uc', verification], env=dict(env, SYNTHESIS_FILE='/unused-synthesis'),
+                         capture_output=True, text=True)
+    assert run.returncode == 0, (tree, run)
+    missing_dir = 'DISCOVER_REQUIRE_ALL=true\nDISCOVER_TASK_IDS=(first)\nunset DISCOVER_INPUT_DIR\n'
+    run = subprocess.run(['bash', '-uc', missing_dir + check], env=env, capture_output=True, text=True)
+    assert run.returncode == 78 and 'Restore the private Discover input directory' in run.stderr, (tree, run)
     first, second = (seats / name for name in ('first.status', 'second.status'))
     for status in (0, 1, 124):
         run = subprocess.run(['bash', '-c', child], env=dict(env, PROBE_STATUS=str(status)),

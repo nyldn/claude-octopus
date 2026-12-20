@@ -35,7 +35,7 @@ completion and any resumed call. Write the synthesis content to
 Before presenting the synthesis, run the mechanical evidence gate when the durable run is available:
 
 ```bash
-if ! "$OCTO_RESEARCH_ROOT/scripts/orchestrate.sh" research-verify \
+if ! OCTOPUS_RUN_ID="$RUN_ID" "$OCTO_RESEARCH_ROOT/scripts/orchestrate.sh" research-verify \
     "$RUN_ID" "$SYNTHESIS_FILE"; then
   echo "VALIDATION FAILED: Research evidence verification failed"
   exit 1
