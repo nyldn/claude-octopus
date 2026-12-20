@@ -319,8 +319,7 @@ function getGitDiffFiles(root, includeUntracked = true) {
     for (const gitArgs of commands) {
         const res = runMapGit(root, gitArgs);
         if (res.status !== 0 || !res.stdout) continue;
-        for (const rawEntry of res.stdout.split('\0')) {
-            if (!rawEntry) continue;
+        for (const rawEntry of decodeGitPaths(res.stdout)) {
             const norm = toPosix(rawEntry);
             if (norm) files.add(norm);
         }
@@ -333,11 +332,22 @@ function runMapGit(root, args) {
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
     return spawnSync('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-C', root, ...args], {
         env: {...env, LC_ALL: 'C'},
-        encoding: 'utf8',
         shell: false,
         timeout: 5000,
         maxBuffer: 8 * 1024 * 1024,
     });
+}
+
+/** @param {Buffer} output */
+function* decodeGitPaths(output) {
+    let start = 0;
+    for (let end = output.indexOf(0); end !== -1; end = output.indexOf(0, start)) {
+        const bytes = output.subarray(start, end);
+        start = end + 1;
+        const name = bytes.toString('utf8');
+        // A lossy decoding can name a different file from the Git entry.
+        if (name && Buffer.from(name, 'utf8').equals(bytes)) yield name;
+    }
 }
 
 /** @param {string} root @param {boolean} trackedOnly */
@@ -345,7 +355,7 @@ function getGitFiles(root, trackedOnly) {
     const args = ['ls-files', '--cached', '-z'];
     if (trackedOnly) {
         const worktree = runMapGit(root, ['rev-parse', '--is-inside-work-tree']);
-        if (worktree.status !== 0 || worktree.stdout.trim() !== 'true') {
+        if (worktree.status !== 0 || worktree.stdout.toString('utf8').trim() !== 'true') {
             throw new Error('A Git worktree is required for --tracked-only');
         }
     } else {
@@ -353,7 +363,8 @@ function getGitFiles(root, trackedOnly) {
     }
     const res = runMapGit(root, args);
     const error = /** @type {NodeJS.ErrnoException | undefined} */ (res.error);
-    const unavailable = error?.code === 'ENOENT' || (res.status === 128 && res.stderr?.includes('not a git repository'));
+    const unavailable = error?.code === 'ENOENT' ||
+        (res.status === 128 && res.stderr?.toString('utf8').includes('not a git repository'));
     if (unavailable && !trackedOnly) {
         return null;
     }
@@ -361,7 +372,7 @@ function getGitFiles(root, trackedOnly) {
         const reason = error?.code ?? res.signal ?? res.status;
         throw new Error('Unable to enumerate repository files with Git (ls-files: ' + reason + ')');
     }
-    return new Set(res.stdout.split('\0').filter(Boolean));
+    return new Set(decodeGitPaths(res.stdout));
 }
 
 /** @param {string} name */

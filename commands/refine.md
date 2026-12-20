@@ -30,10 +30,13 @@ Examples:
 
 These options are instructions to the host workflow, not flags for
 `orchestrate.sh`: `--rubric <file>`, `--target <0..100>`,
-`--max-rounds <1..10>`, `--max-minutes <positive integer>`,
-`--max-calls <positive integer>`, and `--review-only`.
+`--max-rounds <1..50>`, `--max-minutes <positive integer>`,
+`--max-calls <positive integer>`, `--max-stalls <0..20>`, and `--review-only`.
 
-Defaults: target 95/100, five improvement rounds, 30 minutes, 14 external model
-calls. Stop when any limit is reached or two rounds make no verified progress.
-An explicit user budget overrides the defaults. Validate options before edits
-or provider calls. (Replaces the retired `ladder` alias.)
+Defaults: target 95/100, eight improvement rounds, 60 minutes, 30 external model
+calls, and three stalled rounds (`--max-stalls 0` disables stall-halting until
+another budget or target is reached). Stop when any limit is reached unless the
+user explicitly authorizes extending the existing run through
+`scripts/refinement-run.py extend`. An explicit user budget overrides the
+defaults. Validate options before edits or provider calls. (Replaces the retired
+`ladder` alias.)
