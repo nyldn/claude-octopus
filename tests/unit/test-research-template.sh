@@ -330,7 +330,7 @@ if (
 
     s1_dir="$TEST_TMP_DIR/canonical-s1-verify"
     mkdir -p "$s1_dir/snapshots"
-    printf '%s\n' '{"source_id":"S1","independence_key":"content:s1"}' > "$s1_dir/sources.jsonl"
+    printf '%s\n' '{"source_id":"S1","fetch_status":"fetched","independence_key":"content:s1"}' > "$s1_dir/sources.jsonl"
     printf '%s\n' '<p>Usage reached 42%.</p>' > "$s1_dir/snapshots/S1.body"
     printf '%s\n' 'Usage reached 42% [Source 1].' > "$s1_dir/draft.md"
     RESEARCH_RUN_DIR="$s1_dir" research_verify_synthesis "$s1_dir/draft.md" || exit 1
@@ -358,7 +358,7 @@ if (
 
     neg_dir="$TEST_TMP_DIR/canonical-negative-verify"
     mkdir -p "$neg_dir/snapshots"
-    printf '%s\n' '{"source_id":"S001","independence_key":"content:s001"}' > "$neg_dir/sources.jsonl"
+    printf '%s\n' '{"source_id":"S001","fetch_status":"fetched","independence_key":"content:s001"}' > "$neg_dir/sources.jsonl"
     printf '%s\n' '<p>Usage reached 42%.</p>' > "$neg_dir/snapshots/S001.body"
     cat > "$neg_dir/draft.md" <<'EOF'
 We expect 55% containing "[Inference]" as a literal.
@@ -406,8 +406,8 @@ if (
     map_dir="$TEST_TMP_DIR/sources-mapping-verify"
     mkdir -p "$map_dir/snapshots"
     cat > "$map_dir/sources.jsonl" <<'EOF'
-{"source_id":"S001","url":"https://example.test/first","canonical_url":"https://example.test/first","publisher":"example.test","independence_key":"content:s001"}
-{"source_id":"S002","url":"https://example.test/second","canonical_url":"https://example.test/second","publisher":"example.test","independence_key":"content:s002"}
+{"source_id":"S001","url":"https://example.test/first","canonical_url":"https://example.test/first","publisher":"example.test","fetch_status":"fetched","independence_key":"content:s001"}
+{"source_id":"S002","url":"https://example.test/second","canonical_url":"https://example.test/second","publisher":"example.test","fetch_status":"fetched","independence_key":"content:s002"}
 EOF
     printf '%s\n' '<p>Baseline adoption reached 42%.</p>' > "$map_dir/snapshots/S001.body"
     printf '%s\n' '<p>Peak reliability reached 99%.</p>' > "$map_dir/snapshots/S002.body"
@@ -532,7 +532,7 @@ if (
 
     meta_dir="$TEST_TMP_DIR/sources-metadata-skip"
     mkdir -p "$meta_dir/snapshots"
-    printf '%s\n' '{"source_id":"S001","url":"https://example.test/docs","canonical_url":"https://example.test/docs","publisher":"example.test","independence_key":"content:docs"}' > "$meta_dir/sources.jsonl"
+    printf '%s\n' '{"source_id":"S001","url":"https://example.test/docs","canonical_url":"https://example.test/docs","publisher":"example.test","fetch_status":"fetched","independence_key":"content:docs"}' > "$meta_dir/sources.jsonl"
     printf '%s\n' '<p>Adoption reached 42% across surveyed teams.</p>' > "$meta_dir/snapshots/S001.body"
 
     # 1. Access date 2026-12-19 in ## Sources must NOT trigger number_mismatch on 2026
@@ -693,8 +693,8 @@ if (
     miss_dir="$TEST_TMP_DIR/missing-source-entry"
     mkdir -p "$miss_dir/snapshots"
     cat > "$miss_dir/sources.jsonl" <<'EOF'
-{"source_id":"S001","url":"https://example.test/one","canonical_url":"https://example.test/one","publisher":"example.test","independence_key":"content:s001"}
-{"source_id":"S002","url":"https://example.test/two","canonical_url":"https://example.test/two","publisher":"example.test","independence_key":"content:s002"}
+{"source_id":"S001","url":"https://example.test/one","canonical_url":"https://example.test/one","publisher":"example.test","fetch_status":"fetched","independence_key":"content:s001"}
+{"source_id":"S002","url":"https://example.test/two","canonical_url":"https://example.test/two","publisher":"example.test","fetch_status":"fetched","independence_key":"content:s002"}
 EOF
     printf '%s\n' '<p>Baseline adoption reached 42%.</p>' > "$miss_dir/snapshots/S001.body"
     printf '%s\n' '<p>Peak reliability reached 99%.</p>' > "$miss_dir/snapshots/S002.body"
