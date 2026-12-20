@@ -52,18 +52,38 @@ research_dispatch_command() {
                 printf 'Usage: %s research-resume <run-id>\n' "$(basename "$0")" >&2
                 return 2
             }
-            research_resume_run "$1"
+            research_dispatch_publication research_resume_run "$1"
             ;;
         research-verify)
             [[ $# -eq 2 ]] || {
                 printf 'Usage: %s research-verify <run-id> <synthesis-file>\n' "$(basename "$0")" >&2
                 return 2
             }
-            research_verify_run "$1" "$2"
+            research_dispatch_publication research_verify_run "$1" "$2"
             ;;
         *) return 2 ;;
     esac
 }
+
+research_dispatch_publication() (
+    local handler="$1" run_id="$2"
+    shift 2
+    local run_dir lock token
+    run_dir=$(research_run_dir "$run_id") || return $?
+    if [[ ! -r "$run_dir/manifest.json" ]]; then
+        printf 'Research run not found: %s\n' "$run_id" >&2
+        return 1
+    fi
+    lock="$run_dir/.publication.lock"
+    if ! token=$(research_lock_acquire "$lock"); then
+        printf 'Could not lock research run %s; publication already in progress or lock unavailable.\n' "$run_id" >&2
+        return 1
+    fi
+    # Capture the lock arguments before the subshell's EXIT trap runs.
+    # shellcheck disable=SC2064
+    trap "research_lock_release $(printf '%q' "$lock") $(printf '%q' "$token")" EXIT
+    "$handler" "$run_id" "$@"
+)
 
 research_sha256() {
     local file="$1"
@@ -352,7 +372,7 @@ research_synthesis_select_draft() {
 }
 
 research_synthesis_publish() (
-    local draft_file="$1" synthesis_file="$2" save_draft="${3:-false}"
+    local draft_file="$1" synthesis_file="$2"
     [[ -n "${RESEARCH_RUN_DIR:-}" ]] || return 0
     local destination_dir staging_dir staged
     destination_dir=$(dirname -- "$synthesis_file") || return 2
@@ -364,15 +384,10 @@ research_synthesis_publish() (
     # Bash 3.2 can drop function locals before the subshell's EXIT trap.
     # shellcheck disable=SC2064
     trap "rm -f -- $(printf '%q' "$staged"); rmdir -- $(printf '%q' "$staging_dir")" EXIT
-    if ! (umask 077; cat -- "$draft_file" > "$staged"); then
+    if ! (umask 077; cat < "$draft_file" > "$staged"); then
         printf 'Could not stage research synthesis: %s\n' "$synthesis_file" >&2
         return 2
     fi
-    if [[ "$save_draft" == true ]] && ! research_save_verification_draft "$staged" "$RESEARCH_RUN_DIR"; then
-        printf 'Could not save research synthesis draft in: %s\n' "$RESEARCH_RUN_DIR" >&2
-        return 2
-    fi
-
     # Verify the private copy that will be published. The draft may be replaced
     # while verification is running or as a later attempt rewrites the draft.
     # Only 1 authorizes a repair using findings written by this verification.
@@ -1257,18 +1272,28 @@ research_save_verification_draft() (
     # Bash 3.2 can drop function locals before running the EXIT trap.
     # shellcheck disable=SC2064
     trap "rm -f -- $(printf '%q' "$staged"); rmdir -- $(printf '%q' "$staging_dir")" EXIT
-    (umask 077; cat -- "$draft" > "$staged") || return 1
+    (umask 077; cat < "$draft" > "$staged") || return 1
     # Rename onto the saved basename, even when the input was the saved draft.
     mv -f -- "$staged" "$run_dir/"
 )
 
-research_verify_run() {
+research_verify_run() (
     local run_id="$1" draft="$2"
     [[ -r "$draft" ]] || { printf 'Synthesis draft is not readable: %s\n' "$draft" >&2; return 2; }
     OCTOPUS_RESEARCH_RUN_ID="$run_id" OCTOPUS_RESEARCH_RESUME=true \
         research_run_begin "$run_id" "" "standard" || return $?
     research_collect_sources "$RESEARCH_TASK_GROUP" || return 1
-    local final="$RESULTS_DIR/probe-synthesis-$RESEARCH_RUN_ID.md"
-    research_synthesis_publish "$draft" "$final" true || return 1
+    local staging_dir snapshot final
+    staging_dir=$(mktemp -d "$RESEARCH_RUN_DIR/.synthesis.XXXXXX") || return 1
+    snapshot="$staging_dir/input.md"
+    # shellcheck disable=SC2064
+    trap "rm -f -- $(printf '%q' "$snapshot"); rmdir -- $(printf '%q' "$staging_dir")" EXIT
+    if ! (umask 077; cat < "$draft" > "$snapshot") ||
+        ! research_save_verification_draft "$snapshot" "$RESEARCH_RUN_DIR"; then
+        printf 'Could not save research synthesis draft in: %s\n' "$RESEARCH_RUN_DIR" >&2
+        return 1
+    fi
+    final="$RESULTS_DIR/probe-synthesis-$RESEARCH_RUN_ID.md"
+    research_synthesis_publish "$snapshot" "$final" || return 1
     printf '%s\n' "$final"
-}
+)

@@ -532,7 +532,7 @@ else
     test_fail "verification published outside the unique run path: $verify_output"
 fi
 
-for saved_draft_case in same-file destination-directory read-error replaced-after-save; do
+for saved_draft_case in same-file literal-dash destination-directory read-error replaced-after-save; do
     test_case "research-verify preserves the saved draft contract ($saved_draft_case)"
     if (
         fixture="$tmp_root/saved-draft-$saved_draft_case"
@@ -547,11 +547,12 @@ for saved_draft_case in same-file destination-directory read-error replaced-afte
         printf '%s\n' '# Verified synthesis' > "$input" || exit 1
         case "$saved_draft_case" in
             same-file) command cp -- "$input" "$saved" || exit 1; input="$saved" ;;
+            literal-dash) cd "$fixture" && mv -- "$input" ./- || exit 1; input=- ;;
             destination-directory) mkdir -- "$saved" || exit 1 ;;
             read-error)
                 printf '%s\n' 'Previous draft' > "$saved" || exit 1
                 cat() {
-                    if [[ "${*: -1}" == "$RESULTS_DIR"/.synthesis.*/probe-synthesis-saved-draft.md ]]; then
+                    if [[ $# == 0 ]]; then
                         printf '%s\n' 'Partial draft'
                         return 73
                     fi
@@ -569,20 +570,24 @@ for saved_draft_case in same-file destination-directory read-error replaced-afte
                 mv() {
                     command mv "$@" || return
                     if [[ "${*: -1}" == "$RESEARCH_RUN_DIR/" ]]; then
-                        printf '%s\n' '# Later draft' > "$saved"
+                        printf '%s\n' '# Later draft' 'Adoption reached 42%.' > "$saved"
                     fi
                 }
                 cp() {
                     command cp "$@" || return
                     if [[ "${*: -1}" == "$saved" ]]; then
-                        printf '%s\n' '# Later draft' > "$saved"
+                        printf '%s\n' '# Later draft' 'Adoption reached 42%.' > "$saved"
                     fi
                 }
                 ;;
         esac
         status=0
-        output=$(research_dispatch_command research-verify saved-draft "$input") || status=$?
+        output=$(research_dispatch_command research-verify saved-draft "$input" </dev/null) || status=$?
         case "$saved_draft_case" in
+            literal-dash)
+                [[ "$status" == 0 && "$output" == "$final" ]] &&
+                    cmp -s -- ./- "$final" && cmp -s -- ./- "$saved"
+                ;;
             same-file)
                 [[ "$status" == 0 && "$output" == "$final" ]] && cmp -s -- "$saved" "$final"
                 ;;
@@ -601,6 +606,35 @@ for saved_draft_case in same-file destination-directory read-error replaced-afte
         esac
     ); then test_pass; else test_fail "research-verify did not preserve the saved draft"; fi
 done
+
+test_case "research-resume cannot publish concurrently with verification of the same run"
+if (
+    fixture="$tmp_root/publication-overlap"
+    WORKSPACE_DIR="$fixture/workspace"
+    RESULTS_DIR="$fixture/results"
+    mkdir -p "$RESULTS_DIR" || exit 1
+    OCTOPUS_RESEARCH_RUN_ID=publication-overlap
+    OCTOPUS_RESEARCH_RESUME=false
+    research_run_begin 1700000006 'Verify a publication fixture' quick || exit 1
+    saved="$RESEARCH_RUN_DIR/synthesis-draft.md"
+    final="$RESULTS_DIR/probe-synthesis-publication-overlap.md"
+    printf '%s\n' '# Original draft' > "$saved" || exit 1
+    mv() {
+        if [[ "${*: -1}" == "$RESULTS_DIR/" ]]; then
+            (
+                unset -f mv
+                research_dispatch_command research-resume publication-overlap
+            ) > "$fixture/overlap.log" 2>&1 || overlap_status=$?
+            printf '%s\n' "${overlap_status:-0}" > "$fixture/overlap.status" || return 1
+        fi
+        command mv "$@"
+    }
+    output=$(research_dispatch_command research-verify publication-overlap "$saved") || exit 1
+    [[ "$output" == "$final" ]] && cmp -s "$saved" "$final" &&
+        [[ -s "$fixture/overlap.status" && $(< "$fixture/overlap.status") != 0 ]] &&
+        grep -Fq 'publication already in progress' "$fixture/overlap.log" &&
+        [[ ! -e "$RESEARCH_RUN_DIR/.publication.lock" ]]
+); then test_pass; else test_fail "overlapping research publication was not refused"; fi
 
 for research_command in research-resume research-verify; do
     for publication_case in directory missing-parent manifest-failure success no-python linked-directory changed-draft; do
@@ -670,6 +704,8 @@ for research_command in research-resume research-verify; do
                 *)
                     [[ "$status" != 0 && -z "$output" ]] &&
                         jq -e '.stage != "complete" and .status == "running"' "$manifest" >/dev/null &&
+                        { [[ "$research_command:$publication_case" != research-verify:missing-parent ]] ||
+                          cmp -s "$draft" "$RESEARCH_RUN_DIR/synthesis-draft.md"; } &&
                         { [[ "$publication_case" != directory ]] ||
                           [[ -d "$final" && -z "$(ls -A "$final")" ]]; }
                     ;;
