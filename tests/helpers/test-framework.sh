@@ -837,12 +837,13 @@ EOF
 #==============================================================================
 
 cleanup_test_environment() {
+    local fixture_dir="${1:-$TEST_TMP_DIR}"
     # Remove temporary directories (includes all mocks)
-    if [[ -d "$TEST_TMP_DIR" ]]; then
+    if [[ -d "$fixture_dir" ]]; then
         # Sealed read-only fixture templates need write access back first.
-        rm -rf "$TEST_TMP_DIR" 2>/dev/null || {
-            chmod -R u+rwX "$TEST_TMP_DIR" 2>/dev/null
-            rm -rf "$TEST_TMP_DIR"
+        rm -rf -- "$fixture_dir" 2>/dev/null || {
+            chmod -R u+rwX -- "$fixture_dir" 2>/dev/null || true
+            rm -rf -- "$fixture_dir"
         }
     fi
 }
@@ -916,7 +917,7 @@ _cleanup_test_groups() {
         _stop_test_group "$pid"
     done
     if [[ -n "$_test_group_root" ]]; then
-        rm -rf -- "$_test_group_root"
+        cleanup_test_environment "$_test_group_root"
     fi
     if declare -F cleanup_test_group_fixtures >/dev/null; then
         cleanup_test_group_fixtures

@@ -509,20 +509,32 @@ MODES
         test_fail "expected a read error and unchanged workflow state"
     fi
 
-    test_case "km status reports a configuration hidden by an unsearchable ancestor"
-    local private_config="$env_dir/private-config"
-    mkdir -p "$private_config/settings"
-    printf '%s\n' 'knowledge_work_mode: "true"' > "$private_config/settings/prefs"
-    chmod 000 "$private_config"
-    if [[ -x "$private_config" ]]; then
-        test_skip "caller can traverse mode 000 directories"
-    elif ! output=$(cd "$env_dir" && "${mode_env[@]}" "USER_CONFIG_FILE=$private_config/settings/prefs" bash "$PROJECT_ROOT/scripts/orchestrate.sh" km status 2>&1) &&
-        [[ "$output" == *"Could not read the knowledge work mode configuration."* && "$output" != *"Auto-Detect Mode"* ]] &&
+    test_case "km status reads a relative configuration whose name starts with a dash"
+    printf '%s\n' 'knowledge_work_mode: "true"' > "$env_dir/-mode.yaml"
+    if output=$(cd "$env_dir" && "${mode_env[@]}" USER_CONFIG_FILE=-mode.yaml bash "$PROJECT_ROOT/scripts/orchestrate.sh" km status 2>&1) &&
+        [[ "$output" == *"Knowledge Mode"*"FORCED"* ]] &&
         cmp -s "$interrupted_state" "$workflow_state/state.json"; then
         test_pass
     else
-        test_fail "expected a traversal error and unchanged workflow state"
+        test_fail "expected forced Knowledge mode and unchanged workflow state: $output"
     fi
+
+    local private_config="$env_dir/private-config" configured_path
+    mkdir -p "$private_config/settings"
+    printf '%s\n' 'knowledge_work_mode: "true"' > "$private_config/settings/prefs"
+    chmod 000 "$private_config"
+    for configured_path in "$private_config/settings/prefs" private-config/settings/prefs; do
+        test_case "km status reports unsearchable configuration at $configured_path"
+        if [[ -x "$private_config" ]]; then
+            test_skip "caller can traverse mode 000 directories"
+        elif ! output=$(cd "$env_dir" && "${mode_env[@]}" "USER_CONFIG_FILE=$configured_path" bash "$PROJECT_ROOT/scripts/orchestrate.sh" km status 2>&1) &&
+            [[ "$output" == *"Could not read the knowledge work mode configuration."* && "$output" != *"Auto-Detect Mode"* ]] &&
+            cmp -s "$interrupted_state" "$workflow_state/state.json"; then
+            test_pass
+        else
+            test_fail "expected a traversal error and unchanged workflow state"
+        fi
+    done
     chmod 700 "$private_config"
 
     test_case "initializing an empty linked config leaves the backing file untouched"
