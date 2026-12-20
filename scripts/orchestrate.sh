@@ -2572,7 +2572,7 @@ case "$COMMAND" in
             echo "Example with contract: $(basename "$0") code-review '{\"target\":\"working-tree\",\"contextFile\":\"./PLAN.md\",\"focus\":[\"correctness\",\"plan-conformance\"]}'"
             exit 0
         fi
-        review_run "${1:-"{}"}"
+        if [[ "${1:-}" == -* ]]; then review_run "{}" "$@"; else review_run "${1:-"{}"}" ${2+"${@:2}"}; fi
         ;;
     embrace)
         # Full 4-phase Double Diamond workflow

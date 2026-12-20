@@ -188,11 +188,32 @@ const profile = {
   autonomy: <detected mode>,           // "supervised" | "autonomous"
   publish: <answer>,                   // "ask" | "auto" | "never"
   debate: "auto",                      // always default to auto debate
-  history: "auto"                      // "auto" | "fresh"
+  history: "auto",                     // "auto" | "fresh"
+  // Optional review-mode fields (omit unless the user passed mode flags):
+  divide: "files" | "dimensions" | "auto",     // from --divide <mode> (mutually exclusive with chain/chainChallenge)
+  chain: true,                                 // boolean; from --chain
+  chainChallenge: true,                        // boolean; from --chain-challenge
+  chainOrder: "claude,codex,agy"               // CSV string or string array (e.g. ["codex","claude"]); from --chain-order
 }
 ```
 
+When the user passes CLI review-mode flags (`--divide <files|dimensions|auto>`, `--chain`, `--chain-challenge`, `--chain-order <csv>`), map them into the optional `divide`, `chain` (boolean), `chainChallenge` (boolean), and `chainOrder` (CSV string or string array) fields in `profile` — or forward them as CLI flags to `orchestrate.sh code-review '<profile-json>' ...`. Do not combine `divide` with `chain` or `chainChallenge`.
+
 If the user includes `fresh` in the command text, do not treat it as a file path. Keep the normal target inference and set `history: "fresh"` so this run ignores prior PR review rounds.
+
+## Review Modes: Divide (`--divide`) & Sequential Chain (`--chain` / `--chain-challenge`)
+
+By default (no mode flag), `/octo:review` runs full-scope parallel review across the available provider fleet. Optional mode flags control how work is distributed across resolved seats:
+
+| Flag | Behavior |
+|---|---|
+| `--divide files` | Partition non-binary changed files across code-reviewing seats by byte size (largest-first greedy balancing, excluding CVE-only seats from primary file ownership). Binary files are skipped; falls back to full-scope parallel review when fewer than 2 non-binary files or fewer than 2 code-reviewing seats are available. |
+| `--divide dimensions` | Assign complementary review dimensions per seat respecting specialist roles (security → `security`, architecture → `architecture,maintainability`, logic → `correctness,edge-cases`, CVE → `dependencies,cves`; fallback provider defaults/round-robin). Override via `OCTOPUS_REVIEW_DIMENSIONS` (e.g., `codex:security,claude:performance`). |
+| `--divide auto` | Automatically selects `files` when `>= 4` non-binary changed files and `>= 2` code-reviewing seats are present, `dimensions` when `>= 2` seats and `< 4` non-binary files, or full-scope (`none`) when `< 2` seats. |
+| `--chain` | Run all resolved seats sequentially ordered by `--chain-order` / `OCTOPUS_REVIEW_CHAIN_ORDER` (default `claude,codex,agy`, appending any remaining seats in fleet order without dropping seats). Each stage receives bounded, untrusted-data-fenced prior findings (capped at `OCTOPUS_REVIEW_CHAIN_MAX_CHARS`, default `8000` chars) and records truthful per-stage execution provenance (`consensus_basis: sequential-chain`, distinct from `parallel-independent`). |
+| `--chain-challenge` | Adversarial sequential chain: instructs each subsequent stage to explicitly verify, refute, or escalate prior findings with code evidence rather than merely agreeing. |
+
+**Mutual exclusion & type safety:** `--divide` cannot be combined with `--chain` or `--chain-challenge`, and non-boolean `chain` / `chainChallenge` values in profile JSON fail cleanly with exit status 2. Map CLI flags to `divide`, `chain`, `chainChallenge`, and `chainOrder` in the profile JSON (or pass them directly as CLI flags / `OCTOPUS_REVIEW_*` environment variables).
 
 ## Step 2.5: Ensure plugin root is resolvable (run via Bash tool)
 

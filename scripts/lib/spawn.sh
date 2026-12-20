@@ -20,6 +20,9 @@ fi
 if ! type write_agent_result_prompt >/dev/null 2>&1; then
     source "${_octopus_spawn_lib_dir}/result-file.sh" 2>/dev/null || true
 fi
+if ! type octo_prompt_build_cache_aligned >/dev/null 2>&1; then
+    source "${_octopus_spawn_lib_dir}/prompt-prefix.sh" 2>/dev/null || true
+fi
 
 quota_watcher_kill_spawn_children() {
     local spawn_pid="$1" worker_identity="${2:-}"
@@ -1093,6 +1096,7 @@ spawn_agent() {
 
     # ── STABLE PREFIX ─────────────────────────────────────────────────────────
     local _static_prefix_extra=""
+    local -a _static_prefix_sections=()
 
     # v8.2.0: Load agent skill context if available (STABLE — deterministic per agent type)
     # Reuse curated_name_early instead of re-invoking select_curated_agent.
@@ -1102,8 +1106,7 @@ spawn_agent() {
         skill_context=$(build_skill_context "$curated_name_early")
         if [[ -n "$skill_context" ]]; then
             # v9.15: Skill context in stable prefix strictly before **Task:** for prompt cache alignment
-            _static_prefix_extra="## Agent Skill Context
-${skill_context}"
+            _static_prefix_sections+=("## Agent Skill Context=${skill_context}")
             log "DEBUG" "Injected skill context for agent: $curated_name_early"
         fi
     fi
@@ -1121,51 +1124,51 @@ ${skill_context}"
             octo_ensure_earned_skills_nonce >/dev/null
         fi
         earned_skills_ctx=$(sanitize_external_content "$earned_skills_ctx" "earned-skills")
-        if [[ -n "$_static_prefix_extra" ]]; then
-            _static_prefix_extra="${_static_prefix_extra}"$'\n\n---\n\n'
-        fi
-        _static_prefix_extra="${_static_prefix_extra}## Earned Project Skills"$'\n'"${earned_skills_ctx}"
+        _static_prefix_sections+=("## Earned Project Skills=${earned_skills_ctx}")
         log "DEBUG" "Injected earned skills context (${#earned_skills_ctx} chars)"
     fi
 
     # v9.3.0: Search spiral guard for researcher role (STABLE — static boilerplate)
     if [[ "$role" == "researcher" ]]; then
         local _spiral_guard="IMPORTANT: If you find yourself searching or grepping more than 3 times in a row without reading files or writing analysis, STOP searching. Consolidate what you've found so far and write your analysis. More searching rarely improves the output — synthesis does."
-        if [[ -n "$_static_prefix_extra" ]]; then
-            _static_prefix_extra="${_static_prefix_extra}"$'\n\n'
-        fi
-        _static_prefix_extra="${_static_prefix_extra}${_spiral_guard}"
+        _static_prefix_sections+=("## Search Guidelines=${_spiral_guard}")
     fi
 
-    # Apply persona + static prefix sections strictly before **Task:** (v8.53.0: pass curated_name for readonly frontmatter check)
-    local enhanced_prompt
-    enhanced_prompt=$(apply_persona "$role" "$prompt" "false" "${curated_name_early:-}" "$_static_prefix_extra")
+    if [[ ${#_static_prefix_sections[@]} -gt 0 ]]; then
+        _static_prefix_extra="$(octo_prompt_sort_sections "${_static_prefix_sections[@]}")"
+    fi
+
+    # Build static prefix via apply_persona with empty task so static prefix and
+    # dynamic task stay strictly separated without fragile marker re-detection.
+    local _static_prefix
+    _static_prefix=$(apply_persona "$role" "" "false" "${curated_name_early:-}" "$_static_prefix_extra")
+    _static_prefix="$(octo_prompt_strip_trailing_task_marker "$_static_prefix")"
 
     # v8.21.0: Check for persona pack override
     if [[ "$role" != advisor ]] && type get_persona_override_content &>/dev/null 2>&1 && [[ "${OCTOPUS_PERSONA_PACKS:-auto}" != "off" ]]; then
         local pack_persona
         pack_persona=$(get_persona_override_content "${curated_name_early:-$agent_type}" 2>/dev/null)
         if [[ -n "$pack_persona" ]]; then
-            enhanced_prompt="${pack_persona}
+            if [[ -n "$_static_prefix" ]]; then
+                _static_prefix="${pack_persona}
 
 ---
 
-${enhanced_prompt}"
+${_static_prefix}"
+            else
+                _static_prefix="${pack_persona}"
+            fi
             log "INFO" "Applied persona pack override for: $agent_type"
         fi
     fi
 
     # ── VARIABLE SUFFIX ───────────────────────────────────────────────────────
     # Everything below changes per invocation (timestamps, session state, etc.)
+    local -a _dynamic_suffix_sections=()
 
     # v8.19.0: Inject checkpoint context if available (VARIABLE — ephemeral crash-recovery)
     if [[ -n "$checkpoint_ctx" ]]; then
-        enhanced_prompt="${enhanced_prompt}
-
----
-
-## Previous Attempt Context (crash-recovery)
-${checkpoint_ctx}"
+        _dynamic_suffix_sections+=("## Previous Attempt Context (crash-recovery)=${checkpoint_ctx}")
     fi
 
     # v8.2.0: Log enhanced agent fields + v8.5: Inject memory context (VARIABLE)
@@ -1193,12 +1196,7 @@ ${checkpoint_ctx}"
             if [[ -n "$memory_context" ]]; then
                 # v8.41.0: Wrap file-sourced memory in anti-injection nonce
                 memory_context=$(sanitize_external_content "$memory_context" "memory")
-                enhanced_prompt="${enhanced_prompt}
-
----
-
-## Previous Context (from ${agent_mem} memory)
-${memory_context}"
+                _dynamic_suffix_sections+=("## Previous Context (from ${agent_mem} memory)=${memory_context}")
                 log "INFO" "Injected ${agent_mem} memory context (${#memory_context} chars) for agent: $curated_name"
             fi
         fi
@@ -1210,29 +1208,42 @@ ${memory_context}"
     if [[ -n "$provider_ctx" ]]; then
         # v8.41.0: Wrap file-sourced provider history in anti-injection nonce
         provider_ctx=$(sanitize_external_content "$provider_ctx" "provider-history")
-        enhanced_prompt="${enhanced_prompt}
-
----
-
-${provider_ctx}"
+        _dynamic_suffix_sections+=("_raw=${provider_ctx}")
         log "DEBUG" "Injected provider history context (${#provider_ctx} chars) for $agent_type"
     fi
 
     # v9.3.0: Inject heuristic context from past successful runs (VARIABLE)
     if [[ "${OCTOPUS_HEURISTIC_LEARNING:-on}" != "off" ]] && type build_heuristic_context &>/dev/null 2>&1; then
         local heuristic_ctx
-        heuristic_ctx=$(build_heuristic_context "$enhanced_prompt" 2>/dev/null) || true
+        heuristic_ctx=$(build_heuristic_context "$prompt" 2>/dev/null) || true
         if [[ -n "$heuristic_ctx" ]]; then
             heuristic_ctx=$(sanitize_external_content "$heuristic_ctx" "heuristics")
-            enhanced_prompt="${enhanced_prompt}
-
----
-
-## File Heuristics
-${heuristic_ctx}"
+            _dynamic_suffix_sections+=("## File Heuristics=${heuristic_ctx}")
             log "DEBUG" "Injected heuristic context (${#heuristic_ctx} chars)"
         fi
     fi
+
+    # Build final cache-aligned prompt explicitly from static prefix and dynamic task/context:
+    # - Never injects static AVAILABLE_AGENTS list as live provider availability.
+    # - Omits session ID from external provider prompts unless OCTOPUS_PROMPT_INCLUDE_SESSION_ID=true.
+    local _spawn_ts _spawn_sess="" _spawn_run
+    _spawn_ts="$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || true)"
+    if [[ "${OCTOPUS_PROMPT_INCLUDE_SESSION_ID:-false}" == "true" ]]; then
+        _spawn_sess="${OCTOPUS_SESSION_ID:-${CLAUDE_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-}}}"
+    fi
+    _spawn_run="${OCTOPUS_RUN_ID:-}"
+    local -a _prompt_build_args=()
+    [[ -n "$_static_prefix" ]] && _prompt_build_args+=(--prefix "$_static_prefix")
+    [[ -n "$prompt" ]] && _prompt_build_args+=(--task "$prompt")
+    [[ -n "$_spawn_ts" ]] && _prompt_build_args+=(--timestamp "$_spawn_ts")
+    [[ -n "$_spawn_sess" ]] && _prompt_build_args+=(--session-id "$_spawn_sess")
+    [[ -n "$_spawn_run" ]] && _prompt_build_args+=(--run-id "$_spawn_run")
+    local _dyn_sec
+    for _dyn_sec in ${_dynamic_suffix_sections[@]+"${_dynamic_suffix_sections[@]}"}; do
+        [[ -n "$_dyn_sec" ]] && _prompt_build_args+=(--dynamic-section "$_dyn_sec")
+    done
+    local enhanced_prompt
+    enhanced_prompt="$(octo_prompt_build_cache_aligned ${_prompt_build_args[@]+"${_prompt_build_args[@]}"})"
 
     if ! enhanced_prompt=$(octo_with_engineering_methods "${phase:-}" "$enhanced_prompt"); then
         octo_spawn_contract_finish "$_contract_seat_id" failed "" "" \
@@ -1343,6 +1354,7 @@ ${heuristic_ctx}"
         return 2
     fi
 
+    # shellcheck disable=SC2034
     local log_file="${LOGS_DIR}/${agent_slug}-${task_id}.log"
     local result_file="${RESULTS_DIR}/${agent_slug}-${task_id}.md"
 
@@ -2488,7 +2500,8 @@ sys.stdout.buffer.write(sys.stdin.buffer.read().decode("utf-8", errors="ignore")
             review_kill_process_tree_frozen "$pid" || true
         fi
         wait "$pid" 2>/dev/null || true
-        rm -f "$_spawn_ready_file"
+        if [[ -n "${OCTOPUS_SPAWN_IDENTITY_FILE:-}" && ! -L "$OCTOPUS_SPAWN_IDENTITY_FILE" && -s "$_spawn_ready_file" ]]; then cp "$_spawn_ready_file" "$OCTOPUS_SPAWN_IDENTITY_FILE" 2>/dev/null || true; fi
+    rm -f "$_spawn_ready_file"
         octo_spawn_contract_finish "$_contract_seat_id" failed "" "" \
             "Worker registration failed or timed out" 74 "" >/dev/null 2>&1 || true
         [[ -n "$metrics_id" ]] && record_agent_failure "$metrics_id" 0 \
@@ -2496,6 +2509,7 @@ sys.stdout.buffer.write(sys.stdin.buffer.read().decode("utf-8", errors="ignore")
         log ERROR "Worker registration failed for $task_id"
         return 74
     fi
+    if [[ -n "${OCTOPUS_SPAWN_IDENTITY_FILE:-}" && ! -L "$OCTOPUS_SPAWN_IDENTITY_FILE" && -s "$_spawn_ready_file" ]]; then cp "$_spawn_ready_file" "$OCTOPUS_SPAWN_IDENTITY_FILE" 2>/dev/null || true; fi
     rm -f "$_spawn_ready_file"
 
     _octopus_agent_lifecycle_event "spawned" "$agent_type" "$task_id" "$role" "$phase" "$pid" "$result_file" "" "running"
@@ -2577,7 +2591,7 @@ spawn_agent_capture_pid() {
         # This invocation has not started preparation or launched a worker.
         return 75
     fi
-    local pid_file err_file
+    local pid_file err_file id_file _cap_trap=""
     if ! pid_file=$(mktemp "${TMPDIR:-/tmp}/octo-spawn-pid.XXXXXX"); then
         return 1
     fi
@@ -2585,8 +2599,12 @@ spawn_agent_capture_pid() {
         rm -f "$pid_file" 2>/dev/null || true
         return 1
     fi
+    if ! id_file=$(mktemp "${TMPDIR:-/tmp}/octo-spawn-identity.XXXXXX"); then
+        rm -f "$pid_file" "$err_file" 2>/dev/null || true
+        return 1
+    fi
     if [[ "${OCTOPUS_SPAWN_PID_HANDOFF_FD:-}" == "9" ]]; then
-        printf 'capture-file:%s\n' "$pid_file" >&9
+        printf 'capture-file:%s\nidentity-file:%s\nstderr-file:%s\n' "$pid_file" "$id_file" "$err_file" >&9
     fi
 
     # Initialize session-stable earned-skills nonce in the parent shell BEFORE
@@ -2597,11 +2615,19 @@ spawn_agent_capture_pid() {
 
     local report_prelaunch_refusal=false
     [[ "$phase" != tangle ]] || report_prelaunch_refusal=true
-    spawn_agent "$agent_type" "$prompt" "$task_id" "$role" "$phase" "$use_fork" "$contract_task_id" "$report_prelaunch_refusal" \
+    OCTOPUS_SPAWN_IDENTITY_FILE="$id_file" \
+        spawn_agent "$agent_type" "$prompt" "$task_id" "$role" "$phase" "$use_fork" "$contract_task_id" "$report_prelaunch_refusal" \
         8>&- >"$pid_file" 2>"$err_file" &
     local wrapper_pid=$!
     if [[ "${OCTOPUS_SPAWN_PID_HANDOFF_FD:-}" == "9" ]]; then
         printf 'wrapper:%s\n' "$wrapper_pid" >&9
+    fi
+    # Register EXIT trap AFTER forking spawn_agent so Bash 3.2 background subshells
+    # cannot inherit it and delete $pid_file/$id_file when the wrapper exits.
+    if [[ "${OCTOPUS_SPAWN_PID_HANDOFF_FD:-}" != "9" && "${BASH_SUBSHELL:-0}" -gt 0 ]]; then
+        printf -v _cap_trap '[[ "${BASH_SUBSHELL:-0}" -eq %d ]] && rm -f %q %q %q 2>/dev/null || true' "$BASH_SUBSHELL" "$pid_file" "$err_file" "$id_file"
+        # shellcheck disable=SC2064
+        trap "$_cap_trap" EXIT
     fi
 
     local pid="" wrapper_status=0
@@ -2621,52 +2647,84 @@ spawn_agent_capture_pid() {
             deadline_reached=true
             break
         fi
-        pid=$(awk '/^[0-9]+$/ { value=$1 } END { print value }' "$pid_file" 2>/dev/null)
+        pid=$(awk '/^[1-9][0-9]*$/ { value=$1 } END { print value }' "$pid_file" 2>/dev/null || true)
         [[ -n "$pid" ]] && break
         if ! kill -0 "$wrapper_pid" 2>/dev/null; then
             wait "$wrapper_pid" 2>/dev/null || wrapper_status=$?
-            pid=$(awk '/^[0-9]+$/ { value=$1 } END { print value }' "$pid_file" 2>/dev/null)
+            pid=$(awk '/^[1-9][0-9]*$/ { value=$1 } END { print value }' "$pid_file" 2>/dev/null || true)
             break
         fi
         sleep 0.1
         ((attempts++)) || true
     done
 
+    # Reconcile pid_file right after polling: hand off a late PID unless deadline expired.
+    if [[ "$deadline_reached" != true && "$deadline" -gt 0 ]] && (( $(date +%s) >= deadline )); then deadline_reached=true; pid=""; fi
+    if [[ -z "$pid" && "$deadline_reached" != true && -s "$pid_file" ]]; then
+        pid=$(awk '/^[1-9][0-9]*$/ { value=$1 } END { print value }' "$pid_file" 2>/dev/null || true)
+    fi
+
     if [[ -z "$pid" ]]; then
-        cat "$err_file" >&2 2>/dev/null || true
         # Only the launcher's explicit, finished refusal permits replacement.
-        # Other exit codes and an expired PID wait leave launch state unknown.
         if [[ "$phase" == tangle && "$wrapper_status" -eq 1 ]] &&
            grep -Fxq 'octopus: refused before worker launch' "$pid_file"; then
-            rm -f "$pid_file" "$err_file"
+            cat "$err_file" >&2 2>/dev/null || true
+            rm -f "$pid_file" "$err_file" "$id_file"; [[ -z "$_cap_trap" ]] || trap - EXIT
             return 75
         fi
-        log "ERROR" "spawn_agent produced no provider PID for $task_id; refusing to track wrapper PID $wrapper_pid" >&2
-        if [[ -s "$pid_file" ]]; then
-            tail -20 "$pid_file" >&2 || true
-        fi
-        # #736: the wait budget can expire while $wrapper_pid is still blocked
-        # inside the provider pipeline (e.g. summarization outran the PID-wait
-        # window). A bare `kill "$wrapper_pid"` only signals that one process —
-        # any already-forked pipeline children (timeout/codex/gemini) become
-        # orphans that keep running and spending tokens. Reap the whole tree
-        # with the same helper review.sh uses for stalled providers, falling
-        # back to the old single-PID kill if review.sh wasn't sourced (e.g.
-        # a test harness that loads only this file).
+        local _unverified_stop_rc=75 _term_rc=0 late_pid="" late_id=""
+        [[ "$phase" == tangle ]] && _unverified_stop_rc=1
+        # #736: reap the whole wrapper process tree (and any late worker PID on deadline).
         if [[ "$deadline_reached" == true ]] && declare -F review_kill_process_tree_frozen >/dev/null 2>&1; then
-            if _octopus_spawn_job_is_running "$wrapper_pid" && ! review_kill_process_tree_frozen "$wrapper_pid"; then
-                log ERROR "Could not verify cleanup after the spawn deadline for $task_id" >&2
-                rm -f "$pid_file" "$err_file"
-                return 1
+            if _octopus_spawn_job_is_running "$wrapper_pid"; then
+                OCTO_PROCESS_CLEANUP_RESULT=""; _term_rc=0
+                review_kill_process_tree_frozen "$wrapper_pid" || _term_rc=$?
+                if [[ "$_term_rc" -ne 0 || "${OCTO_PROCESS_CLEANUP_RESULT:-}" == "survived" || "${OCTO_PROCESS_CLEANUP_RESULT:-}" == "unverified" ]]; then
+                    cat "$err_file" >&2 2>/dev/null || true; log ERROR "Could not verify cleanup after the spawn deadline for $task_id" >&2
+                    rm -f "$pid_file" "$err_file" "$id_file"; [[ -z "$_cap_trap" ]] || trap - EXIT; return "$_unverified_stop_rc"
+                fi
             fi
         elif declare -F review_terminate_process_tree >/dev/null 2>&1; then
-            review_terminate_process_tree "$wrapper_pid" 5
+            OCTO_PROCESS_CLEANUP_RESULT=""; _term_rc=0
+            review_terminate_process_tree "$wrapper_pid" 5 || _term_rc=$?
+            if [[ "$_term_rc" -ne 0 || "${OCTO_PROCESS_CLEANUP_RESULT:-}" == "survived" || "${OCTO_PROCESS_CLEANUP_RESULT:-}" == "unverified" ]]; then
+                cat "$err_file" >&2 2>/dev/null || true; log ERROR "Could not verify cleanup after failed spawn for $task_id (${OCTO_PROCESS_CLEANUP_RESULT:-unverified})" >&2
+                rm -f "$pid_file" "$err_file" "$id_file"; [[ -z "$_cap_trap" ]] || trap - EXIT; return "$_unverified_stop_rc"
+            fi
         else
             kill "$wrapper_pid" 2>/dev/null || true
         fi
         wait "$wrapper_pid" 2>/dev/null || true
-        rm -f "$pid_file" "$err_file"
-        return 1
+
+        # Re-read pid_file after wrapper exit to catch a late registered worker PID.
+        if [[ "$deadline_reached" != true && "$deadline" -gt 0 ]] && (( $(date +%s) >= deadline )); then deadline_reached=true; pid=""; fi
+        [[ -s "$pid_file" ]] && late_pid=$(awk '/^[1-9][0-9]*$/ { value=$1 } END { print value }' "$pid_file" 2>/dev/null || true)
+        if [[ -n "$late_pid" ]]; then
+            if [[ "$deadline_reached" != true ]]; then
+                pid="$late_pid"
+            else
+                [[ -s "$id_file" ]] && late_id=$(head -n 1 "$id_file" 2>/dev/null || true)
+                OCTO_PROCESS_CLEANUP_RESULT="unverified"; _term_rc=1
+                if [[ -n "$late_id" ]]; then
+                    if declare -F review_kill_process_tree_frozen >/dev/null 2>&1; then
+                        OCTO_PROCESS_CLEANUP_RESULT=""; _term_rc=0; review_kill_process_tree_frozen "$late_pid" "$late_id" || _term_rc=$?
+                    elif declare -F review_terminate_process_tree >/dev/null 2>&1; then
+                        OCTO_PROCESS_CLEANUP_RESULT=""; _term_rc=0; review_terminate_process_tree "$late_pid" 5 "$late_id" || _term_rc=$?
+                    fi
+                fi
+                if [[ "$_term_rc" -ne 0 || "${OCTO_PROCESS_CLEANUP_RESULT:-}" == "survived" || "${OCTO_PROCESS_CLEANUP_RESULT:-}" == "unverified" ]]; then
+                    cat "$err_file" >&2 2>/dev/null || true; log ERROR "Could not verify cleanup of late worker $late_pid after the spawn deadline for $task_id (${OCTO_PROCESS_CLEANUP_RESULT:-unverified})" >&2
+                    rm -f "$pid_file" "$err_file" "$id_file"; [[ -z "$_cap_trap" ]] || trap - EXIT; return "$_unverified_stop_rc"
+                fi
+            fi
+        fi
+
+        if [[ -z "$pid" ]]; then
+            cat "$err_file" >&2 2>/dev/null || true
+            log "ERROR" "spawn_agent produced no provider PID for $task_id; refusing to track wrapper PID $wrapper_pid" >&2
+            [[ -s "$pid_file" ]] && { tail -20 "$pid_file" >&2 || true; }
+            rm -f "$pid_file" "$err_file" "$id_file"; [[ -z "$_cap_trap" ]] || trap - EXIT; return 1
+        fi
     fi
 
     # parallel_execute opens fd 9 to an internal handoff file so its signal
@@ -2678,6 +2736,7 @@ spawn_agent_capture_pid() {
     fi
     wait "$wrapper_pid" 2>/dev/null || true
     cat "$err_file" >&2 2>/dev/null || true
-    rm -f "$pid_file" "$err_file"
+    if [[ -n "${OCTOPUS_CAPTURE_IDENTITY_FILE:-}" && ! -L "$OCTOPUS_CAPTURE_IDENTITY_FILE" && -s "$id_file" ]]; then cp "$id_file" "$OCTOPUS_CAPTURE_IDENTITY_FILE" 2>/dev/null || true; fi
+    rm -f "$pid_file" "$err_file" "$id_file"; [[ -z "$_cap_trap" ]] || trap - EXIT
     echo "$pid"
 }

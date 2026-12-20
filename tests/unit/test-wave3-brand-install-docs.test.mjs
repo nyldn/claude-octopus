@@ -931,3 +931,68 @@ test('scripts/release.sh and RELEASING.md track config/starter-hook-free-manifes
     assert.equal(content.includes('npx @nyldn/octopus install --host auto --apply'), false, `${rel} must not recommend npx --apply`);
   }
 });
+
+test('package.json prepublishOnly validates SemVer 2.0.0 including prereleases and matches npm-publish.yml', (t) => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  const script = pkg.scripts?.prepublishOnly;
+  assert.equal(typeof script, 'string', 'package.json must define scripts.prepublishOnly');
+
+  // Verify regex parity with .github/workflows/npm-publish.yml
+  const workflow = fs.readFileSync(path.join(ROOT, '.github/workflows/npm-publish.yml'), 'utf8');
+  const workflowReMatch = workflow.match(/const semverRe = (\/[^\n]+\/);/);
+  assert.ok(workflowReMatch, 'npm-publish.yml must define semverRe');
+  assert.ok(
+    script.includes(workflowReMatch[1]),
+    'package.json prepublishOnly SemVer regex must match .github/workflows/npm-publish.yml',
+  );
+
+  const nodeCodeMatch = script.match(/^node -e "([^"]+)"/);
+  assert.ok(nodeCodeMatch, 'prepublishOnly must begin with node -e "..." version check');
+  const nodeCode = nodeCodeMatch[1];
+
+  const tmp = makeTempFixture(t);
+  const fixture = path.join(tmp, 'pkg-fixture');
+  fs.mkdirSync(path.join(fixture, 'scripts'), {recursive: true});
+  fs.writeFileSync(path.join(fixture, 'scripts', 'orchestrate.sh'), '#!/usr/bin/env bash\nexit 0\n');
+  fs.writeFileSync(path.join(fixture, 'README.md'), '# Fixture\n');
+
+  const runVersionCheck = version => {
+    fs.writeFileSync(
+      path.join(fixture, 'package.json'),
+      JSON.stringify({name: '@nyldn/octopus', version}, null, 2) + '\n',
+    );
+    if (process.platform !== 'win32') {
+      const shRes = spawnSync('sh', ['-c', script], {cwd: fixture, encoding: 'utf8'});
+      assert.equal(shRes.error, undefined, shRes.error?.message);
+      return shRes.status;
+    }
+    const nodeRes = spawnSync(process.execPath, ['-e', nodeCode], {cwd: fixture, encoding: 'utf8'});
+    assert.equal(nodeRes.error, undefined, nodeRes.error?.message);
+    return nodeRes.status;
+  };
+
+  for (const valid of ['12.1.0', '12.1.0-rc.1', '12.1.0-beta.2+build.42']) {
+    assert.equal(runVersionCheck(valid), 0, `prepublishOnly should accept valid SemVer 2.0.0 version: ${valid}`);
+  }
+  for (const invalid of ['12.1', 'not-a-version', '01.2.3', '12.1.0-01', '12.1.0-']) {
+    assert.notEqual(runVersionCheck(invalid), 0, `prepublishOnly should reject invalid version: ${invalid}`);
+  }
+});
+
+test('README, i18n READMEs, and docs/BENCHMARKS.md disclose Opus synthesis and direct self-judging', () => {
+  const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+  assert.match(readme, /Opus-synthesized/, 'README.md hero caption must disclose Opus-synthesized consensus');
+
+  for (const rel of ['i18n/README.ja.md', 'i18n/README.ko.md', 'i18n/README.zh-CN.md']) {
+    const content = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    assert.match(content, /Opus/, `${rel} hero caption must disclose Opus synthesis`);
+  }
+
+  const benchmarks = fs.readFileSync(path.join(ROOT, 'docs/BENCHMARKS.md'), 'utf8');
+  assert.match(benchmarks, /direct self-judging/i, 'docs/BENCHMARKS.md must directly disclose self-judging overlap');
+  assert.match(
+    benchmarks,
+    /`claude-opus-5-5` served as \*\*both\*\* the consensus synthesizer \*\*and\*\* one of the two blind rubric judges/,
+    'docs/BENCHMARKS.md must state plainly that claude-opus-5-5 served as both synthesizer and judge',
+  );
+});

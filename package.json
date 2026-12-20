@@ -17,7 +17,7 @@
     "test:coverage": "make test-coverage",
     "test:verbose": "make test-verbose",
     "test:clean": "make clean-tests",
-    "prepublishOnly": "node -e \"const p=require('./package.json'); if(!/^\\d+\\.\\d+\\.\\d+$/.test(p.version)){process.exit(1)}\" && test -f scripts/orchestrate.sh && test -f README.md"
+    "prepublishOnly": "node -e \"const p=require('./package.json'); if(!/^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-((?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\\+([0-9a-zA-Z-]+(?:\\.[0-9a-zA-Z-]+)*))?$/.test(p.version)){process.exit(1)}\" && test -f scripts/orchestrate.sh && test -f README.md"
   },
   "files": [
     ".claude-plugin/",
