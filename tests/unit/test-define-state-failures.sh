@@ -37,9 +37,9 @@ import sys
 
 root = Path(sys.argv[1])
 failures = []
-for tree in ('skills', '.claude/skills', 'codex-skills'):
+for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills'):
     entry = root / tree / 'flow-define/SKILL.md'
-    if not entry.exists() and tree == 'codex-skills':
+    if not entry.exists() and tree in ('codex-skills', 'portable-skills'):
         continue
     skill = entry.read_text(encoding='utf-8')
     template = skill.split('### Problem Definition Format', 1)[1].split('## Example Usage', 1)[0]
@@ -53,6 +53,11 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
         failures.append(f'{tree}: presentation does not use the synthesis source in the report')
     if banner != '${provider_availability}':
         failures.append(f'{tree}: the availability banner includes a fixed provider row')
+    presentation_surfaces = template + example + (entry.parent / 'references/reference.md').read_text(encoding='utf-8')
+    if re.search(r'^\s*### (Codex|Antigravity) Analysis', presentation_surfaces, re.M):
+        failures.append(f'{tree}: a perspective is assigned to a fixed provider')
+    if 'Credit a provider for a perspective only when the run evidence identifies its contribution.' not in presentation:
+        failures.append(f'{tree}: perspective attribution does not require evidence from the run')
 if failures:
     raise SystemExit('\n'.join(failures))
 PY_ATTRIBUTION

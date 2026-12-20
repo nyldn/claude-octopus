@@ -2,9 +2,12 @@
 
 Report the original and best scores, per-model scores, criterion breakdown,
 implemented changes, checks performed, remaining blockers, rounds/calls/cost,
-stop reason, and run directory. Label target success only when the validator
-returns `target_met: true` for the exact delivered artifact. State `target not
-met` when a limit or blocker ends the run, even if the artifact improved.
+any authorized budget extensions, stop reason, and run directory. Label target
+success only when the validator returns `target_met: true` for the exact
+delivered artifact. Never conflate an accepted intermediate improvement with
+target attainment; state `target not met` when a limit, blocker, criterion
+failure, or disagreement above `max_disagreement` prevents `target_met: true`,
+even if the artifact improved.
 Report review-only results as assessments, without claiming edits were applied.
 Use the validator's computed per-model totals in the report, never a judge's
 self-reported arithmetic. Distinguish the resolved model serialized on the
