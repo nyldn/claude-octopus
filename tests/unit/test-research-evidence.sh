@@ -370,13 +370,19 @@ printf '%s\n' 'State file already exists and is valid' "$VERIFIED_PATH"
     allocate_result = subprocess.run(['bash', '-eu', '-c', allocate], env=env,
                                      capture_output=True, text=True, check=True)
     assignments = allocate_result.stdout
-    for fail in ('true', 'false'):
+    for fail, evidence in (('true', 'true'), ('false', 'true'), ('true', 'false')):
         commands = assignments + """
 printf '%s\n' 'Unverified draft' > "${SYNTHESIS_DRAFT:-$SYNTHESIS_FILE}"
 """ + verify + '\nprintf "CONTINUED:%s\n" "$SYNTHESIS_FILE"'
-        result = subprocess.run(['bash', '-eu', '-c', commands], env=dict(env, VERIFY_FAIL=fail),
+        result = subprocess.run(['bash', '-eu', '-c', commands],
+                                env=dict(env, VERIFY_FAIL=fail, OCTOPUS_RESEARCH_EVIDENCE=evidence),
                                 capture_output=True, text=True)
-        if fail == 'true':
+        if evidence == 'false':
+            assert result.returncode == 0 and f'CONTINUED:{handoff}' in result.stdout, (tree, result)
+            assert handoff.read_text() == 'Unverified draft\n', (tree, result)
+            assert output.read_text() == 'Exact verified output\n', (tree, result)
+            assert 'evidence verification was explicitly disabled' in result.stderr, (tree, result)
+        elif fail == 'true':
             assert result.returncode != 0 and 'CONTINUED:' not in result.stdout, (tree, result)
             assert handoff.read_text() == 'Previous verified result\n', (tree, result)
             assert not output.exists(), tree

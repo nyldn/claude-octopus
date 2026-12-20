@@ -33,39 +33,51 @@ in each shell that needs them. Write and revise the draft at `$SYNTHESIS_DRAFT`.
 Keep the draft for correction if verification fails.
 
 Before presenting the synthesis, verify the draft and use the returned result.
-When the runtime publishes under a separate host or session directory, atomically
-copy the verified result to the path used by Discover completion.
+If this invocation explicitly set `OCTOPUS_RESEARCH_EVIDENCE=false` for its probes,
+restore that setting alongside the run ID. In that mode, publish the draft
+without mechanical evidence verification and tell the user that it was disabled.
+A missing durable run or failed verification otherwise stops publication.
 
 ```bash
-if ! verification_output=$("${OCTO_RESEARCH_ROOT:?}/scripts/orchestrate.sh" research-verify \
-    "${RUN_ID:?}" "${SYNTHESIS_DRAFT:?}"); then
-  echo "VALIDATION FAILED: Research evidence verification failed" >&2
+if [[ "${OCTOPUS_RESEARCH_EVIDENCE:-true}" == false ]]; then
+  publication_source="${SYNTHESIS_DRAFT:?}"
+  printf '%s\n' 'Discover evidence verification was explicitly disabled for this run.' >&2
+else
+  if ! verification_output=$("${OCTO_RESEARCH_ROOT:?}/scripts/orchestrate.sh" research-verify \
+      "${RUN_ID:?}" "${SYNTHESIS_DRAFT:?}"); then
+    echo "VALIDATION FAILED: Research evidence verification failed" >&2
+    exit 1
+  fi
+
+  # The CLI can print startup diagnostics before the published path.
+  publication_source=${verification_output##*$'\n'}
+  if [[ "$publication_source" != /*/"${SYNTHESIS_FILE##*/}" ]]; then
+    echo "VALIDATION FAILED: Research verifier did not return this run's published synthesis" >&2
+    exit 1
+  fi
+fi
+
+if [[ ! -f "$publication_source" || ! -s "$publication_source" ]]; then
+  echo "VALIDATION FAILED: Research synthesis is missing or empty" >&2
   exit 1
 fi
 
-# The CLI can print startup diagnostics before the published path.
-verified_file=${verification_output##*$'\n'}
-if [[ "$verified_file" != /*/"${SYNTHESIS_FILE##*/}" || ! -f "$verified_file" || ! -s "$verified_file" ]]; then
-  echo "VALIDATION FAILED: Research verifier did not return this run's published synthesis" >&2
-  exit 1
-fi
-
-if [[ "$verified_file" != "${SYNTHESIS_FILE:?}" ]]; then
+if [[ "$publication_source" != "${SYNTHESIS_FILE:?}" ]]; then
   (
     destination=$(dirname "$SYNTHESIS_FILE") || exit 1
     mkdir -p "$destination" || exit 1
     staged_dir=$(mktemp -d "$destination/.discovery-handoff.XXXXXXXX") || exit 1
     staged_file="$staged_dir/${SYNTHESIS_FILE##*/}"
     trap 'rm -f -- "$staged_file"; rmdir -- "$staged_dir"' EXIT
-    (umask 077; cat < "$verified_file" > "$staged_file") &&
+    (umask 077; cat < "$publication_source" > "$staged_file") &&
       mv -f -- "$staged_file" "$destination/"
   ) || exit 1
 fi
 ```
 
-After successful verification and publication, remove the private draft and its
-temporary directory. Restore the literal `SYNTHESIS_FILE` for state updates and
-completion, and use the verified content for the final response.
+After successful publication, remove the private draft and its temporary
+directory. Restore the literal `SYNTHESIS_FILE` for state updates and completion.
+Use its contents for the final response.
 
 If verification reports an unfetched source, retain the warning in the report; do not present that claim as independently verified.
 
