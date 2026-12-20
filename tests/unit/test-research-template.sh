@@ -1051,6 +1051,11 @@ cases = [
         "1234567890. ```bash Real takeaway",
     ),
     (
+        "long_utf8_line_with_comment_and_code_span_linear_time",
+        "## Key Takeaways\n" + ("Résumé 漢字 " * 16384) + "`code` <!-- drop --> tail\n",
+        ("Résumé 漢字 " * 16384) + "`code`  tail",
+    ),
+    (
         "list_tab_plus_two_spaces_not_closing_fence",
         "## Executive Summary\nSummary fallback\n## Themes\n- ```bash\n\t  ```\n  ## Key Takeaways\n  Fake still inside fence\n  ```\n## Key Takeaways\nReal takeaway\n",
         "Real takeaway",

@@ -76,31 +76,31 @@ if ! key_findings=$(awk '
         if (pending_heading != "") save(pending_heading)
         pending_heading = ""
     }
-    function expand_tabs(s,    out, i, n, col, c, pad) {
-        out = ""
-        col = 0
-        n = length(s)
-        for (i = 1; i <= n; i++) {
-            c = substr(s, i, 1)
-            if (c == "\t") {
-                pad = 4 - (col % 4)
-                out = out substr("    ", 1, pad)
-                col += pad
-            } else {
-                out = out c
-                col++
-            }
+    function expand_tabs(s,    out, p, col, pad, pre, rest) {
+        if (index(s, "\t") == 0) return s
+        match(s, /^[ \t>0-9.*+)-]*/)
+        if (RLENGTH == 0) return s
+        pre = substr(s, 1, RLENGTH)
+        if (index(pre, "\t") == 0) return s
+        rest = substr(s, RLENGTH + 1)
+        out = ""; col = 0
+        while ((p = index(pre, "\t")) > 0) {
+            out = out substr(pre, 1, p - 1)
+            col += p - 1
+            pad = 4 - (col % 4)
+            out = out substr("    ", 1, pad)
+            col += pad
+            pre = substr(pre, p + 1)
         }
-        return out
+        return out pre rest
     }
-    function lead_cols(s,    i, n) {
-        n = length(s)
-        for (i = 1; i <= n && substr(s, i, 1) == " "; i++) ;
-        return i - 1
+    function lead_cols(s) {
+        match(s, /^ */)
+        return RLENGTH
     }
     function is_thematic_break(s,    m) {
         m = s; sub(/^ +/, "", m)
-        return (m ~ /^(\* *\* *\*[\* ]*|- *- *-[- ]*|_ *_ *_[_ ]*)$/)
+        return (m ~ /^(\*[ \t]*\*[ \t]*\*[\* \t]*|-[ \t]*-[ \t]*-[- \t]*|_[ \t]*_[ \t]*_[_ \t]*)$/)
     }
     function is_fence_open(s, max_ind,    m, ch, len, rest) {
         if (lead_cols(s) > max_ind) return 0
@@ -122,7 +122,7 @@ if ! key_findings=$(awk '
                 sub(/^ ? ? ?> ?/, "", cur)
             } else {
                 need = op + 0
-                if (cur ~ /^ *$/) { cur = ""; continue }
+                if (cur ~ /^[[:blank:]]*$/) { cur = ""; continue }
                 if (lead_cols(cur) < need) { fence_ok = 0; return "" }
                 cur = substr(cur, need + 1)
             }
@@ -147,15 +147,15 @@ if ! key_findings=$(awk '
         if (p > length(rest) || sp > 4) return ind + mlen + 1
         return ind + mlen + sp
     }
-    function has_closing_ticks(sr, sp, k, max_ind,    rr, ln, sln, trim, n, i, mlen, lc) {
+    function has_closing_ticks(sr, sp, k, max_ind,    rr, ln, sln, trim, n, i, p, mlen, lc) {
         for (rr = sr; rr <= total; rr++) {
             ln = lines[rr]
             sln = slines[rr]
             if (rr > sr) {
-                if (sln ~ /^ *$/) return 0
+                if (sln ~ /^[[:blank:]]*$/) return 0
                 if (lead_cols(sln) <= max_ind) {
                     trim = sln; sub(/^ +/, "", trim)
-                    if (trim ~ /^(#|##|###|####|#####|######)( |$)/) return 0
+                    if (trim ~ /^(#|##|###|####|#####|######)([[:blank:]]|$)/) return 0
                     if (trim ~ /^<!--/) return 0
                     if (trim ~ /^>/) return 0
                     if (is_thematic_break(sln)) return 0
@@ -169,20 +169,20 @@ if ! key_findings=$(awk '
             }
             n = length(ln)
             while (i <= n) {
-                if (substr(ln, i, 1) == "`") {
-                    mlen = 0
-                    while (i + mlen <= n && substr(ln, i + mlen, 1) == "`") mlen++
-                    if (mlen == k) return 1
-                    i += mlen
-                } else {
-                    i++
-                }
+                p = index(substr(ln, i), "`")
+                if (p == 0) break
+                i += p - 1
+                mlen = 0
+                while (i + mlen <= n && substr(ln, i + mlen, 1) == "`") mlen++
+                if (mlen == k) return 1
+                i += mlen
             }
         }
         return 0
     }
-    function strip_comments_line(r, max_ind,    s, out, i, n, ch, k, p, mlen) {
+    function strip_comments_line(r, max_ind,    s, out, i, n, ch, k, p, mlen, rem) {
         s = lines[r]
+        if (!in_comment && code_ticks == 0 && index(s, "<!--") == 0 && index(s, "`") == 0) return s
         out = ""
         i = 1
         n = length(s)
@@ -195,17 +195,24 @@ if ! key_findings=$(awk '
                 continue
             }
             if (code_ticks > 0) {
-                if (substr(s, i, 1) == "`") {
-                    mlen = 0
-                    while (i + mlen <= n && substr(s, i + mlen, 1) == "`") mlen++
-                    out = out substr(s, i, mlen)
-                    i += mlen
-                    if (mlen == code_ticks) code_ticks = 0
-                    continue
+                p = index(substr(s, i), "`")
+                if (p == 0) return out substr(s, i)
+                if (p > 1) {
+                    out = out substr(s, i, p - 1)
+                    i += p - 1
                 }
-                out = out substr(s, i, 1)
-                i++
+                mlen = 0
+                while (i + mlen <= n && substr(s, i + mlen, 1) == "`") mlen++
+                out = out substr(s, i, mlen)
+                i += mlen
+                if (mlen == code_ticks) code_ticks = 0
                 continue
+            }
+            rem = substr(s, i)
+            if (match(rem, /[\\`<]/) == 0) return out rem
+            if (RSTART > 1) {
+                out = out substr(rem, 1, RSTART - 1)
+                i += RSTART - 1
             }
             ch = substr(s, i, 1)
             if (ch == "\\" && i < n) {
@@ -258,7 +265,7 @@ if ! key_findings=$(awk '
                             len = 0
                             while (substr(m, len + 1, 1) == ch) len++
                             rest = substr(m, len + 1)
-                            if (ch == fch && len >= flen && rest ~ /^ *$/) {
+                            if (ch == fch && len >= flen && rest ~ /^[[:blank:]]*$/) {
                                 in_fence = 0
                                 continue
                             }
@@ -268,10 +275,10 @@ if ! key_findings=$(awk '
                 }
             }
             if (in_indented) {
-                if (sline ~ /^ *$/ || lead_cols(sline) >= indent_min) continue
+                if (sline ~ /^[[:blank:]]*$/ || lead_cols(sline) >= indent_min) continue
                 in_indented = 0
             }
-            if (!in_comment && code_ticks == 0 && sline ~ /^ *$/) {
+            if (!in_comment && code_ticks == 0 && sline ~ /^[[:blank:]]*$/) {
                 in_para = 0
                 continue
             }
