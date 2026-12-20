@@ -16,10 +16,11 @@ may require user-supplied standards before a meaningful score is possible.
 Write `rubric.json` following the contract in
 `docs/REFINEMENT.md`. Include 3 to 8 observable criteria, weights totaling 100,
 anchors at 0, 1, 2, 3, and 4, and a minimum score for each criterion. Set the
-target and list required validation guards before the baseline. Use minimum
-3/4 by default. Criteria specific to the user's rubric may have a different
-count or minimum when justified. Translate a supplied scale transparently;
-preserve its weights, thresholds, and veto conditions.
+target, optional `max_disagreement` (0..100, default 10 points), and required
+validation guards before the baseline. Use minimum 3/4 by default. Criteria
+specific to the user's rubric may have a different count or minimum when
+justified. Translate a supplied scale transparently; preserve its weights,
+thresholds, and veto conditions.
 
 Show the rubric, scope, selected providers, and budget briefly, then proceed
 within the user's authorization. Do not demand approval at every iteration.
@@ -52,9 +53,9 @@ the baseline and record the value; the panel's cost grows with request size.
 python3 "$OCTO_ROOT/scripts/refinement-run.py" init "$RUN_DIR" \
   "$ORIGINAL_SNAPSHOT" "$RUN_DIR/rubric.json" \
   --deadline "$RUN_DEADLINE_UNIX" --max-calls "$MAX_CALLS" \
-  --max-rounds "$MAX_ROUNDS" --claude "$CLAUDE_SPEC" \
-  --claude-effort "$CLAUDE_EFFORT" --codex "$CODEX_SPEC" \
-  --codex-effort "$CODEX_EFFORT"
+  --max-rounds "$MAX_ROUNDS" --max-stalls "$MAX_STALLS" \
+  --claude "$CLAUDE_SPEC" --claude-effort "$CLAUDE_EFFORT" \
+  --codex "$CODEX_SPEC" --codex-effort "$CODEX_EFFORT"
 ```
 
 Use `reserve RUN_DIR UNIQUE_CALL_ID COUNT` before other external calls. It
@@ -62,6 +63,9 @@ leaves capacity for the scoring pair. Finalize and freeze the rubric before
 baseline preparation. After the first pair, rubric changes require the explicit
 correction below. The controller and call ledger share one dispatch lock.
 Never replace its iteration journal, reset its deadline, or reinitialize it.
+If the user explicitly authorizes additional time, calls, rounds, or stall
+allowance later, use `refinement-run.py extend` on the same `RUN_DIR` instead
+of starting a duplicate run directory.
 
 For the first pair under the corrected rubric, use the original candidate
 snapshot and append these arguments to the mandatory phase 3 pair command:

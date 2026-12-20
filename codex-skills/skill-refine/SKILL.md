@@ -90,15 +90,20 @@ produces assessments and proposed revisions without changing the original.
 Otherwise invocation authorizes scoped improvements to the supplied artifact.
 Ask only for missing information that prevents a useful, bounded run.
 
-Validate all options before work. Defaults are target 95/100, max five
-improvement rounds, max 30 elapsed minutes, and max 14 external model calls.
-`--max-rounds` accepts integers 1 through 10; minutes and calls must be positive
+Validate all options before work. Defaults are target 95/100, max eight
+improvement rounds, max 60 elapsed minutes, max 30 external model calls, and
+max three stalled rounds. `--max-rounds` accepts integers 1 through 50;
+`--max-stalls` accepts integers 0 through 20 (`0` disables stall-halting until
+time, call, round, or target limits); minutes and calls must be positive
 integers; target must be finite and between 0 and 100. Preserve explicit budgets.
 Retries, research, scoring, and model-assisted edits all consume the call budget.
 Baseline is round zero. Check remaining time and calls before every dispatch,
 and reserve two scoring calls before starting an improvement. Bound each call
-by the remaining elapsed budget. Never reset counters on resume or restart a
-run to evade a limit. Stop after two rounds without verified improvement.
+by the remaining elapsed budget. Never reset counters on resume or duplicate a
+run directory to evade a limit. When the user explicitly authorizes more time,
+calls, rounds, or stall allowance, extend the existing run with
+`scripts/refinement-run.py extend` instead of starting a duplicate run. Stop
+when the configured stall limit or another budget is reached.
 
 Create a unique run directory in the user's project under
 `.claude-octopus/refine/<run-id>/`, never in the installed plugin. Check the
@@ -144,9 +149,12 @@ policy checks remain mandatory, including when credentials change after selectio
 Both independent read-only judges must receive the same frozen candidate, blind
 rubric, and guard evidence. Hide target, prior scores, author and other judges.
 Initialize the managed run through `refinement-run.py` as described in phase 2.
-Its `begin`, `prepare`, and `record` commands enforce round admission, guard
-failures, acceptance and two-round stalls. A stopped run cannot be reinitialized
-or moved to another directory to reset its limits. Keep legacy runs read-only
+Its `begin`, `prepare`, `record`, and `extend` commands enforce round admission,
+guard failures, acceptance, configurable stall limits, and monotonic extensions.
+A stopped run cannot be reinitialized or moved to another directory to reset its
+limits; use `extend` on the same run directory only with explicit user approval
+for soft-limit stops or additional budget (never after `target reached` or a
+provider failure). Keep legacy runs read-only
 until their evidence has been reconciled; never invent controller state for them.
 Always use `refinement-pair.py` through its mandatory single-judge adapter.
 Reserve both calls before launch and count failures, cancellation, research,
@@ -157,12 +165,20 @@ and rescore the original before the best candidate within the remaining budget.
 
 Bind assessment identities to actual dispatch metadata, exactly one canonical
 `claude` and one `codex`, plus rubric and candidate hashes. Run
-`scripts/refinement-score.py` on both valid assessments. Its conservative lower
-score, criterion minima, no blockers, passing guards and disagreement limit of
-10 points control acceptance. Verify findings before edits. Never average away
-failure or weaken the rubric. Accept only verified improvement with no regression.
-Stop after two stalled rounds or any budget, evidence, cancellation or provider
-blocker. Resume only with matching ledger, original, candidate, current rubric version, fixed
-panel, models and efforts; never reset counters. Label target success only when
-the validator reports `target_met: true` for the delivered bytes. Preserve
-concurrent edits and existing approval boundaries through delivery.
+`scripts/refinement-score.py` on both valid assessments. Distinguish
+intermediate acceptance from final target attainment: an intermediate round is
+accepted when all guards pass, no already-passing criterion drops below its
+minimum, no judge's blocker count increases (count-based per provider), and
+either the exact conservative score improves or an equal exact score reduces
+total blockers, reduces criterion failures, or achieves strict target
+eligibility. Final target
+success (`target_met: true`) remains strictly gated on `score >= target`, zero
+criterion failures, zero blockers, passing guards, and total-score disagreement
+within `max_disagreement` (optional in `rubric.json`, default 10 points). Verify
+findings before edits. Never average away failure or weaken the rubric.
+Stop on the configured stall limit or any budget, evidence, cancellation, or
+provider blocker. Resume only with matching ledger, original, candidate, current
+rubric version, fixed panel, models and efforts; never reset counters. Label
+target success only when the validator reports `target_met: true` for the
+delivered bytes. Preserve concurrent edits and existing approval boundaries
+through delivery.
