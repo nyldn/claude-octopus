@@ -1007,7 +1007,12 @@ cases = [
     ),
     (
         "fence_after_list_marker_unindented_close",
-        "## Executive Summary\nSummary fallback\n## Themes\n- ```bash\n  echo hi\n```\n## Key Takeaways\nReal takeaway\n",
+        "## Executive Summary\nSummary fallback\n## Themes\n- ```bash\n  echo hi\n```\n## Key Takeaways\nFake inside new unclosed fence\n",
+        "Summary fallback",
+    ),
+    (
+        "fence_after_list_marker_col0_new_fence_closed_before_real_takeaways",
+        "## Executive Summary\nSummary fallback\n## Themes\n- ```bash\n  echo hi\n```\n## Key Takeaways\nFake inside new fence\n```\n## Key Takeaways\nReal takeaway\n",
         "Real takeaway",
     ),
     (

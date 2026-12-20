@@ -247,22 +247,22 @@ if ! key_findings=$(awk '
                     in_fence = 0
                 } else {
                     find = lead_cols(fline)
-                    if (find <= fence_max_ind) {
-                        m = fline; sub(/^[ \t]+/, "", m)
-                        if (m ~ /^(```|~~~)/) {
-                            ch = substr(m, 1, 1)
-                            len = 0
-                            while (substr(m, len + 1, 1) == ch) len++
-                            rest = substr(m, len + 1)
-                            if (ch == fch && len >= flen && rest ~ /^[[:blank:]]*$/) {
-                                in_fence = 0
-                                continue
-                            }
-                        }
-                    }
                     if (fence_list_col > 0 && fline !~ /^[[:blank:]]*$/ && find < fence_list_col) {
                         in_fence = 0
                     } else {
+                        if (find <= fence_max_ind) {
+                            m = fline; sub(/^[ \t]+/, "", m)
+                            if (m ~ /^(```|~~~)/) {
+                                ch = substr(m, 1, 1)
+                                len = 0
+                                while (substr(m, len + 1, 1) == ch) len++
+                                rest = substr(m, len + 1)
+                                if (ch == fch && len >= flen && rest ~ /^[[:blank:]]*$/) {
+                                    in_fence = 0
+                                    continue
+                                }
+                            }
+                        }
                         continue
                     }
                 }
@@ -323,7 +323,7 @@ if ! key_findings=$(awk '
                     if (cur_bq == 0 && lcol > 0) list_cols[++list_depth] = lcol
                     in_fence = 1
                     fence_bq = cur_bq
-                    fence_list_col = (cur_bq == 0 ? cur_lcol : 0)
+                    fence_list_col = cur_lcol
                     fence_max_ind = cur_lcol + 3
                     in_para = 0
                     continue
