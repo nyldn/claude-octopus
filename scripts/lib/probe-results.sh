@@ -82,6 +82,8 @@ probe_result_file_status() {
         else
             echo "failed:empty-output"
         fi
+    elif [[ "$status_line" == "## Status: TIMEOUT (RESEARCH PROBE)" ]]; then
+        echo "timeout:research-probe"
     elif [[ "$status_line" == "## Status: TIMEOUT"* ]]; then
         if [[ "$output_chars" -gt 0 ]]; then
             echo "timeout:partial-output"
@@ -106,12 +108,11 @@ probe_result_file_status() {
 }
 
 probe_result_file_is_usable() {
-    local classification status
+    local classification
     classification="$(probe_result_file_status "$1")"
-    status="${classification%%:*}"
 
-    case "$status" in
-        success|degraded|timeout) return 0 ;;
+    case "$classification" in
+        success:*|degraded:*|timeout:partial-output) return 0 ;;
         *) return 1 ;;
     esac
 }

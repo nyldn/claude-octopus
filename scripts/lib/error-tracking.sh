@@ -624,6 +624,7 @@ agent_status_output_files() {
 render_agent_summary() {
     local filter="${1:-}" task_scope="${2:-null}"
     local eligibility="${3:-ledger}"
+    local ledger_option="${4:-}"
     local dir jsonl
     dir=$(octo_run_dir)
     jsonl="$dir/agents.jsonl"
@@ -631,6 +632,7 @@ render_agent_summary() {
 
     command -v jq >/dev/null 2>&1 || {
         echo "Agent run summary: $jsonl"
+        [[ "$ledger_option" != --require-readable ]] || return 78
         return 0
     }
 
@@ -657,6 +659,7 @@ render_agent_summary() {
             echo "Aborting: OCTOPUS_REQUIRE_ALL=true."
             return 78
         fi
+        [[ "$ledger_option" != --require-readable ]] || return 78
         return 0
     fi
     local reconciled_rows=""

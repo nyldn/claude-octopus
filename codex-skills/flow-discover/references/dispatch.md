@@ -91,7 +91,7 @@ For diagnostics scoped to this invocation, run:
 
 ```bash
 OCTOPUS_RUN_ID="${RUN_ID:?}" OCTOPUS_REQUIRE_ALL=false \
-  bash "${OCTO_ROOT:?}/scripts/orchestrate.sh" agent-summary || {
+  bash "${OCTO_ROOT:?}/scripts/orchestrate.sh" agent-summary --require-readable || {
   summary_rc=$?
   printf '%s\n' 'Discover could not read the provider summary. See the relevant logs.' >&2
   exit "$summary_rc"
@@ -112,8 +112,7 @@ Base the synthesis decision on this invocation's recorded exits and usable outpu
   sole contribution and report the missing perspectives.
 - 2 or more usable results: Proceed and report any missing perspectives.
 
-Use eligible `ok` and `degraded` results. An execution-contract timeout is a
-coverage gap even with partial output. A legacy timeout artifact without an
-execution-contract record can count if the runtime classifies its partial
-output as usable. Failed provider output, context-limit errors, and empty
+Use eligible `ok` and `degraded` results. Timeouts from this run's
+`probe-single` calls and execution-contract timeouts are coverage gaps even
+with partial output. For legacy artifacts, follow the runtime classification. Failed provider output, context-limit errors, and empty
 outputs are evidence of coverage gaps only.

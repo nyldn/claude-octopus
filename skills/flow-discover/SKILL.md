@@ -83,10 +83,9 @@ after compaction, reload the current phase resource before resuming execution.
 3. Apply the current invocation check from the dispatch resource before reading
    `skills/flow-discover/references/synthesize.md`. If the bootstrap recorded strict mode,
    stop if any planned seat lacks a recorded successful exit. Use eligible
-   `ok` and `degraded` results from this invocation. Execution-contract timeouts
-   are coverage gaps even with partial output. Legacy timeout artifacts without
-   an execution-contract record can count if the runtime classifies their
-   partial output as usable. One usable result supports reduced-coverage
+   `ok` and `degraded` results from this invocation. Timeouts from this run's
+   probes and execution-contract timeouts are coverage gaps even with partial
+   output. For legacy artifacts, follow the runtime classification. One usable result supports reduced-coverage
    synthesis after warning the user when the strict policy permits it. With no
    usable results, stop before synthesis. Report failed/rejected seats as gaps.
    Preserve provider/result identity and cite actual evidence.

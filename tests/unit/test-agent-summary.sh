@@ -450,6 +450,24 @@ EOF
         fi
     done
 
+    test_case "summary CLI separates ledger damage from optional provider failures"
+    if (
+        export CLAUDE_PLUGIN_DATA="$TEST_TMP_DIR/summary-cli-workspace"
+        export OCTOPUS_RUN_ID=discover-summary-fixture OCTOPUS_REQUIRE_ALL=false
+        WORKSPACE_DIR="$CLAUDE_PLUGIN_DATA"
+        mkdir -p "$WORKSPACE_DIR"
+        write_agent_status codex failed 1 0 'Provider failed' 0 '' researcher spawn-damaged
+        summary="$(bash "$PROJECT_ROOT/scripts/orchestrate.sh" agent-summary --require-readable)" || exit 1
+        [[ "$summary" == *'1 of 1 agents failed'* ]] || exit 1
+        printf '{"agent":' >> "$WORKSPACE_DIR/runs/$OCTOPUS_RUN_ID/agents.jsonl"
+        summary_rc=0
+        summary="$(bash "$PROJECT_ROOT/scripts/orchestrate.sh" agent-summary --require-readable)" || summary_rc=$?
+        [[ "$summary_rc" == 78 && "$summary" == *'cannot read agent status ledger'* ]] || exit 1
+        summary_rc=0
+        summary="$(bash "$PROJECT_ROOT/scripts/orchestrate.sh" --dir "$WORKSPACE_DIR" summary --require-readable)" || summary_rc=$?
+        [[ "$summary_rc" == 78 && "$summary" == *'cannot read agent status ledger'* ]]
+    ); then test_pass; else test_fail "summary CLI conflated failed seats with a damaged ledger"; fi
+
     # Exercise the CLI option contract of the installer's minimum jq version.
     # The installed jq evaluates filters; this shim rejects the post-1.5 option.
     test_case "scoped ledger readers work without jq's newer rawfile option"

@@ -632,7 +632,13 @@ ${enhanced_prompt}"
         echo '```' >> "$result_file"
         echo "<!-- END-UNTRUSTED:provider=${agent_type}:nonce=${_probe_nonce} -->" >> "$result_file"
         echo "" >> "$result_file"
-        echo "## Status: TIMEOUT" >> "$result_file"
+        # A probe tied to an explicit research run keeps its partial output
+        # for diagnostics, while synthesis treats the timeout as a coverage gap.
+        if [[ -n "${OCTOPUS_RESEARCH_RUN_ID:-}" ]]; then
+            echo "## Status: TIMEOUT (RESEARCH PROBE)" >> "$result_file"
+        else
+            echo "## Status: TIMEOUT" >> "$result_file"
+        fi
         log "WARN" "Agent $agent_type timed out for task $task_id"
         local end_time_ms elapsed_ms tokens_out
         end_time_ms=$(( $(date +%s) * 1000 ))

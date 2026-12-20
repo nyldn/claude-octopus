@@ -23,7 +23,7 @@ orchestrator.parent.mkdir(parents=True)
 orchestrator.write_text('''#!/usr/bin/env bash
 [[ "${OCTOPUS_RUN_ID:-}" == "$RUN_ID" ]] || exit 99
 if [[ "$1" == agent-summary ]]; then
-  [[ "$OCTOPUS_REQUIRE_ALL" == false ]] || exit 98
+  [[ "$OCTOPUS_REQUIRE_ALL" == false && "$2" == --require-readable ]] || exit 98
   printf '%s' "${OCTOPUS_RUN_ID}"
   exit "${SUMMARY_STATUS:-0}"
 elif [[ "$1" == research-verify ]]; then
@@ -50,7 +50,7 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
     dispatch = (resource / 'references/dispatch.md').read_text(encoding='utf-8')
     entry_text = ' '.join(entry.split())
     assert 'One usable result supports reduced-coverage synthesis' in entry_text, tree
-    assert 'Execution-contract timeouts are coverage gaps even with partial output.' in entry_text, tree
+    assert "Timeouts from this run's probes and execution-contract timeouts are coverage gaps even with partial output." in entry_text, tree
     assert 'stop if any planned seat lacks a recorded successful exit' in entry, tree
     assert 'Two usable results are recommended' in dispatch, tree
     fallback = re.findall(r'^- \d[^\n]*usable results?: [^\n]*(?:\n[ \t]+[^\n]+)*',
@@ -61,7 +61,7 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
         'sole contribution and report the missing perspectives.',
         '- 2 or more usable results: Proceed and report any missing perspectives.',
     ], tree
-    assert 'An execution-contract timeout is a coverage gap even with partial output.' in ' '.join(dispatch.split()), tree
+    assert "Timeouts from this run's `probe-single` calls and execution-contract timeouts are coverage gaps even with partial output." in ' '.join(dispatch.split()), tree
     assert 'minimum 2 results required' not in dispatch.lower(), tree
     assert 'needs at least two usable' not in entry, tree
     child = dispatch.split('```bash\n', 1)[1].split('```', 1)[0]

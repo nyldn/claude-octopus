@@ -691,6 +691,7 @@ ${MAGENTA}═══════════════════════�
   status --run ID --json  Read a durable v10 run manifest
   explain --run ID        Explain terminal seat decisions offline
   agent-summary           Show current run provider status table
+      --require-readable  Fail if the existing status ledger cannot be read
   kill [id|all]           Stop agents
   clean                   Clean workspace
   aggregate               Combine all results

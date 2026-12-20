@@ -271,6 +271,33 @@ else
     test_fail "source ledger did not deduplicate and group sources as expected"
 fi
 
+test_case "research-run timeouts do not contribute sources"
+if (
+    source "$PROJECT_ROOT/scripts/lib/probe-results.sh"
+    fixture="$tmp_root/research-timeout-sources"
+    RESULTS_DIR="$fixture/results"
+    WORKSPACE_DIR="$fixture/workspace"
+    mkdir -p "$RESULTS_DIR" || exit 1
+    OCTOPUS_RESEARCH_RUN_ID=timeout-sources OCTOPUS_RESEARCH_RESUME=false
+    research_run_begin 1700000009 "Compare timeout evidence" quick || exit 1
+    cat > "$RESULTS_DIR/codex-probe-1700000009-0.md" <<'EOF'
+## Output
+See https://example.com/partial.
+## Status: TIMEOUT (RESEARCH PROBE)
+EOF
+    cat > "$RESULTS_DIR/agy-probe-1700000009-1.md" <<'EOF'
+## Output
+See https://example.com/legacy.
+## Status: TIMEOUT
+EOF
+    research_collect_sources 1700000009 &&
+        jq -se 'map(.canonical_url) == ["https://example.com/legacy"]' "$RESEARCH_RUN_DIR/sources.jsonl" >/dev/null
+); then
+    test_pass
+else
+    test_fail "source ledger mishandled current and legacy timeout results"
+fi
+
 test_case "snapshot verification accepts cited numbers that are present"
 mkdir -p "$RESEARCH_RUN_DIR/snapshots"
 printf '%s\n' '<p>Adoption reached 42% across 1,200 teams.</p>' > "$RESEARCH_RUN_DIR/snapshots/S001.body"
