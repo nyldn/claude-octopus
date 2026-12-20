@@ -111,12 +111,20 @@ if ! key_findings=$(awk '
         rest = substr(m, len + 1)
         return (ch == "~" || index(rest, "`") == 0)
     }
-    function peel_bq(s, count,    cur, i) {
-        bq_ok = 1
+    function peel_fence_containers(s,    cur, i, op, need) {
+        fence_ok = 1
         cur = s
-        for (i = 0; i < count; i++) {
-            if (cur !~ /^ ? ? ?>/) { bq_ok = 0; return "" }
-            sub(/^ ? ? ?> ?/, "", cur)
+        for (i = 1; i <= fence_op_count; i++) {
+            op = fence_ops[i]
+            if (op == "bq") {
+                if (cur !~ /^ ? ? ?>/) { fence_ok = 0; return "" }
+                sub(/^ ? ? ?> ?/, "", cur)
+            } else {
+                need = op + 0
+                if (cur ~ /^[[:blank:]]*$/) { cur = ""; continue }
+                if (lead_cols(cur) < need) { fence_ok = 0; return "" }
+                cur = peel_cols(cur, need)
+            }
         }
         return cur
     }
@@ -241,30 +249,24 @@ if ! key_findings=$(awk '
         for (r = 1; r <= total; r++) {
             line = lines[r]
             if (in_fence) {
-                bq_ok = 1
-                fline = (fence_bq > 0 ? peel_bq(line, fence_bq) : line)
-                if (!bq_ok) {
+                fline = peel_fence_containers(line)
+                if (!fence_ok) {
                     in_fence = 0
                 } else {
-                    find = lead_cols(fline)
-                    if (fence_list_col > 0 && fline !~ /^[[:blank:]]*$/ && find < fence_list_col) {
-                        in_fence = 0
-                    } else {
-                        if (find <= fence_max_ind) {
-                            m = fline; sub(/^[ \t]+/, "", m)
-                            if (m ~ /^(```|~~~)/) {
-                                ch = substr(m, 1, 1)
-                                len = 0
-                                while (substr(m, len + 1, 1) == ch) len++
-                                rest = substr(m, len + 1)
-                                if (ch == fch && len >= flen && rest ~ /^[[:blank:]]*$/) {
-                                    in_fence = 0
-                                    continue
-                                }
+                    if (lead_cols(fline) <= 3) {
+                        m = fline; sub(/^[ \t]+/, "", m)
+                        if (m ~ /^(```|~~~)/) {
+                            ch = substr(m, 1, 1)
+                            len = 0
+                            while (substr(m, len + 1, 1) == ch) len++
+                            rest = substr(m, len + 1)
+                            if (ch == fch && len >= flen && rest ~ /^[[:blank:]]*$/) {
+                                in_fence = 0
+                                continue
                             }
                         }
-                        continue
                     }
+                    continue
                 }
             }
             if (in_indented) {
@@ -284,47 +286,37 @@ if ! key_findings=$(awk '
                     indent_min = base_col + 4
                     continue
                 }
-                if (is_fence_open(line, base_col + 3)) {
-                    m = line; sub(/^[ \t]+/, "", m)
-                    fch = substr(m, 1, 1)
-                    flen = 0
-                    while (substr(m, flen + 1, 1) == fch) flen++
-                    in_fence = 1
-                    fence_bq = 0
-                    fence_list_col = base_col
-                    fence_max_ind = base_col + 3
-                    in_para = 0
-                    continue
+                cur = line; cur_n = 0
+                if (base_col > 0) {
+                    cur_ops[++cur_n] = base_col
+                    cur = peel_cols(cur, base_col)
                 }
-                # Check for fences opened after list markers and/or blockquote prefixes
-                cur = line; cur_bq = 0; cur_lcol = 0; cur_base = base_col
                 while (1) {
                     cind = lead_cols(cur)
-                    if (cind > cur_base + 3) break
+                    if (cind > 3) break
                     if (cur ~ /^ ? ? ?>/) {
                         sub(/^ ? ? ?> ?/, "", cur)
-                        cur_bq++; cur_lcol = 0; cur_base = 0
+                        cur_ops[++cur_n] = "bq"
                         continue
                     }
                     cl = list_content_col(cur, cind)
                     if (cl > 0) {
                         cur = peel_cols(cur, cl)
-                        cur_lcol += cl; cur_base = 0
+                        cur_ops[++cur_n] = cl
                         continue
                     }
                     break
                 }
-                if ((cur_bq > 0 || cur_lcol > 0) && is_fence_open(cur, 3)) {
+                if (is_fence_open(cur, 3)) {
                     m = cur; sub(/^[ \t]+/, "", m)
                     fch = substr(m, 1, 1)
                     flen = 0
                     while (substr(m, flen + 1, 1) == fch) flen++
                     lcol = list_content_col(line, ind)
-                    if (cur_bq == 0 && lcol > 0) list_cols[++list_depth] = lcol
+                    if (lcol > 0) list_cols[++list_depth] = lcol
                     in_fence = 1
-                    fence_bq = cur_bq
-                    fence_list_col = cur_lcol
-                    fence_max_ind = cur_lcol + 3
+                    fence_op_count = cur_n
+                    for (fi = 1; fi <= cur_n; fi++) fence_ops[fi] = cur_ops[fi]
                     in_para = 0
                     continue
                 }

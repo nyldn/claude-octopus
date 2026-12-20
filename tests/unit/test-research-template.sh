@@ -1031,6 +1031,16 @@ cases = [
         "Real takeaway",
     ),
     (
+        "list_item_blockquote_fence_exits_on_col0_blockquote",
+        "## Key Takeaways\n- > ```text\n  > inside fence\n> Real finding\n",
+        "> Real finding",
+    ),
+    (
+        "blockquote_list_fence_exits_on_col0_and_preserves_takeaways",
+        "## Executive Summary\nSummary fallback\n## Themes\n> - ```text\n>   inside fence\n> ```\n> ## Key Takeaways\n> Fake inside quote fence\n> ```\n## Key Takeaways\nReal takeaway\n",
+        "Real takeaway",
+    ),
+    (
         "four_space_indented_tildes_not_fence",
         "## Executive Summary\nSummary fallback\n## Themes\n    ~~~\n## Key Takeaways\nReal takeaway\n",
         "Real takeaway",
