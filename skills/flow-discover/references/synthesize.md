@@ -76,55 +76,111 @@ if ! key_findings=$(awk '
         if (pending_heading != "") save(pending_heading)
         pending_heading = ""
     }
-    { sub(/\r$/, "") }
-    in_comment {
-        end_pos = index($0, "-->")
-        if (end_pos > 0) {
-            $0 = substr($0, end_pos + 3)
-            in_comment = 0
-            if ($0 ~ /^[[:blank:]]*$/) next
-        } else {
-            next
+    function strip_comments(s,    out, i, n, ch, k, j, p, mlen) {
+        out = ""
+        i = 1
+        n = length(s)
+        while (i <= n) {
+            if (in_comment) {
+                p = index(substr(s, i), "-->")
+                if (p == 0) return out
+                i += p + 2
+                in_comment = 0
+                continue
+            }
+            ch = substr(s, i, 1)
+            if (ch == "\\" && i < n) {
+                out = out substr(s, i, 2)
+                i += 2
+                continue
+            }
+            if (ch == "`") {
+                k = 0
+                while (i + k <= n && substr(s, i + k, 1) == "`") k++
+                j = i + k
+                while (j <= n) {
+                    if (substr(s, j, 1) == "`") {
+                        mlen = 0
+                        while (j + mlen <= n && substr(s, j + mlen, 1) == "`") mlen++
+                        if (mlen == k) {
+                            out = out substr(s, i, (j + mlen) - i)
+                            i = j + mlen
+                            k = 0
+                            break
+                        }
+                        j += mlen
+                    } else {
+                        j++
+                    }
+                }
+                if (k > 0) {
+                    out = out substr(s, i, k)
+                    i += k
+                }
+                continue
+            }
+            if (substr(s, i, 4) == "<!--") {
+                if (substr(s, i, 5) == "<!-->") { i += 5; continue }
+                if (substr(s, i, 6) == "<!--->") { i += 6; continue }
+                p = index(substr(s, i + 4), "-->")
+                if (p == 0) {
+                    in_comment = 1
+                    return out
+                }
+                i += 4 + p + 2
+                continue
+            }
+            out = out ch
+            i++
         }
+        return out
     }
-    /^ ? ? ?(```|~~~)/ {
+    { sub(/\r$/, "") }
+    in_fence {
+        if ($0 ~ /^ ? ? ?(```|~~~)/) {
+            m = $0; sub(/^ */, "", m)
+            ch = substr(m, 1, 1)
+            len = 0
+            while (substr(m, len + 1, 1) == ch) len++
+            rest = substr(m, len + 1)
+            if (ch == fch && len >= flen && rest ~ /^[[:blank:]]*$/) in_fence = 0
+        }
+        next
+    }
+    !in_comment && /^ ? ? ?(```|~~~)/ {
         m = $0; sub(/^ */, "", m)
         ch = substr(m, 1, 1)
         len = 0
         while (substr(m, len + 1, 1) == ch) len++
         rest = substr(m, len + 1)
-        if (!in_fence) {
-            if (ch == "~" || index(rest, "`") == 0) {
-                in_fence = 1; fch = ch; flen = len
-                next
-            }
-        } else if (ch == fch && len >= flen && rest ~ /^[[:blank:]]*$/) {
-            in_fence = 0
+        if (ch == "~" || index(rest, "`") == 0) {
+            in_fence = 1; fch = ch; flen = len
             next
         }
     }
-    in_fence { next }
-    /^ ? ? ?<!--/ {
-        end_pos = index($0, "-->")
-        if (end_pos > 0) {
-            $0 = substr($0, end_pos + 3)
-            if ($0 ~ /^[[:blank:]]*$/) next
-        } else {
-            in_comment = 1
-            next
-        }
+    {
+        had_comment = in_comment
+        orig = $0
+        $0 = strip_comments($0)
+        had_stripped = ($0 != orig)
+        if (had_comment || orig ~ /^[[:blank:]]*<!--/) sub(/^[[:blank:]]+/, "")
+        sub(/[[:blank:]]+$/, "")
+        if ($0 ~ /^[[:blank:]]*$/) next
+        if (had_stripped && $0 ~ /^[[:blank:]]*([-*+]|[0-9]+[.)])[[:blank:]]*$/) next
     }
-    /^##?[[:blank:]]/ {
+    !had_comment && orig ~ /^##?[[:blank:]]/ {
         flush_heading()
         section = ""
-        if ($0 ~ /^##[[:blank:]]+(Key Takeaways|Key Findings)[[:blank:]]*$/) section = "findings"
-        if ($0 ~ /^##[[:blank:]]+(Executive Summary|Summary)[[:blank:]]*$/) section = "summary"
+        if ($0 ~ /^##[[:blank:]]+Key Takeaways[[:blank:]]*$/ && counts["takeaways"] == 0) section = "takeaways"
+        else if ($0 ~ /^##[[:blank:]]+Key Findings[[:blank:]]*$/ && counts["findings"] == 0) section = "findings"
+        else if ($0 ~ /^##[[:blank:]]+Executive Summary[[:blank:]]*$/ && counts["exec_summary"] == 0) section = "exec_summary"
+        else if ($0 ~ /^##[[:blank:]]+Summary[[:blank:]]*$/ && counts["summary"] == 0) section = "summary"
         next
     }
-    /^###+[[:blank:]]/ {
+    !had_comment && orig ~ /^###+[[:blank:]]/ {
         flush_heading()
         pending_heading = $0
-        sub(/^###+[[:blank:]]+/, "", pending_heading)
+        sub(/^###+[[:blank:]]*/, "", pending_heading)
         next
     }
     NF {
@@ -133,7 +189,10 @@ if ! key_findings=$(awk '
     }
     END {
         flush_heading()
-        print counts["findings"] ? snippets["findings"] : snippets["summary"]
+        if (counts["takeaways"]) print snippets["takeaways"]
+        else if (counts["findings"]) print snippets["findings"]
+        else if (counts["exec_summary"]) print snippets["exec_summary"]
+        else print snippets["summary"]
     }
 ' < "$SYNTHESIS_FILE"); then
   echo "VALIDATION FAILED: Could not read synthesis context" >&2

@@ -216,7 +216,7 @@ assert re.search(r"subsections inside `## Themes`", step6, re.IGNORECASE), (
 assert "probe-synthesis-${RUN_ID}.md" in text, "synthesize.md must preserve probe-synthesis run path"
 assert "research-verify" in text, "synthesize.md must preserve research-verify gate"
 assert "Perplexity" in text, "synthesize.md must preserve Perplexity attribution indicator"
-assert "Key Takeaways|Key Findings" in text, "synthesize.md STEP 7 must extract Key Takeaways alongside legacy Key Findings"
+assert "Key Takeaways" in text and "Key Findings" in text, "synthesize.md STEP 7 must extract Key Takeaways alongside legacy Key Findings"
 PY
 then
     test_pass
@@ -894,6 +894,122 @@ then
     test_pass
 else
     test_fail "research template surfaces must accurately document research-verify scope, heading/fence exclusions, and workspace path:line citations"
+fi
+
+test_case "synthesize.md STEP 7 extractor handles inline/multiline comments, code spans, fences, and alias deduplication across awks"
+if python3 - "$PROJECT_ROOT" <<'PY'
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+canonical = root / "skills/flow-discover/references/synthesize.md"
+copies = [
+    canonical,
+    root / "codex-skills/flow-discover/references/synthesize.md",
+    root / "portable-skills/flow-discover/references/synthesize.md",
+    root / "adapters/factory/skills/flow-discover/references/synthesize.md",
+]
+def extract_awk(path: Path) -> str:
+    step7 = path.read_text(encoding="utf-8").split("### STEP 7:", 1)[1]
+    match = re.search(r"key_findings=\$\(awk '([^']+)' < \"\$SYNTHESIS_FILE\"\)", step7, re.S)
+    assert match, f"Could not locate STEP 7 awk extractor in {path}"
+    return match.group(1)
+
+awk_prog = extract_awk(canonical)
+for copy in copies[1:]:
+    assert extract_awk(copy) == awk_prog, f"STEP 7 awk extractor in {copy} drifted from {canonical}"
+
+awks = []
+for candidate in ("awk", "mawk", "gawk"):
+    resolved = shutil.which(candidate)
+    if resolved and resolved not in awks:
+        awks.append(resolved)
+assert awks, "No awk binary found"
+
+cases = [
+    (
+        "inline_comment_after_text",
+        "## Key Takeaways\nUse X <!-- TODO: remove -->\n- Keep Y <!-- note -->\n",
+        "Use X - Keep Y",
+    ),
+    (
+        "multiline_comment_after_text_hides_heading",
+        "## Executive Summary\nSummary fallback\n## Themes\nNote <!--\n## Key Takeaways\nFake takeaway\n-->\n## Key Takeaways\nReal takeaway\n",
+        "Real takeaway",
+    ),
+    (
+        "list_marker_multiline_comment_hides_fence",
+        "## Executive Summary\nSummary fallback\n## Themes\n- <!--\n  ~~~\n  -->\n## Key Takeaways\nReal takeaway\n",
+        "Real takeaway",
+    ),
+    (
+        "inline_code_span_comment_marker",
+        "## Executive Summary\nSummary fallback\n## Themes\nUse `<!--` and `` `<!--` `` literally\n## Key Takeaways\nReal takeaway\n",
+        "Real takeaway",
+    ),
+    (
+        "fence_info_string_comment_marker",
+        "## Executive Summary\nSummary fallback\n## Themes\n```html <!-- sample\n## Key Takeaways\nFake inside fence\n```\n## Key Takeaways\nReal takeaway\n",
+        "Real takeaway",
+    ),
+    (
+        "four_space_indented_tildes_not_fence",
+        "## Executive Summary\nSummary fallback\n## Themes\n    ~~~\n## Key Takeaways\nReal takeaway\n",
+        "Real takeaway",
+    ),
+    (
+        "both_takeaways_and_findings_no_mixing",
+        "## Key Takeaways\nPrimary takeaway\n## Key Findings\nLegacy finding\n",
+        "Primary takeaway",
+    ),
+    (
+        "findings_before_takeaways_prefers_takeaways",
+        "## Key Findings\nLegacy finding\n## Key Takeaways\nPrimary takeaway\n",
+        "Primary takeaway",
+    ),
+    (
+        "empty_takeaways_falls_back_to_findings",
+        "## Key Takeaways\n\n## Key Findings\nLegacy finding\n",
+        "Legacy finding",
+    ),
+    (
+        "duplicate_takeaways_keeps_first_only",
+        "## Key Takeaways\nFirst takeaway\n## Key Takeaways\nSecond takeaway\n",
+        "First takeaway",
+    ),
+    (
+        "both_exec_summary_and_summary_no_mixing",
+        "## Executive Summary\nCanonical summary\n## Summary\nLegacy summary\n",
+        "Canonical summary",
+    ),
+    (
+        "empty_exec_summary_falls_back_to_summary",
+        "## Executive Summary\n  \n## Summary\nLegacy summary\n",
+        "Legacy summary",
+    ),
+]
+
+for awk_bin in awks:
+    for name, doc, expected in cases:
+        proc = subprocess.run(
+            [awk_bin, awk_prog],
+            input=doc,
+            text=True,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+        assert proc.returncode == 0, f"{awk_bin} failed on {name}: rc={proc.returncode} stderr={proc.stderr!r}"
+        got = proc.stdout.rstrip("\n")
+        assert got == expected, f"{awk_bin} {name}: expected {expected!r}, got {got!r}"
+PY
+then
+    test_pass
+else
+    test_fail "synthesize.md STEP 7 extractor failed comment/code/fence/alias regression checks"
 fi
 
 test_summary
