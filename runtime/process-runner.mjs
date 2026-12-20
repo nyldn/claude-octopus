@@ -467,6 +467,7 @@ export function runProcess(command, args = [], options = {}) {
     let truncated = false;
     let settled = false;
     let timedOut = false;
+    let childExited = false;
     /** @type {'wall' | 'stall' | 'abort' | null} */
     let timeoutReason = null;
     /** @type {number | null} */
@@ -509,7 +510,9 @@ export function runProcess(command, args = [], options = {}) {
     };
 
     const forceFallbackKill = () => {
-      try { child.kill('SIGKILL'); } catch {}
+      if (!childExited) {
+        try { child.kill('SIGKILL'); } catch {}
+      }
       if (!win && child.pid) {
         try { process.kill(-child.pid, 'SIGKILL'); } catch {}
       }
@@ -522,7 +525,9 @@ export function runProcess(command, args = [], options = {}) {
       timeoutReason = reason;
       if (wallTimer) { clearTimeout(wallTimer); wallTimer = null; }
       if (stallTimer) { clearTimeout(stallTimer); stallTimer = null; }
-      if (child.pid) {
+      // On Windows a descendant can hold the pipes after the parent exits.
+      // Do not send taskkill a PID Windows may have already reassigned.
+      if (child.pid && (!win || !childExited)) {
         terminateProcessTree(child.pid, {
           platform,
           killGraceMs,
@@ -601,6 +606,7 @@ export function runProcess(command, args = [], options = {}) {
     }
 
     child.once('exit', (exitCode, signal) => {
+      childExited = true;
       observedExitCode = exitCode;
       observedSignal = signal;
     });

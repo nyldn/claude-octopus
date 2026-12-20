@@ -1553,6 +1553,31 @@ test('process-runner resolves relative Windows command paths and PATH entries ag
   }
 });
 
+test('Windows command lookup uses the child directory and saved working directory for each drive', t => {
+  const files = new Set([
+    'C:\\parent\\work\\tool.cmd',
+    'C:\\work\\tool.cmd',
+    'C:\\saved\\tool.cmd',
+    'D:\\other\\bin\\tool.cmd',
+  ]);
+  t.mock.method(process, 'cwd', () => 'C:\\parent');
+  t.mock.method(fs, 'statSync', file => ({isFile: () => files.has(String(file))}));
+  t.mock.method(fs, 'accessSync', () => {});
+  const options = {
+    platform: 'win32',
+    env: {Path: 'D:bin', PATHEXT: '.CMD', ComSpec: 'C:\\Windows\\System32\\cmd.exe', '=C:': undefined, '=c:': 'C:\\saved'},
+  };
+
+  assert.equal(resolveExecutable('C:.\\tool.cmd', {...options, cwd: 'work'}), 'C:\\parent\\work\\tool.cmd');
+  assert.equal(resolveExecutable('c:.\\tool.cmd', {...options, cwd: '\\work'}), 'C:\\work\\tool.cmd');
+  assert.equal(resolveExecutable('c:tool.cmd', {...options, cwd: 'D:\\other'}), 'C:\\saved\\tool.cmd');
+  assert.equal(resolveExecutable('tool', {...options, cwd: 'D:\\other'}), 'D:\\other\\bin\\tool.cmd');
+
+  const spec = prepareSpawnSpec('c:tool.cmd', ['sample'], {...options, cwd: 'D:\\other'});
+  assert.equal(spec.file, options.env.ComSpec);
+  assert.equal(spec.args.at(-1), '""C:\\saved\\tool.cmd" sample"');
+});
+
 test('runProcess checks pre-aborted AbortSignal before spawning and preserves post-start abort (Thread #17)', async t => {
   const dir = makeTmpDir(t);
   const marker = path.join(dir, 'should-not-exist.txt');
@@ -1614,6 +1639,23 @@ test('runProcess cleanup deadline reports only observed exit code/signal without
   assert.equal(noExitRes.timeoutReason, 'wall');
   assert.equal(noExitRes.exitCode, null);
   assert.equal(noExitRes.signal, null);
+});
+
+test('Windows process cleanup does not taskkill a PID after the child has exited', async () => {
+  let killCalls = 0;
+  const result = await runProcess(process.execPath, ['-e', [
+    'const {spawn} = require("node:child_process");',
+    'spawn(process.execPath, ["-e", "setTimeout(() => {}, 1800)"], {stdio: ["ignore", 1, 2]}).unref();',
+    'process.exit(0);',
+  ].join('\n')], {
+    platform: 'win32',
+    timeoutMs: 900,
+    cleanupDeadlineMs: 100,
+    runTaskkill: () => { killCalls += 1; },
+  });
+  assert.equal(result.timedOut, true);
+  assert.equal(result.exitCode, 0);
+  assert.equal(killCalls, 0);
 });
 
 test('provider-detect preserves explicit relative executable paths as absolute paths (Thread #29)', {skip: IS_WIN}, t => {
