@@ -82,7 +82,8 @@ from pathlib import Path
 text = Path(sys.argv[1]).read_text(encoding="utf-8")
 checks = [
     (r"confidence level", "Executive Summary must mention confidence level"),
-    (r"consensus", "Themes must mention cross-provider consensus"),
+    (r"agreement.*dissent|dissent.*agreement", "Themes must mention cross-provider agreement and dissent"),
+    (r"independent corroboration.*two independent sources", "Themes must require two independent sources for corroboration claims"),
     (r"dissent", "Themes must mention dissent markers"),
     (r"subsections inside `## Themes`", "Themes must state alternate views render as subsections inside ## Themes"),
     (r"actionable,\s*prioritized|prioritized\s+actionable", "Key Takeaways must require actionable prioritized conclusions"),
@@ -868,8 +869,11 @@ for raw_path in sys.argv[1:]:
     assert re.search(r"manual/reviewer\s+attribution\s+review", text, re.IGNORECASE), (
         f"{path}: must document manual/reviewer attribution review for uncited qualitative/non-numeric claims"
     )
-    assert re.search(r"numbers,\s*quotations", text, re.IGNORECASE), (
-        f"{path}: must accurately state what research-verify mechanically audits"
+    assert re.search(r"numbers,\s*straight\s+double-quoted\s+quotations\s+of\s+at\s+least\s+5\s+characters", text, re.IGNORECASE | re.DOTALL), (
+        f"{path}: must accurately state straight double-quoted >=5 char quotation audit limit"
+    )
+    assert re.search(r"curly\s+or\s+shorter\s+\(<5-character\)\s+quotations", text, re.IGNORECASE | re.DOTALL), (
+        f"{path}: must state that curly or shorter quotations require manual attribution review"
     )
     assert re.search(r"skipping\s+column-zero\s+Markdown\s+headings.*column-zero\s+triple-backtick.*fenced\s+code\s+blocks", text, re.IGNORECASE | re.DOTALL), (
         f"{path}: must document that research-verify skips column-zero Markdown headings and column-zero triple-backtick fenced code blocks"

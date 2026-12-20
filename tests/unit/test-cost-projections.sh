@@ -1442,4 +1442,73 @@ else
     test_fail "mismatched session budget isolation failed: def=$out_mm_def exp=$out_mm_exp env=$out_mm_env flag=$out_mm_flag"
 fi
 
+test_case "init_metrics_tracking records host_session_id separately from timestamp session_id and metrics project reads one validated snapshot"
+ns_home="$TEST_TMP_DIR/ns-home"
+mkdir -p "$ns_home/.claude-octopus"
+ns_metrics="$ns_home/.claude-octopus/metrics-session.json"
+ns_sess="$ns_home/.claude-octopus/session.json"
+
+# 1. init_metrics_tracking records host_session_id alongside timestamp session_id when SESSION_ID is unset
+(
+    export HOME="$ns_home"
+    export CLAUDE_SESSION_ID="claude-host-42"
+    unset SESSION_ID CLAUDE_CODE_SESSION_ID
+    source "$METRICS_SCRIPT"
+    init_metrics_tracking
+)
+init_ok="false"
+if jq -e '(.session_id | test("^[0-9]{8}-[0-9]{6}$")) and .host_session_id == "claude-host-42"' "$ns_metrics" >/dev/null 2>&1; then
+    init_ok="true"
+fi
+
+# Populate 2 finished phases and $2.40 spend without total_phases in metrics-session.json
+jq '.phases = [{"phase":"probe","estimated_cost_usd":1.2},{"phase":"grasp","estimated_cost_usd":1.2}] | .totals.estimated_cost_usd = 2.40' \
+    "$ns_metrics" > "${ns_metrics}.tmp" && mv "${ns_metrics}.tmp" "$ns_metrics"
+
+# Matching Embrace session.json (host_session_id matches, total_phases=4, budget_ceiling=4)
+cat > "$ns_sess" <<'EOF'
+{
+  "host_session_id": "claude-host-42",
+  "current_phase": "tangle",
+  "status": "in_progress",
+  "total_phases": 4,
+  "budget_ceiling": 4
+}
+EOF
+out_ns_match=$(env -i PATH="$PATH" HOME="$ns_home" bash "$METRICS_SCRIPT" project --metrics-file "$ns_metrics" --json)
+
+# Legacy metrics file (timestamp session_id only, no host_session_id) matches via CLAUDE_SESSION_ID caller check
+ns_legacy_metrics="$TEST_TMP_DIR/ns-legacy-metrics.json"
+jq 'del(.host_session_id)' "$ns_metrics" > "$ns_legacy_metrics"
+out_ns_legacy_match=$(env -i PATH="$PATH" HOME="$ns_home" CLAUDE_SESSION_ID="claude-host-42" bash "$METRICS_SCRIPT" project --metrics-file "$ns_legacy_metrics" --json)
+out_ns_legacy_foreign=$(env -i PATH="$PATH" HOME="$ns_home" CLAUDE_SESSION_ID="claude-other-99" bash "$METRICS_SCRIPT" project --metrics-file "$ns_legacy_metrics" --json)
+
+# Foreign host_session_id in session.json is still rejected
+cat > "$ns_sess" <<'EOF'
+{
+  "host_session_id": "claude-foreign-99",
+  "current_phase": "tangle",
+  "status": "in_progress",
+  "total_phases": 4,
+  "budget_ceiling": 3
+}
+EOF
+out_ns_foreign=$(env -i PATH="$PATH" HOME="$ns_home" bash "$METRICS_SCRIPT" project --metrics-file "$ns_metrics" --json)
+
+# Verify single-snapshot code invariant: after validation, metrics-tracker.sh must not re-read $session_file via jq
+snapshot_clean="true"
+if grep -nE "jq .*\"\\\$session_file\"|jq .*\"\\\$default_session_file\"" "$METRICS_SCRIPT" >/dev/null 2>&1; then
+    snapshot_clean="false"
+fi
+
+if [[ "$init_ok" == "true" && "$snapshot_clean" == "true" ]] && \
+   jq -e '.projection_available == true and .completed_steps == 2 and .remaining_steps == 2 and .projected_total == 4.8 and .budget_ceiling == 4 and .budget_warning == true' >/dev/null <<<"$out_ns_match" && \
+   jq -e '.projection_available == true and .completed_steps == 2 and .remaining_steps == 2 and .projected_total == 4.8 and .budget_ceiling == 4 and .budget_warning == true' >/dev/null <<<"$out_ns_legacy_match" && \
+   jq -e '.projection_available == false and .reason == "no_remaining_steps" and .budget_ceiling == null' >/dev/null <<<"$out_ns_legacy_foreign" && \
+   jq -e '.projection_available == false and .reason == "no_remaining_steps" and .budget_ceiling == null' >/dev/null <<<"$out_ns_foreign"; then
+    test_pass
+else
+    test_fail "namespace/snapshot check failed: init_ok=$init_ok snapshot_clean=$snapshot_clean match=$out_ns_match legacy_match=$out_ns_legacy_match legacy_foreign=$out_ns_legacy_foreign foreign=$out_ns_foreign"
+fi
+
 test_summary

@@ -43,9 +43,13 @@ init_metrics_tracking() {
 }
 EOF
 
-    # Set session ID
+    # Set session ID and host session ID (separate namespaces)
     local session_id="${SESSION_ID:-$(date +%Y%m%d-%H%M%S)}"
-    jq ".session_id = \"$session_id\" | .started_at = \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"" \
+    local host_session_id="${CLAUDE_CODE_SESSION_ID:-${CLAUDE_SESSION_ID:-}}"
+    local started_at
+    started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    jq --arg sid "$session_id" --arg hsid "$host_session_id" --arg started "$started_at" \
+        '.session_id = $sid | .started_at = $started | if ($hsid | length) > 0 then .host_session_id = $hsid else . end' \
         "$metrics_file" > "${metrics_file}.tmp" && mv "${metrics_file}.tmp" "$metrics_file"
 }
 
@@ -770,7 +774,11 @@ EOF
         total_steps="$norm_int"
     fi
 
-    # Validate explicit --session-file if provided
+    # Capture one validated session snapshot before identity, counter, and budget reads (prevents TOCTOU swaps)
+    local session_snapshot=""
+    local session_matches="false"
+
+    # Validate explicit --session-file if provided (read once into session_snapshot)
     if [[ "$has_session_file_flag" == "true" ]]; then
         if [[ ! -f "$session_file" || ! -r "$session_file" ]]; then
             echo "Error: session file not found or unreadable: $session_file" >&2
@@ -780,7 +788,8 @@ EOF
             echo "Error: jq is required to read --session-file" >&2
             return 1
         fi
-        if ! jq -e 'type == "object"' "$session_file" >/dev/null 2>&1; then
+        session_snapshot="$(cat "$session_file" 2>/dev/null || true)"
+        if [[ -z "$session_snapshot" ]] || ! jq -e 'type == "object"' <<<"$session_snapshot" >/dev/null 2>&1; then
             echo "Error: invalid session JSON file: $session_file" >&2
             return 1
         fi
@@ -800,88 +809,106 @@ EOF
             echo "Error: invalid metrics JSON file: $metrics_file" >&2
             return 1
         fi
+    fi
 
-        if [[ "$has_session_file_flag" != "true" ]]; then
-            local default_session_file="${OCTOPUS_SESSION_FILE:-${HOME}/.claude-octopus/session.json}"
-            if [[ -f "$default_session_file" && -r "$default_session_file" ]]; then
-                local _default_session_active="true"
-                # 1. Freshness: reject default sessions expired > 24h (> 86400s, matching octopus-statusline.sh / band-state.mjs)
-                local _mt_mtime="" _mt_now=""
-                case "${OSTYPE:-}" in
-                    darwin*|*bsd*) _mt_mtime="$(stat -f '%m' "$default_session_file" 2>/dev/null || true)" ;;
-                    *) _mt_mtime="$(stat -c '%Y' -- "$default_session_file" 2>/dev/null || true)" ;;
-                esac
-                if [[ ! "$_mt_mtime" =~ ^[0-9]+$ ]]; then
-                    _mt_mtime="$(stat -f '%m' "$default_session_file" 2>/dev/null || true)"
-                fi
-                printf -v _mt_now '%(%s)T' -1 2>/dev/null || _mt_now=""
-                if [[ ! "$_mt_now" =~ ^[0-9]+$ ]]; then
-                    _mt_now="$(date +%s 2>/dev/null || true)"
-                fi
-                if [[ "$_mt_mtime" =~ ^[0-9]+$ && "$_mt_now" =~ ^[0-9]+$ ]] && (( _mt_now - _mt_mtime > 86400 )); then
+    if [[ -n "$metrics_file" && "$has_session_file_flag" != "true" ]]; then
+        local default_session_file="${OCTOPUS_SESSION_FILE:-${HOME}/.claude-octopus/session.json}"
+        if [[ -f "$default_session_file" && -r "$default_session_file" ]] && command -v jq >/dev/null 2>&1; then
+            local _default_session_active="true"
+            # 1. Freshness: reject default sessions expired > 24h (> 86400s, matching octopus-statusline.sh / band-state.mjs)
+            local _mt_mtime="" _mt_now=""
+            case "${OSTYPE:-}" in
+                darwin*|*bsd*) _mt_mtime="$(stat -f '%m' "$default_session_file" 2>/dev/null || true)" ;;
+                *) _mt_mtime="$(stat -c '%Y' -- "$default_session_file" 2>/dev/null || true)" ;;
+            esac
+            if [[ ! "$_mt_mtime" =~ ^[0-9]+$ ]]; then
+                _mt_mtime="$(stat -f '%m' "$default_session_file" 2>/dev/null || true)"
+            fi
+            printf -v _mt_now '%(%s)T' -1 2>/dev/null || _mt_now=""
+            if [[ ! "$_mt_now" =~ ^[0-9]+$ ]]; then
+                _mt_now="$(date +%s 2>/dev/null || true)"
+            fi
+            if [[ "$_mt_mtime" =~ ^[0-9]+$ && "$_mt_now" =~ ^[0-9]+$ ]] && (( _mt_now - _mt_mtime > 86400 )); then
+                _default_session_active="false"
+            fi
+
+            # 2. Capture one snapshot and validate active non-terminal workflow phase and status(es)
+            local _candidate_snapshot=""
+            if [[ "$_default_session_active" == "true" ]]; then
+                _candidate_snapshot="$(cat "$default_session_file" 2>/dev/null || true)"
+                if [[ -z "$_candidate_snapshot" ]] || ! jq -e '
+                    type == "object"
+                    and (
+                        ((if (.current_phase | type) == "string" and (.current_phase | length) > 0 then .current_phase
+                          elif (.phase | type) == "string" and (.phase | length) > 0 then .phase
+                          else "" end) | gsub("^[[:space:]]+|[[:space:]]+$"; "") | ascii_downcase) as $ph
+                        | ($ph != "" and $ph != "complete" and $ph != "completed" and $ph != "finished" and $ph != "done")
+                    )
+                    and (
+                        def clean_status:
+                            select(type == "string") | gsub("^[[:space:]]+|[[:space:]]+$"; "") | select(length > 0) | ascii_downcase;
+                        def is_active_workflow_status:
+                            . == "in_progress" or . == "active" or . == "running" or . == "started" or . == "starting" or . == "waiting" or . == "paused" or . == "waiting_approval" or . == "awaiting_approval";
+                        def is_active_phase_status:
+                            is_active_workflow_status or . == "completed" or . == "complete" or . == "warning";
+                        ([.status, .workflow_status] | map(clean_status) | all(is_active_workflow_status))
+                        and ([.phase_status] | map(clean_status) | all(is_active_phase_status))
+                    )
+                ' <<<"$_candidate_snapshot" >/dev/null 2>&1; then
                     _default_session_active="false"
                 fi
+            fi
 
-                # 2. Active non-terminal workflow phase and status(es) (matching octopus-hud.mjs / octopus-statusline.sh)
-                if [[ "$_default_session_active" == "true" ]]; then
-                    if ! jq -e '
-                        type == "object"
-                        and (
-                            ((if (.current_phase | type) == "string" and (.current_phase | length) > 0 then .current_phase
-                              elif (.phase | type) == "string" and (.phase | length) > 0 then .phase
-                              else "" end) | gsub("^[[:space:]]+|[[:space:]]+$"; "") | ascii_downcase) as $ph
-                            | ($ph != "" and $ph != "complete" and $ph != "completed" and $ph != "finished" and $ph != "done")
-                        )
-                        and (
-                            def clean_status:
-                                select(type == "string") | gsub("^[[:space:]]+|[[:space:]]+$"; "") | select(length > 0) | ascii_downcase;
-                            def is_active_workflow_status:
-                                . == "in_progress" or . == "active" or . == "running" or . == "started" or . == "starting" or . == "waiting" or . == "paused" or . == "waiting_approval" or . == "awaiting_approval";
-                            def is_active_phase_status:
-                                is_active_workflow_status or . == "completed" or . == "complete" or . == "warning";
-                            ([.status, .workflow_status] | map(clean_status) | all(is_active_workflow_status))
-                            and ([.phase_status] | map(clean_status) | all(is_active_phase_status))
-                        )
-                    ' "$default_session_file" >/dev/null 2>&1; then
-                        _default_session_active="false"
-                    fi
-                fi
-
-                if [[ "$_default_session_active" == "true" ]]; then
-                    session_file="$default_session_file"
-                fi
+            if [[ "$_default_session_active" == "true" ]]; then
+                session_file="$default_session_file"
+                session_snapshot="$_candidate_snapshot"
             fi
         fi
     fi
 
-    # Check whether session_file is readable, valid JSON, and matches the metrics/caller session
-    local session_matches="false"
-    if [[ -n "$session_file" && -f "$session_file" && -r "$session_file" ]] && command -v jq >/dev/null 2>&1; then
-        if jq -e 'type == "object"' "$session_file" >/dev/null 2>&1; then
+    # Validate captured snapshot and compare host_session_id vs session_id within separate namespaces
+    if [[ -n "$session_snapshot" ]] && command -v jq >/dev/null 2>&1; then
+        if jq -e 'type == "object"' <<<"$session_snapshot" >/dev/null 2>&1; then
             if [[ -n "$metrics_file" ]]; then
-                if jq -n -e \
-                    --slurpfile s "$session_file" \
+                if jq -e \
                     --slurpfile m "$metrics_file" \
                     --arg explicit "$has_session_file_flag" \
                     --arg caller_sid "${CLAUDE_CODE_SESSION_ID:-${CLAUDE_SESSION_ID:-}}" '
-                    def sids($obj):
-                        [$obj.host_session_id, $obj.session_id]
-                        | map(select(type == "string") | gsub("^[[:space:]]+|[[:space:]]+$"; "") | select(length > 0));
-                    (sids($s[0])) as $ss
-                    | (sids($m[0])) as $ms
-                    | ($caller_sid | gsub("^[[:space:]]+|[[:space:]]+$"; "")) as $cs
-                    | if ($ss | length) > 0 and ($ms | length) > 0 then
-                          ($ss | any(. as $id | $ms | index($id) != null))
+                    def clean($v):
+                        if ($v | type) == "string" then ($v | gsub("^[[:space:]]+|[[:space:]]+$"; "")) else "" end;
+                    def is_ts_run_id($id):
+                        ($id | test("^[0-9]{8}-[0-9]{6}(-[0-9]+)?$"));
+                    (clean(.host_session_id)) as $s_host
+                    | (clean(.session_id)) as $s_sid
+                    | (clean($m[0].host_session_id)) as $m_host
+                    | (clean($m[0].session_id)) as $m_sid
+                    | (clean($caller_sid)) as $cs
+                    | if ($s_host != "" and $m_host != "") then
+                          ($s_host == $m_host)
+                      elif ($s_sid != "" and $m_sid != "") then
+                          ($s_sid == $m_sid) and ($s_host == "" or $cs == "" or $s_host == $cs)
+                      elif ($s_host != "") then
+                          if ($m_sid != "" and $s_host == $m_sid) then
+                              true
+                          elif ($cs != "" and ($m_sid == "" or is_ts_run_id($m_sid))) then
+                              ($s_host == $cs)
+                          elif ($m_sid == "" and $explicit == "true") then
+                              true
+                          else
+                              false
+                          end
+                      elif ($s_sid != "" and $m_host != "") then
+                          ($s_sid == $m_host)
                       elif $explicit == "true" then
                           true
-                      elif ($ss | length) == 0 then
+                      elif ($s_host == "" and $s_sid == "") then
                           true
-                      elif ($cs | length) > 0 then
-                          ($ss | index($cs) != null)
+                      elif ($cs != "") then
+                          ($s_sid == $cs)
                       else
                           false
                       end
-                ' >/dev/null 2>&1; then
+                ' <<<"$session_snapshot" >/dev/null 2>&1; then
                     session_matches="true"
                 fi
             else
@@ -899,7 +926,7 @@ EOF
                     elif (.completed_phases | type) == "number" then "explicit_completed_phases|\(.completed_phases)"
                     else empty
                     end
-                ' "$session_file")
+                ' <<<"$session_snapshot")
             fi
             if [[ -z "$step_pair" && -n "$metrics_file" ]]; then
                 step_pair=$(jq -r '
@@ -961,7 +988,7 @@ EOF
                     elif (.total_phases | type) == "number" then (if .total_phases > $c then (.total_phases - $c) else 0 end)
                     else empty
                     end
-                ' "$session_file")
+                ' <<<"$session_snapshot")
             fi
             if [[ -z "$rem_candidate" && -n "$metrics_file" ]]; then
                 rem_candidate=$(jq -r --argjson c "$completed_steps" '
@@ -1038,25 +1065,31 @@ EOF
             parsed_ceiling=""
         done
         if [[ -z "$parsed_ceiling" ]] && command -v jq >/dev/null 2>&1; then
-            local bfile budget_session_file=""
-            [[ "$session_matches" == "true" ]] && budget_session_file="$session_file"
-            for bfile in "$budget_session_file" "$metrics_file"; do
-                [[ -n "$bfile" && -f "$bfile" && -r "$bfile" ]] || continue
+            local _budget_jq='
+                select(type == "object")
+                | [.budget_ceiling, .budget_usd, .budget]
+                | map(select(
+                    (type == "number") or
+                    (type == "string" and (contains("\n") | not) and (contains("\r") | not) and test("^([0-9]+(\\.[0-9]+)?|\\.[0-9]+)([eE][+-]?[0-9]+)?$"))
+                ))
+                | .[] | tostring
+            '
+            if [[ "$session_matches" == "true" && -n "$session_snapshot" ]]; then
                 while IFS= read -r candidate; do
                     if [[ -n "$candidate" ]] && parsed_ceiling=$(_metrics_parse_positive_ceiling "$candidate"); then
-                        break 2
+                        break
                     fi
                     parsed_ceiling=""
-                done < <(jq -r '
-                    select(type == "object")
-                    | [.budget_ceiling, .budget_usd, .budget]
-                    | map(select(
-                        (type == "number") or
-                        (type == "string" and (contains("\n") | not) and (contains("\r") | not) and test("^([0-9]+(\\.[0-9]+)?|\\.[0-9]+)([eE][+-]?[0-9]+)?$"))
-                    ))
-                    | .[] | tostring
-                ' "$bfile" 2>/dev/null || true)
-            done
+                done < <(jq -r "$_budget_jq" <<<"$session_snapshot" 2>/dev/null || true)
+            fi
+            if [[ -z "$parsed_ceiling" && -n "$metrics_file" && -f "$metrics_file" && -r "$metrics_file" ]]; then
+                while IFS= read -r candidate; do
+                    if [[ -n "$candidate" ]] && parsed_ceiling=$(_metrics_parse_positive_ceiling "$candidate"); then
+                        break
+                    fi
+                    parsed_ceiling=""
+                done < <(jq -r "$_budget_jq" "$metrics_file" 2>/dev/null || true)
+            fi
         fi
         if [[ -n "$parsed_ceiling" ]]; then
             budget="$parsed_ceiling"
