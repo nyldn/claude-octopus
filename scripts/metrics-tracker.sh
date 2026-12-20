@@ -43,9 +43,13 @@ init_metrics_tracking() {
 }
 EOF
 
-    # Set session ID
+    # Set session ID and host session ID (separate namespaces)
     local session_id="${SESSION_ID:-$(date +%Y%m%d-%H%M%S)}"
-    jq ".session_id = \"$session_id\" | .started_at = \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"" \
+    local host_session_id="${CLAUDE_CODE_SESSION_ID:-${CLAUDE_SESSION_ID:-}}"
+    local started_at
+    started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    jq --arg sid "$session_id" --arg hsid "$host_session_id" --arg started "$started_at" \
+        '.session_id = $sid | .started_at = $started | if ($hsid | length) > 0 then .host_session_id = $hsid else . end' \
         "$metrics_file" > "${metrics_file}.tmp" && mv "${metrics_file}.tmp" "$metrics_file"
 }
 
@@ -56,8 +60,10 @@ record_agent_start() {
     local prompt="$3"
     local phase="${4:-unknown}"
 
-    local agent_id="${agent_type}-$(date +%s)-$$"
-    local start_time=$(date +%s)
+    local agent_id
+    agent_id="${agent_type}-$(date +%s)-$$"
+    local start_time
+    start_time=$(date +%s)
 
     # Estimate input tokens (rough: 4 chars per token)
     local prompt_length=${#prompt}
@@ -105,7 +111,8 @@ record_agent_complete() {
     else
         estimated_input_tokens=100
     fi
-    local end_time=$(date +%s)
+    local end_time
+    end_time=$(date +%s)
     local duration=$((end_time - start_time))
 
     # Use native metrics from Task tool (v2.1.30+) when available, fall back to estimates
@@ -173,7 +180,8 @@ record_agent_complete() {
             native_fields=", \"metrics_source\": \"estimated\""
         fi
 
-        local phase_entry=$(cat <<EOF
+        local phase_entry
+        phase_entry=$(cat <<EOF
 {
   "agent": "$agent_type",
   "model": "$model",
@@ -262,18 +270,20 @@ display_phase_metrics() {
     fi
 
     # Get metrics for this phase
-    local phase_data=$(jq ".phases[] | select(.phase == \"$phase\")" "$metrics_file")
+    local phase_data
+    phase_data=$(jq ".phases[] | select(.phase == \"$phase\")" "$metrics_file")
     if [[ -z "$phase_data" ]]; then
         return 0
     fi
 
-    local total_duration=$(echo "$phase_data" | jq -s 'map(.duration_seconds) | add')
-    local total_tokens=$(echo "$phase_data" | jq -s 'map(.estimated_tokens) | add')
-    local total_cost=$(echo "$phase_data" | jq -s 'map(.estimated_cost_usd) | add')
-    local agent_count=$(echo "$phase_data" | jq -s 'length')
-    local native_tokens=$(echo "$phase_data" | jq -s 'map(.native_token_count // 0) | add')
-    local tool_uses=$(echo "$phase_data" | jq -s 'map(.native_tool_uses // 0) | add')
-    local has_any_native=$(echo "$phase_data" | jq -s 'any(.metrics_source == "native")')
+    local total_duration total_tokens total_cost agent_count native_tokens tool_uses has_any_native
+    total_duration=$(echo "$phase_data" | jq -s 'map(.duration_seconds) | add')
+    total_tokens=$(echo "$phase_data" | jq -s 'map(.estimated_tokens) | add')
+    total_cost=$(echo "$phase_data" | jq -s 'map(.estimated_cost_usd) | add')
+    agent_count=$(echo "$phase_data" | jq -s 'length')
+    native_tokens=$(echo "$phase_data" | jq -s 'map(.native_token_count // 0) | add')
+    tool_uses=$(echo "$phase_data" | jq -s 'map(.native_tool_uses // 0) | add')
+    has_any_native=$(echo "$phase_data" | jq -s 'any(.metrics_source == "native")')
 
     echo ""
     echo "📊 Phase Metrics ($phase):"
@@ -299,15 +309,16 @@ display_session_metrics() {
         return 0
     fi
 
-    local totals=$(jq '.totals' "$metrics_file")
-    local duration=$(echo "$totals" | jq -r '.duration_seconds')
-    local tokens=$(echo "$totals" | jq -r '.estimated_tokens')
-    local cost=$(echo "$totals" | jq -r '.estimated_cost_usd')
-    local calls=$(echo "$totals" | jq -r '.agent_calls')
+    local totals duration tokens cost calls native_tokens tool_uses has_native
+    totals=$(jq '.totals' "$metrics_file")
+    duration=$(echo "$totals" | jq -r '.duration_seconds')
+    tokens=$(echo "$totals" | jq -r '.estimated_tokens')
+    cost=$(echo "$totals" | jq -r '.estimated_cost_usd')
+    calls=$(echo "$totals" | jq -r '.agent_calls')
 
-    local native_tokens=$(echo "$totals" | jq -r '.native_tokens // 0')
-    local tool_uses=$(echo "$totals" | jq -r '.tool_uses // 0')
-    local has_native=$(echo "$totals" | jq -r '.native_metrics_available // false')
+    native_tokens=$(echo "$totals" | jq -r '.native_tokens // 0')
+    tool_uses=$(echo "$totals" | jq -r '.tool_uses // 0')
+    has_native=$(echo "$totals" | jq -r '.native_metrics_available // false')
 
     echo ""
     echo "═══════════════════════════════════════════"
@@ -325,7 +336,8 @@ display_session_metrics() {
     echo "═══════════════════════════════════════════"
 
     # Save to history
-    local history_file="${metrics_dir}/session-$(date +%Y%m%d-%H%M%S).json"
+    local history_file
+    history_file="${metrics_dir}/session-$(date +%Y%m%d-%H%M%S).json"
     cp "$metrics_file" "$history_file"
 }
 
@@ -343,26 +355,32 @@ display_provider_breakdown() {
     echo "Provider Breakdown:"
 
     # Codex
-    local codex_data=$(jq '.phases[] | select(.agent | startswith("codex"))' "$metrics_file")
+    local codex_data
+    codex_data=$(jq '.phases[] | select(.agent | startswith("codex"))' "$metrics_file")
     if [[ -n "$codex_data" ]]; then
-        local codex_tokens=$(echo "$codex_data" | jq -s 'map(.estimated_tokens) | add // 0')
-        local codex_cost=$(echo "$codex_data" | jq -s 'map(.estimated_cost_usd) | add // 0')
+        local codex_tokens codex_cost
+        codex_tokens=$(echo "$codex_data" | jq -s 'map(.estimated_tokens) | add // 0')
+        codex_cost=$(echo "$codex_data" | jq -s 'map(.estimated_cost_usd) | add // 0')
         echo "  🔴 Codex:  ${codex_tokens} tokens (\$${codex_cost})"
     fi
 
     # Gemini
-    local gemini_data=$(jq '.phases[] | select(.agent | startswith("gemini"))' "$metrics_file")
+    local gemini_data
+    gemini_data=$(jq '.phases[] | select(.agent | startswith("gemini"))' "$metrics_file")
     if [[ -n "$gemini_data" ]]; then
-        local gemini_tokens=$(echo "$gemini_data" | jq -s 'map(.estimated_tokens) | add // 0')
-        local gemini_cost=$(echo "$gemini_data" | jq -s 'map(.estimated_cost_usd) | add // 0')
+        local gemini_tokens gemini_cost
+        gemini_tokens=$(echo "$gemini_data" | jq -s 'map(.estimated_tokens) | add // 0')
+        gemini_cost=$(echo "$gemini_data" | jq -s 'map(.estimated_cost_usd) | add // 0')
         echo "  🟡 Gemini: ${gemini_tokens} tokens (\$${gemini_cost})"
     fi
 
     # Claude (if any)
-    local claude_data=$(jq '.phases[] | select(.agent | startswith("claude"))' "$metrics_file")
+    local claude_data
+    claude_data=$(jq '.phases[] | select(.agent | startswith("claude"))' "$metrics_file")
     if [[ -n "$claude_data" ]]; then
-        local claude_tokens=$(echo "$claude_data" | jq -s 'map(.estimated_tokens) | add // 0')
-        local claude_cost=$(echo "$claude_data" | jq -s 'map(.estimated_cost_usd) | add // 0')
+        local claude_tokens claude_cost
+        claude_tokens=$(echo "$claude_data" | jq -s 'map(.estimated_tokens) | add // 0')
+        claude_cost=$(echo "$claude_data" | jq -s 'map(.estimated_cost_usd) | add // 0')
         echo "  🔵 Claude: ${claude_tokens} tokens (\$${claude_cost})"
     fi
 }
@@ -386,7 +404,8 @@ record_agents_batch_complete() {
         [[ ! -f "$result" ]] && continue
 
         # Extract task ID from filename (e.g., probe-123-0.md -> 123-0)
-        local filename=$(basename "$result" .md)
+        local filename
+        filename=$(basename "$result" .md)
         local task_id="${filename#${phase}-${task_group}-}"
 
         # Look up metrics_id and agent info
@@ -532,6 +551,742 @@ display_per_phase_cost_table() {
     done
 }
 
+# Normalize non-negative base-10 integer (< 1e15, Bash 3.2 compatible).
+# Strips leading zeros so values like 08/010 never trigger Bash octal parsing or invalid JSON.
+_metrics_normalize_nonneg_int() {
+    local val="${1:-}"
+    local re='^[0-9]+$'
+    [[ "$val" =~ $re ]] || return 1
+    val="${val#"${val%%[!0]*}"}"
+    val="${val:-0}"
+    if (( ${#val} > 15 )); then
+        return 1
+    fi
+    printf '%s\n' "$((10#$val))"
+}
+
+# Validate non-negative integer (Bash 3.2 compatible)
+_metrics_is_nonneg_int() {
+    _metrics_normalize_nonneg_int "${1:-}" >/dev/null
+}
+
+# Validate non-negative finite decimal/scientific number (< 1e15, Bash 3.2 compatible)
+_metrics_is_nonneg_number() {
+    local val="${1:-}"
+    local re='^([0-9]+(\.[0-9]+)?|\.[0-9]+)([eE][+-]?[0-9]+)?$'
+    [[ "$val" =~ $re ]] || return 1
+    LC_ALL=C awk -v x="$val" 'BEGIN {
+        v = x + 0
+        exit !(v == v && (v - v) == 0 && v >= 0 && v < 1e15)
+    }'
+}
+
+# Parse a strict positive finite budget ceiling (> 0 and < 1e15, Bash 3.2 compatible)
+_metrics_parse_positive_ceiling() {
+    local val="${1:-}"
+    local re='^([0-9]+(\.[0-9]+)?|\.[0-9]+)([eE][+-]?[0-9]+)?$'
+    [[ "$val" =~ $re ]] || return 1
+    LC_ALL=C awk -v x="$val" 'BEGIN {
+        v = x + 0
+        if (v == v && (v - v) == 0 && v > 0 && v < 1e15) {
+            printf "%.15g\n", v
+            exit 0
+        }
+        exit 1
+    }'
+}
+
+# Project remaining workflow cost from completed work using awk (portable, no bc).
+# Usage:
+#   metrics_project_remaining_cost \
+#     --completed-steps N --remaining-steps M --spent USD \
+#     [--budget USD] [--total-steps K] [--metrics-file PATH] [--session-file PATH] [--json]
+metrics_project_remaining_cost() {
+    local completed_steps="" remaining_steps="" total_steps="" spent="" budget=""
+    local metrics_file="" session_file="" json_output="false"
+    local has_completed="false" has_remaining="false" has_total="false"
+    local has_spent="false" no_spend_source="false" has_budget_flag="false"
+    local has_session_file_flag="false" step_source="none"
+
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --completed-steps)
+                if [[ $# -lt 2 ]]; then
+                    echo "Error: --completed-steps requires a value" >&2
+                    return 1
+                fi
+                completed_steps="$2"
+                has_completed="true"
+                shift 2
+                ;;
+            --completed-steps=*)
+                completed_steps="${1#*=}"
+                has_completed="true"
+                shift
+                ;;
+            --remaining-steps)
+                if [[ $# -lt 2 ]]; then
+                    echo "Error: --remaining-steps requires a value" >&2
+                    return 1
+                fi
+                remaining_steps="$2"
+                has_remaining="true"
+                shift 2
+                ;;
+            --remaining-steps=*)
+                remaining_steps="${1#*=}"
+                has_remaining="true"
+                shift
+                ;;
+            --total-steps)
+                if [[ $# -lt 2 ]]; then
+                    echo "Error: --total-steps requires a value" >&2
+                    return 1
+                fi
+                total_steps="$2"
+                has_total="true"
+                shift 2
+                ;;
+            --total-steps=*)
+                total_steps="${1#*=}"
+                has_total="true"
+                shift
+                ;;
+            --spent)
+                if [[ $# -lt 2 ]]; then
+                    echo "Error: --spent requires a value" >&2
+                    return 1
+                fi
+                spent="$2"
+                has_spent="true"
+                shift 2
+                ;;
+            --spent=*)
+                spent="${1#*=}"
+                has_spent="true"
+                shift
+                ;;
+            --budget)
+                if [[ $# -lt 2 ]]; then
+                    echo "Error: --budget requires a value" >&2
+                    return 1
+                fi
+                budget="$2"
+                has_budget_flag="true"
+                shift 2
+                ;;
+            --budget=*)
+                budget="${1#*=}"
+                has_budget_flag="true"
+                shift
+                ;;
+            --metrics-file)
+                if [[ $# -lt 2 ]]; then
+                    echo "Error: --metrics-file requires a value" >&2
+                    return 1
+                fi
+                metrics_file="$2"
+                shift 2
+                ;;
+            --metrics-file=*)
+                metrics_file="${1#*=}"
+                shift
+                ;;
+            --session-file)
+                if [[ $# -lt 2 ]]; then
+                    echo "Error: --session-file requires a value" >&2
+                    return 1
+                fi
+                session_file="$2"
+                has_session_file_flag="true"
+                shift 2
+                ;;
+            --session-file=*)
+                session_file="${1#*=}"
+                has_session_file_flag="true"
+                shift
+                ;;
+            --json)
+                json_output="true"
+                shift
+                ;;
+            -h|--help)
+                cat <<'EOF'
+Usage: metrics-tracker.sh project [options]
+
+Project remaining workflow cost from completed work averages.
+Requires at least 2 completed steps and > 0 remaining steps to emit a numeric projection.
+
+Step count resolution precedence:
+  1. Explicit --completed-steps flag (step_source: "explicit_completed_steps")
+  2. Authoritative completed_steps / completed_phases from readable, matching --session-file
+     (step_source: "explicit_completed_steps" / "explicit_completed_phases"); default
+     session lookup requires an active, non-terminal session updated within 24h, while
+     explicit --session-file is authoritative and skips the default freshness check
+  3. Explicit completed_steps / completed_phases in --metrics-file
+     (step_source: "explicit_completed_steps" / "explicit_completed_phases")
+  4. Fallback to distinct phase names in --metrics-file .phases[]
+     (step_source: "distinct_phases_with_finished_agents") — note that .phases[] records
+     one row per finished agent, so this fallback reflects phases with at least one
+     finished agent and does not guarantee full phase completion.
+
+Options:
+  --completed-steps N     Number of completed steps/phases (non-negative integer)
+  --remaining-steps M     Number of remaining steps/phases (non-negative integer)
+  --total-steps K         Total workflow steps (derives remaining if --remaining-steps omitted)
+  --spent USD             Total spend so far in USD (non-negative number)
+  --budget USD            Optional budget ceiling in USD (overrides OCTOPUS_BUDGET_CEILING / OCTO_BUDGET_CEILING / OCTOPUS_MAX_COST_USD)
+  --metrics-file PATH     Read completed steps / spent / optional total from session metrics JSON
+  --session-file PATH     Read authoritative step counts and budget ceiling before metrics file; explicit --session-file is authoritative and skips the default 24h freshness and active-status check (defaults to OCTOPUS_SESSION_FILE or ~/.claude-octopus/session.json when --metrics-file is used)
+  --json                  Emit structured JSON output (includes step_source metadata)
+  -h, --help              Show this help
+EOF
+                return 0
+                ;;
+            *)
+                echo "Error: unknown option: $1" >&2
+                return 1
+                ;;
+        esac
+    done
+
+    local norm_int
+    if [[ "$has_completed" == "true" ]]; then
+        if ! norm_int=$(_metrics_normalize_nonneg_int "$completed_steps"); then
+            echo "Error: --completed-steps must be a non-negative integer (got '${completed_steps}')" >&2
+            return 1
+        fi
+        completed_steps="$norm_int"
+        step_source="explicit_completed_steps"
+    fi
+    if [[ "$has_remaining" == "true" ]]; then
+        if ! norm_int=$(_metrics_normalize_nonneg_int "$remaining_steps"); then
+            echo "Error: --remaining-steps must be a non-negative integer (got '${remaining_steps}')" >&2
+            return 1
+        fi
+        remaining_steps="$norm_int"
+    fi
+    if [[ "$has_total" == "true" ]]; then
+        if ! norm_int=$(_metrics_normalize_nonneg_int "$total_steps"); then
+            echo "Error: --total-steps must be a non-negative integer (got '${total_steps}')" >&2
+            return 1
+        fi
+        total_steps="$norm_int"
+    fi
+
+    # Capture one validated session snapshot before identity, counter, and budget reads (prevents TOCTOU swaps)
+    local session_snapshot=""
+    local session_matches="false"
+
+    # Validate explicit --session-file if provided (read once into session_snapshot)
+    if [[ "$has_session_file_flag" == "true" ]]; then
+        if [[ ! -f "$session_file" || ! -r "$session_file" ]]; then
+            echo "Error: session file not found or unreadable: $session_file" >&2
+            return 1
+        fi
+        if ! command -v jq >/dev/null 2>&1; then
+            echo "Error: jq is required to read --session-file" >&2
+            return 1
+        fi
+        session_snapshot="$(cat "$session_file" 2>/dev/null || true)"
+        if [[ -z "$session_snapshot" ]] || ! jq -e 'type == "object"' <<<"$session_snapshot" >/dev/null 2>&1; then
+            echo "Error: invalid session JSON file: $session_file" >&2
+            return 1
+        fi
+    fi
+
+    # Read defaults from session metrics JSON (and matching session.json) when supplied
+    if [[ -n "$metrics_file" ]]; then
+        if [[ ! -f "$metrics_file" || ! -r "$metrics_file" ]]; then
+            echo "Error: metrics file not found or unreadable: $metrics_file" >&2
+            return 1
+        fi
+        if ! command -v jq >/dev/null 2>&1; then
+            echo "Error: jq is required to read --metrics-file" >&2
+            return 1
+        fi
+        if ! jq -e 'type == "object"' "$metrics_file" >/dev/null 2>&1; then
+            echo "Error: invalid metrics JSON file: $metrics_file" >&2
+            return 1
+        fi
+    fi
+
+    if [[ -n "$metrics_file" && "$has_session_file_flag" != "true" ]]; then
+        local default_session_file="${OCTOPUS_SESSION_FILE:-${HOME}/.claude-octopus/session.json}"
+        if [[ -f "$default_session_file" && -r "$default_session_file" ]] && command -v jq >/dev/null 2>&1; then
+            local _default_session_active="true"
+            # 1. Freshness: reject default sessions expired > 24h (> 86400s, matching octopus-statusline.sh / band-state.mjs)
+            local _mt_mtime="" _mt_now=""
+            case "${OSTYPE:-}" in
+                darwin*|*bsd*) _mt_mtime="$(stat -f '%m' "$default_session_file" 2>/dev/null || true)" ;;
+                *) _mt_mtime="$(stat -c '%Y' -- "$default_session_file" 2>/dev/null || true)" ;;
+            esac
+            if [[ ! "$_mt_mtime" =~ ^[0-9]+$ ]]; then
+                _mt_mtime="$(stat -f '%m' "$default_session_file" 2>/dev/null || true)"
+            fi
+            printf -v _mt_now '%(%s)T' -1 2>/dev/null || _mt_now=""
+            if [[ ! "$_mt_now" =~ ^[0-9]+$ ]]; then
+                _mt_now="$(date +%s 2>/dev/null || true)"
+            fi
+            if [[ "$_mt_mtime" =~ ^[0-9]+$ && "$_mt_now" =~ ^[0-9]+$ ]] && (( _mt_now - _mt_mtime > 86400 )); then
+                _default_session_active="false"
+            fi
+
+            # 2. Capture one snapshot and validate active non-terminal workflow phase and status(es)
+            local _candidate_snapshot=""
+            if [[ "$_default_session_active" == "true" ]]; then
+                _candidate_snapshot="$(cat "$default_session_file" 2>/dev/null || true)"
+                if [[ -z "$_candidate_snapshot" ]] || ! jq -e '
+                    type == "object"
+                    and (
+                        ((if (.current_phase | type) == "string" and (.current_phase | length) > 0 then .current_phase
+                          elif (.phase | type) == "string" and (.phase | length) > 0 then .phase
+                          else "" end) | gsub("^[[:space:]]+|[[:space:]]+$"; "") | ascii_downcase) as $ph
+                        | ($ph != "" and $ph != "complete" and $ph != "completed" and $ph != "finished" and $ph != "done")
+                    )
+                    and (
+                        def clean_status:
+                            select(type == "string") | gsub("^[[:space:]]+|[[:space:]]+$"; "") | select(length > 0) | ascii_downcase;
+                        def is_active_workflow_status:
+                            . == "in_progress" or . == "active" or . == "running" or . == "started" or . == "starting" or . == "waiting" or . == "paused" or . == "waiting_approval" or . == "awaiting_approval";
+                        def is_active_phase_status:
+                            is_active_workflow_status or . == "completed" or . == "complete" or . == "warning";
+                        ([.status, .workflow_status] | map(clean_status) | all(is_active_workflow_status))
+                        and ([.phase_status] | map(clean_status) | all(is_active_phase_status))
+                    )
+                ' <<<"$_candidate_snapshot" >/dev/null 2>&1; then
+                    _default_session_active="false"
+                fi
+            fi
+
+            if [[ "$_default_session_active" == "true" ]]; then
+                session_file="$default_session_file"
+                session_snapshot="$_candidate_snapshot"
+            fi
+        fi
+    fi
+
+    # Validate captured snapshot and compare host_session_id vs session_id within separate namespaces
+    if [[ -n "$session_snapshot" ]] && command -v jq >/dev/null 2>&1; then
+        if jq -e 'type == "object"' <<<"$session_snapshot" >/dev/null 2>&1; then
+            if [[ -n "$metrics_file" ]]; then
+                if jq -e \
+                    --slurpfile m "$metrics_file" \
+                    --arg explicit "$has_session_file_flag" \
+                    --arg caller_sid "${CLAUDE_CODE_SESSION_ID:-${CLAUDE_SESSION_ID:-}}" '
+                    def clean($v):
+                        if ($v | type) == "string" then ($v | gsub("^[[:space:]]+|[[:space:]]+$"; "")) else "" end;
+                    def is_ts_run_id($id):
+                        ($id | test("^[0-9]{8}-[0-9]{6}(-[0-9]+)?$"));
+                    (clean(.host_session_id)) as $s_host
+                    | (clean(.session_id)) as $s_sid
+                    | (clean($m[0].host_session_id)) as $m_host
+                    | (clean($m[0].session_id)) as $m_sid
+                    | (clean($caller_sid)) as $cs
+                    | if ($s_host != "" and $m_host != "") then
+                          ($s_host == $m_host)
+                      elif ($s_sid != "" and $m_sid != "") then
+                          ($s_sid == $m_sid) and ($s_host == "" or $cs == "" or $s_host == $cs)
+                      elif ($s_host != "") then
+                          if ($m_sid != "" and $s_host == $m_sid) then
+                              true
+                          elif ($cs != "" and ($m_sid == "" or is_ts_run_id($m_sid))) then
+                              ($s_host == $cs)
+                          elif ($m_sid == "" and $explicit == "true") then
+                              true
+                          else
+                              false
+                          end
+                      elif ($s_sid != "" and $m_host != "") then
+                          ($s_sid == $m_host)
+                      elif $explicit == "true" then
+                          true
+                      elif ($s_host == "" and $s_sid == "") then
+                          true
+                      elif ($cs != "") then
+                          ($s_sid == $cs)
+                      else
+                          false
+                      end
+                ' <<<"$session_snapshot" >/dev/null 2>&1; then
+                    session_matches="true"
+                fi
+            else
+                session_matches="true"
+            fi
+        fi
+    fi
+
+    if [[ -n "$metrics_file" || "$session_matches" == "true" ]]; then
+        if [[ "$has_completed" != "true" ]]; then
+            local step_pair=""
+            if [[ "$session_matches" == "true" ]]; then
+                step_pair=$(jq -r '
+                    if (.completed_steps | type) == "number" then "explicit_completed_steps|\(.completed_steps)"
+                    elif (.completed_phases | type) == "number" then "explicit_completed_phases|\(.completed_phases)"
+                    else empty
+                    end
+                ' <<<"$session_snapshot")
+            fi
+            if [[ -z "$step_pair" && -n "$metrics_file" ]]; then
+                step_pair=$(jq -r '
+                    if (.completed_steps | type) == "number" then "explicit_completed_steps|\(.completed_steps)"
+                    elif (.completed_phases | type) == "number" then "explicit_completed_phases|\(.completed_phases)"
+                    elif (.phases | type) == "array" then "distinct_phases_with_finished_agents|\([.phases[] | select(type == "object") | (.phase // .name // .id) | select(. != null and . != "") | tostring | gsub("^[[:space:]]+|[[:space:]]+$"; "") | select(length > 0)] | unique | length)"
+                    elif (.totals | type) == "object" and (.totals.agent_calls | type) == "number" then "totals_agent_calls|\(.totals.agent_calls)"
+                    else "none|0"
+                    end
+                ' "$metrics_file")
+            fi
+            if [[ -n "$step_pair" ]]; then
+                step_source="${step_pair%%|*}"
+                completed_steps="${step_pair#*|}"
+                if ! norm_int=$(_metrics_normalize_nonneg_int "$completed_steps"); then
+                    echo "Error: --completed-steps must be a non-negative integer (got '${completed_steps}')" >&2
+                    return 1
+                fi
+                completed_steps="$norm_int"
+                has_completed="true"
+            fi
+        fi
+
+        if [[ "$has_spent" != "true" && -n "$metrics_file" ]]; then
+            spent=$(jq -r '
+                if (.totals | type) == "object" and (.totals.estimated_cost_usd | type) == "number" then .totals.estimated_cost_usd
+                elif (.totals | type) == "object" and (.totals.cost_usd | type) == "number" then .totals.cost_usd
+                elif (.total_cost_usd | type) == "number" then .total_cost_usd
+                elif (.spent_usd | type) == "number" then .spent_usd
+                elif (.cost_usd | type) == "number" then .cost_usd
+                elif (.spent | type) == "number" then .spent
+                elif (.phases | type) == "array" then (
+                    [.phases[] | select(type == "object")
+                        | if (.estimated_cost_usd | type) == "number" then .estimated_cost_usd
+                          elif (.cost_usd | type) == "number" then .cost_usd
+                          elif (.cost | type) == "number" then .cost
+                          else empty
+                          end
+                    ] as $costs
+                    | if ($costs | length) > 0 then ($costs | add) else empty end
+                )
+                else empty
+                end
+            ' "$metrics_file")
+            if [[ -n "$spent" ]]; then
+                has_spent="true"
+            else
+                no_spend_source="true"
+            fi
+        fi
+
+        if [[ "$has_completed" == "true" && "$has_remaining" != "true" && "$has_total" != "true" ]]; then
+            local rem_candidate=""
+            if [[ "$session_matches" == "true" ]]; then
+                rem_candidate=$(jq -r --argjson c "$completed_steps" '
+                    if (.remaining_steps | type) == "number" then .remaining_steps
+                    elif (.remaining_phases | type) == "number" then .remaining_phases
+                    elif (.total_steps | type) == "number" then (if .total_steps > $c then (.total_steps - $c) else 0 end)
+                    elif (.total_phases | type) == "number" then (if .total_phases > $c then (.total_phases - $c) else 0 end)
+                    else empty
+                    end
+                ' <<<"$session_snapshot")
+            fi
+            if [[ -z "$rem_candidate" && -n "$metrics_file" ]]; then
+                rem_candidate=$(jq -r --argjson c "$completed_steps" '
+                    if (.remaining_steps | type) == "number" then .remaining_steps
+                    elif (.remaining_phases | type) == "number" then .remaining_phases
+                    elif (.total_steps | type) == "number" then (if .total_steps > $c then (.total_steps - $c) else 0 end)
+                    elif (.total_phases | type) == "number" then (if .total_phases > $c then (.total_phases - $c) else 0 end)
+                    else 0
+                    end
+                ' "$metrics_file")
+            fi
+            if [[ -n "$rem_candidate" ]]; then
+                if ! norm_int=$(_metrics_normalize_nonneg_int "$rem_candidate"); then
+                    echo "Error: --remaining-steps must be a non-negative integer (got '${rem_candidate}')" >&2
+                    return 1
+                fi
+                remaining_steps="$norm_int"
+                has_remaining="true"
+            fi
+        fi
+    fi
+
+    # Validate required fields
+    if [[ "$has_completed" != "true" ]]; then
+        echo "Error: --completed-steps is required (or supply --metrics-file)" >&2
+        return 1
+    fi
+
+    if [[ "$has_remaining" != "true" && "$has_total" == "true" ]]; then
+        if (( 10#$total_steps > 10#$completed_steps )); then
+            remaining_steps=$(( 10#$total_steps - 10#$completed_steps ))
+        else
+            remaining_steps=0
+        fi
+        has_remaining="true"
+    fi
+
+    if [[ "$has_remaining" != "true" ]]; then
+        echo "Error: --remaining-steps is required (or supply --total-steps / --metrics-file)" >&2
+        return 1
+    fi
+
+    if [[ "$has_spent" != "true" && "$no_spend_source" != "true" ]]; then
+        echo "Error: --spent is required (or supply --metrics-file)" >&2
+        return 1
+    fi
+    if [[ "$has_spent" == "true" ]] && ! _metrics_is_nonneg_number "$spent"; then
+        echo "Error: --spent must be a finite non-negative number (got '${spent}')" >&2
+        return 1
+    fi
+
+    # Unified budget ceiling precedence:
+    # explicit --budget > OCTOPUS_BUDGET_CEILING > OCTO_BUDGET_CEILING > OCTOPUS_MAX_COST_USD > session file > metrics file
+    # Explicit invalid --budget fails nonzero; invalid ambient env vars are safely ignored.
+    local has_budget="false"
+    local budget_num="0"
+    if [[ "$has_budget_flag" == "true" ]]; then
+        if ! _metrics_is_nonneg_number "$budget"; then
+            echo "Error: --budget must be a finite non-negative number (got '${budget}')" >&2
+            return 1
+        fi
+        if LC_ALL=C awk -v b="$budget" 'BEGIN { v = b + 0; exit !(v == v && (v - v) == 0 && v > 0 && v < 1e15) }'; then
+            has_budget="true"
+            budget_num=$(LC_ALL=C awk -v b="$budget" 'BEGIN { printf "%.6f", b + 0 }')
+        else
+            budget=""
+        fi
+    else
+        local candidate parsed_ceiling=""
+        for candidate in "${OCTOPUS_BUDGET_CEILING:-}" "${OCTO_BUDGET_CEILING:-}" "${OCTOPUS_MAX_COST_USD:-}"; do
+            if [[ -n "$candidate" ]] && parsed_ceiling=$(_metrics_parse_positive_ceiling "$candidate"); then
+                break
+            fi
+            parsed_ceiling=""
+        done
+        if [[ -z "$parsed_ceiling" ]] && command -v jq >/dev/null 2>&1; then
+            local _budget_jq='
+                select(type == "object")
+                | [.budget_ceiling, .budget_usd, .budget]
+                | map(select(
+                    (type == "number") or
+                    (type == "string" and (contains("\n") | not) and (contains("\r") | not) and test("^([0-9]+(\\.[0-9]+)?|\\.[0-9]+)([eE][+-]?[0-9]+)?$"))
+                ))
+                | .[] | tostring
+            '
+            if [[ "$session_matches" == "true" && -n "$session_snapshot" ]]; then
+                while IFS= read -r candidate; do
+                    if [[ -n "$candidate" ]] && parsed_ceiling=$(_metrics_parse_positive_ceiling "$candidate"); then
+                        break
+                    fi
+                    parsed_ceiling=""
+                done < <(jq -r "$_budget_jq" <<<"$session_snapshot" 2>/dev/null || true)
+            fi
+            if [[ -z "$parsed_ceiling" && -n "$metrics_file" && -f "$metrics_file" && -r "$metrics_file" ]]; then
+                while IFS= read -r candidate; do
+                    if [[ -n "$candidate" ]] && parsed_ceiling=$(_metrics_parse_positive_ceiling "$candidate"); then
+                        break
+                    fi
+                    parsed_ceiling=""
+                done < <(jq -r "$_budget_jq" "$metrics_file" 2>/dev/null || true)
+            fi
+        fi
+        if [[ -n "$parsed_ceiling" ]]; then
+            budget="$parsed_ceiling"
+            has_budget="true"
+            budget_num=$(LC_ALL=C awk -v b="$budget" 'BEGIN { printf "%.6f", b + 0 }')
+        fi
+    fi
+
+    # Missing spend source guard: never fabricate $0.00 when --metrics-file has no numeric spend field
+    if [[ "$no_spend_source" == "true" ]]; then
+        if [[ "$json_output" == "true" ]]; then
+            local budget_json="null"
+            if [[ "$has_budget" == "true" ]]; then
+                budget_json="$budget_num"
+            fi
+            if command -v jq >/dev/null 2>&1; then
+                jq -n \
+                    --arg step_source "$step_source" \
+                    --argjson completed "$completed_steps" \
+                    --argjson remaining "$remaining_steps" \
+                    --argjson budget "$budget_json" \
+                    '{
+                        projection_available: false,
+                        reason: "no_spend_source",
+                        step_source: $step_source,
+                        completed_steps: $completed,
+                        remaining_steps: $remaining,
+                        spent_usd: null,
+                        avg_cost_per_step: null,
+                        projected_remaining: null,
+                        projected_total: null,
+                        budget_ceiling: (if $budget == null then null else (($budget * 1000000 | round) / 1000000) end),
+                        budget_warning: false,
+                        budget_overage: 0,
+                        warning_message: null,
+                        hud_text: ""
+                    }'
+            else
+                printf '{"projection_available":false,"reason":"no_spend_source","step_source":"%s","completed_steps":%s,"remaining_steps":%s,"spent_usd":null,"avg_cost_per_step":null,"projected_remaining":null,"projected_total":null,"budget_ceiling":%s,"budget_warning":false,"budget_overage":0,"warning_message":null,"hud_text":""}\n' \
+                    "$step_source" "$completed_steps" "$remaining_steps" "$budget_json"
+            fi
+        fi
+        return 0
+    fi
+
+    # Minimum sample and remaining-steps guard: require >= 2 completed steps and > 0 remaining steps
+    if (( 10#$completed_steps < 2 || 10#$remaining_steps <= 0 )); then
+        local reason="insufficient_samples"
+        if (( 10#$completed_steps >= 2 && 10#$remaining_steps <= 0 )); then
+            reason="no_remaining_steps"
+        fi
+        local spent_num spent_fmt hud_text
+        spent_num=$(LC_ALL=C awk -v s="$spent" 'BEGIN { printf "%.6f", s + 0 }')
+        spent_fmt=$(LC_ALL=C awk -v s="$spent" 'BEGIN { printf "%.2f", s + 0 }')
+        hud_text="Spent: \$${spent_fmt}"
+
+        if [[ "$json_output" == "true" ]]; then
+            local budget_json="null"
+            if [[ "$has_budget" == "true" ]]; then
+                budget_json="$budget_num"
+            fi
+            if command -v jq >/dev/null 2>&1; then
+                jq -n \
+                    --arg reason "$reason" \
+                    --arg step_source "$step_source" \
+                    --argjson completed "$completed_steps" \
+                    --argjson remaining "$remaining_steps" \
+                    --argjson spent "$spent_num" \
+                    --argjson budget "$budget_json" \
+                    --arg hud "$hud_text" \
+                    '{
+                        projection_available: false,
+                        reason: $reason,
+                        step_source: $step_source,
+                        completed_steps: $completed,
+                        remaining_steps: $remaining,
+                        spent_usd: (($spent * 1000000 | round) / 1000000),
+                        avg_cost_per_step: null,
+                        projected_remaining: null,
+                        projected_total: null,
+                        budget_ceiling: (if $budget == null then null else (($budget * 1000000 | round) / 1000000) end),
+                        budget_warning: false,
+                        budget_overage: 0,
+                        warning_message: null,
+                        hud_text: $hud
+                    }'
+            else
+                printf '{"projection_available":false,"reason":"%s","step_source":"%s","completed_steps":%s,"remaining_steps":%s,"spent_usd":%s,"avg_cost_per_step":null,"projected_remaining":null,"projected_total":null,"budget_ceiling":%s,"budget_warning":false,"budget_overage":0,"warning_message":null,"hud_text":"%s"}\n' \
+                    "$reason" "$step_source" "$completed_steps" "$remaining_steps" "$spent_num" "$budget_json" "$hud_text"
+            fi
+        else
+            printf '%s\n' "$hud_text"
+        fi
+        return 0
+    fi
+
+    # Compute projection using awk (portable floating-point math, no bc)
+    local calc_out
+    if ! calc_out=$(LC_ALL=C awk \
+        -v spent="$spent" \
+        -v completed="$completed_steps" \
+        -v remaining="$remaining_steps" \
+        -v budget="${budget:-0}" \
+        -v has_budget="$has_budget" \
+        'function ok_num(v) { return (v == v && (v - v) == 0 && v >= 0 && v < 1e15) }
+        BEGIN {
+            s = spent + 0
+            c = completed + 0
+            r = remaining + 0
+            b = budget + 0
+            if (!ok_num(s) || !ok_num(c) || c < 2 || !ok_num(r) || r <= 0) exit 2
+            if (has_budget == "true" && !(ok_num(b) && b > 0)) exit 2
+            avg = s / c
+            proj_rem = avg * r
+            proj_tot = s + proj_rem
+            if (!ok_num(avg) || !ok_num(proj_rem) || !ok_num(proj_tot)) exit 2
+            warn = 0
+            overage = 0
+            if (has_budget == "true" && b > 0) {
+                if ((sprintf("%.6f", proj_tot) + 0) > (sprintf("%.6f", b) + 0)) {
+                    warn = 1
+                    overage = proj_tot - b
+                    if (!ok_num(overage)) exit 2
+                }
+            }
+            printf "%.6f|%.6f|%.6f|%.6f|%d|%.6f|%.2f|%.2f|%.2f|%.2f|%.2f\n", \
+                s, avg, proj_rem, proj_tot, warn, overage, \
+                s, proj_rem, proj_tot, b, overage
+        }'); then
+        echo "Error: computed cost projection is non-finite or out of range" >&2
+        return 1
+    fi
+
+    local spent_num avg_num rem_num tot_num warn_flag overage_num
+    local spent_fmt rem_fmt tot_fmt budget_fmt overage_fmt
+    IFS='|' read -r spent_num avg_num rem_num tot_num warn_flag overage_num \
+        spent_fmt rem_fmt tot_fmt budget_fmt overage_fmt <<< "$calc_out"
+
+    local budget_warning="false"
+    local warning_message=""
+    local hud_text="Spent: \$${spent_fmt} | Est. remaining: \$${rem_fmt}"
+    if [[ "$warn_flag" == "1" ]]; then
+        budget_warning="true"
+        warning_message="Budget warning: projected \$${tot_fmt} exceeds \$${budget_fmt} ceiling (+\$${overage_fmt})"
+        hud_text="${hud_text} | ⚠️ Est. \$${tot_fmt} > \$${budget_fmt} budget"
+    fi
+
+    if [[ "$json_output" == "true" ]]; then
+        local budget_json="null"
+        if [[ "$has_budget" == "true" ]]; then
+            budget_json="$budget_num"
+        fi
+        if command -v jq >/dev/null 2>&1; then
+            jq -n \
+                --arg step_source "$step_source" \
+                --argjson completed "$completed_steps" \
+                --argjson remaining "$remaining_steps" \
+                --argjson spent "$spent_num" \
+                --argjson avg "$avg_num" \
+                --argjson proj_rem "$rem_num" \
+                --argjson proj_tot "$tot_num" \
+                --argjson budget "$budget_json" \
+                --argjson warn "$budget_warning" \
+                --argjson overage "$overage_num" \
+                --arg warn_msg "$warning_message" \
+                --arg hud "$hud_text" \
+                '{
+                    projection_available: true,
+                    reason: null,
+                    step_source: $step_source,
+                    completed_steps: $completed,
+                    remaining_steps: $remaining,
+                    spent_usd: (($spent * 1000000 | round) / 1000000),
+                    avg_cost_per_step: (($avg * 1000000 | round) / 1000000),
+                    projected_remaining: (($proj_rem * 1000000 | round) / 1000000),
+                    projected_total: (($proj_tot * 1000000 | round) / 1000000),
+                    budget_ceiling: (if $budget == null then null else (($budget * 1000000 | round) / 1000000) end),
+                    budget_warning: $warn,
+                    budget_overage: (($overage * 1000000 | round) / 1000000),
+                    warning_message: (if $warn then $warn_msg else null end),
+                    hud_text: $hud
+                }'
+        else
+            local warn_msg_json="null"
+            if [[ "$budget_warning" == "true" ]]; then
+                warn_msg_json="\"${warning_message}\""
+            fi
+            printf '{"projection_available":true,"reason":null,"step_source":"%s","completed_steps":%s,"remaining_steps":%s,"spent_usd":%s,"avg_cost_per_step":%s,"projected_remaining":%s,"projected_total":%s,"budget_ceiling":%s,"budget_warning":%s,"budget_overage":%s,"warning_message":%s,"hud_text":"%s"}\n' \
+                "$step_source" "$completed_steps" "$remaining_steps" "$spent_num" "$avg_num" \
+                "$rem_num" "$tot_num" "$budget_json" "$budget_warning" \
+                "$overage_num" "$warn_msg_json" "$hud_text"
+        fi
+    else
+        printf '%s\n' "$hud_text"
+    fi
+}
+
 # Export functions
 # Child Bash writers need the same canonical IDs and request tariffs as the
 # sourcing process. Keep the metrics-session writer instead of sourcing cost.sh
@@ -554,3 +1309,39 @@ export -f display_phase_metrics
 export -f display_session_metrics
 export -f display_provider_breakdown
 export -f display_per_phase_cost_table
+export -f _metrics_normalize_nonneg_int
+export -f _metrics_is_nonneg_int
+export -f _metrics_is_nonneg_number
+export -f _metrics_parse_positive_ceiling
+export -f metrics_project_remaining_cost
+
+# Direct CLI entrypoint
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    _octo_metrics_cmd="${1:-}"
+    case "$_octo_metrics_cmd" in
+        project)
+            shift
+            metrics_project_remaining_cost "$@"
+            exit $?
+            ;;
+        -h|--help)
+            cat <<'EOF'
+Usage: metrics-tracker.sh <subcommand> [options]
+
+Subcommands:
+  project   Project remaining workflow cost from completed work
+
+Run 'metrics-tracker.sh project --help' for details.
+EOF
+            exit 0
+            ;;
+        "")
+            echo "Usage: metrics-tracker.sh project [options] (use --help for details)" >&2
+            exit 1
+            ;;
+        *)
+            echo "Error: unknown subcommand: $_octo_metrics_cmd" >&2
+            exit 1
+            ;;
+    esac
+fi

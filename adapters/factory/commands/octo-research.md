@@ -102,36 +102,53 @@ A dedicated research workflow aligned with the **Discover** phase of the Double 
 - Trade-off evaluation
 - Best practice identification
 
-## Report Format (MANDATORY)
+## Research Report Template & Report Format (MANDATORY)
 
-All research output MUST follow this structured template:
+All `/octo-research` output MUST follow this canonical 5-section structure in exact order:
 
-### 1. Executive Summary
-2-3 sentences summarizing the key finding. What does the reader need to know?
+```markdown
+## Executive Summary
+<Concise 2-4 sentence synthesis of headline findings, direct answer to the research prompt, and overall confidence level (High / Medium / Low) with rationale.>
 
-### 2. Key Themes
-Group findings into 3-5 themes. Each theme gets a heading, a summary paragraph, and supporting evidence.
+## Themes
+### Theme 1: <Theme Title>
+<Summary of grouped findings across Key Themes, noting cross-provider agreement and explicit dissent markers where providers disagree (any claim of independent corroboration requires at least two independent sources). Cite every factual claim with [Source N] (or [S001] / [source:S001]), a verifiable workspace path:line reference (e.g., `scripts/lib/review.sh:42`) for claims supported solely by local repository files, or [Inference].>
 
-### 3. Key Takeaways
-Numbered list of actionable insights. Each takeaway should be specific enough to act on.
+### Theme 2: <Theme Title>
+<Additional themed findings with supporting evidence, [Consensus] / [Dissent: <provider>] markers, and numbered or workspace path:line citations.>
 
-### 4. Sources & Attribution
-Every factual claim MUST cite its source. Claims without sources should be explicitly marked as **inference** or **opinion**. Format:
-- `[Source: <name/URL>]` for verified facts
-- `[Inference]` for conclusions drawn from evidence
-- `[Opinion: <provider>]` for provider-specific perspectives
+## Key Takeaways
+1. **<Prioritized actionable conclusion>** — tied directly to Theme 1 ([Source 1]).
+2. **<Prioritized actionable conclusion>** — tied directly to Theme 2 ([Source 2], `scripts/lib/review.sh:42`, or [Inference]).
 
-### 5. Methodology
-Brief note on what was researched, which providers contributed, and any gaps or limitations:
-- Providers used and their roles
-- Search queries or exploration paths taken
-- Areas not covered or needing deeper investigation
-- Cross-references checked and gaps acknowledged
+## Sources
+1. [S001] `<canonical source URL>` — <Publication/access context, title or section, and provider attribution (e.g., Codex, Antigravity, Claude, Perplexity)>
+2. `<workspace path:line, e.g., scripts/lib/review.sh:42>` — <Local repository file context and provider attribution>
 
-### Quality Rules
-- **No unsourced claims** — every assertion needs either a source or an explicit [Inference] tag
-- **Acknowledge gaps** — if a topic wasn't fully explored, say so
-- **Cross-reference** — when providers disagree, note the disagreement and which evidence is stronger
+## Methodology
+- **Providers queried:** <Exact providers and roles used, plus breadth/intensity tier>
+- **Search & synthesis approach:** <Queries, exploration paths, and cross-verification steps>
+- **Scope bounds:** <What was in-scope vs explicitly out-of-scope>
+- **Known blind spots & limitations:** <Gaps, failed/unavailable provider seats, or areas needing deeper investigation>
+```
+
+### Section Requirements
+
+1. **`## Executive Summary`** — Concise synthesis of headline findings directly answering the research prompt, paired with an explicit confidence level (`High`, `Medium`, or `Low`) grounded in evidence quality.
+2. **`## Themes`** — Group **Key Themes** (typically 3-5 themed clusters) with supporting evidence, cross-provider agreement, and preserved dissent markers when providers disagree (any claim of independent corroboration requires at least two independent sources). Render alternate views (such as comparison matrices, priority tables, or deep-dive tables) as `###` subsections inside `## Themes` rather than replacing the canonical 5 top-level sections.
+3. **`## Key Takeaways`** — Actionable, prioritized conclusions tied directly to the themes above so readers can act without re-deriving decisions.
+4. **`## Sources`** — Numbered **Sources & Attribution** list (`[Source 1]`, `[Source 2]`, ...) recording each external source's ledger ID (`[S001]` / `[source:S001]`) and/or canonical source URL so `[Source N]` resolves unambiguously against `sources.jsonl`, or a verifiable workspace `path:line` citation (e.g., `scripts/lib/review.sh:42`) for local repository files, along with publication/access context and provider attribution.
+5. **`## Methodology`** — Providers queried, search and synthesis approach, explicit scope bounds, and known blind spots, gaps, or limitations.
+
+### Citation & Attribution Quality Rule (MANDATORY)
+
+- **Source-or-Inference Gate:** Every factual claim MUST use one of three attribution forms:
+  1. A numbered source from `## Sources` (`[Source N]`, e.g., `[Source 1]`, resolved through `## Sources` via its ledger ID `[S00N]` or canonical source URL) or a direct ledger citation (`[S001]` / `[source:S001]`).
+  2. A verifiable workspace `path:line` citation (e.g., `scripts/lib/review.sh:42` or `scripts/lib/review.sh:40-48`) for claims supported solely by local repository files (either inline or referenced via `## Sources`).
+  3. An explicit `[Inference]` (case-insensitive `[inference]`) tag when reasoned rather than directly observed.
+- **Verification Scope & Quality Gate:** `research-verify` mechanically audits body-line claims containing numbers, straight double-quoted quotations of at least 4 characters, workspace `path:line` citations, or ledger citations (`[Source N]` / `[S001]` / `[source:S001]`) while treating `## Sources` as bibliographic metadata (skipping `## Sources` body lines) and skipping column-zero Markdown headings (`#...`) and column-zero triple-backtick (` ``` `) fenced code blocks (indented headings, indented fences, and tilde fences are audited as body lines). Uncited qualitative/non-numeric claims, curly or shorter (<4-character) quotations, and any factual/numeric claims or citations in `## Sources`, column-zero headings, or triple-backtick fenced code blocks are not automatically audited by `research-verify` and require explicit manual/reviewer attribution review before final delivery. Unsupported or unsourced claims without a valid source citation (`[Source N]`, `[S001]`, or workspace `path:line`) or an explicit `[Inference]` / `[inference]` tag fail the research quality gate and MUST be verified or re-tagged before delivery.
+- **Cross-Provider Dissent:** When providers disagree, surface both positions explicitly, mark the dissent, and state which evidence is stronger rather than smoothing over the conflict.
+- **Honest Scope & Gaps:** Explicitly report known blind spots, limitations, and unverified areas in `## Methodology`.
 
 ## Natural Language Examples
 

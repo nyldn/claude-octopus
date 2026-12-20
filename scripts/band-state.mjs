@@ -299,13 +299,22 @@ function firstCached(dirs, relative) {
  * @param {NodeJS.ProcessEnv} env
  * @param {string | null} sessionId
  * @param {number} now
+ * @returns {{
+ *   workflow: { active: boolean, phase: string | null, status: string | null, session_id: string | null, updated_at: string | null },
+ *   session: Record<string, any> | null,
+ * }}
  */
 function readWorkflow(dirs, env, sessionId, now) {
     // Same checks as octo_hook_workflow_active in scripts/lib/hook-activation.sh.
     const forced = TRUTHY.has(env.OCTOPUS_ACTIVE_WORKFLOW ?? '');
     const file = firstCached(dirs, 'session.json');
     const session = parseObject(file);
-    if (!file || !session) return { active: forced, phase: null, status: null, session_id: null, updated_at: null };
+    if (!file || !session) {
+        return {
+            workflow: { active: forced, phase: null, status: null, session_id: null, updated_at: null },
+            session: null,
+        };
+    }
     // $(jq -r ...) in the shell drops trailing newlines from each value.
     const shell = (/** @type {unknown[]} */ ...values) => stripTrailingNewlines(jqText(...values));
     const stateSession = shell(session.host_session_id);
@@ -320,11 +329,14 @@ function readWorkflow(dirs, env, sessionId, now) {
         && RUNNING_STATUSES.has(shell(session.status, session.workflow_status, session.phase_status))
         && !DONE_PHASES.has(shell(session.current_phase, session.phase)));
     return {
-        active,
-        phase: str(session.current_phase) ?? str(session.phase),
-        status: str(session.status) ?? str(session.workflow_status) ?? str(session.phase_status),
-        session_id: str(session.host_session_id) ?? str(session.session_id),
-        updated_at: str(session.updated_at) ?? str(session.last_updated) ?? iso(file.mtimeMs),
+        workflow: {
+            active,
+            phase: str(session.current_phase) ?? str(session.phase),
+            status: str(session.status) ?? str(session.workflow_status) ?? str(session.phase_status),
+            session_id: str(session.host_session_id) ?? str(session.session_id),
+            updated_at: str(session.updated_at) ?? str(session.last_updated) ?? iso(file.mtimeMs),
+        },
+        session: active ? session : null,
     };
 }
 
@@ -433,7 +445,7 @@ function addSpend(byProvider, agent, cost, tokens, calls = 1) {
  * @typedef {{ agent: string | null, state: string | null, timestamp: string | null, seq: number, total_tokens: number | null, cost_usd: number | null }} UsageRecord
  * @typedef {{
  *   lineCount: number,
- *   totals: { cost: number, calls: number, tokens: number, byProvider: Map<string, ProviderSpend> },
+ *   totals: { cost: number, hasNumericCost: boolean, calls: number, tokens: number, byProvider: Map<string, ProviderSpend> },
  *   pending: Map<string, UsageRecord>,
  *   terminalIds: Set<string>,
  *   providerLast: Map<string, UsageRecord>,
@@ -444,7 +456,7 @@ function addSpend(byProvider, agent, cost, tokens, calls = 1) {
 function createUsageAccumulator() {
     return {
         lineCount: 0,
-        totals: { cost: 0, calls: 0, tokens: 0, byProvider: new Map() },
+        totals: { cost: 0, hasNumericCost: false, calls: 0, tokens: 0, byProvider: new Map() },
         pending: new Map(),
         terminalIds: new Set(),
         providerLast: new Map(),
@@ -468,7 +480,13 @@ function cloneUsageAccumulator(acc) {
     for (const [id, rec] of acc.providerLast) providerLast.set(id, { ...rec });
     return {
         lineCount: acc.lineCount,
-        totals: { cost: acc.totals.cost, calls: acc.totals.calls, tokens: acc.totals.tokens, byProvider },
+        totals: {
+            cost: acc.totals.cost,
+            hasNumericCost: acc.totals.hasNumericCost,
+            calls: acc.totals.calls,
+            tokens: acc.totals.tokens,
+            byProvider,
+        },
         pending,
         terminalIds: new Set(acc.terminalIds),
         providerLast,
@@ -504,7 +522,10 @@ function recordProviderLast(acc, record) {
  * @param {UsageRecord} record
  */
 function commitUsageRecord(acc, record) {
-    acc.totals.cost += record.cost_usd ?? 0;
+    if (record.cost_usd !== null) {
+        acc.totals.cost += record.cost_usd;
+        acc.totals.hasNumericCost = true;
+    }
     acc.totals.calls = saturate(acc.totals.calls + 1);
     acc.totals.tokens = saturate(acc.totals.tokens + count(record.total_tokens));
     addSpend(acc.totals.byProvider, record.agent, record.cost_usd, record.total_tokens);
@@ -623,16 +644,20 @@ function materializeUsageAccumulator(acc) {
     const byProvider = new Map();
     for (const [id, row] of acc.totals.byProvider) byProvider.set(id, { ...row });
     let cost = acc.totals.cost;
+    let hasNumericCost = acc.totals.hasNumericCost;
     let calls = acc.totals.calls;
     let tokens = acc.totals.tokens;
     for (const record of acc.pending.values()) {
-        cost += record.cost_usd ?? 0;
+        if (record.cost_usd !== null) {
+            cost += record.cost_usd;
+            hasNumericCost = true;
+        }
         calls = saturate(calls + 1);
         tokens = saturate(tokens + count(record.total_tokens));
         addSpend(byProvider, record.agent, record.cost_usd, record.total_tokens);
     }
     return {
-        totals: { cost, calls, tokens, byProvider },
+        totals: { cost, hasNumericCost, calls, tokens, byProvider },
         records: [...acc.providerLast.values()],
     };
 }
@@ -721,13 +746,18 @@ function loadUsageCheckpoint(dir, logPath, fd, fdStat) {
     }
 
     const totalCost = nonNegative(raw.totals.cost);
+    const hasNumericCost = typeof raw.totals.hasNumericCost === 'boolean' ? raw.totals.hasNumericCost : null;
     const totalCalls = Number.isSafeInteger(raw.totals.calls) && raw.totals.calls >= 0 ? raw.totals.calls : null;
     const totalTokens = Number.isSafeInteger(raw.totals.tokens) && raw.totals.tokens >= 0 ? raw.totals.tokens : null;
-    if (totalCost === null || totalCalls === null || totalTokens === null) return null;
+    if (totalCost === null || hasNumericCost === null || (!hasNumericCost && totalCost > 0)
+        || totalCalls === null || totalTokens === null) {
+        return null;
+    }
 
     const acc = createUsageAccumulator();
     acc.lineCount = raw.lineCount;
     acc.totals.cost = totalCost;
+    acc.totals.hasNumericCost = hasNumericCost;
     acc.totals.calls = totalCalls;
     acc.totals.tokens = totalTokens;
 
@@ -814,6 +844,7 @@ function writeUsageCheckpoint(dir, logPath, fdStat, committedOffset, prefixHash,
         prefixHash,
         totals: {
             cost: acc.totals.cost,
+            hasNumericCost: acc.totals.hasNumericCost,
             calls: acc.totals.calls,
             tokens: acc.totals.tokens,
             byProvider: [...acc.totals.byProvider.entries()],
@@ -868,7 +899,7 @@ function writeUsageCheckpoint(dir, logPath, fdStat, committedOffset, prefixHash,
  * @param {string} dir
  * @returns {{
  *   ledgerCoverage: 'complete' | 'absent' | 'unavailable',
- *   candidate: { totals: { cost: number, calls: number, tokens: number, byProvider: Map<string, ProviderSpend> }, source: string, records: UsageRecord[] } | null,
+ *   candidate: { totals: { cost: number, hasNumericCost: boolean, calls: number, tokens: number, byProvider: Map<string, ProviderSpend> }, source: string, records: UsageRecord[] } | null,
  * }}
  */
 function readUsageLogIncremental(dir) {
@@ -957,14 +988,19 @@ function readUsageLogIncremental(dir) {
  * Spend sources in one state directory, most detailed first, plus ledger read coverage.
  * @param {string} dir
  * @returns {{
- *   candidates: { totals: { cost: number, calls: number, tokens: number, byProvider: Map<string, ProviderSpend> }, source: string, records?: Record<string, any>[] }[],
+ *   candidates: { totals: { cost: number, hasNumericCost?: boolean, calls: number, tokens: number, byProvider: Map<string, ProviderSpend> }, measuredCost: number | null, source: string, records?: Record<string, any>[] }[],
  *   ledgerCoverage: 'complete' | 'absent' | 'unavailable',
  * }}
  */
 function spendCandidates(dir) {
     const candidates = [];
     const { ledgerCoverage, candidate: logCandidate } = readUsageLogIncremental(dir);
-    if (logCandidate) candidates.push(logCandidate);
+    if (logCandidate) {
+        candidates.push({
+            ...logCandidate,
+            measuredCost: logCandidate.totals.hasNumericCost ? logCandidate.totals.cost : null,
+        });
+    }
     const usage = parseObject(readStateFile(dir, 'usage-session.json'));
     if (usage) {
         /** @type {Map<string, ProviderSpend>} */
@@ -976,13 +1012,15 @@ function spendCandidates(dir) {
                 }
             }
         }
+        const measuredCost = nonNegative(usage.total_cost_usd ?? usage.total_cost_estimated);
         candidates.push({
             totals: {
-                cost: nonNegative(usage.total_cost_usd ?? usage.total_cost_estimated) ?? 0,
+                cost: measuredCost ?? 0,
                 calls: count(usage.total_calls),
                 tokens: count(usage.total_tokens ?? usage.total_tokens_estimated),
                 byProvider,
             },
+            measuredCost,
             source: 'usage-session.json',
         });
     }
@@ -998,13 +1036,15 @@ function spendCandidates(dir) {
                 }
             }
         }
+        const measuredCost = nonNegative(totals.estimated_cost_usd);
         candidates.push({
             totals: {
-                cost: nonNegative(totals.estimated_cost_usd) ?? 0,
+                cost: measuredCost ?? 0,
                 calls: count(totals.agent_calls),
                 tokens: count(totals.estimated_tokens),
                 byProvider,
             },
+            measuredCost,
             source: 'metrics-session.json',
         });
     }
@@ -1402,6 +1442,162 @@ export function readConsensus(dirs, options = {}) {
     return best ? best.consensus : null;
 }
 
+const STRICT_BUDGET_CEILING_RE = /^([0-9]+(\.[0-9]+)?|\.[0-9]+)([eE][+-]?[0-9]+)?$/;
+const MAX_PROJECTION_VALUE = 1e15;
+
+/**
+ * Parse a strict positive finite budget ceiling (> 0 and < 1e15) matching the
+ * cross-consumer grammar (^([0-9]+(\.[0-9]+)?|\.[0-9]+)([eE][+-]?[0-9]+)?$).
+ * Rejects whitespace, hex, Infinity, NaN, >= 1e15, and <= 0.
+ * @param {unknown} raw
+ * @returns {number | null}
+ */
+function parsePositiveCeiling(raw) {
+    if (typeof raw === 'number') {
+        return Number.isFinite(raw) && raw > 0 && raw < MAX_PROJECTION_VALUE ? raw : null;
+    }
+    if (typeof raw !== 'string' || !STRICT_BUDGET_CEILING_RE.test(raw)) return null;
+    const val = Number(raw);
+    return Number.isFinite(val) && val > 0 && val < MAX_PROJECTION_VALUE ? val : null;
+}
+
+/**
+ * Compute remaining cost projection from cached session step counts and measured spend.
+ * Requires an active workflow session, actual measured spend (not null/undefined),
+ * completed_steps >= 2, and remaining_steps > 0; returns null otherwise.
+ * Callers that already validated session.json via readWorkflow pass the validated
+ * snapshot in `options.session` so session.json is never re-read without re-validating
+ * session-ID and 24-hour expiry checks.
+ * @param {string[]} dirs
+ * @param {number | null | undefined} spent
+ * @param {number | null} budget
+ * @param {NodeJS.ProcessEnv} env
+ * @param {{ workflowActive?: boolean, session?: Record<string, any> | null, sessionId?: string | null, now?: number }} [options]
+ * @returns {{
+ *   completed_steps: number,
+ *   remaining_steps: number,
+ *   avg_cost_per_step: number,
+ *   projected_remaining: number,
+ *   projected_total: number,
+ *   budget_ceiling: number | null,
+ *   budget_warning: boolean,
+ *   budget_overage: number,
+ * } | null}
+ */
+export function computeCostProjection(dirs, spent, budget, env, options = {}) {
+    if (options.workflowActive === false) return null;
+
+    if (typeof spent !== 'number' || !Number.isFinite(spent) || spent < 0 || spent >= MAX_PROJECTION_VALUE) {
+        return null;
+    }
+
+    /** @type {Record<string, any> | null} */
+    let session = null;
+    if (Object.hasOwn(options, 'session')) {
+        const provided = options.session;
+        session = provided && typeof provided === 'object' && !Array.isArray(provided) ? provided : null;
+    } else {
+        const { workflow, session: validatedSession } = readWorkflow(
+            dirs,
+            env,
+            options.sessionId ?? env.CLAUDE_CODE_SESSION_ID ?? env.CLAUDE_SESSION_ID ?? null,
+            options.now ?? Date.now(),
+        );
+        if (!workflow.active) return null;
+        session = validatedSession;
+    }
+    if (!session) return null;
+    const isStepInt = (/** @type {unknown} */ v) => (
+        typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 && v < MAX_PROJECTION_VALUE
+    );
+    const rawCompleted = isStepInt(session.completed_steps)
+        ? session.completed_steps
+        : isStepInt(session.completed_phases)
+            ? session.completed_phases
+            : null;
+    if (rawCompleted === null || rawCompleted < 2) {
+        return null;
+    }
+    let remaining = 0;
+    if (isStepInt(session.remaining_steps)) {
+        remaining = session.remaining_steps;
+    } else if (isStepInt(session.remaining_phases)) {
+        remaining = session.remaining_phases;
+    } else if (isStepInt(session.total_steps)) {
+        remaining = Math.max(0, session.total_steps - rawCompleted);
+    } else if (isStepInt(session.total_phases)) {
+        remaining = Math.max(0, session.total_phases - rawCompleted);
+    }
+    if (remaining <= 0) return null;
+
+    const avg = spent / rawCompleted;
+    const projectedRemaining = avg * remaining;
+    const projectedTotal = spent + projectedRemaining;
+    if (
+        !Number.isFinite(avg) || avg < 0 || avg >= MAX_PROJECTION_VALUE
+        || !Number.isFinite(projectedRemaining) || projectedRemaining < 0 || projectedRemaining >= MAX_PROJECTION_VALUE
+        || !Number.isFinite(projectedTotal) || projectedTotal < 0 || projectedTotal >= MAX_PROJECTION_VALUE
+    ) {
+        return null;
+    }
+
+    // Unified budget ceiling precedence:
+    // OCTOPUS_BUDGET_CEILING > OCTO_BUDGET_CEILING > OCTOPUS_MAX_COST_USD > session/metrics file (> resolved config budget)
+    /** @type {number | null} */
+    let ceiling = null;
+    for (const candidate of [env.OCTOPUS_BUDGET_CEILING, env.OCTO_BUDGET_CEILING, env.OCTOPUS_MAX_COST_USD]) {
+        const parsed = parsePositiveCeiling(candidate);
+        if (parsed !== null) {
+            ceiling = parsed;
+            break;
+        }
+    }
+    if (ceiling === null) {
+        for (const candidate of [session.budget_ceiling, session.budget_usd, session.budget]) {
+            const parsed = parsePositiveCeiling(candidate);
+            if (parsed !== null) {
+                ceiling = parsed;
+                break;
+            }
+        }
+    }
+    if (ceiling === null) {
+        const metrics = parseObject(firstCached(dirs, 'metrics-session.json'));
+        if (metrics) {
+            for (const candidate of [metrics.budget_ceiling, metrics.budget_usd, metrics.budget]) {
+                const parsed = parsePositiveCeiling(candidate);
+                if (parsed !== null) {
+                    ceiling = parsed;
+                    break;
+                }
+            }
+        }
+    }
+    if (ceiling === null && !env.OCTOPUS_MAX_COST_USD) {
+        const parsed = parsePositiveCeiling(budget);
+        if (parsed !== null) ceiling = parsed;
+    }
+
+    const budgetWarning = ceiling !== null
+        && Number(projectedTotal.toFixed(6)) > Number(ceiling.toFixed(6));
+    const rawOverage = budgetWarning && ceiling !== null ? projectedTotal - ceiling : 0;
+    if (!Number.isFinite(rawOverage) || rawOverage < 0 || rawOverage >= MAX_PROJECTION_VALUE) {
+        return null;
+    }
+    const budgetOverage = budgetWarning ? money(rawOverage) : 0;
+
+    return {
+        completed_steps: rawCompleted,
+        remaining_steps: remaining,
+        avg_cost_per_step: money(avg),
+        projected_remaining: money(projectedRemaining),
+        projected_total: money(projectedTotal),
+        budget_ceiling: ceiling !== null ? money(ceiling) : null,
+        budget_warning: budgetWarning,
+        budget_overage: budgetOverage,
+    };
+}
+
 /**
  * Collect band state from local caches only.
  * @param {CollectOptions} [options]
@@ -1423,12 +1619,16 @@ export function collectBandState(options = {}) {
     const chosen = candidates.find(c => c.totals.calls > 0 || c.totals.cost > 0) ?? candidates[0] ?? null;
     const usageLog = candidates.find(c => c.records);
     const rawCost = chosen?.totals.cost ?? 0;
+    const measuredSpend = chosen ? chosen.measuredCost : null;
     const budget = resolveBudget(env, home, options.stateDir);
+    const { workflow, session: validatedSession } = readWorkflow(dirs, env, sessionId, now);
+    const projection = workflow.active && validatedSession && measuredSpend !== null
+        ? computeCostProjection(dirs, measuredSpend, budget, env, { workflowActive: true, session: validatedSession })
+        : null;
     // fromEntries defines own properties, so ids like __proto__ never touch a prototype.
     const byProvider = Object.fromEntries([...(chosen?.totals.byProvider ?? [])]
         .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
         .map(([id, row]) => [id, { ...row, cost_usd: money(row.cost_usd) }]));
-    const workflow = readWorkflow(dirs, env, sessionId, now);
     const activeRunId = str(options.runId) ?? str(env.OCTOPUS_RUN_ID) ?? readActiveRunId(dirs);
     const consensus = readConsensus(dirs, {
         sessionId: sessionId ?? workflow.session_id,
@@ -1451,6 +1651,7 @@ export function collectBandState(options = {}) {
             by_provider: byProvider,
             source: chosen?.source ?? null,
             ledger_coverage: ledgerCoverage,
+            ...(projection ? { projection } : {}),
         },
         providers: readProviders(dirs, env, now, usageLog?.records ?? []),
         actions: ACTIONS.map(action => ({ ...action })),
@@ -1528,6 +1729,14 @@ export function formatSummary(state) {
     const providers = state.providers.length
         ? state.providers.map(p => `${p.id}:${p.status}`).join(' ')
         : 'none cached';
+    let projectionPart = '';
+    if (state.spend.projection) {
+        const proj = state.spend.projection;
+        projectionPart = ` | Est. remaining: $${proj.projected_remaining.toFixed(2)}`;
+        if (proj.budget_warning && proj.budget_ceiling !== null) {
+            projectionPart += ` | ⚠️ Est. $${proj.projected_total.toFixed(2)} > $${proj.budget_ceiling.toFixed(2)} budget`;
+        }
+    }
     let consensusPart = '';
     if (state.consensus) {
         const level = state.consensus.level;
@@ -1539,7 +1748,7 @@ export function formatSummary(state) {
         else if (pct) consensusPart = ` | ${label} ${pct}`;
     }
     // Cache text such as a phase name must not break the one-line contract.
-    return `octopus: ${workflow} | spend ${spend} | providers ${providers}${consensusPart}`
+    return `octopus: ${workflow} | spend ${spend}${projectionPart} | providers ${providers}${consensusPart}`
         .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ');
 }
 
