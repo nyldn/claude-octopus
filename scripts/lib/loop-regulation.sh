@@ -28,35 +28,99 @@ OCTO_LOOP_WEIGHT_OVER_FIX_CAP=1
 OCTO_LOOP_FIX_CAP_THRESHOLD=15
 OCTO_LOOP_WEIGHT_ALL_LOW_SEVERITY=10
 
-# Single portable character-by-character JSON string encoder shared across all
-# JSON emitters (identical behavior across GNU awk, BSD awk, and mawk).
+# Single portable byte-safe, UTF-8-validating JSON string encoder shared across
+# all JSON emitters (identical behavior across GNU awk, BSD awk, and mawk under
+# LC_ALL=C). Valid UTF-8 sequences are preserved verbatim (C1 controls U+0080..
+# U+009F are escaped as \u00xx); invalid high bytes and control characters are
+# escaped as \u00xx so emitted JSON always passes strict UTF-8 parsers.
 _OCTO_LOOP_REG_AWK_JSON_LIB='
 function octo_json_init(    i) {
+    for (i = 1; i < 256; i++) {
+        _octo_ord[sprintf("%c", i)] = i
+    }
     for (i = 1; i < 32; i++) {
         _octo_jctrl[sprintf("%c", i)] = sprintf("\\u%04x", i)
     }
-    _octo_jctrl[sprintf("%c", 8)]  = "\\b"
-    _octo_jctrl[sprintf("%c", 9)]  = "\\t"
-    _octo_jctrl[sprintf("%c", 10)] = "\\n"
-    _octo_jctrl[sprintf("%c", 12)] = "\\f"
-    _octo_jctrl[sprintf("%c", 13)] = "\\r"
+    _octo_jctrl[sprintf("%c", 8)]   = "\\b"
+    _octo_jctrl[sprintf("%c", 9)]   = "\\t"
+    _octo_jctrl[sprintf("%c", 10)]  = "\\n"
+    _octo_jctrl[sprintf("%c", 12)]  = "\\f"
+    _octo_jctrl[sprintf("%c", 13)]  = "\\r"
+    _octo_jctrl[sprintf("%c", 127)] = "\\u007f"
 }
-function octo_json_str(s,    i, n, ch, out) {
+function octo_json_byte(c) {
+    return (c in _octo_ord) ? _octo_ord[c] : 0
+}
+function octo_json_str(s,    i, n, ch, b1, b2, b3, b4, out) {
     out = "\""
     n = length(s)
     for (i = 1; i <= n; i++) {
         ch = substr(s, i, 1)
+        b1 = octo_json_byte(ch)
         if (ch == "\\") {
             out = out "\\\\"
         } else if (ch == "\"") {
             out = out "\\\""
         } else if (ch in _octo_jctrl) {
             out = out _octo_jctrl[ch]
-        } else {
+        } else if (b1 == 0) {
+            out = out "\\u0000"
+        } else if (b1 < 128) {
             out = out ch
+        } else if (b1 >= 194 && b1 <= 223 && i + 1 <= n) {
+            b2 = octo_json_byte(substr(s, i + 1, 1))
+            if (b2 >= 128 && b2 <= 191) {
+                if (b1 == 194 && b2 <= 159) {
+                    out = out sprintf("\\u%04x", b2)
+                } else {
+                    out = out substr(s, i, 2)
+                }
+                i += 1
+            } else {
+                out = out sprintf("\\u%04x", b1)
+            }
+        } else if (b1 >= 224 && b1 <= 239 && i + 2 <= n) {
+            b2 = octo_json_byte(substr(s, i + 1, 1))
+            b3 = octo_json_byte(substr(s, i + 2, 1))
+            if (b2 >= 128 && b2 <= 191 && b3 >= 128 && b3 <= 191 &&
+                !(b1 == 224 && b2 < 160) && !(b1 == 237 && b2 >= 160)) {
+                out = out substr(s, i, 3)
+                i += 2
+            } else {
+                out = out sprintf("\\u%04x", b1)
+            }
+        } else if (b1 >= 240 && b1 <= 244 && i + 3 <= n) {
+            b2 = octo_json_byte(substr(s, i + 1, 1))
+            b3 = octo_json_byte(substr(s, i + 2, 1))
+            b4 = octo_json_byte(substr(s, i + 3, 1))
+            if (b2 >= 128 && b2 <= 191 && b3 >= 128 && b3 <= 191 && b4 >= 128 && b4 <= 191 &&
+                !(b1 == 240 && b2 < 144) && !(b1 == 244 && b2 > 143)) {
+                out = out substr(s, i, 4)
+                i += 3
+            } else {
+                out = out sprintf("\\u%04x", b1)
+            }
+        } else {
+            out = out sprintf("\\u%04x", b1)
         }
     }
     return out "\""
+}
+'
+
+# Single portable escape/control stripper shared across text, file, and metric
+# normalization: strips complete OSC, CSI, UTF-8 C1 controls (including C1 CSI
+# and C1 OSC), and remaining ASCII control bytes.
+_OCTO_LOOP_REG_AWK_NORM_LIB='
+function octo_norm_strip(raw) {
+    gsub(/\033\][^\007\033]*(\007|\033\\)/, "", raw)
+    gsub(/\302\235[^\007\033]*(\007|\033\\)/, "", raw)
+    gsub(/\033\[[0-9:;<=>?]*[@-~]/, "", raw)
+    gsub(/\302\233[0-9:;<=>?]+[@-~]/, "", raw)
+    gsub(/\302[\200-\237]/, "", raw)
+    gsub(/[\r\n\t]+/, " ", raw)
+    gsub(/[\001-\037\177]/, "", raw)
+    return raw
 }
 '
 
@@ -294,11 +358,8 @@ octo_loop_reg_load_config() {
 }
 
 _octo_loop_reg_normalize_text() {
-    _OCTO_LR_RAW="${1:-}" LC_ALL=C awk 'BEGIN {
-        raw = ENVIRON["_OCTO_LR_RAW"]
-        gsub(/\033\[[0-9;:?]*[A-Za-z]/, "", raw)
-        gsub(/[\r\n\t]+/, " ", raw)
-        gsub(/[\001-\037\177]/, "", raw)
+    _OCTO_LR_RAW="${1:-}" LC_ALL=C awk "${_OCTO_LOOP_REG_AWK_NORM_LIB}"'BEGIN {
+        raw = octo_norm_strip(ENVIRON["_OCTO_LR_RAW"])
         gsub(/ +/, " ", raw)
         sub(/^ /, "", raw)
         sub(/ $/, "", raw)
@@ -307,11 +368,8 @@ _octo_loop_reg_normalize_text() {
 }
 
 _octo_loop_reg_normalize_files() {
-    _OCTO_LR_RAW="${1:-}" LC_ALL=C awk 'BEGIN {
-        raw = ENVIRON["_OCTO_LR_RAW"]
-        gsub(/\033\[[0-9;:?]*[A-Za-z]/, "", raw)
-        gsub(/[\r\n\t]+/, " ", raw)
-        gsub(/[\001-\037\177]/, "", raw)
+    _OCTO_LR_RAW="${1:-}" LC_ALL=C awk "${_OCTO_LOOP_REG_AWK_NORM_LIB}"'BEGIN {
+        raw = octo_norm_strip(ENVIRON["_OCTO_LR_RAW"])
         n = split(raw, parts, ",")
         count = 0
         for (i = 1; i <= n; i++) {
@@ -347,6 +405,7 @@ _octo_loop_reg_normalize_files() {
 _octo_loop_reg_escape_pipe() {
     _OCTO_LR_RAW="${1:-}" LC_ALL=C awk 'BEGIN {
         raw = ENVIRON["_OCTO_LR_RAW"]
+        gsub(/%/, "%25", raw)
         gsub(/\|/, "%7C", raw)
         printf "%s\n", raw
     }'

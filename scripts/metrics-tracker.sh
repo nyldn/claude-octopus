@@ -596,12 +596,13 @@ _metrics_parse_positive_ceiling() {
 # Usage:
 #   metrics_project_remaining_cost \
 #     --completed-steps N --remaining-steps M --spent USD \
-#     [--budget USD] [--total-steps K] [--metrics-file PATH] [--json]
+#     [--budget USD] [--total-steps K] [--metrics-file PATH] [--session-file PATH] [--json]
 metrics_project_remaining_cost() {
     local completed_steps="" remaining_steps="" total_steps="" spent="" budget=""
-    local metrics_file="" json_output="false"
+    local metrics_file="" session_file="" json_output="false"
     local has_completed="false" has_remaining="false" has_total="false"
-    local has_spent="false" has_budget_flag="false"
+    local has_spent="false" no_spend_source="false" has_budget_flag="false"
+    local has_session_file_flag="false"
 
     while [[ $# -gt 0 ]]; do
         case "$1" in
@@ -687,6 +688,20 @@ metrics_project_remaining_cost() {
                 metrics_file="${1#*=}"
                 shift
                 ;;
+            --session-file)
+                if [[ $# -lt 2 ]]; then
+                    echo "Error: --session-file requires a value" >&2
+                    return 1
+                fi
+                session_file="$2"
+                has_session_file_flag="true"
+                shift 2
+                ;;
+            --session-file=*)
+                session_file="${1#*=}"
+                has_session_file_flag="true"
+                shift
+                ;;
             --json)
                 json_output="true"
                 shift
@@ -705,6 +720,7 @@ Options:
   --spent USD             Total spend so far in USD (non-negative number)
   --budget USD            Optional budget ceiling in USD (overrides OCTOPUS_BUDGET_CEILING / OCTO_BUDGET_CEILING / OCTOPUS_MAX_COST_USD)
   --metrics-file PATH     Read completed steps / spent / optional total from session metrics JSON
+  --session-file PATH     Read session budget ceiling before metrics file (defaults to OCTOPUS_SESSION_FILE or ~/.claude-octopus/session.json when --metrics-file is used)
   --json                  Emit structured JSON output
   -h, --help              Show this help
 EOF
@@ -740,6 +756,22 @@ EOF
         total_steps="$norm_int"
     fi
 
+    # Validate explicit --session-file if provided
+    if [[ "$has_session_file_flag" == "true" ]]; then
+        if [[ ! -f "$session_file" || ! -r "$session_file" ]]; then
+            echo "Error: session file not found or unreadable: $session_file" >&2
+            return 1
+        fi
+        if ! command -v jq >/dev/null 2>&1; then
+            echo "Error: jq is required to read --session-file" >&2
+            return 1
+        fi
+        if ! jq -e 'type == "object"' "$session_file" >/dev/null 2>&1; then
+            echo "Error: invalid session JSON file: $session_file" >&2
+            return 1
+        fi
+    fi
+
     # Read defaults from session metrics JSON when --metrics-file is supplied
     if [[ -n "$metrics_file" ]]; then
         if [[ ! -f "$metrics_file" || ! -r "$metrics_file" ]]; then
@@ -755,12 +787,19 @@ EOF
             return 1
         fi
 
+        if [[ "$has_session_file_flag" != "true" ]]; then
+            local default_session_file="${OCTOPUS_SESSION_FILE:-${HOME}/.claude-octopus/session.json}"
+            if [[ -f "$default_session_file" && -r "$default_session_file" ]]; then
+                session_file="$default_session_file"
+            fi
+        fi
+
         if [[ "$has_completed" != "true" ]]; then
             completed_steps=$(jq -r '
-                if (.completed_phases | type) == "number" then .completed_phases
-                elif (.completed_steps | type) == "number" then .completed_steps
+                if (.completed_steps | type) == "number" then .completed_steps
+                elif (.completed_phases | type) == "number" then .completed_phases
                 elif (.phases | type) == "array" then ([.phases[] | select(type == "object") | (.phase // .name // .id) | select(. != null and . != "")] | unique | length)
-                elif (.totals.agent_calls | type) == "number" then .totals.agent_calls
+                elif (.totals | type) == "object" and (.totals.agent_calls | type) == "number" then .totals.agent_calls
                 else 0
                 end
             ' "$metrics_file")
@@ -774,16 +813,30 @@ EOF
 
         if [[ "$has_spent" != "true" ]]; then
             spent=$(jq -r '
-                if (.totals.estimated_cost_usd | type) == "number" then .totals.estimated_cost_usd
-                elif (.totals.cost_usd | type) == "number" then .totals.cost_usd
+                if (.totals | type) == "object" and (.totals.estimated_cost_usd | type) == "number" then .totals.estimated_cost_usd
+                elif (.totals | type) == "object" and (.totals.cost_usd | type) == "number" then .totals.cost_usd
                 elif (.total_cost_usd | type) == "number" then .total_cost_usd
                 elif (.spent_usd | type) == "number" then .spent_usd
+                elif (.cost_usd | type) == "number" then .cost_usd
                 elif (.spent | type) == "number" then .spent
-                elif (.phases | type) == "array" then ([.phases[] | select(type == "object") | (.estimated_cost_usd // .cost_usd // .cost // 0) | select(type == "number")] | add // 0)
-                else 0
+                elif (.phases | type) == "array" then (
+                    [.phases[] | select(type == "object")
+                        | if (.estimated_cost_usd | type) == "number" then .estimated_cost_usd
+                          elif (.cost_usd | type) == "number" then .cost_usd
+                          elif (.cost | type) == "number" then .cost
+                          else empty
+                          end
+                    ] as $costs
+                    | if ($costs | length) > 0 then ($costs | add) else empty end
+                )
+                else empty
                 end
             ' "$metrics_file")
-            has_spent="true"
+            if [[ -n "$spent" ]]; then
+                has_spent="true"
+            else
+                no_spend_source="true"
+            fi
         fi
 
         if [[ "$has_remaining" != "true" && "$has_total" != "true" ]]; then
@@ -824,17 +877,17 @@ EOF
         return 1
     fi
 
-    if [[ "$has_spent" != "true" ]]; then
+    if [[ "$has_spent" != "true" && "$no_spend_source" != "true" ]]; then
         echo "Error: --spent is required (or supply --metrics-file)" >&2
         return 1
     fi
-    if ! _metrics_is_nonneg_number "$spent"; then
+    if [[ "$has_spent" == "true" ]] && ! _metrics_is_nonneg_number "$spent"; then
         echo "Error: --spent must be a finite non-negative number (got '${spent}')" >&2
         return 1
     fi
 
     # Unified budget ceiling precedence:
-    # explicit --budget > OCTOPUS_BUDGET_CEILING > OCTO_BUDGET_CEILING > OCTOPUS_MAX_COST_USD > metrics file
+    # explicit --budget > OCTOPUS_BUDGET_CEILING > OCTO_BUDGET_CEILING > OCTOPUS_MAX_COST_USD > session file > metrics file
     # Explicit invalid --budget fails nonzero; invalid ambient env vars are safely ignored.
     local has_budget="false"
     local budget_num="0"
@@ -857,26 +910,66 @@ EOF
             fi
             parsed_ceiling=""
         done
-        if [[ -z "$parsed_ceiling" && -n "$metrics_file" ]]; then
-            while IFS= read -r candidate; do
-                if [[ -n "$candidate" ]] && parsed_ceiling=$(_metrics_parse_positive_ceiling "$candidate"); then
-                    break
-                fi
-                parsed_ceiling=""
-            done < <(jq -r '
-                [.budget_ceiling, .budget_usd, .budget]
-                | map(select(
-                    (type == "number") or
-                    (type == "string" and (contains("\n") | not) and (contains("\r") | not) and test("^([0-9]+(\\.[0-9]+)?|\\.[0-9]+)([eE][+-]?[0-9]+)?$"))
-                ))
-                | .[] | tostring
-            ' "$metrics_file" 2>/dev/null || true)
+        if [[ -z "$parsed_ceiling" ]] && command -v jq >/dev/null 2>&1; then
+            local bfile
+            for bfile in "$session_file" "$metrics_file"; do
+                [[ -n "$bfile" && -f "$bfile" && -r "$bfile" ]] || continue
+                while IFS= read -r candidate; do
+                    if [[ -n "$candidate" ]] && parsed_ceiling=$(_metrics_parse_positive_ceiling "$candidate"); then
+                        break 2
+                    fi
+                    parsed_ceiling=""
+                done < <(jq -r '
+                    select(type == "object")
+                    | [.budget_ceiling, .budget_usd, .budget]
+                    | map(select(
+                        (type == "number") or
+                        (type == "string" and (contains("\n") | not) and (contains("\r") | not) and test("^([0-9]+(\\.[0-9]+)?|\\.[0-9]+)([eE][+-]?[0-9]+)?$"))
+                    ))
+                    | .[] | tostring
+                ' "$bfile" 2>/dev/null || true)
+            done
         fi
         if [[ -n "$parsed_ceiling" ]]; then
             budget="$parsed_ceiling"
             has_budget="true"
             budget_num=$(LC_ALL=C awk -v b="$budget" 'BEGIN { printf "%.6f", b + 0 }')
         fi
+    fi
+
+    # Missing spend source guard: never fabricate $0.00 when --metrics-file has no numeric spend field
+    if [[ "$no_spend_source" == "true" ]]; then
+        if [[ "$json_output" == "true" ]]; then
+            local budget_json="null"
+            if [[ "$has_budget" == "true" ]]; then
+                budget_json="$budget_num"
+            fi
+            if command -v jq >/dev/null 2>&1; then
+                jq -n \
+                    --argjson completed "$completed_steps" \
+                    --argjson remaining "$remaining_steps" \
+                    --argjson budget "$budget_json" \
+                    '{
+                        projection_available: false,
+                        reason: "no_spend_source",
+                        completed_steps: $completed,
+                        remaining_steps: $remaining,
+                        spent_usd: null,
+                        avg_cost_per_step: null,
+                        projected_remaining: null,
+                        projected_total: null,
+                        budget_ceiling: (if $budget == null then null else (($budget * 1000000 | round) / 1000000) end),
+                        budget_warning: false,
+                        budget_overage: 0,
+                        warning_message: null,
+                        hud_text: ""
+                    }'
+            else
+                printf '{"projection_available":false,"reason":"no_spend_source","completed_steps":%s,"remaining_steps":%s,"spent_usd":null,"avg_cost_per_step":null,"projected_remaining":null,"projected_total":null,"budget_ceiling":%s,"budget_warning":false,"budget_overage":0,"warning_message":null,"hud_text":""}\n' \
+                    "$completed_steps" "$remaining_steps" "$budget_json"
+            fi
+        fi
+        return 0
     fi
 
     # Minimum sample guard: require at least 2 completed steps

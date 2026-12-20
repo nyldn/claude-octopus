@@ -11,8 +11,8 @@
 5. **`## Methodology`** — Providers queried, intensity/breadth tier, search and synthesis approach, scope bounds, and known blind spots, gaps, or limitations
 
 **Quality rules:**
-- Every factual claim MUST either cite a numbered source from `## Sources` (`[Source N]`) OR be explicitly marked `[Inference]` (the mechanical evidence gate also accepts `[source:S001]` / `[inference]` when verifying durable runs). Unsupported claims without `[Source N]` or `[Inference]` fail the research quality gate and MUST be verified or re-tagged before delivery
-- Write tickets, issues and requirements by their full ID (`PLAT-1931`, not `1931`) and probe results as `probe-4` (not `probe 4`). The evidence gate checks numbers classified as numeric claims unless explicitly marked `[inference]`; standalone ordinal references are not quantities
+- Every factual claim MUST either cite a numbered source from `## Sources` (`[Source N]`, e.g., `[Source 1]`, or equivalent ledger IDs `[S001]` / `[source:S001]`) OR be explicitly marked `[Inference]` (case-insensitive `[inference]`). All of these forms are verified by the mechanical evidence gate (`research-verify`). Unsupported claims without `[Source N]` / `[S001]` or `[Inference]` / `[inference]` fail the research quality gate and MUST be verified or re-tagged before delivery
+- Write tickets, issues and requirements by their full ID (`PLAT-1931`, not `1931`) and probe results as `probe-4` (not `probe 4`). The evidence gate checks numbers classified as numeric claims unless explicitly marked `[Inference]` / `[inference]`; standalone ordinal references are not quantities
 - Short but specific findings may be MORE valuable than lengthy general analysis
 - Minority opinions and dissenting views MUST be preserved — they often contain critical insights
 - Concrete examples (code, file paths, commands) outweigh abstract discussion

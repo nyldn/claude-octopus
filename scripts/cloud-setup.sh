@@ -2,7 +2,7 @@
 # Claude Octopus — Cloud Environment Setup Script
 # Ready-to-run / ready-to-paste setup for Claude Code cloud environments
 # (claude.ai/code) to enable multi-LLM workflows using canonical providers
-# (Codex + Antigravity/agy + optional RTK via brew/cargo).
+# (Codex + Antigravity/agy + optional RTK via brew).
 #
 # Bash 3.2 compatible; no jq required.
 
@@ -27,7 +27,7 @@ usage() {
         "  -h, --help      Show this help message and exit" \
         "  --check         Read-only inspection of CLIs and environment variables" \
         "  --dry-run       Read-only inspection plus planned install actions (no changes)" \
-        "  --with-rtk      Opt-in installation of the RTK token optimizer via brew or cargo" \
+        "  --with-rtk      Opt-in installation of the RTK token optimizer via Homebrew (brew)" \
         "  --json          Emit machine-readable JSON status output (no jq required)" \
         "" \
         "Environment variables (configure in claude.ai/code -> environment settings):" \
@@ -47,10 +47,11 @@ usage() {
         "Safety:" \
         "  - Read-only modes (--check, --dry-run) make zero modifications." \
         "  - Environment variable values are NEVER printed (only \"set\" or \"unset\")." \
-        "  - Installer subprocesses (npm, brew, cargo) run with provider/cloud" \
-        "    credentials stripped via env -u." \
-        "  - Optional RTK installation is off by default, uses brew or cargo only," \
-        "    and never pipes remote install scripts to a shell."
+        "  - Installer subprocesses (npm, brew) run with a strict minimal env -i" \
+        "    allowlist so provider, cloud, and auth credentials cannot reach installers;" \
+        "    npm runs with --ignore-scripts." \
+        "  - Optional RTK installation is off by default, uses Homebrew (brew install rtk)" \
+        "    only, and never pipes remote install scripts to a shell."
 }
 
 while [[ $# -gt 0 ]]; do
@@ -80,12 +81,33 @@ while [[ $# -gt 0 ]]; do
     shift
 done
 
+has_control_chars() {
+    local s="$1"
+    local i=0 len=${#s} ch="" ord=0
+    case "$s" in
+        *[[:cntrl:]]*) return 0 ;;
+    esac
+    for ((i = 0; i < len; i++)); do
+        ch="${s:i:1}"
+        LC_ALL=C printf -v ord '%d' "'$ch"
+        if (( ord < 32 || ord == 127 )); then
+            return 0
+        fi
+    done
+    return 1
+}
+
 case "$CODEX_NPM_SPEC" in
     -*)
         printf 'Error: invalid OCTOPUS_CODEX_NPM_SPEC (must not start with "-")\n' >&2
         exit 2
         ;;
 esac
+
+if has_control_chars "$CODEX_NPM_SPEC"; then
+    printf 'Error: invalid OCTOPUS_CODEX_NPM_SPEC (must not contain control characters)\n' >&2
+    exit 2
+fi
 
 has_cmd() {
     command -v "$1" >/dev/null 2>&1
@@ -101,12 +123,41 @@ cli_status() {
 
 json_escape() {
     local s="$1"
+    local out="" ch="" escaped=""
+    local i=0 len=0 ord=0
+
     s="${s//\\/\\\\}"
     s="${s//\"/\\\"}"
-    s="${s//$'\n'/\\n}"
-    s="${s//$'\r'/\\r}"
-    s="${s//$'\t'/\\t}"
-    printf '%s' "$s"
+
+    case "$s" in
+        *[[:cntrl:]]*) ;;
+        *)
+            printf '%s' "$s"
+            return 0
+            ;;
+    esac
+
+    len=${#s}
+    for ((i = 0; i < len; i++)); do
+        ch="${s:i:1}"
+        case "$ch" in
+            $'\b') out="${out}\\b" ;;
+            $'\f') out="${out}\\f" ;;
+            $'\n') out="${out}\\n" ;;
+            $'\r') out="${out}\\r" ;;
+            $'\t') out="${out}\\t" ;;
+            *)
+                LC_ALL=C printf -v ord '%d' "'$ch"
+                if (( ord < 32 )); then
+                    printf -v escaped '\\u%04x' "$ord"
+                    out="${out}${escaped}"
+                else
+                    out="${out}${ch}"
+                fi
+                ;;
+        esac
+    done
+    printf '%s' "$out"
 }
 
 # Report strictly "set" or "unset" — never read/echo the secret value to output.
@@ -134,38 +185,48 @@ log_info() {
     fi
 }
 
-# Strip provider and cloud credentials before invoking package installers.
+# Invoke package installers inside a strict minimal env -i allowlist so
+# provider, cloud, and auth credentials can never reach npm or brew.
 run_installer_sanitized() {
+    local env_bin=""
+    local -a env_args=()
+
     if has_cmd env; then
-        env \
-            -u OPENAI_API_KEY \
-            -u GEMINI_API_KEY \
-            -u GOOGLE_API_KEY \
-            -u ANTHROPIC_API_KEY \
-            -u PERPLEXITY_API_KEY \
-            -u OPENROUTER_API_KEY \
-            -u GITHUB_TOKEN \
-            -u GH_TOKEN \
-            "$@"
+        env_bin="$(command -v env)"
     elif [[ -x /usr/bin/env ]]; then
-        /usr/bin/env \
-            -u OPENAI_API_KEY \
-            -u GEMINI_API_KEY \
-            -u GOOGLE_API_KEY \
-            -u ANTHROPIC_API_KEY \
-            -u PERPLEXITY_API_KEY \
-            -u OPENROUTER_API_KEY \
-            -u GITHUB_TOKEN \
-            -u GH_TOKEN \
-            "$@"
+        env_bin="/usr/bin/env"
+    elif [[ -x /bin/env ]]; then
+        env_bin="/bin/env"
     else
-        (
-            unset OPENAI_API_KEY GEMINI_API_KEY GOOGLE_API_KEY \
-                ANTHROPIC_API_KEY PERPLEXITY_API_KEY OPENROUTER_API_KEY \
-                GITHUB_TOKEN GH_TOKEN
-            "$@"
-        )
+        log_info "  [warn] env command not found; refusing to run installer without env -i isolation"
+        return 1
     fi
+
+    env_args+=("PATH=${PATH:-/usr/local/bin:/usr/bin:/bin}")
+    if [[ -n "${HOME:-}" ]]; then env_args+=("HOME=${HOME}"); fi
+    if [[ -n "${TMPDIR:-}" ]]; then env_args+=("TMPDIR=${TMPDIR}"); fi
+    if [[ -n "${LANG:-}" ]]; then env_args+=("LANG=${LANG}"); fi
+    if [[ -n "${LC_ALL:-}" ]]; then env_args+=("LC_ALL=${LC_ALL}"); fi
+    if [[ -n "${LC_CTYPE:-}" ]]; then env_args+=("LC_CTYPE=${LC_CTYPE}"); fi
+    if [[ -n "${TERM:-}" ]]; then env_args+=("TERM=${TERM}"); fi
+    if [[ -n "${USER:-}" ]]; then env_args+=("USER=${USER}"); fi
+    if [[ -n "${LOGNAME:-}" ]]; then env_args+=("LOGNAME=${LOGNAME}"); fi
+    if [[ -n "${HTTP_PROXY:-}" ]]; then env_args+=("HTTP_PROXY=${HTTP_PROXY}"); fi
+    if [[ -n "${HTTPS_PROXY:-}" ]]; then env_args+=("HTTPS_PROXY=${HTTPS_PROXY}"); fi
+    if [[ -n "${NO_PROXY:-}" ]]; then env_args+=("NO_PROXY=${NO_PROXY}"); fi
+    if [[ -n "${http_proxy:-}" ]]; then env_args+=("http_proxy=${http_proxy}"); fi
+    if [[ -n "${https_proxy:-}" ]]; then env_args+=("https_proxy=${https_proxy}"); fi
+    if [[ -n "${no_proxy:-}" ]]; then env_args+=("no_proxy=${no_proxy}"); fi
+    if [[ -n "${SSL_CERT_FILE:-}" ]]; then env_args+=("SSL_CERT_FILE=${SSL_CERT_FILE}"); fi
+    if [[ -n "${SSL_CERT_DIR:-}" ]]; then env_args+=("SSL_CERT_DIR=${SSL_CERT_DIR}"); fi
+    if [[ -n "${NODE_EXTRA_CA_CERTS:-}" ]]; then env_args+=("NODE_EXTRA_CA_CERTS=${NODE_EXTRA_CA_CERTS}"); fi
+    if [[ -n "${npm_config_prefix:-}" ]]; then env_args+=("npm_config_prefix=${npm_config_prefix}"); fi
+    if [[ -n "${npm_config_cache:-}" ]]; then env_args+=("npm_config_cache=${npm_config_cache}"); fi
+    if [[ -n "${HOMEBREW_PREFIX:-}" ]]; then env_args+=("HOMEBREW_PREFIX=${HOMEBREW_PREFIX}"); fi
+    if [[ -n "${HOMEBREW_CELLAR:-}" ]]; then env_args+=("HOMEBREW_CELLAR=${HOMEBREW_CELLAR}"); fi
+    if [[ -n "${HOMEBREW_REPOSITORY:-}" ]]; then env_args+=("HOMEBREW_REPOSITORY=${HOMEBREW_REPOSITORY}"); fi
+
+    "$env_bin" -i "${env_args[@]}" "$@"
 }
 
 install_npm_cli() {
@@ -182,8 +243,8 @@ install_npm_cli() {
         return 0
     fi
 
-    log_info "  [install] npm install -g ${pkg_name} (credentials stripped) ..."
-    if run_installer_sanitized npm install -g "$pkg_name" >/dev/null 2>&1; then
+    log_info "  [install] npm install -g --ignore-scripts ${pkg_name} (sanitized env -i) ..."
+    if run_installer_sanitized npm install -g --ignore-scripts "$pkg_name" >/dev/null 2>&1; then
         log_info "  [ok] installed ${pkg_name}"
     else
         log_info "  [warn] failed to install ${pkg_name} (offline or permission issue; continuing)"
@@ -198,26 +259,18 @@ install_rtk_opt_in() {
     fi
 
     if has_cmd brew; then
-        log_info "  [install] brew install rtk (credentials stripped) ..."
+        log_info "  [install] brew install rtk (sanitized env -i) ..."
         if run_installer_sanitized brew install rtk >/dev/null 2>&1; then
             log_info "  [ok] installed rtk via Homebrew"
             return 0
         fi
-        log_info "  [warn] brew install rtk failed (continuing)"
+        log_info "  [warn] brew install rtk failed; install manually with:"
+        log_info "         brew install rtk"
+        return 0
     fi
 
-    if has_cmd cargo; then
-        log_info "  [install] cargo install rtk (credentials stripped) ..."
-        if run_installer_sanitized cargo install rtk >/dev/null 2>&1; then
-            log_info "  [ok] installed rtk via Cargo"
-            return 0
-        fi
-        log_info "  [warn] cargo install rtk failed (continuing)"
-    fi
-
-    log_info "  [warn] brew and cargo could not install rtk; install manually with:"
+    log_info "  [warn] Homebrew (brew) not found; install rtk manually with:"
     log_info "         brew install rtk"
-    log_info "         cargo install rtk"
     return 0
 }
 
@@ -329,7 +382,7 @@ render_report() {
         printf '\n'
         printf 'Planned actions (dry-run — no changes made):\n'
         if [[ "$codex_st" == "missing" ]]; then
-            printf '  - Install Codex CLI: npm install -g %s (credentials stripped via env -u)\n' "$CODEX_NPM_SPEC"
+            printf '  - Install Codex CLI: npm install -g --ignore-scripts %s (sanitized via env -i allowlist)\n' "$CODEX_NPM_SPEC"
         else
             printf '  - Skip Codex CLI (already present)\n'
         fi
@@ -340,12 +393,12 @@ render_report() {
         fi
         if [[ "$WITH_RTK" == "true" ]]; then
             if [[ "$rtk_st" == "missing" ]]; then
-                printf '  - Install RTK (opt-in --with-rtk enabled; brew install rtk or cargo install rtk only, credentials stripped)\n'
+                printf '  - Install RTK (opt-in --with-rtk enabled; brew install rtk only, sanitized via env -i allowlist)\n'
             else
                 printf '  - Skip RTK (already present)\n'
             fi
         else
-            printf '  - Skip RTK (opt-in only; pass --with-rtk to install via brew or cargo)\n'
+            printf '  - Skip RTK (opt-in only; pass --with-rtk to install via brew)\n'
         fi
     fi
 

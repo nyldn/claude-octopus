@@ -20,17 +20,9 @@ Or paste the self-contained snippet directly into the **Setup Script** field in 
 ```bash
 #!/usr/bin/env bash
 # Claude Octopus — Cloud Environment Setup
-# Installs pinned Codex CLI with provider/cloud credentials stripped from npm.
-env \
-    -u OPENAI_API_KEY \
-    -u GEMINI_API_KEY \
-    -u GOOGLE_API_KEY \
-    -u ANTHROPIC_API_KEY \
-    -u PERPLEXITY_API_KEY \
-    -u OPENROUTER_API_KEY \
-    -u GITHUB_TOKEN \
-    -u GH_TOKEN \
-    npm install -g "${OCTOPUS_CODEX_NPM_SPEC:-@openai/codex@0}" >/dev/null 2>&1 || true
+# Installs pinned Codex CLI inside a strict env -i environment with lifecycle scripts disabled.
+env -i PATH="$PATH" HOME="$HOME" ${TMPDIR:+TMPDIR="$TMPDIR"} \
+    npm install -g --ignore-scripts "${OCTOPUS_CODEX_NPM_SPEC:-@openai/codex@0}" >/dev/null 2>&1 || true
 
 # Optional: if scripts/cloud-setup.sh is present in the workspace, run its check
 if [[ -f scripts/cloud-setup.sh ]]; then
@@ -39,8 +31,9 @@ fi
 ```
 
 > **Supply-chain safety:**
-> - All package installer subprocesses (`npm`, `brew`, `cargo`) run with provider and cloud credentials stripped via `env -u ...`.
-> - Installing the optional RTK token optimizer is **off by default**. Pass `--with-rtk` (`bash scripts/cloud-setup.sh --with-rtk`) only when you explicitly want to opt in; it attempts **only** `brew install rtk` or `cargo install rtk` and prints manual commands if neither is available. It never downloads or pipes remote scripts to a shell.
+> - All package installer subprocesses (`npm`, `brew`) run inside a strict minimal `env -i` allowlist (preserving only `PATH`, `HOME`, and non-secret locale/proxy/certificate/package-manager variables) so provider, cloud, and auth tokens can never reach installers.
+> - Codex installation passes `--ignore-scripts` to `npm install -g`.
+> - Installing the optional RTK token optimizer is **off by default**. Pass `--with-rtk` (`bash scripts/cloud-setup.sh --with-rtk`) only when you explicitly want to opt in; it attempts **only** `brew install rtk` and prints the manual `brew install rtk` command if Homebrew is unavailable or fails. It never downloads or pipes remote scripts to a shell.
 
 ---
 
@@ -103,7 +96,7 @@ bash scripts/cloud-setup.sh --check --json
 | `-h`, `--help` | Show usage, flags, canonical provider notes, and environment variables |
 | `--check` | Read-only inspection of `codex`, `agy`, `rtk`, `node`, `npm` and configured env vars (`set` / `unset` only) |
 | `--dry-run` | Read-only inspection plus planned install actions; makes zero changes |
-| `--with-rtk` | Opt-in installation of the RTK token optimizer via `brew install rtk` or `cargo install rtk` only (off by default) |
+| `--with-rtk` | Opt-in installation of the RTK token optimizer via `brew install rtk` only (off by default) |
 | `--json` | Emit machine-readable JSON output without requiring `jq` |
 
 ---
@@ -119,7 +112,7 @@ Once your cloud environment has multi-LLM access configured, you can pair it wit
 
 ## Troubleshooting & Safety Notes
 
-- **Secret handling:** Store API keys only in `claude.ai/code` environment settings — never commit keys to source files or setup scripts. `scripts/cloud-setup.sh` never prints secret values to stdout or stderr and strips all provider/cloud credentials (`OPENAI_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `ANTHROPIC_API_KEY`, `PERPLEXITY_API_KEY`, `OPENROUTER_API_KEY`, `GITHUB_TOKEN`, `GH_TOKEN`) before invoking `npm`, `brew`, or `cargo`.
-- **Optional RTK installation:** `--with-rtk` tries only `brew install rtk` or `cargo install rtk`. If neither package manager is available, the script prints both manual install commands and exits cleanly without executing remote scripts.
+- **Secret handling:** Store API keys only in `claude.ai/code` environment settings — never commit keys to source files or setup scripts. `scripts/cloud-setup.sh` never prints secret values to stdout or stderr, runs `npm` and `brew` inside a strict minimal `env -i` allowlist so provider, cloud, and auth credentials (`OPENAI_API_KEY`, `AGY_AUTH_TOKEN`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `AWS_SECRET_ACCESS_KEY`, `NPM_TOKEN`, `GITHUB_TOKEN`, etc.) can never reach installers, and passes `--ignore-scripts` to `npm install -g`.
+- **Optional RTK installation:** `--with-rtk` tries only `brew install rtk`. If Homebrew is unavailable or fails, the script prints the manual `brew install rtk` command and exits cleanly without executing remote scripts.
 - **Offline or missing `npm`:** Setup commands use graceful fallback (`|| true`) so a missing `npm` binary or transient network error never aborts cloud container startup.
 - **Related documentation:** [README.md](../README.md) · [Providers](PROVIDERS.md) · [Scheduled Workflows](SCHEDULER.md) · [Troubleshooting](TROUBLESHOOTING.md)

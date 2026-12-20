@@ -242,6 +242,28 @@ else
     test_fail "Fingerprint normalization failed: fp1='$fp1' fp2='$fp2' fp3='$fp3'"
 fi
 
+test_case "fingerprint escapes % before | so x|y and x%7Cy never collide"
+fp_pipe="$(octo_loop_reg_fingerprint "a.sh" "x|y" "1")"
+fp_pct="$(octo_loop_reg_fingerprint "a.sh" "x%7Cy" "1")"
+s_esc="$TEST_TMP_DIR/escape-pipe.state"
+octo_loop_reg_init "$s_esc"
+rec_e1="$(octo_loop_reg_record "$s_esc" 1 "a.sh" "x|y" "1")"
+ev_e1="$(octo_loop_reg_evaluate "$s_esc")"
+rec_e2="$(octo_loop_reg_record "$s_esc" 2 "a.sh" "x%7Cy" "1")"
+ev_e2="$(octo_loop_reg_evaluate "$s_esc")"
+rec_e3="$(octo_loop_reg_record "$s_esc" 3 "a.sh" "x|y" "1")"
+ev_e3="$(octo_loop_reg_evaluate "$s_esc")"
+if [[ "$fp_pipe" == "a.sh|x%7Cy|1" ]] &&
+   [[ "$fp_pct" == "a.sh|x%257Cy|1" ]] &&
+   [[ "$fp_pipe" != "$fp_pct" ]] &&
+   [[ "$rec_e1" == *"pattern=none"* && "$ev_e1" == *"decision=continue"* ]] &&
+   [[ "$rec_e2" == *"pattern=none"* && "$ev_e2" == *"decision=continue"* ]] &&
+   [[ "$rec_e3" == *"pattern=none"* && "$ev_e3" == *"decision=continue"* ]]; then
+    test_pass
+else
+    test_fail "Fingerprint escaping collision check failed: fp_pipe='$fp_pipe' fp_pct='$fp_pct' ev_e2='$ev_e2' ev_e3='$ev_e3'"
+fi
+
 test_case "sliding window retains only last WINDOW_SIZE entries"
 win_state="$TEST_TMP_DIR/window.state"
 win_conf="$TEST_TMP_DIR/window.conf"
@@ -567,6 +589,71 @@ else
     test_fail "ANSI normalization or JSON encoding failed.\nplain_fp='$plain_fp'\nansi_fp='$ansi_fp'\nraw_json='$raw_json'\njson_out='$json_out'"
 fi
 
+test_case "OSC title sequences and UTF-8 C1 (U+009B) controls normalize cleanly to plain ERR"
+plain_err_fp="$(octo_loop_reg_fingerprint "a.sh" "ERR" "1")"
+osc_bel_fp="$(octo_loop_reg_fingerprint "a.sh" $'\033]0;title\007ERR' "1")"
+osc_st_fp="$(octo_loop_reg_fingerprint "a.sh" $'\033]0;title\033\\ERR' "1")"
+c1_bare_fp="$(octo_loop_reg_fingerprint "a.sh" $'\302\233ERR' "1")"
+c1_csi_fp="$(octo_loop_reg_fingerprint "a.sh" $'\302\23331mERR\302\2330m' "1")"
+all_fields_fp="$(octo_loop_reg_fingerprint $'\033]0;win\007\302\233a.sh' $'\033]0;title\007\302\233ERR' $'\033]0;m\033\\\302\2331')"
+s_osc="$TEST_TMP_DIR/osc-c1.state"
+octo_loop_reg_init "$s_osc"
+octo_loop_reg_record "$s_osc" 1 "a.sh" "ERR" "1" >/dev/null
+rec_osc="$(octo_loop_reg_record "$s_osc" 2 $'\033]0;win\007a.sh' $'\033]0;title\007\302\233ERR' $'\302\2331')"
+if [[ "$plain_err_fp" == "a.sh|ERR|1" ]] &&
+   [[ "$osc_bel_fp" == "$plain_err_fp" ]] &&
+   [[ "$osc_st_fp" == "$plain_err_fp" ]] &&
+   [[ "$c1_bare_fp" == "$plain_err_fp" ]] &&
+   [[ "$c1_csi_fp" == "$plain_err_fp" ]] &&
+   [[ "$all_fields_fp" == "$plain_err_fp" ]] &&
+   [[ "$rec_osc" == *"pattern=repeated_single_state"* ]]; then
+    test_pass
+else
+    test_fail "OSC/C1 normalization failed: plain='$plain_err_fp' osc_bel='$osc_bel_fp' osc_st='$osc_st_fp' c1_bare='$c1_bare_fp' c1_csi='$c1_csi_fp' all='$all_fields_fp' rec='$rec_osc'"
+fi
+
+test_case "invalid UTF-8 bytes in error_sig emit strictly valid UTF-8 JSON (python3 & jq)"
+s_bad_utf8="$TEST_TMP_DIR/invalid-utf8.state"
+octo_loop_reg_init "$s_bad_utf8"
+bad_sig=$'\377\376ERR'
+valid_utf8_sig="$(printf 'caf\303\251 \342\206\222 ok')"
+octo_loop_reg_record "$s_bad_utf8" 1 "a.sh" "$bad_sig" "1" >/dev/null
+octo_loop_reg_record "$s_bad_utf8" 2 "b.sh" "$valid_utf8_sig" "2" >/dev/null
+bad_json_out="$(octo_loop_reg_evaluate "$s_bad_utf8" --json)"
+esc_bad="$(_octo_loop_reg_json_escape $'\377\376')"
+esc_c1="$(_octo_loop_reg_json_escape $'\302\233')"
+
+utf8_ok=true
+[[ "$esc_bad" == '"\u00ff\u00fe"' ]] || utf8_ok=false
+[[ "$esc_c1" == '"\u009b"' ]] || utf8_ok=false
+
+if command -v python3 >/dev/null 2>&1; then
+    printf '%s\n' "$bad_json_out" | python3 -m json.tool >/dev/null 2>&1 || utf8_ok=false
+    printf '%s\n' "$bad_json_out" | python3 -c '
+import json, sys
+data = json.loads(sys.stdin.read())
+assert data["decision"] == "continue", data
+assert len(data["recent_window"]) == 2, data
+assert data["recent_window"][0] == "1:a.sh|\u00ff\u00feERR|1", repr(data["recent_window"][0])
+assert data["recent_window"][1] == "2:b.sh|caf\u00e9 \u2192 ok|2", repr(data["recent_window"][1])
+' || utf8_ok=false
+fi
+
+if command -v jq >/dev/null 2>&1; then
+    printf '%s\n' "$bad_json_out" | jq -e '
+        .decision == "continue" and
+        (.recent_window | length == 2) and
+        (.recent_window[0] | contains("ERR")) and
+        (.recent_window[1] == "2:b.sh|café → ok|2")
+    ' >/dev/null 2>&1 || utf8_ok=false
+fi
+
+if [[ "$utf8_ok" == "true" ]]; then
+    test_pass
+else
+    test_fail "Invalid UTF-8 JSON encoding failed.\nesc_bad='$esc_bad'\nesc_c1='$esc_c1'\nbad_json_out='$bad_json_out'"
+fi
+
 # -----------------------------------------------------------------------------
 # 9. Skill wiring, runtime plugin paths, & line budget checks
 # -----------------------------------------------------------------------------
@@ -582,13 +669,21 @@ for tree in skills .claude/skills; do
         grep -Fq "$expected_root_ref" "$sfile" || skill_ok=false
         grep -Fq "$expected_conf_ref" "$sfile" || skill_ok=false
         grep -q 'loop-config.conf' "$sfile" || skill_ok=false
+        grep -Fq 'octo_loop_reg_evaluate' "$sfile" || skill_ok=false
         # Ensure no bare backticked relative path remains
         if grep -Eq '`scripts/lib/loop-regulation\.sh`|`config/loop-config\.conf\.example`' "$sfile"; then
+            skill_ok=false
+        fi
+        # Ensure no contradictory immediate-STOP-at->20% phrasing remains
+        if grep -Fq 'If score > 20%: STOP' "$sfile"; then
             skill_ok=false
         fi
     done
     dev_lines="$(wc -l < "$PROJECT_ROOT/$tree/flow-develop/SKILL.md" | tr -d ' ')"
     [[ "$dev_lines" -le 500 ]] || skill_ok=false
+done
+for skill in skill-iterative-loop flow-develop skill-debug; do
+    cmp -s "$PROJECT_ROOT/skills/$skill/SKILL.md" "$PROJECT_ROOT/.claude/skills/$skill/SKILL.md" || skill_ok=false
 done
 
 if [[ "$skill_ok" == "true" ]]; then

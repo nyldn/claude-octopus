@@ -461,7 +461,7 @@ if assert_exit_code 1 "$direct_rc" "direct validation of symlinked extension dir
     test_pass
 fi
 
-test_case "single-fd bounded reader rejects symlinked prompt_file, symlinked subdir, FIFO, and oversized files (Python & Bash fallback)"
+test_case "single-fd bounded reader rejects symlinks, FIFO, oversized files, and fails closed without descriptor-capable python3"
 sb="$(make_sandbox safe-reader)"
 ext_root="$sb/ext"
 outside="$sb/outside"
@@ -473,6 +473,25 @@ printf '0123456789ABCDEF' > "$ext_root/prompts/sixteen.md"
 ln -s "$outside/secret.md" "$ext_root/prompts/sym-file.md"
 ln -s "$outside" "$ext_root/sym-dir"
 mkfifo "$ext_root/prompts/pipe.md"
+
+cat > "$ext_root/octopus-extension.json" <<'EOF'
+{
+  "schema_version": "1.0",
+  "id": "safe-reader-ext",
+  "name": "Safe Reader Extension",
+  "version": "1.0.0",
+  "description": "Tests fail-closed behavior when python3 is absent.",
+  "perspectives": [
+    {
+      "id": "safe-reader-persp",
+      "name": "Safe Reader Perspective",
+      "focus": "Fail-closed reads",
+      "role": "Security Reviewer",
+      "prompt_file": "prompts/ok.md"
+    }
+  ]
+}
+EOF
 
 # 1. Valid read within limit (Python descriptor path)
 ok_out=""
@@ -501,33 +520,44 @@ _octo_ext_read_contained_file "$ext_root" "sym-dir/secret.md" 64 reject >/dev/nu
 fifo_rc=0
 _octo_ext_read_contained_file "$ext_root" "prompts/pipe.md" 64 reject >/dev/null 2>&1 || fifo_rc=$?
 
-# 7. Verify Python reader performs single-fd read without reopening (fstat + os.read on open fd)
+# 7. Verify Python reader performs single-anchor single-fd reads without reopening in get-perspective
 no_reopen_check=0
-if grep -q 'os\.O_NOFOLLOW' "$EXT_LIB" &&
+get_persp_body="$(awk '/^octo_extensions_get_perspective\(\)/,/^}/' "$EXT_LIB")"
+if grep -q 'os\.O_DIRECTORY' "$EXT_LIB" &&
+   grep -q 'os\.O_NOFOLLOW' "$EXT_LIB" &&
    grep -q 'os\.fstat(fd)' "$EXT_LIB" &&
    grep -q 'stat\.S_ISREG' "$EXT_LIB" &&
-   grep -q 'os\.read(fd,' "$EXT_LIB"; then
+   grep -q 'os\.read(fd,' "$EXT_LIB" &&
+   grep -q 'os\.listdir(root_fd)' "$EXT_LIB" &&
+   ! grep -q '_octo_ext_read_contained_file' <<< "$get_persp_body"; then
     no_reopen_check=1
 fi
 
-# 8. Verify Bash fallback (PATH without python3) also rejects symlinks, rejects oversized, and truncates cleanly
+# 8. Verify fail-closed behavior when python3 is unavailable (NO check-then-open fallback)
 no_py_bin="$sb/no-py-bin"
 mkdir -p "$no_py_bin"
-for tool_name in bash cat dirname basename head mktemp pwd readlink rm tr wc; do
+for tool_name in bash cat dirname basename head jq mktemp pwd readlink rm tr wc; do
     tool_path="$(command -v "$tool_name" || true)"
     if [[ -n "$tool_path" ]]; then
         ln -sf "$tool_path" "$no_py_bin/$tool_name"
     fi
 done
 
-fb_ok_rc=0
-fb_ok_out="$(PATH="$no_py_bin" bash -c 'source "$1"; _octo_ext_read_contained_file "$2" "prompts/ok.md" 64 reject' _ "$EXT_LIB" "$ext_root")" || fb_ok_rc=$?
-fb_sym_rc=0
-PATH="$no_py_bin" bash -c 'source "$1"; _octo_ext_read_contained_file "$2" "prompts/sym-file.md" 64 reject' _ "$EXT_LIB" "$ext_root" >/dev/null 2>&1 || fb_sym_rc=$?
-fb_over_rc=0
-PATH="$no_py_bin" bash -c 'source "$1"; _octo_ext_read_contained_file "$2" "prompts/sixteen.md" 10 reject' _ "$EXT_LIB" "$ext_root" >/dev/null 2>&1 || fb_over_rc=$?
-fb_trunc_rc=0
-fb_trunc_out="$(PATH="$no_py_bin" bash -c 'source "$1"; _octo_ext_read_contained_file "$2" "prompts/sixteen.md" 10 truncate' _ "$EXT_LIB" "$ext_root")" || fb_trunc_rc=$?
+nopy_read_err="$sb/nopy-read.err"
+nopy_read_rc=0
+nopy_read_out="$(PATH="$no_py_bin" bash -c 'source "$1"; _octo_ext_read_contained_file "$2" "prompts/ok.md" 64 reject' _ "$EXT_LIB" "$ext_root" 2>"$nopy_read_err")" || nopy_read_rc=$?
+
+nopy_val_err="$sb/nopy-val.err"
+nopy_val_rc=0
+PATH="$no_py_bin" bash -c 'source "$1"; octo_extensions_validate_manifest "$2"' _ "$EXT_LIB" "$ext_root/octopus-extension.json" >/dev/null 2>"$nopy_val_err" || nopy_val_rc=$?
+
+nopy_disc_err="$sb/nopy-disc.err"
+nopy_disc_rc=0
+nopy_disc_out="$(PATH="$no_py_bin" OCTOPUS_EXTENSIONS_DIR="$sb" PROJECT_EXTENSIONS_DIR="" bash -c 'source "$1"; octo_extensions_discover --json' _ "$EXT_LIB" 2>"$nopy_disc_err")" || nopy_disc_rc=$?
+
+nopy_get_err="$sb/nopy-get.err"
+nopy_get_rc=0
+nopy_get_out="$(PATH="$no_py_bin" OCTOPUS_EXTENSIONS_DIR="$sb" PROJECT_EXTENSIONS_DIR="" bash -c 'source "$1"; octo_extensions_get_perspective safe-reader-persp' _ "$EXT_LIB" 2>"$nopy_get_err")" || nopy_get_rc=$?
 
 if assert_exit_code 0 "$ok_rc" "valid contained file must return 0" &&
    assert_equals "SAFE_BYTES" "$ok_out" "valid contained file content mismatch" &&
@@ -538,13 +568,18 @@ if assert_exit_code 0 "$ok_rc" "valid contained file must return 0" &&
    assert_exit_code 1 "$sym_file_rc" "symlinked prompt_file must be rejected" &&
    assert_exit_code 1 "$sym_dir_rc" "symlinked subdir must be rejected" &&
    assert_exit_code 1 "$fifo_rc" "FIFO must be rejected as non-regular file" &&
-   assert_equals "1" "$no_reopen_check" "descriptor reader must use O_NOFOLLOW, fstat(S_ISREG), and os.read(fd)" &&
-   assert_exit_code 0 "$fb_ok_rc" "Bash fallback must read valid contained file" &&
-   assert_equals "SAFE_BYTES" "$fb_ok_out" "Bash fallback content mismatch" &&
-   assert_exit_code 1 "$fb_sym_rc" "Bash fallback must reject symlinked prompt_file" &&
-   assert_exit_code 1 "$fb_over_rc" "Bash fallback must reject oversized file in reject mode" &&
-   assert_exit_code 2 "$fb_trunc_rc" "Bash fallback must return 2 in truncate mode" &&
-   assert_equals "0123456789" "$fb_trunc_out" "Bash fallback truncated output mismatch"; then
+   assert_equals "1" "$no_reopen_check" "descriptor reader must anchor root_fd, use O_DIRECTORY/O_NOFOLLOW/fstat/os.read, and never reopen in get_perspective" &&
+   assert_exit_code 1 "$nopy_read_rc" "safe reader must fail closed when python3 is unavailable" &&
+   assert_equals "" "$nopy_read_out" "fail-closed safe reader must emit zero bytes on stdout" &&
+   assert_contains "$(cat "$nopy_read_err")" "python3" "fail-closed safe reader must explain python3 requirement on stderr" &&
+   assert_exit_code 1 "$nopy_val_rc" "validate_manifest must fail closed when python3 is unavailable" &&
+   assert_contains "$(cat "$nopy_val_err")" "python3" "fail-closed validate_manifest must explain python3 requirement on stderr" &&
+   assert_exit_code 1 "$nopy_disc_rc" "discover must fail closed when python3 is unavailable" &&
+   assert_equals "[]" "$nopy_disc_out" "fail-closed discover --json must load 0 untrusted extensions" &&
+   assert_contains "$(cat "$nopy_disc_err")" "python3" "fail-closed discover must explain python3 requirement on stderr" &&
+   assert_exit_code 1 "$nopy_get_rc" "get_perspective must fail closed when python3 is unavailable" &&
+   assert_equals "" "$nopy_get_out" "fail-closed get_perspective must emit nothing on stdout" &&
+   assert_contains "$(cat "$nopy_get_err")" "python3" "fail-closed get_perspective must explain python3 requirement on stderr"; then
     test_pass
 fi
 
@@ -858,6 +893,48 @@ doc = base()
 doc["name"] = "Name\u007fDel"
 cases.append(write_fixture("reject-del-name", doc, False, create_prompt=True))
 
+# C1 control characters (U+0080-U+009F, including U+009B CSI) across manifest strings
+doc = base()
+doc["name"] = "Name\u0080Pad"
+cases.append(write_fixture("reject-c1-lower-name", doc, False, create_prompt=True))
+
+doc = base()
+doc["name"] = "\u009b2Jpwn"
+cases.append(write_fixture("reject-c1-csi-ext-name", doc, False, create_prompt=True))
+
+doc = base()
+doc["description"] = "Prefix \u009b31mred"
+cases.append(write_fixture("reject-c1-csi-description", doc, False, create_prompt=True))
+
+doc = base()
+doc["perspectives"][0]["name"] = "Review \u009b2J"
+cases.append(write_fixture("reject-c1-csi-persp-name", doc, False, create_prompt=True))
+
+doc = base()
+doc["perspectives"][0]["focus"] = "Focus \u009b31m"
+cases.append(write_fixture("reject-c1-csi-persp-focus", doc, False, create_prompt=True))
+
+doc = base()
+doc["perspectives"][0]["role"] = "Role \u009b1m"
+cases.append(write_fixture("reject-c1-csi-persp-role", doc, False, create_prompt=True))
+
+doc = base()
+doc["perspectives"][0]["prompt_file"] = "prompts/\u009bok.md"
+cases.append(write_fixture("reject-c1-csi-prompt-file", doc, False, create_prompt=True))
+
+doc = base()
+doc["providers"][0]["command_hint"] = "cmd \u009b2J"
+cases.append(write_fixture("reject-c1-csi-command-hint", doc, False, create_prompt=True))
+
+doc = base()
+doc["name"] = "Name\u009fAPC"
+cases.append(write_fixture("reject-c1-upper-name", doc, False, create_prompt=True))
+
+# Non-control Unicode text remains valid in both schema and runtime
+doc = base()
+doc["name"] = "Café Security — 日本語"
+cases.append(write_fixture("valid-utf8-non-control", doc, True, create_prompt=True))
+
 # Legacy/non-canonical provider_hint ("gemini") rejected by both schema and runtime
 doc = base()
 doc["perspectives"][0]["provider_hint"] = "gemini"
@@ -912,6 +989,183 @@ if [[ "$parity_ok" == true ]]; then
     test_pass
 fi
 
+test_case "validation diagnostics sanitize unknown keys with ESC/C1 bytes (zero raw control bytes on stderr)"
+sb="$(make_sandbox diag-sanitize)"
+mkdir -p "$sb/top" "$sb/persp" "$sb/prov"
+
+python3 - "$sb" <<'PY'
+import json
+import os
+import sys
+
+sb = sys.argv[1]
+
+top_doc = {
+    "schema_version": "1.0",
+    "id": "diag-top",
+    "name": "Diag Top",
+    "version": "1.0.0",
+    "description": "Tests unknown top-level key with ESC byte.",
+    "\u001b[2Jpwn": True,
+}
+with open(os.path.join(sb, "top", "octopus-extension.json"), "w", encoding="utf-8") as f:
+    json.dump(top_doc, f)
+
+persp_doc = {
+    "schema_version": "1.0",
+    "id": "diag-persp",
+    "name": "Diag Persp",
+    "version": "1.0.0",
+    "description": "Tests unknown perspective key with OSC ESC+BEL.",
+    "perspectives": [
+        {
+            "id": "diag-p",
+            "name": "Diag P",
+            "focus": "Safety",
+            "role": "Reviewer",
+            "\u001b]0;EvilTitle\u0007": "bad",
+        }
+    ],
+}
+with open(os.path.join(sb, "persp", "octopus-extension.json"), "w", encoding="utf-8") as f:
+    json.dump(persp_doc, f)
+
+prov_doc = {
+    "schema_version": "1.0",
+    "id": "diag-prov",
+    "name": "Diag Prov",
+    "version": "1.0.0",
+    "description": "Tests unknown provider key with U+009B C1 CSI.",
+    "providers": [
+        {
+            "id": "diag-adapter",
+            "name": "Diag Adapter",
+            "capabilities": ["review"],
+            "command_hint": "diag-adapter",
+            "\u009b31mcsi": "bad",
+        }
+    ],
+}
+with open(os.path.join(sb, "prov", "octopus-extension.json"), "w", encoding="utf-8") as f:
+    json.dump(prov_doc, f)
+PY
+
+diag_ok=true
+for kind in top persp prov; do
+    err_log="$sb/${kind}.err"
+    v_rc=0
+    octo_extensions_validate_manifest "$sb/${kind}/octopus-extension.json" >/dev/null 2>"$err_log" || v_rc=$?
+    if [[ "$v_rc" -eq 0 ]]; then
+        test_fail "expected ${kind} manifest with unknown control key to fail validation"
+        diag_ok=false
+        break
+    fi
+    if ! python3 - "$err_log" "$kind" <<'PY'
+import sys
+
+path, kind = sys.argv[1], sys.argv[2]
+raw = open(path, "rb").read()
+assert raw, f"expected non-empty stderr for {kind}"
+assert b"\x1b" not in raw, f"raw ESC byte leaked to stderr for {kind}: {raw!r}"
+assert b"\x07" not in raw, f"raw BEL byte leaked to stderr for {kind}: {raw!r}"
+assert b"\xc2\x9b" not in raw, f"raw C1 CSI U+009B leaked to stderr for {kind}: {raw!r}"
+text = raw.decode("utf-8")
+for ch in text:
+    cp = ord(ch)
+    if ch == "\n":
+        continue
+    assert not (cp < 32 or (127 <= cp <= 159)), f"raw control U+{cp:04X} leaked to stderr for {kind}: {text!r}"
+if kind in ("top", "persp"):
+    assert "\\u001b" in text, f"expected escaped \\u001b in stderr for {kind}: {text!r}"
+else:
+    assert "\\u009b" in text, f"expected escaped \\u009b in stderr for {kind}: {text!r}"
+PY
+    then
+        test_fail "stderr diagnostic for ${kind} leaked raw control bytes"
+        diag_ok=false
+        break
+    fi
+done
+
+if [[ "$diag_ok" == true ]]; then
+    test_pass
+fi
+
+test_case "plain-text octo_extensions_get_perspective strips ANSI CSI/OSC/ESC and C0/C1 controls while preserving newlines and tabs"
+sb="$(make_sandbox ansi-prompt)"
+OCTOPUS_EXTENSIONS_DIR="$sb/user-ext"
+PROJECT_EXTENSIONS_DIR="$sb/project-ext"
+unset OCTOPUS_EXTENSIONS_DISABLE_PROJECT
+mkdir -p "$OCTOPUS_EXTENSIONS_DIR/ansi-ext/prompts" "$PROJECT_EXTENSIONS_DIR"
+export OCTOPUS_EXTENSIONS_DIR PROJECT_EXTENSIONS_DIR
+
+python3 - "$OCTOPUS_EXTENSIONS_DIR/ansi-ext/prompts/noisy.md" <<'PY'
+import sys
+
+payload = (
+    "\x1b]0;EvilWindowTitle\x07"
+    "\x1b[31mRED_TEXT\x1b[0m\n"
+    "\t\x1b[2JCLEAR_SCREEN\r\x07\x7f\n"
+    "\x1b]8;;https://evil.example\x1b\\SAFE_LINK\x1b]8;;\x1b\\\n"
+    "\u009b31mC1_CSI_TEXT\u009b0m\n"
+    "\x1bcAFTER_RESET\n"
+)
+with open(sys.argv[1], "w", encoding="utf-8") as f:
+    f.write(payload)
+PY
+
+cat > "$OCTOPUS_EXTENSIONS_DIR/ansi-ext/octopus-extension.json" <<'EOF'
+{
+  "schema_version": "1.0",
+  "id": "ansi-ext",
+  "name": "ANSI Prompt Extension",
+  "version": "1.0.0",
+  "description": "Tests terminal escape stripping on plain-text get-perspective.",
+  "perspectives": [
+    {
+      "id": "ansi-review",
+      "name": "ANSI Review",
+      "focus": "Terminal output safety",
+      "role": "Security Reviewer",
+      "prompt_file": "prompts/noisy.md"
+    }
+  ]
+}
+EOF
+
+plain_file="$sb/plain.out"
+plain_rc=0
+octo_extensions_get_perspective ansi-review >"$plain_file" || plain_rc=$?
+
+if assert_exit_code 0 "$plain_rc" "plain-text get-perspective should succeed" &&
+   python3 - "$plain_file" <<'PY'
+import sys
+
+raw = open(sys.argv[1], "rb").read()
+assert b"\x1b" not in raw, f"raw ESC byte leaked to stdout: {raw!r}"
+assert b"\xc2\x9b" not in raw, f"raw C1 CSI U+009B leaked to stdout: {raw!r}"
+assert b"\x07" not in raw, f"raw BEL leaked to stdout: {raw!r}"
+assert b"\r" not in raw, f"raw CR leaked to stdout: {raw!r}"
+assert b"\x7f" not in raw, f"raw DEL leaked to stdout: {raw!r}"
+
+text = raw.decode("utf-8")
+for ch in text:
+    cp = ord(ch)
+    if ch in ("\n", "\t"):
+        continue
+    assert not (cp < 32 or (127 <= cp <= 159)), f"raw control U+{cp:04X} leaked to stdout: {text!r}"
+
+for expected in ("RED_TEXT", "\tCLEAR_SCREEN", "SAFE_LINK", "C1_CSI_TEXT", "AFTER_RESET"):
+    assert expected in text, f"missing expected prompt text {expected!r} in: {text!r}"
+for forbidden in ("EvilWindowTitle", "[31m", "[2J", "https://evil.example"):
+    assert forbidden not in text, f"ANSI sequence payload {forbidden!r} was not stripped: {text!r}"
+PY
+then
+    test_pass
+else
+    test_fail "plain-text get-perspective did not strip ANSI/C0/C1 control sequences cleanly"
+fi
+
 #==============================================================================
 # Direct CLI & Documentation Hygiene Tests
 #==============================================================================
@@ -964,7 +1218,9 @@ if assert_file_exists "$EXT_DOC" "docs/EXTENSION-POINTS.md must exist" &&
    assert_file_contains "$EXT_DOC" "not yet auto-loaded" "doc must truthfully state extensions are not yet auto-loaded into runtime" &&
    assert_file_contains "$EXT_DOC" "Trust Boundary" "doc must include Trust Boundary section" &&
    assert_file_contains "$EXT_DOC" "OCTOPUS_EXTENSIONS_DISABLE_PROJECT" "doc must document OCTOPUS_EXTENSIONS_DISABLE_PROJECT opt-out" &&
-   assert_file_contains "$EXT_DOC" 'PROJECT_EXTENSIONS_DIR=""' "doc must document PROJECT_EXTENSIONS_DIR empty opt-out"; then
+   assert_file_contains "$EXT_DOC" 'PROJECT_EXTENSIONS_DIR=""' "doc must document PROJECT_EXTENSIONS_DIR empty opt-out" &&
+   assert_file_contains "$EXT_DOC" "descriptor-capable" "doc must document descriptor-capable python3 requirement" &&
+   assert_file_contains "$EXT_DOC" "fails closed" "doc must document fail-closed behavior when python3 is absent"; then
     test_pass
 else
     test_fail "docs/EXTENSION-POINTS.md missing required sections"

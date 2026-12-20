@@ -432,7 +432,7 @@ function addSpend(byProvider, agent, cost, tokens, calls = 1) {
  * @typedef {{ agent: string | null, state: string | null, timestamp: string | null, seq: number, total_tokens: number | null, cost_usd: number | null }} UsageRecord
  * @typedef {{
  *   lineCount: number,
- *   totals: { cost: number, calls: number, tokens: number, byProvider: Map<string, ProviderSpend> },
+ *   totals: { cost: number, hasNumericCost: boolean, calls: number, tokens: number, byProvider: Map<string, ProviderSpend> },
  *   pending: Map<string, UsageRecord>,
  *   terminalIds: Set<string>,
  *   providerLast: Map<string, UsageRecord>,
@@ -443,7 +443,7 @@ function addSpend(byProvider, agent, cost, tokens, calls = 1) {
 function createUsageAccumulator() {
     return {
         lineCount: 0,
-        totals: { cost: 0, calls: 0, tokens: 0, byProvider: new Map() },
+        totals: { cost: 0, hasNumericCost: false, calls: 0, tokens: 0, byProvider: new Map() },
         pending: new Map(),
         terminalIds: new Set(),
         providerLast: new Map(),
@@ -467,7 +467,13 @@ function cloneUsageAccumulator(acc) {
     for (const [id, rec] of acc.providerLast) providerLast.set(id, { ...rec });
     return {
         lineCount: acc.lineCount,
-        totals: { cost: acc.totals.cost, calls: acc.totals.calls, tokens: acc.totals.tokens, byProvider },
+        totals: {
+            cost: acc.totals.cost,
+            hasNumericCost: acc.totals.hasNumericCost,
+            calls: acc.totals.calls,
+            tokens: acc.totals.tokens,
+            byProvider,
+        },
         pending,
         terminalIds: new Set(acc.terminalIds),
         providerLast,
@@ -503,7 +509,10 @@ function recordProviderLast(acc, record) {
  * @param {UsageRecord} record
  */
 function commitUsageRecord(acc, record) {
-    acc.totals.cost += record.cost_usd ?? 0;
+    if (record.cost_usd !== null) {
+        acc.totals.cost += record.cost_usd;
+        acc.totals.hasNumericCost = true;
+    }
     acc.totals.calls = saturate(acc.totals.calls + 1);
     acc.totals.tokens = saturate(acc.totals.tokens + count(record.total_tokens));
     addSpend(acc.totals.byProvider, record.agent, record.cost_usd, record.total_tokens);
@@ -622,16 +631,20 @@ function materializeUsageAccumulator(acc) {
     const byProvider = new Map();
     for (const [id, row] of acc.totals.byProvider) byProvider.set(id, { ...row });
     let cost = acc.totals.cost;
+    let hasNumericCost = acc.totals.hasNumericCost;
     let calls = acc.totals.calls;
     let tokens = acc.totals.tokens;
     for (const record of acc.pending.values()) {
-        cost += record.cost_usd ?? 0;
+        if (record.cost_usd !== null) {
+            cost += record.cost_usd;
+            hasNumericCost = true;
+        }
         calls = saturate(calls + 1);
         tokens = saturate(tokens + count(record.total_tokens));
         addSpend(byProvider, record.agent, record.cost_usd, record.total_tokens);
     }
     return {
-        totals: { cost, calls, tokens, byProvider },
+        totals: { cost, hasNumericCost, calls, tokens, byProvider },
         records: [...acc.providerLast.values()],
     };
 }
@@ -720,13 +733,18 @@ function loadUsageCheckpoint(dir, logPath, fd, fdStat) {
     }
 
     const totalCost = nonNegative(raw.totals.cost);
+    const hasNumericCost = typeof raw.totals.hasNumericCost === 'boolean' ? raw.totals.hasNumericCost : null;
     const totalCalls = Number.isSafeInteger(raw.totals.calls) && raw.totals.calls >= 0 ? raw.totals.calls : null;
     const totalTokens = Number.isSafeInteger(raw.totals.tokens) && raw.totals.tokens >= 0 ? raw.totals.tokens : null;
-    if (totalCost === null || totalCalls === null || totalTokens === null) return null;
+    if (totalCost === null || hasNumericCost === null || (!hasNumericCost && totalCost > 0)
+        || totalCalls === null || totalTokens === null) {
+        return null;
+    }
 
     const acc = createUsageAccumulator();
     acc.lineCount = raw.lineCount;
     acc.totals.cost = totalCost;
+    acc.totals.hasNumericCost = hasNumericCost;
     acc.totals.calls = totalCalls;
     acc.totals.tokens = totalTokens;
 
@@ -813,6 +831,7 @@ function writeUsageCheckpoint(dir, logPath, fdStat, committedOffset, prefixHash,
         prefixHash,
         totals: {
             cost: acc.totals.cost,
+            hasNumericCost: acc.totals.hasNumericCost,
             calls: acc.totals.calls,
             tokens: acc.totals.tokens,
             byProvider: [...acc.totals.byProvider.entries()],
@@ -867,7 +886,7 @@ function writeUsageCheckpoint(dir, logPath, fdStat, committedOffset, prefixHash,
  * @param {string} dir
  * @returns {{
  *   ledgerCoverage: 'complete' | 'absent' | 'unavailable',
- *   candidate: { totals: { cost: number, calls: number, tokens: number, byProvider: Map<string, ProviderSpend> }, source: string, records: UsageRecord[] } | null,
+ *   candidate: { totals: { cost: number, hasNumericCost: boolean, calls: number, tokens: number, byProvider: Map<string, ProviderSpend> }, source: string, records: UsageRecord[] } | null,
  * }}
  */
 function readUsageLogIncremental(dir) {
@@ -956,14 +975,19 @@ function readUsageLogIncremental(dir) {
  * Spend sources in one state directory, most detailed first, plus ledger read coverage.
  * @param {string} dir
  * @returns {{
- *   candidates: { totals: { cost: number, calls: number, tokens: number, byProvider: Map<string, ProviderSpend> }, measuredCost: number | null, source: string, records?: Record<string, any>[] }[],
+ *   candidates: { totals: { cost: number, hasNumericCost?: boolean, calls: number, tokens: number, byProvider: Map<string, ProviderSpend> }, measuredCost: number | null, source: string, records?: Record<string, any>[] }[],
  *   ledgerCoverage: 'complete' | 'absent' | 'unavailable',
  * }}
  */
 function spendCandidates(dir) {
     const candidates = [];
     const { ledgerCoverage, candidate: logCandidate } = readUsageLogIncremental(dir);
-    if (logCandidate) candidates.push({ ...logCandidate, measuredCost: logCandidate.totals.cost });
+    if (logCandidate) {
+        candidates.push({
+            ...logCandidate,
+            measuredCost: logCandidate.totals.hasNumericCost ? logCandidate.totals.cost : null,
+        });
+    }
     const usage = parseObject(readStateFile(dir, 'usage-session.json'));
     if (usage) {
         /** @type {Map<string, ProviderSpend>} */

@@ -17,24 +17,24 @@ Every extension lives in its own directory and declares a root `octopus-extensio
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `schema_version` | string | Yes | Must equal `"1.0"` |
-| `id` | string | Yes | Kebab-case identifier matching `^[a-z0-9][a-z0-9-]{1,62}$` (no newlines or ASCII control characters) |
-| `name` | string | Yes | 1–100 characters; no ASCII control characters (`\u0000-\u001f`, `\u007f`) |
+| `id` | string | Yes | Kebab-case identifier matching `^[a-z0-9][a-z0-9-]{1,62}$` (no newlines or C0/C1 control characters) |
+| `name` | string | Yes | 1–100 characters; no C0/C1 control characters (`\u0000-\u001f`, `\u007f-\u009f`) |
 | `version` | string | Yes | Strict SemVer 2.0.0 string (e.g. `1.0.0`, `1.2.0-alpha.1`; numeric prerelease identifiers must not have leading zeroes such as `1.0.0-01`, no newlines) |
-| `description` | string | Yes | 1–300 characters; no ASCII control characters (`\u0000-\u001f`, `\u007f`) |
+| `description` | string | Yes | 1–300 characters; no C0/C1 control characters (`\u0000-\u001f`, `\u007f-\u009f`) |
 | `perspectives` | array | No | List of custom review perspective definitions |
 | `providers` | array | No | List of custom provider adapter definitions |
 
-Unknown top-level or nested properties are rejected. Both the JSON Schema and runtime validator reject ASCII control characters (`[\u0000-\u001f\u007f]`), preventing ANSI escape sequences or embedded newlines from reaching terminal output.
+Unknown top-level or nested properties are rejected. Both the JSON Schema and runtime validator reject C0 and C1 control characters (`[\u0000-\u001f\u007f-\u009f]`, including `U+009B` CSI), preventing ANSI/C1 escape sequences or embedded newlines from reaching terminal output.
 
 ### Perspective Object (`perspectives[]`)
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `id` | string | Yes | Kebab-case identifier matching `^[a-z0-9][a-z0-9-]{1,62}$`; unique within the manifest |
-| `name` | string | Yes | Display name (1–100 characters; no ASCII control characters) |
-| `focus` | string | Yes | Domain review criteria and focus summary (1–300 characters; no ASCII control characters) |
-| `role` | string | Yes | Reviewer persona or role title (1–120 characters; no ASCII control characters) |
-| `prompt_file` | string | No | Relative path within the extension root (1–256 chars, no leading `/`, no trailing `/`, no `//`, no `\`, no `..` traversal, no ASCII control characters) |
+| `name` | string | Yes | Display name (1–100 characters; no C0/C1 control characters) |
+| `focus` | string | Yes | Domain review criteria and focus summary (1–300 characters; no C0/C1 control characters) |
+| `role` | string | Yes | Reviewer persona or role title (1–120 characters; no C0/C1 control characters) |
+| `prompt_file` | string | No | Relative path within the extension root (1–256 chars, no leading `/`, no trailing `/`, no `//`, no `\`, no `..` traversal, no C0/C1 control characters) |
 | `provider_hint` | string | No | One of `claude`, `codex`, `agy`, `perplexity`, or `any` (defaults to `any` when omitted; aligned with `scripts/lib/provider-registry.sh`) |
 
 ### Provider Adapter Object (`providers[]`)
@@ -42,9 +42,9 @@ Unknown top-level or nested properties are rejected. Both the JSON Schema and ru
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `id` | string | Yes | Kebab-case identifier matching `^[a-z0-9][a-z0-9-]{1,62}$`; unique within the manifest |
-| `name` | string | Yes | Display name (1–100 characters; no ASCII control characters) |
+| `name` | string | Yes | Display name (1–100 characters; no C0/C1 control characters) |
 | `capabilities` | array | Yes | Non-empty unique array of `review`, `research`, `implement`, or `debate` |
-| `command_hint` | string | Yes | Invocation hint for the adapter entry point (1–256 characters; no ASCII control characters) |
+| `command_hint` | string | Yes | Invocation hint for the adapter entry point (1–256 characters; no C0/C1 control characters) |
 
 ---
 
@@ -87,12 +87,13 @@ When working on an untrusted repository, a committed `.claude-octopus/extensions
 
 Extension loading in `scripts/lib/extensions.sh` enforces strict filesystem containment and fail-closed validation:
 
-- **Extension directory containment**: During discovery, every extension directory entry inside a discovery root (`<disc_root>/<entry>`) must be a real directory contained inside `<disc_root>`. Symlinked extension directories (`-L`) and any canonical target escaping `<disc_root>` are rejected. A symlinked project discovery root (or relative project root escaping `$PWD`) is also rejected.
-- **TOCTOU-free descriptor-based reads**: When `python3` is available, both `octopus-extension.json` (max 64 KB) and `prompt_file` (capped at 16 KB / 16,384 bytes) are opened by walking directory file descriptors with `O_RDONLY | O_DIRECTORY | O_NOFOLLOW`, opening the target with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK`, verifying `S_ISREG` via `fstat(fd)`, and reading bounded bytes from that exact open descriptor without reopening. Validated manifest snapshot bytes are consumed directly without re-reading the file from disk. When `python3` is unavailable, a Bash fallback verifies `! -L` on the root and every path segment plus `-f` and canonical containment before performing a single bounded read.
+- **Extension directory containment**: During discovery, every discovery root is anchored via `O_RDONLY | O_DIRECTORY | O_NOFOLLOW` (and relative project roots are walked segment-by-segment from `$PWD` with `O_NOFOLLOW`), entries are enumerated directly from the open root descriptor, and every extension directory (`<disc_root>/<entry>`) must open as a real directory inside `<disc_root>`. Symlinked extension directories, symlinked project discovery roots, and any target escaping `<disc_root>` or `$PWD` are rejected.
+- **Descriptor-capable `python3` requirement (fail-closed) & single-anchor snapshot**: Reading untrusted extensions requires a descriptor-capable `python3` supporting `O_DIRECTORY`, `O_NOFOLLOW`, and `dir_fd` operations. When a descriptor-capable `python3` is unavailable, `scripts/lib/extensions.sh` **fails closed** (returns nonzero with a clear diagnostic on stderr and loads 0 untrusted extensions rather than falling back to a check-then-open reader). During discovery and validation, the discovery root and extension directory file descriptors stay anchored throughout: both `octopus-extension.json` (max 64 KB) and every declared perspective's bounded `prompt_file` snapshot (capped at 16 KB / 16,384 bytes) are verified with `fstat(fd)` (`S_ISREG`) and read once inside the same anchored pass, and `octo_extensions_get_perspective` consumes that captured snapshot without a second pathname reopen.
 - **Symlink rejection**: Symlinked extension directories, symlinked `octopus-extension.json` manifests, symlinked subdirectories along `prompt_file`, symlinked `prompt_file` targets, broken symlinks, and non-regular files (FIFOs, directories, devices) are all rejected.
-- **Lexical path checks**: `prompt_file` values containing leading `/`, trailing `/`, `//`, backslashes (`\`), ASCII control characters, trailing `.`, or `..` path traversal segments (`..`, `../`, `/../`, `/..`) are rejected before any file read.
-- **Strict schema & runtime parity**: Malformed JSON, concatenated JSON streams, unsupported `schema_version`, missing `description`, non-kebab-case or newline-terminated IDs, invalid SemVer 2.0.0 versions (such as `1.0.0-01`), ASCII control characters (`\u0000-\u001f`, `\u007f`), unknown fields, and invalid `provider_hint` or `capabilities` values are rejected identically by the schema and runtime validator.
-- **Graceful degradation**: When extension directories do not exist or contain no valid extensions, discovery and perspective listing return exit code `0`, empty JSON `[]` (under `--json`), and zero stderr output.
+- **Lexical path checks**: `prompt_file` values containing leading `/`, trailing `/`, `//`, backslashes (`\`), C0/C1 control characters (`\u0000-\u001f`, `\u007f-\u009f`), trailing `.`, or `..` path traversal segments (`..`, `../`, `/../`, `/..`) are rejected before any file read.
+- **Strict schema & runtime parity**: Malformed JSON, concatenated JSON streams, unsupported `schema_version`, missing `description`, non-kebab-case or newline-terminated IDs, invalid SemVer 2.0.0 versions (such as `1.0.0-01`), C0 and C1 control characters (`\u0000-\u001f`, `\u007f-\u009f`, including `U+009B` CSI), unknown fields, and invalid `provider_hint` or `capabilities` values are rejected identically by the schema and runtime validator.
+- **Terminal-safe diagnostics & plain-text output**: Validation error messages escape C0/C1 control bytes in untrusted unknown keys and file paths before printing to stderr, and plain-text `octo_extensions_get_perspective` (non-`--json`) strips ANSI CSI/OSC/DCS/ESC sequences and C0/C1 control characters (preserving `\n` and `\t`) before printing prompt text to stdout.
+- **Graceful degradation**: When extension directories do not exist or contain no valid extensions (with descriptor-capable `python3` available), discovery and perspective listing return exit code `0`, empty JSON `[]` (under `--json`), and zero stderr output.
 
 ---
 

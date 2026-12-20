@@ -1500,3 +1500,98 @@ test('cost projection enforces unified budget ceiling precedence, strict numeric
     write(metricsFile, { totals: { estimated_cost_usd: 1e14, agent_calls: 2 } });
     assert.equal(collect(dir, home, { sessionId: 's1' }).spend.projection, undefined);
 });
+
+test('usage ledger tracks hasNumericCost across accumulator, pending records, and checkpoints (null cost suppresses $0.00 projection, explicit 0 projects $0.00)', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    const sessionFile = path.join(dir, 'session.json');
+    const log = path.join(dir, 'usage-session.json.log');
+    const cpPath = path.join(dir, 'band-usage-checkpoint.json');
+
+    write(sessionFile, {
+        current_phase: 'tangle',
+        status: 'in_progress',
+        host_session_id: 's1',
+        completed_steps: 2,
+        remaining_steps: 3,
+    });
+
+    // 1. Ledger events with only cost_usd: null -> no $0.00 projection (cold scan + warm checkpoint hit)
+    write(log, [
+        ledgerEvent('null-1', 'completed', 'codex', null, 500, '2026-12-13T10:00:00Z'),
+        ledgerEvent('null-2', 'completed', 'gemini', null, 600, '2026-12-13T10:01:00Z'),
+        '',
+    ].join('\n'));
+    const coldNull = collect(dir, home, { sessionId: 's1' });
+    assertValid(coldNull);
+    assert.equal(coldNull.spend.source, 'usage-session.json.log');
+    assert.equal(coldNull.spend.total_calls, 2);
+    assert.equal(coldNull.spend.total_cost_usd, 0);
+    assert.equal(coldNull.spend.projection ?? null, null);
+    assert.ok(!formatSummary(coldNull).includes('Est. remaining:'));
+
+    const cpNull = JSON.parse(fs.readFileSync(cpPath, 'utf8'));
+    assert.equal(cpNull.totals.hasNumericCost, false);
+
+    // Warm checkpoint hit preserves hasNumericCost: false
+    const warmNull = collect(dir, home, { sessionId: 's1' });
+    assertValid(warmNull);
+    assert.equal(warmNull.spend.projection ?? null, null);
+
+    // Legacy checkpoint missing totals.hasNumericCost triggers full rescan and rewrites flag cleanly
+    delete cpNull.totals.hasNumericCost;
+    fs.writeFileSync(cpPath, JSON.stringify(cpNull));
+    const rescannedNull = collect(dir, home, { sessionId: 's1' });
+    assertValid(rescannedNull);
+    assert.equal(rescannedNull.spend.projection ?? null, null);
+    assert.equal(JSON.parse(fs.readFileSync(cpPath, 'utf8')).totals.hasNumericCost, false);
+
+    // 2. Reserved event with numeric cost_usd -> projected while pending; completed with cost_usd: null replaces it -> suppressed
+    fs.appendFileSync(log, ledgerEvent('pend-1', 'reserved', 'codex', 2.0, 200, '2026-12-13T10:02:00Z') + '\n');
+    const pendingNumeric = collect(dir, home, { sessionId: 's1' });
+    assertValid(pendingNumeric);
+    assert.equal(pendingNumeric.spend.projection?.projected_total, 5);
+    assert.equal(JSON.parse(fs.readFileSync(cpPath, 'utf8')).totals.hasNumericCost, false);
+
+    fs.appendFileSync(log, ledgerEvent('pend-1', 'completed', 'codex', null, 250, '2026-12-13T10:03:00Z') + '\n');
+    const resolvedNull = collect(dir, home, { sessionId: 's1' });
+    assertValid(resolvedNull);
+    assert.equal(resolvedNull.spend.projection ?? null, null);
+    assert.equal(JSON.parse(fs.readFileSync(cpPath, 'utf8')).totals.hasNumericCost, false);
+
+    // 3. Appending explicit numeric cost_usd: 0 flips hasNumericCost to true and projects $0.00 (cold + warm)
+    fs.appendFileSync(log, ledgerEvent('zero-1', 'completed', 'claude', 0, 100, '2026-12-13T10:04:00Z') + '\n');
+    const appendedZero = collect(dir, home, { sessionId: 's1' });
+    assertValid(appendedZero);
+    assert.deepEqual(appendedZero.spend.projection, {
+        completed_steps: 2,
+        remaining_steps: 3,
+        avg_cost_per_step: 0,
+        projected_remaining: 0,
+        projected_total: 0,
+        budget_ceiling: null,
+        budget_warning: false,
+        budget_overage: 0,
+    });
+    assert.ok(formatSummary(appendedZero).includes('Est. remaining: $0.00'));
+    assert.equal(JSON.parse(fs.readFileSync(cpPath, 'utf8')).totals.hasNumericCost, true);
+
+    // Warm checkpoint hit preserves hasNumericCost: true and $0.00 projection
+    const warmZero = collect(dir, home, { sessionId: 's1' });
+    assertValid(warmZero);
+    assert.deepEqual(warmZero.spend.projection, appendedZero.spend.projection);
+
+    // 4. Fresh log with only a pending reserved cost_usd: 0 also projects $0.00
+    const zeroPendingDir = tmp(t);
+    write(path.join(zeroPendingDir, 'session.json'), {
+        current_phase: 'tangle',
+        status: 'in_progress',
+        host_session_id: 's1',
+        completed_steps: 2,
+        remaining_steps: 3,
+    });
+    write(path.join(zeroPendingDir, 'usage-session.json.log'), ledgerEvent('z-res', 'reserved', 'codex', 0, 50, '2026-12-13T10:05:00Z') + '\n');
+    const pendingZero = collect(zeroPendingDir, home, { sessionId: 's1' });
+    assertValid(pendingZero);
+    assert.equal(pendingZero.spend.projection?.projected_total, 0);
+});

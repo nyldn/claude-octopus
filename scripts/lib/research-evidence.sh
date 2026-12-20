@@ -904,10 +904,68 @@ research_normalize_snapshot() {
         | tr '\n\r\t' '   ' | sed 's/[[:space:]][[:space:]]*/ /g'
 }
 
+research_extract_source_ids() {
+    local line="$1" sources="$2"
+    local token num trimmed padded exact resolved=""
+    while IFS= read -r token; do
+        [[ -n "$token" ]] || continue
+        case "$token" in
+            \[source:S[0-9]*\])
+                exact="${token#\[source:}"
+                exact="${exact%\]}"
+                num="${exact#S}"
+                ;;
+            \[[Ss]ource[[:space:]]*\])
+                num="${token#\[[Ss]ource}"
+                num="${num%\]}"
+                num="${num//[[:space:]]/}"
+                exact=""
+                ;;
+            \[S[0-9]*\])
+                exact="${token#\[}"
+                exact="${exact%\]}"
+                num="${exact#S}"
+                ;;
+            *)
+                continue
+                ;;
+        esac
+        trimmed="${num#"${num%%[!0]*}"}"
+        trimmed="${trimmed:-0}"
+        printf -v padded 'S%03d' "$trimmed"
+        if [[ -n "$exact" ]]; then
+            if [[ -r "$sources" ]] && grep -Fc "\"source_id\":\"${exact}\"" "$sources" >/dev/null 2>&1; then
+                resolved="${resolved}${exact}"$'\n'
+            elif [[ -r "$sources" ]] && grep -Fc "\"source_id\":\"${padded}\"" "$sources" >/dev/null 2>&1; then
+                resolved="${resolved}${padded}"$'\n'
+            elif [[ -r "$sources" ]] && grep -Fc "\"source_id\":\"S${trimmed}\"" "$sources" >/dev/null 2>&1; then
+                resolved="${resolved}S${trimmed}"$'\n'
+            else
+                resolved="${resolved}${exact}"$'\n'
+            fi
+        else
+            if [[ -r "$sources" ]] && grep -Fc "\"source_id\":\"${padded}\"" "$sources" >/dev/null 2>&1; then
+                resolved="${resolved}${padded}"$'\n'
+            elif [[ -r "$sources" ]] && grep -Fc "\"source_id\":\"S${trimmed}\"" "$sources" >/dev/null 2>&1; then
+                resolved="${resolved}S${trimmed}"$'\n'
+            else
+                resolved="${resolved}${padded}"$'\n'
+            fi
+        fi
+    done < <(printf '%s\n' "$line" | grep -Eo '\[source:S[0-9]{1,6}\]|\[S[0-9]{1,6}\]|\[[Ss]ource[[:space:]]+[0-9]{1,6}\]' || true)
+    printf '%s' "$resolved" | sed '/^$/d' | sort -u
+}
+
+research_strip_source_citations() {
+    printf '%s\n' "$1" | sed -E \
+        's/\[source:S[0-9]{1,6}\]//g; s/\[S[0-9]{1,6}\]//g; s/\[[Ss]ource[[:space:]]+[0-9]{1,6}\]//g'
+}
+
 research_has_annotated_inference_marker() {
-    # An annotation must close outside literal source text and cannot borrow a
-    # nested label's closing bracket. Bare markers retain their existing rules.
-    local marker marker_pattern='^\[inference([^[:alpha:]]|$)'
+    # Case-insensitive [inference...] / [Inference] markers must close outside
+    # literal source text and cannot borrow a nested label's closing bracket.
+    # Bare lowercase [inference] retains its legacy inline check in the caller.
+    local marker marker_pattern='^\[[Ii][Nn][Ff][Ee][Rr][Ee][Nn][Cc][Ee]([^[:alpha:]]|$)'
     local lexical_line="$1" word_apostrophe_pattern="^(.*[[:alnum:]])'([[:alnum:]].*)$"
     # Classify in-word apostrophes in the shell's text locale before
     # byte scanning. Possessives remain text even inside a quoted literal.
@@ -965,7 +1023,7 @@ research_has_annotated_inference_marker() {
                 if (c == "[") {
                     if (depth == 0) {
                         delimiter=chars[i+10]
-                        candidate=(substr($0,i,10) == "[inference" && delimiter != "" && delimiter != "]")
+                        candidate=(tolower(substr($0,i,10)) == "[inference" && delimiter != "")
                         start=i
                     } else candidate=0
                     depth++
@@ -1023,8 +1081,8 @@ research_verify_synthesis() {
         [[ "$in_fence" == "true" ]] && continue
         [[ -n "${line//[[:space:]]/}" ]] || continue
         [[ "$line" == \#* || "$line" == '---'* ]] && continue
-        ids=$(printf '%s\n' "$line" | grep -Eo '\[source:S[0-9]{3}\]' | sed 's/\[source:\(.*\)\]/\1/' | sort -u || true)
-        plain_line=$(printf '%s\n' "$line" | sed 's/\[source:S[0-9][0-9][0-9]\]//g')
+        ids=$(research_extract_source_ids "$line" "$sources")
+        plain_line=$(research_strip_source_citations "$line")
         local_refs=""; local_files=""; unresolved_refs=false
         while IFS= read -r token; do
             [[ -n "$token" ]] || continue

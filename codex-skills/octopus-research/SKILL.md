@@ -196,8 +196,8 @@ Read the synthesis file and present the final report using the canonical 5-secti
 5. **`## Methodology`** — Providers queried, resolved intensity/breadth tier, search and synthesis approach, scope bounds, and known blind spots or limitations.
 
 **Citation & Attribution Quality Rule (MANDATORY):**
-- Every factual claim MUST either cite a numbered source from `## Sources` (`[Source N]`) OR be explicitly tagged `[Inference]` when reasoned rather than directly observed.
-- Unsupported claims without `[Source N]` or `[Inference]` fail the research quality gate and MUST be verified or re-tagged before delivery.
+- Every factual claim MUST either cite a numbered source from `## Sources` (`[Source N]`, e.g., `[Source 1]`, or equivalent ledger IDs `[S001]` / `[source:S001]`) OR be explicitly tagged `[Inference]` (case-insensitive `[inference]`) when reasoned rather than directly observed.
+- Unsupported claims without `[Source N]` / `[S001]` or `[Inference]` / `[inference]` fail the research quality gate and MUST be verified or re-tagged before delivery.
 
 **Apply `format_choice` within the canonical 5-section structure:**
 - **Detailed report**: Full 5-section synthesis with comprehensive themed subsections and all provider perspectives.

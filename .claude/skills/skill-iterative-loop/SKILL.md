@@ -444,8 +444,9 @@ Maintain a sliding window of the **last 10 iterations** (configurable via `WINDO
 - **Single-state repetition:** Latest normalized state fingerprint occurring 2+ times consecutively or 3+ times in the window → **STUCK**
 - **Multi-step cycle detection:** Oscillation cycles such as `A→B→A→B` (period-2) or `A→B→C→A→B→C` (period-3) at the tail of the window → **CYCLE DETECTED**
 
-**2-strike decision engine (`octo_loop_reg_evaluate`):**
-- **On first detection (Strike 1 -> `diagnostic_retry`):** Announce the detected pattern and WTF score breakdown. Attempt ONE diagnostic retry with an explicit change of strategy. If the next iteration evaluates cleanly (`decision=continue`), strikes reset to `0`.
+**2-strike decision engine (`octo_loop_reg_evaluate` — authoritative):**
+- Whenever sliding-window pattern detection OR cumulative WTF score > 20% (`WTF_THRESHOLD=20`) triggers, `octo_loop_reg_evaluate` is authoritative for threshold decisions:
+- **On first detection (Strike 1 -> `diagnostic_retry`):** Announce the detected pattern and WTF score breakdown. Attempt ONE diagnostic retry with an explicit change of strategy/re-diagnosis. If the next iteration evaluates cleanly (`decision=continue`), strikes reset to `0`.
 - **On second detection (Strike 2 -> `halt`):** **HALT immediately** with a structured diagnostic report (iteration, hard cap, strikes, score breakdown, detected pattern, recent window summary) and ask the user whether to switch approaches or stop. Re-evaluating without a new record is idempotent and returns the cached decision without incrementing strikes.
 
 ### WTF-Likelihood Score
@@ -460,9 +461,9 @@ Compute the cumulative WTF score via `octo_loop_reg_record` + `octo_loop_reg_eva
 | After fix 15 (`FIX_CAP_THRESHOLD=15`) | `WEIGHT_OVER_FIX_CAP` | **+1% per additional fix** |
 | All remaining issues are Low severity | `WEIGHT_ALL_LOW_SEVERITY` | **+10%** |
 
-**If WTF score exceeds 20% (`WTF_THRESHOLD=20`):** Trigger the 2-strike decision engine (Strike 1: `diagnostic_retry`; Strike 2: **STOP/HALT** immediately with score breakdown, work completed, and next-step options).
+**If cumulative WTF score exceeds 20% (`WTF_THRESHOLD=20`):** `octo_loop_reg_evaluate` applies the 2-strike decision engine (**Strike 1 -> `diagnostic_retry`** to change strategy/re-diagnose; **Strike 2 -> `halt`** with score breakdown, work completed, and next-step options). Because cumulative WTF counters persist across iterations in the state file, once a cumulative score crosses > 20% it stays elevated, so Strike 2 will halt on the next iteration unless weights or state are reset.
 
-**Hard cap (`HARD_CAP=50`):** 50 iterations (capped against the larger of `record_count` and caller-passed `iteration`) regardless of score or progress — halts immediately (`reason=hard_cap`).
+**Hard cap (`HARD_CAP=50`):** Independent ceiling of 50 iterations (capped against the larger of `record_count` and caller-passed `iteration`) always enforced immediately (`reason=hard_cap`) regardless of strikes, score, or progress.
 
 ### Configurable Weights
 
@@ -515,15 +516,19 @@ HARD_CAP = 50  # Absolute maximum regardless of user setting
 ### 2. Self-Regulation Score
 
 ```
-Track WTF score across iterations.
-If score > 20%: STOP and ask user.
+Track cumulative WTF score across iterations via octo_loop_reg_evaluate (authoritative).
+When pattern detection or cumulative WTF > 20% triggers:
+  Strike 1 -> diagnostic_retry (re-diagnose and change strategy)
+  Strike 2 -> halt and ask user (cumulative > 20% stays elevated until state/weights reset)
+Independent HARD_CAP = 50 always halts immediately.
 ```
 
 ### 3. Sliding-Window Detection
 
 ```
-Track last 10 iterations.
-If repeated pattern detected twice: STOP and ask user.
+Track last 10 iterations via octo_loop_reg_record + octo_loop_reg_evaluate.
+Strike 1 (pattern or WTF > 20%) -> diagnostic_retry (clean recovery resets strikes).
+Strike 2 -> halt and ask user.
 ```
 
 ### 4. Progress Detection

@@ -25,8 +25,9 @@ cleanup_cost_proj_suite() {
 }
 trap cleanup_cost_proj_suite EXIT
 
-# Ensure ambient budget env vars from outer shells cannot leak into unit tests
+# Ensure ambient budget/session env vars from outer shells cannot leak into unit tests
 unset OCTOPUS_BUDGET_CEILING OCTO_BUDGET_CEILING OCTOPUS_MAX_COST_USD
+export OCTOPUS_SESSION_FILE="$TEST_TMP_DIR/no-ambient-session.json"
 
 test_suite "Cost Projections from Completed Work"
 
@@ -636,11 +637,13 @@ test_case "4e0 and OCTOPUS_MAX_COST_USD=4 parity across CLI, HUD, Tier 2 statusl
 if command -v node >/dev/null 2>&1; then
     parity_home="$TEST_TMP_DIR/parity-home"
     setup_hud_home "$parity_home"
-    cat > "$parity_home/.claude-octopus/session.json" <<'EOF'
+    sid="parity-$$-$RANDOM"
+    BRIDGE_FILES+=("/tmp/octopus-ctx-${sid}.json")
+    cat > "$parity_home/.claude-octopus/session.json" <<EOF
 {
   "current_phase": "tangle",
   "status": "in_progress",
-  "host_session_id": "parity-1",
+  "host_session_id": "$sid",
   "completed_steps": 2,
   "remaining_steps": 3
 }
@@ -658,8 +661,6 @@ EOF
     printf '#!/bin/sh\necho 0\n' > "$TEST_TMP_DIR/no-node-bin/node"
     chmod +x "$TEST_TMP_DIR/no-node-bin/node"
 
-    sid="parity-$$-$RANDOM"
-    BRIDGE_FILES+=("/tmp/octopus-ctx-${sid}.json")
     hud_in=$(printf '{"session_id":"%s","model":{"id":"claude-opus-4-6","display_name":"Opus 4.6"},"context_window":{"used_percentage":20},"cost":{"total_cost_usd":2.40},"version":"2.1.79"}' "$sid")
     sl_in=$(printf '{"session_id":"%s","model":{"display_name":"Opus"},"context_window":{"used_percentage":20},"cost":{"total_cost_usd":2.40}}' "$sid")
 
@@ -670,7 +671,7 @@ EOF
     sl_4e0=$(env -i PATH="$TEST_TMP_DIR/no-node-bin:$PATH" HOME="$parity_home" OCTOPUS_BUDGET_CEILING="4e0" \
         bash "$STATUSLINE_SH" <<<"$sl_in" | strip_hud_ansi)
     bs_4e0=$(env -i PATH="$PATH" HOME="$parity_home" OCTOPUS_BUDGET_CEILING="4e0" \
-        node "$BAND_STATE_MJS" --json --state-dir "$parity_home/.claude-octopus" --session-id "parity-1")
+        node "$BAND_STATE_MJS" --json --state-dir "$parity_home/.claude-octopus" --session-id "$sid")
 
     # (b) OCTOPUS_MAX_COST_USD=4 across all 4 consumers
     cli_max=$(OCTOPUS_MAX_COST_USD="4" bash "$METRICS_SCRIPT" project --completed-steps 2 --remaining-steps 3 --spent 2.40 --json)
@@ -679,7 +680,7 @@ EOF
     sl_max=$(env -i PATH="$TEST_TMP_DIR/no-node-bin:$PATH" HOME="$parity_home" OCTOPUS_MAX_COST_USD="4" \
         bash "$STATUSLINE_SH" <<<"$sl_in" | strip_hud_ansi)
     bs_max=$(env -i PATH="$PATH" HOME="$parity_home" OCTOPUS_MAX_COST_USD="4" \
-        node "$BAND_STATE_MJS" --json --state-dir "$parity_home/.claude-octopus" --session-id "parity-1")
+        node "$BAND_STATE_MJS" --json --state-dir "$parity_home/.claude-octopus" --session-id "$sid")
 
     if jq -e '.budget_ceiling == 4 and .budget_warning == true and .budget_overage == 2' >/dev/null <<<"$cli_4e0" && \
        assert_contains "$hud_4e0" "Est. \$6.00 > \$4.00 budget" "HUD 4e0 mismatch" && \
@@ -701,11 +702,13 @@ test_case "strict numeric grammar rejects ' 5' and '0x10' across CLI, HUD, statu
 if command -v node >/dev/null 2>&1; then
     rej_home="$TEST_TMP_DIR/reject-home"
     setup_hud_home "$rej_home"
-    cat > "$rej_home/.claude-octopus/session.json" <<'EOF'
+    sid="rej-$$-$RANDOM"
+    BRIDGE_FILES+=("/tmp/octopus-ctx-${sid}.json")
+    cat > "$rej_home/.claude-octopus/session.json" <<EOF
 {
   "current_phase": "tangle",
   "status": "in_progress",
-  "host_session_id": "rej-1",
+  "host_session_id": "$sid",
   "completed_steps": 2,
   "remaining_steps": 3
 }
@@ -719,8 +722,6 @@ EOF
     printf '#!/bin/sh\necho 0\n' > "$TEST_TMP_DIR/no-node-bin/node"
     chmod +x "$TEST_TMP_DIR/no-node-bin/node"
 
-    sid="rej-$$-$RANDOM"
-    BRIDGE_FILES+=("/tmp/octopus-ctx-${sid}.json")
     hud_in=$(printf '{"session_id":"%s","model":{"id":"claude-opus-4-6","display_name":"Opus 4.6"},"context_window":{"used_percentage":20},"cost":{"total_cost_usd":2.40},"version":"2.1.79"}' "$sid")
     sl_in=$(printf '{"session_id":"%s","model":{"display_name":"Opus"},"context_window":{"used_percentage":20},"cost":{"total_cost_usd":2.40}}' "$sid")
 
@@ -740,7 +741,7 @@ EOF
     sl_ws=$(env -i PATH="$TEST_TMP_DIR/no-node-bin:$PATH" HOME="$rej_home" OCTOPUS_BUDGET_CEILING=" 5" OCTO_BUDGET_CEILING="0x10" \
         bash "$STATUSLINE_SH" <<<"$sl_in" | strip_hud_ansi)
     bs_ws=$(env -i PATH="$PATH" HOME="$rej_home" OCTOPUS_BUDGET_CEILING=" 5" OCTO_BUDGET_CEILING="0x10" \
-        node "$BAND_STATE_MJS" --json --state-dir "$rej_home/.claude-octopus" --session-id "rej-1")
+        node "$BAND_STATE_MJS" --json --state-dir "$rej_home/.claude-octopus" --session-id "$sid")
 
     if assert_failure "$rc_ws" "explicit --budget ' 5' must fail" && \
        assert_failure "$rc_hex" "explicit --budget '0x10' must fail" && \
@@ -799,6 +800,253 @@ EOF
         test_pass
     else
         test_fail "band-state gating mismatch: no_spend=$bs_no_spend foreign=$bs_foreign"
+    fi
+else
+    test_skip "Node.js not available"
+fi
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Group 9: Round 2 /refine Parity Regressions (spend source, precedence, session gating)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+test_case "--metrics-file without numeric spend emits no_spend_source (never \$0.00), while explicit 0 projects \$0.00"
+no_spend_json="$TEST_TMP_DIR/metrics-no-spend.json"
+printf '{"completed_steps":3,"remaining_steps":1}\n' > "$no_spend_json"
+out_missing=$(bash "$METRICS_SCRIPT" project --metrics-file "$no_spend_json" --json)
+plain_missing=$(bash "$METRICS_SCRIPT" project --metrics-file "$no_spend_json")
+
+null_spend_json="$TEST_TMP_DIR/metrics-null-spend.json"
+cat > "$null_spend_json" <<'EOF'
+{
+  "completed_steps": 3,
+  "remaining_steps": 1,
+  "totals": { "estimated_cost_usd": null, "cost_usd": null },
+  "spent_usd": null,
+  "cost_usd": null
+}
+EOF
+out_null=$(bash "$METRICS_SCRIPT" project --metrics-file "$null_spend_json" --json)
+
+zero_spend_json="$TEST_TMP_DIR/metrics-zero-spend.json"
+printf '{"completed_steps":3,"remaining_steps":1,"totals":{"estimated_cost_usd":0}}\n' > "$zero_spend_json"
+out_zero=$(bash "$METRICS_SCRIPT" project --metrics-file "$zero_spend_json" --json)
+
+zero_cost_usd_json="$TEST_TMP_DIR/metrics-zero-cost-usd.json"
+printf '{"completed_steps":3,"remaining_steps":1,"cost_usd":0}\n' > "$zero_cost_usd_json"
+out_zero_cost=$(bash "$METRICS_SCRIPT" project --metrics-file "$zero_cost_usd_json" --json)
+
+if jq -e '
+    .projection_available == false and
+    .reason == "no_spend_source" and
+    .completed_steps == 3 and
+    .remaining_steps == 1 and
+    .spent_usd == null and
+    .avg_cost_per_step == null and
+    .projected_remaining == null and
+    .projected_total == null and
+    .budget_warning == false and
+    .hud_text == ""
+' >/dev/null <<<"$out_missing" && \
+   assert_equals "" "$plain_missing" "plain output must not fabricate \$0.00 when spend is absent" && \
+   jq -e '.projection_available == false and .reason == "no_spend_source" and .spent_usd == null' >/dev/null <<<"$out_null" && \
+   jq -e '
+    .projection_available == true and
+    .reason == null and
+    .spent_usd == 0 and
+    .projected_remaining == 0 and
+    .projected_total == 0 and
+    .hud_text == "Spent: $0.00 | Est. remaining: $0.00"
+' >/dev/null <<<"$out_zero" && \
+   jq -e '.projection_available == true and .spent_usd == 0 and .hud_text == "Spent: $0.00 | Est. remaining: $0.00"' >/dev/null <<<"$out_zero_cost"; then
+    test_pass
+else
+    test_fail "no_spend_source / explicit 0 mismatch: missing=$out_missing null=$out_null zero=$out_zero zero_cost=$out_zero_cost"
+fi
+
+test_case "session ceiling \$4 beats metrics ceiling \$10 when projected \$6 across CLI, HUD, statusline, and band-state"
+if command -v node >/dev/null 2>&1; then
+    prec_home="$TEST_TMP_DIR/prec-home"
+    setup_hud_home "$prec_home"
+    sid="prec-$$-$RANDOM"
+    BRIDGE_FILES+=("/tmp/octopus-ctx-${sid}.json")
+    prec_session="$prec_home/.claude-octopus/session.json"
+    prec_metrics="$prec_home/.claude-octopus/metrics-session.json"
+    cat > "$prec_session" <<EOF
+{
+  "current_phase": "tangle",
+  "status": "in_progress",
+  "host_session_id": "$sid",
+  "completed_steps": 2,
+  "remaining_steps": 3,
+  "budget_ceiling": 4
+}
+EOF
+    cat > "$prec_metrics" <<'EOF'
+{
+  "completed_steps": 2,
+  "remaining_steps": 3,
+  "budget_ceiling": 10,
+  "totals": { "estimated_cost_usd": 2.40, "agent_calls": 2, "estimated_tokens": 1000 }
+}
+EOF
+    mkdir -p "$TEST_TMP_DIR/no-node-bin"
+    printf '#!/bin/sh\necho 0\n' > "$TEST_TMP_DIR/no-node-bin/node"
+    chmod +x "$TEST_TMP_DIR/no-node-bin/node"
+
+    # CLI with explicit --session-file
+    cli_explicit=$(bash "$METRICS_SCRIPT" project --metrics-file "$prec_metrics" --session-file "$prec_session" --json)
+    # CLI with default HOME/.claude-octopus/session.json (unset OCTOPUS_SESSION_FILE)
+    cli_default=$(env -i PATH="$PATH" HOME="$prec_home" bash "$METRICS_SCRIPT" project --metrics-file "$prec_metrics" --json)
+    # CLI with OCTOPUS_SESSION_FILE env default
+    cli_env=$(env -i PATH="$PATH" HOME="$TEST_TMP_DIR/other-home" OCTOPUS_SESSION_FILE="$prec_session" \
+        bash "$METRICS_SCRIPT" project --metrics-file "$prec_metrics" --json)
+
+    hud_in=$(printf '{"session_id":"%s","model":{"id":"claude-opus-4-6","display_name":"Opus 4.6"},"context_window":{"used_percentage":20},"cost":{"total_cost_usd":2.40},"version":"2.1.79"}' "$sid")
+    sl_in=$(printf '{"session_id":"%s","model":{"display_name":"Opus"},"context_window":{"used_percentage":20},"cost":{"total_cost_usd":2.40}}' "$sid")
+    hud_prec=$(env -i PATH="$TEST_TMP_DIR/stub-bin:$PATH" HOME="$prec_home" node "$HUD_MJS" <<<"$hud_in" 2>/dev/null | strip_hud_ansi)
+    sl_prec=$(env -i PATH="$TEST_TMP_DIR/no-node-bin:$PATH" HOME="$prec_home" bash "$STATUSLINE_SH" <<<"$sl_in" | strip_hud_ansi)
+    bs_prec=$(env -i PATH="$PATH" HOME="$prec_home" node "$BAND_STATE_MJS" --json --state-dir "$prec_home/.claude-octopus" --session-id "$sid")
+
+    if jq -e '.budget_ceiling == 4 and .budget_warning == true and .budget_overage == 2 and .projected_total == 6' >/dev/null <<<"$cli_explicit" && \
+       jq -e '.budget_ceiling == 4 and .budget_warning == true and .budget_overage == 2' >/dev/null <<<"$cli_default" && \
+       jq -e '.budget_ceiling == 4 and .budget_warning == true and .budget_overage == 2' >/dev/null <<<"$cli_env" && \
+       assert_contains "$hud_prec" "Est. \$6.00 > \$4.00 budget" "HUD should warn on session ceiling \$4" && \
+       assert_contains "$sl_prec" "Est. \$6.00 > \$4.00 budget" "statusline should warn on session ceiling \$4" && \
+       jq -e '.spend.projection.budget_ceiling == 4 and .spend.projection.budget_warning == true and .spend.projection.budget_overage == 2' >/dev/null <<<"$bs_prec"; then
+        test_pass
+    else
+        test_fail "session > metrics ceiling precedence failed: explicit=$cli_explicit default=$cli_default env=$cli_env hud=$hud_prec sl=$sl_prec bs=$bs_prec"
+    fi
+else
+    test_skip "Node.js not available"
+fi
+
+test_case "CLI prefers completed_steps over completed_phases (and remaining_steps/total_steps over *_phases)"
+steps_pref_json="$TEST_TMP_DIR/steps-pref.json"
+cat > "$steps_pref_json" <<'EOF'
+{
+  "completed_steps": 3,
+  "completed_phases": 1,
+  "remaining_steps": 1,
+  "remaining_phases": 3,
+  "totals": { "estimated_cost_usd": 3.00 }
+}
+EOF
+total_pref_json="$TEST_TMP_DIR/total-pref.json"
+cat > "$total_pref_json" <<'EOF'
+{
+  "completed_steps": 2,
+  "completed_phases": 5,
+  "total_steps": 5,
+  "total_phases": 9,
+  "totals": { "estimated_cost_usd": 2.40 }
+}
+EOF
+out_steps=$(bash "$METRICS_SCRIPT" project --metrics-file "$steps_pref_json" --json)
+out_total=$(bash "$METRICS_SCRIPT" project --metrics-file "$total_pref_json" --json)
+if jq -e '
+    .projection_available == true and
+    .completed_steps == 3 and
+    .remaining_steps == 1 and
+    .avg_cost_per_step == 1 and
+    .projected_remaining == 1 and
+    .projected_total == 4
+' >/dev/null <<<"$out_steps" && \
+   jq -e '
+    .projection_available == true and
+    .completed_steps == 2 and
+    .remaining_steps == 3 and
+    .projected_total == 6
+' >/dev/null <<<"$out_total"; then
+    test_pass
+else
+    test_fail "completed_steps/total_steps precedence failed: steps=$out_steps total=$out_total"
+fi
+
+test_case "HUD and Tier 2 statusline suppress projection and budget warning for failed, completed, done, expired, or foreign sessions"
+if command -v node >/dev/null 2>&1; then
+    mkdir -p "$TEST_TMP_DIR/no-node-bin"
+    printf '#!/bin/sh\necho 0\n' > "$TEST_TMP_DIR/no-node-bin/node"
+    chmod +x "$TEST_TMP_DIR/no-node-bin/node"
+
+    gate_ok="true"
+    for case_name in failed phase_failed completed_status done_phase foreign_host foreign_sid expired; do
+        g_home="$TEST_TMP_DIR/gate-${case_name}"
+        setup_hud_home "$g_home"
+        g_sid="caller-${case_name}-$$-$RANDOM"
+        BRIDGE_FILES+=("/tmp/octopus-ctx-${g_sid}.json")
+        g_session="$g_home/.claude-octopus/session.json"
+        case "$case_name" in
+            failed)
+                printf '{"current_phase":"tangle","status":"failed","host_session_id":"%s","completed_steps":2,"remaining_steps":3}\n' "$g_sid" > "$g_session"
+                ;;
+            phase_failed)
+                printf '{"current_phase":"tangle","status":"in_progress","phase_status":"failed","host_session_id":"%s","completed_steps":2,"remaining_steps":3}\n' "$g_sid" > "$g_session"
+                ;;
+            completed_status)
+                printf '{"current_phase":"tangle","status":"completed","host_session_id":"%s","completed_steps":2,"remaining_steps":3}\n' "$g_sid" > "$g_session"
+                ;;
+            done_phase)
+                printf '{"current_phase":"done","status":"in_progress","host_session_id":"%s","completed_steps":2,"remaining_steps":3}\n' "$g_sid" > "$g_session"
+                ;;
+            foreign_host)
+                printf '{"current_phase":"tangle","status":"in_progress","host_session_id":"other-session","completed_steps":2,"remaining_steps":3}\n' > "$g_session"
+                ;;
+            foreign_sid)
+                printf '{"current_phase":"tangle","status":"in_progress","session_id":"other-session","completed_steps":2,"remaining_steps":3}\n' > "$g_session"
+                ;;
+            expired)
+                printf '{"current_phase":"tangle","status":"in_progress","host_session_id":"%s","completed_steps":2,"remaining_steps":3}\n' "$g_sid" > "$g_session"
+                node -e 'const fs = require("node:fs"); const old = new Date(Date.now() - 25 * 3600 * 1000); fs.utimesSync(process.argv[1], old, old);' "$g_session"
+                ;;
+        esac
+        hud_in=$(printf '{"session_id":"%s","model":{"id":"claude-opus-4-6","display_name":"Opus 4.6"},"context_window":{"used_percentage":20},"cost":{"total_cost_usd":2.40},"version":"2.1.79"}' "$g_sid")
+        sl_in=$(printf '{"session_id":"%s","model":{"display_name":"Opus"},"context_window":{"used_percentage":20},"cost":{"total_cost_usd":2.40}}' "$g_sid")
+        hud_g=$(env -i PATH="$TEST_TMP_DIR/stub-bin:$PATH" HOME="$g_home" OCTOPUS_BUDGET_CEILING="4.00" \
+            node "$HUD_MJS" <<<"$hud_in" 2>/dev/null | strip_hud_ansi)
+        sl_g=$(env -i PATH="$TEST_TMP_DIR/no-node-bin:$PATH" HOME="$g_home" OCTOPUS_BUDGET_CEILING="4.00" \
+            bash "$STATUSLINE_SH" <<<"$sl_in" | strip_hud_ansi)
+        if grep -Fq "Est. remaining:" <<<"$hud_g" || grep -Fq "budget" <<<"$hud_g"; then
+            test_fail "HUD leaked projection/budget for ${case_name}: $hud_g"
+            gate_ok="false"
+            break
+        fi
+        if grep -Fq "Est. remaining:" <<<"$sl_g" || grep -Fq "budget" <<<"$sl_g"; then
+            test_fail "statusline leaked projection/budget for ${case_name}: $sl_g"
+            gate_ok="false"
+            break
+        fi
+    done
+    if [[ "$gate_ok" == "true" ]]; then
+        test_pass
+    fi
+else
+    test_skip "Node.js not available"
+fi
+
+test_case "HUD workflow row does not fabricate 2/4 or 0/4 when total_phases/total_steps is missing"
+if command -v node >/dev/null 2>&1; then
+    unk_home="$TEST_TMP_DIR/hud-unknown-total"
+    setup_hud_home "$unk_home"
+    sid="hud-unk-$$-$RANDOM"
+    BRIDGE_FILES+=("/tmp/octopus-ctx-${sid}.json")
+    hud_in=$(printf '{"session_id":"%s","model":{"id":"claude-opus-4-6","display_name":"Opus 4.6"},"context_window":{"used_percentage":20},"cost":{"total_cost_usd":2.40},"version":"2.1.79"}' "$sid")
+
+    # (a) completed_phases=2, no total -> must render 2/? and never 2/4 or 0/4
+    printf '{"current_phase":"tangle","status":"in_progress","host_session_id":"%s","completed_phases":2}\n' "$sid" > "$unk_home/.claude-octopus/session.json"
+    hud_two=$(env -i PATH="$TEST_TMP_DIR/stub-bin:$PATH" HOME="$unk_home" node "$HUD_MJS" <<<"$hud_in" 2>/dev/null | strip_hud_ansi)
+
+    # (b) no completed and no total -> must never render 0/4 or 2/4
+    printf '{"current_phase":"tangle","status":"in_progress","host_session_id":"%s"}\n' "$sid" > "$unk_home/.claude-octopus/session.json"
+    hud_none=$(env -i PATH="$TEST_TMP_DIR/stub-bin:$PATH" HOME="$unk_home" node "$HUD_MJS" <<<"$hud_in" 2>/dev/null | strip_hud_ansi)
+
+    if assert_contains "$hud_two" "tangle 2/?" "HUD should render 2/? when total is unset" && \
+       assert_not_contains "$hud_two" "2/4" "HUD must not fabricate 2/4" && \
+       assert_not_contains "$hud_two" "0/4" "HUD must not fabricate 0/4" && \
+       assert_contains "$hud_none" "tangle" "HUD should still display active phase" && \
+       assert_not_contains "$hud_none" "0/4" "HUD must not fabricate 0/4 when counts unset" && \
+       assert_not_contains "$hud_none" "2/4" "HUD must not fabricate 2/4"; then
+        test_pass
     fi
 else
     test_skip "Node.js not available"

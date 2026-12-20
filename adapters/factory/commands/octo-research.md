@@ -112,14 +112,14 @@ All `/octo-research` output MUST follow this canonical 5-section structure in ex
 
 ## Themes
 ### Theme 1: <Theme Title>
-<Summary of grouped findings across Key Themes, noting cross-provider consensus and explicit dissent markers where providers disagree. Cite every factual claim with `[Source N]` or `[Inference]`.>
+<Summary of grouped findings across Key Themes, noting cross-provider consensus and explicit dissent markers where providers disagree. Cite every factual claim with [Source N] (or [S001] / [source:S001]) or [Inference].>
 
 ### Theme 2: <Theme Title>
-<Additional themed findings with supporting evidence, `[Consensus]` / `[Dissent: <provider>]` markers, and numbered citations.>
+<Additional themed findings with supporting evidence, [Consensus] / [Dissent: <provider>] markers, and numbered citations.>
 
 ## Key Takeaways
-1. **<Prioritized actionable conclusion>** — tied directly to Theme 1 (`[Source 1]`, `[Inference]`).
-2. **<Prioritized actionable conclusion>** — tied directly to Theme 2 (`[Source 2]`).
+1. **<Prioritized actionable conclusion>** — tied directly to Theme 1 ([Source 1]).
+2. **<Prioritized actionable conclusion>** — tied directly to Theme 2 ([Source 2] or [Inference]).
 
 ## Sources
 1. `<URL or repository file path>` — <Publication/access context, title or section, and provider attribution (e.g., Codex, Antigravity, Claude, Perplexity)>
@@ -142,8 +142,8 @@ All `/octo-research` output MUST follow this canonical 5-section structure in ex
 
 ### Citation & Attribution Quality Rule (MANDATORY)
 
-- **Source-or-Inference Gate:** Every factual claim MUST either cite a numbered source from `## Sources` (e.g., `[Source 1]`) OR be explicitly tagged `[Inference]` when reasoned rather than directly observed.
-- **Fail-Closed Quality Gate:** Unsupported or unsourced claims without a numbered source citation (`[Source N]`) or an explicit `[Inference]` tag fail the research quality gate and MUST be verified or re-tagged before delivery.
+- **Source-or-Inference Gate:** Every factual claim MUST either cite a numbered source from `## Sources` (e.g., `[Source 1]`, or equivalent ledger IDs `[S001]` / `[source:S001]`) OR be explicitly tagged `[Inference]` (case-insensitive `[inference]`) when reasoned rather than directly observed.
+- **Fail-Closed Quality Gate:** Unsupported or unsourced claims without a numbered source citation (`[Source N]` / `[S001]`) or an explicit `[Inference]` / `[inference]` tag fail the research quality gate and MUST be verified or re-tagged before delivery.
 - **Cross-Provider Dissent:** When providers disagree, surface both positions explicitly, mark the dissent, and state which evidence is stronger rather than smoothing over the conflict.
 - **Honest Scope & Gaps:** Explicitly report known blind spots, limitations, and unverified areas in `## Methodology`.
 
