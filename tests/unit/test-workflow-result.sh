@@ -511,10 +511,12 @@ test_suite "embrace debate gate provider failure reasons"
 run_gate() (
     local scenario="$1" codex_mode="$2" claude_mode="${3:-ok}"
     local root="$TEST_TMP_DIR/$scenario"
-    mkdir -p "$root/home" "$root/results" "$root/logs" "$root/workspace"
+    mkdir -p "$root/home" "$root/results" "$root/logs" "$root/workspace" "$root/project"
     export HOME="$root/home" WORKSPACE_DIR="$root/workspace"
     export RESULTS_DIR="$root/results" LOGS_DIR="$root/logs"
     export OCTOPUS_TASK_GROUP="$scenario" FIXTURE_ROOT="$root"
+    export OCTOPUS_PROJECT_DIR="$root/project"
+    printf '%s\n' 'export function buildFixture() {}' > "$root/project/build.mjs"
 
     cat > "$root/codex" <<EOF
 #!/usr/bin/env bash
@@ -547,6 +549,7 @@ if [[ "\$prompt" == *"Synthesize this Embrace"* ]]; then
     printf '%s' "\$prompt" > "\$FIXTURE_ROOT/synthesis-prompt"
     printf '%s\n' 'Gate verdict: PROCEED_WITH_RISKS. Codex did not participate.'
 else
+    printf '%s' "\$prompt" > "\$FIXTURE_ROOT/review-prompt"
     printf '%s\n' 'Verdict: PROCEED_WITH_RISKS' 'Blocking issues: none found in the context artifact.'
 fi
 EOF
@@ -594,6 +597,19 @@ EOF
     OCTOPUS_PERSISTENCE_AVAILABLE=true CODEX_SUBAGENT_PREAMBLE="" \
         embrace_debate_gate develop-deliver 'Review delivery readiness' "$root/context.md" >"$root/gate.out" 2>&1
 )
+
+test_case "Embrace sends a project map to reviewers and honors OCTOPUS_REPO_MAP=0"
+if OCTOPUS_REPO_MAP=1 run_gate map-enabled other &&
+   grep -Fq 'buildFixture' "$TEST_TMP_DIR/map-enabled/review-prompt" &&
+   grep -Fq '<<<OCTO_REPO_MAP_UNTRUSTED_DATA>>>' "$TEST_TMP_DIR/map-enabled/review-prompt" &&
+   ! grep -Fq '<<<OCTO_REPO_MAP_UNTRUSTED_DATA>>>' "$TEST_TMP_DIR/map-enabled/synthesis-prompt" &&
+   OCTOPUS_REPO_MAP=0 run_gate map-disabled other &&
+   [[ -s "$TEST_TMP_DIR/map-disabled/review-prompt" ]] &&
+   ! grep -Fq '<<<OCTO_REPO_MAP_UNTRUSTED_DATA>>>' "$TEST_TMP_DIR/map-disabled/review-prompt"; then
+    test_pass
+else
+    test_fail "unexpected repository map in the Embrace prompts"
+fi
 
 test_case "a codex usage-limit failure is named in the gate artifact and the synthesis prompt"
 run_gate usage-limit usage-limit && rc=0 || rc=$?

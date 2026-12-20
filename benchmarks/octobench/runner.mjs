@@ -17,6 +17,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
 export const RUNNER_VERSION = '1.0.0';
@@ -332,6 +333,36 @@ function aggregateTaskRecords(corpus, taskRecords) {
     };
 }
 
+/** @param {any} task */
+function stubTaskRecord(task) {
+    const stubSingle = task.stub_signals?.single_model ?? {};
+    const stubMulti = task.stub_signals?.multi_model_consensus ?? {};
+    const single = scoreTask(task, stubSingle);
+    const multi = scoreTask(task, stubMulti);
+    const consensus = computeConsensus(
+        stubMulti.agreeing ?? 3,
+        stubMulti.total ?? 3,
+        stubMulti.confidence ?? multi.score,
+        75,
+    );
+    return {
+        id: task.id,
+        title: task.title,
+        category: task.category,
+        difficulty: task.difficulty,
+        weight: task.weight,
+        single_model: {
+            ...single,
+            confidence: round4(clamp(Number(stubSingle.confidence ?? single.score), 0, 1)),
+        },
+        multi_model_consensus: {
+            ...multi,
+            confidence: round4(clamp(Number(stubMulti.confidence ?? multi.score), 0, 1)),
+        },
+        consensus,
+    };
+}
+
 /**
  * Execute the deterministic offline stub baseline across all 24 corpus tasks.
  * @param {string} [corpusPath]
@@ -343,35 +374,7 @@ export function runStubBenchmark(corpusPath = DEFAULT_CORPUS_PATH) {
         throw new Error(`Invalid corpus: ${errors.join('; ')}`);
     }
 
-    const tasks = corpus.tasks.map((/** @type {any} */ task) => {
-        const stubSingle = task.stub_signals?.single_model ?? {};
-        const stubMulti = task.stub_signals?.multi_model_consensus ?? {};
-        const single = scoreTask(task, stubSingle);
-        const multi = scoreTask(task, stubMulti);
-        const consensus = computeConsensus(
-            stubMulti.agreeing ?? 3,
-            stubMulti.total ?? 3,
-            stubMulti.confidence ?? multi.score,
-            75,
-        );
-        return {
-            id: task.id,
-            title: task.title,
-            category: task.category,
-            difficulty: task.difficulty,
-            weight: task.weight,
-            single_model: {
-                ...single,
-                confidence: round4(clamp(Number(stubSingle.confidence ?? single.score), 0, 1)),
-            },
-            multi_model_consensus: {
-                ...multi,
-                confidence: round4(clamp(Number(stubMulti.confidence ?? multi.score), 0, 1)),
-            },
-            consensus,
-        };
-    });
-
+    const tasks = corpus.tasks.map(stubTaskRecord);
     const summary = aggregateTaskRecords(corpus, tasks);
 
     return {
@@ -577,6 +580,14 @@ export function rescoreResults(inputResults, corpusPath = DEFAULT_CORPUS_PATH) {
     const claimedLive = inputResults.provenance.live_api_calls === true
         || inputResults.provenance.claimed_live_api_calls === true
         || !isStubMode;
+
+    if (!claimedLive) {
+        for (const record of rescoredTasks) {
+            if (!isDeepStrictEqual(record, stubTaskRecord(taskById.get(record.id)))) {
+                throw new Error(`${record.id} scores do not match the deterministic stub fixture`);
+            }
+        }
+    }
 
     const provenance = claimedLive
         ? {

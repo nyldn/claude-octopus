@@ -155,6 +155,36 @@ test('map.mjs ranks focus and git-diff files first, skips ignored/binary/symlink
     assert.equal(tight.scan_truncated, false);
 });
 
+test('map.mjs excludes ignored and sensitive files even when focused', t => {
+    const repo = makeTmp(t, 'octo-map-filter-');
+    assert.equal(spawnSync('git', ['init', '-q'], {cwd: repo}).status, 0);
+    writeFile(path.join(repo, '.gitignore'), 'local-notes.md\n');
+    writeFile(path.join(repo, 'local-notes.md'), '# Private notebook\n');
+    writeFile(path.join(repo, '.local-profile.sh'), 'hiddenFunction() { :; }\n');
+    writeFile(path.join(repo, 'credentials-backup', 'notes.md'), '# Credential notes\n');
+    writeFile(path.join(repo, 'app.mjs'), 'export function visibleFunction() {}\n');
+
+    const mapped = generateRepoMap({
+        root: repo,
+        focus: ['local-notes.md', '.local-profile.sh', 'credentials-backup/notes.md'],
+        budget: 400,
+    });
+    assert.deepEqual(mapped.entries.map(entry => entry.path), ['app.mjs']);
+    assert.match(mapped.text, /visibleFunction/);
+});
+
+test('map.mjs includes the UTF-8 envelope in the output budget', t => {
+    const repo = makeTmp(t, 'octo-map-utf8-');
+    for (let i = 0; i < 6; i++) {
+        writeFile(path.join(repo, 'notes' + i + '.md'), '# ' + '가나다라마바사'.repeat(8) + '\n');
+    }
+    const mapped = generateRepoMap({root: repo, budget: 64});
+    assert.ok(Buffer.byteLength(mapped.text + '\n', 'utf8') <= 256);
+    assert.equal(mapped.estimated_tokens, Math.ceil(Buffer.byteLength(mapped.text, 'utf8') / 4));
+    assert.equal(mapped.truncated, true);
+    assert.ok(mapped.text.endsWith('\n' + REPO_MAP_END));
+});
+
 test('map.mjs resists ReDoS on pathological Markdown and Rust lines and skips >1000-char lines', () => {
     const mdAttack = `# a${' '.repeat(20000)}x\n# Safe Heading ## \n## Sub Heading   ###\n`;
     const t0 = performance.now();
@@ -396,6 +426,11 @@ test('OctoBench --rescore enforces strict schema/hash/task completeness, detects
     badConsensus.tasks[0].consensus.agreeing = 5;
     badConsensus.tasks[0].consensus.total = 3;
     assert.throws(() => rescoreResults(badConsensus), /agreeing must be an integer in 0\.\.total/);
+
+    const changedStub = structuredClone(stubData);
+    changedStub.tasks[0].single_model.criteria.c1 = 0;
+    assert.notEqual(changedStub.tasks[0].single_model.criteria.c1, stubData.tasks[0].single_model.criteria.c1);
+    assert.throws(() => rescoreResults(changedStub), /deterministic stub fixture/);
 
     // 2. Drift detection across confirmed_count, single_model_score, multi_model_score, delta, and category metrics/membership.
     for (const field of ['confirmed_count', 'single_model_score', 'multi_model_score', 'delta']) {

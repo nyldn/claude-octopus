@@ -24,6 +24,7 @@ const MAX_LINE_LEN = 1000;
 const MAX_SCAN_FILES = 4000;
 const MAX_SCAN_ENTRIES = 50000;
 const MAX_SCAN_MS = 5000;
+const SENSITIVE_NAME = /^(?:id_.+|.*(?:credentials|secret).*|.*\.(?:key|pem|p12|pfx|kdbx)|.*\.tfstate.*)$/i;
 
 const SKIP_DIRS = new Set([
     '.git',
@@ -96,8 +97,8 @@ Options:
  * @returns {string}
  */
 export function sanitizeUntrustedText(raw, maxLen = MAX_SYMBOL_LEN) {
-    // Strip zero-width and soft-hyphen characters first so split delimiters cannot bypass checks.
-    let text = String(raw ?? '').replace(/[\u00ad\u200b-\u200f\u2060\ufeff]+/g, '');
+    // Normalize compatibility characters and strip invisible formatting before checking delimiters.
+    let text = String(raw ?? '').normalize('NFKC').replace(/\p{Cf}+/gu, '');
     // Loop until fixed point so nested delimiter tricks cannot re-form tokens.
     let prev = '';
     while (text !== prev) {
@@ -311,11 +312,7 @@ function getGitDiffFiles(root) {
         ['ls-files', '--others', '--exclude-standard', '-z'],
     ];
     for (const gitArgs of commands) {
-        const res = spawnSync('git', ['-C', root, ...gitArgs], {
-            encoding: 'utf8',
-            shell: false,
-            timeout: 5000,
-        });
+        const res = runMapGit(root, gitArgs);
         if (res.status !== 0 || !res.stdout) continue;
         for (const rawEntry of res.stdout.split('\0')) {
             if (!rawEntry) continue;
@@ -324,6 +321,33 @@ function getGitDiffFiles(root) {
         }
     }
     return files;
+}
+
+/** @param {string} root @param {string[]} args */
+function runMapGit(root, args) {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
+    return spawnSync('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-C', root, ...args], {
+        env: {...env, LC_ALL: 'C'},
+        encoding: 'utf8',
+        shell: false,
+        timeout: 5000,
+        maxBuffer: 8 * 1024 * 1024,
+    });
+}
+
+/** @param {string} root */
+function getGitFiles(root) {
+    const res = runMapGit(root, ['ls-files', '--cached', '--others', '--exclude-standard', '-z']);
+    const error = /** @type {NodeJS.ErrnoException | undefined} */ (res.error);
+    if (error?.code === 'ENOENT' || (res.status === 128 && res.stderr?.includes('not a git repository'))) {
+        return null;
+    }
+    return new Set(res.status === 0 ? res.stdout.split('\0').filter(Boolean) : []);
+}
+
+/** @param {string} name */
+function skipPathName(name) {
+    return SKIP_DIRS.has(name) || SENSITIVE_NAME.test(name) || (name.startsWith('.') && name !== '.github');
 }
 
 /**
@@ -394,11 +418,7 @@ function resolveSafePriorityFile(canonicalRoot, relPath) {
     let cur = canonicalRoot;
     for (let i = 0; i < parts.length; i += 1) {
         const part = parts[i];
-        if (!part || part === '.' || part === '..') return null;
-        if (i < parts.length - 1) {
-            if (SKIP_DIRS.has(part)) return null;
-            if (part.startsWith('.') && part !== '.github') return null;
-        }
+        if (!part || skipPathName(part)) return null;
         cur = path.join(cur, part);
         let st;
         try {
@@ -422,11 +442,12 @@ function resolveSafePriorityFile(canonicalRoot, relPath) {
  *   maxEntries: number,
  *   maxMs: number,
  *   priorityPaths?: string[],
+ *   gitFiles?: Set<string> | null,
  * }} limits
  * @returns {{ files: { path: string, language: string, mtimeMs: number, symbols: { line: number, kind: string, name: string }[] }[], scanTruncated: boolean }}
  */
 function scanRepository(canonicalRoot, limits) {
-    const { maxFiles, maxEntries, maxMs, priorityPaths = [] } = limits;
+    const { maxFiles, maxEntries, maxMs, priorityPaths = [], gitFiles = null } = limits;
     /** @type {{ path: string, language: string, mtimeMs: number, symbols: { line: number, kind: string, name: string }[] }[]} */
     const results = [];
     /** @type {Set<string>} */
@@ -438,7 +459,10 @@ function scanRepository(canonicalRoot, limits) {
     // Reserve priority slots for explicit --focus / --diff files first so huge
     // repositories hitting walk bounds never drop requested target files, while
     // still charging every priority check against maxEntries and maxMs bounds.
-    for (const rel of priorityPaths) {
+    const paths = gitFiles
+        ? new Set([...priorityPaths.filter(rel => gitFiles.has(rel)), ...gitFiles])
+        : priorityPaths;
+    for (const rel of paths) {
         if (results.length >= maxFiles || visitedEntries >= maxEntries || Date.now() >= deadline) {
             scanTruncated = true;
             break;
@@ -451,6 +475,7 @@ function scanRepository(canonicalRoot, limits) {
         seenPaths.add(inspected.path);
         results.push(inspected);
     }
+    if (gitFiles || scanTruncated) return { files: results, scanTruncated };
 
     const stack = [canonicalRoot];
 
@@ -477,6 +502,7 @@ function scanRepository(canonicalRoot, limits) {
                 break;
             }
             visitedEntries += 1;
+            if (skipPathName(entry.name)) continue;
             const fullPath = path.join(currentDir, entry.name);
             let stat;
             try {
@@ -488,8 +514,6 @@ function scanRepository(canonicalRoot, limits) {
             if (stat.isSymbolicLink()) continue;
 
             if (stat.isDirectory()) {
-                if (SKIP_DIRS.has(entry.name)) continue;
-                if (entry.name.startsWith('.') && entry.name !== '.github') continue;
                 subdirs.push(fullPath);
                 continue;
             }
@@ -578,6 +602,7 @@ export function generateRepoMap(options = {}) {
         maxEntries,
         maxMs,
         priorityPaths: [...new Set([...focusList, ...diffSet])],
+        gitFiles: getGitFiles(canonicalRoot),
     });
 
     // Collect priority directories from focus + diff for proximity scoring.
@@ -649,14 +674,14 @@ export function generateRepoMap(options = {}) {
 
     ranked.sort((a, b) => (b.score - a.score) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 
-    const maxChars = budget * CHARS_PER_TOKEN;
+    const maxBytes = budget * CHARS_PER_TOKEN;
     const headerBase = `# Repo Map (budget: ${budget} tokens, scanned: ${scanned.length} files)`;
-    const envelopeOverhead = REPO_MAP_BEGIN.length + 1 + headerBase.length + 1 + 1 + REPO_MAP_END.length;
-    const bodyCharLimit = Math.max(0, maxChars - envelopeOverhead);
+    const prefix = REPO_MAP_BEGIN + '\n' + headerBase + '\n';
+    const bodyByteLimit = maxBytes - Buffer.byteLength(prefix + REPO_MAP_END + '\n');
 
     /** @type {string[]} */
     const bodyLines = [];
-    let bodyChars = 0;
+    let bodyBytes = 0;
     let truncated = false;
     let symbolsIncluded = 0;
     /** @type {{ path: string, language: string, score: number, reasons: string[], symbols: { line: number, kind: string, name: string }[] }[]} */
@@ -665,26 +690,26 @@ export function generateRepoMap(options = {}) {
     for (const entry of ranked) {
         const tag = entry.reasons.length ? ` [${entry.reasons.join(',')}]` : '';
         const fileLine = `${entry.path}${tag}`;
-        const fileLineCost = fileLine.length + 1;
-        if (bodyChars + fileLineCost > bodyCharLimit) {
+        const fileLineCost = Buffer.byteLength(fileLine) + 1;
+        if (bodyBytes + fileLineCost > bodyByteLimit) {
             truncated = true;
             break;
         }
 
         bodyLines.push(fileLine);
-        bodyChars += fileLineCost;
+        bodyBytes += fileLineCost;
 
         /** @type {{ line: number, kind: string, name: string }[]} */
         const packedSymbols = [];
         for (const sym of entry.symbols) {
             const symLine = `  L${sym.line}: ${sym.kind} ${sym.name}`;
-            const symCost = symLine.length + 1;
-            if (bodyChars + symCost > bodyCharLimit) {
+            const symCost = Buffer.byteLength(symLine) + 1;
+            if (bodyBytes + symCost > bodyByteLimit) {
                 truncated = true;
                 break;
             }
             bodyLines.push(symLine);
-            bodyChars += symCost;
+            bodyBytes += symCost;
             packedSymbols.push(sym);
             symbolsIncluded += 1;
         }
@@ -702,20 +727,13 @@ export function generateRepoMap(options = {}) {
         truncated = true;
     }
 
-    const bodyText = bodyLines.length > 0 ? `${bodyLines.join('\n')}\n` : '';
-    let text = `${REPO_MAP_BEGIN}\n${headerBase}\n${bodyText}${REPO_MAP_END}`;
-    // Hard safety cap: never exceed maxChars unless maxChars is smaller than the minimal delimiters.
-    if (text.length > maxChars && maxChars >= REPO_MAP_BEGIN.length + REPO_MAP_END.length + 2) {
-        const innerMax = maxChars - REPO_MAP_BEGIN.length - REPO_MAP_END.length - 2;
-        const trimmedInner = `${headerBase}\n${bodyText}`.slice(0, innerMax).replace(/\n$/, '');
-        text = `${REPO_MAP_BEGIN}\n${trimmedInner}\n${REPO_MAP_END}`;
-        truncated = true;
-    }
+    const bodyText = bodyLines.length > 0 ? bodyLines.join('\n') + '\n' : '';
+    const text = prefix + bodyText + REPO_MAP_END;
 
     return {
         root: canonicalRoot,
         budget_tokens: budget,
-        estimated_tokens: Math.ceil(text.length / CHARS_PER_TOKEN),
+        estimated_tokens: Math.ceil(Buffer.byteLength(text) / CHARS_PER_TOKEN),
         char_count: text.length,
         files_scanned: scanned.length,
         files_included: includedEntries.length,

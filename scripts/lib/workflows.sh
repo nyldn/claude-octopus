@@ -10,6 +10,10 @@ source "$_octopus_workflows_lib_dir/feature-scheduler.sh"
 # shellcheck source=scripts/lib/json-contract.sh
 source "$_octopus_workflows_lib_dir/json-contract.sh" || return 1
 source "$_octopus_workflows_lib_dir/provider-failure.sh" || return 1
+if [[ -r "$_octopus_workflows_lib_dir/repo-map.sh" ]]; then
+    # shellcheck source=scripts/lib/repo-map.sh
+    source "$_octopus_workflows_lib_dir/repo-map.sh"
+fi
 unset _octopus_workflows_lib_dir
 
 if ! type probe_result_file_status >/dev/null 2>&1; then
@@ -7011,6 +7015,15 @@ Return a concise gate review with:
 3. Non-blocking risks
 4. Concrete changes needed before the next phase
 5. Evidence from the context artifact"
+
+    if declare -F octo_repo_map_context_for_prompt >/dev/null 2>&1; then
+        local repo_root repo_map
+        repo_root="${OCTOPUS_PROJECT_DIR:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
+        repo_map=$(octo_repo_map_context_for_prompt "$repo_root" "${OCTOPUS_REPO_MAP_BUDGET:-1200}" "" 1) || repo_map=""
+        if [[ -n "$repo_map" ]]; then
+            gate_prompt+=$'\n\n'"$repo_map"
+        fi
+    fi
 
     local codex_view="" agy_view="" claude_view="" synthesis=""
     local codex_status="failed" agy_status="failed" claude_status="failed"
