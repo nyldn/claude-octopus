@@ -1001,6 +1001,31 @@ cases = [
         "Real takeaway",
     ),
     (
+        "fence_after_list_marker_indented_close",
+        "## Executive Summary\nSummary fallback\n## Themes\n- ```bash\n  echo hi\n  ```\n## Key Takeaways\nReal takeaway\n",
+        "Real takeaway",
+    ),
+    (
+        "fence_after_list_marker_unindented_close",
+        "## Executive Summary\nSummary fallback\n## Themes\n- ```bash\n  echo hi\n```\n## Key Takeaways\nReal takeaway\n",
+        "Real takeaway",
+    ),
+    (
+        "fence_after_nested_list_marker",
+        "## Executive Summary\nSummary fallback\n## Themes\n- outer\n  - ```bash\n    echo hi\n    ```\n## Key Takeaways\nReal takeaway\n",
+        "Real takeaway",
+    ),
+    (
+        "fence_after_blockquote_marker",
+        "## Executive Summary\nSummary fallback\n## Themes\n> ```bash\n> ## Key Takeaways\n> Fake inside quote fence\n> ```\n## Key Takeaways\nReal takeaway\n",
+        "Real takeaway",
+    ),
+    (
+        "unclosed_fence_inside_blockquote_ends_with_quote",
+        "## Executive Summary\nSummary fallback\n## Themes\n> ```bash\n> echo hi\n\n## Key Takeaways\nReal takeaway\n",
+        "Real takeaway",
+    ),
+    (
         "four_space_indented_tildes_not_fence",
         "## Executive Summary\nSummary fallback\n## Themes\n    ~~~\n## Key Takeaways\nReal takeaway\n",
         "Real takeaway",
