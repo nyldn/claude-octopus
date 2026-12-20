@@ -77,11 +77,13 @@ after compaction, reload the current phase resource before resuming execution.
    research cannot substitute. Wait for all dispatched agents and collect outputs.
 3. Apply the current invocation check from the dispatch resource before reading
    `skills/flow-discover/references/synthesize.md`. With `OCTOPUS_REQUIRE_ALL=true`,
-   stop if any planned seat lacks a recorded successful exit. Use only `ok`,
-   `degraded`, or `timeout` records with usable output from this invocation.
-   Check timeout artifacts directly for usable partial output. One usable result supports reduced-coverage synthesis
-   after warning the user when the strict policy permits it. With no usable
-   results, stop before synthesis. Report failed/rejected seats as gaps.
+   stop if any planned seat lacks a recorded successful exit. Use eligible
+   `ok` and `degraded` results from this invocation. Execution-contract timeouts
+   are coverage gaps even with partial output. Legacy timeout artifacts without
+   an execution-contract record can count if the runtime classifies their
+   partial output as usable. One usable result supports reduced-coverage
+   synthesis after warning the user when the strict policy permits it. With no
+   usable results, stop before synthesis. Report failed/rejected seats as gaps.
    Preserve provider/result identity and cite actual evidence.
 4. Read `skills/flow-discover/references/complete.md`. Verify a nonempty synthesis,
    present complete findings, then persist completion if enabled. Do not report

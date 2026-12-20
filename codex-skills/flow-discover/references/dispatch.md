@@ -30,7 +30,7 @@ before running this command. Pass the question and perspective through the files
 
 ```bash
 probe_rc=0
-bash "${OCTO_RESEARCH_ROOT:?}/scripts/orchestrate.sh" \
+OCTOPUS_RUN_ID="${RUN_ID:?}" bash "${OCTO_RESEARCH_ROOT:?}/scripts/orchestrate.sh" \
   --research-run "${RUN_ID:?}" probe-single "${AGENT_TYPE:?}" \
   --perspective-file "${PERSPECTIVE_FILE:?}" "${TASK_ID:?}" \
   --original-prompt-file "${ORIGINAL_PROMPT_FILE:?}" || probe_rc=$?
@@ -78,10 +78,11 @@ if [[ "${OCTOPUS_REQUIRE_ALL:-false}" == true ]]; then
 fi
 ```
 
-For session-wide diagnostics, run:
+For diagnostics scoped to this invocation, run:
 
 ```bash
-OCTOPUS_REQUIRE_ALL=false "${OCTO_ROOT:?}/scripts/orchestrate.sh" agent-summary
+OCTOPUS_RUN_ID="${RUN_ID:?}" OCTOPUS_REQUIRE_ALL=false \
+  bash "${OCTO_ROOT:?}/scripts/orchestrate.sh" agent-summary
 ```
 
 Base the synthesis decision on this invocation's recorded exits and usable outputs.
@@ -93,4 +94,8 @@ Base the synthesis decision on this invocation's recorded exits and usable outpu
   sole contribution and report the missing perspectives.
 - 2 or more usable results: Proceed and report any missing perspectives.
 
-Only cite providers with usable output (`ok`, `degraded`, or timeout with partial content). Failed provider output, context-limit errors, and empty outputs are evidence of coverage gaps only.
+Use eligible `ok` and `degraded` results. An execution-contract timeout is a
+coverage gap even with partial output. A legacy timeout artifact without an
+execution-contract record can count if the runtime classifies its partial
+output as usable. Failed provider output, context-limit errors, and empty
+outputs are evidence of coverage gaps only.

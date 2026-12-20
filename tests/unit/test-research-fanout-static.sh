@@ -12,6 +12,7 @@ test_case "Discover agrees on the single-result fallback across shipped hosts"
 if python3 - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_FALLBACK'
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -19,7 +20,16 @@ root = Path(sys.argv[1])
 plugin = Path(sys.argv[2]) / 'summary fixture'
 orchestrator = plugin / 'scripts/orchestrate.sh'
 orchestrator.parent.mkdir(parents=True)
-orchestrator.write_text('[[ "$1" == --research-run && "$3" == probe-single ]] || exit 2\nexit "$PROBE_STATUS"\n')
+orchestrator.write_text('''
+[[ "${OCTOPUS_RUN_ID:-}" == "$RUN_ID" ]] || exit 99
+if [[ "$1" == agent-summary ]]; then
+  [[ "$OCTOPUS_REQUIRE_ALL" == false ]] || exit 98
+  printf '%s' "${OCTOPUS_RUN_ID}"
+else
+  [[ "$1" == --research-run && "$2" == "$RUN_ID" && "$3" == probe-single ]] || exit 2
+  exit "$PROBE_STATUS"
+fi
+''')
 seats = Path(sys.argv[2]) / 'discover seat fixtures'
 seats.mkdir()
 
@@ -28,20 +38,34 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
     entry = (discover / 'SKILL.md').read_text(encoding='utf-8')
     resource = root / 'skills/flow-discover' if tree == '.claude/skills' else discover
     dispatch = (resource / 'references/dispatch.md').read_text(encoding='utf-8')
-    assert 'One usable result supports reduced-coverage synthesis' in entry, tree
-    assert 'Check timeout artifacts directly' in entry, tree
+    entry_text = ' '.join(entry.split())
+    assert 'One usable result supports reduced-coverage synthesis' in entry_text, tree
+    assert 'Execution-contract timeouts are coverage gaps even with partial output.' in entry_text, tree
     assert 'stop if any planned seat lacks a recorded successful exit' in entry, tree
     assert 'Two usable results are recommended' in dispatch, tree
-    assert '0 usable results: Stop' in dispatch, tree
-    assert '1 usable result: Warn the user and proceed with reduced coverage' in dispatch, tree
+    fallback = re.findall(r'^- \d[^\n]*usable results?: [^\n]*(?:\n[ \t]+[^\n]+)*',
+                          dispatch, re.MULTILINE)
+    assert [' '.join(bullet.split()) for bullet in fallback] == [
+        '- 0 usable results: Stop before synthesis and show the relevant logs.',
+        '- 1 usable result: Warn the user and proceed with reduced coverage. Identify the '
+        'sole contribution and report the missing perspectives.',
+        '- 2 or more usable results: Proceed and report any missing perspectives.',
+    ], tree
+    assert 'An execution-contract timeout is a coverage gap even with partial output.' in ' '.join(dispatch.split()), tree
     assert 'minimum 2 results required' not in dispatch.lower(), tree
     assert 'needs at least two usable' not in entry, tree
     child = dispatch.split('```bash\n', 1)[1].split('```', 1)[0]
     check = dispatch.split('Run the current invocation check before synthesis:', 1)[1]
     check = check.split('```bash\n', 1)[1].split('```', 1)[0]
-    env = dict(os.environ, OCTO_RESEARCH_ROOT=str(plugin), RUN_ID='fixture',
+    summary = dispatch.split('For diagnostics scoped to this invocation, run:', 1)[1]
+    summary = summary.split('```bash\n', 1)[1].split('```', 1)[0]
+    env = dict(os.environ, OCTO_RESEARCH_ROOT=str(plugin), OCTO_ROOT=str(plugin), RUN_ID='fixture',
                AGENT_TYPE='codex', TASK_ID='first', DISCOVER_INPUT_DIR=str(seats),
                PERSPECTIVE_FILE='/unused-perspective', ORIGINAL_PROMPT_FILE='/unused-prompt')
+    env.pop('OCTOPUS_RUN_ID', None)
+    run = subprocess.run(['bash', '-uc', summary], env=dict(env, OCTOPUS_REQUIRE_ALL='true'),
+                         capture_output=True, text=True)
+    assert (run.returncode, run.stdout) == (0, env['RUN_ID']), (tree, run)
     first, second = (seats / name for name in ('first.status', 'second.status'))
     for status in (0, 1, 124):
         run = subprocess.run(['bash', '-c', child], env=dict(env, PROBE_STATUS=str(status)),
