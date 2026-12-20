@@ -477,6 +477,37 @@ MODES
         done
     done
 
+    test_case "a global option before km status keeps workflow state intact"
+    cp "$interrupted_state" "$workflow_state/state.json"
+    if output=$(cd "$env_dir" && "${mode_env[@]}" bash "$PROJECT_ROOT/scripts/orchestrate.sh" --dir "$env_dir" km status 2>&1) &&
+        [[ "$output" == *"Auto-Detect Mode"* ]] &&
+        cmp -s "$interrupted_state" "$workflow_state/state.json"; then
+        test_pass
+    else
+        test_fail "expected read-only status with --dir before km"
+    fi
+
+    test_case "a rejected global option after km leaves workflow state intact"
+    cp "$interrupted_state" "$workflow_state/state.json"
+    if ! output=$(cd "$env_dir" && "${mode_env[@]}" bash "$PROJECT_ROOT/scripts/orchestrate.sh" km --dir "$env_dir" status 2>&1) &&
+        [[ "$output" == *"Invalid action: "*"--dir"* ]] &&
+        cmp -s "$interrupted_state" "$workflow_state/state.json"; then
+        test_pass
+    else
+        test_fail "expected a rejected option and unchanged workflow state"
+    fi
+
+    test_case "km status reports an unreadable configuration without falling back to auto"
+    local config_directory="$env_dir/config-directory"
+    mkdir -p "$config_directory"
+    if ! output=$(cd "$env_dir" && "${mode_env[@]}" "USER_CONFIG_FILE=$config_directory" bash "$PROJECT_ROOT/scripts/orchestrate.sh" km status 2>&1) &&
+        [[ "$output" == *"Could not read the knowledge work mode configuration."* && "$output" != *"Auto-Detect Mode"* ]] &&
+        cmp -s "$interrupted_state" "$workflow_state/state.json"; then
+        test_pass
+    else
+        test_fail "expected a read error and unchanged workflow state"
+    fi
+
     test_case "initializing an empty linked config leaves the backing file untouched"
     local backing_file="$env_dir/empty-config"
     rm "$config"
