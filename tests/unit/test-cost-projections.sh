@@ -1019,12 +1019,12 @@ if command -v node >/dev/null 2>&1; then
             node "$HUD_MJS" <<<"$hud_in" 2>/dev/null | strip_hud_ansi)
         sl_g=$(env -i PATH="$TEST_TMP_DIR/no-node-bin:$PATH" HOME="$g_home" OCTOPUS_BUDGET_CEILING="4.00" \
             bash "$STATUSLINE_SH" <<<"$sl_in" | strip_hud_ansi)
-        if grep -Fq "Est. remaining:" <<<"$hud_g" || grep -Fq "budget" <<<"$hud_g"; then
+        if [[ "$hud_g" == *"Est. remaining:"* || "$hud_g" == *"budget"* ]]; then
             test_fail "HUD leaked projection/budget for ${case_name}: $hud_g"
             gate_ok="false"
             break
         fi
-        if grep -Fq "Est. remaining:" <<<"$sl_g" || grep -Fq "budget" <<<"$sl_g"; then
+        if [[ "$sl_g" == *"Est. remaining:"* || "$sl_g" == *"budget"* ]]; then
             test_fail "statusline leaked projection/budget for ${case_name}: $sl_g"
             gate_ok="false"
             break
@@ -1104,12 +1104,12 @@ if command -v node >/dev/null 2>&1; then
         sl_in=$(printf '{"session_id":"%s","model":{"display_name":"Opus"},"context_window":{"used_percentage":20},"cost":{"total_cost_usd":2.40}}' "$cp_sid")
         hud_cp=$(env -i PATH="$TEST_TMP_DIR/stub-bin:$PATH" HOME="$cp_home" node "$HUD_MJS" <<<"$hud_in" 2>/dev/null | strip_hud_ansi)
         sl_cp=$(env -i PATH="$TEST_TMP_DIR/no-node-bin:$PATH" HOME="$cp_home" bash "$STATUSLINE_SH" <<<"$sl_in" | strip_hud_ansi)
-        if ! grep -Fq "grasp" <<<"$hud_cp" || ! grep -Fq "Spent: \$2.40 | Est. remaining: \$2.40" <<<"$hud_cp"; then
+        if [[ "$hud_cp" != *"grasp"* || "$hud_cp" != *'Spent: $2.40 | Est. remaining: $2.40'* ]]; then
             test_fail "HUD hid supervised checkpoint for ${cp_case}: $hud_cp"
             cp_ok="false"
             break
         fi
-        if ! grep -Fq "grasp" <<<"$sl_cp" || ! grep -Fq "Spent: \$2.40 | Est. remaining: \$2.40" <<<"$sl_cp"; then
+        if [[ "$sl_cp" != *"grasp"* || "$sl_cp" != *'Spent: $2.40 | Est. remaining: $2.40'* ]]; then
             test_fail "statusline hid supervised checkpoint for ${cp_case}: $sl_cp"
             cp_ok="false"
             break
@@ -1154,12 +1154,12 @@ if command -v node >/dev/null 2>&1; then
             sl_in=$(printf '{"session_id":"%s","model":{"display_name":"Opus"},"context_window":{"used_percentage":20},"cost":{"total_cost_usd":2.40}}' "$rej_sid")
             hud_r=$(env -i PATH="$TEST_TMP_DIR/stub-bin:$PATH" HOME="$rej_home" node "$HUD_MJS" <<<"$hud_in" 2>/dev/null | strip_hud_ansi)
             sl_r=$(env -i PATH="$TEST_TMP_DIR/no-node-bin:$PATH" HOME="$rej_home" bash "$STATUSLINE_SH" <<<"$sl_in" | strip_hud_ansi)
-            if grep -Fq "Est. remaining:" <<<"$hud_r"; then
+            if [[ "$hud_r" == *"Est. remaining:"* ]]; then
                 test_fail "HUD leaked projection for ${rej_case}: $hud_r"
                 cp_ok="false"
                 break
             fi
-            if grep -Fq "Est. remaining:" <<<"$sl_r"; then
+            if [[ "$sl_r" == *"Est. remaining:"* ]]; then
                 test_fail "statusline leaked projection for ${rej_case}: $sl_r"
                 cp_ok="false"
                 break
