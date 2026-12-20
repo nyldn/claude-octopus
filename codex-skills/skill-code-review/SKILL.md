@@ -64,6 +64,18 @@ Use quick mode when user says "check this PR", "quick review", "sanity check my 
 - TDD compliance and test-first evidence review
 - Autonomous code generation risk detection
 - Best practices enforcement
+- Optional Review Divide Mode (`--divide files|dimensions|auto`) and Sequential Chain Mode (`--chain` / `--chain-challenge`)
+
+## Review Modes (Divide & Chain)
+
+Default execution runs full-scope parallel review across the available fleet. Optional modes refine how resolved seats collaborate:
+
+- **`--divide files`**: Skips binary files and balances non-binary changed files across code-reviewing seats by byte size (largest-first greedy bin packing, excluding CVE-only seats from primary file ownership). Gracefully falls back to full-scope when `< 2` non-binary files or `< 2` code-reviewing seats are available.
+- **`--divide dimensions`**: Assigns complementary review dimensions per seat respecting specialist roles (security → `security`, architecture → `architecture,maintainability`, logic → `correctness,edge-cases`, CVE → `dependencies,cves`; fallback provider defaults and round-robin). Overridable via `OCTOPUS_REVIEW_DIMENSIONS` (e.g., `codex:security,claude:performance`).
+- **`--divide auto`**: Selects `files` for `>= 4` non-binary files with `>= 2` code-reviewing seats, `dimensions` for `< 4` non-binary files with `>= 2` seats, and `none` (full-scope) when `< 2` seats.
+- **`--chain`**: Runs all resolved seats sequentially in `--chain-order` / `OCTOPUS_REVIEW_CHAIN_ORDER` preference order (default `claude,codex,agy`, appending all remaining seats in fleet order without dropping seats), passing bounded prior findings (capped at `OCTOPUS_REVIEW_CHAIN_MAX_CHARS`, default `8000` chars) inside untrusted-data fences and recording truthful per-stage execution provenance (`consensus_basis: sequential-chain`, distinct from `parallel-independent`).
+- **`--chain-challenge`**: Adversarial sequential chain directing each stage to explicitly verify, refute, or escalate prior findings against the code rather than merely agreeing.
+- **Mutual exclusion & type safety**: `--divide` cannot be combined with `--chain` or `--chain-challenge`, and invalid profile JSON field types (such as non-boolean `chain` / `chainChallenge`) exit with status `2`.
 
 ## Persona Reference
 
