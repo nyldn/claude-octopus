@@ -1092,8 +1092,23 @@ cases = [
         "Real finding",
     ),
     (
+        "multiline_code_span_across_nested_list_blockquote_lines",
+        "## Executive Summary\nSummary fallback\n## Themes\n- - > `example\n    > text <!-- marker\n    > end`\n## Key Takeaways\nReal takeaway\n",
+        "Real takeaway",
+    ),
+    (
+        "list_item_interrupts_blockquote_code_span_scan",
+        "## Key Takeaways\n> A stray `\n> - <!-- hidden `\n>   secret -->\nReal recommendation\n",
+        "> A stray ` Real recommendation",
+    ),
+    (
         "blank_blockquote_line_stops_multiline_code_span",
-        "## Executive Summary\nSummary fallback\n## Themes\n> A stray `\n>\n> <!-- `\n> ## Key Takeaways\n> Fake inside comment\n> -->\n## Key Takeaways\nReal takeaway\n",
+        "## Executive Summary\nSummary fallback\n## Themes\n> A stray `\n>\n> note <!-- `\n## Key Takeaways\nFake inside comment\n-->\n## Key Takeaways\nReal takeaway\n",
+        "Real takeaway",
+    ),
+    (
+        "decreasing_blockquote_depth_tick_cache_linear_time",
+        "## Themes\n" + "".join(("> " * (200 - i)) + "`x\n" for i in range(200)) + "## Key Takeaways\nReal takeaway\n",
         "Real takeaway",
     ),
     (
