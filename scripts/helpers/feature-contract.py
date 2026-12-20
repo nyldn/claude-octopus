@@ -286,8 +286,8 @@ def features(root):
         os.close(fd)
 
 
-def selection(root, feature, reason, legacy=False, warnings=None):
-    spec_path = feature + '/spec.md' if feature else 'spec.md'
+def selection(root, feature, reason, legacy=False, warnings=None, explicit_spec=None):
+    spec_path = explicit_spec or (feature + '/spec.md' if feature else 'spec.md')
     result = {'schema_version': 1, 'root': root.path, 'feature': feature,
               'spec_path': spec_path, 'legacy': legacy, 'reason': reason,
               'warnings': warnings or []}
@@ -297,6 +297,13 @@ def selection(root, feature, reason, legacy=False, warnings=None):
         result['phase'] = item['phase']
     except (OSError, ValueError, KeyError, TypeError):
         result['feature_id'] = None
+    else:
+        if feature and explicit_spec is None and 'spec' in item['artifacts']:
+            registered = item['artifacts']['spec']['path']
+            relative(registered)
+            if os.path.dirname(registered) != feature or registered.casefold() == (feature + '/feature.json').casefold():
+                raise ValueError('registered Spec path is unsafe')
+            result['spec_path'] = registered
     return result
 
 
@@ -325,9 +332,7 @@ def resolve(args):
                     os.close(root.directory(relative(feature), create=True))
                 except OSError:
                     pass
-            result = selection(root, feature, 'explicit artifact path', legacy=not bool(feature))
-            result['spec_path'] = path
-            return result
+            return selection(root, feature, 'explicit artifact path', legacy=not bool(feature), explicit_spec=path)
         if args.layout == 'legacy':
             return selection(root, '', 'legacy layout configured', legacy=True)
         try:

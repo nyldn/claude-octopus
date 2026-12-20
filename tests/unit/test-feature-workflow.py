@@ -165,6 +165,35 @@ Then an artifact exists.
                 self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(preimplement().returncode, 1)
 
+    def test_feature_boundaries_use_the_registered_spec_path(self):
+        feature = 'specs/001-export'
+        custom = f'{feature}/design.md'
+        self.adapter('prepare', 'spec', 'export', custom)
+        self.adapter('save', 'spec', str(self.spec), 'claude', 'unknown', 'run-custom', custom)
+        self.assertFalse((self.root / feature / 'spec.md').exists())
+        direct = ('source "$1"; OCTOPUS_FEATURE="$2"; '
+                  'feature_workflow_begin develop feature false && feature_workflow_preimplement')
+
+        def preimplement():
+            return subprocess.run(['/bin/bash', '-c', direct, '_', str(LIB), feature],
+                                  cwd=self.root, env=self.env, capture_output=True, text=True)
+
+        for phase in ('plan', 'develop'):
+            for selector in (feature, custom, ''):
+                with self.subTest(phase=phase, selector=selector):
+                    self.assertTrue(self.adapter('boundary', phase, selector)['feature_context'])
+        result = preimplement()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        alternate = f'{feature}/another.md'
+        self.assertEqual(self.adapter('prepare', 'spec', 'export', alternate)['spec_path'], alternate)
+
+        (self.root / custom).unlink()
+        shutil.copyfile(self.spec, self.root / feature / 'spec.md')
+        result = subprocess.run(['/bin/bash', str(ADAPTER), 'boundary', 'develop', feature],
+                                cwd=self.root, env=self.env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(preimplement().returncode, 1)
+
     def test_feature_setup_does_not_use_shared_state_after_identity_failure(self):
         workspace = Path(self.env['CLAUDE_OCTOPUS_WORKSPACE'])
         shared = workspace / 'projects' / 'feature-contract'
