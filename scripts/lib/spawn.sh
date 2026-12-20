@@ -2625,7 +2625,7 @@ spawn_agent_capture_pid() {
     # Register EXIT trap AFTER forking spawn_agent so Bash 3.2 background subshells
     # cannot inherit it and delete $pid_file/$id_file when the wrapper exits.
     if [[ "${OCTOPUS_SPAWN_PID_HANDOFF_FD:-}" != "9" && "${BASH_SUBSHELL:-0}" -gt 0 ]]; then
-        printf -v _cap_trap 'rm -f %q %q %q 2>/dev/null || true' "$pid_file" "$err_file" "$id_file"
+        printf -v _cap_trap '[[ "${BASH_SUBSHELL:-0}" -eq %d ]] && rm -f %q %q %q 2>/dev/null || true' "$BASH_SUBSHELL" "$pid_file" "$err_file" "$id_file"
         # shellcheck disable=SC2064
         trap "$_cap_trap" EXIT
     fi
@@ -2669,7 +2669,7 @@ spawn_agent_capture_pid() {
         if [[ "$phase" == tangle && "$wrapper_status" -eq 1 ]] &&
            grep -Fxq 'octopus: refused before worker launch' "$pid_file"; then
             cat "$err_file" >&2 2>/dev/null || true
-            rm -f "$pid_file" "$err_file" "$id_file"
+            rm -f "$pid_file" "$err_file" "$id_file"; [[ -z "$_cap_trap" ]] || trap - EXIT
             return 75
         fi
         local _unverified_stop_rc=75 _term_rc=0 late_pid="" late_id=""
@@ -2681,7 +2681,7 @@ spawn_agent_capture_pid() {
                 review_kill_process_tree_frozen "$wrapper_pid" || _term_rc=$?
                 if [[ "$_term_rc" -ne 0 || "${OCTO_PROCESS_CLEANUP_RESULT:-}" == "survived" || "${OCTO_PROCESS_CLEANUP_RESULT:-}" == "unverified" ]]; then
                     cat "$err_file" >&2 2>/dev/null || true; log ERROR "Could not verify cleanup after the spawn deadline for $task_id" >&2
-                    rm -f "$pid_file" "$err_file" "$id_file"; return "$_unverified_stop_rc"
+                    rm -f "$pid_file" "$err_file" "$id_file"; [[ -z "$_cap_trap" ]] || trap - EXIT; return "$_unverified_stop_rc"
                 fi
             fi
         elif declare -F review_terminate_process_tree >/dev/null 2>&1; then
@@ -2689,7 +2689,7 @@ spawn_agent_capture_pid() {
             review_terminate_process_tree "$wrapper_pid" 5 || _term_rc=$?
             if [[ "$_term_rc" -ne 0 || "${OCTO_PROCESS_CLEANUP_RESULT:-}" == "survived" || "${OCTO_PROCESS_CLEANUP_RESULT:-}" == "unverified" ]]; then
                 cat "$err_file" >&2 2>/dev/null || true; log ERROR "Could not verify cleanup after failed spawn for $task_id (${OCTO_PROCESS_CLEANUP_RESULT:-unverified})" >&2
-                rm -f "$pid_file" "$err_file" "$id_file"; return "$_unverified_stop_rc"
+                rm -f "$pid_file" "$err_file" "$id_file"; [[ -z "$_cap_trap" ]] || trap - EXIT; return "$_unverified_stop_rc"
             fi
         else
             kill "$wrapper_pid" 2>/dev/null || true
@@ -2714,7 +2714,7 @@ spawn_agent_capture_pid() {
                 fi
                 if [[ "$_term_rc" -ne 0 || "${OCTO_PROCESS_CLEANUP_RESULT:-}" == "survived" || "${OCTO_PROCESS_CLEANUP_RESULT:-}" == "unverified" ]]; then
                     cat "$err_file" >&2 2>/dev/null || true; log ERROR "Could not verify cleanup of late worker $late_pid after the spawn deadline for $task_id (${OCTO_PROCESS_CLEANUP_RESULT:-unverified})" >&2
-                    rm -f "$pid_file" "$err_file" "$id_file"; return "$_unverified_stop_rc"
+                    rm -f "$pid_file" "$err_file" "$id_file"; [[ -z "$_cap_trap" ]] || trap - EXIT; return "$_unverified_stop_rc"
                 fi
             fi
         fi
@@ -2723,7 +2723,7 @@ spawn_agent_capture_pid() {
             cat "$err_file" >&2 2>/dev/null || true
             log "ERROR" "spawn_agent produced no provider PID for $task_id; refusing to track wrapper PID $wrapper_pid" >&2
             [[ -s "$pid_file" ]] && { tail -20 "$pid_file" >&2 || true; }
-            rm -f "$pid_file" "$err_file" "$id_file"; return 1
+            rm -f "$pid_file" "$err_file" "$id_file"; [[ -z "$_cap_trap" ]] || trap - EXIT; return 1
         fi
     fi
 
@@ -2737,6 +2737,6 @@ spawn_agent_capture_pid() {
     wait "$wrapper_pid" 2>/dev/null || true
     cat "$err_file" >&2 2>/dev/null || true
     if [[ -n "${OCTOPUS_CAPTURE_IDENTITY_FILE:-}" && ! -L "$OCTOPUS_CAPTURE_IDENTITY_FILE" && -s "$id_file" ]]; then cp "$id_file" "$OCTOPUS_CAPTURE_IDENTITY_FILE" 2>/dev/null || true; fi
-    rm -f "$pid_file" "$err_file" "$id_file"
+    rm -f "$pid_file" "$err_file" "$id_file"; [[ -z "$_cap_trap" ]] || trap - EXIT
     echo "$pid"
 }

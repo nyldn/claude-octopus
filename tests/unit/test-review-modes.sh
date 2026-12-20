@@ -2644,37 +2644,54 @@ test_pass
 test_case "CR6-2: spawn_agent_capture_pid rechecks deadline after polling loop exit and after wrapper exit"
 # A: Deadline expires during final polling sleep (after max_attempts loop exits)
 _cr62_poll_log="${TEST_TMP_DIR}/cr62-poll.log"
+_cr62_poll_err="${TEST_TMP_DIR}/cr62-poll.err"
+_cr62_poll_flag="${TEST_TMP_DIR}/cr62-poll-expired"
+_cr62_poll_sleep="${TEST_TMP_DIR}/cr62-poll-sleeping"
+_cr62_poll_started="${TEST_TMP_DIR}/cr62-poll-started"
+_cr62_poll_done="${TEST_TMP_DIR}/cr62-poll-done"
 : > "$_cr62_poll_log"
+: > "$_cr62_poll_err"
+rm -f "$_cr62_poll_flag" "$_cr62_poll_sleep" "$_cr62_poll_started" "$_cr62_poll_done"
 _cr62_poll_out=""
 _cr62_poll_rc=0
 _cr62_poll_out="$(
     set -euo pipefail
+    exec 2>"$_cr62_poll_err"
     eval "$(sed -n '/^_octopus_prune_task_id_reservations() {/,/^}/p' "${PROJECT_ROOT}/scripts/lib/spawn.sh")"
     eval "$(sed -n '/^_octopus_next_spawn_task_id() {/,/^}/p' "${PROJECT_ROOT}/scripts/lib/spawn.sh")"
     eval "$(sed -n '/^_octopus_spawn_job_is_running() {/,/^}/p' "${PROJECT_ROOT}/scripts/lib/spawn.sh")"
     eval "$(sed -n '/^spawn_agent_capture_pid() {/,/^}/p' "${PROJECT_ROOT}/scripts/lib/spawn.sh")"
-    log() { :; }
-    export CR62_POLL_FLAG="${TEST_TMP_DIR}/cr62-poll-expired"
-    export CR62_POLL_SLEEP="${TEST_TMP_DIR}/cr62-poll-sleeping"
-    rm -f "$CR62_POLL_FLAG" "$CR62_POLL_SLEEP"
+    log() { printf 'LOG:%s:%s\n' "${1:-}" "${2:-}" >&2; }
+    export CR62_POLL_FLAG="$_cr62_poll_flag"
+    export CR62_POLL_SLEEP="$_cr62_poll_sleep"
+    export CR62_POLL_STARTED="$_cr62_poll_started"
+    export CR62_POLL_DONE="$_cr62_poll_done"
+    CR62_REAL_SLEEP="$(type -P sleep)"
+    export CR62_REAL_SLEEP
     date() {
         if [[ -e "$CR62_POLL_FLAG" ]]; then printf "200\n"; else printf "199\n"; fi
     }
     sleep() {
         : > "$CR62_POLL_SLEEP"
-        for _w in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
-            [[ -e "$CR62_POLL_FLAG" ]] && return 0
-            command sleep 0.05
+        local _w=0
+        while [[ ! -e "$CR62_POLL_DONE" && "$_w" -lt 200 ]]; do
+            "$CR62_REAL_SLEEP" 0.05
+            _w=$((_w + 1))
         done
+        return 0
     }
     spawn_agent() {
-        for _w in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
-            [[ -e "$CR62_POLL_SLEEP" ]] && break
-            command sleep 0.02
+        unset -f sleep 2>/dev/null || true
+        : > "$CR62_POLL_STARTED"
+        local _w=0
+        while [[ ! -e "$CR62_POLL_SLEEP" && "$_w" -lt 200 ]]; do
+            "$CR62_REAL_SLEEP" 0.02
+            _w=$((_w + 1))
         done
         [[ -n "${OCTOPUS_SPAWN_IDENTITY_FILE:-}" ]] && printf 'id-818181\n' > "$OCTOPUS_SPAWN_IDENTITY_FILE"
-        printf '818181\n'
         : > "$CR62_POLL_FLAG"
+        printf '818181\n'
+        : > "$CR62_POLL_DONE"
     }
     review_kill_process_tree_frozen() {
         printf 'KILL:%s:%s\n' "$1" "${2:-}" >> "$_cr62_poll_log"
@@ -2687,9 +2704,10 @@ _cr62_poll_out="$(
     }
     export OCTOPUS_SPAWN_PID_WAIT_ATTEMPTS=1
     export WORKSPACE_DIR="$TEST_TMP_DIR"
-    spawn_agent_capture_pid codex "prompt" "cr62-poll" "logic" "review" false "cr62-poll" 200 2>/dev/null
+    spawn_agent_capture_pid codex "prompt" "cr62-poll" "logic" "review" false "cr62-poll" 200
 )" || _cr62_poll_rc=$?
-assert_equals "75" "$_cr62_poll_rc" "post-loop deadline recheck refuses late handoff and returns 75 when stop unverified"
+assert_equals "75" "$_cr62_poll_rc" "post-loop deadline recheck refuses late handoff and returns 75 when stop unverified (started=$([[ -e "$_cr62_poll_started" ]] && echo 1 || echo 0) sleep=$([[ -e "$_cr62_poll_sleep" ]] && echo 1 || echo 0) flag=$([[ -e "$_cr62_poll_flag" ]] && echo 1 || echo 0) done=$([[ -e "$_cr62_poll_done" ]] && echo 1 || echo 0) out='${_cr62_poll_out}' log='$(cat "$_cr62_poll_log" 2>/dev/null)' err='$(cat "$_cr62_poll_err" 2>/dev/null)')"
+assert_file_exists "$_cr62_poll_sleep" "post-loop deadline recheck actually entered polling sleep before loop exit"
 assert_equals "" "$_cr62_poll_out" "post-loop deadline recheck never hands off late PID on stdout"
 assert_contains "$(cat "$_cr62_poll_log")" "KILL:818181:id-818181" "post-loop deadline recheck verifies late worker stop with registered identity"
 
@@ -2706,12 +2724,14 @@ _cr62_wait_out="$(
     eval "$(sed -n '/^spawn_agent_capture_pid() {/,/^}/p' "${PROJECT_ROOT}/scripts/lib/spawn.sh")"
     log() { :; }
     export CR62_WAIT_FLAG="${TEST_TMP_DIR}/cr62-wait-expired"
-    rm -f "$CR62_WAIT_FLAG"
+    export CR62_WAIT_READY="${TEST_TMP_DIR}/cr62-wait-ready"
+    rm -f "$CR62_WAIT_FLAG" "$CR62_WAIT_READY"
     date() {
         if [[ -e "$CR62_WAIT_FLAG" ]]; then printf "200\n"; else printf "199\n"; fi
     }
     spawn_agent() {
         trap '[[ -n "${OCTOPUS_SPAWN_IDENTITY_FILE:-}" ]] && printf "id-828282\n" > "$OCTOPUS_SPAWN_IDENTITY_FILE"; printf "828282\n"; : > "$CR62_WAIT_FLAG"; exit 0' TERM
+        : > "$CR62_WAIT_READY"
         sleep 5 &
         wait $! 2>/dev/null || true
     }
@@ -2721,6 +2741,11 @@ _cr62_wait_out="$(
             OCTO_PROCESS_CLEANUP_RESULT="survived"
             return 1
         fi
+        local _w=0
+        while [[ ! -e "$CR62_WAIT_READY" && "$_w" -lt 100 ]]; do
+            sleep 0.02
+            _w=$((_w + 1))
+        done
         kill -TERM "$1" 2>/dev/null || true
         OCTO_PROCESS_CLEANUP_RESULT="terminated"
         return 0
@@ -2745,13 +2770,21 @@ _cr62_ok_out="$(
     eval "$(sed -n '/^_octopus_spawn_job_is_running() {/,/^}/p' "${PROJECT_ROOT}/scripts/lib/spawn.sh")"
     eval "$(sed -n '/^spawn_agent_capture_pid() {/,/^}/p' "${PROJECT_ROOT}/scripts/lib/spawn.sh")"
     log() { :; }
+    export CR62_OK_READY="${TEST_TMP_DIR}/cr62-ok-ready"
+    rm -f "$CR62_OK_READY"
     date() { printf "199\n"; }
     spawn_agent() {
         trap '[[ -n "${OCTOPUS_SPAWN_IDENTITY_FILE:-}" ]] && printf "id-838383\n" > "$OCTOPUS_SPAWN_IDENTITY_FILE"; printf "838383\n"; exit 0' TERM
+        : > "$CR62_OK_READY"
         sleep 5 &
         wait $! 2>/dev/null || true
     }
     review_terminate_process_tree() {
+        local _w=0
+        while [[ ! -e "$CR62_OK_READY" && "$_w" -lt 100 ]]; do
+            sleep 0.02
+            _w=$((_w + 1))
+        done
         kill -TERM "$1" 2>/dev/null || true
         OCTO_PROCESS_CLEANUP_RESULT="terminated"
         return 0
