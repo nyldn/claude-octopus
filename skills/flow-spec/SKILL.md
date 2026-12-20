@@ -168,8 +168,8 @@ fi
 FEATURE_SELECTOR="${FEATURE_DIR:-$SPEC_PATH}"
 POLICY_SNAPSHOT=$(jq -r '.policy_snapshot // empty' <<< "$FEATURE_CONTEXT")
 SPEC_RESEARCH_RUN="spec-$(python3 -c 'import uuid; print(uuid.uuid4().hex)')" || exit 1
-printf 'OCTO_ROOT=%q\nFEATURE_SELECTOR=%q\nFEATURE_RUNTIME_DIR=%q\nSPEC_RESEARCH_RUN=%q\nPOLICY_SNAPSHOT=%q\n' \
-  "$OCTO_ROOT" "$FEATURE_SELECTOR" "$FEATURE_RUNTIME_DIR" "$SPEC_RESEARCH_RUN" "$POLICY_SNAPSHOT"
+printf 'OCTO_ROOT=%q\nFEATURE_SELECTOR=%q\nSPEC_PATH=%q\nFEATURE_RUNTIME_DIR=%q\nSPEC_RESEARCH_RUN=%q\nPOLICY_SNAPSHOT=%q\n' \
+  "$OCTO_ROOT" "$FEATURE_SELECTOR" "$SPEC_PATH" "$FEATURE_RUNTIME_DIR" "$SPEC_RESEARCH_RUN" "$POLICY_SNAPSHOT"
 ```
 
 Save these Bash assignments in the current task handoff. Restore the exact
@@ -488,7 +488,7 @@ when they are available, while falling back gracefully to file-based output.
 
 **Save the NLSpec:**
 
-Restore the research run ID from Step 3, then stage the final draft in `$FEATURE_RUNTIME_DIR/spec-draft-${SPEC_RESEARCH_RUN}.md` and publish through the shared writer. Every repository artifact uses this path, including plans, tasks, research and decisions. Use the actual host provider and model when known; record unknown rather than inventing attribution.
+Restore the research run ID and Spec path from Step 3, then stage the final draft in `$FEATURE_RUNTIME_DIR/spec-draft-${SPEC_RESEARCH_RUN}.md` and publish through the shared writer. Use the actual host provider and model when known; record unknown rather than inventing attribution.
 
 ```bash
 # Write/Edit the runtime draft, never the repository artifact directly.
@@ -498,7 +498,7 @@ if [[ ! -f "$challenge_answer" || ! -r "$challenge_answer" || ! -s "$challenge_a
 fi
 if ! bash "$OCTO_ROOT/scripts/helpers/feature-workflow.sh" save spec \
   "$FEATURE_RUNTIME_DIR/spec-draft-${SPEC_RESEARCH_RUN}.md" "<actual host provider>" "<actual model or unknown>" \
-  "$SPEC_RESEARCH_RUN" "$FEATURE_SELECTOR" "$challenge_answer"; then
+  "$SPEC_RESEARCH_RUN" "${SPEC_PATH:?Restore the Spec path from Step 3}" "$challenge_answer"; then
   printf '%s\n' 'Could not publish the NLSpec. The draft remains in the runtime directory.' >&2
   exit 1
 fi

@@ -194,6 +194,43 @@ Then an artifact exists.
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(preimplement().returncode, 1)
 
+    def test_implicit_refresh_keeps_a_newer_spec_registration(self):
+        feature = 'specs/001-export'
+        old_spec = f'{feature}/design.md'
+        new_spec = f'{feature}/revised.md'
+        self.adapter('prepare', 'spec', 'export', old_spec)
+        self.adapter('save', 'spec', str(self.spec), 'claude', 'unknown', 'run-original', old_spec)
+        script = r'''
+source "$1"
+OCTOPUS_FEATURE="$4"
+feature_workflow_begin develop feature false || exit 1
+[[ "$FEATURE_SPEC_PATH" == "$4/design.md" ]] || exit 2
+bash "$2" save spec "$3" claude unknown run-revised "$4/revised.md" || exit 3
+feature_workflow_preimplement
+'''
+        result = subprocess.run(['/bin/bash', '-c', script, '_', str(LIB), str(ADAPTER), str(self.spec), feature],
+                                cwd=self.root, env=self.env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        manifest = json.loads((self.root / feature / 'feature.json').read_text())
+        self.assertEqual(manifest['artifacts']['spec']['path'], new_spec)
+
+    def test_root_boundaries_use_the_registered_spec_path(self):
+        self.adapter('prepare', 'spec', 'export', 'design.md')
+        self.adapter('save', 'spec', str(self.spec), 'claude', 'unknown', 'run-custom', 'design.md')
+        for layout in ('auto', 'legacy'):
+            self.env['OCTOPUS_FEATURE_LAYOUT'] = layout
+            for phase in ('plan', 'develop'):
+                with self.subTest(layout=layout, phase=phase):
+                    self.assertTrue(self.adapter('boundary', phase)['feature_context'])
+        (self.root / 'design.md').unlink()
+        shutil.copyfile(self.spec, self.root / 'spec.md')
+        self.env['OCTOPUS_FEATURE_LAYOUT'] = 'auto'
+        result = subprocess.run(['/bin/bash', str(ADAPTER), 'boundary', 'develop'],
+                                cwd=self.root, env=self.env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        manifest = json.loads((self.root / '.octopus-feature.json').read_text())
+        self.assertEqual(manifest['artifacts']['spec']['path'], 'design.md')
+
     def test_feature_setup_does_not_use_shared_state_after_identity_failure(self):
         workspace = Path(self.env['CLAUDE_OCTOPUS_WORKSPACE'])
         shared = workspace / 'projects' / 'feature-contract'

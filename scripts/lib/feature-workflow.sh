@@ -64,7 +64,7 @@ feature_workflow_begin() {
         export _octo_feature_previous_runtime="$bound_runtime"
     fi
     unset FEATURE_SOURCE_ROOT FEATURE_RUNTIME_DIR FEATURE_POLICY_SNAPSHOT FEATURE_SELECTION \
-        FEATURE_SELECTED FEATURE_SPEC_PATH FEATURE_ID FEATURE_ACTIVE FEATURE_AMBIGUOUS \
+        FEATURE_SELECTED FEATURE_SPEC_PATH FEATURE_SPEC_EXPLICIT FEATURE_ID FEATURE_ACTIVE FEATURE_AMBIGUOUS \
         FEATURE_TASK_CONTRACT FEATURE_TASK_HISTORY_COMPLETION FEATURE_RESUME_BASELINE
     [[ "${DRY_RUN:-false}" != true ]] || return 0
     command -v python3 >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 || return 0
@@ -177,6 +177,7 @@ feature_workflow_begin() {
     FEATURE_ACTIVE="$active"
     FEATURE_AMBIGUOUS="$ambiguous"
     FEATURE_SPEC_PATH="$spec_path"
+    FEATURE_SPEC_EXPLICIT="$(jq -r '.reason == "explicit artifact path"' <<< "$selection")"
     FEATURE_ID="$feature_id"
     FEATURE_TASK_CONTRACT=""
     export _octo_feature_previous_root="$root"
@@ -366,7 +367,7 @@ feature_workflow_bind_command() {
 }
 
 feature_workflow_with_spec_lock() (
-    export FEATURE_ACTIVE FEATURE_SOURCE_ROOT FEATURE_SELECTED FEATURE_SPEC_PATH FEATURE_RUNTIME_DIR
+    export FEATURE_ACTIVE FEATURE_SOURCE_ROOT FEATURE_SELECTED FEATURE_SPEC_PATH FEATURE_SPEC_EXPLICIT FEATURE_RUNTIME_DIR
     export FEATURE_RESUME_VERIFICATION_ACTIVE OCTOPUS_FEATURE_LAYOUT OCTOPUS_RUN_ID
     feature_contract with-lock --root "$FEATURE_SOURCE_ROOT" --feature "$FEATURE_SELECTED" -- \
         "$BASH" -c 'source "$1"; shift; "$@"' _ "${_octo_feature_lib}/feature-workflow.sh" "$@"
@@ -383,6 +384,17 @@ feature_workflow_publish_clarifications() (
     set -o pipefail
     operation="$1" challenge="$2" answers="$3"
     spec_path="${FEATURE_SPEC_PATH:-${FEATURE_SELECTED:+${FEATURE_SELECTED}/}spec.md}"
+    if [[ "${FEATURE_SPEC_EXPLICIT:-true}" == false ]]; then
+        # Another writer may have registered a new Spec while we waited for the feature lock.
+        resolve_args=(resolve --root "$FEATURE_SOURCE_ROOT")
+        if [[ -n "$FEATURE_SELECTED" ]]; then
+            resolve_args+=(--explicit "$FEATURE_SELECTED")
+        else
+            resolve_args+=(--layout legacy)
+        fi
+        spec_path="$(feature_contract "${resolve_args[@]}" |
+            jq -er --arg feature "$FEATURE_SELECTED" 'select(.feature == $feature) | .spec_path')" || return 1
+    fi
     run_id="${OCTOPUS_RUN_ID:-feature-resume}"
     temporary="$(mktemp -d "${FEATURE_RUNTIME_DIR}/spec-publication.XXXXXX")" || return 1
     trap 'rm -rf -- "$temporary"' EXIT

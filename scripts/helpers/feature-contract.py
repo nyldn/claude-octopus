@@ -286,6 +286,17 @@ def features(root):
         os.close(fd)
 
 
+def registered_spec_path(item, feature):
+    if 'spec' not in item['artifacts']:
+        return None
+    path = item['artifacts']['spec']['path']
+    relative(path)
+    manifest_path = feature + '/feature.json' if feature else '.octopus-feature.json'
+    if os.path.dirname(path) != feature or path.casefold() == manifest_path.casefold():
+        raise ValueError('registered Spec path is unsafe')
+    return path
+
+
 def selection(root, feature, reason, legacy=False, warnings=None, explicit_spec=None):
     spec_path = explicit_spec or (feature + '/spec.md' if feature else 'spec.md')
     result = {'schema_version': 1, 'root': root.path, 'feature': feature,
@@ -298,12 +309,8 @@ def selection(root, feature, reason, legacy=False, warnings=None, explicit_spec=
     except (OSError, ValueError, KeyError, TypeError):
         result['feature_id'] = None
     else:
-        if feature and explicit_spec is None and 'spec' in item['artifacts']:
-            registered = item['artifacts']['spec']['path']
-            relative(registered)
-            if os.path.dirname(registered) != feature or registered.casefold() == (feature + '/feature.json').casefold():
-                raise ValueError('registered Spec path is unsafe')
-            result['spec_path'] = registered
+        if explicit_spec is None:
+            result['spec_path'] = registered_spec_path(item, feature) or spec_path
     return result
 
 
@@ -348,6 +355,10 @@ def resolve(args):
             return selection(root, matched[0], 'current branch feature')
         if len(known) == 1 and (not args.create or os.path.isdir(os.path.join(root.path, '.specify'))):
             return selection(root, known[0], 'existing feature layout')
+        if not known:
+            _, root_manifest = manifest(root, '')
+            if 'spec' in root_manifest['artifacts']:
+                return selection(root, '', 'registered root specification', legacy=True)
         if not args.create:
             if len(known) > 1:
                 return {'schema_version': 1, 'feature': None, 'ambiguous': True,

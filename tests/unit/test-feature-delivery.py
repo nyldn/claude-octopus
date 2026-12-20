@@ -664,7 +664,8 @@ class SpecInstructionAcceptance(unittest.TestCase):
     def test_spec_publication_uses_only_current_draft_and_challenge_answer(self):
         helper = self.root / 'plugin/scripts/helpers/feature-workflow.sh'
         helper.parent.mkdir(parents=True)
-        helper.write_text('cat -- "$3" || exit; if [[ -n "$8" ]]; then cat -- "$8"; fi\n')
+        helper.write_text('[[ "$7" == specs/001-example/revised.md ]] || exit 42\n'
+                          'cat -- "$3" || exit; if [[ -n "$8" ]]; then cat -- "$8"; fi\n')
         (self.runtime / 'spec-draft.md').write_text('SHARED DRAFT\n')
         (self.runtime / 'spec-draft-earlier-spec-run.md').write_text('EARLIER DRAFT\n')
         (self.runtime / 'spec-draft-current-spec-run.md').write_text('CURRENT DRAFT\n')
@@ -675,12 +676,12 @@ class SpecInstructionAcceptance(unittest.TestCase):
             self.text = (REPO / tree / 'flow-spec/SKILL.md').read_text()
             current.unlink(missing_ok=True)
             with self.subTest(tree=tree, challenged=False):
-                ran = self.execute(self.snippet('8'), 'set -euo pipefail')
+                ran = self.execute(self.snippet('8'), 'set -euo pipefail\nSPEC_PATH=specs/001-example/revised.md')
                 self.assertEqual(ran.returncode, 0, ran.stderr)
                 self.assertEqual(ran.stdout, 'CURRENT DRAFT\n')
             current.write_text('CURRENT CHALLENGE\n')
             with self.subTest(tree=tree, challenged=True):
-                ran = self.execute(self.snippet('8'), 'set -euo pipefail')
+                ran = self.execute(self.snippet('8'), 'set -euo pipefail\nSPEC_PATH=specs/001-example/revised.md')
                 self.assertEqual(ran.returncode, 0, ran.stderr)
                 self.assertEqual(ran.stdout, 'CURRENT DRAFT\nCURRENT CHALLENGE\n')
 
