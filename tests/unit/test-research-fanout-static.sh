@@ -30,6 +30,12 @@ else
   exit "$PROBE_STATUS"
 fi
 ''')
+state_manager = plugin / 'scripts/state-manager.sh'
+state_manager.write_text('#!/bin/sh\nprintf "%s\\n" "$0.fixture"\n')
+state_manager.chmod(0o755)
+handoff = plugin / 'scripts/helpers/discovery-handoff.py'
+handoff.parent.mkdir()
+handoff.write_text('import sys\nassert sys.argv[1] == "begin"\n')
 seats = Path(sys.argv[2]) / 'discover seat fixtures'
 seats.mkdir()
 
@@ -55,6 +61,8 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
     assert 'minimum 2 results required' not in dispatch.lower(), tree
     assert 'needs at least two usable' not in entry, tree
     child = dispatch.split('```bash\n', 1)[1].split('```', 1)[0]
+    bootstrap = entry.split('For a **new discovery only**', 1)[1]
+    bootstrap = bootstrap.split('```bash\n', 1)[1].split('```', 1)[0]
     check = dispatch.split('Run the current invocation check before synthesis:', 1)[1]
     check = check.split('```bash\n', 1)[1].split('```', 1)[0]
     summary = dispatch.split('For diagnostics scoped to this invocation, run:', 1)[1]
@@ -63,6 +71,8 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
                AGENT_TYPE='codex', TASK_ID='first', DISCOVER_INPUT_DIR=str(seats),
                PERSPECTIVE_FILE='/unused-perspective', ORIGINAL_PROMPT_FILE='/unused-prompt')
     env.pop('OCTOPUS_RUN_ID', None)
+    env.pop('OCTOPUS_REQUIRE_ALL', None)
+    env.pop('DISCOVER_REQUIRE_ALL', None)
     run = subprocess.run(['bash', '-uc', summary], env=dict(env, OCTOPUS_REQUIRE_ALL='true'),
                          capture_output=True, text=True)
     assert (run.returncode, run.stdout) == (0, env['RUN_ID']), (tree, run)
@@ -79,15 +89,21 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
         ('true', ('0', None), 'first second', 78),
         ('true', ('0', '0'), '', 78),
         ('false', ('0', None), 'first second', 0),
+        (None, ('0', '0'), 'first second', 78),
     ):
         for path, status in zip((first, second), outcomes):
             path.unlink(missing_ok=True)
             if status is not None:
                 path.write_text(status + '\n')
         (seats / 'earlier.status').write_text('1\n')
-        recipe = f'DISCOVER_TASK_IDS=({roster})\n' + check + 'printf continued'
-        run = subprocess.run(['bash', '-uc', recipe], env=dict(env, OCTOPUS_REQUIRE_ALL=strict),
-                             capture_output=True, text=True)
+        literals = ''
+        if strict is not None:
+            run = subprocess.run(['bash', '-uc', bootstrap], env=dict(env, OCTOPUS_REQUIRE_ALL=strict),
+                                 capture_output=True, text=True, check=True)
+            literals = run.stdout
+            assert f'DISCOVER_REQUIRE_ALL={strict}\n' in literals, (tree, literals)
+        recipe = literals + f'DISCOVER_TASK_IDS=({roster})\n' + check + 'printf continued'
+        run = subprocess.run(['bash', '-uc', recipe], env=env, capture_output=True, text=True)
         assert run.returncode == expected, (tree, strict, outcomes, roster, run)
         assert run.stdout == ('continued' if expected == 0 else ''), (tree, run)
 PY_FALLBACK

@@ -124,9 +124,14 @@ state. Do not split these two blocks across shell calls:
 RUN_TIMESTAMP="$(date +%s)"
 RUN_NONCE="$(od -An -N16 -tx1 /dev/urandom | tr -d '[:space:]')"
 RUN_ID="flow-${RUN_TIMESTAMP}-${RUN_NONCE}"
+DISCOVER_REQUIRE_ALL=false
+if [[ "${OCTOPUS_REQUIRE_ALL:-false}" == true ]]; then
+  DISCOVER_REQUIRE_ALL=true
+fi
 HANDOFF_STATE_FILE=$("${OCTO_ROOT:?}/scripts/state-manager.sh" handoff_path) || exit 1
 python3 "$OCTO_ROOT/scripts/helpers/discovery-handoff.py" begin "$HANDOFF_STATE_FILE" "$RUN_ID" || exit 1
 printf 'OCTO_ROOT=%q\nRUN_ID=%q\nRUN_TIMESTAMP=%q\nRUN_NONCE=%q\n' "$OCTO_ROOT" "$RUN_ID" "$RUN_TIMESTAMP" "$RUN_NONCE"
+printf 'DISCOVER_REQUIRE_ALL=%s\n' "$DISCOVER_REQUIRE_ALL"
 ```
 
 Preserve these printed literal assignments in the task handoff. Include them
@@ -152,7 +157,7 @@ after compaction, reload the current phase resource before resuming execution.
    host agents calling `scripts/orchestrate.sh probe-single`. Direct single-model
    research cannot substitute. Wait for all dispatched agents and collect outputs.
 3. Apply the current invocation check from the dispatch resource before reading
-   `portable-skills/flow-discover/references/synthesize.md`. With `OCTOPUS_REQUIRE_ALL=true`,
+   `portable-skills/flow-discover/references/synthesize.md`. If the bootstrap recorded strict mode,
    stop if any planned seat lacks a recorded successful exit. Use eligible
    `ok` and `degraded` results from this invocation. Execution-contract timeouts
    are coverage gaps even with partial output. Legacy timeout artifacts without
