@@ -3027,7 +3027,10 @@ class RunControlTest(unittest.TestCase):
         d0 = time.time() + 120
 
         # 1) Legacy `begin RUN baseline` + `stop RUN <reason>` loads cleanly and supports status & extend!
-        for reason in ('rejected', 'accepted', 'baseline retained', 'budget-extended', 'legacy-migrated'):
+        for reason in (
+            'rejected', 'accepted', 'baseline retained', 'budget-extended',
+            'legacy-migrated', 'pair-reserved', 'external-call-reserved',
+        ):
             with self.subTest(legacy_stop_reason=reason):
                 l_run = self.base / f'legacy-stop-{reason.replace(" ", "-")}'; l_run.mkdir()
                 self.legacy_init(l_run, self.original, self.rubric, d0, max_calls=14, max_rounds=5)
@@ -3076,13 +3079,30 @@ class RunControlTest(unittest.TestCase):
         ext_post = self.cli('extend', post_run, '--reason', 'reopen post-baseline stop')
         self.assertIsNone(ext_post['stop_reason'])
 
-        # 3) Legacy stop with unchanged rounds/pending (e.g. idempotent/pending-None stop with event='rejected').
-        idle_run = self.base / 'legacy-stop-unchanged'; idle_run.mkdir()
-        self.legacy_init(idle_run, self.original, self.rubric, d0, max_calls=14, max_rounds=5)
-        _, idle_state, _ = self._legacy_load(idle_run)
-        idle_state['stop_reason'] = 'rejected'
-        self._legacy_persist(idle_run, idle_state, 'rejected')
-        self.assertEqual(self.cli('status', idle_run)['stop_reason'], 'rejected')
+        # 3) Legacy stop with unchanged rounds/pending (both pending=None and editing pending, incl. reservation event names).
+        for idle_reason, with_editing_pending in (
+            ('rejected', False),
+            ('pair-reserved', False),
+            ('pair-reserved', True),
+            ('external-call-reserved', False),
+            ('external-call-reserved', True),
+        ):
+            with self.subTest(idle_reason=idle_reason, with_editing_pending=with_editing_pending):
+                slug = f'{idle_reason}-{"edit" if with_editing_pending else "none"}'
+                idle_run = self.base / f'legacy-stop-unchanged-{slug}'; idle_run.mkdir()
+                self.legacy_init(idle_run, self.original, self.rubric, d0, max_calls=14, max_rounds=5)
+                if with_editing_pending:
+                    self.legacy_begin(idle_run, 'baseline')
+                _, idle_state, _ = self._legacy_load(idle_run)
+                idle_state['stop_reason'] = idle_reason
+                self._legacy_persist(idle_run, idle_state, idle_reason)
+                st_idle = self.cli('status', idle_run)
+                self.assertEqual(st_idle['stop_reason'], idle_reason)
+                if not with_editing_pending:
+                    ext_idle = self.cli('extend', idle_run, '--reason', f'reopen {slug}')
+                    self.assertIsNone(ext_idle['stop_reason'])
+                    self.assertIn('reservations', ext_idle)
+                    self.assertEqual(ext_idle['calls_consumed'], 0)
 
         # 4) Strict validation remains intact:
         #    (a) New runs (has_reservations=True) MUST still reject event='rejected' with score=None.

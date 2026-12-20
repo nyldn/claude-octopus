@@ -655,6 +655,30 @@ def _in_legacy_reconciliation_batch(records):
     return False
 
 
+def _is_legacy_stop_record(prev, state, event):
+    """Return True iff (prev -> state) is a pre-v12.1 stop record whose event equals stop_reason."""
+    if prev is None or "reservations" in prev or "reservations" in state:
+        return False
+    if not (isinstance(state.get("stop_reason"), str) and _exact_equal(state.get("stop_reason"), event)):
+        return False
+    if (
+        (prev["stop_reason"] is None or _exact_equal(prev["stop_reason"], event))
+        and _exact_equal(state.get("rounds"), prev["rounds"])
+        and _exact_equal(state.get("pending"), prev["pending"])
+    ):
+        return True
+    return bool(
+        prev["stop_reason"] is None
+        and prev["pending"] is not None
+        and state.get("pending") is None
+        and isinstance(state.get("rounds"), list)
+        and len(state["rounds"]) == len(prev["rounds"]) + 1
+        and isinstance(state["rounds"][-1], dict)
+        and state["rounds"][-1].get("score") is None
+        and _exact_equal(state["rounds"][-1].get("decision"), event)
+    )
+
+
 def _validate_transition(prev_record, record, index, init_state, version_limits,
                          has_reservations, migrated, prior_records=None,
                          in_legacy_batch=False):
@@ -674,29 +698,7 @@ def _validate_transition(prev_record, record, index, init_state, version_limits,
     prev_refused = prev.get("refused_pairs", [])
     prev_tf = is_terminal_failure(prev)
 
-    is_legacy_stop_record = bool(
-        not has_reservations
-        and "reservations" not in state
-        and isinstance(state.get("stop_reason"), str)
-        and _exact_equal(state.get("stop_reason"), event)
-        and (
-            (
-                (prev["stop_reason"] is None or _exact_equal(prev["stop_reason"], event))
-                and _exact_equal(state.get("rounds"), prev["rounds"])
-                and _exact_equal(state.get("pending"), prev["pending"])
-            )
-            or (
-                prev["stop_reason"] is None
-                and prev["pending"] is not None
-                and state.get("pending") is None
-                and isinstance(state.get("rounds"), list)
-                and len(state["rounds"]) == len(prev["rounds"]) + 1
-                and isinstance(state["rounds"][-1], dict)
-                and state["rounds"][-1].get("score") is None
-                and _exact_equal(state["rounds"][-1].get("decision"), event)
-            )
-        )
-    )
+    is_legacy_stop_record = (not has_reservations) and _is_legacy_stop_record(prev, state, event)
     is_real_migration = event == "legacy-migrated" and not is_legacy_stop_record
     is_real_extension = event == "budget-extended" and not is_legacy_stop_record
 
@@ -827,9 +829,12 @@ def _validate_transition(prev_record, record, index, init_state, version_limits,
                 "legacy-migrated calls_consumed is below historical round spend")
         if prior_records is not None:
             num_ext_events = 0
-            for prior in prior_records:
+            for idx, prior in enumerate(prior_records):
                 pe = prior["event"]
                 ps = prior["state"]
+                prev_ps = prior_records[idx - 1]["state"] if idx > 0 else None
+                if _is_legacy_stop_record(prev_ps, ps, pe):
+                    continue
                 if pe == "pair-reserved":
                     pp = ps["pending"]
                     res = res_by_id.get(pp["pair_id"])
@@ -1788,7 +1793,10 @@ def calls(run, state, authorized_limits=None, records=None):
         if records is not None:
             entry_by_id_check = {e["pair_id"]: e for e in entries}
             num_ext_events = 0
-            for rec in records:
+            for idx, rec in enumerate(records):
+                prev_rs = records[idx - 1]["state"] if idx > 0 else None
+                if _is_legacy_stop_record(prev_rs, rec["state"], rec["event"]):
+                    continue
                 if rec["event"] == "pair-reserved":
                     pp = rec["state"]["pending"]
                     entry = entry_by_id_check.get(pp["pair_id"])
@@ -2287,10 +2295,20 @@ def _split_legacy_calls(records, state, entries):
     """Split validated legacy calls.jsonl rows into committed history vs trailing uncommitted."""
     reserved_pair_ids = {
         rec["state"]["pending"]["pair_id"]
-        for rec in records
+        for idx, rec in enumerate(records)
         if rec["event"] == "pair-reserved"
+        and not _is_legacy_stop_record(
+            records[idx - 1]["state"] if idx > 0 else None, rec["state"], rec["event"]
+        )
     }
-    num_ext_events = sum(1 for rec in records if rec["event"] == "external-call-reserved")
+    num_ext_events = sum(
+        1
+        for idx, rec in enumerate(records)
+        if rec["event"] == "external-call-reserved"
+        and not _is_legacy_stop_record(
+            records[idx - 1]["state"] if idx > 0 else None, rec["state"], rec["event"]
+        )
+    )
     uncommitted_pair_indices = [
         idx for idx, entry in enumerate(entries)
         if _entry_kind(entry) == "pair" and entry["pair_id"] not in reserved_pair_ids
