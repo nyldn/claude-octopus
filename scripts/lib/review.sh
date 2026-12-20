@@ -846,6 +846,7 @@ review_parse_provider_status_record() {
 
 # review_wait_for_result_status: waits for one result file to become terminal,
 # using the same progress-stall semantics as Round 1. No wall-clock cap.
+# shellcheck disable=SC2034
 review_wait_for_result_status() {
     local result_file="$1"
     local pid="$2"
@@ -1936,19 +1937,18 @@ review_verify_findings() (
 #   target, focus, provenance, autonomy, publish, debate
 # Close failed review proof/report paths, optionally preserving saved findings.
 review_fail_closed() {
-    local findings="$1" proof="$2" providers="$3" message="$4"
-    local preserve_findings="${5:-false}"
+    local findings="$1" proof="$2" providers="$3" message="$4" preserve_findings="${5:-false}" _fc=""
     log ERROR "review_run: $message"
-    if [[ "$preserve_findings" != true ]]; then
-        review_local_synthesis_json "[]" "$message" > "$findings" || true
-    fi
+    [[ "$preserve_findings" == true ]] || review_local_synthesis_json "[]" "$message" > "$findings" || true
+    _fc="$(review_consensus_summary_json 0 0 0)"
+    if declare -F octo_review_modes_annotate_consensus_json >/dev/null 2>&1; then _fc="$(octo_review_modes_annotate_consensus_json "$_fc" || printf '%s' "$_fc")"; fi
+    review_write_latest_pointer "$_fc" "review-${timestamp:-failed}" "$findings" || true
     if [[ -n "$proof" ]]; then
         [[ ! -s "$findings" ]] || octo_proof_artifact "$proof" "review-findings" "$findings" "$message" || true
         octo_proof_capture_provider_status "$proof" "$providers" || true
         octo_proof_finalize "$proof" fail "$message" || true
     fi
-    render_terminal_report "$findings" || true
-    print_provider_report "$providers" || true
+    render_terminal_report "$findings" || true; print_provider_report "$providers" || true
     rm -f "$providers"
     return 1
 }
@@ -2415,7 +2415,7 @@ ${agent_prompt_base}"
             local retry_file="${round1_files[$retry_idx]}"
             local retry_agent_type="${round1_agent_types[$retry_idx]}"
             if review_openai_compat_empty_output_retryable "$retry_file" "$retry_agent_type"; then
-                local reconnect_count retry_role retry_task_id retry_prompt retry_result_file retry_pid archived_file retry_wait_rc=0
+                local reconnect_count retry_role retry_task_id retry_prompt retry_result_file retry_pid archived_file
                 reconnect_count=$(grep -c 'Reconnecting' "$retry_file" 2>/dev/null || true)
                 reconnect_count=${reconnect_count:-0}
                 reconnect_count=${reconnect_count%%$'\n'*}
@@ -2502,7 +2502,7 @@ ${round1_prompts[$retry_idx]}"
             review_append_provider_status "$provider_status_file" "$atype" "${round1_roles[$idx]}" fallback "Round 1 answered, but no findings JSON parsed"
         else
             round1_ok_providers="${round1_ok_providers} ${provider_key}"
-            round1_provider_attribution=$(printf '%s\n%s' "$round1_provider_attribution" "$agent_findings" | jq -sc --arg p "$provider_key" '.[0] + [{provider:$p, findings:(.[1] // [])}]' 2>/dev/null || echo "$round1_provider_attribution")
+            round1_provider_attribution=$(printf '%s\n%s' "$round1_provider_attribution" "$agent_findings" | jq -sc --arg p "$provider_key" --argjson si "$idx" '.[0] + [{provider:$p, seat_index:$si, findings:(.[1] // [])}]' 2>/dev/null || echo "$round1_provider_attribution")
             review_append_provider_status "$provider_status_file" "$atype" "${round1_roles[$idx]}" ok "Round 1 completed"
         fi
         ((idx++)) || true

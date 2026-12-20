@@ -291,20 +291,30 @@ _octo_review_render_filename() {
     esac
 }
 
-# Inspects a unified/git diff snapshot and returns JSON array:
-#   [{"path":..., "binary":bool, "size":int}, ...]
+# Inspects a unified/git diff snapshot and returns JSON:
+#   mode="array"  (default): [{"path":..., "binary":bool, "size":int}, ...]
+#   mode="report":           {"entries":[...], "unresolved_blocks":int}
 # Snapshot-authoritative: derives binary classification and byte size EXCLUSIVELY
 # from the diff blocks themselves (never probing live working-tree files on disk).
 _octo_review_diff_inspect_json() {
     local diff_text="${1-}"
     local _unused_base_dir="${2-}"
-    [[ -n "$diff_text" ]] || { printf '[]\n'; return 0; }
+    local mode="${3:-array}"
+    if [[ -z "$diff_text" ]]; then
+        if [[ "$mode" == "report" ]]; then
+            printf '{"entries":[],"unresolved_blocks":0}\n'
+        else
+            printf '[]\n'
+        fi
+        return 0
+    fi
 
     if command -v python3 >/dev/null 2>&1; then
         printf '%s' "$diff_text" | python3 -c '
 import codecs, importlib.util, json, os, re, sys
 
 helper_path = sys.argv[1]
+report_mode = sys.argv[2] if len(sys.argv) > 2 else "array"
 DIFF_PREFIXES = ("a/", "b/", "c/", "i/", "w/", "o/")
 
 def fallback_git_path(value):
@@ -330,12 +340,17 @@ def resolve_git_block(header, blk_rename, blk_src, blk_dst):
         header = header[11:]
     header = header.rstrip(b"\r")
     middle = len(header) // 2
-    if header[middle:middle + 1] == b" " and header[:middle] == header[middle + 1:]:
+    if len(header) % 2 == 1 and header[middle:middle + 1] == b" " and header[:middle] == header[middle + 1:]:
         return git_path(header[:middle])
     value = blk_src if blk_dst == b"/dev/null" else blk_dst
-    if value:
+    if value and value != b"/dev/null":
         path = git_path(value)
-        return path[2:] if path.startswith(DIFF_PREFIXES) else None
+        src_p = git_path(blk_src) if blk_src and blk_src != b"/dev/null" else None
+        dst_p = git_path(blk_dst) if blk_dst and blk_dst != b"/dev/null" else None
+        non_null = [p for p in (src_p, dst_p) if p]
+        if non_null and all(p.startswith(DIFF_PREFIXES) for p in non_null):
+            return path[2:]
+        return path
     quoted = re.fullmatch(rb"(\"(?:\\.|[^\"\\])*\") (.+)", header)
     if quoted:
         left, right = (git_path(v) for v in quoted.groups())
@@ -355,6 +370,7 @@ HUNK_RE = re.compile(rb"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 data = sys.stdin.buffer.read()
 order = []
 entries = {}
+unresolved_blocks = 0
 
 def record(path, diff_bin, block_bytes):
     if not path or path == "/dev/null":
@@ -381,11 +397,15 @@ blk_bytes = 0
 def flush_block():
     global in_block, is_git_block, seen_hunk, old_rem, new_rem
     global blk_header, blk_rename, blk_src, blk_dst, blk_bin, blk_bytes
+    global unresolved_blocks
     if not in_block:
         return
     if is_git_block:
         p = resolve_git_block(blk_header or b"", blk_rename, blk_src, blk_dst)
-        record(p, blk_bin, 0 if blk_bin else blk_bytes)
+        if not p or p == "/dev/null":
+            unresolved_blocks += 1
+        else:
+            record(p, blk_bin, 0 if blk_bin else blk_bytes)
     else:
         orig = git_path(blk_src) if blk_src is not None else None
         dest = git_path(blk_dst) if blk_dst is not None else None
@@ -486,15 +506,20 @@ for p in order:
     else:
         result.append({"path": p, "binary": False, "size": meta["block_bytes"]})
 
-sys.stdout.write(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+if report_mode == "report":
+    sys.stdout.write(json.dumps({"entries": result, "unresolved_blocks": unresolved_blocks}, ensure_ascii=False, separators=(",", ":")))
+else:
+    sys.stdout.write(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
 sys.stdout.write("\n")
-' "${_OCTO_REVIEW_DIFF_FILTER_PY}"
+' "${_OCTO_REVIEW_DIFF_FILTER_PY}" "$mode"
         return 0
     fi
 
     # Pure awk/jq snapshot-authoritative fallback when python3 is absent (never probes disk)
     if command -v jq >/dev/null 2>&1; then
-        printf '%s\n' "$diff_text" | LC_ALL=C awk '
+        local _jq_collect='.'
+        [[ "$mode" == "report" ]] && _jq_collect='{entries: .[0:-1], unresolved_blocks: (.[-1].__unresolved_blocks__ // 0)}'
+        printf '%s\n' "$diff_text" | LC_ALL=C awk -v report_mode="$mode" '
             function json_escape(s,    out, i, c) {
                 out = ""
                 for (i = 1; i <= length(s); i++) {
@@ -508,9 +533,12 @@ sys.stdout.write("\n")
                 }
                 return out
             }
-            function strip_prefix(p,    pfx) {
+            function has_prefix(p,    pfx) {
                 pfx = substr(p, 1, 2)
-                if (pfx == "a/" || pfx == "b/" || pfx == "c/" || pfx == "i/" || pfx == "w/" || pfx == "o/") return substr(p, 3)
+                return (pfx == "a/" || pfx == "b/" || pfx == "c/" || pfx == "i/" || pfx == "w/" || pfx == "o/")
+            }
+            function strip_prefix(p) {
+                if (has_prefix(p)) return substr(p, 3)
                 return p
             }
             function unquote_git(s,    inner, out, i, c, n) {
@@ -549,13 +577,40 @@ sys.stdout.write("\n")
                 new_rem = (cm > 0) ? (substr(new_part, cm + 1) + 0) : 1
                 return 1
             }
-            function flush_block(    p) {
+            function flush_block(    p, val, src_nn, dst_nn, all_pfx) {
                 if (!in_block) return
-                if (!is_git_block && blk_dst == "") {
-                    in_block = 0; is_git_block = 0; seen_hunk = 0; old_rem = 0; new_rem = 0; blk_no_prefix = 0; blk_hdr = ""; blk_src = ""; blk_dst = ""; blk_rename = ""; blk_bin = 0; blk_bytes = 0
+                if (!is_git_block && blk_dst_raw == "") {
+                    in_block = 0; is_git_block = 0; seen_hunk = 0; old_rem = 0; new_rem = 0; blk_no_prefix = 0; blk_hdr = ""; blk_src_raw = ""; blk_dst_raw = ""; blk_rename = ""; blk_bin = 0; blk_bytes = 0
                     return
                 }
-                p = blk_rename != "" ? blk_rename : (blk_dst != "" && blk_dst != "/dev/null" ? blk_dst : (blk_src != "" && blk_src != "/dev/null" ? blk_src : blk_hdr))
+                p = ""
+                if (is_git_block) {
+                    if (blk_rename != "") {
+                        p = blk_rename
+                    } else if (blk_no_prefix) {
+                        p = blk_hdr
+                    } else {
+                        val = (blk_dst_raw == "/dev/null") ? blk_src_raw : blk_dst_raw
+                        if (val != "" && val != "/dev/null") {
+                            src_nn = (blk_src_raw != "" && blk_src_raw != "/dev/null")
+                            dst_nn = (blk_dst_raw != "" && blk_dst_raw != "/dev/null")
+                            all_pfx = (src_nn || dst_nn) ? 1 : 0
+                            if (src_nn && !has_prefix(blk_src_raw)) all_pfx = 0
+                            if (dst_nn && !has_prefix(blk_dst_raw)) all_pfx = 0
+                            p = all_pfx ? strip_prefix(val) : val
+                        } else if (blk_hdr != "") {
+                            p = blk_hdr
+                        }
+                    }
+                    if (p == "" || p == "/dev/null") {
+                        unresolved_blocks++
+                    }
+                } else {
+                    val = (blk_dst_raw == "/dev/null") ? blk_src_raw : blk_dst_raw
+                    if (val != "" && val != "/dev/null") {
+                        p = strip_prefix(val)
+                    }
+                }
                 if (p != "" && p != "/dev/null") {
                     if (!(p in seen)) {
                         seen[p] = 1
@@ -569,7 +624,7 @@ sys.stdout.write("\n")
                         sizes[p] += blk_bytes
                     }
                 }
-                in_block = 0; is_git_block = 0; seen_hunk = 0; old_rem = 0; new_rem = 0; blk_no_prefix = 0; blk_hdr = ""; blk_src = ""; blk_dst = ""; blk_rename = ""; blk_bin = 0; blk_bytes = 0
+                in_block = 0; is_git_block = 0; seen_hunk = 0; old_rem = 0; new_rem = 0; blk_no_prefix = 0; blk_hdr = ""; blk_src_raw = ""; blk_dst_raw = ""; blk_rename = ""; blk_bin = 0; blk_bytes = 0
             }
             {
                 line = $0
@@ -605,6 +660,7 @@ sys.stdout.write("\n")
                     old_rem = 0
                     new_rem = 0
                     blk_no_prefix = 0
+                    blk_hdr = ""
                     blk_bytes = length($0) + 1
                     hdr_rest = substr(line, 12)
                     mid = int(length(hdr_rest) / 2)
@@ -612,18 +668,25 @@ sys.stdout.write("\n")
                         blk_no_prefix = 1
                         blk_hdr = unquote_git(substr(hdr_rest, 1, mid))
                     } else if (match(hdr_rest, / "[abciwo]\//)) {
-                        blk_hdr = strip_prefix(unquote_git(substr(hdr_rest, RSTART + 1)))
+                        lhs_u = unquote_git(substr(hdr_rest, 1, RSTART - 1))
+                        rhs_u = unquote_git(substr(hdr_rest, RSTART + 1))
+                        if (has_prefix(lhs_u) && has_prefix(rhs_u)) {
+                            blk_hdr = strip_prefix(rhs_u)
+                        }
                     } else if (match(hdr_rest, / [abciwo]\//)) {
-                        blk_hdr = strip_prefix(unquote_git(substr(hdr_rest, RSTART + 1)))
+                        lhs_u = unquote_git(substr(hdr_rest, 1, RSTART - 1))
+                        rhs_u = unquote_git(substr(hdr_rest, RSTART + 1))
+                        if (has_prefix(lhs_u) && has_prefix(rhs_u)) {
+                            blk_hdr = strip_prefix(rhs_u)
+                        }
                     }
                     next
                 }
                 if (line ~ /^--- /) {
-                    if (in_block && is_git_block && !seen_hunk && blk_src == "") {
+                    if (in_block && is_git_block && !seen_hunk && blk_src_raw == "") {
                         blk_bytes += length($0) + 1
                         raw = substr(line, 5); sub(/\t.*/, "", raw)
-                        raw = unquote_git(raw)
-                        blk_src = (blk_no_prefix || raw == "/dev/null") ? raw : strip_prefix(raw)
+                        blk_src_raw = unquote_git(raw)
                         next
                     }
                     flush_block()
@@ -635,8 +698,7 @@ sys.stdout.write("\n")
                     blk_no_prefix = 0
                     blk_bytes = length($0) + 1
                     raw = substr(line, 5); sub(/\t.*/, "", raw)
-                    raw = unquote_git(raw)
-                    blk_src = (raw == "/dev/null") ? raw : strip_prefix(raw)
+                    blk_src_raw = unquote_git(raw)
                     next
                 }
                 if (!in_block) next
@@ -649,10 +711,9 @@ sys.stdout.write("\n")
                     if (is_git_block && (line ~ /^rename to / || line ~ /^copy to /)) {
                         sub(/^(rename|copy) to /, "", line)
                         blk_rename = unquote_git(line)
-                    } else if (line ~ /^\+\+\+ / && blk_dst == "") {
+                    } else if (line ~ /^\+\+\+ / && blk_dst_raw == "") {
                         raw = substr(line, 5); sub(/\t.*/, "", raw)
-                        raw = unquote_git(raw)
-                        blk_dst = (blk_no_prefix || raw == "/dev/null") ? raw : strip_prefix(raw)
+                        blk_dst_raw = unquote_git(raw)
                     }
                 }
             }
@@ -662,10 +723,17 @@ sys.stdout.write("\n")
                     p = order[i]
                     printf "{\"path\":\"%s\",\"binary\":%s,\"size\":%d}\n", json_escape(p), (is_bin[p] ? "true" : "false"), (is_bin[p] ? 0 : sizes[p])
                 }
+                if (report_mode == "report") {
+                    printf "{\"__unresolved_blocks__\":%d}\n", unresolved_blocks + 0
+                }
             }
-        ' | jq -cs '.'
+        ' | jq -cs "$_jq_collect"
     else
-        printf '[]\n'
+        if [[ "$mode" == "report" ]]; then
+            printf '{"entries":[],"unresolved_blocks":0}\n'
+        else
+            printf '[]\n'
+        fi
     fi
 }
 
@@ -1199,9 +1267,22 @@ octo_review_divide_files() {
     local base_dir="${3-}"
     local diff_content="${4-}"
 
-    local entries_json="[]"
+    local entries_json="[]" unresolved_blocks=0
     if [[ -n "$diff_content" ]]; then
-        entries_json="$(_octo_review_diff_inspect_json "$diff_content" "$base_dir")"
+        local inspect_report
+        inspect_report="$(_octo_review_diff_inspect_json "$diff_content" "$base_dir" "report")"
+        if command -v jq >/dev/null 2>&1; then
+            unresolved_blocks="$(printf '%s' "$inspect_report" | jq -r '.unresolved_blocks // 0' 2>/dev/null || echo 0)"
+            entries_json="$(printf '%s' "$inspect_report" | jq -c '.entries // []' 2>/dev/null || printf '[]')"
+        elif command -v python3 >/dev/null 2>&1; then
+            unresolved_blocks="$(printf '%s' "$inspect_report" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("unresolved_blocks", 0))' 2>/dev/null || echo 0)"
+            entries_json="$(printf '%s' "$inspect_report" | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin).get("entries", []), ensure_ascii=False, separators=(",", ":")))' 2>/dev/null || printf '[]')"
+        fi
+        case "$unresolved_blocks" in ''|*[!0-9]*) unresolved_blocks=0 ;; esac
+        if [[ "$unresolved_blocks" -gt 0 ]]; then
+            printf 'fallback:single-scope\n'
+            return 0
+        fi
     else
         entries_json="$(_octo_review_filelist_inspect_json "$files_list" "$base_dir")"
     fi
@@ -1452,14 +1533,20 @@ EOF
         return 0
     fi
 
+    local unresolved_blocks=0
     if [[ -n "$diff_content" ]]; then
-        local entries_json
-        entries_json="$(_octo_review_diff_inspect_json "$diff_content" "$base_dir")"
+        local inspect_report
+        inspect_report="$(_octo_review_diff_inspect_json "$diff_content" "$base_dir" "report")"
         if command -v jq >/dev/null 2>&1; then
-            file_count="$(printf '%s' "$entries_json" | jq '[.[] | select(.binary | not)] | length' 2>/dev/null || echo 0)"
+            unresolved_blocks="$(printf '%s' "$inspect_report" | jq -r '.unresolved_blocks // 0' 2>/dev/null || echo 0)"
+            file_count="$(printf '%s' "$inspect_report" | jq '[(.entries // [])[] | select(.binary | not)] | length' 2>/dev/null || echo 0)"
+        elif command -v python3 >/dev/null 2>&1; then
+            unresolved_blocks="$(printf '%s' "$inspect_report" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("unresolved_blocks", 0))' 2>/dev/null || echo 0)"
+            file_count="$(printf '%s' "$inspect_report" | python3 -c 'import json,sys; print(sum(1 for e in json.load(sys.stdin).get("entries", []) if not e.get("binary")))' 2>/dev/null || echo 0)"
         else
             file_count=0
         fi
+        case "$unresolved_blocks" in ''|*[!0-9]*) unresolved_blocks=0 ;; esac
     else
         while IFS= read -r line; do
             [[ -n "$line" ]] && file_count=$((file_count + 1))
@@ -1468,7 +1555,7 @@ $(_octo_review_filter_non_binary_files "$files_list" "$base_dir")
 EOF
     fi
 
-    if [[ "$file_count" -ge 4 ]]; then
+    if [[ "$unresolved_blocks" -eq 0 && "$file_count" -ge 4 ]]; then
         printf 'files\n'
     else
         printf 'dimensions\n'
@@ -1696,25 +1783,68 @@ if not trimmed:
 
 m = re.fullmatch(r"\x60\x60\x60[a-zA-Z0-9_-]*\s*\n(.*?)\n\x60\x60\x60", trimmed, flags=re.S)
 cand = m.group(1).strip() if m else trimmed
-try:
-    obj = json.loads(cand)
-except Exception:
-    sys.exit(2)
-
 FINDING_KEYS = {"file", "path", "title", "severity", "detail", "message", "description", "id", "finding_id", "line"}
-if isinstance(obj, dict):
-    if isinstance(obj.get("findings"), list):
-        arr_key = "findings"
-    elif isinstance(obj.get("issues"), list):
-        arr_key = "issues"
-    else:
-        sys.exit(2)
-    items = obj[arr_key]
-elif isinstance(obj, list) and (len(obj) == 0 or any(isinstance(x, dict) and FINDING_KEYS.intersection(x.keys()) for x in obj)):
-    arr_key = "findings"
-    items = obj
-else:
+
+def extract_doc(val):
+    if isinstance(val, dict):
+        if isinstance(val.get("findings"), list):
+            return val, "findings", val["findings"]
+        if isinstance(val.get("issues"), list):
+            return val, "issues", val["issues"]
+    elif isinstance(val, list) and (len(val) == 0 or any(isinstance(x, dict) and FINDING_KEYS.intersection(x.keys()) for x in val)):
+        return val, "findings", val
+    return None
+
+def collect_docs(src):
+    try:
+        single = json.loads(src)
+        d = extract_doc(single)
+        return [d] if d is not None else []
+    except Exception:
+        pass
+    decoder = json.JSONDecoder()
+    stream_docs = []
+    pos = 0
+    n = len(src)
+    stream_ok = True
+    while pos < n:
+        while pos < n and src[pos].isspace():
+            pos += 1
+        if pos >= n:
+            break
+        try:
+            val, end = decoder.raw_decode(src, pos)
+        except Exception:
+            stream_ok = False
+            break
+        d = extract_doc(val)
+        if d is not None:
+            stream_docs.append(d)
+        pos = end
+    if stream_ok and stream_docs:
+        return stream_docs
+    scanned = []
+    pos = 0
+    while pos < n:
+        idx = src.find("{", pos)
+        if idx < 0:
+            break
+        try:
+            val, end = decoder.raw_decode(src, idx)
+        except Exception:
+            pos = idx + 1
+            continue
+        d = extract_doc(val)
+        if d is not None:
+            scanned.append(d)
+        pos = max(idx + 1, end)
+    return scanned
+
+docs = collect_docs(cand)
+if not docs:
     sys.exit(2)
+nonempty = [d for d in docs if len(d[2]) > 0]
+obj, arr_key, items = nonempty[-1] if nonempty else docs[-1]
 
 def dumps(val):
     return json.dumps(val, ensure_ascii=False, separators=(",", ":"))
@@ -1800,9 +1930,14 @@ sys.stdout.write(chosen_enc + "\n" + omm_payload)
 
     if command -v jq >/dev/null 2>&1; then
         local _jq_out="" _jq_rc=0
-        _jq_out="$(printf '%s' "$body" | jq -r --argjson budget "$budget" '
+        _jq_out="$(printf '%s' "$body" | jq -sr --argjson budget "$budget" '
             def is_finding_obj:
                 (type == "object") and (has("file") or has("path") or has("title") or has("severity") or has("detail") or has("message") or has("description") or has("id") or has("finding_id") or has("line"));
+            def doc_entry:
+                if (type == "object") and ((.findings | type) == "array") then {k: "findings", items: .findings, doc: .}
+                elif (type == "object") and ((.issues | type) == "array") then {k: "issues", items: .issues, doc: .}
+                elif (type == "array") and ((length == 0) or any(.[]; is_finding_obj)) then {k: "findings", items: ., doc: .}
+                else empty end;
             def pack_items($k; $items):
                 ($items | length) as $tot
                 | reduce range(0; $tot) as $i (
@@ -1823,12 +1958,16 @@ sys.stdout.write(chosen_enc + "\n" + omm_payload)
                   elif ({($k): []} | tojson | length) <= $budget then
                     (({($k): []} | tojson) + "\n" + ({($k): $items} | tojson))
                   else error("tiny") end;
-            if (type == "object") and (((.findings | type) == "array") or ((.issues | type) == "array")) then
-                (if (.findings | type) == "array" then "findings" else "issues" end) as $k
-                | if (tojson | length) <= $budget then (tojson + "\n") else pack_items($k; .[$k]) end
-            elif (type == "array") and ((length == 0) or any(.[]; is_finding_obj)) then
-                if (tojson | length) <= $budget then (tojson + "\n") else pack_items("findings"; .) end
-            else error("not_findings") end
+            ([.[] | doc_entry]) as $docs
+            | if ($docs | length) == 0 then error("not_findings")
+              else (([$docs[] | select((.items | length) > 0)] | last) // ($docs | last))
+              end
+            | . as $sel
+            | if ($sel.doc | tojson | length) <= $budget then
+                (($sel.doc | tojson) + "\n")
+              else
+                pack_items($sel.k; $sel.items)
+              end
         ' 2>/dev/null)" || _jq_rc=$?
         if [[ "$_jq_rc" -eq 0 && -n "$_jq_out" ]]; then
             _OCTO_BOUND_BODY="${_jq_out%%$'\n'*}"
@@ -2312,9 +2451,21 @@ ref_ids = set()
 target_fl = set()
 target_files = set()
 
+VERDICT_KEYS = ("verdict", "disposition", "chain_verdict")
+
+def has_target_verdict(d):
+    if not isinstance(d, dict):
+        return False
+    for vk in VERDICT_KEYS:
+        raw_v = d.get(vk)
+        if isinstance(raw_v, str):
+            norm_v = " ".join(raw_v.strip().lower().split())
+            if norm_v in TARGET_TOKENS:
+                return True
+    return False
+
 if isinstance(cur_obj, dict):
-    top_v = " ".join(str(cur_obj.get("verdict") or cur_obj.get("disposition") or cur_obj.get("chain_verdict") or "").strip().lower().split())
-    top_match = top_v in TARGET_TOKENS
+    top_match = has_target_verdict(cur_obj)
     for k in ID_KEYS:
         v = cur_obj.get(k)
         if isinstance(v, (str, int)) and str(v).strip():
@@ -2330,8 +2481,7 @@ if isinstance(cur_obj, dict):
         for item in findings:
             if not isinstance(item, dict):
                 continue
-            iv = " ".join(str(item.get("verdict") or item.get("disposition") or item.get("chain_verdict") or "").strip().lower().split())
-            if top_match or iv in TARGET_TOKENS:
+            if top_match or has_target_verdict(item):
                 for k in ID_KEYS:
                     v = item.get(k)
                     if isinstance(v, (str, int)) and str(v).strip():
@@ -2384,14 +2534,24 @@ sys.exit(0)
 
     if command -v jq >/dev/null 2>&1; then
         local _ref_ids="" _inc_ids="" _omm_ids=""
-        _ref_ids="$(printf '%s' "$stage_findings" | jq -r '
+        _ref_ids="$(printf '%s' "$stage_findings" | jq -r --arg target "$target_verdict" '
+            def is_target:
+                if type != "string" then false
+                else
+                    (ascii_downcase | gsub("^\\s+|\\s+$"; "") | gsub("\\s+"; " ")) as $v
+                    | if $target == "refuted" then ($v == "refuted" or $v == "refute" or $v == "rejected")
+                      else ($v == "confirmed" or $v == "confirm") end
+                end;
+            def has_target_verdict:
+                (type == "object") and any(.verdict, .disposition, .chain_verdict; is_target);
             if type == "object" then
+                (has_target_verdict) as $top_match |
                 [
                     .id, .finding_id, .findingId, .target_id, .targetId,
                     .confirmed_id, .confirmedId, .refuted_id, .refutedId, .ref,
                     (.finding_ids // [])[], (.findingIds // [])[], (.target_ids // [])[], (.targetIds // [])[],
                     (.confirmed_ids // [])[], (.confirmedIds // [])[], (.refuted_ids // [])[], (.refutedIds // [])[], (.refs // [])[],
-                    ((.findings // [])[]? | .id, .finding_id, .findingId, .target_id, .targetId, .confirmed_id, .confirmedId, .refuted_id, .refutedId, .ref)
+                    ((.findings // [])[]? | select($top_match or has_target_verdict) | .id, .finding_id, .findingId, .target_id, .targetId, .confirmed_id, .confirmedId, .refuted_id, .refutedId, .ref)
                 ] | map(select(. != null) | tostring | ascii_downcase | gsub("^\\s+|\\s+$"; "") | select(length > 0)) | unique[]
             else empty end
         ' 2>/dev/null || true)"
@@ -2798,7 +2958,7 @@ octo_review_modes_annotate_consensus_json() {
                 --arg role "$s_role" \
                 --arg provider "$s_prov" \
                 --argjson files "$s_files_json" \
-                '{seat:$seat,agent:$agent,role:$role,provider:($provider|ascii_downcase),files:($files|map(tostring|gsub("\\\\";"/")|sub("^\\./";"")))}')"$'\n'
+                '{seat:$seat,agent:$agent,role:$role,provider:($provider|ascii_downcase),files:($files|map(tostring|sub("^\\./";"")))}')"$'\n'
             s_idx=$((s_idx + 1))
         done
         local seats_json
@@ -2817,33 +2977,59 @@ octo_review_modes_annotate_consensus_json() {
         if scoped_out="$(printf '%s\n%s\n%s\n%s\n' "$consensus_json" "$final_json" "${attribution_json:-[]}" "$seats_json" | jq -sc \
             --arg basis "$basis" \
             --arg mode "$effective_mode" '
-            def nf: ((.file // .path // "") | tostring | gsub("\\\\"; "/") | sub("^\\./"; ""));
+            def nf_exact: ((.file // .path // "") | tostring | sub("^\\./"; ""));
+            def norm_sep: (gsub("\\\\"; "/") | sub("^\\./"; ""));
             def nb: ((if .line == null then 1 else (.line | tonumber) end) | if . < 1 then 1 else . end | . / 5 | floor);
             def nc: ((.category // "general") | tostring | ascii_downcase | gsub("^\\s+|\\s+$"; "") | if . == "" then "general" else . end);
             def np: ((.provider // "") | tostring | ascii_downcase | gsub("^\\s+|\\s+$"; ""));
             def r4: (((. * 10000) + 0.5) | floor) / 10000;
+            def fmatch($fk; $fk_norm; $allow_sep; $b; $c):
+                (nb == $b) and (nc == $c) and ((nf_exact == $fk) or ($allow_sep and ((nf_exact | norm_sep) == $fk_norm)));
             .[0] as $base | .[1] as $fdoc | (.[2] // []) as $attr | (.[3] // []) as $seats |
             ($fdoc.findings // []) as $f |
             ($base.total // 0) as $roster_tot |
+            ([ $seats[] | .files[] ] | unique) as $all_assigned_paths |
             if ($f | length) == 0 then
                 $base + {consensus_basis:$basis, review_mode:$mode, coverage_scope:"disjoint-file-partition"}
             else
-                ([$f | group_by([nf, nb, nc])[] |
-                    (.[0] | [nf, nb, nc]) as $k |
-                    ($k[0]) as $fk |
-                    ([ $seats[] | select((.files | index($fk)) != null) ]) as $eseats |
+                ([$f | group_by([nf_exact, nb, nc])[] |
+                    (.[0] | [nf_exact, nb, nc]) as $k |
+                    ($k[0]) as $fk | ($k[1]) as $kb | ($k[2]) as $kc |
+                    ($fk | norm_sep) as $fk_norm |
+                    ([ $all_assigned_paths[] | select((. | norm_sep) == $fk_norm) ] | unique) as $norm_matches |
+                    ([ $seats[] | select((.files | index($fk)) != null) ]) as $exact_seats |
+                    (if ($exact_seats | length) > 0 then
+                        {matched: $fk, seats: $exact_seats}
+                     elif ($norm_matches | length) == 1 then
+                        {matched: $norm_matches[0], seats: [ $seats[] | select((.files | index($norm_matches[0])) != null) ]}
+                     else
+                        {matched: $fk, seats: []}
+                     end) as $scope_match |
+                    ($scope_match.seats) as $eseats |
+                    (($norm_matches | length) == 1) as $allow_sep |
+                    ([ $eseats[] | .seat ]) as $eseat_indices |
                     ([ $eseats[] | .provider | select(length > 0) ] | unique) as $eprovs |
                     ([ $eseats[] | (if .role != "" then (.agent + "/" + .role) else .agent end) ]) as $elabels |
                     ($eprovs | length) as $epc |
                     if $epc > 0 then
-                        ([ $attr[] | select(any(.findings[]?; [nf, nb, nc] == $k)) | np | select(. as $p | ($eprovs | index($p)) != null) ] | unique | length) as $raw_ag |
-                        (if $raw_ag > $epc then $epc elif $raw_ag < 1 then 1 else $raw_ag end) as $ag |
+                        ([ $attr[] |
+                            select(any(.findings[]?; fmatch($fk; $fk_norm; $allow_sep; $kb; $kc))) |
+                            select(
+                                if (.seat_index != null) then
+                                    ((.seat_index | tonumber) as $si | ($eseat_indices | index($si)) != null)
+                                else
+                                    (np as $p | ($eprovs | index($p)) != null)
+                                end
+                            ) |
+                            np | select(length > 0)
+                        ] | unique | length) as $raw_ag |
+                        (if $raw_ag > $epc then $epc else $raw_ag end) as $ag |
                         ($ag / $epc) as $sr |
                         (if $epc == 1 then "disjoint-file-single-seat" else "scoped-multi-seat" end) as $cs |
-                        (if $epc == 1 then "unverified" elif ($sr >= 0.5 - 1e-12) then "confirmed" else "needs-verification" end) as $cpa |
+                        (if $epc <= 1 or $ag == 0 then "unverified" elif $ag >= 2 and ($sr >= 0.5 - 1e-12) then "confirmed" else "needs-verification" end) as $cpa |
                         (if $epc == 1 then "single-seat-scoped" else $cpa end) as $st |
                         {
-                            file: $fk,
+                            file: $scope_match.matched,
                             eligible_seats: $elabels,
                             eligible_providers: $eprovs,
                             eligible_provider_count: $epc,
@@ -2855,10 +3041,10 @@ octo_review_modes_annotate_consensus_json() {
                             consensus_status: $st
                         }
                     else
-                        ([ $attr[] | select(any(.findings[]?; [nf, nb, nc] == $k)) | np | select(length > 0) ] | unique | length) as $raw_ag |
-                        (if $raw_ag > $roster_tot then $roster_tot elif $raw_ag < 1 and $roster_tot > 0 then 1 else $raw_ag end) as $ag |
+                        ([ $attr[] | select(any(.findings[]?; fmatch($fk; $fk_norm; false; $kb; $kc))) | np | select(length > 0) ] | unique | length) as $raw_ag |
+                        (if $raw_ag > $roster_tot then $roster_tot else $raw_ag end) as $ag |
                         (if $roster_tot > 0 then ($ag / $roster_tot) else 0 end) as $sr |
-                        (if $roster_tot < 2 then "unverified" elif ($sr >= 0.5 - 1e-12) then "confirmed" else "needs-verification" end) as $cpa |
+                        (if $roster_tot < 2 or $ag == 0 then "unverified" elif $ag >= 2 and ($sr >= 0.5 - 1e-12) then "confirmed" else "needs-verification" end) as $cpa |
                         {
                             file: $fk,
                             eligible_seats: [],
@@ -2873,18 +3059,21 @@ octo_review_modes_annotate_consensus_json() {
                         }
                     end
                 ]) as $gs |
-                (($gs | map(.scoped_ratio_raw) | add) / ($gs | length)) as $avg_r |
-                ((($gs | map(.agreeing) | add) / ($gs | length) + 0.5) | floor) as $avg_ag |
-                ((($gs | map(.eligible_provider_count) | add) / ($gs | length) + 0.5) | floor) as $avg_ep |
+                ([$gs[] | select(.eligible_provider_count >= 2)]) as $multi_gs |
+                ([$gs[] | select(.eligible_provider_count <= 1)]) as $single_gs |
+                (($multi_gs | length) == 0) as $all_single |
+                (($single_gs | length) == 0) as $all_multi |
+                (if $all_single then $gs else $multi_gs end) as $agg_gs |
+                (($agg_gs | map(.scoped_ratio_raw) | add) / ($agg_gs | length)) as $avg_r |
+                ((($agg_gs | map(.agreeing) | add) / ($agg_gs | length) + 0.5) | floor) as $avg_ag |
+                ((($agg_gs | map(.eligible_provider_count) | add) / ($agg_gs | length) + 0.5) | floor) as $avg_ep |
                 (if $avg_ep < $avg_ag then $avg_ag else $avg_ep end) as $agg_tot |
-                (all($gs[]; .eligible_provider_count == 1)) as $all_single |
-                (all($gs[]; .eligible_provider_count >= 2)) as $all_multi |
                 (if $all_single then "disjoint-file-single-seat" elif $all_multi then "scoped-multi-seat" else "mixed-scoped" end) as $top_scope |
-                (if $all_single or $agg_tot < 2 then "unverified" elif ($avg_r >= 0.5 - 1e-12) then "confirmed" else "needs-verification" end) as $top_lv |
+                (if $all_single or $agg_tot < 2 or $avg_ag == 0 then "unverified" elif $avg_ag >= 2 and ($avg_r >= 0.5 - 1e-12) then "confirmed" else "needs-verification" end) as $top_lv |
                 (if $all_single then "single-seat-scoped" else $top_lv end) as $top_status |
                 ($base.max_confidence // ([$f[] | (if .confidence == null then 0.5 else (.confidence | tonumber) end | if . < 0 then 0 elif . > 1 then 1 else . end)] | max // 0.5)) as $mc |
                 ($base.threshold_pct // 75) as $thr |
-                ((($all_single | not) and ($agg_tot >= 2)) and (($avg_r * 100) >= ($thr - 1e-12))) as $top_gate |
+                ((($all_single | not) and ($agg_tot >= 2) and ($avg_ag >= 2)) and (($avg_r * 100) >= ($thr - 1e-12))) as $top_gate |
                 $base + {
                     agreeing: $avg_ag,
                     total: $agg_tot,
@@ -3085,19 +3274,27 @@ _octo_review_modes_prepare_resolved_seats() {
         idx=$((idx + 1))
     done
 
-    local entries_json="[]" non_binary_count=0
+    local entries_json="[]" non_binary_count=0 unresolved_blocks=0
     if [[ -n "$diff_content" ]]; then
-        entries_json="$(_octo_review_diff_inspect_json "$diff_content" "$base_dir")"
+        local inspect_report
+        inspect_report="$(_octo_review_diff_inspect_json "$diff_content" "$base_dir" "report")"
         if command -v jq >/dev/null 2>&1; then
+            unresolved_blocks="$(printf '%s' "$inspect_report" | jq -r '.unresolved_blocks // 0' 2>/dev/null || echo 0)"
+            entries_json="$(printf '%s' "$inspect_report" | jq -c '.entries // []' 2>/dev/null || printf '[]')"
             non_binary_count="$(printf '%s' "$entries_json" | jq '[.[] | select(.binary | not)] | length' 2>/dev/null || echo 0)"
+        elif command -v python3 >/dev/null 2>&1; then
+            unresolved_blocks="$(printf '%s' "$inspect_report" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("unresolved_blocks", 0))' 2>/dev/null || echo 0)"
+            entries_json="$(printf '%s' "$inspect_report" | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin).get("entries", []), ensure_ascii=False, separators=(",", ":")))' 2>/dev/null || printf '[]')"
+            non_binary_count="$(printf '%s' "$entries_json" | python3 -c 'import json,sys; print(sum(1 for e in json.load(sys.stdin) if not e.get("binary")))' 2>/dev/null || echo 0)"
         fi
+        case "$unresolved_blocks" in ''|*[!0-9]*) unresolved_blocks=0 ;; esac
     fi
 
     local resolved_mode="${OCTO_REVIEW_DIVIDE_MODE:-}"
     if [[ "$resolved_mode" == "auto" ]]; then
         if [[ "$total_seats" -lt 2 ]]; then
             resolved_mode="none"
-        elif [[ "$eligible_count" -ge 2 && "$non_binary_count" -ge 4 ]]; then
+        elif [[ "$unresolved_blocks" -eq 0 && "$eligible_count" -ge 2 && "$non_binary_count" -ge 4 ]]; then
             resolved_mode="files"
         else
             resolved_mode="dimensions"
@@ -3107,7 +3304,7 @@ _octo_review_modes_prepare_resolved_seats() {
     OCTO_REVIEW_ACTIVE_DIVIDE_RESOLVED="$resolved_mode"
     case "$resolved_mode" in
         files)
-            if [[ "$eligible_count" -lt 2 || "$non_binary_count" -lt 2 ]]; then
+            if [[ "$unresolved_blocks" -gt 0 || "$eligible_count" -lt 2 || "$non_binary_count" -lt 2 ]]; then
                 OCTO_REVIEW_ACTIVE_ASSIGNMENTS="fallback:single-scope"
                 return 0
             fi
@@ -3386,7 +3583,7 @@ octo_review_modes_abort_dispatch() {
                 printf 'review_run: warning: octo_proof_finalize failed during dispatch abort (status %d)\n' "$_cleanup_err" >&2
             fi
         fi
-        echo "Proof packet: $proof_dir"
+        echo "Proof packet: $proof_dir" 2>/dev/null || true
     fi
     if [[ -n "$provider_status_file" ]]; then
         rm -f "$provider_status_file" || \
