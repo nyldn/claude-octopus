@@ -151,16 +151,14 @@ after compaction, reload the current phase resource before resuming execution.
 2. Read `portable-skills/flow-discover/references/dispatch.md`. Dispatch through background
    host agents calling `scripts/orchestrate.sh probe-single`. Direct single-model
    research cannot substitute. Wait for all dispatched agents and collect outputs.
-3. Read `portable-skills/flow-discover/references/synthesize.md`. Before synthesis run
-   `scripts/orchestrate.sh agent-summary`. If the summary exits nonzero, report
-   the error and stop before synthesis, regardless of the usable result count.
-   After a successful summary, use only `ok`, `degraded`, or `timeout` records
-   with usable output from this invocation. The summary’s available-output
-   count excludes timeout seats. Check their returned artifacts for usable partial
-   output before counting contributions. One usable result supports reduced-coverage synthesis
-   after warning the user. With no usable results, stop before synthesis. Report
-   failed/rejected seats as gaps. Preserve provider/result identity and cite actual
-   evidence.
+3. Apply the current invocation check from the dispatch resource before reading
+   `portable-skills/flow-discover/references/synthesize.md`. With `OCTOPUS_REQUIRE_ALL=true`,
+   stop if any planned seat lacks a recorded successful exit. Use only `ok`,
+   `degraded`, or `timeout` records with usable output from this invocation.
+   Check timeout artifacts directly for usable partial output. One usable result supports reduced-coverage synthesis
+   after warning the user when the strict policy permits it. With no usable
+   results, stop before synthesis. Report failed/rejected seats as gaps.
+   Preserve provider/result identity and cite actual evidence.
 4. Read `portable-skills/flow-discover/references/complete.md`. Verify a nonempty synthesis,
    present complete findings, then persist completion if enabled. Do not report
    completion when dispatch, evidence, or presentation is missing.

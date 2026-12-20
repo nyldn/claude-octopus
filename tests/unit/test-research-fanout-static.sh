@@ -17,10 +17,11 @@ import sys
 
 root = Path(sys.argv[1])
 plugin = Path(sys.argv[2]) / 'summary fixture'
-summary = plugin / 'scripts/orchestrate.sh'
-summary.parent.mkdir(parents=True)
-summary.write_text('#!/usr/bin/env bash\n[[ "$1" == agent-summary ]] || exit 2\nexit "$SUMMARY_STATUS"\n')
-summary.chmod(0o755)
+orchestrator = plugin / 'scripts/orchestrate.sh'
+orchestrator.parent.mkdir(parents=True)
+orchestrator.write_text('[[ "$1" == --research-run && "$3" == probe-single ]] || exit 2\nexit "$PROBE_STATUS"\n')
+seats = Path(sys.argv[2]) / 'discover seat fixtures'
+seats.mkdir()
 
 for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills'):
     discover = root / tree / 'flow-discover'
@@ -28,21 +29,43 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
     resource = root / 'skills/flow-discover' if tree == '.claude/skills' else discover
     dispatch = (resource / 'references/dispatch.md').read_text(encoding='utf-8')
     assert 'One usable result supports reduced-coverage synthesis' in entry, tree
-    assert 'count excludes timeout seats' in entry, tree
-    assert 'If the summary exits nonzero' in entry, tree
+    assert 'Check timeout artifacts directly' in entry, tree
+    assert 'stop if any planned seat lacks a recorded successful exit' in entry, tree
     assert 'Two usable results are recommended' in dispatch, tree
     assert '0 usable results: Stop' in dispatch, tree
     assert '1 usable result: Warn the user and proceed with reduced coverage' in dispatch, tree
     assert 'minimum 2 results required' not in dispatch.lower(), tree
     assert 'needs at least two usable' not in entry, tree
-    recipe = dispatch.split('Run the status table before synthesis:', 1)[1]
-    recipe = recipe.split('```bash\n', 1)[1].split('```', 1)[0]
-    for status in (0, 78):
-        env = dict(os.environ, OCTO_ROOT=str(plugin), SUMMARY_STATUS=str(status))
-        run = subprocess.run(['bash', '-c', recipe + 'printf continued'], env=env,
+    child = dispatch.split('```bash\n', 1)[1].split('```', 1)[0]
+    check = dispatch.split('Run the current invocation check before synthesis:', 1)[1]
+    check = check.split('```bash\n', 1)[1].split('```', 1)[0]
+    env = dict(os.environ, OCTO_RESEARCH_ROOT=str(plugin), RUN_ID='fixture',
+               AGENT_TYPE='codex', TASK_ID='first', DISCOVER_INPUT_DIR=str(seats),
+               PERSPECTIVE_FILE='/unused-perspective', ORIGINAL_PROMPT_FILE='/unused-prompt')
+    first, second = (seats / name for name in ('first.status', 'second.status'))
+    for status in (0, 1, 124):
+        run = subprocess.run(['bash', '-c', child], env=dict(env, PROBE_STATUS=str(status)),
                              capture_output=True, text=True)
         assert run.returncode == status, (tree, status, run)
-        assert run.stdout == ('continued' if status == 0 else ''), (tree, status, run)
+        assert first.read_text() == f'{status}\n', (tree, status)
+    for strict, outcomes, roster, expected in (
+        ('true', ('0', '0'), 'first second', 0),
+        ('true', ('0', '1'), 'first second', 78),
+        ('true', ('0', '124'), 'first second', 78),
+        ('true', ('0', None), 'first second', 78),
+        ('true', ('0', '0'), '', 78),
+        ('false', ('0', None), 'first second', 0),
+    ):
+        for path, status in zip((first, second), outcomes):
+            path.unlink(missing_ok=True)
+            if status is not None:
+                path.write_text(status + '\n')
+        (seats / 'earlier.status').write_text('1\n')
+        recipe = f'DISCOVER_TASK_IDS=({roster})\n' + check + 'printf continued'
+        run = subprocess.run(['bash', '-uc', recipe], env=dict(env, OCTOPUS_REQUIRE_ALL=strict),
+                             capture_output=True, text=True)
+        assert run.returncode == expected, (tree, strict, outcomes, roster, run)
+        assert run.stdout == ('continued' if expected == 0 else ''), (tree, run)
 PY_FALLBACK
 then
     test_pass
@@ -233,9 +256,11 @@ probe_single_cli "$@"
 ''')
 perspective_file = fixture / "seat's perspective.txt"
 original_file = fixture / "original question.txt"
+status_path = fixture / 'fixture-task.status'
 env = dict(os.environ, OCTO_RESEARCH_ROOT=str(root), RUN_ID='fixture-run',
            AGENT_TYPE='codex', TASK_ID='fixture-task', PERSPECTIVE_FILE=str(perspective_file),
-           ORIGINAL_PROMPT_FILE=str(original_file), WORKFLOWS=str(project / 'scripts/lib/workflows.sh'))
+           DISCOVER_INPUT_DIR=str(fixture), ORIGINAL_PROMPT_FILE=str(original_file),
+           WORKFLOWS=str(project / 'scripts/lib/workflows.sh'))
 
 for tree in ('skills', 'codex-skills'):
     reference = (project / tree / 'flow-discover/references/dispatch.md').read_text()
@@ -249,11 +274,13 @@ for tree in ('skills', 'codex-skills'):
         result = subprocess.run(['bash', '-c', recipe], env=env, check=True,
                                 capture_output=True, text=True, timeout=10)
         assert json.loads(result.stdout) == ['codex', perspective, 'fixture-task', original, 'file'], tree
+        assert status_path.read_text() == '0\n', tree
 
     original_file.unlink()
     missing = subprocess.run(['bash', '-c', recipe], env=env, capture_output=True, text=True, timeout=10)
     assert missing.returncode == 1 and not missing.stdout, tree
     assert '--original-prompt-file requires a readable regular file' in missing.stderr, tree
+    assert status_path.read_text() == '1\n', tree
 
 original_file.write_text('Question from file.', encoding='utf-8')
 duplicate = subprocess.run(['bash', str(script), '--research-run', env['RUN_ID'], 'probe-single',

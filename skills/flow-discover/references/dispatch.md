@@ -15,21 +15,27 @@ an `Agent` tool or unsupported arguments. Launch providers strictly in the runti
 `FLEET_OUTPUT` sequence.
 
 Create a private temporary directory outside the checkout for this run's input
-files. Use the host's file-writing tool to write the full original question to
-one UTF-8 file and each perspective to its own UTF-8 file. Keep the files until
-the background agents finish, then remove the temporary inputs. Stop dispatch
-for a seat if its input files could not be written.
+files. Save its absolute path as `DISCOVER_INPUT_DIR` and restore it in each
+shell that uses it. Use the host's file-writing tool to write the full original
+question to one UTF-8 file and each perspective to its own UTF-8 file. Keep the
+directory through the Step 5 result check, then remove the temporary inputs and
+status files. Stop dispatch for a seat if its input files could not be written.
+Keep the complete planned task ID roster from `FLEET_OUTPUT`, including seats
+that could not launch, as the Bash array `DISCOVER_TASK_IDS` for Step 5.
 
 Give each agent the resolved `OCTO_RESEARCH_ROOT`, the original `RUN_ID`, its
-`AGENT_TYPE` and `TASK_ID`, and the absolute `PERSPECTIVE_FILE` and
-`ORIGINAL_PROMPT_FILE` paths. Restore these as shell-escaped literal assignments
+`AGENT_TYPE` and `TASK_ID`, and the absolute `DISCOVER_INPUT_DIR`,
+`PERSPECTIVE_FILE` and `ORIGINAL_PROMPT_FILE` paths. Restore these as shell-escaped literal assignments
 before running this command. Pass the question and perspective through the files.
 
 ```bash
+probe_rc=0
 bash "${OCTO_RESEARCH_ROOT:?}/scripts/orchestrate.sh" \
   --research-run "${RUN_ID:?}" probe-single "${AGENT_TYPE:?}" \
   --perspective-file "${PERSPECTIVE_FILE:?}" "${TASK_ID:?}" \
-  --original-prompt-file "${ORIGINAL_PROMPT_FILE:?}"
+  --original-prompt-file "${ORIGINAL_PROMPT_FILE:?}" || probe_rc=$?
+printf '%s\n' "$probe_rc" > "${DISCOVER_INPUT_DIR:?}/${TASK_ID:?}.status" || exit 1
+exit "$probe_rc"
 ```
 
 Each agent returns the complete stdout and reads the result file printed on
@@ -48,19 +54,39 @@ success. Reuse the same installation for evidence verification.
 
 **Wait for all background agents to complete.** You will be automatically notified as each finishes.
 
-Collect each completed agent’s output. If the status table exits nonzero,
-show the error and stop before synthesis.
-This includes the strict provider policy (`OCTOPUS_REQUIRE_ALL=true`), even
-when some results are usable.
+Collect each completed agent’s output. Restore `DISCOVER_INPUT_DIR` and the
+original `DISCOVER_TASK_IDS` array from Step 4. With `OCTOPUS_REQUIRE_ALL=true`,
+stop before synthesis if any planned seat failed, timed out, was cancelled, or
+has no recorded successful exit. A seat that fails before recording provider
+status still counts, because the child shell records `probe-single`'s exit code.
 
-Run the status table before synthesis:
+Run the current invocation check before synthesis:
 
 ```bash
-"${OCTO_ROOT:?}/scripts/orchestrate.sh" agent-summary || exit $?
+if [[ "${OCTOPUS_REQUIRE_ALL:-false}" == true ]]; then
+  if [[ -z "${DISCOVER_TASK_IDS[0]:-}" ]]; then
+    printf '%s\n' 'Cannot verify strict Discover results without the planned seat roster.' >&2
+    exit 78
+  fi
+  for task_id in "${DISCOVER_TASK_IDS[@]}"; do
+    status_file="${DISCOVER_INPUT_DIR:?}/${task_id}.status"
+    if [[ ! -f "$status_file" ]] || ! IFS= read -r probe_rc < "$status_file" || [[ "$probe_rc" != 0 ]]; then
+      printf 'Strict Discover policy could not verify a successful exit for %s.\n' "$task_id" >&2
+      exit 78
+    fi
+  done
+fi
 ```
 
+For session-wide diagnostics, run:
+
+```bash
+OCTOPUS_REQUIRE_ALL=false "${OCTO_ROOT:?}/scripts/orchestrate.sh" agent-summary
+```
+
+Base the synthesis decision on this invocation's recorded exits and usable outputs.
+
 **Two usable results are recommended**, as in `synthesize_probe_results()`.
-Apply these rules after the summary succeeds.
 
 - 0 usable results: Stop before synthesis and show the relevant logs.
 - 1 usable result: Warn the user and proceed with reduced coverage. Identify the
