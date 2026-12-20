@@ -298,13 +298,22 @@ function firstCached(dirs, relative) {
  * @param {NodeJS.ProcessEnv} env
  * @param {string | null} sessionId
  * @param {number} now
+ * @returns {{
+ *   workflow: { active: boolean, phase: string | null, status: string | null, session_id: string | null, updated_at: string | null },
+ *   session: Record<string, any> | null,
+ * }}
  */
 function readWorkflow(dirs, env, sessionId, now) {
     // Same checks as octo_hook_workflow_active in scripts/lib/hook-activation.sh.
     const forced = TRUTHY.has(env.OCTOPUS_ACTIVE_WORKFLOW ?? '');
     const file = firstCached(dirs, 'session.json');
     const session = parseObject(file);
-    if (!file || !session) return { active: forced, phase: null, status: null, session_id: null, updated_at: null };
+    if (!file || !session) {
+        return {
+            workflow: { active: forced, phase: null, status: null, session_id: null, updated_at: null },
+            session: null,
+        };
+    }
     // $(jq -r ...) in the shell drops trailing newlines from each value.
     const shell = (/** @type {unknown[]} */ ...values) => stripTrailingNewlines(jqText(...values));
     const stateSession = shell(session.host_session_id);
@@ -319,11 +328,14 @@ function readWorkflow(dirs, env, sessionId, now) {
         && RUNNING_STATUSES.has(shell(session.status, session.workflow_status, session.phase_status))
         && !DONE_PHASES.has(shell(session.current_phase, session.phase)));
     return {
-        active,
-        phase: str(session.current_phase) ?? str(session.phase),
-        status: str(session.status) ?? str(session.workflow_status) ?? str(session.phase_status),
-        session_id: str(session.host_session_id) ?? str(session.session_id),
-        updated_at: str(session.updated_at) ?? str(session.last_updated) ?? iso(file.mtimeMs),
+        workflow: {
+            active,
+            phase: str(session.current_phase) ?? str(session.phase),
+            status: str(session.status) ?? str(session.workflow_status) ?? str(session.phase_status),
+            session_id: str(session.host_session_id) ?? str(session.session_id),
+            updated_at: str(session.updated_at) ?? str(session.last_updated) ?? iso(file.mtimeMs),
+        },
+        session: active ? session : null,
     };
 }
 
@@ -1447,11 +1459,14 @@ function parsePositiveCeiling(raw) {
  * Compute remaining cost projection from cached session step counts and measured spend.
  * Requires an active workflow session, actual measured spend (not null/undefined),
  * completed_steps >= 2, and remaining_steps > 0; returns null otherwise.
+ * Callers that already validated session.json via readWorkflow pass the validated
+ * snapshot in `options.session` so session.json is never re-read without re-validating
+ * session-ID and 24-hour expiry checks.
  * @param {string[]} dirs
  * @param {number | null | undefined} spent
  * @param {number | null} budget
  * @param {NodeJS.ProcessEnv} env
- * @param {{ workflowActive?: boolean, sessionId?: string | null, now?: number }} [options]
+ * @param {{ workflowActive?: boolean, session?: Record<string, any> | null, sessionId?: string | null, now?: number }} [options]
  * @returns {{
  *   completed_steps: number,
  *   remaining_steps: number,
@@ -1464,21 +1479,27 @@ function parsePositiveCeiling(raw) {
  * } | null}
  */
 export function computeCostProjection(dirs, spent, budget, env, options = {}) {
-    const isActive = typeof options.workflowActive === 'boolean'
-        ? options.workflowActive
-        : readWorkflow(
-            dirs,
-            env,
-            options.sessionId ?? env.CLAUDE_CODE_SESSION_ID ?? env.CLAUDE_SESSION_ID ?? null,
-            options.now ?? Date.now(),
-        ).active;
-    if (!isActive) return null;
+    if (options.workflowActive === false) return null;
 
     if (typeof spent !== 'number' || !Number.isFinite(spent) || spent < 0 || spent >= MAX_PROJECTION_VALUE) {
         return null;
     }
 
-    const session = parseObject(firstCached(dirs, 'session.json'));
+    /** @type {Record<string, any> | null} */
+    let session = null;
+    if (Object.hasOwn(options, 'session')) {
+        const provided = options.session;
+        session = provided && typeof provided === 'object' && !Array.isArray(provided) ? provided : null;
+    } else {
+        const { workflow, session: validatedSession } = readWorkflow(
+            dirs,
+            env,
+            options.sessionId ?? env.CLAUDE_CODE_SESSION_ID ?? env.CLAUDE_SESSION_ID ?? null,
+            options.now ?? Date.now(),
+        );
+        if (!workflow.active) return null;
+        session = validatedSession;
+    }
     if (!session) return null;
     const isStepInt = (/** @type {unknown} */ v) => (
         typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 && v < MAX_PROJECTION_VALUE
@@ -1594,9 +1615,9 @@ export function collectBandState(options = {}) {
     const rawCost = chosen?.totals.cost ?? 0;
     const measuredSpend = chosen ? chosen.measuredCost : null;
     const budget = resolveBudget(env, home, options.stateDir);
-    const workflow = readWorkflow(dirs, env, sessionId, now);
-    const projection = workflow.active && measuredSpend !== null
-        ? computeCostProjection(dirs, measuredSpend, budget, env, { workflowActive: true })
+    const { workflow, session: validatedSession } = readWorkflow(dirs, env, sessionId, now);
+    const projection = workflow.active && validatedSession && measuredSpend !== null
+        ? computeCostProjection(dirs, measuredSpend, budget, env, { workflowActive: true, session: validatedSession })
         : null;
     // fromEntries defines own properties, so ids like __proto__ never touch a prototype.
     const byProvider = Object.fromEntries([...(chosen?.totals.byProvider ?? [])]

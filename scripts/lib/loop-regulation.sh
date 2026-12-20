@@ -11,9 +11,11 @@ if [[ "${_OCTO_LOOP_REGULATION_LOADED:-}" == "true" ]]; then
 fi
 _OCTO_LOOP_REGULATION_LOADED="true"
 
-# Bounds: config values saturate at 10000; runtime counters/scores saturate at 10^9
-# (safe for 32-bit and 64-bit integer arithmetic without zero-reset).
+# Bounds: config values saturate at 10000 (HARD_CAP clamps to 50); runtime
+# counters/scores saturate at 10^9 (safe for 32-bit and 64-bit integer
+# arithmetic without zero-reset).
 _OCTO_LOOP_MAX_CONFIG_VAL=10000
+_OCTO_LOOP_MAX_HARD_CAP=50
 _OCTO_LOOP_MAX_SCORE=1000000000
 
 # Default configuration values (populated/reset by octo_loop_reg_load_config)
@@ -285,8 +287,8 @@ _octo_loop_reg_json_escape() {
 }
 
 # Usage: octo_loop_reg_load_config [config_file]
-# Safely parses known numeric key=value pairs (bounded <= 10000) without
-# sourcing or executing the file.
+# Safely parses known numeric key=value pairs (bounded <= 10000; HARD_CAP <= 50)
+# without sourcing or executing the file.
 octo_loop_reg_load_config() {
     local cfg_file="${1:-${OCTOPUS_LOOP_CONFIG:-${HOME}/.claude-octopus/loop-config.conf}}"
     local LC_ALL=C
@@ -325,7 +327,13 @@ octo_loop_reg_load_config() {
                 if [[ "$num" -ge 1 ]]; then OCTO_LOOP_WINDOW_SIZE="$num"; fi
                 ;;
             HARD_CAP)
-                if [[ "$num" -ge 1 ]]; then OCTO_LOOP_HARD_CAP="$num"; fi
+                if [[ "$num" -ge 1 ]]; then
+                    if [[ "$num" -gt "$_OCTO_LOOP_MAX_HARD_CAP" ]]; then
+                        OCTO_LOOP_HARD_CAP="$_OCTO_LOOP_MAX_HARD_CAP"
+                    else
+                        OCTO_LOOP_HARD_CAP="$num"
+                    fi
+                fi
                 ;;
             WTF_THRESHOLD)
                 OCTO_LOOP_WTF_THRESHOLD="$num"
@@ -729,7 +737,9 @@ _octo_loop_reg_compute_score() {
 }
 
 # Usage: octo_loop_reg_score <reverts> <unrelated_files> <wide_fix_files_count> <fix_count> <all_low_sev>
-# Computes integer WTF-likelihood percentage and human-readable breakdown using configured weights.
+# Stateless single-step preview helper: converts a single wide_fix_files_count
+# into at most one wide-fix penalty. Use octo_loop_reg_record + octo_loop_reg_evaluate
+# for cumulative wide-fix and iteration history scoring.
 octo_loop_reg_score() {
     local wide_fix_files_count wide_fix_events=0
 
@@ -908,16 +918,18 @@ octo_loop_reg_evaluate() {
         continue|diagnostic_retry|halt) cached_valid="true" ;;
     esac
 
-    if [[ "$cached_valid" == "true" && "$last_eval_seq" -eq "$record_count" ]]; then
+    if [[ "$effective_iteration" -ge "$OCTO_LOOP_HARD_CAP" || ( "$last_decision" == "halt" && "$last_reason" == "hard_cap" ) ]]; then
+        decision="halt"
+        reason="hard_cap"
+        if [[ "$last_eval_seq" -ne "$record_count" || "$last_decision" != "halt" || "$last_reason" != "hard_cap" ]]; then
+            state_changed="true"
+        fi
+    elif [[ "$cached_valid" == "true" && "$last_eval_seq" -eq "$record_count" ]]; then
         decision="$last_decision"
         reason="$last_reason"
         if [[ -z "$reason" || "$reason" == "none" ]]; then
             reason="within_thresholds"
         fi
-    elif [[ "$effective_iteration" -ge "$OCTO_LOOP_HARD_CAP" || ( "$last_decision" == "halt" && "$last_reason" == "hard_cap" ) ]]; then
-        decision="halt"
-        reason="hard_cap"
-        state_changed="true"
     elif [[ "$strikes" -ge 2 ]]; then
         strikes=2
         decision="halt"

@@ -1166,6 +1166,188 @@ else
     test_fail "plain-text get-perspective did not strip ANSI/C0/C1 control sequences cleanly"
 fi
 
+test_case "unpaired UTF-16 surrogate in prompt_file skips only the bad extension while preserving valid sibling discovery"
+sb="$(make_sandbox surrogate-prompt-file)"
+OCTOPUS_EXTENSIONS_DIR="$sb/user-ext"
+PROJECT_EXTENSIONS_DIR="$sb/project-ext"
+unset OCTOPUS_EXTENSIONS_DISABLE_PROJECT
+mkdir -p \
+    "$OCTOPUS_EXTENSIONS_DIR/bad-surrogate-file/prompts" \
+    "$OCTOPUS_EXTENSIONS_DIR/bad-surrogate-dir/prompts" \
+    "$OCTOPUS_EXTENSIONS_DIR/good-sibling/prompts" \
+    "$PROJECT_EXTENSIONS_DIR"
+export OCTOPUS_EXTENSIONS_DIR PROJECT_EXTENSIONS_DIR
+
+# Manifest 1: unpaired UTF-16 surrogate in final prompt_file segment
+cat > "$OCTOPUS_EXTENSIONS_DIR/bad-surrogate-file/octopus-extension.json" <<'EOF'
+{
+  "schema_version": "1.0",
+  "id": "bad-surrogate-file",
+  "name": "Bad Surrogate File",
+  "version": "1.0.0",
+  "description": "Tests lone UTF-16 surrogate in prompt_file filename segment.",
+  "perspectives": [
+    {
+      "id": "bad-surrogate-p1",
+      "name": "Bad Surrogate P1",
+      "focus": "Surrogate safety",
+      "role": "Tester",
+      "prompt_file": "prompts/\ud800.md"
+    }
+  ]
+}
+EOF
+
+# Manifest 2: unpaired UTF-16 surrogate in intermediate prompt_file path segment
+cat > "$OCTOPUS_EXTENSIONS_DIR/bad-surrogate-dir/octopus-extension.json" <<'EOF'
+{
+  "schema_version": "1.0",
+  "id": "bad-surrogate-dir",
+  "name": "Bad Surrogate Dir",
+  "version": "1.0.0",
+  "description": "Tests lone UTF-16 surrogate in intermediate prompt_file directory segment.",
+  "perspectives": [
+    {
+      "id": "bad-surrogate-p2",
+      "name": "Bad Surrogate P2",
+      "focus": "Surrogate safety",
+      "role": "Tester",
+      "prompt_file": "prompts/\ud800/safe.md"
+    }
+  ]
+}
+EOF
+
+# Valid sibling extension that must still be discovered cleanly
+printf 'VALID_SIBLING_PROMPT\n' > "$OCTOPUS_EXTENSIONS_DIR/good-sibling/prompts/ok.md"
+cat > "$OCTOPUS_EXTENSIONS_DIR/good-sibling/octopus-extension.json" <<'EOF'
+{
+  "schema_version": "1.0",
+  "id": "good-sibling",
+  "name": "Good Sibling",
+  "version": "1.0.0",
+  "description": "Valid sibling extension alongside surrogate manifests.",
+  "perspectives": [
+    {
+      "id": "good-sibling-persp",
+      "name": "Good Sibling Perspective",
+      "focus": "Sibling discovery resilience",
+      "role": "Reviewer",
+      "prompt_file": "prompts/ok.md"
+    }
+  ]
+}
+EOF
+
+surr_file_rc=0
+surr_file_err="$(octo_extensions_validate_manifest "$OCTOPUS_EXTENSIONS_DIR/bad-surrogate-file/octopus-extension.json" 2>&1)" || surr_file_rc=$?
+
+surr_dir_rc=0
+surr_dir_err="$(octo_extensions_validate_manifest "$OCTOPUS_EXTENSIONS_DIR/bad-surrogate-dir/octopus-extension.json" 2>&1)" || surr_dir_rc=$?
+
+# Direct safe-reader call with non-UTF-8 byte (decoded by Python as surrogateescape U+DC80)
+surr_rel_rc=0
+surr_rel_err="$(_octo_ext_read_contained_file "$OCTOPUS_EXTENSIONS_DIR/good-sibling" "$(printf 'prompts/\200/ok.md')" 1024 reject 2>&1)" || surr_rel_rc=$?
+
+out_file="$sb/discover.json"
+err_file="$sb/discover.err"
+disc_rc=0
+octo_extensions_discover --json >"$out_file" 2>"$err_file" || disc_rc=$?
+discovered="$(cat "$out_file")"
+disc_err="$(cat "$err_file")"
+skipped="$(octo_extensions_skipped_count)"
+valid_ids="$(jq -r '[.[].id] | join(",")' <<< "$discovered" 2>/dev/null || true)"
+
+sib_rc=0
+sib_out="$(octo_extensions_get_perspective good-sibling-persp 2>&1)" || sib_rc=$?
+
+if assert_exit_code 1 "$surr_file_rc" "validate_manifest must reject surrogate in prompt_file filename" &&
+   assert_not_equals "" "$surr_file_err" "validate_manifest must emit diagnostic for surrogate filename" &&
+   assert_not_contains "$surr_file_err" "Traceback" "surrogate filename diagnostic must not leak Python traceback" &&
+   assert_exit_code 1 "$surr_dir_rc" "validate_manifest must reject surrogate in intermediate prompt_file segment" &&
+   assert_not_equals "" "$surr_dir_err" "validate_manifest must emit diagnostic for surrogate directory segment" &&
+   assert_not_contains "$surr_dir_err" "Traceback" "surrogate directory diagnostic must not leak Python traceback" &&
+   assert_exit_code 1 "$surr_rel_rc" "safe contained reader must reject surrogate code point before os.open" &&
+   assert_not_contains "$surr_rel_err" "Traceback" "safe contained reader surrogate rejection must not leak Python traceback" &&
+   assert_exit_code 0 "$disc_rc" "discover --json must exit 0 when surrogate manifest sits beside valid sibling" &&
+   assert_equals "" "$disc_err" "discover --json must emit zero stderr when skipping surrogate manifests" &&
+   assert_equals "good-sibling" "$valid_ids" "valid sibling extension must still be discovered cleanly" &&
+   assert_equals "2" "$skipped" "both surrogate manifests must be counted as skipped" &&
+   assert_exit_code 0 "$sib_rc" "valid sibling perspective must still load cleanly" &&
+   assert_contains "$sib_out" "VALID_SIBLING_PROMPT" "valid sibling prompt content must remain intact"; then
+    test_pass
+fi
+
+test_case "deeply nested JSON (1500+ levels) increments skipped without aborting sibling discovery and validate_manifest exits 1 cleanly"
+sb="$(make_sandbox deep-json)"
+OCTOPUS_EXTENSIONS_DIR="$sb/user-ext"
+PROJECT_EXTENSIONS_DIR="$sb/project-ext"
+unset OCTOPUS_EXTENSIONS_DISABLE_PROJECT
+mkdir -p \
+    "$OCTOPUS_EXTENSIONS_DIR/deep-1600" \
+    "$OCTOPUS_EXTENSIONS_DIR/deep-11000" \
+    "$OCTOPUS_EXTENSIONS_DIR/good-sibling/prompts" \
+    "$PROJECT_EXTENSIONS_DIR"
+export OCTOPUS_EXTENSIONS_DIR PROJECT_EXTENSIONS_DIR
+
+python3 - "$OCTOPUS_EXTENSIONS_DIR/deep-1600/octopus-extension.json" "$OCTOPUS_EXTENSIONS_DIR/deep-11000/octopus-extension.json" <<'PY'
+import sys
+
+with open(sys.argv[1], "w", encoding="utf-8") as f:
+    f.write("[" * 1600 + "]" * 1600 + "\n")
+
+with open(sys.argv[2], "w", encoding="utf-8") as f:
+    f.write("[" * 11000 + "]" * 11000 + "\n")
+PY
+
+printf 'DEEP_SIBLING_PROMPT\n' > "$OCTOPUS_EXTENSIONS_DIR/good-sibling/prompts/ok.md"
+cat > "$OCTOPUS_EXTENSIONS_DIR/good-sibling/octopus-extension.json" <<'EOF'
+{
+  "schema_version": "1.0",
+  "id": "good-sibling",
+  "name": "Good Sibling",
+  "version": "1.0.0",
+  "description": "Valid sibling extension alongside deeply nested JSON manifests.",
+  "perspectives": [
+    {
+      "id": "deep-sibling-persp",
+      "name": "Deep Sibling Perspective",
+      "focus": "Nesting resilience",
+      "role": "Reviewer",
+      "prompt_file": "prompts/ok.md"
+    }
+  ]
+}
+EOF
+
+deep1600_rc=0
+deep1600_err="$(octo_extensions_validate_manifest "$OCTOPUS_EXTENSIONS_DIR/deep-1600/octopus-extension.json" 2>&1)" || deep1600_rc=$?
+
+deep11000_rc=0
+deep11000_err="$(octo_extensions_validate_manifest "$OCTOPUS_EXTENSIONS_DIR/deep-11000/octopus-extension.json" 2>&1)" || deep11000_rc=$?
+
+out_file="$sb/discover.json"
+err_file="$sb/discover.err"
+disc_rc=0
+octo_extensions_discover --json >"$out_file" 2>"$err_file" || disc_rc=$?
+discovered="$(cat "$out_file")"
+disc_err="$(cat "$err_file")"
+skipped="$(octo_extensions_skipped_count)"
+valid_ids="$(jq -r '[.[].id] | join(",")' <<< "$discovered" 2>/dev/null || true)"
+
+if assert_exit_code 1 "$deep1600_rc" "validate_manifest must exit 1 for 1600-level nested JSON" &&
+   assert_not_equals "" "$deep1600_err" "validate_manifest must emit clean diagnostic for 1600-level JSON" &&
+   assert_not_contains "$deep1600_err" "Traceback" "1600-level JSON diagnostic must not include Python Traceback" &&
+   assert_exit_code 1 "$deep11000_rc" "validate_manifest must exit 1 for 11000-level nested JSON" &&
+   assert_not_equals "" "$deep11000_err" "validate_manifest must emit clean diagnostic for 11000-level JSON" &&
+   assert_not_contains "$deep11000_err" "Traceback" "11000-level JSON diagnostic must not include Python Traceback" &&
+   assert_exit_code 0 "$disc_rc" "discover --json must exit 0 with deeply nested sibling manifests" &&
+   assert_equals "" "$disc_err" "discover --json must emit zero stderr when skipping deeply nested manifests" &&
+   assert_equals "good-sibling" "$valid_ids" "valid sibling extension must still be discovered cleanly" &&
+   assert_equals "2" "$skipped" "both deeply nested manifests must be counted as skipped"; then
+    test_pass
+fi
+
 #==============================================================================
 # Direct CLI & Documentation Hygiene Tests
 #==============================================================================
@@ -1199,12 +1381,33 @@ cat > "$OCTOPUS_EXTENSIONS_DIR/terraform-ops/octopus-extension.json" <<'EOF'
 }
 EOF
 
-if bash "$EXT_LIB" validate "$OCTOPUS_EXTENSIONS_DIR/terraform-ops/octopus-extension.json" &&
-   cli_disc="$(bash "$EXT_LIB" discover --json)" &&
-   cli_persp="$(bash "$EXT_LIB" list-perspectives --json)" &&
-   cli_get="$(bash "$EXT_LIB" get-perspective terraform-infra)" &&
-   assert_equals "terraform-ops" "$(jq -r '.[0].id' <<< "$cli_disc")" "CLI discover should return terraform-ops" &&
-   assert_equals "terraform-infra" "$(jq -r '.[0].id' <<< "$cli_persp")" "CLI list-perspectives should return terraform-infra" &&
+cli_val_rc=0
+bash "$EXT_LIB" validate "$OCTOPUS_EXTENSIONS_DIR/terraform-ops/octopus-extension.json" || cli_val_rc=$?
+
+cli_disc_rc=0
+cli_disc="$(bash "$EXT_LIB" discover --json)" || cli_disc_rc=$?
+
+cli_persp_rc=0
+cli_persp="$(bash "$EXT_LIB" list-perspectives --json)" || cli_persp_rc=$?
+
+cli_get_rc=0
+cli_get="$(bash "$EXT_LIB" get-perspective terraform-infra)" || cli_get_rc=$?
+
+cli_disc_id=""
+cli_persp_id=""
+if [[ "$cli_disc_rc" -eq 0 ]]; then
+    cli_disc_id="$(jq -r '.[0].id // ""' <<< "$cli_disc" 2>/dev/null || true)"
+fi
+if [[ "$cli_persp_rc" -eq 0 ]]; then
+    cli_persp_id="$(jq -r '.[0].id // ""' <<< "$cli_persp" 2>/dev/null || true)"
+fi
+
+if assert_exit_code 0 "$cli_val_rc" "CLI validate should exit 0" &&
+   assert_exit_code 0 "$cli_disc_rc" "CLI discover --json should exit 0" &&
+   assert_exit_code 0 "$cli_persp_rc" "CLI list-perspectives --json should exit 0" &&
+   assert_exit_code 0 "$cli_get_rc" "CLI get-perspective should exit 0" &&
+   assert_equals "terraform-ops" "$cli_disc_id" "CLI discover should return terraform-ops" &&
+   assert_equals "terraform-infra" "$cli_persp_id" "CLI list-perspectives should return terraform-infra" &&
    assert_contains "$cli_get" "CLI_PROMPT_TEXT" "CLI get-perspective should print prompt content"; then
     test_pass
 fi

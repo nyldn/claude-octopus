@@ -112,18 +112,18 @@ All `/octo:research` output MUST follow this canonical 5-section structure in ex
 
 ## Themes
 ### Theme 1: <Theme Title>
-<Summary of grouped findings across Key Themes, noting cross-provider consensus and explicit dissent markers where providers disagree. Cite every factual claim with [Source N] (or [S001] / [source:S001]) or [Inference].>
+<Summary of grouped findings across Key Themes, noting cross-provider consensus and explicit dissent markers where providers disagree. Cite every factual claim with [Source N] (or [S001] / [source:S001]), a verifiable workspace path:line reference (e.g., `scripts/lib/review.sh:42`) for claims supported solely by local repository files, or [Inference].>
 
 ### Theme 2: <Theme Title>
-<Additional themed findings with supporting evidence, [Consensus] / [Dissent: <provider>] markers, and numbered citations.>
+<Additional themed findings with supporting evidence, [Consensus] / [Dissent: <provider>] markers, and numbered or workspace path:line citations.>
 
 ## Key Takeaways
 1. **<Prioritized actionable conclusion>** — tied directly to Theme 1 ([Source 1]).
-2. **<Prioritized actionable conclusion>** — tied directly to Theme 2 ([Source 2] or [Inference]).
+2. **<Prioritized actionable conclusion>** — tied directly to Theme 2 ([Source 2], `scripts/lib/review.sh:42`, or [Inference]).
 
 ## Sources
-1. `<URL or repository file path>` — <Publication/access context, title or section, and provider attribution (e.g., Codex, Antigravity, Claude, Perplexity)>
-2. `<URL or repository file path>` — <Publication/access context and provider attribution>
+1. [S001] `<canonical source URL>` — <Publication/access context, title or section, and provider attribution (e.g., Codex, Antigravity, Claude, Perplexity)>
+2. `<workspace path:line, e.g., scripts/lib/review.sh:42>` — <Local repository file context and provider attribution>
 
 ## Methodology
 - **Providers queried:** <Exact providers and roles used, plus breadth/intensity tier>
@@ -137,13 +137,16 @@ All `/octo:research` output MUST follow this canonical 5-section structure in ex
 1. **`## Executive Summary`** — Concise synthesis of headline findings directly answering the research prompt, paired with an explicit confidence level (`High`, `Medium`, or `Low`) grounded in evidence quality.
 2. **`## Themes`** — Group **Key Themes** (typically 3-5 themed clusters) with supporting evidence, cross-provider consensus markers, and preserved dissent markers when providers disagree. Render alternate views (such as comparison matrices, priority tables, or deep-dive tables) as `###` subsections inside `## Themes` rather than replacing the canonical 5 top-level sections.
 3. **`## Key Takeaways`** — Actionable, prioritized conclusions tied directly to the themes above so readers can act without re-deriving decisions.
-4. **`## Sources`** — Numbered **Sources & Attribution** list recording each source's URL or local path, publication/access context, and provider attribution (`[Source 1]`, `[Source 2]`, ...).
+4. **`## Sources`** — Numbered **Sources & Attribution** list (`[Source 1]`, `[Source 2]`, ...) recording each external source's ledger ID (`[S001]` / `[source:S001]`) and/or canonical source URL so `[Source N]` resolves unambiguously against `sources.jsonl`, or a verifiable workspace `path:line` citation (e.g., `scripts/lib/review.sh:42`) for local repository files, along with publication/access context and provider attribution.
 5. **`## Methodology`** — Providers queried, search and synthesis approach, explicit scope bounds, and known blind spots, gaps, or limitations.
 
 ### Citation & Attribution Quality Rule (MANDATORY)
 
-- **Source-or-Inference Gate:** Every factual claim MUST either cite a numbered source from `## Sources` (e.g., `[Source 1]`, or equivalent ledger IDs `[S001]` / `[source:S001]`) OR be explicitly tagged `[Inference]` (case-insensitive `[inference]`) when reasoned rather than directly observed.
-- **Fail-Closed Quality Gate:** Unsupported or unsourced claims without a numbered source citation (`[Source N]` / `[S001]`) or an explicit `[Inference]` / `[inference]` tag fail the research quality gate and MUST be verified or re-tagged before delivery.
+- **Source-or-Inference Gate:** Every factual claim MUST use one of three attribution forms:
+  1. A numbered source from `## Sources` (`[Source N]`, e.g., `[Source 1]`, resolved through `## Sources` via its ledger ID `[S00N]` or canonical source URL) or a direct ledger citation (`[S001]` / `[source:S001]`).
+  2. A verifiable workspace `path:line` citation (e.g., `scripts/lib/review.sh:42` or `scripts/lib/review.sh:40-48`) for claims supported solely by local repository files (either inline or referenced via `## Sources`).
+  3. An explicit `[Inference]` (case-insensitive `[inference]`) tag when reasoned rather than directly observed.
+- **Verification Scope & Quality Gate:** `research-verify` mechanically audits claims containing numbers, quotations, workspace `path:line` citations, or ledger citations (`[Source N]` / `[S001]` / `[source:S001]`) while treating `## Sources` as bibliographic metadata. Uncited qualitative/non-numeric claims are not automatically rejected by `research-verify` and require explicit manual/reviewer attribution review before final delivery. Unsupported or unsourced claims without a valid source citation (`[Source N]`, `[S001]`, or workspace `path:line`) or an explicit `[Inference]` / `[inference]` tag fail the research quality gate and MUST be verified or re-tagged before delivery.
 - **Cross-Provider Dissent:** When providers disagree, surface both positions explicitly, mark the dissent, and state which evidence is stronger rather than smoothing over the conflict.
 - **Honest Scope & Gaps:** Explicitly report known blind spots, limitations, and unverified areas in `## Methodology`.
 

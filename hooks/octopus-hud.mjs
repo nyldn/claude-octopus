@@ -839,7 +839,23 @@ function qualityGate(session) {
 
 const STRICT_BUDGET_CEILING_RE = /^([0-9]+(\.[0-9]+)?|\.[0-9]+)([eE][+-]?[0-9]+)?$/;
 const MAX_PROJECTION_VALUE = 1e15;
-const RUNNING_STATUSES = new Set(["in_progress", "active", "running", "started"]);
+const ACTIVE_WORKFLOW_STATUSES = new Set([
+  "in_progress",
+  "active",
+  "running",
+  "started",
+  "starting",
+  "waiting",
+  "paused",
+  "waiting_approval",
+  "awaiting_approval",
+]);
+const ACTIVE_PHASE_STATUSES = new Set([
+  ...ACTIVE_WORKFLOW_STATUSES,
+  "completed",
+  "complete",
+  "warning",
+]);
 const DONE_PHASES = new Set(["complete", "completed", "finished", "done"]);
 
 function stripTrailingNewlines(val) {
@@ -871,12 +887,23 @@ function getActivePhase(session) {
 function isActiveWorkflowSession(session, input) {
   if (!getActivePhase(session)) return false;
 
-  // Reject any non-running status across status / workflow_status / phase_status
-  for (const rawStatus of [session.status, session.workflow_status, session.phase_status]) {
-    const cleanStatus = stripTrailingNewlines(rawStatus).trim();
-    if (cleanStatus && !RUNNING_STATUSES.has(cleanStatus.toLowerCase())) {
+  // Overall workflow status (status / workflow_status):
+  // Reject failed (failed/error/aborted/cancelled/canceled) and terminal workflow statuses
+  // (completed/complete/done/finished/stopped/inactive/idle); allow active/running/waiting/paused states.
+  for (const rawStatus of [session.status, session.workflow_status]) {
+    const cleanStatus = stripTrailingNewlines(rawStatus).trim().toLowerCase();
+    if (cleanStatus && !ACTIVE_WORKFLOW_STATUSES.has(cleanStatus)) {
       return false;
     }
+  }
+
+  // Phase-level status (phase_status):
+  // Keep workflow feedback visible during supervised approval checkpoints (e.g. grasp with
+  // phase_status: "completed" while overall workflow status is active/waiting/paused/unset and
+  // phase is not terminal), while rejecting failed/aborted/cancelled or terminal workflow states.
+  const cleanPhaseStatus = stripTrailingNewlines(session.phase_status).trim().toLowerCase();
+  if (cleanPhaseStatus && !ACTIVE_PHASE_STATUSES.has(cleanPhaseStatus)) {
+    return false;
   }
 
   // Enforce session ID matching whenever session.json carries host_session_id or session_id
@@ -984,12 +1011,24 @@ function costProjection(session, inputCost, input = null) {
     } else if (isStepInt(session?.total_phases)) {
       remaining = Math.max(0, session.total_phases - completed);
     }
-    const rawSpent = inputCost?.total_cost_usd ?? session?.spent_usd ?? session?.total_cost_usd;
-    const spent = typeof rawSpent === "number" && Number.isFinite(rawSpent) && rawSpent >= 0 && rawSpent < MAX_PROJECTION_VALUE
-      ? rawSpent
-      : null;
+    // Track whether input cost was explicitly present & numeric before any fallback so
+    // explicit numeric 0 produces a valid $0.00 projection while missing/null/invalid cost suppresses projection.
+    const isValidCost = (v) =>
+      typeof v === "number" && Number.isFinite(v) && v >= 0 && v < MAX_PROJECTION_VALUE;
+    const hasInputCostField =
+      inputCost !== null &&
+      typeof inputCost === "object" &&
+      Object.hasOwn(inputCost, "total_cost_usd");
+    const rawInputCost = hasInputCostField ? inputCost.total_cost_usd : undefined;
+    let spent = null;
+    if (hasInputCostField && rawInputCost !== null && rawInputCost !== undefined) {
+      spent = isValidCost(rawInputCost) ? rawInputCost : null;
+    } else {
+      const sessionRaw = session?.spent_usd ?? session?.total_cost_usd;
+      spent = isValidCost(sessionRaw) ? sessionRaw : null;
+    }
 
-    if (spent === null || spent <= 0) return "";
+    if (spent === null) return "";
     if (completed < 2 || remaining <= 0) {
       // Need 2+ completed steps and explicit remaining/total steps to project
       return `${C.green}Spent: $${spent.toFixed(2)}${C.reset}`;
@@ -1082,7 +1121,8 @@ function render(input, session, usage, transcript, latestVersion, config) {
       return { label: lbl("Context"), value: `${warnPrefix}${contextBar(contextPct)}` };
     },
     "Cost": () => {
-      const usd = cost?.total_cost_usd ?? 0;
+      const rawUsd = cost?.total_cost_usd;
+      const usd = typeof rawUsd === "number" && Number.isFinite(rawUsd) && rawUsd >= 0 ? rawUsd : 0;
       const added = cost?.total_lines_added ?? 0;
       const removed = cost?.total_lines_removed ?? 0;
       const costColor = usd >= 1 ? C.red : usd >= 0.25 ? C.yellow : C.green;

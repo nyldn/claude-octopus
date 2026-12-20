@@ -25,6 +25,13 @@ unset OCTOPUS_LOOP_CONFIG
 # 1. Bash 3.2 compliance, source guard, shellcheck, and atomic temp safety
 # -----------------------------------------------------------------------------
 
+test_case "loop-regulation.sh has executable bit (-x)"
+if [[ -x "$LIB_PATH" ]]; then
+    test_pass
+else
+    test_fail "Expected $LIB_PATH to have executable permission (+x)"
+fi
+
 test_case "loop-regulation.sh passes bash -n syntax check"
 if bash -n "$LIB_PATH"; then
     test_pass
@@ -168,7 +175,7 @@ EOF
     [[ "$score_out" == "score=79% (reverts:+25, unrelated_files:+35, wide_fix:+8, over_fix_cap:+4, all_low_severity:+7)" ]]
 ) && test_pass || test_fail "Custom config override math did not match expected score=79%"
 
-test_case "large config values bound to <= 10000 and large computed scores saturate without zero-reset"
+test_case "large config values bound to <= 10000 (HARD_CAP <= 50) and large computed scores saturate without zero-reset"
 big_conf="$TEST_TMP_DIR/big.conf"
 cat > "$big_conf" <<'EOF'
 WINDOW_SIZE=50000
@@ -182,7 +189,7 @@ s_big="$TEST_TMP_DIR/big-score.state"
     export OCTOPUS_LOOP_CONFIG="$big_conf"
     octo_loop_reg_load_config
     [[ "$OCTO_LOOP_WINDOW_SIZE" -eq 10000 ]] &&
-    [[ "$OCTO_LOOP_HARD_CAP" -eq 10000 ]] &&
+    [[ "$OCTO_LOOP_HARD_CAP" -eq 50 ]] &&
     [[ "$OCTO_LOOP_WTF_THRESHOLD" -eq 5000 ]] &&
     [[ "$OCTO_LOOP_WEIGHT_REVERT" -eq 10000 ]] &&
     [[ "$OCTO_LOOP_WEIGHT_UNRELATED_FILE" -eq 10000 ]] &&
@@ -199,6 +206,43 @@ s_big="$TEST_TMP_DIR/big-score.state"
     [[ "$eval_big" == *"decision=diagnostic_retry"* ]] &&
     [[ "$eval_big" == *"wtf_score=1000000000% (threshold=5000%)"* ]]
 ) && test_pass || test_fail "Large config bounding or score saturation failed"
+
+test_case "HARD_CAP=100 in config clamps to 50 and halts at iteration 50 while HARD_CAP=20 lowers cap to 20"
+cap_high_conf="$TEST_TMP_DIR/hard-cap-100.conf"
+cap_low_conf="$TEST_TMP_DIR/hard-cap-20.conf"
+printf 'HARD_CAP=100\n' > "$cap_high_conf"
+printf 'HARD_CAP=20\n' > "$cap_low_conf"
+s_cap_high="$TEST_TMP_DIR/hard-cap-100.state"
+s_cap_low="$TEST_TMP_DIR/hard-cap-20.state"
+(
+    export OCTOPUS_LOOP_CONFIG="$cap_high_conf"
+    octo_loop_reg_load_config
+    [[ "$OCTO_LOOP_HARD_CAP" -eq 50 ]] &&
+    octo_loop_reg_init "$s_cap_high" &&
+    octo_loop_reg_record "$s_cap_high" 49 "f49.sh" "E49" "49" 0 0 1 0 >/dev/null &&
+    ev49="$(octo_loop_reg_evaluate "$s_cap_high")" &&
+    [[ "$ev49" == *"decision=continue"* ]] &&
+    [[ "$ev49" == *"iteration=49/50"* ]] &&
+    octo_loop_reg_record "$s_cap_high" 50 "f50.sh" "E50" "50" 0 0 1 0 >/dev/null &&
+    ev50="$(octo_loop_reg_evaluate "$s_cap_high")" &&
+    [[ "$ev50" == *"decision=halt"* ]] &&
+    [[ "$ev50" == *"reason=hard_cap"* ]] &&
+    [[ "$ev50" == *"iteration=50/50"* ]]
+) && (
+    export OCTOPUS_LOOP_CONFIG="$cap_low_conf"
+    octo_loop_reg_load_config
+    [[ "$OCTO_LOOP_HARD_CAP" -eq 20 ]] &&
+    octo_loop_reg_init "$s_cap_low" &&
+    octo_loop_reg_record "$s_cap_low" 19 "f19.sh" "E19" "19" 0 0 1 0 >/dev/null &&
+    ev19="$(octo_loop_reg_evaluate "$s_cap_low")" &&
+    [[ "$ev19" == *"decision=continue"* ]] &&
+    [[ "$ev19" == *"iteration=19/20"* ]] &&
+    octo_loop_reg_record "$s_cap_low" 20 "f20.sh" "E20" "20" 0 0 1 0 >/dev/null &&
+    ev20="$(octo_loop_reg_evaluate "$s_cap_low")" &&
+    [[ "$ev20" == *"decision=halt"* ]] &&
+    [[ "$ev20" == *"reason=hard_cap"* ]] &&
+    [[ "$ev20" == *"iteration=20/20"* ]]
+) && test_pass || test_fail "HARD_CAP ceiling clamping (>50 -> 50) or lowering (20) failed"
 
 # -----------------------------------------------------------------------------
 # 3. WTF-likelihood scoring math (defaults)
@@ -423,6 +467,30 @@ else
     test_fail "Cumulative wide_fix/fix_count/all_low_sev tracking failed.\ncw1:\n$cw1\ncw2:\n$cw2\ncw3:\n$cw3"
 fi
 
+test_case "1 revert + all_low_sev=1 (25% Strike 1) followed by distinct clean state with all_low_sev=0 drops to 15%, returns continue, and resets strikes to 0"
+s_low_rec="$TEST_TMP_DIR/all-low-sev-recovery.state"
+octo_loop_reg_init "$s_low_rec"
+# Iter 1: 1 revert (+15%) + all_low_sev=1 (+10%) => 25% > 20% => Strike 1 diagnostic_retry
+octo_loop_reg_record "$s_low_rec" 1 "a.sh" "E1" "1" 1 0 1 1 >/dev/null
+lr1="$(octo_loop_reg_evaluate "$s_low_rec")"
+# Iter 2: distinct clean state with all_low_sev=0 => cumulative 1 revert (15%) <= 20% => continue & strikes reset to 0
+octo_loop_reg_record "$s_low_rec" 2 "b.sh" "E2" "2" 0 0 1 0 >/dev/null
+lr2="$(octo_loop_reg_evaluate "$s_low_rec")"
+lr2_json="$(octo_loop_reg_evaluate "$s_low_rec" --json)"
+if [[ "$lr1" == *"decision=diagnostic_retry"* ]] &&
+   [[ "$lr1" == *"strikes=1/2"* ]] &&
+   [[ "$lr1" == *"score_line=score=25% (reverts:+15, all_low_severity:+10)"* ]] &&
+   [[ "$lr2" == *"decision=continue"* ]] &&
+   [[ "$lr2" == *"strikes=0/2"* ]] &&
+   [[ "$lr2" == *"score_line=score=15% (reverts:+15)"* ]] &&
+   [[ "$lr2_json" == *'"decision":"continue"'* ]] &&
+   [[ "$lr2_json" == *'"strikes":0'* ]] &&
+   [[ "$lr2_json" == *'"wtf_score":15'* ]]; then
+    test_pass
+else
+    test_fail "all_low_sev recovery / strike reset failed.\nlr1:\n$lr1\nlr2:\n$lr2\nlr2_json:\n$lr2_json"
+fi
+
 test_case "evaluate is idempotent when called repeatedly without a new record"
 s_idem="$TEST_TMP_DIR/idempotent.state"
 octo_loop_reg_init "$s_idem"
@@ -481,6 +549,53 @@ if [[ "$eval_cap" == *"decision=halt"* ]] &&
 else
     test_fail "Hard cap did not trigger immediate halt:\n$eval_cap"
 fi
+
+test_case "lowering HARD_CAP on an already-evaluated state enforces hard_cap halt even when last_eval_seq == record_count"
+s_cap_lower="$TEST_TMP_DIR/hard-cap-lower-cached.state"
+s_cap_lower_s1="$TEST_TMP_DIR/hard-cap-lower-cached-s1.state"
+conf_cap_50="$TEST_TMP_DIR/cap-50.conf"
+conf_cap_20="$TEST_TMP_DIR/cap-20.conf"
+conf_cap_5="$TEST_TMP_DIR/cap-5.conf"
+printf 'HARD_CAP=50\n' > "$conf_cap_50"
+printf 'HARD_CAP=20\n' > "$conf_cap_20"
+printf 'HARD_CAP=5\n' > "$conf_cap_5"
+(
+    # Part 1: cached continue at iter 25 (last_eval_seq == record_count == 1), then HARD_CAP lowered to 20 -> immediate hard_cap halt
+    export OCTOPUS_LOOP_CONFIG="$conf_cap_50"
+    octo_loop_reg_init "$s_cap_lower" &&
+    octo_loop_reg_record "$s_cap_lower" 25 "f25.sh" "E25" "25" 0 0 1 0 >/dev/null &&
+    ev_before="$(octo_loop_reg_evaluate "$s_cap_lower")" &&
+    [[ "$ev_before" == *"decision=continue"* ]] &&
+    [[ "$ev_before" == *"iteration=25/50"* ]] &&
+    [[ "$ev_before" == *"strikes=0/2"* ]] &&
+    export OCTOPUS_LOOP_CONFIG="$conf_cap_20" &&
+    ev_after="$(octo_loop_reg_evaluate "$s_cap_lower")" &&
+    ev_after_again="$(octo_loop_reg_evaluate "$s_cap_lower")" &&
+    [[ "$ev_after" == *"decision=halt"* ]] &&
+    [[ "$ev_after" == *"reason=hard_cap"* ]] &&
+    [[ "$ev_after" == *"iteration=25/20"* ]] &&
+    [[ "$ev_after" == *"strikes=0/2"* ]] &&
+    [[ "$ev_after_again" == "$ev_after" ]] &&
+
+    # Part 2: cached diagnostic_retry (Strike 1) at iter 5 stays cached under HARD_CAP=20 without adding strikes,
+    # then halts with reason=hard_cap (still strikes=1/2) when HARD_CAP lowered to 5
+    export OCTOPUS_LOOP_CONFIG="$conf_cap_50" &&
+    octo_loop_reg_init "$s_cap_lower_s1" &&
+    octo_loop_reg_record "$s_cap_lower_s1" 5 "f5.sh" "E5" "5" 1 1 1 0 >/dev/null &&
+    ev_s1="$(octo_loop_reg_evaluate "$s_cap_lower_s1")" &&
+    [[ "$ev_s1" == *"decision=diagnostic_retry"* ]] &&
+    [[ "$ev_s1" == *"strikes=1/2"* ]] &&
+    export OCTOPUS_LOOP_CONFIG="$conf_cap_20" &&
+    ev_s1_cached="$(octo_loop_reg_evaluate "$s_cap_lower_s1")" &&
+    [[ "$ev_s1_cached" == *"decision=diagnostic_retry"* ]] &&
+    [[ "$ev_s1_cached" == *"strikes=1/2"* ]] &&
+    export OCTOPUS_LOOP_CONFIG="$conf_cap_5" &&
+    ev_s1_cap="$(octo_loop_reg_evaluate "$s_cap_lower_s1")" &&
+    [[ "$ev_s1_cap" == *"decision=halt"* ]] &&
+    [[ "$ev_s1_cap" == *"reason=hard_cap"* ]] &&
+    [[ "$ev_s1_cap" == *"iteration=5/5"* ]] &&
+    [[ "$ev_s1_cap" == *"strikes=1/2"* ]]
+) && test_pass || test_fail "Lowering HARD_CAP on cached evaluation failed to enforce hard_cap halt"
 
 test_case "hard cap halts on 60 records even when caller passes empty iteration"
 s_cap60="$TEST_TMP_DIR/hard-cap-60.state"
@@ -660,8 +775,8 @@ fi
 
 test_case "skills wire runtime plugin root paths for loop-regulation.sh and meet flow-develop <= 500-line budget"
 skill_ok=true
-expected_root_ref='${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-$HOME/.claude-octopus/plugin}}/scripts/lib/loop-regulation.sh'
-expected_conf_ref='${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-$HOME/.claude-octopus/plugin}}/config/loop-config.conf.example'
+expected_root_ref='${OCTO_ROOT:-${OCTOPUS_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-$HOME/.claude-octopus/plugin}}}}/scripts/lib/loop-regulation.sh'
+expected_conf_ref='${OCTO_ROOT:-${OCTOPUS_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-$HOME/.claude-octopus/plugin}}}}/config/loop-config.conf.example'
 
 for tree in skills .claude/skills; do
     for skill in skill-iterative-loop flow-develop skill-debug; do
@@ -670,6 +785,7 @@ for tree in skills .claude/skills; do
         grep -Fq "$expected_conf_ref" "$sfile" || skill_ok=false
         grep -q 'loop-config.conf' "$sfile" || skill_ok=false
         grep -Fq 'octo_loop_reg_evaluate' "$sfile" || skill_ok=false
+        grep -Fq 'all_low_sev' "$sfile" || skill_ok=false
         # Ensure no bare backticked relative path remains
         if grep -Eq '`scripts/lib/loop-regulation\.sh`|`config/loop-config\.conf\.example`' "$sfile"; then
             skill_ok=false
@@ -679,6 +795,7 @@ for tree in skills .claude/skills; do
             skill_ok=false
         fi
     done
+    grep -Fq 'stateless single-step preview helper' "$PROJECT_ROOT/$tree/skill-iterative-loop/SKILL.md" || skill_ok=false
     dev_lines="$(wc -l < "$PROJECT_ROOT/$tree/flow-develop/SKILL.md" | tr -d ' ')"
     [[ "$dev_lines" -le 500 ]] || skill_ok=false
 done

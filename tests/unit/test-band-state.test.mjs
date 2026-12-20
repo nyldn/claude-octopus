@@ -1595,3 +1595,74 @@ test('usage ledger tracks hasNumericCost across accumulator, pending records, an
     assertValid(pendingZero);
     assert.equal(pendingZero.spend.projection?.projected_total, 0);
 });
+
+test('computeCostProjection uses passed validated session snapshot without re-reading disk and validates disk reads when omitted', t => {
+    const dir = tmp(t);
+    const sessionFile = path.join(dir, 'session.json');
+
+    // Write a DIFFERENT, expired, foreign session.json on disk
+    write(sessionFile, {
+        current_phase: 'tangle',
+        status: 'in_progress',
+        host_session_id: 'foreign-session',
+        completed_steps: 9,
+        remaining_steps: 1,
+        budget_ceiling: 1,
+    });
+    const expiredTime = new Date(NOW - 86401 * 1000);
+    fs.utimesSync(sessionFile, expiredTime, expiredTime);
+
+    // 1. Passing an already-validated session snapshot uses it directly without reading disk
+    const snapshot = {
+        current_phase: 'tangle',
+        status: 'in_progress',
+        host_session_id: 's1',
+        completed_steps: 2,
+        remaining_steps: 3,
+        budget_ceiling: 5,
+    };
+    const fromSnapshot = computeCostProjection([dir], 2.4, null, {}, {
+        workflowActive: true,
+        session: snapshot,
+    });
+    assert.deepEqual(fromSnapshot, {
+        completed_steps: 2,
+        remaining_steps: 3,
+        avg_cost_per_step: 1.2,
+        projected_remaining: 3.6,
+        projected_total: 6,
+        budget_ceiling: 5,
+        budget_warning: true,
+        budget_overage: 1,
+    });
+
+    // 2. Works with passed snapshot even when no session.json exists on disk at all
+    const emptyDir = tmp(t);
+    const fromSnapshotNoDisk = computeCostProjection([emptyDir], 2.4, null, {}, {
+        workflowActive: true,
+        session: snapshot,
+    });
+    assert.deepEqual(fromSnapshotNoDisk, fromSnapshot);
+
+    // 3. Explicit workflowActive: false still suppresses projection even if session snapshot is provided
+    assert.equal(computeCostProjection([emptyDir], 2.4, null, {}, {
+        workflowActive: false,
+        session: snapshot,
+    }), null);
+
+    // 4. Without options.session, disk session.json MUST pass readWorkflow validation (rejects expired/foreign even if workflowActive: true)
+    assert.equal(computeCostProjection([dir], 2.4, null, {}, {
+        workflowActive: true,
+        sessionId: 's1',
+        now: NOW,
+    }), null);
+
+    // 5. Once session.json on disk is fresh and matches caller sessionId, omitting options.session validates once and succeeds
+    write(sessionFile, snapshot);
+    fs.utimesSync(sessionFile, new Date(NOW), new Date(NOW));
+    const fromValidatedDisk = computeCostProjection([dir], 2.4, null, {}, {
+        sessionId: 's1',
+        now: NOW,
+    });
+    assert.deepEqual(fromValidatedDisk, fromSnapshot);
+});

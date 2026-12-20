@@ -78,7 +78,20 @@ if command -v jq &>/dev/null; then
         "$_SESSION_ID" "$PCT" "$((100-PCT))" "$(date +%s)" \
         > "$_BRIDGE") 2>/dev/null || true
 
-    COST=$(echo "$input" | jq -r '.cost.total_cost_usd // 0')
+    # Preserve whether input cost was explicitly present & numeric before display fallback to 0
+    _RAW_MEASURED_COST=$(printf '%s' "$input" | jq -r '
+        if (.cost | type) == "object" and (.cost.total_cost_usd | type) == "number" then (.cost.total_cost_usd | tostring)
+        else empty
+        end
+    ' 2>/dev/null) || _RAW_MEASURED_COST=""
+    _COST_RE='^([0-9]+(\.[0-9]+)?|\.[0-9]+)([eE][+-]?[0-9]+)?$'
+    _HAS_MEASURED_COST="false"
+    if [[ -n "$_RAW_MEASURED_COST" && "$_RAW_MEASURED_COST" =~ $_COST_RE ]]; then
+        _HAS_MEASURED_COST="true"
+        COST="$_RAW_MEASURED_COST"
+    else
+        COST="0"
+    fi
 
     # Worktree branch
     WORKTREE=$(echo "$input" | jq -r '.worktree.branch // empty' 2>/dev/null)
@@ -165,10 +178,17 @@ if command -v jq &>/dev/null; then
         fi
 
         if [[ "$_SESSION_ACTIVE" == "true" ]]; then
+            # Match octopus-hud.mjs: distinguish completed phase_status (e.g. supervised approval
+            # checkpoint after grasp) from terminal/failed workflow status.
             if ! jq -e '
-                [.status, .workflow_status, .phase_status]
-                | map(select(type == "string") | gsub("^[[:space:]]+|[[:space:]]+$"; "") | select(length > 0) | ascii_downcase)
-                | all(. == "in_progress" or . == "active" or . == "running" or . == "started")
+                def clean_status:
+                    select(type == "string") | gsub("^[[:space:]]+|[[:space:]]+$"; "") | select(length > 0) | ascii_downcase;
+                def is_active_workflow_status:
+                    . == "in_progress" or . == "active" or . == "running" or . == "started" or . == "starting" or . == "waiting" or . == "paused" or . == "waiting_approval" or . == "awaiting_approval";
+                def is_active_phase_status:
+                    is_active_workflow_status or . == "completed" or . == "complete" or . == "warning";
+                ([.status, .workflow_status] | map(clean_status) | all(is_active_workflow_status))
+                and ([.phase_status] | map(clean_status) | all(is_active_phase_status))
             ' "$SESSION_FILE" >/dev/null 2>&1; then
                 _SESSION_ACTIVE="false"
                 PHASE=""
@@ -212,8 +232,7 @@ if command -v jq &>/dev/null; then
                     REMAINING_STEPS="${REMAINING_STEPS#"${REMAINING_STEPS%%[!0]*}"}"
                     REMAINING_STEPS="${REMAINING_STEPS:-0}"
                 fi
-                _COST_RE='^([0-9]+(\.[0-9]+)?|\.[0-9]+)([eE][+-]?[0-9]+)?$'
-                if [[ "$REMAINING_STEPS" =~ ^[0-9]+$ ]] && (( ${#REMAINING_STEPS} <= 15 )) && (( 10#$REMAINING_STEPS > 0 )) && [[ "$COST" =~ $_COST_RE ]]; then
+                if [[ "$_HAS_MEASURED_COST" == "true" && "$REMAINING_STEPS" =~ ^[0-9]+$ ]] && (( ${#REMAINING_STEPS} <= 15 )) && (( 10#$REMAINING_STEPS > 0 )) && [[ "$COST" =~ $_COST_RE ]]; then
                     # Unified budget ceiling precedence:
                     # OCTOPUS_BUDGET_CEILING > OCTO_BUDGET_CEILING > OCTOPUS_MAX_COST_USD > session/metrics file
                     METRICS_FILE="${HOME}/.claude-octopus/metrics-session.json"
@@ -251,7 +270,7 @@ if command -v jq &>/dev/null; then
                         'function ok_num(v) { return (v == v && (v - v) == 0 && v >= 0 && v < 1e15) }
                         BEGIN {
                             s = spent + 0
-                            if (!ok_num(s) || s <= 0) exit 0
+                            if (!ok_num(s)) exit 0
                             c_steps = completed + 0
                             r_steps = remaining + 0
                             if (!ok_num(c_steps) || c_steps < 2 || !ok_num(r_steps) || r_steps <= 0) exit 0

@@ -147,19 +147,30 @@ else
     test_fail "sourced function output mismatch: $fn_out"
 fi
 
-test_case "zero remaining steps with >= 2 completed projects \$0.00 remaining"
+test_case "zero remaining steps with >= 2 completed emits projection_available=false (no_remaining_steps) and spent-only HUD text"
 out=$(OCTOPUS_BUDGET_CEILING="" OCTO_BUDGET_CEILING="" bash "$METRICS_SCRIPT" project \
-    --completed-steps 4 --remaining-steps 0 --spent 4.00 --json)
+    --completed-steps 4 --remaining-steps 0 --spent 4.00 --budget 2.00 --json)
+plain=$(OCTOPUS_BUDGET_CEILING="" OCTO_BUDGET_CEILING="" bash "$METRICS_SCRIPT" project \
+    --completed-steps 4 --remaining-steps 0 --spent 4.00 --budget 2.00)
 if jq -e '
-    .projection_available == true and
-    .avg_cost_per_step == 1 and
-    .projected_remaining == 0 and
-    .projected_total == 4 and
-    .hud_text == "Spent: $4.00 | Est. remaining: $0.00"
-' >/dev/null <<<"$out"; then
+    .projection_available == false and
+    .reason == "no_remaining_steps" and
+    .completed_steps == 4 and
+    .remaining_steps == 0 and
+    .spent_usd == 4 and
+    .avg_cost_per_step == null and
+    .projected_remaining == null and
+    .projected_total == null and
+    .budget_ceiling == 2 and
+    .budget_warning == false and
+    .budget_overage == 0 and
+    .warning_message == null and
+    .hud_text == "Spent: $4.00"
+' >/dev/null <<<"$out" && \
+   assert_equals "Spent: \$4.00" "$plain" "plain output should only show Spent when remaining_steps == 0"; then
     test_pass
 else
-    test_fail "unexpected JSON for 0 remaining steps: $out"
+    test_fail "unexpected output for 0 remaining steps: json=$out plain=$plain"
 fi
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -508,8 +519,10 @@ else
     bc_calls=$(cat "$TEST_TMP_DIR/mock_bc_count")
     unmock_command bc
     if jq -e '.projected_total == 6 and .budget_warning == true' >/dev/null <<<"$out" && \
-       assert_equals "0" "$bc_calls" "bc mock must never be called"; then
+       [[ "$bc_calls" == "0" ]]; then
         test_pass
+    else
+        test_fail "zero-bc runtime proof failed (bc_calls=${bc_calls}, out=${out})"
     fi
 fi
 
@@ -1050,6 +1063,259 @@ if command -v node >/dev/null 2>&1; then
     fi
 else
     test_skip "Node.js not available"
+fi
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Group 10: PR #1754 Review Regressions (Threads 7, 8, 16, 17, 18)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+test_case "supervised approval checkpoint (phase_status=completed on non-terminal phase) stays visible in HUD and Tier 2 statusline while terminal/failed workflow statuses remain rejected"
+if command -v node >/dev/null 2>&1; then
+    mkdir -p "$TEST_TMP_DIR/no-node-bin"
+    printf '#!/bin/sh\necho 0\n' > "$TEST_TMP_DIR/no-node-bin/node"
+    chmod +x "$TEST_TMP_DIR/no-node-bin/node"
+
+    # (a) Active supervised checkpoints must stay visible with projection in both HUD and statusline
+    cp_ok="true"
+    for cp_case in unset_status active_status running_status waiting_status paused_status; do
+        cp_home="$TEST_TMP_DIR/cp-${cp_case}"
+        setup_hud_home "$cp_home"
+        cp_sid="cp-${cp_case}-$$-$RANDOM"
+        BRIDGE_FILES+=("/tmp/octopus-ctx-${cp_sid}.json")
+        cp_session="$cp_home/.claude-octopus/session.json"
+        case "$cp_case" in
+            unset_status)
+                printf '{"current_phase":"grasp","phase_status":"completed","host_session_id":"%s","completed_phases":2,"total_phases":4}\n' "$cp_sid" > "$cp_session"
+                ;;
+            active_status)
+                printf '{"current_phase":"grasp","status":"active","phase_status":"completed","host_session_id":"%s","completed_phases":2,"total_phases":4}\n' "$cp_sid" > "$cp_session"
+                ;;
+            running_status)
+                printf '{"current_phase":"grasp","status":"running","phase_status":"completed","host_session_id":"%s","completed_phases":2,"total_phases":4}\n' "$cp_sid" > "$cp_session"
+                ;;
+            waiting_status)
+                printf '{"current_phase":"grasp","status":"waiting","phase_status":"completed","host_session_id":"%s","completed_phases":2,"total_phases":4}\n' "$cp_sid" > "$cp_session"
+                ;;
+            paused_status)
+                printf '{"current_phase":"grasp","workflow_status":"paused","phase_status":"completed","host_session_id":"%s","completed_phases":2,"total_phases":4}\n' "$cp_sid" > "$cp_session"
+                ;;
+        esac
+        hud_in=$(printf '{"session_id":"%s","model":{"id":"claude-opus-4-6","display_name":"Opus 4.6"},"context_window":{"used_percentage":20},"cost":{"total_cost_usd":2.40},"version":"2.1.79"}' "$cp_sid")
+        sl_in=$(printf '{"session_id":"%s","model":{"display_name":"Opus"},"context_window":{"used_percentage":20},"cost":{"total_cost_usd":2.40}}' "$cp_sid")
+        hud_cp=$(env -i PATH="$TEST_TMP_DIR/stub-bin:$PATH" HOME="$cp_home" node "$HUD_MJS" <<<"$hud_in" 2>/dev/null | strip_hud_ansi)
+        sl_cp=$(env -i PATH="$TEST_TMP_DIR/no-node-bin:$PATH" HOME="$cp_home" bash "$STATUSLINE_SH" <<<"$sl_in" | strip_hud_ansi)
+        if ! grep -Fq "grasp" <<<"$hud_cp" || ! grep -Fq "Spent: \$2.40 | Est. remaining: \$2.40" <<<"$hud_cp"; then
+            test_fail "HUD hid supervised checkpoint for ${cp_case}: $hud_cp"
+            cp_ok="false"
+            break
+        fi
+        if ! grep -Fq "grasp" <<<"$sl_cp" || ! grep -Fq "Spent: \$2.40 | Est. remaining: \$2.40" <<<"$sl_cp"; then
+            test_fail "statusline hid supervised checkpoint for ${cp_case}: $sl_cp"
+            cp_ok="false"
+            break
+        fi
+    done
+
+    # (b) Terminal workflow statuses, failed/aborted/cancelled/error statuses, and terminal phases still rejected
+    if [[ "$cp_ok" == "true" ]]; then
+        for rej_case in status_completed status_stopped status_idle wf_finished phase_aborted phase_cancelled phase_error terminal_phase; do
+            rej_home="$TEST_TMP_DIR/cprej-${rej_case}"
+            setup_hud_home "$rej_home"
+            rej_sid="cprej-${rej_case}-$$-$RANDOM"
+            BRIDGE_FILES+=("/tmp/octopus-ctx-${rej_sid}.json")
+            rej_session="$rej_home/.claude-octopus/session.json"
+            case "$rej_case" in
+                status_completed)
+                    printf '{"current_phase":"grasp","status":"completed","phase_status":"completed","host_session_id":"%s","completed_phases":2,"total_phases":4}\n' "$rej_sid" > "$rej_session"
+                    ;;
+                status_stopped)
+                    printf '{"current_phase":"grasp","status":"stopped","phase_status":"completed","host_session_id":"%s","completed_phases":2,"total_phases":4}\n' "$rej_sid" > "$rej_session"
+                    ;;
+                status_idle)
+                    printf '{"current_phase":"grasp","status":"idle","phase_status":"completed","host_session_id":"%s","completed_phases":2,"total_phases":4}\n' "$rej_sid" > "$rej_session"
+                    ;;
+                wf_finished)
+                    printf '{"current_phase":"grasp","workflow_status":"finished","phase_status":"completed","host_session_id":"%s","completed_phases":2,"total_phases":4}\n' "$rej_sid" > "$rej_session"
+                    ;;
+                phase_aborted)
+                    printf '{"current_phase":"grasp","status":"in_progress","phase_status":"aborted","host_session_id":"%s","completed_phases":2,"total_phases":4}\n' "$rej_sid" > "$rej_session"
+                    ;;
+                phase_cancelled)
+                    printf '{"current_phase":"grasp","status":"in_progress","phase_status":"cancelled","host_session_id":"%s","completed_phases":2,"total_phases":4}\n' "$rej_sid" > "$rej_session"
+                    ;;
+                phase_error)
+                    printf '{"current_phase":"grasp","status":"in_progress","phase_status":"error","host_session_id":"%s","completed_phases":2,"total_phases":4}\n' "$rej_sid" > "$rej_session"
+                    ;;
+                terminal_phase)
+                    printf '{"current_phase":"complete","phase_status":"completed","host_session_id":"%s","completed_phases":4,"total_phases":4}\n' "$rej_sid" > "$rej_session"
+                    ;;
+            esac
+            hud_in=$(printf '{"session_id":"%s","model":{"id":"claude-opus-4-6","display_name":"Opus 4.6"},"context_window":{"used_percentage":20},"cost":{"total_cost_usd":2.40},"version":"2.1.79"}' "$rej_sid")
+            sl_in=$(printf '{"session_id":"%s","model":{"display_name":"Opus"},"context_window":{"used_percentage":20},"cost":{"total_cost_usd":2.40}}' "$rej_sid")
+            hud_r=$(env -i PATH="$TEST_TMP_DIR/stub-bin:$PATH" HOME="$rej_home" node "$HUD_MJS" <<<"$hud_in" 2>/dev/null | strip_hud_ansi)
+            sl_r=$(env -i PATH="$TEST_TMP_DIR/no-node-bin:$PATH" HOME="$rej_home" bash "$STATUSLINE_SH" <<<"$sl_in" | strip_hud_ansi)
+            if grep -Fq "Est. remaining:" <<<"$hud_r"; then
+                test_fail "HUD leaked projection for ${rej_case}: $hud_r"
+                cp_ok="false"
+                break
+            fi
+            if grep -Fq "Est. remaining:" <<<"$sl_r"; then
+                test_fail "statusline leaked projection for ${rej_case}: $sl_r"
+                cp_ok="false"
+                break
+            fi
+        done
+    fi
+
+    if [[ "$cp_ok" == "true" ]]; then
+        test_pass
+    fi
+else
+    test_skip "Node.js not available"
+fi
+
+test_case "explicit cost.total_cost_usd=0 projects \$0.00 while missing/null/invalid cost suppresses projection in HUD and Tier 2 statusline"
+if command -v node >/dev/null 2>&1; then
+    mkdir -p "$TEST_TMP_DIR/no-node-bin"
+    printf '#!/bin/sh\necho 0\n' > "$TEST_TMP_DIR/no-node-bin/node"
+    chmod +x "$TEST_TMP_DIR/no-node-bin/node"
+
+    z_home="$TEST_TMP_DIR/zero-cost-home"
+    setup_hud_home "$z_home"
+    z_sid="zero-cost-$$-$RANDOM"
+    BRIDGE_FILES+=("/tmp/octopus-ctx-${z_sid}.json")
+    printf '{"current_phase":"tangle","status":"in_progress","host_session_id":"%s","completed_steps":2,"remaining_steps":3}\n' "$z_sid" > "$z_home/.claude-octopus/session.json"
+
+    # Explicit numeric 0 -> valid $0.00 projection in BOTH HUD and Tier 2 statusline
+    hud_in_zero=$(printf '{"session_id":"%s","model":{"id":"claude-opus-4-6","display_name":"Opus 4.6"},"context_window":{"used_percentage":20},"cost":{"total_cost_usd":0},"version":"2.1.79"}' "$z_sid")
+    sl_in_zero=$(printf '{"session_id":"%s","model":{"display_name":"Opus"},"context_window":{"used_percentage":20},"cost":{"total_cost_usd":0}}' "$z_sid")
+    hud_zero=$(env -i PATH="$TEST_TMP_DIR/stub-bin:$PATH" HOME="$z_home" node "$HUD_MJS" <<<"$hud_in_zero" 2>/dev/null | strip_hud_ansi)
+    sl_zero=$(env -i PATH="$TEST_TMP_DIR/no-node-bin:$PATH" HOME="$z_home" bash "$STATUSLINE_SH" <<<"$sl_in_zero" | strip_hud_ansi)
+
+    # Missing cost, null cost, and invalid string cost -> suppressed in BOTH HUD and Tier 2 statusline
+    hud_in_missing=$(printf '{"session_id":"%s","model":{"id":"claude-opus-4-6","display_name":"Opus 4.6"},"context_window":{"used_percentage":20},"version":"2.1.79"}' "$z_sid")
+    sl_in_missing=$(printf '{"session_id":"%s","model":{"display_name":"Opus"},"context_window":{"used_percentage":20}}' "$z_sid")
+    hud_in_null=$(printf '{"session_id":"%s","model":{"id":"claude-opus-4-6","display_name":"Opus 4.6"},"context_window":{"used_percentage":20},"cost":{"total_cost_usd":null},"version":"2.1.79"}' "$z_sid")
+    sl_in_null=$(printf '{"session_id":"%s","model":{"display_name":"Opus"},"context_window":{"used_percentage":20},"cost":{"total_cost_usd":null}}' "$z_sid")
+    hud_in_bad=$(printf '{"session_id":"%s","model":{"id":"claude-opus-4-6","display_name":"Opus 4.6"},"context_window":{"used_percentage":20},"cost":{"total_cost_usd":"invalid"},"version":"2.1.79"}' "$z_sid")
+    sl_in_bad=$(printf '{"session_id":"%s","model":{"display_name":"Opus"},"context_window":{"used_percentage":20},"cost":{"total_cost_usd":"invalid"}}' "$z_sid")
+
+    hud_missing=$(env -i PATH="$TEST_TMP_DIR/stub-bin:$PATH" HOME="$z_home" node "$HUD_MJS" <<<"$hud_in_missing" 2>/dev/null | strip_hud_ansi)
+    sl_missing=$(env -i PATH="$TEST_TMP_DIR/no-node-bin:$PATH" HOME="$z_home" bash "$STATUSLINE_SH" <<<"$sl_in_missing" | strip_hud_ansi)
+    hud_null=$(env -i PATH="$TEST_TMP_DIR/stub-bin:$PATH" HOME="$z_home" node "$HUD_MJS" <<<"$hud_in_null" 2>/dev/null | strip_hud_ansi)
+    sl_null=$(env -i PATH="$TEST_TMP_DIR/no-node-bin:$PATH" HOME="$z_home" bash "$STATUSLINE_SH" <<<"$sl_in_null" | strip_hud_ansi)
+    hud_bad=$(env -i PATH="$TEST_TMP_DIR/stub-bin:$PATH" HOME="$z_home" node "$HUD_MJS" <<<"$hud_in_bad" 2>/dev/null | strip_hud_ansi)
+    sl_bad=$(env -i PATH="$TEST_TMP_DIR/no-node-bin:$PATH" HOME="$z_home" bash "$STATUSLINE_SH" <<<"$sl_in_bad" | strip_hud_ansi)
+
+    if assert_contains "$hud_zero" "Spent: \$0.00 | Est. remaining: \$0.00" "HUD must project \$0.00 for explicit cost.total_cost_usd=0" && \
+       assert_contains "$sl_zero" "Spent: \$0.00 | Est. remaining: \$0.00" "statusline must project \$0.00 for explicit cost.total_cost_usd=0" && \
+       assert_not_contains "$hud_missing" "Est. remaining:" "HUD must suppress projection when cost missing" && \
+       assert_not_contains "$sl_missing" "Est. remaining:" "statusline must suppress projection when cost missing" && \
+       assert_not_contains "$hud_null" "Est. remaining:" "HUD must suppress projection when cost is null" && \
+       assert_not_contains "$sl_null" "Est. remaining:" "statusline must suppress projection when cost is null" && \
+       assert_contains "$hud_bad" "tangle" "HUD must still render safely when cost is invalid string" && \
+       assert_not_contains "$hud_bad" "Est. remaining:" "HUD must suppress projection when cost is invalid string" && \
+       assert_not_contains "$sl_bad" "Est. remaining:" "statusline must suppress projection when cost is invalid string"; then
+        test_pass
+    fi
+else
+    test_skip "Node.js not available"
+fi
+
+test_case "metrics-tracker.sh prefers matching session.json step counts over .phases[], documents fallback in --help, and emits step_source metadata"
+m16_metrics="$TEST_TMP_DIR/m16-metrics.json"
+m16_session_match="$TEST_TMP_DIR/m16-session-match.json"
+m16_session_foreign="$TEST_TMP_DIR/m16-session-foreign.json"
+cat > "$m16_metrics" <<'EOF'
+{
+  "session_id": "sess-m16",
+  "total_phases": 4,
+  "phases": [
+    { "agent": "codex", "phase": "probe", "estimated_cost_usd": 1.00 },
+    { "agent": "gemini", "phase": "grasp", "estimated_cost_usd": 1.40 }
+  ],
+  "totals": { "estimated_cost_usd": 2.40, "agent_calls": 2 }
+}
+EOF
+cat > "$m16_session_match" <<'EOF'
+{
+  "host_session_id": "sess-m16",
+  "current_phase": "grasp",
+  "status": "in_progress",
+  "completed_phases": 1,
+  "total_phases": 4
+}
+EOF
+cat > "$m16_session_foreign" <<'EOF'
+{
+  "host_session_id": "sess-other",
+  "current_phase": "ink",
+  "status": "in_progress",
+  "completed_phases": 3,
+  "total_phases": 4
+}
+EOF
+
+# Matching session.json authoritative completed_phases=1 wins over .phases[] (which has 2 distinct phases)
+out_sess_match=$(bash "$METRICS_SCRIPT" project --metrics-file "$m16_metrics" --session-file "$m16_session_match" --json)
+# Foreign session.json is ignored for steps -> falls back to .phases[] distinct phase names
+out_sess_foreign=$(bash "$METRICS_SCRIPT" project --metrics-file "$m16_metrics" --session-file "$m16_session_foreign" --json)
+# Explicit CLI flag reports explicit_completed_steps
+out_cli_explicit=$(bash "$METRICS_SCRIPT" project --completed-steps 2 --remaining-steps 2 --spent 2.40 --json)
+# --help documents distinct_phases_with_finished_agents caveat
+help_text=$(bash "$METRICS_SCRIPT" project --help)
+
+if jq -e '
+    .projection_available == false and
+    .reason == "insufficient_samples" and
+    .step_source == "explicit_completed_phases" and
+    .completed_steps == 1 and
+    .remaining_steps == 3
+' >/dev/null <<<"$out_sess_match" && \
+   jq -e '
+    .projection_available == true and
+    .step_source == "distinct_phases_with_finished_agents" and
+    .completed_steps == 2 and
+    .remaining_steps == 2 and
+    .projected_total == 4.8
+' >/dev/null <<<"$out_sess_foreign" && \
+   jq -e '.projection_available == true and .step_source == "explicit_completed_steps"' >/dev/null <<<"$out_cli_explicit" && \
+   assert_contains "$help_text" "distinct_phases_with_finished_agents" "--help must document distinct_phases_with_finished_agents" && \
+   assert_contains "$help_text" "does not guarantee full phase completion" "--help must explain .phases[] fallback caveat"; then
+    test_pass
+else
+    test_fail "Thread 16 step_source / session precedence check failed: match=$out_sess_match foreign=$out_sess_foreign cli=$out_cli_explicit"
+fi
+
+test_case "remaining_steps == 0 derived via --total-steps or --metrics-file emits no_remaining_steps spent-only output"
+m17_done="$TEST_TMP_DIR/m17-done.json"
+printf '{"completed_steps":4,"total_steps":4,"totals":{"estimated_cost_usd":5.50}}\n' > "$m17_done"
+out_total_done=$(bash "$METRICS_SCRIPT" project --completed-steps 4 --total-steps 4 --spent 5.50 --json)
+out_file_done=$(bash "$METRICS_SCRIPT" project --metrics-file "$m17_done" --json)
+plain_file_done=$(bash "$METRICS_SCRIPT" project --metrics-file "$m17_done")
+if jq -e '
+    .projection_available == false and
+    .reason == "no_remaining_steps" and
+    .completed_steps == 4 and
+    .remaining_steps == 0 and
+    .spent_usd == 5.5 and
+    .avg_cost_per_step == null and
+    .projected_remaining == null and
+    .projected_total == null and
+    .hud_text == "Spent: $5.50"
+' >/dev/null <<<"$out_total_done" && \
+   jq -e '
+    .projection_available == false and
+    .reason == "no_remaining_steps" and
+    .step_source == "explicit_completed_steps" and
+    .projected_remaining == null and
+    .projected_total == null and
+    .hud_text == "Spent: $5.50"
+' >/dev/null <<<"$out_file_done" && \
+   assert_equals "Spent: \$5.50" "$plain_file_done" "plain output for 0 remaining steps from metrics file must be spent-only"; then
+    test_pass
+else
+    test_fail "Thread 17 no_remaining_steps check failed: total=$out_total_done file=$out_file_done plain=$plain_file_done"
 fi
 
 test_summary

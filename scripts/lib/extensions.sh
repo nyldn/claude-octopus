@@ -268,7 +268,7 @@ def sanitize_diag(value):
     out = []
     for ch in str(value):
         cp = ord(ch)
-        if cp < 32 or (127 <= cp <= 159):
+        if cp < 32 or (127 <= cp <= 159) or (0xD800 <= cp <= 0xDFFF):
             out.append("\\u%04x" % cp)
         else:
             out.append(ch)
@@ -317,8 +317,8 @@ if not root_dir or not rel_path:
     fail("empty root_dir or rel_path")
 if rel_path.startswith("/") or rel_path.endswith("/") or "\\" in rel_path or "//" in rel_path:
     fail("unsafe relative path: " + rel_path)
-if any((ord(c) < 32 or (127 <= ord(c) <= 159)) for c in rel_path):
-    fail("control character in relative path")
+if any((ord(c) < 32 or (127 <= ord(c) <= 159) or (0xD800 <= ord(c) <= 0xDFFF)) for c in rel_path):
+    fail("control or surrogate character in relative path")
 
 raw_segments = rel_path.split("/")
 segments = []
@@ -355,8 +355,8 @@ try:
     for seg in segments[:-1]:
         try:
             next_dfd = os.open(seg, dir_flags, dir_fd=dfd)
-        except OSError as exc:
-            if is_symlink_open_error(exc, seg, dir_fd=dfd):
+        except (UnicodeEncodeError, ValueError, OSError) as exc:
+            if isinstance(exc, OSError) and is_symlink_open_error(exc, seg, dir_fd=dfd):
                 fail("symlink rejected in path: " + rel_path)
             fail("cannot open directory segment: " + rel_path)
         os.close(dfd)
@@ -364,8 +364,8 @@ try:
 
     try:
         fd = os.open(segments[-1], file_flags, dir_fd=dfd)
-    except OSError as exc:
-        if exc.errno == errno.ELOOP:
+    except (UnicodeEncodeError, ValueError, OSError) as exc:
+        if isinstance(exc, OSError) and exc.errno == errno.ELOOP:
             fail("symlink rejected: " + rel_path)
         fail("cannot open file: " + rel_path)
 
@@ -452,7 +452,7 @@ def sanitize_diag(value):
     out = []
     for ch in str(value):
         cp = ord(ch)
-        if cp < 32 or (127 <= cp <= 159):
+        if cp < 32 or (127 <= cp <= 159) or (0xD800 <= cp <= 0xDFFF):
             out.append("\\u%04x" % cp)
         else:
             out.append(ch)
@@ -471,6 +471,39 @@ def is_symlink_open_error(exc, name, dir_fd=None):
     return False
 
 
+MAX_MANIFEST_JSON_DEPTH = 64
+
+
+def has_surrogate_str(value):
+    return any(0xD800 <= ord(ch) <= 0xDFFF for ch in value)
+
+
+def inspect_json_safety(value, max_depth=MAX_MANIFEST_JSON_DEPTH):
+    stack = [(value, 0)]
+    while stack:
+        cur, depth = stack.pop()
+        if depth > max_depth:
+            return "excessive JSON nesting depth"
+        if isinstance(cur, str):
+            if has_surrogate_str(cur):
+                return "unpaired UTF-16 surrogate"
+        elif isinstance(cur, list):
+            next_depth = depth + 1
+            if next_depth > max_depth:
+                return "excessive JSON nesting depth"
+            for item in cur:
+                stack.append((item, next_depth))
+        elif isinstance(cur, dict):
+            next_depth = depth + 1
+            if next_depth > max_depth:
+                return "excessive JSON nesting depth"
+            for k, v in cur.items():
+                if isinstance(k, str) and has_surrogate_str(k):
+                    return "unpaired UTF-16 surrogate"
+                stack.append((v, next_depth))
+    return None
+
+
 def reject_json_constant(token):
     raise ValueError("non-standard JSON constant: " + token)
 
@@ -480,7 +513,10 @@ def parse_safe_relpath(rel_path):
         return None
     if rel_path.startswith("/") or rel_path.endswith("/") or "\\" in rel_path or "//" in rel_path:
         return None
-    if any((ord(c) < 32 or (127 <= ord(c) <= 159)) for c in rel_path):
+    if any(
+        (ord(ch) < 32 or (127 <= ord(ch) <= 159) or (0xD800 <= ord(ch) <= 0xDFFF))
+        for ch in rel_path
+    ):
         return None
     raw_segments = rel_path.split("/")
     segments = []
@@ -520,7 +556,7 @@ def read_prompt_from_ext_fd(ext_fd, rel_path, max_bytes, dir_flags, file_flags):
         for seg in segments[:-1]:
             try:
                 next_fd = os.open(seg, dir_flags, dir_fd=cur_fd)
-            except OSError:
+            except (UnicodeEncodeError, ValueError, OSError):
                 return {"ok": False, "text": None, "truncated": False, "error": "cannot open prompt directory"}
             if opened_intermediate:
                 os.close(cur_fd)
@@ -529,7 +565,7 @@ def read_prompt_from_ext_fd(ext_fd, rel_path, max_bytes, dir_flags, file_flags):
 
         try:
             fd = os.open(segments[-1], file_flags, dir_fd=cur_fd)
-        except OSError:
+        except (UnicodeEncodeError, ValueError, OSError):
             return {"ok": False, "text": None, "truncated": False, "error": "cannot open prompt file"}
 
         st = os.fstat(fd)
@@ -759,14 +795,29 @@ def main():
             try:
                 manifest_text = raw_manifest.decode("utf-8")
                 manifest_obj = json.loads(manifest_text, parse_constant=reject_json_constant)
-                manifest_ok = True
-            except (UnicodeDecodeError, ValueError):
-                manifest_error = "malformed JSON"
+                safety_err = inspect_json_safety(manifest_obj)
+                if safety_err is not None:
+                    manifest_obj = None
+                    manifest_error = "malformed JSON: " + safety_err
+                else:
+                    manifest_ok = True
+            except (UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError) as exc:
+                manifest_obj = None
+                if isinstance(exc, RecursionError):
+                    manifest_error = "malformed JSON: excessive JSON nesting depth"
+                else:
+                    manifest_error = "malformed JSON"
 
             if manifest_ok:
-                prompts = read_prompts_for_manifest(
-                    ext_fd, manifest_obj, max_prompt_bytes, dir_flags, file_flags
-                )
+                try:
+                    prompts = read_prompts_for_manifest(
+                        ext_fd, manifest_obj, max_prompt_bytes, dir_flags, file_flags
+                    )
+                except (UnicodeEncodeError, ValueError, OSError):
+                    manifest_ok = False
+                    manifest_obj = None
+                    manifest_error = "invalid prompt_file path"
+                    prompts = {}
 
             bundle = {
                 "manifest_ok": manifest_ok,
@@ -853,6 +904,10 @@ def main():
                             fs_skipped += 1
                             continue
 
+                        if has_surrogate_str(entry_name):
+                            fs_skipped += 1
+                            continue
+
                         try:
                             mfd = os.open("octopus-extension.json", file_flags, dir_fd=ext_fd)
                         except OSError:
@@ -877,13 +932,26 @@ def main():
                             manifest_obj = json.loads(
                                 manifest_text, parse_constant=reject_json_constant
                             )
-                        except (UnicodeDecodeError, ValueError):
+                        except (
+                            UnicodeDecodeError,
+                            json.JSONDecodeError,
+                            ValueError,
+                            RecursionError,
+                        ):
                             fs_skipped += 1
                             continue
 
-                        prompts = read_prompts_for_manifest(
-                            ext_fd, manifest_obj, max_prompt_bytes, dir_flags, file_flags
-                        )
+                        if inspect_json_safety(manifest_obj) is not None:
+                            fs_skipped += 1
+                            continue
+
+                        try:
+                            prompts = read_prompts_for_manifest(
+                                ext_fd, manifest_obj, max_prompt_bytes, dir_flags, file_flags
+                            )
+                        except (UnicodeEncodeError, ValueError, OSError):
+                            fs_skipped += 1
+                            continue
 
                         ext_root_path = (
                             "/" + entry_name

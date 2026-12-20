@@ -904,9 +904,322 @@ research_normalize_snapshot() {
         | tr '\n\r\t' '   ' | sed 's/[[:space:]][[:space:]]*/ /g'
 }
 
+research_is_sources_heading() {
+    local line="${1%$'\r'}"
+    local pattern='^##[[:space:]]+[Ss]ources([[:space:]]*(&|and)[[:space:]]+[Aa]ttribution)?[[:space:]]*:?[[:space:]]*$'
+    [[ "$line" =~ $pattern ]]
+}
+
+research_is_top_level_heading() {
+    local line="${1%$'\r'}"
+    local pattern='^##?[[:space:]]+'
+    [[ "$line" =~ $pattern ]]
+}
+
+research_resolve_ledger_id() {
+    local exact="$1" num="$2" sources="$3"
+    local trimmed padded
+    trimmed="${num#"${num%%[!0]*}"}"
+    trimmed="${trimmed:-0}"
+    printf -v padded 'S%03d' "$trimmed"
+    if [[ -n "$exact" ]]; then
+        if [[ -r "$sources" ]] && grep -Fc "\"source_id\":\"${exact}\"" "$sources" >/dev/null 2>&1; then
+            printf '%s\n' "$exact"
+        elif [[ -r "$sources" ]] && grep -Fc "\"source_id\":\"${padded}\"" "$sources" >/dev/null 2>&1; then
+            printf '%s\n' "$padded"
+        elif [[ -r "$sources" ]] && grep -Fc "\"source_id\":\"S${trimmed}\"" "$sources" >/dev/null 2>&1; then
+            printf '%s\n' "S${trimmed}"
+        else
+            printf '%s\n' "$exact"
+        fi
+    else
+        if [[ -r "$sources" ]] && grep -Fc "\"source_id\":\"${padded}\"" "$sources" >/dev/null 2>&1; then
+            printf '%s\n' "$padded"
+        elif [[ -r "$sources" ]] && grep -Fc "\"source_id\":\"S${trimmed}\"" "$sources" >/dev/null 2>&1; then
+            printf '%s\n' "S${trimmed}"
+        else
+            printf '%s\n' "$padded"
+        fi
+    fi
+}
+
+research_source_id_for_url() {
+    local sources="$1" raw_url="$2"
+    [[ -r "$sources" && -s "$sources" ]] || return 1
+    local target target_noslash
+    target=$(research_canonical_url "$raw_url")
+    [[ -n "$target" ]] || return 1
+    target_noslash="${target%/}"
+    local sid canon url canon_norm url_norm fallback_sid=""
+    if command -v jq >/dev/null 2>&1; then
+        while IFS=$'\037' read -r sid canon url; do
+            [[ -n "$sid" ]] || continue
+            if [[ "$canon" == "$target" || "$url" == "$target" ]]; then
+                printf '%s\n' "$sid"
+                return 0
+            fi
+            canon_norm=""
+            url_norm=""
+            [[ -n "$canon" ]] && canon_norm=$(research_canonical_url "$canon")
+            [[ -n "$url" ]] && url_norm=$(research_canonical_url "$url")
+            if [[ "$canon_norm" == "$target" || "$url_norm" == "$target" ]]; then
+                printf '%s\n' "$sid"
+                return 0
+            fi
+            if [[ -z "$fallback_sid" ]]; then
+                if [[ -n "$canon_norm" && "${canon_norm%/}" == "$target_noslash" ]] \
+                   || [[ -n "$url_norm" && "${url_norm%/}" == "$target_noslash" ]]; then
+                    fallback_sid="$sid"
+                fi
+            fi
+        done < <(jq -r '[.source_id // "", .canonical_url // "", .url // ""] | join("\u001f")' "$sources" 2>/dev/null || true)
+    else
+        local sline
+        while IFS= read -r sline || [[ -n "$sline" ]]; do
+            [[ -n "$sline" ]] || continue
+            sid=$(printf '%s\n' "$sline" | sed -n 's/.*"source_id":"\([^"]*\)".*/\1/p')
+            [[ -n "$sid" ]] || continue
+            canon=$(printf '%s\n' "$sline" | sed -n 's/.*"canonical_url":"\([^"]*\)".*/\1/p')
+            url=$(printf '%s\n' "$sline" | sed -n 's/.*"url":"\([^"]*\)".*/\1/p')
+            if [[ "$canon" == "$target" || "$url" == "$target" ]]; then
+                printf '%s\n' "$sid"
+                return 0
+            fi
+            canon_norm=""
+            url_norm=""
+            [[ -n "$canon" ]] && canon_norm=$(research_canonical_url "$canon")
+            [[ -n "$url" ]] && url_norm=$(research_canonical_url "$url")
+            if [[ "$canon_norm" == "$target" || "$url_norm" == "$target" ]]; then
+                printf '%s\n' "$sid"
+                return 0
+            fi
+            if [[ -z "$fallback_sid" ]]; then
+                if [[ -n "$canon_norm" && "${canon_norm%/}" == "$target_noslash" ]] \
+                   || [[ -n "$url_norm" && "${url_norm%/}" == "$target_noslash" ]]; then
+                    fallback_sid="$sid"
+                fi
+            fi
+        done < "$sources"
+    fi
+    if [[ -n "$fallback_sid" ]]; then
+        printf '%s\n' "$fallback_sid"
+        return 0
+    fi
+    return 1
+}
+
+research_sources_map_has_num() {
+    local map_file="$1" target_num="$2" mnum _
+    [[ -r "$map_file" ]] || return 1
+    while IFS='|' read -r mnum _; do
+        [[ "$mnum" == "$target_num" ]] && return 0
+    done < "$map_file"
+    return 1
+}
+
+research_resolve_sources_entry() {
+    local entry_line="$1" sources="$2"
+    local bracket_tokens token exact num resolved_id found_ledger=false
+    bracket_tokens=$(printf '%s\n' "$entry_line" | grep -Eo '\[source:S[0-9]{1,6}\]|\[S[0-9]{1,6}\]' || true)
+    if [[ -n "$bracket_tokens" ]]; then
+        while IFS= read -r token; do
+            [[ -n "$token" ]] || continue
+            case "$token" in
+                \[source:S[0-9]*\])
+                    exact="${token#\[source:}"
+                    exact="${exact%\]}"
+                    ;;
+                \[S[0-9]*\])
+                    exact="${token#\[}"
+                    exact="${exact%\]}"
+                    ;;
+                *) continue ;;
+            esac
+            num="${exact#S}"
+            resolved_id=$(research_resolve_ledger_id "$exact" "$num" "$sources")
+            printf 'ledger|%s\n' "$resolved_id"
+            found_ledger=true
+        done <<< "$bracket_tokens"
+        [[ "$found_ledger" == "true" ]] && return 0
+    fi
+
+    local url_regex='https?://[^][()<>{}"'\''`[:space:]]+'
+    local urls url matched_id="" has_url=false
+    urls=$(printf '%s\n' "$entry_line" | grep -Eo "$url_regex" | sed -E 's/\\[nrt].*$//; s/\\+$//' || true)
+    if [[ -n "$urls" ]]; then
+        has_url=true
+        while IFS= read -r url; do
+            [[ -n "$url" ]] || continue
+            if matched_id=$(research_source_id_for_url "$sources" "$url"); then
+                printf 'ledger|%s\n' "$matched_id"
+                return 0
+            fi
+        done <<< "$urls"
+    fi
+
+    local line_no_urls bare_tokens bare padded_pat='^S[0-9]{3,6}$'
+    line_no_urls=$(printf '%s\n' "$entry_line" | sed -E 's#https?://[^[:space:]]*##g')
+    bare_tokens=$(printf '%s\n' "$line_no_urls" | awk '{
+        s = $0
+        while (match(s, /(^|[^A-Za-z0-9_])S[0-9]+([^A-Za-z0-9_]|$)/)) {
+            mstart = RSTART
+            chunk = substr(s, mstart, RLENGTH)
+            lead = match(chunk, /S[0-9]+/)
+            tok = substr(chunk, lead, RLENGTH)
+            if (length(tok) <= 7) print tok
+            s = substr(s, mstart + lead + length(tok) - 1)
+        }
+    }' || true)
+    if [[ -n "$bare_tokens" && -r "$sources" ]]; then
+        while IFS= read -r bare; do
+            [[ -n "$bare" ]] || continue
+            if [[ "$has_url" == "true" && ! "$bare" =~ $padded_pat ]]; then
+                continue
+            fi
+            if grep -Fc "\"source_id\":\"${bare}\"" "$sources" >/dev/null 2>&1; then
+                printf 'ledger|%s\n' "$bare"
+                return 0
+            fi
+        done <<< "$bare_tokens"
+    fi
+
+    if [[ "$has_url" == "false" ]]; then
+        local local_tokens ltok found_local=false
+        local_tokens=$(research_local_citation_tokens "$entry_line")
+        if [[ -n "$local_tokens" ]]; then
+            while IFS= read -r ltok; do
+                [[ -n "$ltok" ]] || continue
+                [[ "$ltok" != //* && "${ltok%:*}" == *[A-Za-z]* ]] || continue
+                printf 'local|%s\n' "$ltok"
+                found_local=true
+            done <<< "$local_tokens"
+            [[ "$found_local" == "true" ]] && return 0
+        fi
+    fi
+
+    return 1
+}
+
+research_parse_sources_section() {
+    local draft="$1" sources="$2" map_file="$3"
+    : > "$map_file" || return 2
+    local line trimmed_line in_fence=false in_sources=false
+    local current_num="" current_resolved=false entry_num resolved_lines rline
+    local pat_src_prefix='^[[:space:]]*([-*+][[:space:]]+)?(\*\*|__|\*|_)?\[[Ss]ource[[:space:]]+([0-9]{1,6})\](.*)$'
+    local pat_ord_prefix='^[[:space:]]*(\*\*|__|\*|_)?([0-9]{1,6})[.)](\*\*|__|\*|_)?[[:space:]]+(.*)$'
+    local pat_src_word_prefix='^[[:space:]]*([-*+][[:space:]]+)?(\*\*|__|\*|_)?[Ss]ource[[:space:]]+([0-9]{1,6})(\*\*|__|\*|_)?[[:space:]]*(:|-|—|–)(.*)$'
+    local pat_src_anywhere='\[[Ss]ource[[:space:]]+([0-9]{1,6})\]'
+    local pat_table_num='^[[:space:]]*\|[[:space:]]*(\*\*|__)?([0-9]{1,6})(\*\*|__)?[[:space:]]*\|(.*)$'
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        trimmed_line="${line%$'\r'}"
+        if [[ "$trimmed_line" == '```'* ]]; then
+            if [[ "$in_fence" == "true" ]]; then
+                in_fence=false
+            else
+                in_fence=true
+            fi
+            continue
+        fi
+        [[ "$in_fence" == "true" ]] && continue
+        if research_is_sources_heading "$trimmed_line"; then
+            if [[ -n "$current_num" && "$current_resolved" == "false" ]]; then
+                printf '%s|unmapped|Source %s\n' "$current_num" "$current_num" >> "$map_file" || return 2
+            fi
+            current_num=""
+            current_resolved=false
+            in_sources=true
+            continue
+        elif [[ "$in_sources" == "true" ]] && research_is_top_level_heading "$trimmed_line"; then
+            if [[ -n "$current_num" && "$current_resolved" == "false" ]]; then
+                printf '%s|unmapped|Source %s\n' "$current_num" "$current_num" >> "$map_file" || return 2
+            fi
+            current_num=""
+            current_resolved=false
+            in_sources=false
+            continue
+        fi
+        [[ "$in_sources" == "true" ]] || continue
+        [[ -n "${trimmed_line//[[:space:]]/}" ]] || continue
+        if [[ "$trimmed_line" == \#* || "$trimmed_line" == '---'* ]]; then
+            if [[ -n "$current_num" && "$current_resolved" == "false" ]]; then
+                printf '%s|unmapped|Source %s\n' "$current_num" "$current_num" >> "$map_file" || return 2
+            fi
+            current_num=""
+            current_resolved=false
+            continue
+        fi
+        entry_num=""
+        if [[ "$trimmed_line" =~ $pat_src_prefix ]]; then
+            entry_num="${BASH_REMATCH[3]}"
+        elif [[ "$trimmed_line" =~ $pat_ord_prefix ]]; then
+            entry_num="${BASH_REMATCH[2]}"
+        elif [[ "$trimmed_line" =~ $pat_src_word_prefix ]]; then
+            entry_num="${BASH_REMATCH[3]}"
+        elif [[ "$trimmed_line" =~ $pat_src_anywhere ]]; then
+            entry_num="${BASH_REMATCH[1]}"
+        elif [[ "$trimmed_line" =~ $pat_table_num ]]; then
+            entry_num="${BASH_REMATCH[2]}"
+        fi
+        if [[ -n "$entry_num" ]]; then
+            entry_num="${entry_num#"${entry_num%%[!0]*}"}"
+            entry_num="${entry_num:-0}"
+            if [[ -n "$current_num" && "$current_resolved" == "false" ]]; then
+                printf '%s|unmapped|Source %s\n' "$current_num" "$current_num" >> "$map_file" || return 2
+            fi
+            if research_sources_map_has_num "$map_file" "$entry_num"; then
+                current_num=""
+                current_resolved=true
+                continue
+            fi
+            current_num="$entry_num"
+            current_resolved=false
+            resolved_lines=$(research_resolve_sources_entry "$trimmed_line" "$sources" || true)
+            if [[ -n "$resolved_lines" ]]; then
+                while IFS= read -r rline; do
+                    [[ -n "$rline" ]] || continue
+                    printf '%s|%s\n' "$current_num" "$rline" >> "$map_file" || return 2
+                done <<< "$resolved_lines"
+                current_resolved=true
+            fi
+        elif [[ -n "$current_num" && "$current_resolved" == "false" ]]; then
+            resolved_lines=$(research_resolve_sources_entry "$trimmed_line" "$sources" || true)
+            if [[ -n "$resolved_lines" ]]; then
+                while IFS= read -r rline; do
+                    [[ -n "$rline" ]] || continue
+                    printf '%s|%s\n' "$current_num" "$rline" >> "$map_file" || return 2
+                done <<< "$resolved_lines"
+                current_resolved=true
+            fi
+        fi
+    done < "$draft" || return 2
+    if [[ -n "$current_num" && "$current_resolved" == "false" ]]; then
+        printf '%s|unmapped|Source %s\n' "$current_num" "$current_num" >> "$map_file" || return 2
+    fi
+}
+
+research_extract_mapped_local_citations() {
+    local line="$1" sources_map="${2:-}"
+    [[ -n "$sources_map" && -r "$sources_map" && -s "$sources_map" ]] || return 0
+    local token num trimmed map_num map_kind map_val
+    while IFS= read -r token; do
+        [[ -n "$token" ]] || continue
+        num="${token#\[[Ss]ource}"
+        num="${num%\]}"
+        num="${num//[[:space:]]/}"
+        trimmed="${num#"${num%%[!0]*}"}"
+        trimmed="${trimmed:-0}"
+        while IFS='|' read -r map_num map_kind map_val; do
+            if [[ "$map_num" == "$trimmed" && "$map_kind" == "local" && -n "$map_val" ]]; then
+                printf '%s\n' "$map_val"
+            fi
+        done < "$sources_map"
+    done < <(printf '%s\n' "$line" | grep -Eo '\[[Ss]ource[[:space:]]+[0-9]{1,6}\]' || true)
+}
+
 research_extract_source_ids() {
-    local line="$1" sources="$2"
-    local token num trimmed padded exact resolved=""
+    local line="$1" sources="$2" sources_map="${3:-}"
+    local token num trimmed exact resolved="" resolved_id
+    local found_in_map map_num map_kind map_val
     while IFS= read -r token; do
         [[ -n "$token" ]] || continue
         case "$token" in
@@ -932,24 +1245,27 @@ research_extract_source_ids() {
         esac
         trimmed="${num#"${num%%[!0]*}"}"
         trimmed="${trimmed:-0}"
-        printf -v padded 'S%03d' "$trimmed"
         if [[ -n "$exact" ]]; then
-            if [[ -r "$sources" ]] && grep -Fc "\"source_id\":\"${exact}\"" "$sources" >/dev/null 2>&1; then
-                resolved="${resolved}${exact}"$'\n'
-            elif [[ -r "$sources" ]] && grep -Fc "\"source_id\":\"${padded}\"" "$sources" >/dev/null 2>&1; then
-                resolved="${resolved}${padded}"$'\n'
-            elif [[ -r "$sources" ]] && grep -Fc "\"source_id\":\"S${trimmed}\"" "$sources" >/dev/null 2>&1; then
-                resolved="${resolved}S${trimmed}"$'\n'
-            else
-                resolved="${resolved}${exact}"$'\n'
-            fi
+            resolved_id=$(research_resolve_ledger_id "$exact" "$trimmed" "$sources")
+            resolved="${resolved}${resolved_id}"$'\n'
         else
-            if [[ -r "$sources" ]] && grep -Fc "\"source_id\":\"${padded}\"" "$sources" >/dev/null 2>&1; then
-                resolved="${resolved}${padded}"$'\n'
-            elif [[ -r "$sources" ]] && grep -Fc "\"source_id\":\"S${trimmed}\"" "$sources" >/dev/null 2>&1; then
-                resolved="${resolved}S${trimmed}"$'\n'
-            else
-                resolved="${resolved}${padded}"$'\n'
+            found_in_map=false
+            if [[ -n "$sources_map" && -r "$sources_map" && -s "$sources_map" ]]; then
+                while IFS='|' read -r map_num map_kind map_val; do
+                    [[ "$map_num" == "$trimmed" ]] || continue
+                    found_in_map=true
+                    case "$map_kind" in
+                        ledger|unmapped)
+                            resolved="${resolved}${map_val}"$'\n'
+                            ;;
+                        local)
+                            ;;
+                    esac
+                done < "$sources_map"
+            fi
+            if [[ "$found_in_map" == "false" ]]; then
+                resolved_id=$(research_resolve_ledger_id "" "$trimmed" "$sources")
+                resolved="${resolved}${resolved_id}"$'\n'
             fi
         fi
     done < <(printf '%s\n' "$line" | grep -Eo '\[source:S[0-9]{1,6}\]|\[S[0-9]{1,6}\]|\[[Ss]ource[[:space:]]+[0-9]{1,6}\]' || true)
@@ -1045,10 +1361,15 @@ research_verify_synthesis() {
     local draft="$1" run_dir="${RESEARCH_RUN_DIR:?}"
     local sources="$run_dir/sources.jsonl" claims="$run_dir/claims.jsonl"
     local report="$run_dir/verification.json" findings="$run_dir/.verification-findings.$$"
+    local sources_map="$run_dir/.sources-map.$$"
     : > "$claims" || return 2
     : > "$findings" || return 2
+    if ! research_parse_sources_section "$draft" "$sources" "$sources_map"; then
+        rm -f "$findings" "$sources_map"
+        return 2
+    fi
     local claim_count=0 failures=0 warnings=0 line_no=0 line plain_line ids id invalid groups group unique_groups
-    local in_fence=false
+    local in_fence=false in_sources=false
     local probe_header=false invocation_header_pattern='^<!-- octopus-workflow-invocation: [A-Za-z0-9._-]* -->$'
     local snapshot normalized number quote numbers quotes score source_json groups_json write_failed=false
     local project_root token resolved local_refs local_files local_ref local_json evidence_file unresolved_refs
@@ -1079,9 +1400,16 @@ research_verify_synthesis() {
             continue
         fi
         [[ "$in_fence" == "true" ]] && continue
+        if research_is_sources_heading "$line"; then
+            in_sources=true
+            continue
+        elif [[ "$in_sources" == "true" ]] && research_is_top_level_heading "$line"; then
+            in_sources=false
+        fi
+        [[ "$in_sources" == "true" ]] && continue
         [[ -n "${line//[[:space:]]/}" ]] || continue
         [[ "$line" == \#* || "$line" == '---'* ]] && continue
-        ids=$(research_extract_source_ids "$line" "$sources")
+        ids=$(research_extract_source_ids "$line" "$sources" "$sources_map")
         plain_line=$(research_strip_source_citations "$line")
         local_refs=""; local_files=""; unresolved_refs=false
         while IFS= read -r token; do
@@ -1097,7 +1425,10 @@ research_verify_synthesis() {
             plain_line=${plain_line//$token/}
             local_refs="${local_refs}${resolved%%|*}:${token##*:}"$'\n'
             local_files="${local_files}${resolved#*|}"$'\n'
-        done < <(research_local_citation_tokens "$line")
+        done < <({
+            research_local_citation_tokens "$line"
+            research_extract_mapped_local_citations "$line" "$sources_map"
+        } | awk '!seen[$0]++')
         local_refs=$(printf '%s' "$local_refs" | awk '!seen[$0]++')
         local_files=$(printf '%s' "$local_files" | awk '!seen[$0]++')
         numbers=$(research_extract_numbers "$plain_line")
@@ -1238,7 +1569,7 @@ research_verify_synthesis() {
         done < "$findings" || exit 1
         printf '%s  ]\n}\n' "${sep:+$'\n'}"
     ) > "$report" || write_failed=true
-    rm -f "$findings"
+    rm -f "$findings" "$sources_map"
     if [[ ${#normalized_local_files[@]} -gt 0 ]]; then
         rm -f -- "${normalized_local_files[@]}"
     fi

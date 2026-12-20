@@ -35,6 +35,8 @@ assert not any(line.startswith("name:") for line in lines[1:closing]), "command 
 PY
 then
     test_pass
+else
+    test_fail "commands/research.md must exist and declare valid YAML frontmatter with 'command: research'"
 fi
 
 test_case "commands/research.md defines all 5 mandatory report sections in exact order"
@@ -297,8 +299,8 @@ Forecast growth remains plausible at 60% [Inference: linear projection].
 - **Known blind spots & limitations:** Single primary telemetry snapshot; forward estimates are tagged as inference
 EOF
 
-    RESEARCH_RUN_DIR="$run_dir" research_verify_synthesis "$draft"
-    python3 - "$run_dir/verification.json" "$run_dir/claims.jsonl" <<'PY'
+    RESEARCH_RUN_DIR="$run_dir" research_verify_synthesis "$draft" || exit 1
+    python3 - "$run_dir/verification.json" "$run_dir/claims.jsonl" <<'PY' || exit 1
 import json
 import sys
 from pathlib import Path
@@ -320,19 +322,18 @@ else
     test_fail "canonical 5-section report with [Source 1] and [Inference] failed research_verify_synthesis"
 fi
 
-test_case "research_verify_synthesis enforces boundaries for [Source N] and [Inference] and supports S1 ledger IDs"
+test_case "research_verify_synthesis supports non-padded S1 ledger IDs when ## Sources is absent"
 if (
     # shellcheck source=../../scripts/lib/research-evidence.sh
     source "$PROJECT_ROOT/scripts/lib/research-evidence.sh"
 
-    # 1. Exact non-padded S1 ledger match for [Source 1]
     s1_dir="$TEST_TMP_DIR/canonical-s1-verify"
     mkdir -p "$s1_dir/snapshots"
     printf '%s\n' '{"source_id":"S1","independence_key":"content:s1"}' > "$s1_dir/sources.jsonl"
     printf '%s\n' '<p>Usage reached 42%.</p>' > "$s1_dir/snapshots/S1.body"
     printf '%s\n' 'Usage reached 42% [Source 1].' > "$s1_dir/draft.md"
-    RESEARCH_RUN_DIR="$s1_dir" research_verify_synthesis "$s1_dir/draft.md"
-    python3 - "$s1_dir/verification.json" "$s1_dir/claims.jsonl" <<'PY'
+    RESEARCH_RUN_DIR="$s1_dir" research_verify_synthesis "$s1_dir/draft.md" || exit 1
+    python3 - "$s1_dir/verification.json" "$s1_dir/claims.jsonl" <<'PY' || exit 1
 import json
 import sys
 from pathlib import Path
@@ -342,8 +343,18 @@ assert report["status"] == "passed" and report["failures"] == 0 and report["clai
 claim = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8").splitlines()[0])
 assert claim["source_ids"] == ["S1"], claim
 PY
+)
+then
+    test_pass
+else
+    test_fail "research_verify_synthesis failed non-padded S1 compatibility check"
+fi
 
-    # 2. Boundary checks: quoted/backticked/unbracketed [Inference], unknown [Source 999], and snapshot mismatch must fail closed
+test_case "research_verify_synthesis enforces fail-closed boundaries for [Source N] and [Inference]"
+if (
+    # shellcheck source=../../scripts/lib/research-evidence.sh
+    source "$PROJECT_ROOT/scripts/lib/research-evidence.sh"
+
     neg_dir="$TEST_TMP_DIR/canonical-negative-verify"
     mkdir -p "$neg_dir/snapshots"
     printf '%s\n' '{"source_id":"S001","independence_key":"content:s001"}' > "$neg_dir/sources.jsonl"
@@ -360,7 +371,7 @@ EOF
     neg_rc=0
     RESEARCH_RUN_DIR="$neg_dir" research_verify_synthesis "$neg_dir/draft.md" || neg_rc=$?
     [[ "$neg_rc" -ne 0 ]] || exit 1
-    python3 - "$neg_dir/verification.json" <<'PY'
+    python3 - "$neg_dir/verification.json" <<'PY' || exit 1
 import json
 import sys
 from pathlib import Path
@@ -383,7 +394,322 @@ PY
 then
     test_pass
 else
-    test_fail "research_verify_synthesis failed S1 match or fail-closed boundary checks for [Source N] and [Inference]"
+    test_fail "research_verify_synthesis failed fail-closed boundary checks for [Source N] and [Inference]"
+fi
+
+test_case "research_verify_synthesis resolves [Source N] through ## Sources ledger IDs and URLs without misattribution"
+if (
+    # shellcheck source=../../scripts/lib/research-evidence.sh
+    source "$PROJECT_ROOT/scripts/lib/research-evidence.sh"
+
+    map_dir="$TEST_TMP_DIR/sources-mapping-verify"
+    mkdir -p "$map_dir/snapshots"
+    cat > "$map_dir/sources.jsonl" <<'EOF'
+{"source_id":"S001","url":"https://example.test/first","canonical_url":"https://example.test/first","publisher":"example.test","independence_key":"content:s001"}
+{"source_id":"S002","url":"https://example.test/second","canonical_url":"https://example.test/second","publisher":"example.test","independence_key":"content:s002"}
+EOF
+    printf '%s\n' '<p>Baseline adoption reached 42%.</p>' > "$map_dir/snapshots/S001.body"
+    printf '%s\n' '<p>Peak reliability reached 99%.</p>' > "$map_dir/snapshots/S002.body"
+
+    # 1. Explicit [S002] mapped as Source 1 in ## Sources validates 99% against S002 (not S001's 42%)
+    cat > "$map_dir/by-id.md" <<'EOF'
+## Executive Summary
+Peak reliability reached 99% [Source 1].
+
+## Themes
+### Theme 1: Reliability
+Direct ledger citations still check 42% against the first ledger entry [S001] and [source:S001].
+Mapped numbered citation checks 99% against the second ledger entry [Source 1].
+
+## Key Takeaways
+1. **Maintain 99% reliability** [Source 1].
+
+## Sources
+1. [S002] `https://example.test/second` — Reliability Benchmark (accessed 2026-12-19, Codex)
+2. [S001] `https://example.test/first` — Baseline Telemetry (accessed 2026-12-19, Claude)
+
+## Methodology
+- **Providers queried:** Codex, Claude (standard intensity)
+EOF
+    RESEARCH_RUN_DIR="$map_dir" research_verify_synthesis "$map_dir/by-id.md" || exit 1
+    python3 - "$map_dir/verification.json" "$map_dir/claims.jsonl" <<'PY' || exit 1
+import json
+import sys
+from pathlib import Path
+
+report = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+assert report["status"] == "passed" and report["failures"] == 0, report
+claims = [json.loads(line) for line in Path(sys.argv[2]).read_text(encoding="utf-8").splitlines() if line.strip()]
+source1_claims = [c for c in claims if "[Source 1]" in c["text"]]
+assert source1_claims and all(c["source_ids"] == ["S002"] for c in source1_claims), source1_claims
+PY
+
+    # 2. URL-only, bullet '- [Source 2] [S002] ...', and bare 'S002' entries all map cleanly to S002
+    cat > "$map_dir/by-url.md" <<'EOF'
+## Themes
+Peak reliability reached 99% [Source 1].
+Bullet mapping also confirms 99% [Source 2].
+Bare ledger ID mapping also confirms 99% [Source 3].
+
+## Sources
+1. `https://example.test/second` — Reliability Benchmark (accessed 2026-12-19)
+- [Source 2] [S002] Secondary reference to reliability benchmark (accessed 2026-12-19)
+3. Reliability Benchmark S002 (accessed 2026-12-19)
+
+## Methodology
+- **Providers queried:** Codex, Claude (standard intensity)
+EOF
+    RESEARCH_RUN_DIR="$map_dir" research_verify_synthesis "$map_dir/by-url.md" || exit 1
+    python3 - "$map_dir/verification.json" "$map_dir/claims.jsonl" <<'PY' || exit 1
+import json
+import sys
+from pathlib import Path
+
+report = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+assert report["status"] == "passed" and report["failures"] == 0, report
+claims = [json.loads(line) for line in Path(sys.argv[2]).read_text(encoding="utf-8").splitlines() if line.strip()]
+assert [c["source_ids"] for c in claims] == [["S002"], ["S002"], ["S002"]], claims
+PY
+
+    # 3. Wrong number against mapped S002 (42% is in S001, NOT S002) must fail with number_mismatch
+    cat > "$map_dir/wrong-num.md" <<'EOF'
+## Themes
+Adoption reached 42% [Source 1].
+
+## Sources
+1. [S002] `https://example.test/second` — Reliability Benchmark (accessed 2026-12-19)
+EOF
+    wrong_rc=0
+    RESEARCH_RUN_DIR="$map_dir" research_verify_synthesis "$map_dir/wrong-num.md" || wrong_rc=$?
+    [[ "$wrong_rc" -ne 0 ]] || exit 1
+    python3 - "$map_dir/verification.json" <<'PY' || exit 1
+import json
+import sys
+from pathlib import Path
+
+report = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+assert report["status"] == "failed", report
+assert [(c["kind"], c["detail"]) for c in report["checks"]] == [("number_mismatch", "42%")], report
+PY
+
+    # 4. ## Sources defines Source 1 & 2 without valid ledger matches -> must fail closed (never fall back to S001/S002)
+    cat > "$map_dir/unmapped.md" <<'EOF'
+## Themes
+Adoption reached 42% [Source 1].
+Reliability reached 99% [Source 2].
+
+## Sources
+1. `https://untracked.test/not-in-ledger` — Untracked Page (accessed 2026-12-19)
+2. Offline memo with no ledger ID or URL (accessed 2026-12-19)
+EOF
+    unmapped_rc=0
+    RESEARCH_RUN_DIR="$map_dir" research_verify_synthesis "$map_dir/unmapped.md" || unmapped_rc=$?
+    [[ "$unmapped_rc" -ne 0 ]] || exit 1
+    python3 - "$map_dir/verification.json" <<'PY' || exit 1
+import json
+import sys
+from pathlib import Path
+
+report = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+assert report["status"] == "failed", report
+assert [(c["line"], c["kind"]) for c in report["checks"]] == [
+    (2, "unknown_source"),
+    (3, "unknown_source"),
+], report
+PY
+)
+then
+    test_pass
+else
+    test_fail "research_verify_synthesis did not accurately resolve [Source N] through ## Sources"
+fi
+
+test_case "research_verify_synthesis skips ## Sources metadata dates while still verifying claims in other sections"
+if (
+    # shellcheck source=../../scripts/lib/research-evidence.sh
+    source "$PROJECT_ROOT/scripts/lib/research-evidence.sh"
+
+    meta_dir="$TEST_TMP_DIR/sources-metadata-skip"
+    mkdir -p "$meta_dir/snapshots"
+    printf '%s\n' '{"source_id":"S001","url":"https://example.test/docs","canonical_url":"https://example.test/docs","publisher":"example.test","independence_key":"content:docs"}' > "$meta_dir/sources.jsonl"
+    printf '%s\n' '<p>Adoption reached 42% across surveyed teams.</p>' > "$meta_dir/snapshots/S001.body"
+
+    # 1. Access date 2026-12-19 in ## Sources must NOT trigger number_mismatch on 2026
+    cat > "$meta_dir/pass.md" <<'EOF'
+## Executive Summary
+Adoption reached 42% [Source 1].
+
+## Themes
+### Theme 1: Telemetry
+Surveyed teams reached 42% [Source 1].
+
+## Key Takeaways
+1. **Track 42% adoption** [Source 1].
+
+## Sources
+[Source 1] Example Docs — https://example.test/docs (accessed 2026-12-19)
+
+## Methodology
+- **Providers queried:** Codex, Claude (standard intensity)
+EOF
+    RESEARCH_RUN_DIR="$meta_dir" research_verify_synthesis "$meta_dir/pass.md" || exit 1
+    python3 - "$meta_dir/verification.json" <<'PY' || exit 1
+import json
+import sys
+from pathlib import Path
+
+report = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+assert report["status"] == "passed" and report["failures"] == 0 and report["checks"] == [], report
+PY
+
+    # 2. Numeric claims in ## Themes and ## Methodology are STILL verified after skipping ## Sources
+    cat > "$meta_dir/fail-other-sections.md" <<'EOF'
+## Executive Summary
+Adoption reached 42% [Source 1].
+
+## Themes
+### Theme 1: Telemetry
+Surveyed teams reached 88% [Source 1].
+
+## Key Takeaways
+1. **Track 42% adoption** [Source 1].
+
+## Sources
+[Source 1] Example Docs — https://example.test/docs (accessed 2026-12-19)
+
+## Methodology
+- Queried 4 providers without a citation or inference tag.
+EOF
+    fail_rc=0
+    RESEARCH_RUN_DIR="$meta_dir" research_verify_synthesis "$meta_dir/fail-other-sections.md" || fail_rc=$?
+    [[ "$fail_rc" -ne 0 ]] || exit 1
+    python3 - "$meta_dir/verification.json" <<'PY' || exit 1
+import json
+import sys
+from pathlib import Path
+
+report = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+assert report["status"] == "failed", report
+expected = [
+    (6, "number_mismatch", "88%"),
+    (15, "missing_citation"),
+]
+actual = [
+    (c["line"], c["kind"], c["detail"]) if c["kind"] == "number_mismatch" else (c["line"], c["kind"])
+    for c in report["checks"]
+]
+assert actual == expected, f"expected {expected}, got {actual}"
+PY
+)
+then
+    test_pass
+else
+    test_fail "research_verify_synthesis failed ## Sources metadata skip or active claim verification in other sections"
+fi
+
+test_case "local-only workspace path:line citations verify cleanly inline and through ## Sources"
+if (
+    # shellcheck source=../../scripts/lib/research-evidence.sh
+    source "$PROJECT_ROOT/scripts/lib/research-evidence.sh"
+
+    local_run="$TEST_TMP_DIR/local-only-template"
+    local_ws="$TEST_TMP_DIR/local-only-ws"
+    mkdir -p "$local_run/snapshots" "$local_ws/scripts/lib"
+    : > "$local_run/sources.jsonl"
+    cat > "$local_ws/scripts/lib/review.sh" <<'EOF'
+#!/usr/bin/env bash
+REVIEW_TIMEOUT_SECONDS=42
+# "fail-closed review gate"
+EOF
+
+    cat > "$local_run/pass.md" <<'EOF'
+## Executive Summary
+The review timeout defaults to 42 seconds (`scripts/lib/review.sh:2`).
+
+## Themes
+### Theme 1: Local Gate Behavior
+The script enforces a "fail-closed review gate" [Source 1].
+
+## Key Takeaways
+1. **Keep the 42 second default** (`scripts/lib/review.sh:2`).
+
+## Sources
+1. `scripts/lib/review.sh:2-3` — Local review gate definition (accessed 2026-12-19, Claude)
+
+## Methodology
+- **Providers queried:** Claude, Codex (standard intensity)
+EOF
+    RESEARCH_RUN_DIR="$local_run" RESEARCH_PROJECT_ROOT="$local_ws" \
+        research_verify_synthesis "$local_run/pass.md" || exit 1
+    python3 - "$local_run/verification.json" "$local_run/claims.jsonl" <<'PY' || exit 1
+import json
+import sys
+from pathlib import Path
+
+report = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+assert report["status"] == "passed" and report["failures"] == 0 and report["claims_checked"] == 3, report
+claims = [json.loads(line) for line in Path(sys.argv[2]).read_text(encoding="utf-8").splitlines() if line.strip()]
+assert claims[0]["local_citations"] == ["scripts/lib/review.sh:2"], claims
+assert claims[1]["local_citations"] == ["scripts/lib/review.sh:2-3"], claims
+PY
+
+    cat > "$local_run/fail.md" <<'EOF'
+## Themes
+The timeout defaults to 99 seconds [Source 1].
+Missing file check (`scripts/lib/missing.sh:2`).
+
+## Sources
+1. `scripts/lib/review.sh:2-3` — Local review gate definition (accessed 2026-12-19, Claude)
+EOF
+    local_fail_rc=0
+    RESEARCH_RUN_DIR="$local_run" RESEARCH_PROJECT_ROOT="$local_ws" \
+        research_verify_synthesis "$local_run/fail.md" || local_fail_rc=$?
+    [[ "$local_fail_rc" -ne 0 ]] || exit 1
+    python3 - "$local_run/verification.json" <<'PY' || exit 1
+import json
+import sys
+from pathlib import Path
+
+report = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+assert report["status"] == "failed", report
+assert [(c["line"], c["kind"]) for c in report["checks"]] == [
+    (2, "number_mismatch"),
+    (3, "unresolved_local_citation"),
+], report
+PY
+)
+then
+    test_pass
+else
+    test_fail "local-only workspace path:line citations did not verify cleanly inline and through ## Sources"
+fi
+
+test_case "research template surfaces accurately document research-verify scope and workspace path:line citations"
+if python3 - "$RESEARCH_CMD" "$DEEP_RESEARCH_SKILL" "$DISCOVER_SKILL_CLAUDE" "$DISCOVER_SKILL_SHARED" "$DISCOVER_SYNTHESIZE" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+for raw_path in sys.argv[1:]:
+    path = Path(raw_path)
+    text = path.read_text(encoding="utf-8")
+    assert "path:line" in text, f"{path}: must document verifiable workspace path:line citations"
+    assert re.search(r"manual/reviewer attribution review", text, re.IGNORECASE), (
+        f"{path}: must document manual/reviewer attribution review for uncited qualitative/non-numeric claims"
+    )
+    assert re.search(r"numbers,\s*quotations", text, re.IGNORECASE), (
+        f"{path}: must accurately state what research-verify mechanically audits"
+    )
+
+for raw_path in (sys.argv[1], sys.argv[2], sys.argv[5]):
+    path = Path(raw_path)
+    text = path.read_text(encoding="utf-8")
+    assert "scripts/lib/review.sh:42" in text, f"{path}: missing concrete workspace path:line example"
+PY
+then
+    test_pass
+else
+    test_fail "research template surfaces must accurately document research-verify scope and workspace path:line citations"
 fi
 
 test_summary

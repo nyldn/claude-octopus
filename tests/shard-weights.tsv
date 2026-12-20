@@ -226,3 +226,8 @@ unit/test-wave3-map-bench-prgate.test.mjs	5
 unit/test-wave3-consensus.sh	5
 unit/test-wave3-surface-setup.test.mjs	5
 unit/test-wave3-brand-install-docs.test.mjs	5
+unit/test-cloud-setup.sh	5
+unit/test-cost-projections.sh	15
+unit/test-extensions.sh	5
+unit/test-loop-regulation.sh	5
+unit/test-research-template.sh	5
