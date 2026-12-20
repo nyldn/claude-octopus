@@ -784,7 +784,7 @@ for tree in skills .claude/skills; do
         if [[ "$skill" == "flow-develop" ]]; then
             grep -Fq '"$OCTO_ROOT/scripts/lib/loop-regulation.sh"' "$sfile" || skill_ok=false
             grep -Fq '"$OCTO_ROOT/config/loop-config.conf.example"' "$sfile" || skill_ok=false
-            grep -Fq 'validated `OCTO_ROOT` exported by the preamble' "$sfile" || skill_ok=false
+            grep -Fq '[[ -r "$OCTO_ROOT/scripts/lib/loop-regulation.sh" ]]' "$sfile" || skill_ok=false
         else
             grep -Fq "$expected_root_ref" "$sfile" || skill_ok=false
             grep -Fq "$expected_conf_ref" "$sfile" || skill_ok=false

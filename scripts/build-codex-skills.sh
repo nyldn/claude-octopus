@@ -1262,7 +1262,7 @@ if flow_dev.is_file():
         '    scripts/lib/feature-workflow.sh scripts/lib/feature-contract.sh \\\n'
         '    scripts/lib/feature-policy.sh scripts/lib/preflight.sh \\\n'
         '    scripts/lib/provider-policy.sh scripts/lib/plugin-root.sh \\\n'
-        '    scripts/lib/host-runtime.sh; do\n'
+        '    scripts/lib/host-runtime.sh scripts/lib/loop-regulation.sh; do\n'
         '    [[ -f "$d/$c" && -r "$d/$c" ]] || return 1\n'
         '  done\n'
         '}\n'

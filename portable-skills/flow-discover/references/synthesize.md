@@ -77,17 +77,21 @@ if ! key_findings=$(awk '
         pending_heading = ""
     }
     { sub(/\r$/, "") }
-    /^[[:blank:]]*(`{3,}|~{3,})/ {
-        m = $0; sub(/^[[:blank:]]*/, "", m)
+    /^(| |  |   )(```|~~~)/ {
+        m = $0; sub(/^ */, "", m)
         ch = substr(m, 1, 1)
         len = 0
         while (substr(m, len + 1, 1) == ch) len++
+        rest = substr(m, len + 1)
         if (!in_fence) {
-            in_fence = 1; fch = ch; flen = len
-        } else if (ch == fch && len >= flen && substr(m, len + 1) ~ /^[[:blank:]]*$/) {
+            if (ch == "~" || index(rest, "`") == 0) {
+                in_fence = 1; fch = ch; flen = len
+                next
+            }
+        } else if (ch == fch && len >= flen && rest ~ /^[[:blank:]]*$/) {
             in_fence = 0
+            next
         }
-        next
     }
     in_fence { next }
     /^##?[[:blank:]]/ {
