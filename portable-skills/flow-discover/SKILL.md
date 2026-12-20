@@ -153,9 +153,10 @@ after compaction, reload the current phase resource before resuming execution.
    research cannot substitute. Wait for all dispatched agents and collect outputs.
 3. Read `portable-skills/flow-discover/references/synthesize.md`. Before synthesis run
    `scripts/orchestrate.sh agent-summary`. Use only `ok`, `degraded`, or `timeout`
-   records with usable output. Standard/deep research needs at least two usable
-   provider outputs unless fewer providers are installed. Report failed/rejected
-   seats as gaps. Preserve provider/result identity and cite actual evidence.
+   records with usable output. One usable result supports reduced-coverage synthesis
+   after warning the user. With no usable results, stop before synthesis. Report
+   failed/rejected seats as gaps. Preserve provider/result identity and cite actual
+   evidence.
 4. Read `portable-skills/flow-discover/references/complete.md`. Verify a nonempty synthesis,
    present complete findings, then persist completion if enabled. Do not report
    completion when dispatch, evidence, or presentation is missing.

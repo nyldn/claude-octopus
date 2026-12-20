@@ -48,11 +48,12 @@ success. Reuse the same installation for evidence verification.
 
 **Wait for all background agents to complete.** You will be automatically notified as each finishes.
 
-**Minimum 2 results required** (same threshold as synthesize_probe_results()). Graceful degradation rules:
-- 0 results -> Report error, show logs, DO NOT proceed
-- 1 result -> Warn user, proceed with reduced synthesis quality
-- 2+ results -> Proceed normally
-- If some agents fail/timeout, proceed with successful results
+**Two usable results are recommended**, as in `synthesize_probe_results()`.
+
+- 0 usable results: Stop before synthesis and show the relevant logs.
+- 1 usable result: Warn the user and proceed with reduced coverage. Identify the
+  sole contribution and report the missing perspectives.
+- 2 or more usable results: Proceed and report any missing perspectives.
 
 **For each completed agent, collect its output** (the result file contents returned by the agent).
 
