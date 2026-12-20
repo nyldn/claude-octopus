@@ -21,7 +21,7 @@ Every AI model has blind spots. Claude Octopus supports twelve external provider
 
 ![OctoBench Multi-Model Consensus Benchmark](assets/octobench-hero.svg)
 
-*Deterministic offline harness baseline (stub fixtures, no live model calls). See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for methodology and live reproducibility.*
+*Self-reported, unverified live 24-task blind A/B benchmark (Opus-synthesized from `claude-sonnet-5-5` + `gpt-6.2-sol` + `gemini-4-neon`, dual-judge scored by `gpt-6.3-astra` + `claude-opus-5-5`: 88.1% vs 81.1%, +7.0 pts; offline `--stub` harness also included). See [docs/BENCHMARKS.md](docs/BENCHMARKS.md).*
 
 ---
 

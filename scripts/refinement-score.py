@@ -3,7 +3,8 @@
 
 import hashlib
 import json
-from decimal import Decimal
+import math
+from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from pathlib import Path
 import sys
@@ -28,6 +29,14 @@ def text(value, label):
     """Require nonempty evidence or metadata text."""
     require(isinstance(value, str) and bool(value.strip()), f"{label} is required")
     return value
+
+
+def evidence_text(value, label):
+    """Require nonempty evidence text or a nonempty list of nonempty strings."""
+    if isinstance(value, str):
+        return text(value, label)
+    require(isinstance(value, list) and bool(value), f"{label} is required")
+    return " | ".join(text(item, f"{label} item").strip() for item in value)
 
 
 def object_value(value, label):
@@ -55,6 +64,10 @@ def evaluate(rubric, assessment, rubric_hash, artifact_hash):
     require(type(rubric.get("schema_version")) is int and rubric["schema_version"] == 1,
             "unsupported rubric schema_version")
     target = number(rubric.get("target"), 0, 100, "target")
+    max_disagreement = (
+        number(rubric["max_disagreement"], 0, 100, "max_disagreement")
+        if "max_disagreement" in rubric else Fraction(Decimal("10"))
+    )
     criteria = indexed(rubric.get("criteria"), "rubric criteria")
     require(bool(criteria), "rubric needs at least one criterion")
     weights, minimums = {}, {}
@@ -93,7 +106,7 @@ def evaluate(rubric, assessment, rubric_hash, artifact_hash):
         total = 0
         for key, criterion in criteria.items():
             score = number(scores[key].get("score"), 0, 4, f"{key} score")
-            text(scores[key].get("evidence"), f"{key} evidence")
+            evidence_text(scores[key].get("evidence"), f"{key} evidence")
             total += weights[key] * score / 4
             if score < minimums[key]:
                 failures.append({"provider": provider, "id": key, "score": float(score),
@@ -111,16 +124,23 @@ def evaluate(rubric, assessment, rubric_hash, artifact_hash):
         text(guard.get("evidence"), f"{key} guard evidence")
         if guard["status"] != "pass":
             failed_guards.append(key)
-    score = min(t["score"] for t in totals)
+    score = Fraction(min(t["score"] for t in totals))
     disagreement = max(t["score"] for t in totals) - score
+    blocker_counts = {provider: 0 for provider in sorted(providers)}
+    for blocker in blockers:
+        blocker_counts[blocker["provider"]] += 1
     # Compare the unrounded values. Display rounding must never create a pass.
     met = (score >= target and not failures and not blockers and
-           not failed_guards and disagreement <= 10)
+           not failed_guards and disagreement <= max_disagreement)
     return {"valid": True, "rubric_sha256": rubric_hash, "artifact_sha256": artifact_hash,
-            "score": float(round(score, 6)), "target": float(target), "target_met": met,
+            "score": float(round(score, 6)),
+            "score_exact": f"{score.numerator}/{score.denominator}",
+            "target": float(target), "target_met": met,
             "judges": [dict(t, score=float(round(t["score"], 6))) for t in totals],
             "criterion_failures": failures, "blockers": blockers,
-            "failed_guards": failed_guards, "disagreement": float(round(disagreement, 6))}
+            "blocker_counts": blocker_counts,
+            "failed_guards": failed_guards, "disagreement": float(round(disagreement, 6)),
+            "max_disagreement": float(round(max_disagreement, 6))}
 
 
 def unique_object(pairs):
@@ -132,9 +152,30 @@ def unique_object(pairs):
     return result
 
 
+def reject_constant(value):
+    """Reject non-standard JSON constants (NaN, Infinity, -Infinity)."""
+    raise ValueError(f"invalid JSON constant: {value}")
+
+
+def parse_finite_decimal(value):
+    """Parse exact JSON decimal while rejecting non-finite or float-overflowing values."""
+    try:
+        decimal = Decimal(value)
+    except InvalidOperation:
+        raise ValueError(f"invalid JSON number: {value}") from None
+    require(decimal.is_finite(), f"non-finite JSON number: {value}")
+    try:
+        as_float = float(value)
+    except OverflowError:
+        raise ValueError(f"non-finite JSON number: {value}") from None
+    require(math.isfinite(as_float), f"non-finite JSON number: {value}")
+    return decimal
+
+
 def load_json(data):
-    """Parse decimal scores exactly and reject duplicate keys."""
-    return json.loads(data, object_pairs_hook=unique_object, parse_float=Decimal)
+    """Parse decimal scores exactly and reject duplicate keys and non-finite numbers/constants."""
+    return json.loads(data, object_pairs_hook=unique_object, parse_float=parse_finite_decimal,
+                      parse_constant=reject_constant)
 
 
 def main(argv):
@@ -149,7 +190,7 @@ def main(argv):
                           hashlib.sha256(rubric_bytes).hexdigest(),
                           hashlib.sha256(artifact_bytes).hexdigest())
     except (ValueError, OSError, TypeError, OverflowError) as error:
-        print(json.dumps({"valid": False, "target_met": False, "error": str(error)}))
+        print(json.dumps({"valid": False, "target_met": False, "error": str(error)}, allow_nan=False))
         return 2
     print(json.dumps(result, allow_nan=False))
     return 0

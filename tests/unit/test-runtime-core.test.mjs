@@ -220,10 +220,87 @@ test('stale owner reclamation and concurrent JSON updates', async t => {
   updateJson(file,() => 0);
   const module = new URL('../../runtime/json-store.mjs',import.meta.url).href;
   const code = 'import {updateJson} from ' + JSON.stringify(module) + ';updateJson(process.argv[1],v=>v+1)';
-  const exits = await Promise.all(Array.from({length:6},() => once(spawn(process.execPath,['--input-type=module','-e',code,file]),'exit')));
-  assert.ok(exits.every(([status]) => status === 0));
+  const exits = await Promise.all(Array.from({length:6},async () => {
+    const child = spawn(process.execPath,['--input-type=module','-e',code,file]);
+    let stderr = '';
+    child.stderr.setEncoding('utf8').on('data',chunk => { stderr += chunk; });
+    const [status,signal] = await once(child,'close');
+    return {status,signal,stderr};
+  }));
+  for (const {status,signal,stderr} of exits) {
+    assert.equal(status,0,stderr || `writer exited with status ${status}, signal ${signal}`);
+  }
   assert.equal(readJson(file),6);
   assert.equal(fs.existsSync(lock),false);
+});
+
+test('a Windows claim retries when the winning writer retires before inspection', {skip: !test.mock?.method}, t => {
+  const dir = fixture(t);
+  const file = path.join(dir,'store.json');
+  const lock = file + '.lock';
+  const retired = path.join(dir,'retired');
+  const rename = fs.renameSync;
+  const platform = Object.getOwnPropertyDescriptor(process,'platform');
+  const collision = Object.assign(Error('Windows lock rename was denied'),{code:'EPERM'});
+  let collided = false;
+  t.mock.method(fs,'renameSync',(source,destination) => {
+    if (destination === lock && !collided) {
+      fs.mkdirSync(path.join(lock,'winner'),{recursive:true});
+      fs.writeFileSync(file,'1\n');
+      collided = true;
+      // The winner commits and retires its directory before the loser can stat it.
+      rename(lock,retired);
+      throw collision;
+    }
+    return rename(source,destination);
+  });
+  Object.defineProperty(process,'platform',{...platform,value:'win32'});
+  try {
+    updateJson(file,value => value + 1);
+  } finally {
+    Object.defineProperty(process,'platform',platform);
+  }
+  assert.ok(collided);
+  assert.equal(readJson(file),2);
+  assert.equal(fs.existsSync(lock),false);
+  assert.deepEqual(fs.readdirSync(retired),['winner']);
+});
+
+test('a persistent Windows claim denial reaches the caller without writing state', {skip: !test.mock?.method}, t => {
+  const dir = fixture(t);
+  const file = path.join(dir,'store.json');
+  const platform = Object.getOwnPropertyDescriptor(process,'platform');
+  const denied = Object.assign(Error('Access denied'),{code:'EPERM'});
+  const rename = t.mock.method(fs,'renameSync',() => { throw denied; });
+  t.mock.method(Atomics,'wait',() => 'ok');
+  Object.defineProperty(process,'platform',{...platform,value:'win32'});
+  try {
+    assert.throws(() => updateJson(file,() => 1),error => error === denied);
+  } finally {
+    Object.defineProperty(process,'platform',platform);
+  }
+  assert.ok(rename.mock.callCount() > 1);
+  assert.deepEqual(fs.readdirSync(dir),[]);
+});
+
+test('a later lock holder supersedes an earlier Windows claim denial', {skip: !test.mock?.method}, t => {
+  const dir = fixture(t);
+  const file = path.join(dir,'store.json');
+  const lock = file + '.lock';
+  const owner = 'owner-' + os.hostname().replace(/[^A-Za-z0-9._-]/g,'_') + '-' + process.pid;
+  const platform = Object.getOwnPropertyDescriptor(process,'platform');
+  const denied = Object.assign(Error('Access denied'),{code:'EPERM'});
+  const rename = t.mock.method(fs,'renameSync',() => { throw denied; });
+  t.mock.method(Atomics,'wait',() => fs.mkdirSync(path.join(lock,owner),{recursive:true}));
+  Object.defineProperty(process,'platform',{...platform,value:'win32'});
+  try {
+    assert.throws(() => updateJson(file,() => 1),{exitCode:6});
+  } finally {
+    Object.defineProperty(process,'platform',platform);
+  }
+  assert.equal(rename.mock.callCount(),1);
+  assert.equal(fs.existsSync(file),false);
+  assert.deepEqual(fs.readdirSync(lock),[owner]);
 });
 
 test('Windows locations, junction type, and launcher contract', () => {

@@ -21,6 +21,39 @@ import sys
 import time
 
 
+def _unique_object(pairs):
+    """Reject duplicate JSON keys rather than silently replacing a value."""
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON key: {key}")
+        result[key] = value
+    return result
+
+
+def _parse_finite_float(value):
+    """Reject non-finite JSON floats such as 1e999."""
+    parsed = float(value)
+    if not math.isfinite(parsed):
+        raise ValueError(f"non-finite JSON number: {value}")
+    return parsed
+
+
+def _reject_constant(value):
+    """Reject non-standard JSON constants (NaN, Infinity, -Infinity)."""
+    raise ValueError(f"invalid JSON constant: {value}")
+
+
+def parse_json(text):
+    """Strictly parse JSON, rejecting duplicate keys and non-finite numbers/constants."""
+    return json.loads(
+        text,
+        object_pairs_hook=_unique_object,
+        parse_float=_parse_finite_float,
+        parse_constant=_reject_constant,
+    )
+
+
 def digest(path):
     """Hash artifact bytes to bind both judges to the same input."""
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
@@ -29,7 +62,7 @@ def digest(path):
 def save(path, data):
     """Publish a JSON record through an atomic rename."""
     temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(data, indent=2) + "\n")
+    temporary.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n")
     temporary.replace(path)
 
 
@@ -67,7 +100,7 @@ def check_admission(prompt, seats):
         if result.returncode == 0:
             continue
         try:
-            report = json.loads(result.stdout)
+            report = parse_json(result.stdout)
         except ValueError:
             raise ValueError(f"cannot check the {provider} judge context budget; nothing was reserved") from None
         refusals.append(f"{provider} needs about {report['estimated_tokens']} tokens but its judge "
@@ -152,18 +185,17 @@ def main():
         seats = [dict(provider=claude, effort=ce), dict(provider=codex, effort=xe)]
         run_state = control.admit(run, pair, frozen, deadline, budget, seats, correction)
         ledger = run / "calls.jsonl"
-        entries = [json.loads(line) for line in ledger.read_text().splitlines()] if ledger.exists() else []
+        entries = control.calls(run, run_state)
         if any(e["pair_id"] == pair for e in entries):
             raise ValueError("pair already reserved; inspect saved results, never redispatch")
-        seats = [dict(provider=claude, effort=ce), dict(provider=codex, effort=xe)]
-        if any(e.get("seats", seats) != seats for e in entries):
+        if any(not control._exact_equal(e.get("seats", seats), seats) for e in entries):
             raise ValueError("resume cannot change panel, models, or efforts")
-        if any(e["deadline"] != deadline or e["max_calls"] != budget for e in entries):
+        if any(e["deadline"] > deadline or e["max_calls"] > budget for e in entries):
             raise ValueError("resume cannot reset run budget or deadline")
         # Pairs refused before launch scored nothing; skip them for versioning.
-        refused_pairs = set(run_state["pending"].get("refused_pairs", []))
+        refused_pairs = set(run_state.get("refused_pairs", [])) | set(run_state["pending"].get("refused_pairs", []))
         revision = rubric_transition([e for e in entries if e["pair_id"] not in refused_pairs], frozen, correction)
-        required_calls = 4 if correction is not None else 2
+        required_calls = control.required_scoring_calls(run_state, correcting_original=(correction is not None))
         if any(type(e["calls"]) is not int or e["calls"] < 1 for e in entries) or sum(e["calls"] for e in entries) + required_calls > budget:
             raise ValueError("call budget exhausted or malformed")
         output = run / pair
@@ -180,13 +212,12 @@ def main():
             snapshot.chmod(0o400)
             if digest(snapshot) != frozen[name]:
                 raise ValueError(f"{name} changed while freezing")
-        manifest = dict(pair_id=pair, calls=2, deadline=deadline, max_calls=budget,
+        manifest = dict(reservation_id=pair, pair_id=pair, kind="pair", calls=2,
+                        budget_version=len(run_state.get("extensions", [])),
+                        deadline=deadline, max_calls=budget,
                         hashes=frozen, seats=seats, **revision,
                         state="reserved", score_validated=False)
-        with ledger.open("a") as stream:
-            stream.write(json.dumps(manifest) + "\n")
-            stream.flush()
-            os.fsync(stream.fileno())
+        control.append_jsonl(ledger, manifest)
         save(output / "manifest.json", manifest)
         control.dispatched(run, run_state, manifest)
     finally:

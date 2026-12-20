@@ -70,10 +70,11 @@ Direct provider spawns retain the underlying coding or design role and task-type
 rules. Their rules can also match `native-refine`, in configured first-match order.
 
 Refinement freezes its rubric, uses real independent Claude and Codex judges,
-and validates the accepted candidate. Its normal limits remain 95/100, five
-improvement rounds, 30 minutes and 14 external calls. A request to improve a
-plan authorizes editing that artifact. Executing the plan needs its own scope.
-Missing evidence or providers produces a blocker, never an invented score.
+and validates the accepted candidate. Its normal limits are 95/100, eight
+improvement rounds, 60 minutes, 30 external calls, and three stalled rounds. A
+request to improve a plan authorizes editing that artifact. Executing the plan
+needs its own scope. Missing evidence or providers produces a blocker, never an
+invented score.
 
 ## Hook failures
 
