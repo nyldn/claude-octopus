@@ -37,9 +37,16 @@ When the runtime publishes under a separate host or session directory, atomicall
 copy the verified result to the path used by Discover completion.
 
 ```bash
-if ! verified_file=$("${OCTO_RESEARCH_ROOT:?}/scripts/orchestrate.sh" research-verify \
-    "${RUN_ID:?}" "${SYNTHESIS_DRAFT:?}") || [[ ! -f "$verified_file" || ! -s "$verified_file" ]]; then
+if ! verification_output=$("${OCTO_RESEARCH_ROOT:?}/scripts/orchestrate.sh" research-verify \
+    "${RUN_ID:?}" "${SYNTHESIS_DRAFT:?}"); then
   echo "VALIDATION FAILED: Research evidence verification failed" >&2
+  exit 1
+fi
+
+# The CLI can print startup diagnostics before the published path.
+verified_file=${verification_output##*$'\n'}
+if [[ "$verified_file" != /*/"${SYNTHESIS_FILE##*/}" || ! -f "$verified_file" || ! -s "$verified_file" ]]; then
+  echo "VALIDATION FAILED: Research verifier did not return this run's published synthesis" >&2
   exit 1
 fi
 

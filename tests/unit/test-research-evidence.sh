@@ -355,7 +355,7 @@ for index, tree in enumerate(('skills', 'codex-skills', 'portable-skills', 'adap
 [[ "$1" == research-verify && "$2" == "$RUN_ID" && -s "$3" ]] || exit 2
 [[ "$VERIFY_FAIL" == false ]] || exit 1
 printf '%s\n' 'Exact verified output' > "$VERIFIED_PATH" || exit 2
-printf '%s\n' "$VERIFIED_PATH"
+printf '%s\n' 'State file already exists and is valid' "$VERIFIED_PATH"
 """)
     tool.chmod(0o755)
     recipe = (root / tree / 'flow-discover/references/synthesize.md').read_text()
