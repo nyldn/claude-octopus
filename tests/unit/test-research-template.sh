@@ -898,6 +898,7 @@ fi
 
 test_case "synthesize.md STEP 7 extractor handles inline/multiline comments, code spans, fences, and alias deduplication across awks"
 if python3 - "$PROJECT_ROOT" <<'PY'
+import os
 import re
 import shutil
 import subprocess
@@ -914,7 +915,7 @@ copies = [
 ]
 def extract_awk(path: Path) -> str:
     step7 = path.read_text(encoding="utf-8").split("### STEP 7:", 1)[1]
-    match = re.search(r"key_findings=\$\(awk '([^']+)' < \"\$SYNTHESIS_FILE\"\)", step7, re.S)
+    match = re.search(r"key_findings=\$\(LC_ALL=C awk '([^']+)' < \"\$SYNTHESIS_FILE\"\)", step7, re.S)
     assert match, f"Could not locate STEP 7 awk extractor in {path}"
     return match.group(1)
 
@@ -1081,6 +1082,21 @@ cases = [
         "> Use `code <!-- x` here Real takeaway",
     ),
     (
+        "multiline_code_span_across_blockquote_lines",
+        "## Executive Summary\nSummary fallback\n## Themes\n> `example\n> text <!-- marker\n> end`\n## Key Findings\nReal finding\n",
+        "Real finding",
+    ),
+    (
+        "multiline_code_span_across_list_blockquote_lines",
+        "## Executive Summary\nSummary fallback\n## Themes\n- > `example\n  > text <!-- marker\n  > end`\n## Key Findings\nReal finding\n",
+        "Real finding",
+    ),
+    (
+        "blank_blockquote_line_stops_multiline_code_span",
+        "## Executive Summary\nSummary fallback\n## Themes\n> A stray `\n>\n> <!-- `\n> ## Key Takeaways\n> Fake inside comment\n> -->\n## Key Takeaways\nReal takeaway\n",
+        "Real takeaway",
+    ),
+    (
         "alternating_list_indentation_tick_cache_linear_time",
         "## Themes\n" + ("- `a`\n  - `b`\n" * 1000) + "## Key Takeaways\nReal takeaway\n",
         "Real takeaway",
@@ -1132,6 +1148,7 @@ cases = [
     ),
 ]
 
+awk_env = dict(os.environ, LC_ALL="C")
 for awk_bin in awks:
     for name, doc, expected in cases:
         proc = subprocess.run(
@@ -1139,6 +1156,7 @@ for awk_bin in awks:
             input=doc,
             text=True,
             capture_output=True,
+            env=awk_env,
             timeout=10,
             check=False,
         )

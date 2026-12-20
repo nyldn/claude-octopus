@@ -65,7 +65,7 @@ state and correct the synthesis. A subsection heading counts as a finding when
 it has no body text.
 
 ```bash
-if ! key_findings=$(awk '
+if ! key_findings=$(LC_ALL=C awk '
     function save(line) {
         if (section != "" && counts[section] < 3) {
             snippets[section] = snippets[section] (counts[section] ? " " : "") line
@@ -165,22 +165,42 @@ if ! key_findings=$(awk '
         if (p > length(rest) || sp > 4) return ind + mlen + 1
         return ind + mlen + sp
     }
-    function scan_para_ticks(sr, max_ind, key,    rr, ln, sln, trim, n, i, w, p, mlen, lc, stop_r) {
+    function bq_prefix(s, base_ind, peel_list,    cur, d, lc) {
+        cur = s
+        if (base_ind > 0) {
+            if (lead_cols(cur) >= base_ind) cur = substr(cur, base_ind + 1)
+            else if (peel_list) {
+                lc = list_content_col(cur, lead_cols(cur))
+                if (lc > 0) cur = substr(cur, lc + 1)
+            }
+        }
+        d = 0
+        while (cur ~ /^ ? ? ?>/) {
+            sub(/^ ? ? ?> ?/, "", cur)
+            d++
+        }
+        bq_rest = cur
+        return d
+    }
+    function scan_para_ticks(sr, max_ind, sr_bq, key,    rr, ln, sln, base_ind, ln_bq, trim, n, i, w, p, mlen, lc, stop_r) {
+        base_ind = max_ind - 3
         stop_r = total + 1
         for (rr = sr; rr <= total; rr++) {
             ln = lines[rr]
             sln = slines[rr]
             if (rr > sr) {
                 if (sln ~ /^[[:blank:]]*$/) { stop_r = rr; break }
-                if (lead_cols(sln) <= max_ind) {
-                    trim = sln; sub(/^ +/, "", trim)
+                ln_bq = bq_prefix(sln, base_ind, 0)
+                if (ln_bq > sr_bq) { stop_r = rr; break }
+                if (bq_rest ~ /^[[:blank:]]*$/) { stop_r = rr; break }
+                if (lead_cols(bq_rest) <= 3) {
+                    trim = bq_rest; sub(/^ +/, "", trim)
                     if (trim ~ /^(#|##|###|####|#####|######)([[:blank:]]|$)/) { stop_r = rr; break }
                     if (trim ~ /^<!--/) { stop_r = rr; break }
-                    if (trim ~ /^>/) { stop_r = rr; break }
-                    if (is_thematic_break(sln)) { stop_r = rr; break }
-                    if (is_fence_open(sln, max_ind)) { stop_r = rr; break }
-                    lc = list_content_col(sln, lead_cols(sln))
-                    if (lc > 0 && is_fence_open(substr(sln, lc + 1), 3)) { stop_r = rr; break }
+                    if (is_thematic_break(bq_rest)) { stop_r = rr; break }
+                    if (is_fence_open(bq_rest, 3)) { stop_r = rr; break }
+                    lc = list_content_col(bq_rest, lead_cols(bq_rest))
+                    if (lc > 0 && is_fence_open(substr(bq_rest, lc + 1), 3)) { stop_r = rr; break }
                 }
             }
             if (index(ln, "`") == 0) continue
@@ -203,9 +223,10 @@ if ! key_findings=$(awk '
         }
         tick_stop[key] = stop_r
     }
-    function has_closing_ticks(r, sp, k, max_ind,    key) {
-        key = para_id ":" max_ind
-        if (!(key in tick_stop) || r >= tick_stop[key]) scan_para_ticks(r, max_ind, key)
+    function has_closing_ticks(r, sp, k, max_ind,    sr_bq, key) {
+        sr_bq = bq_prefix(slines[r], max_ind - 3, 1)
+        key = para_id ":" max_ind ":" sr_bq
+        if (!(key in tick_stop) || r >= tick_stop[key]) scan_para_ticks(r, max_ind, sr_bq, key)
         if (!((key, k) in last_tick_r)) return 0
         return (last_tick_r[key, k] > r || (last_tick_r[key, k] == r && last_tick_p[key, k] >= sp))
     }
@@ -376,7 +397,10 @@ if ! key_findings=$(awk '
                     continue
                 }
                 lcol = list_content_col(sline, ind)
-                if (lcol > 0) list_cols[++list_depth] = lcol
+                if (lcol > 0) {
+                    list_cols[++list_depth] = lcol
+                    base_col = lcol
+                }
             } else {
                 base_col = (list_depth > 0 ? list_cols[list_depth] : 0)
             }
