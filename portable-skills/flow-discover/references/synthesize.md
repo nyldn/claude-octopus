@@ -165,22 +165,22 @@ if ! key_findings=$(awk '
         if (p > length(rest) || sp > 4) return ind + mlen + 1
         return ind + mlen + sp
     }
-    function scan_para_ticks(sr, max_ind, key,    rr, ln, sln, trim, n, i, w, p, mlen, lc) {
-        tick_key = key
+    function scan_para_ticks(sr, max_ind, key,    rr, ln, sln, trim, n, i, w, p, mlen, lc, stop_r) {
+        stop_r = total + 1
         for (rr = sr; rr <= total; rr++) {
             ln = lines[rr]
             sln = slines[rr]
             if (rr > sr) {
-                if (sln ~ /^[[:blank:]]*$/) break
+                if (sln ~ /^[[:blank:]]*$/) { stop_r = rr; break }
                 if (lead_cols(sln) <= max_ind) {
                     trim = sln; sub(/^ +/, "", trim)
-                    if (trim ~ /^(#|##|###|####|#####|######)([[:blank:]]|$)/) break
-                    if (trim ~ /^<!--/) break
-                    if (trim ~ /^>/) break
-                    if (is_thematic_break(sln)) break
-                    if (is_fence_open(sln, max_ind)) break
+                    if (trim ~ /^(#|##|###|####|#####|######)([[:blank:]]|$)/) { stop_r = rr; break }
+                    if (trim ~ /^<!--/) { stop_r = rr; break }
+                    if (trim ~ /^>/) { stop_r = rr; break }
+                    if (is_thematic_break(sln)) { stop_r = rr; break }
+                    if (is_fence_open(sln, max_ind)) { stop_r = rr; break }
                     lc = list_content_col(sln, lead_cols(sln))
-                    if (lc > 0 && is_fence_open(substr(sln, lc + 1), 3)) break
+                    if (lc > 0 && is_fence_open(substr(sln, lc + 1), 3)) { stop_r = rr; break }
                 }
             }
             if (index(ln, "`") == 0) continue
@@ -201,10 +201,11 @@ if ! key_findings=$(awk '
                 }
             }
         }
+        tick_stop[key] = stop_r
     }
     function has_closing_ticks(r, sp, k, max_ind,    key) {
         key = para_id ":" max_ind
-        if (tick_key != key) scan_para_ticks(r, max_ind, key)
+        if (!(key in tick_stop) || r >= tick_stop[key]) scan_para_ticks(r, max_ind, key)
         if (!((key, k) in last_tick_r)) return 0
         return (last_tick_r[key, k] > r || (last_tick_r[key, k] == r && last_tick_p[key, k] >= sp))
     }

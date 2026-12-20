@@ -1071,6 +1071,21 @@ cases = [
         "`a``b`" * 20000,
     ),
     (
+        "stray_backtick_before_blockquote_code_span_with_comment",
+        "## Key Takeaways\nA stray `\n> Use `code <!-- x` here\nReal takeaway\n",
+        "A stray ` > Use `code <!-- x` here Real takeaway",
+    ),
+    (
+        "blockquote_code_span_with_comment_control",
+        "## Key Takeaways\n> Use `code <!-- x` here\nReal takeaway\n",
+        "> Use `code <!-- x` here Real takeaway",
+    ),
+    (
+        "alternating_list_indentation_tick_cache_linear_time",
+        "## Themes\n" + ("- `a`\n  - `b`\n" * 1000) + "## Key Takeaways\nReal takeaway\n",
+        "Real takeaway",
+    ),
+    (
         "list_tab_plus_two_spaces_not_closing_fence",
         "## Executive Summary\nSummary fallback\n## Themes\n- ```bash\n\t  ```\n  ## Key Takeaways\n  Fake still inside fence\n  ```\n## Key Takeaways\nReal takeaway\n",
         "Real takeaway",
