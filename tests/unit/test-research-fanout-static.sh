@@ -25,6 +25,7 @@ orchestrator.write_text('''
 if [[ "$1" == agent-summary ]]; then
   [[ "$OCTOPUS_REQUIRE_ALL" == false ]] || exit 98
   printf '%s' "${OCTOPUS_RUN_ID}"
+  exit "${SUMMARY_STATUS:-0}"
 else
   [[ "$1" == --research-run && "$2" == "$RUN_ID" && "$3" == probe-single ]] || exit 2
   exit "$PROBE_STATUS"
@@ -76,6 +77,11 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
     run = subprocess.run(['bash', '-uc', summary], env=dict(env, OCTOPUS_REQUIRE_ALL='true'),
                          capture_output=True, text=True)
     assert (run.returncode, run.stdout) == (0, env['RUN_ID']), (tree, run)
+    run = subprocess.run(['bash', '-uc', summary + '\nprintf continued'],
+                         env=dict(env, SUMMARY_STATUS='1'), capture_output=True, text=True)
+    assert (run.returncode, run.stdout) == (1, env['RUN_ID']), (tree, run)
+    assert 'See the relevant logs' in run.stderr, (tree, run)
+    assert 'Perform this cleanup even when either check exits nonzero.' in dispatch, tree
     first, second = (seats / name for name in ('first.status', 'second.status'))
     for status in (0, 1, 124):
         run = subprocess.run(['bash', '-c', child], env=dict(env, PROBE_STATUS=str(status)),

@@ -18,8 +18,8 @@ Create a private temporary directory outside the checkout for this run's input
 files. Save its absolute path as `DISCOVER_INPUT_DIR` and restore it in each
 shell that uses it. Use the host's file-writing tool to write the full original
 question to one UTF-8 file and each perspective to its own UTF-8 file. Keep the
-directory through the Step 5 result check, then remove the temporary inputs and
-status files. Stop dispatch for a seat if its input files could not be written.
+directory through the Step 5 result check. Stop dispatch for a seat if its input
+files could not be written.
 Keep the complete planned task ID roster from `FLEET_OUTPUT`, including seats
 that could not launch, as the Bash array `DISCOVER_TASK_IDS` for Step 5.
 
@@ -87,8 +87,17 @@ For diagnostics scoped to this invocation, run:
 
 ```bash
 OCTOPUS_RUN_ID="${RUN_ID:?}" OCTOPUS_REQUIRE_ALL=false \
-  bash "${OCTO_ROOT:?}/scripts/orchestrate.sh" agent-summary
+  bash "${OCTO_ROOT:?}/scripts/orchestrate.sh" agent-summary || {
+  summary_rc=$?
+  printf '%s\n' 'Discover could not read the provider summary. See the relevant logs.' >&2
+  exit "$summary_rc"
+}
 ```
+
+After the checks finish, remove this invocation's private `DISCOVER_INPUT_DIR`
+and its contents. Perform this cleanup even when either check exits nonzero.
+On a nonzero exit, stop before synthesis and show the relevant logs, even if the
+summary printed some results. Keep the probe results and logs for diagnosis.
 
 Base the synthesis decision on this invocation's recorded exits and usable outputs.
 
