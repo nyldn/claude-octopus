@@ -71,39 +71,49 @@ _octo_fb_root_ok() {
     scripts/lib/feature-workflow.sh scripts/lib/feature-contract.sh \
     scripts/lib/feature-policy.sh scripts/lib/preflight.sh \
     scripts/lib/provider-policy.sh scripts/lib/plugin-root.sh \
-    scripts/lib/host-runtime.sh scripts/lib/loop-regulation.sh; do
+    scripts/lib/host-runtime.sh; do
     [[ -f "$d/$c" && -r "$d/$c" ]] || return 1
   done
 }
 _octo_fb_root=""
+_octo_fb_fallback=""
+_octo_fb_pick() {
+  local _p="${1:-}"
+  _octo_fb_root_ok "$_p" || return 1
+  if [[ -f "$_p/scripts/lib/loop-regulation.sh" && -r "$_p/scripts/lib/loop-regulation.sh" ]]; then
+    _octo_fb_root="$_p"; return 0
+  fi
+  [[ -z "$_octo_fb_fallback" ]] && _octo_fb_fallback="$_p"
+  return 1
+}
 for _octo_cand in "${OCTOPUS_PLUGIN_ROOT:-}" "${OCTO_ROOT:-}" "${CLAUDE_PLUGIN_ROOT:-}"; do
-  if _octo_abs="$(_octo_fb_canon "$_octo_cand")" && _octo_fb_root_ok "$_octo_abs"; then _octo_fb_root="$_octo_abs"; break; fi
+  if _octo_abs="$(_octo_fb_canon "$_octo_cand")" && _octo_fb_pick "$_octo_abs"; then break; fi
 done
 if [[ -z "$_octo_fb_root" && "${OCTO_SKILL_FILE:-}" == /* && -f "${OCTO_SKILL_FILE:-}" ]]; then
   if _octo_cand="$(_octo_fb_canon "$(dirname -- "$OCTO_SKILL_FILE")")"; then
     while [[ "$_octo_cand" != / ]] && ! { [[ -f "$_octo_cand/config/adapters.json" && -r "$_octo_cand/config/adapters.json" ]] && _octo_fb_root_ok "$_octo_cand"; }; do _octo_cand="$(dirname -- "$_octo_cand")"; done
-    if [[ -f "$_octo_cand/config/adapters.json" && -r "$_octo_cand/config/adapters.json" ]] && _octo_fb_root_ok "$_octo_cand"; then _octo_fb_root="$_octo_cand"; fi
+    if [[ -f "$_octo_cand/config/adapters.json" && -r "$_octo_cand/config/adapters.json" ]]; then _octo_fb_pick "$_octo_cand" || true; fi
   fi
 fi
-if [[ -z "$_octo_fb_root" ]] && _octo_abs="$(_octo_fb_canon "${CODEX_PLUGIN_ROOT:-}")" && _octo_fb_root_ok "$_octo_abs"; then
-  _octo_fb_root="$_octo_abs"
+if [[ -z "$_octo_fb_root" ]] && _octo_abs="$(_octo_fb_canon "${CODEX_PLUGIN_ROOT:-}")"; then
+  _octo_fb_pick "$_octo_abs" || true
 fi
 if [[ -z "$_octo_fb_root" ]] && command -v octopus >/dev/null 2>&1; then
-  if _octo_cand="$(OCTOPUS_PLUGIN_ROOT= octopus root 2>/dev/null)" && _octo_abs="$(_octo_fb_canon "$_octo_cand")" && _octo_fb_root_ok "$_octo_abs"; then _octo_fb_root="$_octo_abs"; fi
+  if _octo_cand="$(OCTOPUS_PLUGIN_ROOT= octopus root 2>/dev/null)" && _octo_abs="$(_octo_fb_canon "$_octo_cand")"; then _octo_fb_pick "$_octo_abs" || true; fi
 fi
-if [[ -z "$_octo_fb_root" ]] && _octo_abs="$(_octo_fb_canon "${HOME:-/dev/null}/.claude-octopus/plugin")" && _octo_fb_root_ok "$_octo_abs"; then
-  _octo_fb_root="$_octo_abs"
+if [[ -z "$_octo_fb_root" ]] && _octo_abs="$(_octo_fb_canon "${HOME:-/dev/null}/.claude-octopus/plugin")"; then
+  _octo_fb_pick "$_octo_abs" || true
 fi
 if [[ -z "$_octo_fb_root" ]]; then
   for _cache in "${HOME:-/dev/null}/.claude/plugins/cache" "${HOME:-/dev/null}/Library/Application Support/Claude" "${XDG_DATA_HOME:-${HOME:-/dev/null}/.local/share}/Claude" "${LOCALAPPDATA:-/dev/null}/Claude"; do
     [[ -d "$_cache" ]] || continue
     while IFS= read -r _f; do
       _d="${_f%/scripts/orchestrate.sh}"
-      if _octo_abs="$(_octo_fb_canon "$_d")" && _octo_fb_root_ok "$_octo_abs"; then _octo_fb_root="$_octo_abs"; break 2; fi
+      if _octo_abs="$(_octo_fb_canon "$_d")" && _octo_fb_pick "$_octo_abs"; then break 2; fi
     done < <(find "$_cache" -maxdepth 8 -path '*/nyldn-plugins/octo/*/scripts/orchestrate.sh' -type f 2>/dev/null || true)
   done
 fi
-OCTO_ROOT="$_octo_fb_root"
+OCTO_ROOT="${_octo_fb_root:-$_octo_fb_fallback}"
 [[ -n "$OCTO_ROOT" && -f "$OCTO_ROOT/scripts/helpers/feature-workflow.sh" ]] || { echo "Octopus runtime with feature-workflow.sh not found." >&2; exit 1; }
 export OCTO_ROOT
 bash "$OCTO_ROOT/scripts/helpers/feature-workflow.sh" boundary develop "${OCTOPUS_FEATURE:-}" || exit 1
@@ -409,9 +419,9 @@ Read the synthesis file and present:
 
 ## Loop Self-Regulation
 
-When implementation enters iterative fix/retry rounds, set `OCTO_ROOT` using the Portable feature boundary root-resolution step above (verifying `[[ -r "$OCTO_ROOT/scripts/lib/loop-regulation.sh" ]]`) and source `"$OCTO_ROOT/scripts/lib/loop-regulation.sh"` (configured via `~/.claude-octopus/loop-config.conf`, template in `"$OCTO_ROOT/config/loop-config.conf.example"`):
+When implementation enters iterative fix/retry rounds, record the validated absolute `OCTO_ROOT` selected by the Portable feature boundary step above, verify `[[ -r "$OCTO_ROOT/scripts/lib/loop-regulation.sh" ]]`, and source `"$OCTO_ROOT/scripts/lib/loop-regulation.sh"` (configured via `~/.claude-octopus/loop-config.conf`, template in `"$OCTO_ROOT/config/loop-config.conf.example"`):
 - Initialize a dedicated per-loop state file once before retrying (e.g., `LOOP_STATE="${HOME}/.claude-octopus/loop-state-<task-id>.tsv"; octo_loop_reg_init "$LOOP_STATE"`); never reinitialize it on later attempts.
-- In each fresh shell that records or evaluates an attempt, restore `OCTO_ROOT` by running that same Portable feature boundary root-resolution step (verifying `[[ -r "$OCTO_ROOT/scripts/lib/loop-regulation.sh" ]]`), re-source `"$OCTO_ROOT/scripts/lib/loop-regulation.sh"`, and set `LOOP_STATE` to that same path before running `octo_loop_reg_record "$LOOP_STATE" <iteration> <files_csv> <error_sig> <metric_val> [reverts] [unrelated_files] [fix_count] [all_low_sev]` and `octo_loop_reg_evaluate "$LOOP_STATE"` (`--json` for structured output).
+- In each fresh shell that records or evaluates an attempt, restore that saved absolute `OCTO_ROOT` path (re-running the Portable feature boundary root-resolution step only if no saved root is available), verify `[[ -r "$OCTO_ROOT/scripts/lib/loop-regulation.sh" ]]`, re-source `"$OCTO_ROOT/scripts/lib/loop-regulation.sh"`, and set `LOOP_STATE` to that same path before running `octo_loop_reg_record "$LOOP_STATE" <iteration> <files_csv> <error_sig> <metric_val> [reverts] [unrelated_files] [fix_count] [all_low_sev]` and `octo_loop_reg_evaluate "$LOOP_STATE"` (`--json` for structured output).
 
 Treat `octo_loop_reg_evaluate` as authoritative for threshold decisions: sliding-window tracking catches repeated states and `A->B->A->B` / `A->B->C->A->B->C` cycles, and cumulative WTF-likelihood penalties (`reverts`, `unrelated_files`, `wide_fixes`, `fix_count`) accumulate across iterations (+15% revert, +20% unrelated file, >20% threshold) while `all_low_sev` is a latest-entry flag only. When pattern detection or WTF score > 20% triggers, Strike 1 -> `diagnostic_retry` (change strategy/re-diagnose; clean recovery resets strikes — only cumulative penalties stay permanently elevated once they exceed 20%, whereas `all_low_sev` applies only to the latest recorded entry, so 1 revert `15%` + `all_low_sev=1` `+10%` = `25%` Strike 1 followed by a clean entry with `all_low_sev=0` drops to `15%`, returns `continue`, and resets strikes to `0`) and Strike 2 -> `halt`; the independent `HARD_CAP=50` ceiling (may be lowered below 50; values above 50 clamp to 50) always halts immediately with a structured report.
 
