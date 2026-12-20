@@ -418,9 +418,11 @@ ${enhanced_prompt}"
     echo "# Started: $(date)" >> "$result_file"
     echo "" >> "$result_file"
     local _probe_nonce _probe_nonce_pattern='^[0-9a-f]{32}$'
+    local research_failure_prefix="${OCTOPUS_RESEARCH_RUN_ID:+RESEARCH PROBE: }"
     _probe_nonce=$(od -An -N16 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n') || _probe_nonce=""
     if [[ ! "$_probe_nonce" =~ $_probe_nonce_pattern ]]; then
-        printf '## Output\n```\n(no provider launched)\n```\n## Status: FAILED (Unable to generate result nonce)\n' >> "$result_file"
+        printf '## Output\n```\n(no provider launched)\n```\n## Status: FAILED (%sUnable to generate result nonce)\n' \
+            "$research_failure_prefix" >> "$result_file"
         update_agent_status "$agent_type" "failed" 0 "$estimated_cost" "$seat_timeout" "$task_id" "$phase" "$result_file"
         type write_agent_status >/dev/null 2>&1 && write_agent_status \
             "$agent_type" "failed" "$tokens_in" 0 "Unable to generate result nonce" \
@@ -580,7 +582,7 @@ ${enhanced_prompt}"
         # Legacy result consumers look for literal "Status: FAILED" and "Status: TIMEOUT" markers.
         case "$status" in
             failed)
-                echo "## Status: FAILED (${reason:-unusable output})" >> "$result_file"
+                echo "## Status: FAILED (${research_failure_prefix}${reason:-unusable output})" >> "$result_file"
                 if [[ -s "$temp_errors" ]]; then
                     echo "" >> "$result_file"
                     echo "## Errors" >> "$result_file"
@@ -655,7 +657,7 @@ ${enhanced_prompt}"
         echo '```' >> "$result_file"
         echo "<!-- END-UNTRUSTED:provider=${agent_type}:nonce=${_probe_nonce} -->" >> "$result_file"
         echo "" >> "$result_file"
-        echo "## Status: FAILED (exit code: $exit_code)" >> "$result_file"
+        echo "## Status: FAILED (${research_failure_prefix}exit code: $exit_code)" >> "$result_file"
         if [[ -s "$temp_errors" ]]; then
             echo "" >> "$result_file"
             echo "## Errors" >> "$result_file"

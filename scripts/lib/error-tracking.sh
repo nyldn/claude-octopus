@@ -618,6 +618,20 @@ agent_status_output_files() {
     done
 }
 
+# The early CLI route sees global flags that the main dispatcher strips.
+render_agent_summary_cli() {
+    local ledger_option=""
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --require-readable) ledger_option="$1" ;;
+            --tier|--provider|--intensity|--breadth|--research-run|--resume-research)
+                [[ $# -eq 1 ]] || shift ;;
+        esac
+        shift
+    done
+    render_agent_summary "" null ledger "$ledger_option"
+}
+
 # The ledger spans every command in a session, so a filter limits the table to
 # seats whose result file contains it, as agent_status_output_files does. One
 # probe then does not count the seats of an earlier probe in the same session.

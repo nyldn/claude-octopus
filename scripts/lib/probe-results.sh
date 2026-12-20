@@ -95,6 +95,8 @@ probe_result_file_status() {
         # Read the launcher status, never a signature in the prompt or answer.
         if [[ "$status_line" == "## Status: FAILED (Prompt rejected by provider (oversize))" ]]; then
             echo "failed:provider-rejected"
+        elif [[ "$status_line" == "## Status: FAILED (RESEARCH PROBE:"* ]]; then
+            echo "failed:research-probe"
         elif [[ "$output_chars" -gt 0 ]]; then
             echo "degraded:failed-with-output"
         else

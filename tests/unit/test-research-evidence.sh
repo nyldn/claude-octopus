@@ -271,7 +271,7 @@ else
     test_fail "source ledger did not deduplicate and group sources as expected"
 fi
 
-test_case "research-run timeouts do not contribute sources"
+test_case "failed and timed-out research probes do not contribute sources"
 if (
     source "$PROJECT_ROOT/scripts/lib/probe-results.sh"
     fixture="$tmp_root/research-timeout-sources"
@@ -290,12 +290,23 @@ EOF
 See https://example.com/legacy.
 ## Status: TIMEOUT
 EOF
+    cat > "$RESULTS_DIR/codex-probe-1700000009-2.md" <<'EOF'
+## Output
+See https://example.com/failed.
+## Status: FAILED (RESEARCH PROBE: exit code: 143)
+EOF
+    cat > "$RESULTS_DIR/claude-probe-1700000009-3.md" <<'EOF'
+## Output
+See https://example.com/degraded.
+## Status: SUCCESS (DEGRADED: partial output)
+EOF
     research_collect_sources 1700000009 &&
-        jq -se 'map(.canonical_url) == ["https://example.com/legacy"]' "$RESEARCH_RUN_DIR/sources.jsonl" >/dev/null
+        jq -se 'map(.canonical_url) == ["https://example.com/legacy", "https://example.com/degraded"]' \
+            "$RESEARCH_RUN_DIR/sources.jsonl" >/dev/null
 ); then
     test_pass
 else
-    test_fail "source ledger mishandled current and legacy timeout results"
+    test_fail "source ledger mishandled unusable research results or eligible partial results"
 fi
 
 test_case "snapshot verification accepts cited numbers that are present"

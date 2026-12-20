@@ -463,6 +463,16 @@ EOF
         summary_rc=0
         summary="$(bash "$PROJECT_ROOT/scripts/orchestrate.sh" agent-summary --require-readable)" || summary_rc=$?
         [[ "$summary_rc" == 78 && "$summary" == *'cannot read agent status ledger'* ]] || exit 1
+        for summary_alias in agent-summary summary; do
+            for leading_flag in --verbose --debug; do
+                summary_rc=0
+                summary="$(bash "$PROJECT_ROOT/scripts/orchestrate.sh" "$summary_alias" "$leading_flag" --require-readable)" || summary_rc=$?
+                [[ "$summary_rc" == 78 && "$summary" == *'cannot read agent status ledger'* ]] || exit 1
+                summary_rc=0
+                summary="$(bash "$PROJECT_ROOT/scripts/orchestrate.sh" "$summary_alias" --require-readable "$leading_flag")" || summary_rc=$?
+                [[ "$summary_rc" == 78 && "$summary" == *'cannot read agent status ledger'* ]] || exit 1
+            done
+        done
         summary_rc=0
         summary="$(bash "$PROJECT_ROOT/scripts/orchestrate.sh" --dir "$WORKSPACE_DIR" summary --require-readable)" || summary_rc=$?
         [[ "$summary_rc" == 78 && "$summary" == *'cannot read agent status ledger'* ]]
