@@ -3596,4 +3596,66 @@ for spec_change in holdout:initial holdout:retry holdout-fallback:initial holdou
     ); then test_pass; else test_fail "Factory advanced a run after its saved specification changed"; fi
 done
 
+test_case "Factory scorecard backup cleanup failure preserves successful publication"
+if (
+    directory="$TEST_TMP_DIR/scorecard-cleanup"
+    mkdir "$directory" || exit 1
+    destination="$directory/satisfaction-scores.json"
+    printf '%s\n' 'reply' > "$directory/holdout-results.md"
+    printf '%s\n' '{"previous":true}' > "$destination"
+    python3() {
+        local cleanup_hook='
+import os
+import errno
+unlink = os.unlink
+def fail_backup_cleanup(path, **kwargs):
+    if path.endswith(".previous"):
+        raise PermissionError(errno.EACCES, "fixture backup cleanup failure")
+    return unlink(path, **kwargs)
+os.unlink = fail_backup_cleanup
+'
+        command python3 "$1" "$2" "$cleanup_hook$3" "${@:4}"
+    }
+    _factory_publish_json --holdout reply "$destination" '{"current":true}' 2> "$directory/errors" &&
+        grep -Fxq '{"current":true}' "$destination" &&
+        grep -Fq 'Could not remove previous scorecard backup' "$directory/errors"
+); then test_pass; else test_fail "backup cleanup changed the publication result"; fi
+
+test_case "Factory scorecard publishers preserve a publication already in progress"
+if (
+    directory="$TEST_TMP_DIR/scorecard-lock"
+    mkdir "$directory" || exit 1
+    destination="$directory/satisfaction-scores.json"
+    printf '%s\n' 'reply' > "$directory/holdout-results.md"
+    printf '%s\n' '{"previous":true}' > "$destination"
+    command python3 -I - "$PROJECT_ROOT" "$directory" <<'PY_SCORECARD_LOCK'
+import fcntl
+import os
+import subprocess
+import sys
+
+root, directory = sys.argv[1:]
+fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    publish = '''
+source "$1/scripts/lib/factory-spec.sh"
+shift
+_factory_publish_json "$@"
+'''
+    destination = os.path.join(directory, "satisfaction-scores.json")
+    for holdout in ([], ["--holdout", "reply"]):
+        result = subprocess.run(
+            ["bash", "-c", publish, "publish", root, *holdout, destination, '{"new":true}'],
+            capture_output=True, text=True, timeout=5,
+        )
+        assert result.returncode == 1, result
+        assert "Could not publish Factory satisfaction scorecard" in result.stderr, result
+    with open(destination) as scorecard:
+        assert scorecard.read() == '{"previous":true}\n'
+finally:
+    os.close(fd)
+PY_SCORECARD_LOCK
+); then test_pass; else test_fail "a competing publisher could change the scorecard"; fi
+
 test_summary

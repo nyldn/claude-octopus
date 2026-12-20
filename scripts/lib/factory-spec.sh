@@ -555,8 +555,9 @@ _factory_publish_json() (
     # shellcheck disable=SC2064
     trap "rm -f -- $(builtin printf '%q' "$temporary")" EXIT
     printf '%s\n' "$payload" > "$temporary" || exit 1
-    if [[ "$verify_holdout" == true ]]; then
+    if [[ "$filename" == satisfaction-scores.json ]]; then
         python3 -I -c '
+import fcntl
 import os
 import stat
 import sys
@@ -575,44 +576,66 @@ def matches_reply():
     except OSError:
         return False
 
-staged = os.stat(source)
-previous = source + ".previous"
-try:
-    os.link(destination, previous, follow_symlinks=False)
-except FileNotFoundError:
-    previous = None
-
-changed = "Factory holdout evaluation changed during satisfaction scorecard publication"
-try:
-    if not matches_reply():
-        sys.exit(changed)
-    os.replace(source, destination)
-    if matches_reply():
-        sys.exit(0)
-
+def publish_with_holdout():
+    staged = os.stat(source)
+    previous = source + ".previous"
     try:
+        os.link(destination, previous, follow_symlinks=False)
+    except FileNotFoundError:
+        previous = None
+
+    changed = "Factory holdout evaluation changed during satisfaction scorecard publication"
+    try:
+        if not matches_reply():
+            sys.exit(changed)
+        os.replace(source, destination)
+        if matches_reply():
+            return
+
         try:
-            current = os.lstat(destination)
-            if os.path.samestat(staged, current):
-                os.unlink(destination)
-        except FileNotFoundError:
-            pass
-        if previous is not None:
-            # Restore only into an empty destination. Keep a newer publication.
             try:
-                os.link(previous, destination, follow_symlinks=False)
-            except FileExistsError:
+                current = os.lstat(destination)
+                if os.path.samestat(staged, current):
+                    os.unlink(destination)
+            except FileNotFoundError:
                 pass
-    except OSError as error:
+            if previous is not None:
+                # Restore only into an empty destination.
+                try:
+                    os.link(previous, destination, follow_symlinks=False)
+                except FileExistsError:
+                    pass
+        except OSError as error:
+            if previous is not None:
+                retained, previous = previous, None
+                sys.exit(f"{changed}; previous scorecard retained at {retained}: {error}")
+            raise
+        sys.exit(changed)
+    finally:
         if previous is not None:
-            retained, previous = previous, None
-            sys.exit(f"{changed}; previous scorecard retained at {retained}: {error}")
-        raise
-    sys.exit(changed)
-finally:
-    if previous is not None:
-        os.unlink(previous)
-' "$temporary" "$destination" < <(printf '%s\n' "$expected_reply")
+            try:
+                os.unlink(previous)
+            except OSError as error:
+                print(f"Could not remove previous scorecard backup {previous}: {error}", file=sys.stderr)
+
+try:
+    directory = os.open(os.path.dirname(destination), os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        # Serialize all Factory scorecard writers across publication and rollback.
+        fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if expected:
+            publish_with_holdout()
+        else:
+            os.replace(source, destination)
+    finally:
+        os.close(directory)
+except OSError as error:
+    sys.exit(f"Could not publish Factory satisfaction scorecard: {error}")
+' "$temporary" "$destination" < <(
+            if [[ "$verify_holdout" == true ]]; then
+                printf '%s\n' "$expected_reply"
+            fi
+        )
     elif [[ $# -ge 3 ]]; then
         _factory_replace_session "$temporary" "$destination" "${4:?missing Factory report digest}" < <(printf '%s' "$3")
     else
