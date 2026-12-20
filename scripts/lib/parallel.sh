@@ -524,7 +524,7 @@ parallel_execute() {
         _parallel_cleanup_cron
     }
     _parallel_terminate_tracked_processes() {
-        local pid handoff_pid="" wrapper_pid="" capture_file=""
+        local pid handoff_pid="" wrapper_pid="" capture_file="" identity_file=""
         local capture_pid="" tracked_pids="" pgid=""
         if [[ -n "$spawn_pid_handoff" && -f "$spawn_pid_handoff" ]]; then
             wrapper_pid=$(awk -F: '$1 == "wrapper" && $2 ~ /^[0-9]+$/ { value=$2 } END { print value }' \
@@ -532,6 +532,7 @@ parallel_execute() {
             handoff_pid=$(awk -F: '$1 == "provider" && $2 ~ /^[0-9]+$/ { value=$2 } END { print value }' \
                 "$spawn_pid_handoff" 2>/dev/null)
             capture_file=$(sed -n 's/^capture-file://p' "$spawn_pid_handoff" 2>/dev/null | tail -1)
+            identity_file=$(sed -n 's/^identity-file://p' "$spawn_pid_handoff" 2>/dev/null | tail -1)
             # Accept the original numeric-only handoff for third-party capture
             # implementations that adopted the first version of this contract.
             if [[ -z "$handoff_pid" ]]; then
@@ -574,6 +575,9 @@ parallel_execute() {
             case "$capture_file" in
                 "${TMPDIR:-/tmp}/octo-spawn-pid."*) rm -f "$capture_file" 2>/dev/null || true ;;
             esac
+            case "$identity_file" in
+                "${TMPDIR:-/tmp}/octo-spawn-identity."*) rm -f "$identity_file" 2>/dev/null || true ;;
+            esac
             return 0
         fi
         for pid in $tracked_pids; do
@@ -595,6 +599,9 @@ parallel_execute() {
         done
         case "$capture_file" in
             "${TMPDIR:-/tmp}/octo-spawn-pid."*) rm -f "$capture_file" 2>/dev/null || true ;;
+        esac
+        case "$identity_file" in
+            "${TMPDIR:-/tmp}/octo-spawn-identity."*) rm -f "$identity_file" 2>/dev/null || true ;;
         esac
     }
     _parallel_restore_traps() {
