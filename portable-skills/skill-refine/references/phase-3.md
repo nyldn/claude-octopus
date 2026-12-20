@@ -131,11 +131,16 @@ totals. Final target attainment (`target_met: true`) requires `score >= target`,
 each criterion meeting its minimum, zero blocking findings, passing guards, and
 total-score disagreement within `max_disagreement` (optional in `rubric.json`,
 default 10 points). Intermediate rounds can still be accepted as the new best
-when all guards pass, no already-passing criterion regresses, no judge's
-blocker count increases (count-based per provider; free-text blocker identity is
-not tracked), and the exact rational conservative score improves — or ties while
-reducing total blockers, reducing criterion failures, or newly achieving strict
-target eligibility — while keeping `target_met: false`.
+when all guards pass, no already-passing criterion falls below its minimum (a
+score decrease that stays at or above the criterion minimum, such as 4 to 3.5
+against a minimum of 3, is allowed if other acceptance conditions pass), no
+judge's blocker count increases (count-based per provider; free-text blocker
+identity is not tracked), and the exact rational conservative score improves —
+or ties while reducing total blockers, reducing criterion failures, or newly
+achieving strict target eligibility. Accepted intermediate improvements that do
+not yet satisfy all final target gates keep `target_met: false`, whereas an
+accepted improvement satisfying all final target gates before the deadline sets
+`target_met: true` and stops with `target reached`.
 Never average away a failing test or unsupported requirement. Verify model
 findings against the artifact before making changes. Do not delete a finding
 from the assessment just because the other judge did not mention it.

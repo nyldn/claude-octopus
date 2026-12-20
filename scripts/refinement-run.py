@@ -638,11 +638,29 @@ def _validate_initialized_record(record):
     return has_reservations, version_limits
 
 
+def _in_legacy_reconciliation_batch(records):
+    """Return True when records ends at legacy-migrated or its contiguous legacy reservation batch."""
+    if not records:
+        return False
+    for rec in reversed(records):
+        ev = rec.get("event")
+        state = rec.get("state")
+        if ev == "legacy-migrated" and isinstance(state, dict) and "reservations" in state:
+            return True
+        if ev in ("pair-reserved", "external-call-reserved") and isinstance(state, dict):
+            res = state.get("reservations")
+            if isinstance(res, list) and res and res[-1].get("legacy") is True:
+                continue
+        return False
+    return False
+
+
 def _validate_transition(prev_record, record, index, init_state, version_limits,
-                         has_reservations, migrated, prior_records=None):
+                         has_reservations, migrated, prior_records=None,
+                         in_legacy_batch=False):
     """Validate a single (prev_record -> record) journal transition.
 
-    Returns (next_has_reservations, next_migrated, appended_limit_or_None).
+    Returns (next_has_reservations, next_migrated, appended_limit_or_None, next_in_legacy_batch).
     """
     require(isinstance(record, dict), "malformed iteration sequence")
     event = record.get("event")
@@ -656,11 +674,37 @@ def _validate_transition(prev_record, record, index, init_state, version_limits,
     prev_refused = prev.get("refused_pairs", [])
     prev_tf = is_terminal_failure(prev)
 
-    next_has_reservations = True if event == "legacy-migrated" else has_reservations
-    next_migrated = True if event == "legacy-migrated" else migrated
+    is_legacy_stop_record = bool(
+        not has_reservations
+        and "reservations" not in state
+        and isinstance(state.get("stop_reason"), str)
+        and _exact_equal(state.get("stop_reason"), event)
+        and (
+            (
+                (prev["stop_reason"] is None or _exact_equal(prev["stop_reason"], event))
+                and _exact_equal(state.get("rounds"), prev["rounds"])
+                and _exact_equal(state.get("pending"), prev["pending"])
+            )
+            or (
+                prev["stop_reason"] is None
+                and prev["pending"] is not None
+                and state.get("pending") is None
+                and isinstance(state.get("rounds"), list)
+                and len(state["rounds"]) == len(prev["rounds"]) + 1
+                and isinstance(state["rounds"][-1], dict)
+                and state["rounds"][-1].get("score") is None
+                and _exact_equal(state["rounds"][-1].get("decision"), event)
+            )
+        )
+    )
+    is_real_migration = event == "legacy-migrated" and not is_legacy_stop_record
+    is_real_extension = event == "budget-extended" and not is_legacy_stop_record
+
+    next_has_reservations = True if is_real_migration else has_reservations
+    next_migrated = True if is_real_migration else migrated
     prospective_limits = (
         version_limits + [(state.get("deadline"), state.get("max_calls"))]
-        if event == "budget-extended"
+        if is_real_extension
         else version_limits
     )
     _validate_record_shape(
@@ -684,9 +728,13 @@ def _validate_transition(prev_record, record, index, init_state, version_limits,
 
     # Terminal states ("target reached" or terminal provider failure) are immutable.
     if prev["stop_reason"] == "target reached" or prev_tf:
-        require(event not in ("budget-extended", "legacy-migrated"),
+        require(not is_real_extension and not is_real_migration,
                 "terminal refinement state cannot be extended or migrated")
-        is_stop_ev = event == "stopped" or (not has_reservations and event not in STRUCTURED_NON_STOP_EVENTS)
+        is_stop_ev = (
+            event == "stopped"
+            or is_legacy_stop_record
+            or (not has_reservations and event not in STRUCTURED_NON_STOP_EVENTS)
+        )
         require(is_stop_ev, "terminal refinement state only permits idempotent stop records")
         require(
             _exact_equal(state["stop_reason"], prev["stop_reason"])
@@ -710,7 +758,7 @@ def _validate_transition(prev_record, record, index, init_state, version_limits,
                 and _exact_equal(state["calls_consumed"], prev["calls_consumed"]),
                 "terminal refinement state cannot alter reservations",
             )
-        return has_reservations, migrated, None
+        return has_reservations, migrated, None, False
 
     # Append-only checks across all non-terminal transitions.
     require(_rounds_prefix_valid(prev, state), "rounds history cannot be rewritten")
@@ -729,7 +777,7 @@ def _validate_transition(prev_record, record, index, init_state, version_limits,
         )
         require(state["calls_consumed"] >= prev["calls_consumed"], "calls_consumed cannot decrease")
 
-    if event == "legacy-migrated":
+    if is_real_migration:
         require(not has_reservations and not migrated,
                 "legacy-migrated is only allowed once on an unmigrated legacy ledger")
         require("reservations" not in prev and "calls_consumed" not in prev,
@@ -824,9 +872,9 @@ def _validate_transition(prev_record, record, index, init_state, version_limits,
                 and _exact_equal(res["rubric_sha256"], pp.get("rubric_hash")),
                 "legacy-migrated missing active judging reservation",
             )
-        return True, True, None
+        return True, True, None, True
 
-    if event == "budget-extended":
+    if is_real_extension:
         require(
             prev["pending"] is None or is_refused_pending(prev),
             "run limits or original changed",
@@ -937,7 +985,7 @@ def _validate_transition(prev_record, record, index, init_state, version_limits,
         require(_exact_equal(state["stalls"], expected_stalls), "budget extension altered stalls unexpectedly")
         require(max_stalls == 0 or state["stalls"] < max_stalls,
                 "budget extension stalls still at or above max_stalls")
-        return has_reservations, migrated, (deadline, max_calls)
+        return has_reservations, migrated, (deadline, max_calls), False
 
     # All non-budget-extended events must preserve limits and extension history,
     # and cannot clear or change an existing stop_reason.
@@ -953,10 +1001,62 @@ def _validate_transition(prev_record, record, index, init_state, version_limits,
         require(_exact_equal(state["stop_reason"], prev["stop_reason"]),
                 "non-extension event cannot clear or change stop_reason")
     if state["stop_reason"] == "target reached" and prev["stop_reason"] != "target reached":
-        require(event in ("baseline retained", "accepted", "rejected"),
+        require(event in ("baseline retained", "accepted", "rejected") and not is_legacy_stop_record,
                 "only verified scoring events can record target reached")
 
-    if event == "round-begun":
+    next_in_legacy_batch = False
+
+    if is_legacy_stop_record or event == "stopped" or (not has_reservations and event not in STRUCTURED_NON_STOP_EVENTS):
+        require(state["stop_reason"] is not None, f"unrecognized non-stop event: {event}")
+        require(state["stop_reason"] != "target reached",
+                "stop event cannot transition run to target reached")
+        if state["stop_reason"] == PROVIDER_FAILURE_REASON and has_reservations:
+            require(state.get("terminal_failure") is True,
+                    "provider failure stop must record terminal_failure=true")
+        require(
+            _exact_equal(state["next_round"], prev["next_round"])
+            and _exact_equal(curr_refused, prev_refused),
+            "invalid stop transition",
+        )
+        if prev["pending"] is not None and state["pending"] is None:
+            require(len(state["rounds"]) == len(prev["rounds"]) + 1, "invalid stop close transition")
+            new_row = state["rounds"][-1]
+            require(
+                _exact_equal(new_row["decision"], state["stop_reason"])
+                and _exact_equal(new_row["round"], prev["pending"]["round"])
+                and _exact_equal(new_row["pair_id"], prev["pending"]["pair_id"])
+                and new_row["accepted"] is False
+                and new_row["score"] is None
+                and new_row["target_met"] is False,
+                "malformed stop close round row",
+            )
+            is_corr_best = prev["pending"].get("purpose") == "correction-best"
+            is_base_pending = prev["best"] is None or prev["pending"].get("round") == 0
+            expected_stalls = prev["stalls"] if (is_corr_best or is_base_pending) else prev["stalls"] + 1
+            require(_exact_equal(state["stalls"], expected_stalls), "stop close altered stalls unexpectedly")
+        else:
+            require(
+                _exact_equal(state["pending"], prev["pending"])
+                and _exact_equal(state["rounds"], prev["rounds"])
+                and _exact_equal(state["stalls"], prev["stalls"]),
+                "invalid stop transition",
+            )
+        if prev_corr is not None:
+            expected_correction = dict(prev_corr, incomplete=True)
+            expected_best = dict(prev_corr["best"], target_met=False)
+        else:
+            expected_correction = None
+            expected_best = prev.get("best")
+        require(_exact_equal(state.get("correction"), expected_correction), "stop event cannot alter correction")
+        require(_exact_equal(state.get("best"), expected_best), "stop event cannot alter retained best")
+        if has_reservations:
+            require(
+                _exact_equal(state["reservations"], prev["reservations"])
+                and _exact_equal(state["calls_consumed"], prev["calls_consumed"]),
+                "stop event cannot alter reservations",
+            )
+
+    elif event == "round-begun":
         require(
             prev["pending"] is None
             and prev["stop_reason"] is None
@@ -1095,17 +1195,19 @@ def _validate_transition(prev_record, record, index, init_state, version_limits,
             expected_pending["pair_id"] = new_pid
         require(_exact_equal(cp, expected_pending), "pair-reserved altered unexpected pending fields")
         if pp.get("purpose") == "correction-original":
-            require(
+            expected_corr = {
+                "phase": "original",
+                "best": prev["best"],
+                "rubric_hash": pp["rubric_hash"],
+            }
+            prev_corr_ok = (
                 prev.get("correction") is None
+                or (is_refused_pending(prev) and _exact_equal(prev.get("correction"), expected_corr))
+            )
+            require(
+                prev_corr_ok
                 and prev.get("best") is not None
-                and _exact_equal(
-                    state.get("correction"),
-                    {
-                        "phase": "original",
-                        "best": prev["best"],
-                        "rubric_hash": pp["rubric_hash"],
-                    },
-                ),
+                and _exact_equal(state.get("correction"), expected_corr),
                 "invalid correction initialization on pair-reserved",
             )
         else:
@@ -1115,7 +1217,7 @@ def _validate_transition(prev_record, record, index, init_state, version_limits,
             require(len(state["reservations"]) == len(prev["reservations"]) + 1,
                     "pair-reserved must append one reservation")
             added = state["reservations"][-1]
-            allow_legacy_recovery = prev_record.get("event") == "legacy-migrated"
+            allow_legacy_recovery = in_legacy_batch
             require(
                 added["kind"] == "pair"
                 and added["calls"] == 2
@@ -1132,6 +1234,7 @@ def _validate_transition(prev_record, record, index, init_state, version_limits,
             needed = required_scoring_calls(prev, correcting_original=(pp.get("purpose") == "correction-original"))
             require(prev["calls_consumed"] + needed <= max_calls,
                     "pair-reserved exceeds available scoring call capacity")
+            next_in_legacy_batch = bool(allow_legacy_recovery and added.get("legacy") is True)
 
     elif event == "external-call-reserved":
         require(
@@ -1151,7 +1254,7 @@ def _validate_transition(prev_record, record, index, init_state, version_limits,
             require(len(state["reservations"]) == len(prev["reservations"]) + 1,
                     "external-call-reserved must append one reservation")
             added = state["reservations"][-1]
-            allow_legacy_recovery = prev_record.get("event") == "legacy-migrated"
+            allow_legacy_recovery = in_legacy_batch
             require(
                 added["kind"] == "external"
                 and added["calls"] >= 1
@@ -1168,6 +1271,7 @@ def _validate_transition(prev_record, record, index, init_state, version_limits,
                 prev["calls_consumed"] + added["calls"] + required_scoring_calls(prev) <= max_calls,
                 "external-call-reserved spends reserved scoring capacity",
             )
+            next_in_legacy_batch = bool(allow_legacy_recovery and added.get("legacy") is True)
 
     elif event == "pair refused before launch":
         require(
@@ -1371,59 +1475,10 @@ def _validate_transition(prev_record, record, index, init_state, version_limits,
                 f"{event} cannot alter reservations",
             )
 
-    elif event == "stopped" or (not has_reservations and event not in STRUCTURED_NON_STOP_EVENTS):
-        require(state["stop_reason"] is not None, f"unrecognized non-stop event: {event}")
-        require(state["stop_reason"] != "target reached",
-                "stop event cannot transition run to target reached")
-        if state["stop_reason"] == PROVIDER_FAILURE_REASON and has_reservations:
-            require(state.get("terminal_failure") is True,
-                    "provider failure stop must record terminal_failure=true")
-        require(
-            _exact_equal(state["next_round"], prev["next_round"])
-            and _exact_equal(curr_refused, prev_refused),
-            "invalid stop transition",
-        )
-        if prev["pending"] is not None and state["pending"] is None:
-            require(len(state["rounds"]) == len(prev["rounds"]) + 1, "invalid stop close transition")
-            new_row = state["rounds"][-1]
-            require(
-                _exact_equal(new_row["decision"], state["stop_reason"])
-                and _exact_equal(new_row["round"], prev["pending"]["round"])
-                and _exact_equal(new_row["pair_id"], prev["pending"]["pair_id"])
-                and new_row["accepted"] is False
-                and new_row["score"] is None
-                and new_row["target_met"] is False,
-                "malformed stop close round row",
-            )
-            is_corr_best = prev["pending"].get("purpose") == "correction-best"
-            is_base_pending = prev["best"] is None or prev["pending"].get("round") == 0
-            expected_stalls = prev["stalls"] if (is_corr_best or is_base_pending) else prev["stalls"] + 1
-            require(_exact_equal(state["stalls"], expected_stalls), "stop close altered stalls unexpectedly")
-        else:
-            require(
-                _exact_equal(state["pending"], prev["pending"])
-                and _exact_equal(state["rounds"], prev["rounds"])
-                and _exact_equal(state["stalls"], prev["stalls"]),
-                "invalid stop transition",
-            )
-        if prev_corr is not None:
-            expected_correction = dict(prev_corr, incomplete=True)
-            expected_best = dict(prev_corr["best"], target_met=False)
-        else:
-            expected_correction = None
-            expected_best = prev.get("best")
-        require(_exact_equal(state.get("correction"), expected_correction), "stop event cannot alter correction")
-        require(_exact_equal(state.get("best"), expected_best), "stop event cannot alter retained best")
-        if has_reservations:
-            require(
-                _exact_equal(state["reservations"], prev["reservations"])
-                and _exact_equal(state["calls_consumed"], prev["calls_consumed"]),
-                "stop event cannot alter reservations",
-            )
     else:
         raise ValueError(f"unrecognized journal event: {event}")
 
-    return next_has_reservations, next_migrated, None
+    return next_has_reservations, next_migrated, None, next_in_legacy_batch
 
 
 def _journal_records(run):
@@ -1435,8 +1490,9 @@ def _journal_records(run):
     has_reservations, version_limits = _validate_initialized_record(records[0])
     init_state = records[0]["state"]
     migrated = False
+    in_legacy_batch = False
     for index in range(1, len(records)):
-        has_reservations, migrated, appended = _validate_transition(
+        has_reservations, migrated, appended, in_legacy_batch = _validate_transition(
             records[index - 1],
             records[index],
             index,
@@ -1445,6 +1501,7 @@ def _journal_records(run):
             has_reservations,
             migrated,
             prior_records=records[:index],
+            in_legacy_batch=in_legacy_batch,
         )
         if appended is not None:
             version_limits.append(appended)
@@ -1488,16 +1545,19 @@ def _validate_trailing_entries(state, committed_entries, trailing, authorized_li
     ]
     pending_pair_seen = False
 
+    legacy_format_active = allow_legacy_format
     for entry in trailing:
         pair_id = entry["pair_id"]
         require(re.fullmatch(r"[A-Za-z0-9_-]+", pair_id), "call ledger differs from the frozen run limits")
-        if allow_legacy_format:
+        has_v2_fields = "reservation_id" in entry and "kind" in entry and "budget_version" in entry
+        if legacy_format_active and not has_v2_fields:
             entry_res_id = entry.get("reservation_id", pair_id)
             kind = _entry_kind(entry)
             bv = entry.get("budget_version", active_bv)
         else:
+            legacy_format_active = False
             require(
-                "reservation_id" in entry and "kind" in entry and "budget_version" in entry,
+                has_v2_fields,
                 "call ledger differs from the frozen run limits",
             )
             entry_res_id = entry["reservation_id"]
@@ -1560,8 +1620,17 @@ def _validate_trailing_entries(state, committed_entries, trailing, authorized_li
                     "trailing pair rubric_correction does not match prepared purpose")
             if is_corr_orig:
                 rc = entry["rubric_correction"]
-                require(
+                expected_corr = {
+                    "phase": "original",
+                    "best": sim_state.get("best"),
+                    "rubric_hash": pending.get("rubric_hash"),
+                }
+                corr_ok = (
                     sim_state.get("correction") is None
+                    or (is_refused_pending(sim_state) and _exact_equal(sim_state.get("correction"), expected_corr))
+                )
+                require(
+                    corr_ok
                     and sim_state.get("best") is not None
                     and _exact_equal(pending.get("candidate_hash"), sim_state["original_sha256"])
                     and isinstance(rc, dict)
@@ -1699,9 +1768,7 @@ def calls(run, state, authorized_limits=None, records=None):
                     )
         trailing = entries[len(reservations):]
         if trailing:
-            allow_legacy_trailing = bool(
-                records and records[-1].get("event") == "legacy-migrated"
-            )
+            allow_legacy_trailing = _in_legacy_reconciliation_batch(records)
             _validate_trailing_entries(
                 state,
                 entries[:len(reservations)],
@@ -2082,7 +2149,11 @@ def persist(run, state, event):
         record = dict(event=event, sequence=sequence, time=time.time(), state=state)
         prospective = parse_json(json.dumps(record, allow_nan=False))
         has_reservations = "reservations" in existing_records[-1]["state"]
-        migrated = any(r["event"] == "legacy-migrated" for r in existing_records)
+        migrated = any(
+            r["event"] == "legacy-migrated" and "reservations" in r["state"]
+            for r in existing_records
+        )
+        in_legacy_batch = _in_legacy_reconciliation_batch(existing_records)
         _validate_transition(
             existing_records[-1],
             prospective,
@@ -2092,6 +2163,7 @@ def persist(run, state, event):
             has_reservations,
             migrated,
             prior_records=existing_records,
+            in_legacy_batch=in_legacy_batch,
         )
     else:
         record = dict(event=event, sequence=0, time=time.time(), state=state)
@@ -2329,16 +2401,15 @@ def reconcile_reservations(run, state):
     if len(entries) <= committed:
         return state
     active_bv = len(state.get("extensions", []))
-    just_migrated = bool(records and records[-1].get("event") == "legacy-migrated")
-    for idx, entry in enumerate(entries[committed:]):
+    legacy_batch_active = _in_legacy_reconciliation_batch(records)
+    for entry in entries[committed:]:
         kind = _entry_kind(entry)
         res_id = entry.get("reservation_id", entry["pair_id"])
         bv = entry.get("budget_version", active_bv)
-        is_legacy_entry = (
-            just_migrated
-            and idx == 0
-            and not ("reservation_id" in entry and "kind" in entry and "budget_version" in entry)
-        )
+        has_v2_fields = "reservation_id" in entry and "kind" in entry and "budget_version" in entry
+        is_legacy_entry = legacy_batch_active and not has_v2_fields
+        if not is_legacy_entry:
+            legacy_batch_active = False
         if kind == "pair":
             reservation = _make_pair_reservation(
                 entry["pair_id"], bv, entry["deadline"], entry["max_calls"], entry["hashes"],

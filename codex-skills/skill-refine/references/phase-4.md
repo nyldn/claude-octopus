@@ -36,9 +36,11 @@ still requires `score >= target`, zero criterion failures, zero blockers,
 passing guards, and `disagreement <= max_disagreement`. Keep the original if no
 candidate meets the intermediate acceptance rules. Reject score gains caused by
 unverifiable claims, lost constraints, or rubric drift. Record flat rounds
-without deficit reduction and rejected candidates as stalls. On material judge
-disagreement, inspect the conflicting evidence; do not recruit extra judges
-until someone passes it. An unresolved disagreement above `max_disagreement`
+without deficit reduction and rejected candidates as stalls, except during
+rubric-correction rescores (`correction-original` and `correction-best`), which
+preserve the stall count and do not increment stalls on rejection (see Phase 2).
+On material judge disagreement, inspect the conflicting evidence; do not recruit
+extra judges until someone passes it. An unresolved disagreement above `max_disagreement`
 still prevents target success.
 
 After each round, report the score trajectory, accepted changes, remaining
