@@ -263,7 +263,13 @@ function publishClaim(lock, owner, cleanupPaths) {
       // Windows refuses to replace a directory with a directory rename.
       try { fs.renameSync(staging,lock); movedStaging = true; }
       catch (error) {
-        if (errorCode(error) === 'EEXIST' || fs.lstatSync(lock,{throwIfNoEntry:false})?.isDirectory()) return false;
+        const code = errorCode(error);
+        if (code === 'EEXIST') return false;
+        const destination = fs.lstatSync(lock,{throwIfNoEntry:false});
+        if (destination?.isDirectory()) return false;
+        // The winning writer can retire its directory before this inspection.
+        // Let the acquisition loop retry and keep a persistent denial visible.
+        if (!destination && error instanceof Error && (code === 'EPERM' || code === 'ENOTEMPTY')) return error;
         throw error;
       }
       return true;
@@ -304,11 +310,19 @@ function acquire(lock, cleanupPaths) {
   // can reclaim each other's crashed locks without stealing an in-progress lock.
   const owner = ownerPrefix + process.pid;
   const marker = path.join(lock, owner);
+  let claimError;
   for (let attempt = 0; ; attempt++) {
-    if (!fs.lstatSync(lock,{throwIfNoEntry:false}) && publishClaim(lock,owner,cleanupPaths)) return marker;
+    if (!fs.lstatSync(lock,{throwIfNoEntry:false})) {
+      const publication = publishClaim(lock,owner,cleanupPaths);
+      if (publication === true) return marker;
+      claimError = publication || undefined;
+    }
     if (takeOver(lock, owner)) return marker;
     // Existing Bash locks may still have an owner in the process of publishing.
-    if (attempt >= 100) throw Object.assign(Error('JSON store is locked: ' + lock), {exitCode: 6});
+    if (attempt >= 100) {
+      if (claimError) throw claimError;
+      throw Object.assign(Error('JSON store is locked: ' + lock), {exitCode: 6});
+    }
     Atomics.wait(pause, 0, 0, 20);
   }
 }
