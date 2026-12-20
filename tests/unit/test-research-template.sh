@@ -865,16 +865,16 @@ for raw_path in sys.argv[1:]:
     path = Path(raw_path)
     text = path.read_text(encoding="utf-8")
     assert "path:line" in text, f"{path}: must document verifiable workspace path:line citations"
-    assert re.search(r"manual/reviewer attribution review", text, re.IGNORECASE), (
+    assert re.search(r"manual/reviewer\s+attribution\s+review", text, re.IGNORECASE), (
         f"{path}: must document manual/reviewer attribution review for uncited qualitative/non-numeric claims"
     )
     assert re.search(r"numbers,\s*quotations", text, re.IGNORECASE), (
         f"{path}: must accurately state what research-verify mechanically audits"
     )
-    assert re.search(r"skipping\s+Markdown\s+headings\s+and\s+fenced\s+code\s+blocks", text, re.IGNORECASE), (
-        f"{path}: must document that research-verify skips Markdown headings and fenced code blocks"
+    assert re.search(r"skipping\s+column-zero\s+Markdown\s+headings.*column-zero\s+triple-backtick.*fenced\s+code\s+blocks", text, re.IGNORECASE | re.DOTALL), (
+        f"{path}: must document that research-verify skips column-zero Markdown headings and column-zero triple-backtick fenced code blocks"
     )
-    assert re.search(r"headings\s+or\s+fenced(?:\s+code)?\s+blocks", text, re.IGNORECASE), (
+    assert re.search(r"headings\s+or\s+(?:triple-backtick\s+)?fenced(?:\s+code)?\s+blocks", text, re.IGNORECASE), (
         f"{path}: must require manual attribution review for claims or citations in headings or fenced blocks"
     )
 

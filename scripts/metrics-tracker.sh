@@ -1038,8 +1038,9 @@ EOF
             parsed_ceiling=""
         done
         if [[ -z "$parsed_ceiling" ]] && command -v jq >/dev/null 2>&1; then
-            local bfile
-            for bfile in "$session_file" "$metrics_file"; do
+            local bfile budget_session_file=""
+            [[ "$session_matches" == "true" ]] && budget_session_file="$session_file"
+            for bfile in "$budget_session_file" "$metrics_file"; do
                 [[ -n "$bfile" && -f "$bfile" && -r "$bfile" ]] || continue
                 while IFS= read -r candidate; do
                     if [[ -n "$candidate" ]] && parsed_ceiling=$(_metrics_parse_positive_ceiling "$candidate"); then

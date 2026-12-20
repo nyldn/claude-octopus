@@ -894,8 +894,9 @@ if command -v node >/dev/null 2>&1; then
   "budget_ceiling": 4
 }
 EOF
-    cat > "$prec_metrics" <<'EOF'
+    cat > "$prec_metrics" <<EOF
 {
+  "session_id": "$sid",
   "completed_steps": 2,
   "remaining_steps": 3,
   "budget_ceiling": 10,
@@ -1347,7 +1348,7 @@ for t5_case in expired status_completed status_failed wf_finished phase_failed p
   "budget_ceiling": 3
 }
 EOF
-            touch -d "25 hours ago" "$t5_sess" 2>/dev/null || python3 -c 'import os, sys, time; t = time.time() - 25 * 3600; os.utimes(sys.argv[1], (t, t))' "$t5_sess"
+            touch -d "25 hours ago" "$t5_sess" 2>/dev/null || python3 -c 'import os, sys, time; t = time.time() - 25 * 3600; os.utime(sys.argv[1], (t, t))' "$t5_sess"
             ;;
         status_completed)
             printf '{"host_session_id":"sess-t5","current_phase":"tangle","status":"completed","completed_steps":1,"remaining_steps":4,"budget_ceiling":3}\n' > "$t5_sess"
@@ -1412,6 +1413,33 @@ if [[ "$t5_ok" == "true" ]] && \
    assert_contains "$t5_help" "explicit --session-file is authoritative" "--help must note explicit --session-file is authoritative" && \
    assert_contains "$t5_help" "skips the default" "--help must note explicit --session-file skips default freshness check"; then
     test_pass
+fi
+
+test_case "metrics-tracker.sh excludes mismatched default/explicit session from budget lookup while preserving explicit/env precedence"
+mm_home="$TEST_TMP_DIR/mm-home"
+mkdir -p "$mm_home/.claude-octopus"
+mm_sess="$mm_home/.claude-octopus/session.json"
+cat > "$mm_sess" <<'EOF'
+{
+  "host_session_id": "sess-other",
+  "current_phase": "tangle",
+  "status": "in_progress",
+  "completed_steps": 1,
+  "remaining_steps": 4,
+  "budget_ceiling": 3
+}
+EOF
+out_mm_def=$(env -i PATH="$PATH" HOME="$mm_home" bash "$METRICS_SCRIPT" project --metrics-file "$stale_metrics" --json)
+out_mm_exp=$(env -i PATH="$PATH" HOME="$TEST_TMP_DIR/empty-home" bash "$METRICS_SCRIPT" project --metrics-file "$stale_metrics" --session-file "$mm_sess" --json)
+out_mm_env=$(env -i PATH="$PATH" HOME="$mm_home" OCTOPUS_BUDGET_CEILING=5 bash "$METRICS_SCRIPT" project --metrics-file "$stale_metrics" --json)
+out_mm_flag=$(env -i PATH="$PATH" HOME="$mm_home" OCTOPUS_BUDGET_CEILING=5 bash "$METRICS_SCRIPT" project --metrics-file "$stale_metrics" --budget 4 --json)
+if jq -e '.projection_available == true and .completed_steps == 2 and .remaining_steps == 3 and .projected_total == 6 and .budget_ceiling == 10 and .budget_warning == false' >/dev/null <<<"$out_mm_def" && \
+   jq -e '.projection_available == true and .completed_steps == 2 and .remaining_steps == 3 and .projected_total == 6 and .budget_ceiling == 10 and .budget_warning == false' >/dev/null <<<"$out_mm_exp" && \
+   jq -e '.projection_available == true and .projected_total == 6 and .budget_ceiling == 5 and .budget_warning == true' >/dev/null <<<"$out_mm_env" && \
+   jq -e '.projection_available == true and .projected_total == 6 and .budget_ceiling == 4 and .budget_warning == true' >/dev/null <<<"$out_mm_flag"; then
+    test_pass
+else
+    test_fail "mismatched session budget isolation failed: def=$out_mm_def exp=$out_mm_exp env=$out_mm_env flag=$out_mm_flag"
 fi
 
 test_summary
