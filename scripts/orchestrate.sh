@@ -6,9 +6,8 @@
 set -eo pipefail
 _octo_orchestrator_source="${BASH_SOURCE[0]}"
 
-# Detect artifact-only run inspection before any persistent self-healing or
-# workspace probing. This is intentionally a small parser for global options;
-# it never guesses from prompt text.
+# Detect read-only commands before persistent self-healing or workspace
+# probing. Flag recognition does not infer a command from prompt text.
 OCTOPUS_EARLY_ARTIFACT_READ_ONLY=false
 _octo_early_args=("$@")
 _octo_early_index=0
@@ -135,6 +134,11 @@ _octo_plugin_root_warning=""
 if [[ "$_octo_orchestrator_source" == "$0" && "$_octo_early_command" == init-workflow ]]; then
     _octo_capture_init_diagnostics=true
 fi
+source "${SCRIPT_DIR}/lib/config-display.sh" 2>/dev/null || true
+case "$_octo_early_command" in
+    knowledge|knowledge-mode|km)
+        if knowledge_mode_is_read_only "${_octo_early_args[@]:$((_octo_early_index + 1))}"; then OCTOPUS_EARLY_ARTIFACT_READ_ONLY=true; fi ;;
+esac
 unset _octo_early_args _octo_early_index _octo_early_arg _octo_early_command
 # Self-heal the stable symlink for LLM Bash tool access when the SessionStart
 # hook has not run yet or never fires (#318, #377). A development checkout only
@@ -288,7 +292,6 @@ source "${SCRIPT_DIR}/lib/cost.sh" 2>/dev/null || true
 # Usage help & shell completion functions (v9.7.x extraction)
 source "${SCRIPT_DIR}/lib/usage-help.sh" 2>/dev/null || true
 source "${SCRIPT_DIR}/lib/smoke.sh" 2>/dev/null || true
-source "${SCRIPT_DIR}/lib/config-display.sh" 2>/dev/null || true
 source "${SCRIPT_DIR}/lib/yaml-workflow.sh" 2>/dev/null || true
 _octo_env_max_parallel="${MAX_PARALLEL:-${OCTOPUS_MAX_PARALLEL:-}}"
 source "${SCRIPT_DIR}/lib/quality.sh" 2>/dev/null || true
