@@ -9,11 +9,19 @@ source "$SCRIPT_DIR/../helpers/test-framework.sh"
 test_suite "Research fanout safeguards"
 
 test_case "Discover agrees on the single-result fallback across shipped hosts"
-if python3 - "$PROJECT_ROOT" <<'PY_FALLBACK'
+if python3 - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_FALLBACK'
+import os
 from pathlib import Path
+import subprocess
 import sys
 
 root = Path(sys.argv[1])
+plugin = Path(sys.argv[2]) / 'summary fixture'
+summary = plugin / 'scripts/orchestrate.sh'
+summary.parent.mkdir(parents=True)
+summary.write_text('#!/usr/bin/env bash\n[[ "$1" == agent-summary ]] || exit 2\nexit "$SUMMARY_STATUS"\n')
+summary.chmod(0o755)
+
 for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills'):
     discover = root / tree / 'flow-discover'
     entry = (discover / 'SKILL.md').read_text(encoding='utf-8')
@@ -21,11 +29,20 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
     dispatch = (resource / 'references/dispatch.md').read_text(encoding='utf-8')
     assert 'One usable result supports reduced-coverage synthesis' in entry, tree
     assert 'count excludes timeout seats' in entry, tree
+    assert 'If the summary exits nonzero' in entry, tree
     assert 'Two usable results are recommended' in dispatch, tree
     assert '0 usable results: Stop' in dispatch, tree
     assert '1 usable result: Warn the user and proceed with reduced coverage' in dispatch, tree
     assert 'minimum 2 results required' not in dispatch.lower(), tree
     assert 'needs at least two usable' not in entry, tree
+    recipe = dispatch.split('Run the status table before synthesis:', 1)[1]
+    recipe = recipe.split('```bash\n', 1)[1].split('```', 1)[0]
+    for status in (0, 78):
+        env = dict(os.environ, OCTO_ROOT=str(plugin), SUMMARY_STATUS=str(status))
+        run = subprocess.run(['bash', '-c', recipe + 'printf continued'], env=env,
+                             capture_output=True, text=True)
+        assert run.returncode == status, (tree, status, run)
+        assert run.stdout == ('continued' if status == 0 else ''), (tree, status, run)
 PY_FALLBACK
 then
     test_pass

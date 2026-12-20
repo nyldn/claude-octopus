@@ -88,8 +88,10 @@ after compaction, reload the current phase resource before resuming execution.
    host agents calling `scripts/orchestrate.sh probe-single`. Direct single-model
    research cannot substitute. Wait for all dispatched agents and collect outputs.
 3. Read `codex-skills/flow-discover/references/synthesize.md`. Before synthesis run
-   `scripts/orchestrate.sh agent-summary`. Use only `ok`, `degraded`, or `timeout`
-   records with usable output from this invocation. The summary’s available-output
+   `scripts/orchestrate.sh agent-summary`. If the summary exits nonzero, report
+   the error and stop before synthesis, regardless of the usable result count.
+   After a successful summary, use only `ok`, `degraded`, or `timeout` records
+   with usable output from this invocation. The summary’s available-output
    count excludes timeout seats. Check their returned artifacts for usable partial
    output before counting contributions. One usable result supports reduced-coverage synthesis
    after warning the user. With no usable results, stop before synthesis. Report

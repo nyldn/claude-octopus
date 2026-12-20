@@ -48,19 +48,23 @@ success. Reuse the same installation for evidence verification.
 
 **Wait for all background agents to complete.** You will be automatically notified as each finishes.
 
+Collect each completed agent’s output. If the status table exits nonzero,
+show the error and stop before synthesis.
+This includes the strict provider policy (`OCTOPUS_REQUIRE_ALL=true`), even
+when some results are usable.
+
+Run the status table before synthesis:
+
+```bash
+"${OCTO_ROOT:?}/scripts/orchestrate.sh" agent-summary || exit $?
+```
+
 **Two usable results are recommended**, as in `synthesize_probe_results()`.
+Apply these rules after the summary succeeds.
 
 - 0 usable results: Stop before synthesis and show the relevant logs.
 - 1 usable result: Warn the user and proceed with reduced coverage. Identify the
   sole contribution and report the missing perspectives.
 - 2 or more usable results: Proceed and report any missing perspectives.
-
-**For each completed agent, collect its output** (the result file contents returned by the agent).
-
-Run the status table before synthesis:
-
-```bash
-"${OCTO_ROOT:?}/scripts/orchestrate.sh" agent-summary
-```
 
 Only cite providers with usable output (`ok`, `degraded`, or timeout with partial content). Failed provider output, context-limit errors, and empty outputs are evidence of coverage gaps only.
