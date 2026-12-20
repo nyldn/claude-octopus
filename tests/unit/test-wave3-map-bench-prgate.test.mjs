@@ -58,6 +58,11 @@ function writeFile(filePath, content) {
     fs.writeFileSync(filePath, typeof content === 'string' ? content : JSON.stringify(content, null, 2));
 }
 
+function fixtureGit(cwd, args) {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')));
+    return spawnSync('git', args, { cwd, env, encoding: 'utf8' });
+}
+
 // ── 1. runtime/lib/map.mjs ──────────────────────────────────────────────────
 
 test('map.mjs extracts symbols with line numbers across JS/TS, Python, Bash, Go, Rust, Markdown', () => {
@@ -122,11 +127,11 @@ test('map.mjs ranks focus and git-diff files first, skips ignored/binary/symlink
     }
 
     // Initialize git repo and modify lib/changed.py so --diff picks it up.
-    spawnSync('git', ['init'], { cwd: repo, encoding: 'utf8' });
-    spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo, encoding: 'utf8' });
-    spawnSync('git', ['config', 'user.name', 'Test'], { cwd: repo, encoding: 'utf8' });
-    spawnSync('git', ['add', '.'], { cwd: repo, encoding: 'utf8' });
-    spawnSync('git', ['commit', '-m', 'init'], { cwd: repo, encoding: 'utf8' });
+    fixtureGit(repo, ['init']);
+    fixtureGit(repo, ['config', 'user.email', 'test@example.com']);
+    fixtureGit(repo, ['config', 'user.name', 'Test']);
+    fixtureGit(repo, ['add', '.']);
+    fixtureGit(repo, ['commit', '-m', 'init']);
     writeFile(path.join(repo, 'lib', 'changed.py'), 'def diff_handler():\n    return 2\ndef newly_added():\n    return 3\n');
 
     const mapped = generateRepoMap({
@@ -157,7 +162,7 @@ test('map.mjs ranks focus and git-diff files first, skips ignored/binary/symlink
 
 test('map.mjs excludes ignored and sensitive files even when focused', t => {
     const repo = makeTmp(t, 'octo-map-filter-');
-    assert.equal(spawnSync('git', ['init', '-q'], {cwd: repo}).status, 0);
+    assert.equal(fixtureGit(repo, ['init', '-q']).status, 0);
     writeFile(path.join(repo, '.gitignore'), 'local-notes.md\n');
     writeFile(path.join(repo, 'local-notes.md'), '# Private notebook\n');
     writeFile(path.join(repo, '.local-profile.sh'), 'hiddenFunction() { :; }\n');
@@ -187,10 +192,10 @@ test('map.mjs includes the UTF-8 envelope in the output budget', t => {
 
 test('map.mjs keeps distinct filenames and associates focus and diff with the original paths', t => {
     const repo = makeTmp(t, 'octo-map-identity-');
-    assert.equal(spawnSync('git', ['init', '-q'], {cwd: repo}).status, 0);
+    assert.equal(fixtureGit(repo, ['init', '-q']).status, 0);
     writeFile(path.join(repo, 'file.mjs'), 'export function first() {}\n');
     writeFile(path.join(repo, '\ufb01le.mjs'), 'export function second() {}\n');
-    assert.equal(spawnSync('git', ['add', '.'], {cwd: repo}).status, 0);
+    assert.equal(fixtureGit(repo, ['add', '.']).status, 0);
 
     const mapped = generateRepoMap({root: repo, focus: ['\ufb01le.mjs'], diff: true});
     assert.equal(mapped.files_scanned, 2);
@@ -204,8 +209,8 @@ test('map.mjs reports a broken Git inventory and requires Git for a tracked-only
     const repo = makeTmp(t, 'octo-map-index-');
     writeFile(path.join(repo, 'app.mjs'), 'export function outline() {}\n');
     assert.throws(() => generateRepoMap({root: repo, trackedOnly: true}), /Git worktree is required/);
-    assert.equal(spawnSync('git', ['init', '-q'], {cwd: repo}).status, 0);
-    assert.equal(spawnSync('git', ['add', 'app.mjs'], {cwd: repo}).status, 0);
+    assert.equal(fixtureGit(repo, ['init', '-q']).status, 0);
+    assert.equal(fixtureGit(repo, ['add', 'app.mjs']).status, 0);
     writeFile(path.join(repo, 'note.md'), '# Untracked note\n');
     const tracked = generateRepoMap({root: repo, trackedOnly: true, diff: true, focus: ['note.md']});
     assert.deepEqual(tracked.entries.map(entry => entry.path), ['app.mjs']);
@@ -224,9 +229,9 @@ test('map.mjs reports a broken Git inventory and requires Git for a tracked-only
 
 test('map.mjs tracked-only rejects Git metadata roots and accepts empty worktree subdirectories', t => {
     const bare = makeTmp(t, 'octo-map-bare-');
-    assert.equal(spawnSync('git', ['init', '--bare', '-q'], {cwd: bare}).status, 0);
+    assert.equal(fixtureGit(bare, ['init', '--bare', '-q']).status, 0);
     const repo = makeTmp(t, 'octo-map-worktree-');
-    assert.equal(spawnSync('git', ['init', '-q'], {cwd: repo}).status, 0);
+    assert.equal(fixtureGit(repo, ['init', '-q']).status, 0);
 
     for (const root of [bare, path.join(repo, '.git')]) {
         assert.throws(() => generateRepoMap({root, trackedOnly: true}), /Git worktree is required/);
@@ -236,7 +241,7 @@ test('map.mjs tracked-only rejects Git metadata roots and accepts empty worktree
     writeFile(path.join(subdir, 'app.mjs'), 'export function outline() {}\n');
     writeFile(path.join(repo, 'outside.mjs'), 'export function outside() {}\n');
     assert.deepEqual(generateRepoMap({root: subdir, trackedOnly: true}).entries, []);
-    assert.equal(spawnSync('git', ['add', '.'], {cwd: repo}).status, 0);
+    assert.equal(fixtureGit(repo, ['add', '.']).status, 0);
     const mapped = generateRepoMap({root: subdir, trackedOnly: true});
     assert.deepEqual(mapped.entries.map(entry => entry.path), ['app.mjs']);
 });
@@ -325,11 +330,11 @@ test('map.mjs --diff matches subdirectory --root and non-ASCII filenames via -z 
     writeFile(path.join(subDir, 'caf\u00e9.js'), 'export function cafeFn() {}\n');
     writeFile(path.join(subDir, 'unchanged.js'), 'export function stableFn() {}\n');
 
-    spawnSync('git', ['init'], { cwd: repo, encoding: 'utf8' });
-    spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo, encoding: 'utf8' });
-    spawnSync('git', ['config', 'user.name', 'Test'], { cwd: repo, encoding: 'utf8' });
-    spawnSync('git', ['add', '.'], { cwd: repo, encoding: 'utf8' });
-    spawnSync('git', ['commit', '-m', 'init'], { cwd: repo, encoding: 'utf8' });
+    fixtureGit(repo, ['init']);
+    fixtureGit(repo, ['config', 'user.email', 'test@example.com']);
+    fixtureGit(repo, ['config', 'user.name', 'Test']);
+    fixtureGit(repo, ['add', '.']);
+    fixtureGit(repo, ['commit', '-m', 'init']);
 
     writeFile(path.join(subDir, 'caf\u00e9.js'), 'export function cafeFn() { return 2; }\n');
     writeFile(path.join(subDir, 'untracked.js'), 'export function freshFn() {}\n');
