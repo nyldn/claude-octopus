@@ -607,34 +607,63 @@ for saved_draft_case in same-file literal-dash destination-directory read-error 
     ); then test_pass; else test_fail "research-verify did not preserve the saved draft"; fi
 done
 
-test_case "research-resume cannot publish concurrently with verification of the same run"
+for publication_lock_age in fresh aged; do
+    test_case "research-resume cannot publish concurrently with verification ($publication_lock_age lock)"
+    if (
+        fixture="$tmp_root/publication-overlap-$publication_lock_age"
+        WORKSPACE_DIR="$fixture/workspace"
+        RESULTS_DIR="$fixture/results"
+        mkdir -p "$RESULTS_DIR" || exit 1
+        OCTOPUS_RESEARCH_RUN_ID=publication-overlap
+        OCTOPUS_RESEARCH_RESUME=false
+        research_run_begin 1700000006 'Verify a publication fixture' quick || exit 1
+        saved="$RESEARCH_RUN_DIR/synthesis-draft.md"
+        final="$RESULTS_DIR/probe-synthesis-publication-overlap.md"
+        printf '%s\n' '# Original draft' > "$saved" || exit 1
+        mv() {
+            if [[ "${*: -1}" == "$RESULTS_DIR/" ]]; then
+                if [[ "$publication_lock_age" == aged ]]; then
+                    touch -t 200001010000 "$RESEARCH_RUN_DIR/.publication.lock" || return 1
+                fi
+                (
+                    unset -f mv
+                    research_dispatch_command research-resume publication-overlap
+                ) > "$fixture/overlap.log" 2>&1 || overlap_status=$?
+                printf '%s\n' "${overlap_status:-0}" > "$fixture/overlap.status" || return 1
+            fi
+            command mv "$@"
+        }
+        output=$(research_dispatch_command research-verify publication-overlap "$saved") || exit 1
+        [[ "$output" == "$final" ]] && cmp -s "$saved" "$final" &&
+            [[ -s "$fixture/overlap.status" && $(< "$fixture/overlap.status") != 0 ]] &&
+            grep -Fq 'publication already in progress' "$fixture/overlap.log" &&
+            [[ ! -e "$RESEARCH_RUN_DIR/.publication.lock" ]]
+    ); then test_pass; else test_fail "overlapping research publication was not refused"; fi
+
+done
+
+test_case "research-verify recovers an aged publication lock after the owner exits"
 if (
-    fixture="$tmp_root/publication-overlap"
+    fixture="$tmp_root/publication-abandoned"
     WORKSPACE_DIR="$fixture/workspace"
     RESULTS_DIR="$fixture/results"
     mkdir -p "$RESULTS_DIR" || exit 1
-    OCTOPUS_RESEARCH_RUN_ID=publication-overlap
+    OCTOPUS_RESEARCH_RUN_ID=publication-abandoned
     OCTOPUS_RESEARCH_RESUME=false
     research_run_begin 1700000006 'Verify a publication fixture' quick || exit 1
-    saved="$RESEARCH_RUN_DIR/synthesis-draft.md"
-    final="$RESULTS_DIR/probe-synthesis-publication-overlap.md"
-    printf '%s\n' '# Original draft' > "$saved" || exit 1
-    mv() {
-        if [[ "${*: -1}" == "$RESULTS_DIR/" ]]; then
-            (
-                unset -f mv
-                research_dispatch_command research-resume publication-overlap
-            ) > "$fixture/overlap.log" 2>&1 || overlap_status=$?
-            printf '%s\n' "${overlap_status:-0}" > "$fixture/overlap.status" || return 1
-        fi
-        command mv "$@"
-    }
-    output=$(research_dispatch_command research-verify publication-overlap "$saved") || exit 1
-    [[ "$output" == "$final" ]] && cmp -s "$saved" "$final" &&
-        [[ -s "$fixture/overlap.status" && $(< "$fixture/overlap.status") != 0 ]] &&
-        grep -Fq 'publication already in progress' "$fixture/overlap.log" &&
-        [[ ! -e "$RESEARCH_RUN_DIR/.publication.lock" ]]
-); then test_pass; else test_fail "overlapping research publication was not refused"; fi
+    draft="$fixture/draft.md"
+    printf '%s\n' '# Draft for verification' > "$draft" || exit 1
+    lock="$RESEARCH_RUN_DIR/.publication.lock"
+    mkdir "$lock" || exit 1
+    (exit 0) &
+    dead_owner=$!
+    wait "$dead_owner" || exit 1
+    printf '%s.1.1\n' "$dead_owner" > "$lock/owner" || exit 1
+    touch -t 200001010000 "$lock" || exit 1
+    output=$(research_dispatch_command research-verify publication-abandoned "$draft") || exit 1
+    [[ "$output" == "$RESULTS_DIR/probe-synthesis-publication-abandoned.md" ]] &&
+        cmp -s "$draft" "$output" && [[ ! -e "$lock" ]]
+); then test_pass; else test_fail "abandoned research publication lock did not recover"; fi
 
 for research_command in research-resume research-verify; do
     for publication_case in directory missing-parent manifest-failure success no-python linked-directory changed-draft; do
