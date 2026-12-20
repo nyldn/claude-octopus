@@ -135,10 +135,10 @@ if [[ "$_octo_orchestrator_source" == "$0" && "$_octo_early_command" == init-wor
     _octo_capture_init_diagnostics=true
 fi
 source "${SCRIPT_DIR}/lib/config-display.sh" 2>/dev/null || true
-if [[ "$_octo_early_command" == @(knowledge|knowledge-mode|km) ]] &&
-    knowledge_mode_is_read_only "${_octo_early_args[@]:$((_octo_early_index + 1))}"; then
-    OCTOPUS_EARLY_ARTIFACT_READ_ONLY=true
-fi
+case "$_octo_early_command" in
+    knowledge|knowledge-mode|km)
+        if knowledge_mode_is_read_only "${_octo_early_args[@]:$((_octo_early_index + 1))}"; then OCTOPUS_EARLY_ARTIFACT_READ_ONLY=true; fi ;;
+esac
 unset _octo_early_args _octo_early_index _octo_early_arg _octo_early_command
 # Self-heal the stable symlink for LLM Bash tool access when the SessionStart
 # hook has not run yet or never fires (#318, #377). A development checkout only
