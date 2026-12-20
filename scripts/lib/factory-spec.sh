@@ -767,8 +767,18 @@ justification: <2-3 sentences>"
         log ERROR "Factory holdout evaluation changed before satisfaction scorecard publication: $holdout_path"
         return 1
     fi
-    if ! _factory_publish_json "$run_dir/satisfaction-scores.json" "$scorecard"; then
+    local scorecard_path="$run_dir/satisfaction-scores.json"
+    if ! _factory_publish_json "$scorecard_path" "$scorecard"; then
         log ERROR "Could not save satisfaction scorecard in $run_dir"
+        return 1
+    fi
+    if [[ $# -ge 7 ]] && ! _factory_holdout_reply_matches "$holdout_path" "$expected_holdout_reply"; then
+        if [[ -f "$scorecard_path" ]] && cmp -s -- "$scorecard_path" <(printf '%s\n' "$scorecard"); then
+            if ! rm -f -- "$scorecard_path"; then
+                log ERROR "Could not remove the stale satisfaction scorecard: $scorecard_path"
+            fi
+        fi
+        log ERROR "Factory holdout evaluation changed during satisfaction scorecard publication: $holdout_path"
         return 1
     fi
 

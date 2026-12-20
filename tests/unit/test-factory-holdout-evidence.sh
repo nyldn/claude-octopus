@@ -1607,7 +1607,8 @@ for production_case in dual-provider long-holdout score-only-multi-holdout overs
             esac
         }
         change_reply_after_scoring() {
-            local holdout_file="${1%/*}/holdout-results.md"
+            local run_dirs=(.octo/factory/factory-*)
+            local holdout_file="${run_dirs[0]}/holdout-results.md"
             case "$production_case" in
                 holdout-retry-missing) rm -- "$holdout_file" ;;
                 holdout-retry-blank) printf ' \n\t\n' > "$holdout_file" ;;
@@ -1621,13 +1622,15 @@ for production_case in dual-provider long-holdout score-only-multi-holdout overs
                 if [[ "$#" == 5 && "$3" == *os.link* && "$5" == */holdout-results-before-retry-1.md ]]; then
                     prepare_retry_archive_destination "$5" || return
                 fi
-                command python3 "$@" || return
-                # Keep these retry-admission fixtures after the scorer's final
-                # check, so they still exercise the separate retry boundary.
-                if [[ "$#" == 5 && "$3" == *os.replace* && "$5" == */satisfaction-scores.json &&
+                command python3 "$@"
+            }
+            echo() {
+                # Mutate after Factory receives the score, at the retry boundary.
+                if [[ "${2:-}" == *'Score: '* && "${2:-}" == *' -> FAIL' &&
                       $(wc -l < implementation-calls) -eq 1 ]]; then
-                    change_reply_after_scoring "$5" || return 42
+                    change_reply_after_scoring || exit 42
                 fi
+                builtin echo "$@"
             }
         fi
         if [[ "$production_case" == oversize ]]; then
@@ -2184,7 +2187,8 @@ done
 
 for scoring_case in initial:removed retry:replaced publication:removed publication:replaced \
                     quality:initial:removed quality:retry:replaced quality:publication:removed \
-                    holdout:initial:removed holdout:retry:replaced holdout:publication:removed; do
+                    holdout:initial:removed holdout:retry:replaced holdout:publication:removed \
+                    holdout:publishing:removed holdout:publishing:replaced; do
     test_case "Factory stops satisfaction scoring when admitted evidence changes ($scoring_case)"
     if (
         case_dir="$TEST_TMP_DIR/satisfaction-evidence-${scoring_case//:/-}"
@@ -2225,6 +2229,20 @@ for scoring_case in initial:removed retry:replaced publication:removed publicati
                 fi
             fi
             command awk "$@"
+        }
+        python3() {
+            if [[ "$scoring_case" == publishing:* && "$#" == 5 &&
+                  "$3" == *os.replace* && "$5" == */satisfaction-scores.json ]]; then
+                local evidence="${5%/*}/$artifact"
+                if [[ "$scoring_case" == publishing:removed ]]; then
+                    rm -- "$evidence" || return 42
+                else
+                    printf '%s\n' 'Replacement evaluation' > replacement.json &&
+                        cp -- replacement.json "$evidence.next" &&
+                        mv -- "$evidence.next" "$evidence" || return 42
+                fi
+            fi
+            command python3 "$@"
         }
         run_agent_sync() {
             case "$4" in
@@ -2269,6 +2287,8 @@ for scoring_case in initial:removed retry:replaced publication:removed publicati
             [[ ! -e remediation ]] &&
                 { [[ "$artifact" == holdout-results.md ]] || [[ -s "${run_dirs[0]}/holdout-results.md" ]]; } &&
                 grep -Fq "$diagnostic before satisfaction scorecard publication" output
+        elif [[ "$scoring_case" == publishing:* ]]; then
+            [[ ! -e remediation ]] && grep -Fq "$diagnostic during satisfaction scorecard publication" output
         else
             grep -Fq "$diagnostic during satisfaction scoring" output
         fi
