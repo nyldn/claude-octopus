@@ -1061,6 +1061,16 @@ cases = [
         "<span>x</span>" * 40000,
     ),
     (
+        "long_escaped_markers_line_linear_time",
+        "## Key Takeaways\n" + ("\\<" * 40000) + "<!-- drop -->\n",
+        "\\<" * 40000,
+    ),
+    (
+        "long_alternating_backticks_line_linear_time",
+        "## Key Takeaways\n" + ("`a``b`" * 20000) + "<!-- drop -->\n",
+        "`a``b`" * 20000,
+    ),
+    (
         "list_tab_plus_two_spaces_not_closing_fence",
         "## Executive Summary\nSummary fallback\n## Themes\n- ```bash\n\t  ```\n  ## Key Takeaways\n  Fake still inside fence\n  ```\n## Key Takeaways\nReal takeaway\n",
         "Real takeaway",

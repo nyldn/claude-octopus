@@ -76,23 +76,41 @@ if ! key_findings=$(awk '
         if (pending_heading != "") save(pending_heading)
         pending_heading = ""
     }
-    function expand_tabs(s,    out, p, col, pad, pre, rest) {
+    function join_buf(arr, n,    i, j, m) {
+        if (n <= 0) return ""
+        m = n
+        while (m > 1) {
+            j = 0
+            for (i = 1; i <= m; i += 2) {
+                if (i + 1 <= m) arr[++j] = arr[i] arr[i + 1]
+                else arr[++j] = arr[i]
+            }
+            m = j
+        }
+        return arr[1]
+    }
+    function expand_tabs(s,    out, buf, bn, pre, i, n, col, c, pad) {
         if (index(s, "\t") == 0) return s
+        if (s ~ /^[[:blank:]]*$/) return ""
         match(s, /^[ \t>0-9.*+)-]*/)
         if (RLENGTH == 0) return s
         pre = substr(s, 1, RLENGTH)
         if (index(pre, "\t") == 0) return s
-        rest = substr(s, RLENGTH + 1)
-        out = ""; col = 0
-        while ((p = index(pre, "\t")) > 0) {
-            out = out substr(pre, 1, p - 1)
-            col += p - 1
-            pad = 4 - (col % 4)
-            out = out substr("    ", 1, pad)
-            col += pad
-            pre = substr(pre, p + 1)
+        out = ""; bn = 0; col = 0; n = length(pre)
+        for (i = 1; i <= n; i++) {
+            if (length(out) >= 1024) { buf[++bn] = out; out = "" }
+            c = substr(pre, i, 1)
+            if (c == "\t") {
+                pad = 4 - (col % 4)
+                out = out substr("    ", 1, pad)
+                col += pad
+            } else {
+                out = out c
+                col++
+            }
         }
-        return out pre rest
+        if (out != "") buf[++bn] = out
+        return join_buf(buf, bn) substr(s, RLENGTH + 1)
     }
     function lead_cols(s) {
         match(s, /^ */)
@@ -147,102 +165,129 @@ if ! key_findings=$(awk '
         if (p > length(rest) || sp > 4) return ind + mlen + 1
         return ind + mlen + sp
     }
-    function has_closing_ticks(sr, sp, k, max_ind,    rr, ln, sln, trim, n, i, p, mlen, lc) {
+    function scan_para_ticks(sr, max_ind, key,    rr, ln, sln, trim, n, i, w, p, mlen, lc) {
+        tick_key = key
         for (rr = sr; rr <= total; rr++) {
             ln = lines[rr]
             sln = slines[rr]
             if (rr > sr) {
-                if (sln ~ /^[[:blank:]]*$/) return 0
+                if (sln ~ /^[[:blank:]]*$/) break
                 if (lead_cols(sln) <= max_ind) {
                     trim = sln; sub(/^ +/, "", trim)
-                    if (trim ~ /^(#|##|###|####|#####|######)([[:blank:]]|$)/) return 0
-                    if (trim ~ /^<!--/) return 0
-                    if (trim ~ /^>/) return 0
-                    if (is_thematic_break(sln)) return 0
-                    if (is_fence_open(sln, max_ind)) return 0
+                    if (trim ~ /^(#|##|###|####|#####|######)([[:blank:]]|$)/) break
+                    if (trim ~ /^<!--/) break
+                    if (trim ~ /^>/) break
+                    if (is_thematic_break(sln)) break
+                    if (is_fence_open(sln, max_ind)) break
                     lc = list_content_col(sln, lead_cols(sln))
-                    if (lc > 0 && is_fence_open(substr(sln, lc + 1), 3)) return 0
+                    if (lc > 0 && is_fence_open(substr(sln, lc + 1), 3)) break
                 }
-                i = 1
-            } else {
-                i = sp
             }
+            if (index(ln, "`") == 0) continue
             n = length(ln)
+            i = 1
             while (i <= n) {
-                p = index(substr(ln, i), "`")
-                if (p == 0) break
-                i += p - 1
-                mlen = 0
-                while (i + mlen <= n && substr(ln, i + mlen, 1) == "`") mlen++
-                if (mlen == k) return 1
-                i += mlen
+                if (substr(ln, i, 1) == "`") {
+                    mlen = 0
+                    while (i + mlen <= n && substr(ln, i + mlen, 1) == "`") mlen++
+                    last_tick_r[key, mlen] = rr
+                    last_tick_p[key, mlen] = i
+                    i += mlen
+                } else {
+                    w = substr(ln, i, 256)
+                    p = index(w, "`")
+                    if (p == 0) i += 256
+                    else i += p - 1
+                }
             }
         }
-        return 0
     }
-    function strip_comments_line(r, max_ind,    s, out, i, n, ch, k, p, mlen, rem) {
+    function has_closing_ticks(r, sp, k, max_ind,    key) {
+        key = para_id ":" max_ind
+        if (tick_key != key) scan_para_ticks(r, max_ind, key)
+        if (!((key, k) in last_tick_r)) return 0
+        return (last_tick_r[key, k] > r || (last_tick_r[key, k] == r && last_tick_p[key, k] >= sp))
+    }
+    function strip_comments_line(r, max_ind,    s, i, n, ch, k, p, mlen, win, wlen, cur, buf, bn) {
         s = lines[r]
         if (!in_comment && code_ticks == 0 && index(s, "<!--") == 0 && index(s, "`") == 0) return s
-        out = ""
+        cur = ""; bn = 0
         i = 1
         n = length(s)
         while (i <= n) {
+            if (length(cur) >= 1024) { buf[++bn] = cur; cur = "" }
             if (in_comment) {
-                p = index(substr(s, i), "-->")
-                if (p == 0) return out
-                i += p + 2
-                in_comment = 0
+                win = substr(s, i, 256)
+                p = index(win, "-->")
+                if (p == 0) {
+                    if (i + 256 > n) break
+                    i += 253
+                } else {
+                    i += p + 2
+                    in_comment = 0
+                }
                 continue
             }
             if (code_ticks > 0) {
-                p = index(substr(s, i), "`")
-                if (p == 0) return out substr(s, i)
-                if (p > 1) {
-                    out = out substr(s, i, p - 1)
+                if (substr(s, i, 1) == "`") {
+                    mlen = 0
+                    while (i + mlen <= n && substr(s, i + mlen, 1) == "`") mlen++
+                    cur = cur substr(s, i, mlen)
+                    i += mlen
+                    if (mlen == code_ticks) code_ticks = 0
+                    continue
+                }
+                win = substr(s, i, 256)
+                p = index(win, "`")
+                if (p == 0) {
+                    cur = cur win
+                    i += length(win)
+                } else {
+                    cur = cur substr(win, 1, p - 1)
                     i += p - 1
                 }
-                mlen = 0
-                while (i + mlen <= n && substr(s, i + mlen, 1) == "`") mlen++
-                out = out substr(s, i, mlen)
-                i += mlen
-                if (mlen == code_ticks) code_ticks = 0
                 continue
-            }
-            rem = substr(s, i)
-            if (match(rem, /\\[`<\\]|`|<!--/) == 0) return out rem
-            if (RSTART > 1) {
-                out = out substr(rem, 1, RSTART - 1)
-                i += RSTART - 1
             }
             ch = substr(s, i, 1)
             if (ch == "\\" && i < n) {
-                out = out substr(s, i, 2)
+                cur = cur substr(s, i, 2)
                 i += 2
                 continue
             }
             if (ch == "`") {
                 k = 0
                 while (i + k <= n && substr(s, i + k, 1) == "`") k++
-                out = out substr(s, i, k)
+                cur = cur substr(s, i, k)
                 if (has_closing_ticks(r, i + k, k, max_ind)) code_ticks = k
                 i += k
                 continue
             }
-            if (substr(s, i, 4) == "<!--") {
+            if (ch == "<" && substr(s, i, 4) == "<!--") {
                 if (substr(s, i, 5) == "<!-->") { i += 5; continue }
                 if (substr(s, i, 6) == "<!--->") { i += 6; continue }
-                p = index(substr(s, i + 4), "-->")
-                if (p == 0) {
-                    in_comment = 1
-                    return out
-                }
-                i += 4 + p + 2
+                in_comment = 1
+                i += 4
                 continue
             }
-            out = out ch
-            i++
+            win = substr(s, i, 256)
+            wlen = length(win)
+            if (match(win, /\\[`<\\]|`|<!--/) == 0) {
+                if (i + wlen > n) {
+                    cur = cur win
+                    break
+                }
+                cur = cur substr(win, 1, wlen - 3)
+                i += wlen - 3
+            } else if (RSTART > 1) {
+                cur = cur substr(win, 1, RSTART - 1)
+                i += RSTART - 1
+            } else {
+                cur = cur ch
+                i++
+            }
         }
-        return out
+        if (cur != "") buf[++bn] = cur
+        return join_buf(buf, bn)
     }
     {
         sub(/\r$/, "")
@@ -250,6 +295,7 @@ if ! key_findings=$(awk '
         slines[total] = expand_tabs($0)
     }
     END {
+        para_id = 1
         for (r = 1; r <= total; r++) {
             line = lines[r]
             sline = slines[r]
@@ -280,6 +326,7 @@ if ! key_findings=$(awk '
             }
             if (!in_comment && code_ticks == 0 && sline ~ /^[[:blank:]]*$/) {
                 in_para = 0
+                para_id++
                 continue
             }
             ind = lead_cols(sline)
@@ -289,6 +336,7 @@ if ! key_findings=$(awk '
                 if (!in_para && ind >= base_col + 4) {
                     in_indented = 1
                     indent_min = base_col + 4
+                    para_id++
                     continue
                 }
                 cur = sline; cur_n = 0
@@ -323,6 +371,7 @@ if ! key_findings=$(awk '
                     fence_op_count = cur_n
                     for (fi = 1; fi <= cur_n; fi++) fence_ops[fi] = cur_ops[fi]
                     in_para = 0
+                    para_id++
                     continue
                 }
                 lcol = list_content_col(sline, ind)
@@ -338,13 +387,14 @@ if ! key_findings=$(awk '
             if (had_comment || orig ~ /^[[:blank:]]*<!--/) sub(/^[[:blank:]]+/, "", line)
             sub(/[[:blank:]]+$/, "", line)
             if (line ~ /^[[:blank:]]*$/ || (had_stripped && line ~ /^[[:blank:]]*([-*+]|[0-9]+[.)])[[:blank:]]*$/)) {
-                if (orig ~ /^ ? ? ?<!--/) in_para = 0
+                if (orig ~ /^ ? ? ?<!--/) { in_para = 0; para_id++ }
                 continue
             }
             if (!had_comment && !had_code && orig ~ /^##?[[:blank:]]/) {
                 flush_heading()
                 section = ""
                 in_para = 0
+                para_id++
                 list_depth = 0
                 if (line ~ /^##[[:blank:]]+Key Takeaways[[:blank:]]*$/ && counts["takeaways"] == 0) section = "takeaways"
                 else if (line ~ /^##[[:blank:]]+Key Findings[[:blank:]]*$/ && counts["findings"] == 0) section = "findings"
@@ -357,6 +407,7 @@ if ! key_findings=$(awk '
                 pending_heading = line
                 sub(/^###+[[:blank:]]*/, "", pending_heading)
                 in_para = 0
+                para_id++
                 list_depth = 0
                 continue
             }
