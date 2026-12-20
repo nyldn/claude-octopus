@@ -28,6 +28,16 @@ export type BandState = {
     total_tokens: number
     by_provider: Record<string, { cost_usd: number; calls: number; tokens: number }>
     source: string | null
+    projection?: {
+      completed_steps: number
+      remaining_steps: number
+      avg_cost_per_step: number
+      projected_remaining: number
+      projected_total: number
+      budget_ceiling: number | null
+      budget_warning: boolean
+      budget_overage: number
+    }
   }
   providers: Array<{
     id: string

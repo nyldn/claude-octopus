@@ -60,13 +60,10 @@ without explicit user approval.
 Anti-rationalization check: “Should work now” means run the reproduction and
 the original scenario. Confidence is not verification.
 
-For multi-attempt debugging, report a WTF score using the defaults in
-`~/.claude-octopus/loop-config.conf`: +15% per revert and +20% for touching
-unrelated files. If the score exceeds 20%, STOP and show the evidence before
-continuing. Include the score with every retry, for example:
+For multi-attempt debugging, source `scripts/lib/loop-regulation.sh` (`octo_loop_reg_init`, `octo_loop_reg_record`, `octo_loop_reg_evaluate`) and report a WTF score using `~/.claude-octopus/loop-config.conf` (template: `config/loop-config.conf.example`): +15% per revert and +20% for touching unrelated files. Sliding-window tracking catches repeated single states and `A->B->A->B` / `A->B->C->A->B->C` cycles; on Strike 1 run a `diagnostic_retry` with pattern/score context, and on Strike 2, hard cap (50 iterations), or when the score exceeds 20%, STOP and show the diagnostic report before continuing. Include the score with every retry, for example:
 
 ```text
-Fix attempt 2 | Self-regulation: 15% (1 revert, 0 unrelated files)
+Fix attempt 2 | Self-regulation: 15% (reverts:+15) | decision=continue
 ```
 
 ## Scoped editing in Codex

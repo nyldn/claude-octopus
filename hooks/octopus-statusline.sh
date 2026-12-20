@@ -103,13 +103,47 @@ if command -v jq &>/dev/null; then
     [ "$PCT" -ge 80 ] && [ "$PCT" -lt 90 ] && WARN_PREFIX="⚠️ "
 
     COST_FMT=$(printf '$%.2f' "$COST")
+    COST_DISPLAY="$COST_FMT"
     wt_suffix=""
     [[ -n "$WORKTREE" && "$WORKTREE" != "null" ]] && wt_suffix=" | 🌿 ${WORKTREE}"
 
-    # Check for active workflow phase
+    # Check for active workflow phase and optional cost projection (>= 2 completed & > 0 remaining)
     PHASE=""
     if [[ -f "$SESSION_FILE" ]]; then
         PHASE=$(jq -r '.current_phase // .phase // empty' "$SESSION_FILE" 2>/dev/null) || PHASE=""
+        COMPLETED_STEPS=$(jq -r '.completed_steps // .completed_phases // 0' "$SESSION_FILE" 2>/dev/null) || COMPLETED_STEPS=0
+        if [[ "$COMPLETED_STEPS" =~ ^[0-9]+$ ]] && (( COMPLETED_STEPS >= 2 )); then
+            REMAINING_STEPS=$(jq -r --argjson c "$COMPLETED_STEPS" '
+                if (.remaining_steps | type) == "number" then .remaining_steps
+                elif (.total_steps | type) == "number" then (if .total_steps > $c then (.total_steps - $c) else 0 end)
+                elif (.total_phases | type) == "number" then (if .total_phases > $c then (.total_phases - $c) else 0 end)
+                else 0
+                end
+            ' "$SESSION_FILE" 2>/dev/null) || REMAINING_STEPS=0
+            if [[ "$REMAINING_STEPS" =~ ^[0-9]+$ ]] && (( REMAINING_STEPS > 0 )); then
+                PROJ_LINE=$(LC_ALL=C awk \
+                    -v spent="$COST" \
+                    -v completed="$COMPLETED_STEPS" \
+                    -v remaining="$REMAINING_STEPS" \
+                    -v ceiling="${OCTOPUS_BUDGET_CEILING:-${OCTO_BUDGET_CEILING:-}}" \
+                    'BEGIN {
+                        s = spent + 0
+                        if (s <= 0) exit 0
+                        avg = s / completed
+                        rem = avg * remaining
+                        tot = s + rem
+                        out = sprintf("Spent: $%.2f | Est. remaining: $%.2f", s, rem)
+                        if (ceiling ~ /^([0-9]+(\.[0-9]+)?|\.[0-9]+)$/ && (ceiling + 0) > 0) {
+                            c = ceiling + 0
+                            if ((sprintf("%.6f", tot) + 0) > (sprintf("%.6f", c) + 0)) {
+                                out = out sprintf(" | ⚠️ Est. $%.2f > $%.2f budget", tot, c)
+                            }
+                        }
+                        print out
+                    }' 2>/dev/null) || PROJ_LINE=""
+                [[ -n "$PROJ_LINE" ]] && COST_DISPLAY="$PROJ_LINE"
+            fi
+        fi
     fi
 
     if [[ -n "$PHASE" && "$PHASE" != "null" ]]; then
@@ -118,9 +152,9 @@ if command -v jq &>/dev/null; then
             probe) PHASE_EMOJI="🔍" ;; grasp) PHASE_EMOJI="🎯" ;;
             tangle) PHASE_EMOJI="🛠️" ;; ink) PHASE_EMOJI="✅" ;;
         esac
-        echo -e "${CYAN}[🐙 Octopus]${RESET} ${PHASE_EMOJI} ${PHASE} | ${WARN_PREFIX}${BAR_COLOR}${BAR}${RESET} ${PCT}% | ${YELLOW}${COST_FMT}${RESET}${wt_suffix}"
+        echo -e "${CYAN}[🐙 Octopus]${RESET} ${PHASE_EMOJI} ${PHASE} | ${WARN_PREFIX}${BAR_COLOR}${BAR}${RESET} ${PCT}% | ${YELLOW}${COST_DISPLAY}${RESET}${wt_suffix}"
     else
-        echo -e "${CYAN}[🐙 Octopus]${RESET} ${WARN_PREFIX}${BAR_COLOR}${BAR}${RESET} ${PCT}% | ${YELLOW}${COST_FMT}${RESET}${wt_suffix}"
+        echo -e "${CYAN}[🐙 Octopus]${RESET} ${WARN_PREFIX}${BAR_COLOR}${BAR}${RESET} ${PCT}% | ${YELLOW}${COST_DISPLAY}${RESET}${wt_suffix}"
     fi
     exit 0
 fi

@@ -1222,3 +1222,71 @@ test('out-of-order call completions preserve reconcileUsageLog accumulation orde
     assert.deepEqual(warmState.spend, coldState.spend);
     assert.deepEqual(warmState.providers, coldState.providers);
 });
+
+test('cost projection attaches only when >= 2 completed and > 0 remaining steps, and surfaces budget warnings', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    write(path.join(dir, 'metrics-session.json'), {
+        phases: [
+            { agent: 'codex', estimated_tokens: 500, estimated_cost_usd: 1.2 },
+            { agent: 'gemini', estimated_tokens: 500, estimated_cost_usd: 1.2 },
+        ],
+        totals: { estimated_cost_usd: 2.4, agent_calls: 2, estimated_tokens: 1000 },
+    });
+
+    // Fewer than 2 completed steps -> no projection
+    write(path.join(dir, 'session.json'), {
+        current_phase: 'grasp',
+        status: 'in_progress',
+        host_session_id: 's1',
+        completed_steps: 1,
+        remaining_steps: 3,
+    });
+    const underMin = collect(dir, home, { sessionId: 's1' });
+    assertValid(underMin);
+    assert.equal(underMin.spend.projection, undefined);
+    assert.ok(!formatSummary(underMin).includes('Est. remaining:'));
+
+    // Zero remaining steps -> no projection
+    write(path.join(dir, 'session.json'), {
+        current_phase: 'ink',
+        status: 'in_progress',
+        host_session_id: 's1',
+        completed_steps: 4,
+        remaining_steps: 0,
+    });
+    const noRemaining = collect(dir, home, { sessionId: 's1' });
+    assertValid(noRemaining);
+    assert.equal(noRemaining.spend.projection, undefined);
+
+    // 2 completed, 3 remaining, $2.40 spent -> avg $1.20, est remaining $3.60, total $6.00 (under $10 ceiling)
+    write(path.join(dir, 'session.json'), {
+        current_phase: 'tangle',
+        status: 'in_progress',
+        host_session_id: 's1',
+        completed_steps: 2,
+        remaining_steps: 3,
+    });
+    const underBudget = collect(dir, home, { sessionId: 's1', env: { OCTOPUS_BUDGET_CEILING: '10.00' } });
+    assertValid(underBudget);
+    assert.deepEqual(underBudget.spend.projection, {
+        completed_steps: 2,
+        remaining_steps: 3,
+        avg_cost_per_step: 1.2,
+        projected_remaining: 3.6,
+        projected_total: 6,
+        budget_ceiling: 10,
+        budget_warning: false,
+        budget_overage: 0,
+    });
+    assert.ok(formatSummary(underBudget).includes('Est. remaining: $3.60'));
+    assert.ok(!formatSummary(underBudget).includes('> $10.00 budget'));
+
+    // Over $5.00 budget ceiling -> budget_warning true, overage $1.00
+    const overBudget = collect(dir, home, { sessionId: 's1', env: { OCTOPUS_BUDGET_CEILING: '5.00' } });
+    assertValid(overBudget);
+    assert.equal(overBudget.spend.projection.budget_warning, true);
+    assert.equal(overBudget.spend.projection.budget_overage, 1);
+    assert.ok(formatSummary(overBudget).includes('Est. remaining: $3.60'));
+    assert.ok(formatSummary(overBudget).includes('Est. $6.00 > $5.00 budget'));
+});

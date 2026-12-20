@@ -84,6 +84,10 @@ after compaction, reload the current phase resource before resuming execution.
    present complete findings, then persist completion if enabled. Do not report
    completion when dispatch, evidence, or presentation is missing.
 
+Align final research reports with `commands/research.md`'s 5-section template
+(`Executive Summary` -> `Themes` -> `Key Takeaways` -> `Sources` -> `Methodology`)
+and enforce the `[Source N]` or `[Inference]` attribution rule on every factual claim.
+
 Load `skills/flow-discover/references/guidance.md` when selecting context-specific
 presentation, handling errors, checking quality, or consulting examples. It
 supplements the ordered execution phases; it never replaces their dispatch steps.

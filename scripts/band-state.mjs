@@ -1397,6 +1397,76 @@ export function readConsensus(dirs, options = {}) {
 }
 
 /**
+ * Compute remaining cost projection from cached session step counts and spend.
+ * Requires completed_steps >= 2 and remaining_steps > 0; returns null otherwise.
+ * @param {string[]} dirs
+ * @param {number} spent
+ * @param {number | null} budget
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {{
+ *   completed_steps: number,
+ *   remaining_steps: number,
+ *   avg_cost_per_step: number,
+ *   projected_remaining: number,
+ *   projected_total: number,
+ *   budget_ceiling: number | null,
+ *   budget_warning: boolean,
+ *   budget_overage: number,
+ * } | null}
+ */
+export function computeCostProjection(dirs, spent, budget, env) {
+    const session = parseObject(firstCached(dirs, 'session.json'));
+    if (!session) return null;
+    const rawCompleted = session.completed_steps ?? session.completed_phases;
+    if (typeof rawCompleted !== 'number' || !Number.isSafeInteger(rawCompleted) || rawCompleted < 2) {
+        return null;
+    }
+    let remaining = 0;
+    if (typeof session.remaining_steps === 'number' && Number.isSafeInteger(session.remaining_steps) && session.remaining_steps >= 0) {
+        remaining = session.remaining_steps;
+    } else if (typeof session.total_steps === 'number' && Number.isSafeInteger(session.total_steps) && session.total_steps >= 0) {
+        remaining = Math.max(0, session.total_steps - rawCompleted);
+    } else if (typeof session.total_phases === 'number' && Number.isSafeInteger(session.total_phases) && session.total_phases >= 0) {
+        remaining = Math.max(0, session.total_phases - rawCompleted);
+    }
+    if (remaining <= 0) return null;
+
+    const safeSpent = typeof spent === 'number' && Number.isFinite(spent) && spent >= 0 ? spent : 0;
+    const avg = safeSpent / rawCompleted;
+    const projectedRemaining = avg * remaining;
+    const projectedTotal = safeSpent + projectedRemaining;
+
+    /** @type {number | null} */
+    let ceiling = null;
+    const rawEnvCeiling = stripTrailingNewlines(env.OCTOPUS_BUDGET_CEILING || env.OCTO_BUDGET_CEILING || '');
+    if (rawEnvCeiling !== '') {
+        const normalized = rawEnvCeiling.startsWith('.') ? `0${rawEnvCeiling}` : rawEnvCeiling;
+        if (/^[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?$/.test(normalized)) {
+            const parsed = Number(normalized);
+            if (Number.isFinite(parsed) && parsed > 0) ceiling = parsed;
+        }
+    } else if (budget !== null && Number.isFinite(budget) && budget > 0) {
+        ceiling = budget;
+    }
+
+    const budgetWarning = ceiling !== null
+        && Number.isFinite(projectedTotal)
+        && Number(projectedTotal.toFixed(6)) > Number(ceiling.toFixed(6));
+    const budgetOverage = budgetWarning && ceiling !== null ? money(projectedTotal - ceiling) : 0;
+
+    return {
+        completed_steps: rawCompleted,
+        remaining_steps: remaining,
+        avg_cost_per_step: money(avg),
+        projected_remaining: money(projectedRemaining),
+        projected_total: money(projectedTotal),
+        budget_ceiling: ceiling !== null ? money(ceiling) : null,
+        budget_warning: budgetWarning,
+        budget_overage: budgetOverage,
+    };
+}
+
+/**
  * Collect band state from local caches only.
  * @param {CollectOptions} [options]
  */
@@ -1418,6 +1488,7 @@ export function collectBandState(options = {}) {
     const usageLog = candidates.find(c => c.records);
     const rawCost = chosen?.totals.cost ?? 0;
     const budget = resolveBudget(env, home, options.stateDir);
+    const projection = computeCostProjection(dirs, rawCost, budget, env);
     // fromEntries defines own properties, so ids like __proto__ never touch a prototype.
     const byProvider = Object.fromEntries([...(chosen?.totals.byProvider ?? [])]
         .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
@@ -1445,6 +1516,7 @@ export function collectBandState(options = {}) {
             by_provider: byProvider,
             source: chosen?.source ?? null,
             ledger_coverage: ledgerCoverage,
+            ...(projection ? { projection } : {}),
         },
         providers: readProviders(dirs, env, now, usageLog?.records ?? []),
         actions: ACTIONS.map(action => ({ ...action })),
@@ -1522,6 +1594,14 @@ export function formatSummary(state) {
     const providers = state.providers.length
         ? state.providers.map(p => `${p.id}:${p.status}`).join(' ')
         : 'none cached';
+    let projectionPart = '';
+    if (state.spend.projection) {
+        const proj = state.spend.projection;
+        projectionPart = ` | Est. remaining: $${proj.projected_remaining.toFixed(2)}`;
+        if (proj.budget_warning && proj.budget_ceiling !== null) {
+            projectionPart += ` | ⚠️ Est. $${proj.projected_total.toFixed(2)} > $${proj.budget_ceiling.toFixed(2)} budget`;
+        }
+    }
     let consensusPart = '';
     if (state.consensus) {
         const level = state.consensus.level;
@@ -1532,7 +1612,7 @@ export function formatSummary(state) {
         else if (pct) consensusPart = ` | consensus ${pct}`;
     }
     // Cache text such as a phase name must not break the one-line contract.
-    return `octopus: ${workflow} | spend ${spend} | providers ${providers}${consensusPart}`
+    return `octopus: ${workflow} | spend ${spend}${projectionPart} | providers ${providers}${consensusPart}`
         .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ');
 }
 

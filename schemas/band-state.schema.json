@@ -106,6 +106,53 @@
         },
         "ledger_coverage": {
           "enum": ["complete", "absent", "unavailable"]
+        },
+        "projection": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "completed_steps",
+            "remaining_steps",
+            "avg_cost_per_step",
+            "projected_remaining",
+            "projected_total",
+            "budget_ceiling",
+            "budget_warning",
+            "budget_overage"
+          ],
+          "properties": {
+            "completed_steps": {
+              "type": "integer",
+              "minimum": 2
+            },
+            "remaining_steps": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "avg_cost_per_step": {
+              "type": "number",
+              "minimum": 0
+            },
+            "projected_remaining": {
+              "type": "number",
+              "minimum": 0
+            },
+            "projected_total": {
+              "type": "number",
+              "minimum": 0
+            },
+            "budget_ceiling": {
+              "type": ["number", "null"],
+              "minimum": 0
+            },
+            "budget_warning": {
+              "type": "boolean"
+            },
+            "budget_overage": {
+              "type": "number",
+              "minimum": 0
+            }
+          }
         }
       }
     },

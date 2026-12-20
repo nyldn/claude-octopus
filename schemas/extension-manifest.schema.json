@@ -1,0 +1,159 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Octopus Extension Manifest v1.0",
+  "description": "Manifest schema (octopus-extension.json) for third-party Octopus extensions registering custom review perspectives and provider adapters.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "id",
+    "name",
+    "version",
+    "description"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "description": "Manifest schema version. Must be \"1.0\"."
+    },
+    "id": {
+      "$ref": "#/$defs/kebabId",
+      "description": "Unique kebab-case extension identifier."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100,
+      "description": "Human-readable extension name."
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$",
+      "description": "Semantic version (SemVer 2.0.0) of the extension."
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300,
+      "description": "Concise description of the extension's purpose."
+    },
+    "perspectives": {
+      "type": "array",
+      "description": "Optional list of custom review perspectives contributed by this extension.",
+      "items": {
+        "$ref": "#/$defs/perspective"
+      }
+    },
+    "providers": {
+      "type": "array",
+      "description": "Optional list of custom provider adapters contributed by this extension.",
+      "items": {
+        "$ref": "#/$defs/provider"
+      }
+    }
+  },
+  "$defs": {
+    "kebabId": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{1,62}$"
+    },
+    "perspective": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "focus",
+        "role"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/kebabId",
+          "description": "Unique kebab-case perspective identifier."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Display name of the review perspective."
+        },
+        "focus": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300,
+          "description": "Primary review focus and domain criteria."
+        },
+        "role": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Reviewer persona or role title."
+        },
+        "prompt_file": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^/\\\\\u0000-\u001f][^\\\\\u0000-\u001f]*$",
+          "not": {
+            "pattern": "(^|/)\\.\\.($|/)"
+          },
+          "description": "Optional path to a prompt file relative to the extension root (no absolute paths, no .. traversal)."
+        },
+        "provider_hint": {
+          "type": "string",
+          "enum": [
+            "claude",
+            "codex",
+            "gemini",
+            "perplexity",
+            "any"
+          ],
+          "description": "Optional preferred provider for executing this perspective."
+        }
+      }
+    },
+    "provider": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "capabilities",
+        "command_hint"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/kebabId",
+          "description": "Unique kebab-case provider adapter identifier."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Human-readable provider adapter name."
+        },
+        "capabilities": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": [
+              "review",
+              "research",
+              "implement",
+              "debate"
+            ]
+          },
+          "description": "Workflow capabilities supported by this provider adapter."
+        },
+        "command_hint": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Invocation hint for the provider command or adapter entry point."
+        }
+      }
+    }
+  }
+}

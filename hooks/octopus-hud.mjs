@@ -835,25 +835,34 @@ function qualityGate(session) {
   return "";
 }
 
-// v9.19.0: Cost projection from session metrics
+// Cost projection from completed workflow steps/phases (requires >= 2 completed & > 0 remaining)
 function costProjection(session, inputCost) {
   try {
-    const completed = session?.completed_phases || 0;
-    const total = session?.total_phases || 4;
-    const remaining = total - completed;
-    const spent = inputCost?.total_cost_usd ?? 0;
-    if (spent <= 0 || completed < 2) {
-      // Need 2+ data points to project
-      if (spent > 0) return `${C.green}$${spent.toFixed(2)}${C.reset}`;
-      return "";
+    const rawCompleted = session?.completed_steps ?? session?.completed_phases ?? 0;
+    const completed = Number.isInteger(rawCompleted) && rawCompleted >= 0 ? rawCompleted : 0;
+    const rawTotal = session?.total_steps ?? session?.total_phases ?? 4;
+    const total = Number.isInteger(rawTotal) && rawTotal >= 0 ? rawTotal : 4;
+    const rawRemaining = session?.remaining_steps;
+    const remaining = (Number.isInteger(rawRemaining) && rawRemaining >= 0)
+      ? rawRemaining
+      : Math.max(0, total - completed);
+    const rawSpent = inputCost?.total_cost_usd ?? session?.spent_usd ?? session?.total_cost_usd ?? 0;
+    const spent = typeof rawSpent === "number" && Number.isFinite(rawSpent) && rawSpent >= 0 ? rawSpent : 0;
+
+    if (spent <= 0) return "";
+    if (completed < 2 || remaining <= 0) {
+      // Need 2+ completed steps and remaining work to project
+      return `${C.green}Spent: $${spent.toFixed(2)}${C.reset}`;
     }
     const avg = spent / completed;
-    const projected = spent + avg * remaining;
+    const estRemaining = avg * remaining;
+    const projected = spent + estRemaining;
     const costColor = projected >= 5 ? C.red : projected >= 1 ? C.yellow : C.green;
-    let seg = `${costColor}$${spent.toFixed(2)}\u2192~$${projected.toFixed(2)}${C.reset}`;
-    const ceiling = process.env.OCTO_BUDGET_CEILING;
-    if (ceiling && projected > parseFloat(ceiling)) {
-      seg += ` ${C.red}\u26A0${C.reset}`;
+    let seg = `${costColor}Spent: $${spent.toFixed(2)} | Est. remaining: $${estRemaining.toFixed(2)}${C.reset}`;
+    const rawCeiling = process.env.OCTOPUS_BUDGET_CEILING || process.env.OCTO_BUDGET_CEILING || "";
+    const ceiling = rawCeiling !== "" ? Number(rawCeiling) : NaN;
+    if (Number.isFinite(ceiling) && ceiling > 0 && Number(projected.toFixed(6)) > Number(ceiling.toFixed(6))) {
+      seg += ` | ${C.red}\u26A0\uFE0F Est. $${projected.toFixed(2)} > $${ceiling.toFixed(2)} budget${C.reset}`;
     }
     return seg;
   } catch {

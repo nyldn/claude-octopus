@@ -412,73 +412,58 @@ If the strategy-rotation hook fires, immediately change approach. Do not retry t
 
 ## Self-Regulation (MANDATORY)
 
-Every iterative loop MUST track a **Self-Regulation Score** that accumulates danger signals. This prevents runaway loops where the agent keeps "fixing" things without real progress.
+Every iterative loop MUST track a **Self-Regulation Score** and sliding-window state via `scripts/lib/loop-regulation.sh` (`octo_loop_reg_init`, `octo_loop_reg_record`, `octo_loop_reg_score`, `octo_loop_reg_evaluate`). This prevents runaway loops where the agent keeps "fixing" things without real progress.
 
 ### Sliding-Window Stuck Detection
 
-Maintain a mental window of the **last 10 iterations** (or fewer if less than 10 have run). After each iteration, check for repeated patterns:
+Maintain a sliding window of the **last 10 iterations** (configurable via `WINDOW_SIZE` in `~/.claude-octopus/loop-config.conf`). After each iteration, record modified files, error signature, and metric value with `octo_loop_reg_record` to check for:
 
-**Single-state repetition:** Did the same outcome/error occur 3+ times consecutively?
-- Same test failure, same error message, same files modified → **STUCK**
+- **Single-state repetition:** Same normalized state fingerprint occurring 2+ times consecutively or 3+ times in the window → **STUCK**
+- **Multi-step cycle detection:** Oscillation cycles such as `A→B→A→B` (period-2) or `A→B→C→A→B→C` (period-3) at the tail of the window → **CYCLE DETECTED**
 
-**Multi-step cycle detection:** Is there an A→B→A→B oscillation?
-- Iteration N touches file X, N+1 touches file Y, N+2 touches file X again, N+3 touches Y again → **CYCLE DETECTED**
-- Compare the *files modified* and *error messages* across iterations, not just success/failure
-
-**On first detection:** Announce the pattern to the user. Attempt ONE diagnostic retry with explicit acknowledgment: "This pattern has repeated — here's what I'll do differently: [specific change]."
-
-**On second detection:** **HALT immediately.** Display the detected cycle and ask the user whether to continue with a completely different approach or stop.
+**2-strike decision engine (`octo_loop_reg_evaluate`):**
+- **On first detection (Strike 1 -> `diagnostic_retry`):** Announce the detected pattern and WTF score breakdown. Attempt ONE diagnostic retry with an explicit change of strategy.
+- **On second detection (Strike 2 -> `halt`):** **HALT immediately** with a structured diagnostic report (iteration, hard cap, strikes, score breakdown, detected pattern, recent window summary) and ask the user whether to switch approaches or stop.
 
 ### WTF-Likelihood Score
 
-Track a cumulative score starting at 0%. Each event adds to the score.
+Compute the cumulative WTF score via `octo_loop_reg_score` using defaults (or overrides from `~/.claude-octopus/loop-config.conf`, copied from `config/loop-config.conf.example`):
 
-**Default weights** (override via `~/.claude-octopus/loop-config.conf`):
+| Event | Config Key | Default Impact |
+|-------|------------|----------------|
+| Revert (git revert, undo, roll back) | `WEIGHT_REVERT` | **+15%** |
+| Touching files unrelated to the stated goal | `WEIGHT_UNRELATED_FILE` | **+20%** |
+| Fix touching >3 files (`WIDE_FIX_FILE_THRESHOLD=3`) | `WEIGHT_WIDE_FIX` | **+5%** |
+| After fix 15 (`FIX_CAP_THRESHOLD=15`) | `WEIGHT_OVER_FIX_CAP` | **+1% per additional fix** |
+| All remaining issues are Low severity | `WEIGHT_ALL_LOW_SEVERITY` | **+10%** |
 
-| Event | Score Impact |
-|-------|-------------|
-| Revert (git revert, undo, roll back) | **+15%** |
-| Touching files unrelated to the stated goal | **+20%** |
-| A fix that requires changing >3 files | **+5%** |
-| After the 15th fix attempt | **+1% per additional fix** |
-| All remaining issues are Low severity | **+10%** |
+**If WTF score exceeds 20% (`WTF_THRESHOLD=20`):** Trigger the 2-strike decision engine (Strike 1: `diagnostic_retry`; Strike 2: **STOP/HALT** immediately with score breakdown, work completed, and next-step options).
 
-**If WTF score exceeds 20%:** **STOP immediately.** Show:
-1. The current WTF score and what contributed to it
-2. Work completed so far
-3. Ask the user: "Continue with a different approach, or stop here?"
-
-**Hard cap:** 50 iterations regardless of score or progress. No exceptions.
+**Hard cap (`HARD_CAP=50`):** 50 iterations regardless of score or progress — halts immediately (`reason=hard_cap`).
 
 ### Configurable Weights
 
-At loop start, check for `~/.claude-octopus/loop-config.conf`. If it exists, read the key=value pairs and use them instead of defaults. Format:
+`scripts/lib/loop-regulation.sh` safely parses numeric `key=value` pairs from `~/.claude-octopus/loop-config.conf` (never sourcing or executing the file) and falls back to defaults if the file does not exist. Copy `config/loop-config.conf.example` to customize:
 
 ```conf
-# Loop Self-Regulation Configuration
 WINDOW_SIZE=10
-REVERT_PENALTY=15
-UNRELATED_FILES_PENALTY=20
-LARGE_FIX_PENALTY=5
-AFTER_FIX_15_PENALTY=1
-ALL_LOW_SEVERITY_PENALTY=10
-WTF_THRESHOLD=20
 HARD_CAP=50
-STUCK_THRESHOLD=3
+WTF_THRESHOLD=20
+WEIGHT_REVERT=15
+WEIGHT_UNRELATED_FILE=20
+WEIGHT_WIDE_FIX=5
+WIDE_FIX_FILE_THRESHOLD=3
+WEIGHT_OVER_FIX_CAP=1
+FIX_CAP_THRESHOLD=15
+WEIGHT_ALL_LOW_SEVERITY=10
 ```
-
-If the file does not exist, use the defaults shown above. Users can create this file to tune sensitivity for their workflow.
 
 ### How to Track
 
-You do NOT need external tools for this. Track mentally during the loop:
-- After each iteration, mentally note: files touched, outcome, whether a revert happened
-- Compare against the sliding window of recent iterations
-- Accumulate the WTF score
-- Report both the iteration count AND the self-regulation score in each iteration summary:
+After each iteration, record state with `octo_loop_reg_record` and evaluate with `octo_loop_reg_evaluate` (pass `--json` for machine-readable output). Report both the iteration count AND the visible self-regulation score and reasoning in each iteration summary:
 
 ```
-Iteration 5/20 | Self-regulation: 10% (1 revert, 0 unrelated files)
+Iteration 5/20 | Self-regulation: 15% (reverts:+15) | decision=continue
 ```
 
 ### Interaction with Strategy Rotation

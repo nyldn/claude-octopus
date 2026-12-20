@@ -103,36 +103,50 @@ A dedicated research workflow aligned with the **Discover** phase of the Double 
 - Trade-off evaluation
 - Best practice identification
 
-## Report Format (MANDATORY)
+## Research Report Template & Report Format (MANDATORY)
 
-All research output MUST follow this structured template:
+All `/octo:research` output MUST follow this canonical 5-section structure in exact order:
 
-### 1. Executive Summary
-2-3 sentences summarizing the key finding. What does the reader need to know?
+```markdown
+## Executive Summary
+<Concise 2-4 sentence synthesis of headline findings, direct answer to the research prompt, and overall confidence level (High / Medium / Low) with rationale.>
 
-### 2. Key Themes
-Group findings into 3-5 themes. Each theme gets a heading, a summary paragraph, and supporting evidence.
+## Themes
+### Theme 1: <Theme Title>
+<Summary of grouped findings across Key Themes, noting cross-provider consensus and explicit dissent markers where providers disagree. Cite every factual claim with `[Source N]` or `[Inference]`.>
 
-### 3. Key Takeaways
-Numbered list of actionable insights. Each takeaway should be specific enough to act on.
+### Theme 2: <Theme Title>
+<Additional themed findings with supporting evidence, `[Consensus]` / `[Dissent: <provider>]` markers, and numbered citations.>
 
-### 4. Sources & Attribution
-Every factual claim MUST cite its source. Claims without sources should be explicitly marked as **inference** or **opinion**. Format:
-- `[Source: <name/URL>]` for verified facts
-- `[Inference]` for conclusions drawn from evidence
-- `[Opinion: <provider>]` for provider-specific perspectives
+## Key Takeaways
+1. **<Prioritized actionable conclusion>** — tied directly to Theme 1 (`[Source 1]`, `[Inference]`).
+2. **<Prioritized actionable conclusion>** — tied directly to Theme 2 (`[Source 2]`).
 
-### 5. Methodology
-Brief note on what was researched, which providers contributed, and any gaps or limitations:
-- Providers used and their roles
-- Search queries or exploration paths taken
-- Areas not covered or needing deeper investigation
-- Cross-references checked and gaps acknowledged
+## Sources
+1. `<URL or repository file path>` — <Publication/access context, title or section, and provider attribution (e.g., Codex, Antigravity, Claude, Perplexity)>
+2. `<URL or repository file path>` — <Publication/access context and provider attribution>
 
-### Quality Rules
-- **No unsourced claims** — every assertion needs either a source or an explicit [Inference] tag
-- **Acknowledge gaps** — if a topic wasn't fully explored, say so
-- **Cross-reference** — when providers disagree, note the disagreement and which evidence is stronger
+## Methodology
+- **Providers queried:** <Exact providers and roles used, plus breadth/intensity tier>
+- **Search & synthesis approach:** <Queries, exploration paths, and cross-verification steps>
+- **Scope bounds:** <What was in-scope vs explicitly out-of-scope>
+- **Known blind spots & limitations:** <Gaps, failed/unavailable provider seats, or areas needing deeper investigation>
+```
+
+### Section Requirements
+
+1. **`## Executive Summary`** — Concise synthesis of headline findings directly answering the research prompt, paired with an explicit confidence level (`High`, `Medium`, or `Low`) grounded in evidence quality.
+2. **`## Themes`** — Group **Key Themes** (typically 3-5 themed clusters) with supporting evidence, cross-provider consensus markers, and preserved dissent markers when providers disagree.
+3. **`## Key Takeaways`** — Actionable, prioritized conclusions tied directly to the themes above so readers can act without re-deriving decisions.
+4. **`## Sources`** — Numbered **Sources & Attribution** list recording each source's URL or local path, publication/access context, and provider attribution (`[Source 1]`, `[Source 2]`, ...).
+5. **`## Methodology`** — Providers queried, search and synthesis approach, explicit scope bounds, and known blind spots, gaps, or limitations.
+
+### Citation & Attribution Quality Rule (MANDATORY)
+
+- **Source-or-Inference Gate:** Every factual claim MUST either cite a numbered source from `## Sources` (e.g., `[Source 1]`) OR be explicitly tagged `[Inference]` when reasoned rather than directly observed.
+- **Fail-Closed Quality Gate:** Unsupported or unsourced claims without a numbered source citation (`[Source N]`) or an explicit `[Inference]` tag fail the research quality gate and MUST be verified or re-tagged before delivery.
+- **Cross-Provider Dissent:** When providers disagree, surface both positions explicitly, mark the dissent, and state which evidence is stronger rather than smoothing over the conflict.
+- **Honest Scope & Gaps:** Explicitly report known blind spots, limitations, and unverified areas in `## Methodology`.
 
 ## Natural Language Examples
 

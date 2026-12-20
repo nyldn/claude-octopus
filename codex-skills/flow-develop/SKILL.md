@@ -338,6 +338,10 @@ Read the synthesis file and present:
 
 **Agent Teams continuation (CC v2.1.77+):** When `orchestrate.sh` emits `AGENT_TEAMS_RESUME:${agent_id}:${task_id}:${role}:${phase}`, resume the existing agent with `SendMessage({to: "${agent_id}", message: "<iteration prompt>"})` (never `Agent(resume: ...)`), falling back to a new agent if GC'd, and record the agent via `bridge_store_agent_id(task_id, agent_id)`.
 
+## Loop Self-Regulation
+
+When implementation enters iterative fix/retry rounds, source `scripts/lib/loop-regulation.sh` (configured via `~/.claude-octopus/loop-config.conf`, template in `config/loop-config.conf.example`) to track sliding-window oscillation cycles (`A->B->A->B`, `A->B->C->A->B->C`) and WTF-likelihood scores (+15% revert, +20% unrelated file, >20% threshold). Strike 1 triggers `diagnostic_retry` with score and pattern context; Strike 2 or hard cap (50 iterations) halts with a structured report.
+
 ## Reference & Templates
 
 See [`references/reference.md`](references/reference.md) for context-aware banners, How It Works, Implementation Plan Format template, worked examples, workflow integration, pre-implementation checklist, and cost awareness.

@@ -217,6 +217,7 @@ Node 20+ runtime commands (`octopus doctor`, `octopus map`, `octopus install`, `
 
 - **[OctoBench Benchmarks](docs/BENCHMARKS.md)** — Multi-model consensus benchmark scores & methodology
 - **[GitHub PR Consensus Gate](docs/PR-GATE.md)** — Turnkey multi-model CI review workflow
+- **[Cloud Environment Setup](docs/CLOUD-SETUP.md)** — Multi-LLM setup script (`scripts/cloud-setup.sh`) for Claude Code cloud sessions
 - **[Documentation Guide](docs/README.md)** · **[Command Reference](docs/COMMAND-REFERENCE.md)** · **[What's New](docs/WHATS-NEW.md)**
 - **[Architecture](docs/ARCHITECTURE.md)** · **[Agents & Personas](docs/AGENTS.md)** (All 31 personas) · **[Providers](docs/PROVIDERS.md)**
 - **[Marketplace Submissions](docs/MARKETPLACE-SUBMISSIONS.md)** — Agent Plugins v1.0.0, Cursor, `claude-plugins-official`, `openai/plugins`, `skills.sh`
