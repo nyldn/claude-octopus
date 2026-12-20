@@ -2655,12 +2655,23 @@ _cr62_poll_out="$(
     eval "$(sed -n '/^spawn_agent_capture_pid() {/,/^}/p' "${PROJECT_ROOT}/scripts/lib/spawn.sh")"
     log() { :; }
     export CR62_POLL_FLAG="${TEST_TMP_DIR}/cr62-poll-expired"
-    rm -f "$CR62_POLL_FLAG"
+    export CR62_POLL_SLEEP="${TEST_TMP_DIR}/cr62-poll-sleeping"
+    rm -f "$CR62_POLL_FLAG" "$CR62_POLL_SLEEP"
     date() {
         if [[ -e "$CR62_POLL_FLAG" ]]; then printf "200\n"; else printf "199\n"; fi
     }
+    sleep() {
+        : > "$CR62_POLL_SLEEP"
+        for _w in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
+            [[ -e "$CR62_POLL_FLAG" ]] && return 0
+            command sleep 0.05
+        done
+    }
     spawn_agent() {
-        sleep 0.05
+        for _w in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
+            [[ -e "$CR62_POLL_SLEEP" ]] && break
+            command sleep 0.02
+        done
         [[ -n "${OCTOPUS_SPAWN_IDENTITY_FILE:-}" ]] && printf 'id-818181\n' > "$OCTOPUS_SPAWN_IDENTITY_FILE"
         printf '818181\n'
         : > "$CR62_POLL_FLAG"

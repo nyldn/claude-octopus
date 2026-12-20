@@ -2604,7 +2604,7 @@ spawn_agent_capture_pid() {
         return 1
     fi
     if [[ "${OCTOPUS_SPAWN_PID_HANDOFF_FD:-}" == "9" ]]; then
-        printf 'capture-file:%s\nidentity-file:%s\n' "$pid_file" "$id_file" >&9
+        printf 'capture-file:%s\nidentity-file:%s\nstderr-file:%s\n' "$pid_file" "$id_file" "$err_file" >&9
     fi
 
     # Initialize session-stable earned-skills nonce in the parent shell BEFORE
