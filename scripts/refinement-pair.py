@@ -152,13 +152,12 @@ def main():
         seats = [dict(provider=claude, effort=ce), dict(provider=codex, effort=xe)]
         run_state = control.admit(run, pair, frozen, deadline, budget, seats, correction)
         ledger = run / "calls.jsonl"
-        entries = [json.loads(line) for line in ledger.read_text().splitlines()] if ledger.exists() else []
+        entries = control.calls(run, run_state)
         if any(e["pair_id"] == pair for e in entries):
             raise ValueError("pair already reserved; inspect saved results, never redispatch")
-        seats = [dict(provider=claude, effort=ce), dict(provider=codex, effort=xe)]
         if any(e.get("seats", seats) != seats for e in entries):
             raise ValueError("resume cannot change panel, models, or efforts")
-        if any(e["deadline"] != deadline or e["max_calls"] != budget for e in entries):
+        if any(e["deadline"] > deadline or e["max_calls"] > budget for e in entries):
             raise ValueError("resume cannot reset run budget or deadline")
         # Pairs refused before launch scored nothing; skip them for versioning.
         refused_pairs = set(run_state["pending"].get("refused_pairs", []))

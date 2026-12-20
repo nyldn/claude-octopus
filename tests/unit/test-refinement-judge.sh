@@ -394,6 +394,84 @@ class RefinementScoreTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 2)
         self.assertIn("duplicate JSON key", json.loads(proc.stdout)["error"])
 
+    def test_custom_max_disagreement_controls_target_and_validates_bounds(self):
+        self.rubric["target"] = 80
+        def diverge(a):
+            for criterion in a["judges"][0]["criteria"]:
+                criterion["score"] = 4
+            for criterion in a["judges"][1]["criteria"]:
+                criterion["score"] = 3.5
+        rc, default_result = self.run_score(diverge)
+        self.assertEqual(rc, 0)
+        self.assertEqual(default_result["max_disagreement"], 10.0)
+        self.assertEqual(default_result["disagreement"], 12.5)
+        self.assertFalse(default_result["target_met"])
+
+        self.rubric["max_disagreement"] = 15
+        rc, relaxed = self.run_score(diverge)
+        self.assertEqual(rc, 0)
+        self.assertEqual(relaxed["max_disagreement"], 15.0)
+        self.assertTrue(relaxed["target_met"])
+
+        self.rubric["max_disagreement"] = 0
+        rc, strict_fail = self.run_score(diverge)
+        self.assertEqual(rc, 0)
+        self.assertEqual(strict_fail["max_disagreement"], 0.0)
+        self.assertFalse(strict_fail["target_met"])
+        rc, strict_pass = self.run_score()
+        self.assertEqual(rc, 0)
+        self.assertTrue(strict_pass["target_met"])
+
+        self.rubric["max_disagreement"] = 10
+        def slightly_over(a):
+            for criterion in a["judges"][0]["criteria"]:
+                criterion["score"] = 3.8
+            for criterion in a["judges"][1]["criteria"]:
+                criterion["score"] = 3.399999999
+        rc, over_result = self.run_score(slightly_over)
+        self.assertEqual(rc, 0)
+        self.assertFalse(over_result["target_met"])
+
+        for bad in [-1, 100.1, True, None, "10", float("nan"), float("inf")]:
+            with self.subTest(bad=bad):
+                self.rubric["max_disagreement"] = bad
+                rc, result = self.run_score()
+                self.assertEqual(rc, 2)
+                self.assertFalse(result["valid"])
+                self.assertFalse(result["target_met"])
+
+    def test_criterion_evidence_accepts_nonempty_string_list_and_fails_closed(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("refinement_score", ROOT / "scripts/refinement-score.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.assertEqual(module.evidence_text([" Section 1 ", "Section 2"], "e"), "Section 1 | Section 2")
+
+        rc, result = self.run_score(
+            lambda a: a["judges"][0]["criteria"][0].update(evidence=["Section 1: verified", "Section 2: checked"]))
+        self.assertEqual(rc, 0)
+        self.assertTrue(result["valid"])
+        self.assertTrue(result["target_met"])
+
+        for bad in [[], [""], ["   "], ["ok", " "], [123], [None], [True], [["nested"]], None, 42]:
+            with self.subTest(bad=bad):
+                rc, result = self.run_score(
+                    lambda a, val=bad: a["judges"][0]["criteria"][0].update(evidence=val))
+                self.assertEqual(rc, 2)
+                self.assertFalse(result["valid"])
+                self.assertFalse(result["target_met"])
+
+        # Non-criterion text fields stay strictly single nonempty strings.
+        for mutate in [
+            lambda a: a["guards"][0].update(evidence=["tests.log: exit 0"]),
+            lambda a: a["judges"][0].update(blockers=[["nested blocker"]]),
+        ]:
+            with self.subTest(mutate=mutate):
+                rc, result = self.run_score(mutate)
+                self.assertEqual(rc, 2)
+                self.assertFalse(result["valid"])
+                self.assertFalse(result["target_met"])
+
 
 unittest.main()
 PY

@@ -5,19 +5,21 @@ apply improvements, verify them, and rescore with independent models. The host
 coordinates the rounds using the installed `skill-refine`. This is a prompt
 workflow, not an unattended scheduler or a new `orchestrate.sh refine` command.
 
-The default target is 95/100, with five improvement rounds, 30 minutes, and 14
-external calls. The first limit reached ends the run. Two rounds without
-verified improvement also stop it. Research and retries share the call budget.
+The default target is 95/100, with eight improvement rounds, 60 minutes, 30
+external calls, and three stalled rounds. The first limit reached ends the run
+unless the user explicitly authorizes extending the existing run with
+`refinement-run.py extend`. Research and retries share the call budget.
 `--review-only` scores the artifact and returns recommendations without edits.
 Explicit model choices and project approval requirements remain in force.
 
-Set a budget with `--max-rounds <1..10>`, `--max-minutes <positive integer>`,
-and `--max-calls <positive integer>`. Use `--target <0..100>` to change the
-score target or `--rubric <file>` to supply a rubric. These are instructions to
-the host workflow, not flags for `orchestrate.sh`.
+Set a budget with `--max-rounds <1..50>`, `--max-minutes <positive integer>`,
+`--max-calls <positive integer>`, and `--max-stalls <0..20>` (`0` disables
+stall-halting until time, call, round, or target limits). Use `--target <0..100>`
+to change the score target or `--rubric <file>` to supply a rubric. These are
+instructions to the host workflow, not flags for `orchestrate.sh`.
 
 ```text
-/octo:refine plan.md --max-rounds 3 --max-minutes 15 --max-calls 10
+/octo:refine plan.md --max-rounds 8 --max-minutes 60 --max-calls 30 --max-stalls 3
 /octo:refine draft.md --review-only
 ```
 
@@ -66,9 +68,14 @@ External research needs an equally constrained adapter or must stop with a named
 capability gap. A scratch directory or a prompt instruction alone is insufficient.
 Authentication retries remain disabled and every reserved call counts as an attempt.
 
-The workflow keeps the best verified candidate. It cannot pass with a blocking
+The workflow keeps the best verified candidate. Intermediate rounds are accepted
+when all guards pass, no already-passing criterion drops below its minimum,
+blocker count does not increase, and either the conservative score improves or
+an equal score reduces blockers or criterion failures. Final target attainment
+(`target_met: true`) remains strictly gated: it cannot pass with a blocking
 finding, failed or unverified required check, a criterion below its minimum, or
-a total-score gap above 10 points. CI and approval requirements still apply.
+a total-score gap above `max_disagreement` (optional in `rubric.json`, default
+10 points). CI and approval requirements still apply.
 
 ## Score file contract
 
@@ -84,6 +91,7 @@ Example `rubric.json` with one criterion for brevity:
 {
   "schema_version": 1,
   "target": 95,
+  "max_disagreement": 10,
   "criteria": [{
     "id": "requirements",
     "description": "Every stated requirement has an implementation and acceptance check",
@@ -104,7 +112,10 @@ Example `rubric.json` with one criterion for brevity:
 Use 3 to 8 criteria for ordinary artifacts. Preserve more criteria when a user
 rubric or the existing PRD framework requires them. Weights must be positive and
 total 100. Scores and minimums range from 0 to 4; fractional values are allowed.
-Every criterion needs five nonempty anchors. A 0-to-10 input score maps to
+Every criterion needs five nonempty anchors. Optional `max_disagreement` accepts
+a finite number in `0..100` (default `10`); `refinement-score.py` emits
+`max_disagreement` in its JSON output and requires `disagreement <= max_disagreement`
+for `target_met: true`. A 0-to-10 input score maps to
 `score * 4 / 10`. Each contribution is `weight * score / 4`.
 
 Each judge returns `criteria` and `blockers`. The host adds verified provider,
@@ -144,9 +155,11 @@ these identities from verified dispatch metadata, resolving executor aliases
 through the shared provider registry rather than trusting the judge's labels.
 The validator rejects executor aliases, alternate casing, and unknown provider
 labels; it cannot independently prove the provenance of host-supplied metadata.
-Every judge must include exactly the rubric's criterion IDs and a
-nonempty evidence string per criterion. All required guards must appear once,
-with status `pass`, `fail`, or `unverified` and evidence. Use an empty guard list
+Every judge must include exactly the rubric's criterion IDs and nonempty
+evidence per criterion — either a nonempty string or a nonempty array of
+nonempty strings (joined with `" | "` during validation; empty arrays, blank
+entries, and non-string items fail closed). All required guards must appear once,
+with status `pass`, `fail`, or `unverified` and nonempty string evidence. Use an empty guard list
 only when the artifact has no additional acceptance checks, with that limitation
 recorded in the run report. Blockers are nonempty finding strings.
 
@@ -210,7 +223,8 @@ rubric, fixed panel and absolute limits before external research or judging:
 ```bash
 python3 "$OCTO_ROOT/scripts/refinement-run.py" init "$RUN_DIR" \
   "$ORIGINAL_SNAPSHOT" "$RUBRIC_FILE" --deadline "$DEADLINE" \
-  --max-calls 14 --max-rounds 5 --claude claude-opus:claude-opus-5-5 \
+  --max-calls 30 --max-rounds 8 --max-stalls 3 \
+  --claude claude-opus:claude-opus-5-5 \
   --codex codex:gpt-6.1-sol --claude-effort high --codex-effort high
 python3 "$OCTO_ROOT/scripts/refinement-run.py" begin "$RUN_DIR" baseline
 python3 "$OCTO_ROOT/scripts/refinement-run.py" prepare "$RUN_DIR" \
@@ -222,20 +236,54 @@ python3 "$OCTO_ROOT/scripts/refinement-run.py" record "$RUN_DIR" "$ASSESSMENT_FI
 Each improvement starts with `begin` before editing and ends with `prepare`
 and `record`. Guard results are a JSON array using the score contract. Failed
 or unverified improvement guards close the round without model calls. Rejected,
-unchanged and guard-failed candidates count toward the two-round stall limit.
-The baseline is round zero and does not consume an improvement round. Pending
-rounds must be closed before another begins. Target success, elapsed time,
-round limits, stalls and required provider failures stop further admission.
-A pair that every failing seat refused before launch reopens its prepared round
-instead; see [judge request size](#judge-request-size).
+unchanged and guard-failed candidates count toward the configured stall limit
+(`--max-stalls`, default 3; `0` disables stall-halting until another budget or
+target ends the run). Legacy ledgers without `max_stalls` default to 2
+(`two-round stall`). The baseline is round zero and does not consume an
+improvement round. Pending rounds must be closed before another begins. Target
+success, elapsed time, round limits, stalls and required provider failures stop
+further admission. A pair that every failing seat refused before launch reopens
+its prepared round instead; see [judge request size](#judge-request-size).
 
 `record` verifies both successful pair exits, input hashes, fixed identities and
-prepared guards. It recomputes the score from the assessment. Improvements need
-a higher conservative score, passing guards and criterion minima, no blockers,
-and disagreement of at most 10 points. Valid improvements below the target can
-be retained. The best snapshot stays separate from later rejected attempts.
+prepared guards. It recomputes the score from the assessment and distinguishes
+intermediate progress from final target attainment:
+
+- **Intermediate acceptance**: requires all guards to pass, no already-passing
+  criterion to fall below its minimum, no increase in blocker count, and
+  verified progress — either `score > best.score`, or `score == best.score`
+  with fewer blockers or fewer criterion failures. Genuine intermediate
+  progress can be retained even when baseline criterion failures, blockers, or
+  judge disagreement above `max_disagreement` remain.
+- **Final target attainment (`target_met: true`)**: remains strictly gated on
+  `score >= target`, zero criterion failures, zero blockers, all guards passing,
+  and `disagreement <= max_disagreement` before the deadline.
+
+The best snapshot stays separate from later rejected attempts.
 Rubric corrections retain the existing explicit transition and rescore the
 original first; counters and call limits are preserved.
+
+When the user explicitly authorizes additional time, calls, rounds, or stall
+allowance for an open or soft-stopped run (time, rounds, calls, stalls, or
+manual stop), extend the existing run in place instead of creating a duplicate
+run directory and re-spending baseline calls:
+
+```bash
+python3 "$OCTO_ROOT/scripts/refinement-run.py" extend "$RUN_DIR" \
+  --reason "User authorized 4 more rounds and 20 more minutes" \
+  --deadline "$NEW_DEADLINE" --max-calls 40 --max-rounds 12 --max-stalls 3
+```
+
+`extend` validates a bounded reason (1..2000 chars), requires no pending round,
+forbids extending `"target reached"`, provider-failure stops, or incomplete
+rubric corrections, enforces monotonic non-decreasing `deadline`, `max_calls`,
+and `max_rounds` (up to 50) plus `max_stalls` in `0..20`, and requires remaining
+capacity for at least one round and two scoring calls. It records a
+`budget-extended` event in `iterations.jsonl`, clears soft stops and stall
+count, and never resets `calls.jsonl`, `original.snapshot`, `original_sha256`,
+`started_at`, `seats`, `rounds`, or `best`. Any limit change outside a valid
+`budget-extended` event, or any `calls.jsonl` entry outside the journal's
+authorized limit history, fails closed.
 
 Use `reserve RUN_DIR UNIQUE_ID COUNT` before research or model-assisted edits.
 It protects capacity for two scoring calls. All calls share `calls.jsonl` and

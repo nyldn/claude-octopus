@@ -47,6 +47,11 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def failure_keys(result):
+    """Return sorted unique provider:criterion keys for minimum failures."""
+    return sorted({f"{f['provider']}:{f['id']}" for f in result["criterion_failures"]})
+
+
 @contextmanager
 def locked(run, wait=0.0):
     """Serialize admission and journal changes with the pair dispatch lock."""
@@ -66,30 +71,79 @@ def locked(run, wait=0.0):
         lock.rmdir()
 
 
-def calls(run, state):
-    """Validate recorded spending against the run's frozen deadline and budget."""
+def _journal_records(run):
+    """Validate iteration ledger invariants and return records plus authorized limits."""
+    path = run / "iterations.jsonl"
+    require(path.is_file(), "initialize a managed refinement run before dispatch; legacy evidence stays unchanged")
+    records = [json.loads(line) for line in path.read_text().splitlines()]
+    require(records and records[0].get("event") == "initialized", "unmanaged or malformed iteration ledger")
+    limit_history = []
+    for index, record in enumerate(records):
+        state = record.get("state")
+        require(record.get("sequence") == index and isinstance(state, dict) and state.get("schema_version") == 1,
+                "malformed iteration sequence")
+        for field in ("seats", "original_sha256", "started_at"):
+            require(state.get(field) == records[0]["state"][field], "run limits or original changed")
+        deadline = state.get("deadline")
+        max_calls = state.get("max_calls")
+        max_rounds = state.get("max_rounds")
+        max_stalls = state.get("max_stalls", 2)
+        require(type(deadline) in (int, float) and math.isfinite(deadline) and
+                type(max_calls) is int and max_calls > 0 and
+                type(max_rounds) is int and 1 <= max_rounds <= 50 and
+                type(max_stalls) is int and 0 <= max_stalls <= 20,
+                "run limits or original changed")
+        if index > 0:
+            prev = records[index - 1]["state"]
+            prev_stalls = prev.get("max_stalls", 2)
+            if record.get("event") == "budget-extended":
+                require(prev.get("pending") is None and
+                        prev.get("stop_reason") not in ("target reached", "required provider failure or cancellation") and
+                        not (prev.get("correction") and prev["correction"].get("incomplete")) and
+                        deadline >= prev["deadline"] and
+                        max_calls >= prev["max_calls"] and
+                        max_rounds >= prev["max_rounds"],
+                        "run limits or original changed")
+            else:
+                require(deadline == prev["deadline"] and
+                        max_calls == prev["max_calls"] and
+                        max_rounds == prev["max_rounds"] and
+                        max_stalls == prev_stalls,
+                        "run limits or original changed")
+        pair = (deadline, max_calls)
+        if not limit_history or limit_history[-1] != pair:
+            limit_history.append(pair)
+    return records, limit_history
+
+
+def calls(run, state, authorized_limits=None):
+    """Validate recorded spending against the run's authorized deadline and budget history."""
     path = run / "calls.jsonl"
     entries = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
-    require(all(type(e.get("calls")) is int and e["calls"] > 0 and
-                e.get("deadline") == state["deadline"] and e.get("max_calls") == state["max_calls"]
-                for e in entries), "call ledger differs from the frozen run limits")
+    if authorized_limits is None:
+        if (run / "iterations.jsonl").is_file():
+            _, authorized_limits = _journal_records(run)
+        else:
+            authorized_limits = [(state["deadline"], state["max_calls"])]
+    require(authorized_limits and authorized_limits[-1] == (state["deadline"], state["max_calls"]),
+            "call ledger differs from the frozen run limits")
+    pos = 0
+    for entry in entries:
+        require(type(entry.get("calls")) is int and entry["calls"] > 0,
+                "call ledger differs from the frozen run limits")
+        pair = (entry.get("deadline"), entry.get("max_calls"))
+        while pos < len(authorized_limits) and authorized_limits[pos] != pair:
+            pos += 1
+        require(pos < len(authorized_limits), "call ledger differs from the frozen run limits")
     return entries
 
 
 def load(run):
     """Rebuild managed state from the journal and verify the preserved original."""
-    path = run / "iterations.jsonl"
-    require(path.is_file(), "initialize a managed refinement run before dispatch; legacy evidence stays unchanged")
-    records = [json.loads(line) for line in path.read_text().splitlines()]
-    require(records and records[0].get("event") == "initialized", "unmanaged or malformed iteration ledger")
-    for index, record in enumerate(records):
-        require(record.get("sequence") == index and record.get("state", {}).get("schema_version") == 1,
-                "malformed iteration sequence")
-        for field in ("deadline", "max_calls", "max_rounds", "seats", "original_sha256", "started_at"):
-            require(record["state"][field] == records[0]["state"][field], "run limits or original changed")
+    records, limit_history = _journal_records(run)
     state = records[-1]["state"]
     require(digest(run / "original.snapshot") == state["original_sha256"], "preserved original changed")
-    calls(run, state)
+    calls(run, state, limit_history)
     return state
 
 
@@ -134,8 +188,9 @@ def stop_reason(state):
         return state["stop_reason"]
     if time.time() >= state["deadline"]:
         return "elapsed time limit"
-    if state["stalls"] >= 2:
-        return "two-round stall"
+    max_stalls = state.get("max_stalls", 2)
+    if max_stalls > 0 and state["stalls"] >= max_stalls:
+        return "two-round stall" if max_stalls == 2 else f"{max_stalls}-round stall"
     if state["pending"] is None and state["next_round"] > state["max_rounds"]:
         return "improvement round limit"
     return None
@@ -154,12 +209,14 @@ def snapshot(path, data, resume=False):
     path.chmod(0o400)
 
 
-def initialize(run, original, rubric, deadline, max_calls, max_rounds, seats):
+def initialize(run, original, rubric, deadline, max_calls, max_rounds, seats, max_stalls=3):
     """Freeze a new run's inputs and limits while refusing existing evidence."""
     require(not (run / "iterations.jsonl").exists() and not (run / "calls.jsonl").exists(),
             "existing run evidence cannot be reinitialized or assigned a new budget")
     require(math.isfinite(deadline) and deadline > time.time(), "future finite deadline required")
-    require(max_calls > 0 and 1 <= max_rounds <= 10, "invalid refinement call or round limit")
+    require(type(max_calls) is int and max_calls > 0 and type(max_rounds) is int and 1 <= max_rounds <= 50,
+            "invalid refinement call or round limit")
+    require(type(max_stalls) is int and 0 <= max_stalls <= 20, "invalid refinement stall limit")
     for seat, pattern in zip(seats, (r"claude(?:-opus|-sonnet|-opus-fast)?:[^\s:]+", r"codex(?:-standard|-max|-mini|-general|-spark|-reasoning|-large-context)?:[^\s:]+")):
         require(re.fullmatch(pattern, seat["provider"]) and seat["effort"] in ("low", "medium", "high", "xhigh", "max"),
                 "explicit supported Claude and Codex model pins and efforts required")
@@ -171,10 +228,79 @@ def initialize(run, original, rubric, deadline, max_calls, max_rounds, seats):
     snapshot(run / "original.snapshot", original_bytes)
     snapshot(run / "rubric.snapshot", rb)
     state = dict(schema_version=1, started_at=time.time(), deadline=deadline, max_calls=max_calls,
-                 max_rounds=max_rounds, seats=seats, original_sha256=hashlib.sha256(original_bytes).hexdigest(),
+                 max_rounds=max_rounds, max_stalls=max_stalls, seats=seats,
+                 original_sha256=hashlib.sha256(original_bytes).hexdigest(),
                  rubric_path=str(Path(rubric).resolve()), next_round=0, pending=None,
                  rounds=[], best=None, stalls=0, stop_reason=None, correction=None)
     persist(run, state, "initialized")
+    return state
+
+
+def extend(run, state, reason, deadline=None, max_calls=None, max_rounds=None, max_stalls=None):
+    """Monotonically extend an open or soft-stopped run without resetting evidence."""
+    require(isinstance(reason, str) and bool(reason.strip()) and len(reason) <= 2000,
+            "extension reason is required and must be at most 2000 characters")
+    require(state["pending"] is None, "close the pending round before extending the run")
+    require(state["stop_reason"] != "target reached",
+            "target already reached; cannot extend a completed run")
+    require(state["stop_reason"] != "required provider failure or cancellation",
+            "cannot extend a run stopped by provider failure or cancellation")
+    require(not (state.get("correction") and state["correction"].get("incomplete")),
+            "cannot extend a run after an incomplete rubric correction")
+    cur_deadline = state["deadline"]
+    cur_max_calls = state["max_calls"]
+    cur_max_rounds = state["max_rounds"]
+    cur_max_stalls = state.get("max_stalls", 2)
+    live_stop = stop_reason(state)
+    if deadline is not None:
+        require(type(deadline) in (int, float) and math.isfinite(deadline) and
+                deadline >= cur_deadline and deadline > time.time(),
+                "extended deadline must be finite, in the future, and not earlier than current deadline")
+        new_deadline = float(deadline)
+    else:
+        new_deadline = cur_deadline
+    if max_calls is not None:
+        require(type(max_calls) is int and max_calls >= cur_max_calls,
+                "extended max_calls must be at least the current limit")
+        new_max_calls = max_calls
+    else:
+        new_max_calls = cur_max_calls
+    if max_rounds is not None:
+        require(type(max_rounds) is int and cur_max_rounds <= max_rounds <= 50,
+                "extended max_rounds must be between the current limit and 50")
+        new_max_rounds = max_rounds
+    else:
+        new_max_rounds = cur_max_rounds
+    if max_stalls is not None:
+        require(type(max_stalls) is int and 0 <= max_stalls <= 20,
+                "extended max_stalls must be in 0..20")
+        new_max_stalls = max_stalls
+    else:
+        new_max_stalls = cur_max_stalls
+    changed = (new_deadline != cur_deadline or new_max_calls != cur_max_calls or
+               new_max_rounds != cur_max_rounds or new_max_stalls != cur_max_stalls)
+    require(changed or live_stop is not None,
+            "extension must change a limit or reopen a stopped run")
+    calls_consumed = sum(e["calls"] for e in calls(run, state))
+    require(new_deadline > time.time(), "extended deadline must be in the future")
+    require(state["next_round"] <= new_max_rounds,
+            "extended max_rounds must leave capacity for another round")
+    require(calls_consumed + 2 <= new_max_calls,
+            "extended max_calls must leave capacity for at least two scoring calls")
+    previous = dict(deadline=cur_deadline, max_calls=cur_max_calls,
+                    max_rounds=cur_max_rounds, max_stalls=cur_max_stalls,
+                    stop_reason=live_stop, stalls=state["stalls"])
+    state["deadline"] = new_deadline
+    state["max_calls"] = new_max_calls
+    state["max_rounds"] = new_max_rounds
+    state["max_stalls"] = new_max_stalls
+    state["stop_reason"] = None
+    state["stalls"] = 0
+    state.setdefault("extensions", []).append(dict(
+        at=time.time(), reason=reason.strip(), previous=previous,
+        updated=dict(deadline=new_deadline, max_calls=new_max_calls,
+                     max_rounds=new_max_rounds, max_stalls=new_max_stalls)))
+    persist(run, state, "budget-extended")
     return state
 
 
@@ -196,6 +322,8 @@ def close(run, state, decision, result=None, accepted=False, baseline=False):
     pending = state["pending"]
     row = dict(round=pending["round"], pair_id=pending["pair_id"], decision=decision,
                accepted=accepted, score=result["score"] if result else None,
+               blocker_count=len(result["blockers"]) if result else None,
+               criterion_failures=failure_keys(result) if result else [],
                target_met=bool(result and result["target_met"] and (accepted or baseline) and not state.get("correction") and time.time() < state["deadline"]), judges=result["judges"] if result else [],
                artifact_sha256=pending.get("candidate_hash"), rubric_sha256=pending.get("rubric_hash"),
                score_report=pending.get("score_report"), calls_consumed=sum(e["calls"] for e in calls(run, state)),
@@ -204,6 +332,8 @@ def close(run, state, decision, result=None, accepted=False, baseline=False):
     if baseline or accepted:
         state["best"] = dict(round=pending["round"], score=result["score"], artifact=pending["candidate"],
                              artifact_sha256=pending["candidate_hash"], rubric_sha256=pending["rubric_hash"],
+                             blocker_count=len(result["blockers"]),
+                             criterion_failures=failure_keys(result),
                              target_met=bool(result["target_met"] and time.time() < state["deadline"]))
     if pending.get("purpose") != "correction-best":
         if accepted:
@@ -388,8 +518,19 @@ def record(run, state, assessment):
     pending["score_report"] = str(report)
     best = state["best"]
     baseline = pending["round"] == 0 or bool(manifest.get("rubric_correction"))
-    eligible = not result["criterion_failures"] and not result["blockers"] and not result["failed_guards"] and result["disagreement"] <= 10
-    accepted = not baseline and eligible and best is not None and best["rubric_sha256"] == pending["rubric_hash"] and result["score"] > best["score"] and time.time() < state["deadline"]
+    current_failures = set(failure_keys(result))
+    current_blockers = len(result["blockers"])
+    accepted = False
+    if not baseline and best is not None and best["rubric_sha256"] == pending["rubric_hash"] and time.time() < state["deadline"]:
+        prior_failures = set(best.get("criterion_failures", []))
+        prior_blockers = best.get("blocker_count", 0)
+        no_regression = (not result["failed_guards"] and
+                         not (current_failures - prior_failures) and
+                         current_blockers <= prior_blockers)
+        improved = (result["score"] > best["score"] or
+                    (result["score"] == best["score"] and
+                     (current_blockers < prior_blockers or len(current_failures) < len(prior_failures))))
+        accepted = no_regression and improved
     if state.get("correction") and stop_reason(state):
         apply_stop(state, stop_reason(state))
     elif manifest.get("rubric_correction"):
@@ -410,10 +551,15 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command", required=True)
     init = sub.add_parser("init")
     init.add_argument("run", type=Path); init.add_argument("original", type=Path); init.add_argument("rubric", type=Path)
-    init.add_argument("--deadline", type=float, required=True); init.add_argument("--max-calls", type=int, default=14)
-    init.add_argument("--max-rounds", type=int, default=5)
+    init.add_argument("--deadline", type=float, required=True); init.add_argument("--max-calls", type=int, default=30)
+    init.add_argument("--max-rounds", type=int, default=8)
+    init.add_argument("--max-stalls", type=int, default=3)
     init.add_argument("--claude", required=True); init.add_argument("--codex", required=True)
     init.add_argument("--claude-effort", default="high"); init.add_argument("--codex-effort", default="high")
+    ext = sub.add_parser("extend")
+    ext.add_argument("run", type=Path); ext.add_argument("--reason", required=True)
+    ext.add_argument("--deadline", type=float); ext.add_argument("--max-calls", type=int)
+    ext.add_argument("--max-rounds", type=int); ext.add_argument("--max-stalls", type=int)
     for command in ("begin", "prepare", "record", "status", "reserve", "stop"):
         child = sub.add_parser(command); child.add_argument("run", type=Path)
         if command == "begin": child.add_argument("pair")
@@ -427,12 +573,16 @@ def main(argv=None):
     with locked(run):
         if args.command == "init":
             state = initialize(run, args.original, args.rubric, args.deadline, args.max_calls, args.max_rounds,
-                               [dict(provider=args.claude, effort=args.claude_effort), dict(provider=args.codex, effort=args.codex_effort)])
+                               [dict(provider=args.claude, effort=args.claude_effort), dict(provider=args.codex, effort=args.codex_effort)],
+                               max_stalls=args.max_stalls)
         else:
             state = load(run)
             if args.command == "begin": state = begin(run, state, args.pair)
             elif args.command == "prepare": state = prepare(run, state, args.candidate, args.guards, args.rubric)
             elif args.command == "record": state = record(run, state, args.assessment)
+            elif args.command == "extend":
+                state = extend(run, state, args.reason, deadline=args.deadline, max_calls=args.max_calls,
+                               max_rounds=args.max_rounds, max_stalls=args.max_stalls)
             elif args.command == "status":
                 state = reconcile_refusal(run, state)
                 write_trajectory(run, state)

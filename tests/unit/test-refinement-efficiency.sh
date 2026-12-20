@@ -487,6 +487,7 @@ class RunControlTest(unittest.TestCase):
         self.guards = self.base/'guards.json'; self.guards.write_text(json.dumps([{'id':'tests','status':'pass','evidence':'inert checks passed'}]))
         self.prompt = self.base/'prompt'; self.prompt.write_text('blind fixture request')
         self.deadline = time.time()+90
+        self.budget = 14
         self.cli('init', self.run, self.original, self.rubric, '--deadline',self.deadline,'--max-calls',14,'--max-rounds',5,'--claude','claude:claude-fixed','--codex','codex:codex-fixed')
 
     def cli(self, *args, ok=True):
@@ -502,9 +503,32 @@ class RunControlTest(unittest.TestCase):
         module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
         return module
 
-    def pair(self, name, candidate, correction=None, **env):
+    def pair(self, name, candidate, correction=None, budget=None, **env):
         """Dispatch inert judges with fixed identities and optional correction metadata."""
-        return subprocess.run([sys.executable,str(self.scripts/'refinement-pair.py'),str(self.run),name,str(self.prompt),str(candidate),str(self.rubric),str(self.deadline),'14','claude:claude-fixed','high','codex:codex-fixed','high'] + (['--rubric-correction',correction,'repair an omitted criterion'] if correction else []),env=dict(os.environ,**env),capture_output=True,text=True)
+        return subprocess.run([sys.executable,str(self.scripts/'refinement-pair.py'),str(self.run),name,str(self.prompt),str(candidate),str(self.rubric),str(self.deadline),str(self.budget if budget is None else budget),'claude:claude-fixed','high','codex:codex-fixed','high'] + (['--rubric-correction',correction,'repair an omitted criterion'] if correction else []),env=dict(os.environ,**env),capture_output=True,text=True)
+
+    def score_custom(self, name, judge_specs, artifact=None, budget=None):
+        """Dispatch and record one pair with explicit per-judge criterion scores and blockers."""
+        artifact = artifact or (self.original if name == 'baseline' else self.candidate)
+        self.cli('begin', self.run, name)
+        self.cli('prepare', self.run, artifact, self.guards)
+        result = self.pair(name, artifact, budget=budget)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        manifest = json.loads((self.run/name/'manifest.json').read_text())
+        assessment = {'artifact_sha256': manifest['hashes']['candidate'],
+                      'guards': json.loads(self.guards.read_text()), 'judges': []}
+        for provider, spec in zip(('claude', 'codex'), judge_specs):
+            assessment['judges'].append({
+                'provider': provider, 'model': provider + '-fixed', 'effort': 'high',
+                'rubric_sha256': manifest['hashes']['rubric'],
+                'artifact_sha256': manifest['hashes']['candidate'],
+                'criteria': [{'id': cid, 'score': val, 'evidence': 'inert behavior evidence'}
+                             for cid, val in spec['criteria'].items()],
+                'blockers': spec.get('blockers', []),
+            })
+        path = self.base / (name + '-assessment.json')
+        path.write_text(json.dumps(assessment))
+        return self.cli('record', self.run, path)
 
     def score(self, name, value=3.2, blockers=None, artifact=None, correction=None, late=False, interrupted=False):
         """Exercise ordinary, expired or interrupted recording of one inert pair."""
@@ -531,6 +555,8 @@ class RunControlTest(unittest.TestCase):
         return self.cli('record',self.run,path)
 
     def test_guard_failure_and_rejection_stop_before_third_attempt(self):
+        self.run = self.base/'two-stall-run'; self.run.mkdir()
+        self.cli('init', self.run, self.original, self.rubric, '--deadline',self.deadline,'--max-calls',14,'--max-rounds',5,'--max-stalls',2,'--claude','claude:claude-fixed','--codex','codex:codex-fixed')
         self.score('baseline')
         self.cli('begin',self.run,'round-1')
         self.guards.write_text(json.dumps([{'id':'tests','status':'fail','evidence':'regression reproduced'}]))
@@ -776,7 +802,9 @@ class RunControlTest(unittest.TestCase):
         """Record completed judge results after expiry without reporting target success."""
         self.run = self.base/'short-run'; self.run.mkdir()
         self.deadline = time.time()+2.5
-        self.cli('init',self.run,self.original,self.rubric,'--deadline',self.deadline,'--claude','claude:claude-fixed','--codex','codex:codex-fixed')
+        init_state = self.cli('init',self.run,self.original,self.rubric,'--deadline',self.deadline,'--claude','claude:claude-fixed','--codex','codex:codex-fixed')
+        self.assertEqual((init_state['max_calls'], init_state['max_rounds'], init_state['max_stalls']), (30, 8, 3))
+        self.budget = init_state['max_calls']
         self.cli('begin',self.run,'baseline'); self.cli('prepare',self.run,self.original,self.guards)
         self.assertEqual(self.pair('baseline',self.original).returncode,0)
         manifest = json.loads((self.run/'baseline/manifest.json').read_text())
@@ -907,6 +935,368 @@ class RunControlTest(unittest.TestCase):
         status = self.cli('status',self.run)
         self.assertIsNone(status['stop_reason'])
         self.assertEqual(status['best']['round'],0)
+
+    def test_intermediate_acceptance_from_low_baseline_and_equal_score_deficit_reduction(self):
+        """Accept intermediate progress from a low baseline while keeping target_met strict."""
+        self.run = self.base/'low-baseline'; self.run.mkdir()
+        self.rubric.write_text(json.dumps({
+            'schema_version': 1, 'target': 95,
+            'criteria': [
+                {'id': 'correctness', 'description': 'Works', 'weight': 50, 'minimum': 3,
+                 'anchors': {str(i): str(i) for i in range(5)}},
+                {'id': 'completeness', 'description': 'Complete', 'weight': 50, 'minimum': 3,
+                 'anchors': {str(i): str(i) for i in range(5)}},
+            ],
+            'guards': [{'id': 'tests', 'description': 'Tests pass'}],
+        }))
+        self.budget = 30
+        self.cli('init', self.run, self.original, self.rubric, '--deadline', self.deadline,
+                 '--max-calls', 30, '--max-rounds', 8, '--max-stalls', 3,
+                 '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+        # Baseline: 50/100 with 4 criterion failures and 5 blockers.
+        base = self.score_custom('baseline', [
+            {'criteria': {'correctness': 2.0, 'completeness': 2.0}, 'blockers': ['b1', 'b2', 'b3']},
+            {'criteria': {'correctness': 2.0, 'completeness': 2.0}, 'blockers': ['b4', 'b5']},
+        ])
+        self.assertEqual(base['best']['score'], 50.0)
+        self.assertEqual(base['best']['blocker_count'], 5)
+        self.assertEqual(len(base['best']['criterion_failures']), 4)
+        self.assertFalse(base['best']['target_met'])
+
+        # Round 1: 50 -> 55 with remaining criterion failures & blockers is accepted; stalls stay 0.
+        self.candidate.write_text('v1: improved score')
+        r1 = self.score_custom('r1', [
+            {'criteria': {'correctness': 2.2, 'completeness': 2.2}, 'blockers': ['b1', 'b2', 'b3']},
+            {'criteria': {'correctness': 2.2, 'completeness': 2.2}, 'blockers': ['b4', 'b5']},
+        ])
+        self.assertEqual(r1['rounds'][-1]['decision'], 'accepted')
+        self.assertEqual(r1['stalls'], 0)
+        self.assertEqual(r1['best']['score'], 55.0)
+        self.assertFalse(r1['best']['target_met'])
+        self.assertIsNone(r1['stop_reason'])
+
+        # Round 2: equal score (55) with fewer blockers (5 -> 3) is accepted.
+        self.candidate.write_text('v2: fewer blockers at same score')
+        r2 = self.score_custom('r2', [
+            {'criteria': {'correctness': 2.2, 'completeness': 2.2}, 'blockers': ['b1', 'b2']},
+            {'criteria': {'correctness': 2.2, 'completeness': 2.2}, 'blockers': ['b4']},
+        ])
+        self.assertEqual(r2['rounds'][-1]['decision'], 'accepted')
+        self.assertEqual(r2['stalls'], 0)
+        self.assertEqual(r2['best']['blocker_count'], 3)
+        self.assertFalse(r2['best']['target_met'])
+
+        # Round 3: equal score (55), equal blockers (3), fewer criterion failures (4 -> 2) is accepted.
+        self.candidate.write_text('v3: cleared correctness minimum at same score')
+        r3 = self.score_custom('r3', [
+            {'criteria': {'correctness': 3.0, 'completeness': 1.4}, 'blockers': ['b1', 'b2']},
+            {'criteria': {'correctness': 3.0, 'completeness': 1.4}, 'blockers': ['b4']},
+        ])
+        self.assertEqual(r3['rounds'][-1]['decision'], 'accepted')
+        self.assertEqual(r3['stalls'], 0)
+        self.assertEqual(r3['best']['criterion_failures'], ['claude:completeness', 'codex:completeness'])
+        self.assertFalse(r3['best']['target_met'])
+
+        # Round 4: equal score, equal blockers, equal criterion failures -> rejected (stall).
+        self.candidate.write_text('v4: no verified deficit reduction')
+        r4 = self.score_custom('r4', [
+            {'criteria': {'correctness': 3.0, 'completeness': 1.4}, 'blockers': ['b1', 'b2']},
+            {'criteria': {'correctness': 3.0, 'completeness': 1.4}, 'blockers': ['b4']},
+        ])
+        self.assertEqual(r4['rounds'][-1]['decision'], 'rejected')
+        self.assertEqual(r4['stalls'], 1)
+
+        # Round 5: meets all strict target conditions -> target reached.
+        self.candidate.write_text('v5: target met')
+        r5 = self.score_custom('r5', [
+            {'criteria': {'correctness': 3.9, 'completeness': 3.9}, 'blockers': []},
+            {'criteria': {'correctness': 3.9, 'completeness': 3.9}, 'blockers': []},
+        ])
+        self.assertEqual(r5['rounds'][-1]['decision'], 'accepted')
+        self.assertTrue(r5['best']['target_met'])
+        self.assertEqual(r5['stop_reason'], 'target reached')
+
+    def test_intermediate_rejects_criterion_regression_and_more_blockers(self):
+        """Reject higher scores that regress a passing criterion or increase blockers."""
+        self.run = self.base/'no-regress'; self.run.mkdir()
+        self.rubric.write_text(json.dumps({
+            'schema_version': 1, 'target': 95,
+            'criteria': [
+                {'id': 'correctness', 'description': 'Works', 'weight': 50, 'minimum': 3,
+                 'anchors': {str(i): str(i) for i in range(5)}},
+                {'id': 'completeness', 'description': 'Complete', 'weight': 50, 'minimum': 3,
+                 'anchors': {str(i): str(i) for i in range(5)}},
+            ],
+            'guards': [{'id': 'tests', 'description': 'Tests pass'}],
+        }))
+        self.budget = 20
+        self.cli('init', self.run, self.original, self.rubric, '--deadline', self.deadline,
+                 '--max-calls', 20, '--max-rounds', 5, '--max-stalls', 3,
+                 '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+        self.score_custom('baseline', [
+            {'criteria': {'correctness': 3.2, 'completeness': 1.6}, 'blockers': ['b1']},
+            {'criteria': {'correctness': 3.2, 'completeness': 1.6}, 'blockers': ['b2']},
+        ])
+        # Higher score (77.5 > 60) but correctness regresses below minimum 3.
+        self.candidate.write_text('regresses correctness')
+        r1 = self.score_custom('r1', [
+            {'criteria': {'correctness': 2.6, 'completeness': 3.6}, 'blockers': ['b1']},
+            {'criteria': {'correctness': 3.2, 'completeness': 3.6}, 'blockers': ['b2']},
+        ])
+        self.assertEqual(r1['rounds'][-1]['decision'], 'rejected')
+        self.assertEqual(r1['best']['score'], 60.0)
+        self.assertEqual(r1['stalls'], 1)
+        # Higher score (70 > 60) with no criterion regression, but blocker count rises 2 -> 3.
+        self.candidate.write_text('adds blocker')
+        r2 = self.score_custom('r2', [
+            {'criteria': {'correctness': 3.2, 'completeness': 2.4}, 'blockers': ['b1', 'b3']},
+            {'criteria': {'correctness': 3.2, 'completeness': 2.4}, 'blockers': ['b2']},
+        ])
+        self.assertEqual(r2['rounds'][-1]['decision'], 'rejected')
+        self.assertEqual(r2['best']['score'], 60.0)
+        self.assertEqual(r2['stalls'], 2)
+
+    def test_intermediate_accepts_progress_with_wide_disagreement_while_target_met_stays_false(self):
+        """Accept intermediate progress with disagreement > 10 without granting target_met."""
+        self.run = self.base/'disagreement-progress'; self.run.mkdir()
+        self.rubric.write_text(json.dumps({
+            'schema_version': 1, 'target': 85,
+            'criteria': [{'id': 'correctness', 'description': 'Works', 'weight': 100, 'minimum': 3,
+                          'anchors': {str(i): str(i) for i in range(5)}}],
+            'guards': [{'id': 'tests', 'description': 'Tests pass'}],
+        }))
+        self.budget = 20
+        self.cli('init', self.run, self.original, self.rubric, '--deadline', self.deadline,
+                 '--max-calls', 20, '--max-rounds', 5, '--max-stalls', 3,
+                 '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+        self.score_custom('baseline', [
+            {'criteria': {'correctness': 2.0}},
+            {'criteria': {'correctness': 2.0}},
+        ])
+        # 50/50 -> 60/75 (disagreement = 15 > 10): accepted intermediate progress, target_met False.
+        self.candidate.write_text('v1: 60 vs 75')
+        r1 = self.score_custom('r1', [
+            {'criteria': {'correctness': 2.4}},
+            {'criteria': {'correctness': 3.0}},
+        ])
+        self.assertEqual(r1['rounds'][-1]['decision'], 'accepted')
+        self.assertEqual(r1['best']['score'], 60.0)
+        self.assertEqual(r1['stalls'], 0)
+        self.assertFalse(r1['best']['target_met'])
+        self.assertIsNone(r1['stop_reason'])
+        # 85/97.5 meets score target (85) with 0 blockers/failures, but disagreement 12.5 > 10 keeps target_met False.
+        self.candidate.write_text('v2: 85 vs 97.5')
+        r2 = self.score_custom('r2', [
+            {'criteria': {'correctness': 3.4}},
+            {'criteria': {'correctness': 3.9}},
+        ])
+        self.assertEqual(r2['rounds'][-1]['decision'], 'accepted')
+        self.assertEqual(r2['best']['score'], 85.0)
+        self.assertFalse(r2['best']['target_met'])
+        self.assertIsNone(r2['stop_reason'])
+
+    def test_configurable_round_and_stall_limits_and_legacy_compat(self):
+        """Support --max-rounds up to 50, --max-stalls 0..20, and legacy 2-stall ledgers."""
+        bad_run = self.base/'bad-limits'; bad_run.mkdir()
+        for extra in [('--max-rounds', 51), ('--max-rounds', 0), ('--max-stalls', -1), ('--max-stalls', 21)]:
+            with self.subTest(extra=extra):
+                self.cli('init', bad_run, self.original, self.rubric, '--deadline', self.deadline,
+                         *extra, '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed', ok=False)
+
+        self.run = self.base/'no-stall-run'; self.run.mkdir()
+        self.budget = 20
+        init_state = self.cli('init', self.run, self.original, self.rubric, '--deadline', self.deadline,
+                              '--max-calls', 20, '--max-rounds', 20, '--max-stalls', 0,
+                              '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+        self.assertEqual((init_state['max_rounds'], init_state['max_stalls']), (20, 0))
+        self.score('baseline', 3.2)
+        for idx in range(1, 5):
+            self.candidate.write_text(f'stalled-{idx}')
+            status = self.score(f'stall-{idx}', 3.0)
+            self.assertEqual(status['stalls'], idx)
+            self.assertIsNone(status['stop_reason'])
+        # Run stays open past 4 stalls and accepts a later genuine improvement.
+        self.candidate.write_text('breakthrough')
+        improved = self.score('round-5', 3.5)
+        self.assertEqual(improved['rounds'][-1]['decision'], 'accepted')
+        self.assertEqual(improved['stalls'], 0)
+
+        # Default --max-stalls 3 stops at 3 stalls with "3-round stall".
+        self.run = self.base/'three-stall-run'; self.run.mkdir()
+        self.budget = 20
+        self.cli('init', self.run, self.original, self.rubric, '--deadline', self.deadline,
+                 '--max-calls', 20, '--max-rounds', 8,
+                 '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+        self.score('baseline', 3.2)
+        for idx in range(1, 3):
+            self.candidate.write_text(f'three-stall-{idx}')
+            status = self.score(f's{idx}', 3.0)
+            self.assertIsNone(status['stop_reason'])
+        self.candidate.write_text('three-stall-3')
+        stopped = self.score('s3', 3.0)
+        self.assertEqual(stopped['stop_reason'], '3-round stall')
+
+        # Legacy ledger without max_stalls defaults to two-round stall.
+        legacy = self.base/'legacy-run'; legacy.mkdir()
+        self.run = legacy
+        self.cli('init', self.run, self.original, self.rubric, '--deadline', self.deadline,
+                 '--max-calls', 14, '--max-rounds', 5,
+                 '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+        journal = legacy / 'iterations.jsonl'
+        records = [json.loads(line) for line in journal.read_text().splitlines()]
+        for rec in records:
+            rec['state'].pop('max_stalls', None)
+        journal.write_text('\n'.join(json.dumps(r) for r in records) + '\n')
+        self.budget = 14
+        self.score('baseline', 3.2)
+        self.candidate.write_text('legacy-1'); self.score('l1', 3.0)
+        self.candidate.write_text('legacy-2'); legacy_stop = self.score('l2', 3.0)
+        self.assertEqual(legacy_stop['stop_reason'], 'two-round stall')
+
+    def test_extend_reopens_run_preserves_history_and_rejects_abuse_or_tampering(self):
+        """Extend soft-stopped runs monotonically while failing closed on tampering."""
+        self.run = self.base/'extend-run'; self.run.mkdir()
+        d0 = time.time() + 60
+        self.deadline = d0
+        self.budget = 8
+        init_state = self.cli('init', self.run, self.original, self.rubric, '--deadline', d0,
+                              '--max-calls', 8, '--max-rounds', 3, '--max-stalls', 2,
+                              '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+        self.score('baseline', 3.0)
+        self.candidate.write_text('stall-a'); self.score('r1', 2.8)
+        self.candidate.write_text('stall-b'); stalled = self.score('r2', 2.9)
+        self.assertEqual(stalled['stop_reason'], 'two-round stall')
+        prior_calls = (self.run / 'calls.jsonl').read_bytes()
+        prior_best = stalled['best']
+
+        # Reject invalid extension arguments.
+        for bad_args in [
+            ('--reason', '   '),
+            ('--reason', 'x' * 2001),
+            ('--reason', 'shrink deadline', '--deadline', d0 - 10),
+            ('--reason', 'shrink calls', '--max-calls', 6),
+            ('--reason', 'shrink rounds', '--max-rounds', 2),
+            ('--reason', 'too many rounds', '--max-rounds', 51),
+            ('--reason', 'bad stalls high', '--max-stalls', 21),
+            ('--reason', 'bad stalls low', '--max-stalls', -1),
+        ]:
+            with self.subTest(bad_args=bad_args):
+                self.cli('extend', self.run, *bad_args, ok=False)
+
+        # Valid extension reopens the stall-stopped run and preserves all prior evidence.
+        d1 = d0 + 120
+        ext = self.cli('extend', self.run, '--reason', 'User authorized more budget',
+                       '--deadline', d1, '--max-calls', 14, '--max-rounds', 6, '--max-stalls', 3)
+        self.assertIsNone(ext['stop_reason'])
+        self.assertEqual(ext['stalls'], 0)
+        self.assertEqual((ext['deadline'], ext['max_calls'], ext['max_rounds'], ext['max_stalls']), (d1, 14, 6, 3))
+        self.assertEqual(ext['original_sha256'], init_state['original_sha256'])
+        self.assertEqual(ext['started_at'], init_state['started_at'])
+        self.assertEqual(ext['seats'], init_state['seats'])
+        self.assertEqual(ext['best'], prior_best)
+        self.assertEqual(len(ext['extensions']), 1)
+        self.assertEqual((self.run / 'calls.jsonl').read_bytes(), prior_calls)
+
+        # No-op extension on an open run is rejected.
+        self.cli('extend', self.run, '--reason', 'no change', ok=False)
+
+        # Extension while a round is pending is rejected.
+        self.cli('begin', self.run, 'r3')
+        self.cli('extend', self.run, '--reason', 'while pending', '--max-calls', 16, ok=False)
+
+        # Complete r3 under the extended limits and verify call ledger continuity.
+        self.deadline = d1
+        self.budget = 14
+        self.candidate.write_text('extended-improvement')
+        self.cli('prepare', self.run, self.candidate, self.guards)
+        self.assertEqual(self.pair('r3', self.candidate).returncode, 0)
+        manifest = json.loads((self.run / 'r3/manifest.json').read_text())
+        assessment = {
+            'artifact_sha256': manifest['hashes']['candidate'],
+            'guards': json.loads(self.guards.read_text()),
+            'judges': [{
+                'provider': p, 'model': p + '-fixed', 'effort': 'high',
+                'rubric_sha256': manifest['hashes']['rubric'],
+                'artifact_sha256': manifest['hashes']['candidate'],
+                'criteria': [{'id': 'correctness', 'score': 3.5, 'evidence': 'inert checks'}],
+                'blockers': [],
+            } for p in ('claude', 'codex')],
+        }
+        ap = self.base / 'r3-assessment.json'; ap.write_text(json.dumps(assessment))
+        rec = self.cli('record', self.run, ap)
+        self.assertEqual(rec['rounds'][-1]['decision'], 'accepted')
+        self.assertEqual(rec['rounds'][-1]['calls_consumed'], 8)
+        self.assertEqual(rec['best']['score'], 87.5)
+        call_rows = [json.loads(line) for line in (self.run / 'calls.jsonl').read_text().splitlines()]
+        self.assertEqual([r['max_calls'] for r in call_rows], [8, 8, 8, 14])
+
+        # Verify load() still fails closed on tampering in iterations.jsonl or calls.jsonl.
+        module = self.controller()
+        good_journal = (self.run / 'iterations.jsonl').read_bytes()
+        good_calls = (self.run / 'calls.jsonl').read_bytes()
+
+        # 1) Unauthorized limit mutation on a non-budget-extended event.
+        rows = [json.loads(line) for line in good_journal.decode().splitlines()]
+        rows[-1]['state']['max_calls'] = 99
+        (self.run / 'iterations.jsonl').write_text('\n'.join(json.dumps(r) for r in rows) + '\n')
+        with self.assertRaisesRegex(ValueError, 'run limits or original changed'):
+            module.load(self.run)
+        (self.run / 'iterations.jsonl').write_bytes(good_journal)
+
+        # 2) Unauthorized call entry with forged limit pair.
+        forged_call = dict(call_rows[-1], pair_id='forged', max_calls=99)
+        (self.run / 'calls.jsonl').write_text(good_calls.decode() + json.dumps(forged_call) + '\n')
+        with self.assertRaisesRegex(ValueError, 'call ledger differs'):
+            module.load(self.run)
+
+        # 3) Out-of-order call entry reverting to an earlier limit pair after extension.
+        reverted_call = dict(call_rows[0], pair_id='reverted')
+        (self.run / 'calls.jsonl').write_text(good_calls.decode() + json.dumps(reverted_call) + '\n')
+        with self.assertRaisesRegex(ValueError, 'call ledger differs'):
+            module.load(self.run)
+        (self.run / 'calls.jsonl').write_bytes(good_calls)
+
+        # Cannot extend a run that reached target.
+        target_run = self.base / 'target-reached-run'; target_run.mkdir()
+        self.run = target_run
+        self.deadline = time.time() + 90
+        self.budget = 14
+        self.cli('init', self.run, self.original, self.rubric, '--deadline', self.deadline,
+                 '--max-calls', 14, '--max-rounds', 5,
+                 '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+        done = self.score('baseline', 4.0)
+        self.assertEqual(done['stop_reason'], 'target reached')
+        self.cli('extend', self.run, '--reason', 'after target', '--max-calls', 20, ok=False)
+
+        # Cannot extend a run stopped by provider failure.
+        failed_run = self.base / 'provider-failed-run'; failed_run.mkdir()
+        self.run = failed_run
+        self.cli('init', self.run, self.original, self.rubric, '--deadline', self.deadline,
+                 '--max-calls', 14, '--max-rounds', 5,
+                 '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+        self.cli('begin', self.run, 'baseline')
+        self.cli('prepare', self.run, self.original, self.guards)
+        self.assertNotEqual(self.pair('baseline', self.original, FAIL_CODEX='1').returncode, 0)
+        self.cli('extend', self.run, '--reason', 'after provider failure', '--max-calls', 20, ok=False)
+
+        # Cannot extend if the resulting limits still lack capacity for another round or 2 calls.
+        cap_run = self.base / 'cap-run'; cap_run.mkdir()
+        self.run = cap_run
+        self.budget = 4
+        self.cli('init', self.run, self.original, self.rubric, '--deadline', self.deadline,
+                 '--max-calls', 4, '--max-rounds', 1,
+                 '--claude', 'claude:claude-fixed', '--codex', 'codex:codex-fixed')
+        self.score('baseline', 3.0)
+        self.candidate.write_text('cap-r1')
+        at_limit = self.score('r1', 3.2)
+        self.assertEqual(at_limit['stop_reason'], 'improvement round limit')
+        # Raising max_rounds without raising max_calls fails (4/4 calls spent).
+        self.cli('extend', self.run, '--reason', 'rounds only', '--max-rounds', 3, ok=False)
+        # Raising max_calls without raising max_rounds fails (next_round 2 > 1).
+        self.cli('extend', self.run, '--reason', 'calls only', '--max-calls', 8, ok=False)
+        # Raising both succeeds.
+        reopened = self.cli('extend', self.run, '--reason', 'both raised', '--max-rounds', 3, '--max-calls', 8)
+        self.assertIsNone(reopened['stop_reason'])
 
 if __name__ == '__main__': unittest.main()
 PY_RUN

@@ -30,6 +30,14 @@ def text(value, label):
     return value
 
 
+def evidence_text(value, label):
+    """Require nonempty evidence text or a nonempty list of nonempty strings."""
+    if isinstance(value, str):
+        return text(value, label)
+    require(isinstance(value, list) and bool(value), f"{label} is required")
+    return " | ".join(text(item, f"{label} item").strip() for item in value)
+
+
 def object_value(value, label):
     """Require an object before reading its fields."""
     require(isinstance(value, dict), f"{label} must be an object")
@@ -55,6 +63,10 @@ def evaluate(rubric, assessment, rubric_hash, artifact_hash):
     require(type(rubric.get("schema_version")) is int and rubric["schema_version"] == 1,
             "unsupported rubric schema_version")
     target = number(rubric.get("target"), 0, 100, "target")
+    max_disagreement = (
+        number(rubric["max_disagreement"], 0, 100, "max_disagreement")
+        if "max_disagreement" in rubric else Fraction(Decimal("10"))
+    )
     criteria = indexed(rubric.get("criteria"), "rubric criteria")
     require(bool(criteria), "rubric needs at least one criterion")
     weights, minimums = {}, {}
@@ -93,7 +105,7 @@ def evaluate(rubric, assessment, rubric_hash, artifact_hash):
         total = 0
         for key, criterion in criteria.items():
             score = number(scores[key].get("score"), 0, 4, f"{key} score")
-            text(scores[key].get("evidence"), f"{key} evidence")
+            evidence_text(scores[key].get("evidence"), f"{key} evidence")
             total += weights[key] * score / 4
             if score < minimums[key]:
                 failures.append({"provider": provider, "id": key, "score": float(score),
@@ -115,12 +127,13 @@ def evaluate(rubric, assessment, rubric_hash, artifact_hash):
     disagreement = max(t["score"] for t in totals) - score
     # Compare the unrounded values. Display rounding must never create a pass.
     met = (score >= target and not failures and not blockers and
-           not failed_guards and disagreement <= 10)
+           not failed_guards and disagreement <= max_disagreement)
     return {"valid": True, "rubric_sha256": rubric_hash, "artifact_sha256": artifact_hash,
             "score": float(round(score, 6)), "target": float(target), "target_met": met,
             "judges": [dict(t, score=float(round(t["score"], 6))) for t in totals],
             "criterion_failures": failures, "blockers": blockers,
-            "failed_guards": failed_guards, "disagreement": float(round(disagreement, 6))}
+            "failed_guards": failed_guards, "disagreement": float(round(disagreement, 6)),
+            "max_disagreement": float(round(max_disagreement, 6))}
 
 
 def unique_object(pairs):
