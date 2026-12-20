@@ -3720,25 +3720,26 @@ ${agent_prompt_base}"
         # via set -e (#736); count it as a missing Round 1 result instead.
         # However, status 75 means stop cleanup could not be verified — fail
         # closed immediately so late output from an unstopped worker is never accepted.
-        local round1_pid="" round1_id="" _cap_rc=0
-        local _r1_id_file="${RESULTS_DIR:-${TMPDIR:-/tmp}}/.octo-r1-id-$$-${task_id}"
-        rm -f "$_r1_id_file" 2>/dev/null || true
+        local round1_pid="" round1_id="" _cap_rc=0 _r1_id_file=""
+        _r1_id_file="$(mktemp "${TMPDIR:-/tmp}/octo-capture-id.XXXXXX" 2>/dev/null || true)"
         round1_pid=$(OCTOPUS_CAPTURE_IDENTITY_FILE="$_r1_id_file" spawn_agent_capture_pid "$agent_type" "$agent_prompt" "$task_id" "$role" "review") || _cap_rc=$?
         if [[ "$_cap_rc" -eq 75 ]]; then
-            rm -f "$_r1_id_file" 2>/dev/null || true
+            [[ -z "$_r1_id_file" ]] || rm -f "$_r1_id_file" 2>/dev/null || true
             if declare -F log >/dev/null 2>&1; then
                 log ERROR "review_run: spawn_agent_capture_pid could not verify stop for ${agent_type}/${role}; aborting Round 1" || true
             fi
             return 75
         elif [[ "$_cap_rc" -ne 0 ]]; then
-            rm -f "$_r1_id_file" 2>/dev/null || true
+            [[ -z "$_r1_id_file" ]] || rm -f "$_r1_id_file" 2>/dev/null || true
             if declare -F log >/dev/null 2>&1; then
                 log WARN "review_run: spawn_agent_capture_pid failed for ${agent_type}/${role}; continuing Round 1 with remaining fleet" || true
             fi
             round1_pid=""
         else
-            [[ -s "$_r1_id_file" ]] && round1_id=$(head -n 1 "$_r1_id_file" 2>/dev/null || true)
-            rm -f "$_r1_id_file" 2>/dev/null || true
+            if [[ -n "$_r1_id_file" && -s "$_r1_id_file" ]]; then
+                round1_id=$(head -n 1 "$_r1_id_file" 2>/dev/null || true)
+            fi
+            [[ -z "$_r1_id_file" ]] || rm -f "$_r1_id_file" 2>/dev/null || true
         fi
         round1_pids+=("$round1_pid")
         round1_identities+=("$round1_id")
@@ -3978,9 +3979,11 @@ ${agent_prompt_base}"
             continue
         fi
 
-        local step_pid="" spawn_ok="true" stage_outcome="failed" stage_verdict="failed" _cap_rc=0
-        step_pid=$(spawn_agent_capture_pid "$agent_type" "$step_prompt" "$task_id" "$role" "review") || _cap_rc=$?
+        local step_pid="" step_id="" _step_id_file="" spawn_ok="true" stage_outcome="failed" stage_verdict="failed" _cap_rc=0
+        _step_id_file="$(mktemp "${TMPDIR:-/tmp}/octo-capture-id.XXXXXX" 2>/dev/null || true)"
+        step_pid=$(OCTOPUS_CAPTURE_IDENTITY_FILE="$_step_id_file" spawn_agent_capture_pid "$agent_type" "$step_prompt" "$task_id" "$role" "review") || _cap_rc=$?
         if [[ "$_cap_rc" -eq 75 ]]; then
+            [[ -z "$_step_id_file" ]] || rm -f "$_step_id_file" 2>/dev/null || true
             if declare -F log >/dev/null 2>&1; then
                 log ERROR "review_run: chain stage ${step_index} (${agent_type}/${role}) spawn cleanup could not be verified; halting chain to prevent concurrent execution" || true
             fi
@@ -3994,18 +3997,24 @@ ${agent_prompt_base}"
             OCTO_REVIEW_ACTIVE_CHAIN_ORDER="$chain_labels_csv"
             return 75
         elif [[ "$_cap_rc" -ne 0 ]]; then
+            [[ -z "$_step_id_file" ]] || rm -f "$_step_id_file" 2>/dev/null || true
             spawn_ok="false"
             if declare -F log >/dev/null 2>&1; then
                 log WARN "review_run: spawn_agent_capture_pid failed for ${agent_type}/${role} (chain stage ${step_index}); continuing chain with remaining seats" || true
             fi
+        else
+            if [[ -n "$_step_id_file" && -s "$_step_id_file" ]]; then
+                step_id=$(head -n 1 "$_step_id_file" 2>/dev/null || true)
+            fi
+            [[ -z "$_step_id_file" ]] || rm -f "$_step_id_file" 2>/dev/null || true
         fi
         round1_pids+=("")
-        round1_identities+=("")
+        round1_identities+=("$step_id")
 
         if [[ "$spawn_ok" == "true" ]]; then
             local _wait_rc=0
             REVIEW_WAIT_STATUS=""
-            review_wait_for_result_status "$result_file" "$step_pid" "Round 1 chain stage ${step_index} (${agent_type}/${role})" "$RESULTS_DIR" "$stall_window" "$poll_secs" || _wait_rc=$?
+            review_wait_for_result_status "$result_file" "$step_pid" "Round 1 chain stage ${step_index} (${agent_type}/${role})" "$RESULTS_DIR" "$stall_window" "$poll_secs" "$step_id" "true" || _wait_rc=$?
             if [[ "$_wait_rc" -ne 0 || "${REVIEW_WAIT_STATUS:-}" == "unverified_stop" ]]; then
                 if declare -F log >/dev/null 2>&1; then
                     log ERROR "review_run: chain stage ${step_index} (${agent_type}/${role}) stop could not be verified (${OCTO_PROCESS_CLEANUP_RESULT:-unverified}); halting chain to prevent concurrent execution" || true

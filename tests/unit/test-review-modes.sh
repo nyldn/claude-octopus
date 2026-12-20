@@ -2594,18 +2594,21 @@ test_case "CR6-1: review_run overrides ambient OCTOPUS_REVIEW_DIFF_PREFIX_MODE=n
 _cr61_repo="${TEST_TMP_DIR}/cr61-repo"
 _cr61_home="${TEST_TMP_DIR}/cr61-home"
 mkdir -p "$_cr61_repo" "$_cr61_home"
-git -C "$_cr61_repo" init -q
-git -C "$_cr61_repo" config user.email "test@example.com"
-git -C "$_cr61_repo" config user.name "Test"
-git -C "$_cr61_repo" config diff.noprefix true
-mkdir -p "$_cr61_repo/a" "$_cr61_repo/src"
-printf 'v1\n' > "$_cr61_repo/a/example.txt"
-printf 'v1\n' > "$_cr61_repo/src/app.sh"
-git -C "$_cr61_repo" add a/example.txt src/app.sh
-git -C "$_cr61_repo" commit -q -m "init"
-printf 'v2\n' > "$_cr61_repo/a/example.txt"
-printf 'v2\n' > "$_cr61_repo/src/app.sh"
-git -C "$_cr61_repo" add a/example.txt src/app.sh
+(
+    export HOME="$_cr61_home" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+    git -C "$_cr61_repo" init -q
+    git -C "$_cr61_repo" config user.email "test@example.com"
+    git -C "$_cr61_repo" config user.name "Test"
+    git -C "$_cr61_repo" config diff.noprefix true
+    mkdir -p "$_cr61_repo/a" "$_cr61_repo/src"
+    printf 'v1\n' > "$_cr61_repo/a/example.txt"
+    printf 'v1\n' > "$_cr61_repo/src/app.sh"
+    git -C "$_cr61_repo" add a/example.txt src/app.sh
+    git -C "$_cr61_repo" commit -q -m "init"
+    printf 'v2\n' > "$_cr61_repo/a/example.txt"
+    printf 'v2\n' > "$_cr61_repo/src/app.sh"
+    git -C "$_cr61_repo" add a/example.txt src/app.sh
+)
 _cr61_patch="${TEST_TMP_DIR}/cr61-external.patch"
 cat > "$_cr61_patch" <<'EOF'
 diff --git a/ext.txt b/ext.txt
@@ -2615,7 +2618,7 @@ diff --git a/ext.txt b/ext.txt
 -old
 +new
 EOF
-_cr61_out="$(HOME="$_cr61_home" OCTOPUS_REVIEW_DIFF_PREFIX_MODE="no-prefix" bash -c '
+_cr61_out="$(HOME="$_cr61_home" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 OCTOPUS_REVIEW_DIFF_PREFIX_MODE="no-prefix" bash -c '
     set -euo pipefail
     cd "$3"
     source "$1"
@@ -2971,6 +2974,371 @@ ${_loop_src}
 ) || _cr65_e2e_rc=$?
 assert_equals "75" "$_cr65_e2e_rc" "end-to-end Round 1 loop aborts with 75 when seat 2 fails stop verification"
 assert_contains "$(cat "$_cr65_e2e_log")" "E2E_TERM:66001:5:launch-tok-claude" "end-to-end Round 1 abort terminates seat 1 using its captured registered launch identity"
+test_pass
+
+test_case "CR7-1: spawn_agent_capture_pid reserves id_file with mktemp and refuses symlink destination on OCTOPUS_CAPTURE_IDENTITY_FILE"
+# Static check: no predictable derived .identity path remains in spawn.sh
+if grep -Fq '${pid_file}.identity' "${PROJECT_ROOT}/scripts/lib/spawn.sh"; then
+    test_fail "spawn.sh must not derive predictable \${pid_file}.identity path"
+fi
+# Runtime check: OCTOPUS_SPAWN_IDENTITY_FILE uses mktemp (octo-spawn-identity.*) and symlink OCTOPUS_CAPTURE_IDENTITY_FILE is never clobbered
+_cr71_sentinel="${TEST_TMP_DIR}/cr71-sentinel.txt"
+_cr71_symlink="${TEST_TMP_DIR}/cr71-cap-symlink"
+_cr71_seen="${TEST_TMP_DIR}/cr71-seen-idfile.txt"
+printf 'ORIGINAL_SENTINEL\n' > "$_cr71_sentinel"
+rm -f "$_cr71_symlink" "$_cr71_seen"
+ln -s "$_cr71_sentinel" "$_cr71_symlink"
+_cr71_out=""
+_cr71_rc=0
+_cr71_out="$(
+    set -euo pipefail
+    eval "$(sed -n '/^_octopus_prune_task_id_reservations() {/,/^}/p' "${PROJECT_ROOT}/scripts/lib/spawn.sh")"
+    eval "$(sed -n '/^_octopus_next_spawn_task_id() {/,/^}/p' "${PROJECT_ROOT}/scripts/lib/spawn.sh")"
+    eval "$(sed -n '/^_octopus_spawn_job_is_running() {/,/^}/p' "${PROJECT_ROOT}/scripts/lib/spawn.sh")"
+    eval "$(sed -n '/^spawn_agent_capture_pid() {/,/^}/p' "${PROJECT_ROOT}/scripts/lib/spawn.sh")"
+    log() { :; }
+    spawn_agent() {
+        printf '%s\n' "${OCTOPUS_SPAWN_IDENTITY_FILE:-}" > "$_cr71_seen"
+        [[ -n "${OCTOPUS_SPAWN_IDENTITY_FILE:-}" && ! -L "$OCTOPUS_SPAWN_IDENTITY_FILE" ]] && printf 'id-71001\n' > "$OCTOPUS_SPAWN_IDENTITY_FILE"
+        printf '71001\n'
+    }
+    export OCTOPUS_SPAWN_PID_WAIT_ATTEMPTS=20
+    export WORKSPACE_DIR="$TEST_TMP_DIR"
+    OCTOPUS_CAPTURE_IDENTITY_FILE="$_cr71_symlink" spawn_agent_capture_pid codex "prompt" "cr71" "logic" "review" 2>/dev/null
+)" || _cr71_rc=$?
+assert_equals "0" "$_cr71_rc" "spawn_agent_capture_pid succeeds even when ignoring symlink OCTOPUS_CAPTURE_IDENTITY_FILE"
+assert_equals "71001" "$_cr71_out" "spawn_agent_capture_pid returns captured PID cleanly"
+assert_contains "$(cat "$_cr71_seen")" "octo-spawn-identity." "id_file is atomically reserved with mktemp octo-spawn-identity.XXXXXX"
+assert_not_contains "$(cat "$_cr71_seen")" ".identity" "id_file is never derived as \${pid_file}.identity"
+assert_equals "ORIGINAL_SENTINEL" "$(cat "$_cr71_sentinel")" "symlink target of OCTOPUS_CAPTURE_IDENTITY_FILE is never clobbered"
+test_pass
+
+test_case "CR7-2: spawn_agent_capture_pid enforces deadline expiry even when polling already captured a nonempty PID"
+# A: Polling captures PID inside the loop, then wall clock hits deadline -> routes to identity-bound stop verification (rc=75 on unverified)
+_cr72_log="${TEST_TMP_DIR}/cr72-unv.log"
+: > "$_cr72_log"
+_cr72_out=""
+_cr72_rc=0
+_cr72_out="$(
+    set -euo pipefail
+    eval "$(sed -n '/^_octopus_prune_task_id_reservations() {/,/^}/p' "${PROJECT_ROOT}/scripts/lib/spawn.sh")"
+    eval "$(sed -n '/^_octopus_next_spawn_task_id() {/,/^}/p' "${PROJECT_ROOT}/scripts/lib/spawn.sh")"
+    eval "$(sed -n '/^_octopus_spawn_job_is_running() {/,/^}/p' "${PROJECT_ROOT}/scripts/lib/spawn.sh")"
+    eval "$(sed -n '/^spawn_agent_capture_pid() {/,/^}/p' "${PROJECT_ROOT}/scripts/lib/spawn.sh")"
+    log() { :; }
+    _cr72_calls="${TEST_TMP_DIR}/cr72-date-calls"
+    rm -f "$_cr72_calls"
+    date() {
+        # 1st call: pre-loop check (199); 2nd call: loop iter 0 check (199); 3rd+ call: post-loop check (200 >= deadline)
+        local n=0
+        [[ -f "$_cr72_calls" ]] && n=$(wc -l < "$_cr72_calls" | tr -d '[:space:]')
+        printf '1\n' >> "$_cr72_calls"
+        if [[ "$n" -ge 2 ]]; then printf '200\n'; else printf '199\n'; fi
+    }
+    spawn_agent() {
+        [[ -n "${OCTOPUS_SPAWN_IDENTITY_FILE:-}" ]] && printf 'id-72001\n' > "$OCTOPUS_SPAWN_IDENTITY_FILE"
+        printf '72001\n'
+    }
+    review_kill_process_tree_frozen() {
+        printf 'FROZEN:%s:%s\n' "$1" "${2:-}" >> "$_cr72_log"
+        if [[ "$1" == "72001" ]]; then
+            OCTO_PROCESS_CLEANUP_RESULT="survived"
+            return 1
+        fi
+        OCTO_PROCESS_CLEANUP_RESULT="terminated"
+        return 0
+    }
+    export OCTOPUS_SPAWN_PID_WAIT_ATTEMPTS=20
+    export WORKSPACE_DIR="$TEST_TMP_DIR"
+    spawn_agent_capture_pid codex "prompt" "cr72-unv" "logic" "review" false "cr72-unv" 200 2>/dev/null
+)" || _cr72_rc=$?
+assert_equals "75" "$_cr72_rc" "expired deadline after in-loop PID capture returns 75 when stop is unverified"
+assert_equals "" "$_cr72_out" "expired deadline after in-loop PID capture never hands off PID on stdout"
+assert_contains "$(cat "$_cr72_log")" "FROZEN:72001:id-72001" "expired deadline after in-loop PID capture invokes identity-bound cleanup on captured PID"
+
+# B: Same scenario, but identity-bound cleanup verifies stop -> returns 1 (not 0, never hands off PID)
+_cr72b_log="${TEST_TMP_DIR}/cr72-ver.log"
+: > "$_cr72b_log"
+_cr72b_out=""
+_cr72b_rc=0
+_cr72b_out="$(
+    set -euo pipefail
+    eval "$(sed -n '/^_octopus_prune_task_id_reservations() {/,/^}/p' "${PROJECT_ROOT}/scripts/lib/spawn.sh")"
+    eval "$(sed -n '/^_octopus_next_spawn_task_id() {/,/^}/p' "${PROJECT_ROOT}/scripts/lib/spawn.sh")"
+    eval "$(sed -n '/^_octopus_spawn_job_is_running() {/,/^}/p' "${PROJECT_ROOT}/scripts/lib/spawn.sh")"
+    eval "$(sed -n '/^spawn_agent_capture_pid() {/,/^}/p' "${PROJECT_ROOT}/scripts/lib/spawn.sh")"
+    log() { :; }
+    _cr72b_calls="${TEST_TMP_DIR}/cr72b-date-calls"
+    rm -f "$_cr72b_calls"
+    date() {
+        local n=0
+        [[ -f "$_cr72b_calls" ]] && n=$(wc -l < "$_cr72b_calls" | tr -d '[:space:]')
+        printf '1\n' >> "$_cr72b_calls"
+        if [[ "$n" -ge 2 ]]; then printf '200\n'; else printf '199\n'; fi
+    }
+    spawn_agent() {
+        [[ -n "${OCTOPUS_SPAWN_IDENTITY_FILE:-}" ]] && printf 'id-72002\n' > "$OCTOPUS_SPAWN_IDENTITY_FILE"
+        printf '72002\n'
+    }
+    review_kill_process_tree_frozen() {
+        printf 'FROZEN:%s:%s\n' "$1" "${2:-}" >> "$_cr72b_log"
+        OCTO_PROCESS_CLEANUP_RESULT="terminated"
+        return 0
+    }
+    export OCTOPUS_SPAWN_PID_WAIT_ATTEMPTS=20
+    export WORKSPACE_DIR="$TEST_TMP_DIR"
+    spawn_agent_capture_pid codex "prompt" "cr72-ver" "logic" "review" false "cr72-ver" 200 2>/dev/null
+)" || _cr72b_rc=$?
+assert_equals "1" "$_cr72b_rc" "expired deadline after in-loop PID capture returns 1 when stop is verified"
+assert_equals "" "$_cr72b_out" "expired deadline with verified stop still hands off no PID"
+assert_contains "$(cat "$_cr72b_log")" "FROZEN:72002:id-72002" "verified stop path used registered identity for captured PID"
+test_pass
+
+test_case "CR7-3: chain dispatch binds stall cleanup to stage launch identity and review_wait_for_result_status refuses bare PID when identity required"
+# A: review_wait_for_result_status with require_identity=true and empty identity refuses to signal bare PID (returns 75)
+_cr73a_log="${TEST_TMP_DIR}/cr73a.log"
+: > "$_cr73a_log"
+_cr73a_out="$(bash -c '
+    set -euo pipefail
+    LOG_FILE="$3"
+    source "$1"
+    log() { :; }
+    review_result_has_terminal_status() { return 1; }
+    review_process_is_running() { return 0; }
+    review_progress_fingerprint_since() { printf "same\n"; }
+    review_terminate_process_tree() { printf "TERM:%s:%s:%s\n" "$1" "$2" "${3:-}" >> "$LOG_FILE"; return 0; }
+    rc=0
+    review_wait_for_result_status "$2/r.md" 73001 "chain-stage" "$2" 1 1 "" "true" || rc=$?
+    printf "rc=%d status=%s cleanup=%s\n" "$rc" "${REVIEW_WAIT_STATUS:-}" "${OCTO_PROCESS_CLEANUP_RESULT:-}"
+' _ "${PROJECT_ROOT}/scripts/lib/review.sh" "${TEST_TMP_DIR}" "$_cr73a_log")"
+assert_contains "$_cr73a_out" "rc=75" "review_wait_for_result_status returns 75 when require_identity=true and identity is empty"
+assert_contains "$_cr73a_out" "status=unverified_stop" "REVIEW_WAIT_STATUS is unverified_stop on missing identity"
+assert_equals "" "$(cat "$_cr73a_log")" "review_terminate_process_tree is NEVER called when require_identity=true and identity is empty"
+
+# B: octo_review_modes_dispatch_chain captures stage identity via mktemp OCTOPUS_CAPTURE_IDENTITY_FILE and passes it to review_wait_for_result_status -> review_terminate_process_tree
+_cr73b_log="${TEST_TMP_DIR}/cr73b.log"
+: > "$_cr73b_log"
+_cr73b_out="$(bash -c '
+    set -euo pipefail
+    LOG_FILE="$4"
+    source "$1"
+    source "$2"
+    log() { :; }
+    RESULTS_DIR="$3/cr73b-res"
+    mkdir -p "$RESULTS_DIR"
+    DRY_RUN="false"
+    octo_review_modes_parse --chain --chain-order "claude,codex"
+    fleet="$(printf "claude:arch:design\ncodex:logic:bugs\n")"
+    round1_files=(); round1_agent_types=(); round1_roles=(); round1_task_ids=(); round1_prompts=(); round1_pids=(); round1_identities=(); round1_previewed=0
+    octo_agent_spec_slug() { printf "%s" "$1" | tr "/:" "--"; }
+    review_agent_for_seat() { printf "%s" "$1"; }
+    review_result_has_terminal_status() { [[ "$1" == *codex* ]]; }
+    review_process_is_running() { return 0; }
+    review_progress_fingerprint_since() { printf "same\n"; }
+    review_terminate_process_tree() {
+        printf "TERM:%s:%s:%s\n" "$1" "$2" "${3:-}" >> "$LOG_FILE"
+        OCTO_PROCESS_CLEANUP_RESULT="terminated"
+        return 0
+    }
+    spawn_agent_capture_pid() {
+        printf "CAPFILE:%s:%s\n" "$1" "${OCTOPUS_CAPTURE_IDENTITY_FILE:-}" >> "$LOG_FILE"
+        if [[ "$1" == "claude" ]]; then
+            [[ -n "${OCTOPUS_CAPTURE_IDENTITY_FILE:-}" ]] && printf "tok-chain-claude\n" > "$OCTOPUS_CAPTURE_IDENTITY_FILE"
+            printf "73011\n"
+        else
+            [[ -n "${OCTOPUS_CAPTURE_IDENTITY_FILE:-}" ]] && printf "tok-chain-codex\n" > "$OCTOPUS_CAPTURE_IDENTITY_FILE"
+            printf "## Status: SUCCESS\n## Output\n{\"findings\":[]}\n" > "${RESULTS_DIR}/$(octo_agent_spec_slug "$1")-${3}.md"
+            printf "73012\n"
+        fi
+    }
+    rc=0
+    octo_review_modes_dispatch_chain "$fleet" "DIFF" "ts_cr73b" 1 1 || rc=$?
+    printf "rc=%d ids=%s\n" "$rc" "${round1_identities[*]}"
+' _ "${PROJECT_ROOT}/scripts/lib/review.sh" "${PROJECT_ROOT}/scripts/lib/review-modes.sh" "${TEST_TMP_DIR}" "$_cr73b_log")"
+assert_contains "$_cr73b_out" "rc=0" "chain continues cleanly when stalled stage 1 stops via verified launch identity"
+assert_contains "$_cr73b_out" "ids=tok-chain-claude tok-chain-codex" "chain dispatch records stage launch identities in round1_identities"
+assert_contains "$(cat "$_cr73b_log")" "CAPFILE:claude:" "chain dispatch supplies OCTOPUS_CAPTURE_IDENTITY_FILE"
+assert_contains "$(cat "$_cr73b_log")" "octo-capture-id." "chain identity capture file uses mktemp octo-capture-id.XXXXXX"
+assert_contains "$(cat "$_cr73b_log")" "TERM:73011:5:tok-chain-claude" "stalled chain stage 1 passes captured launch identity to review_terminate_process_tree"
+
+# C: Chain halts with 75 (Stage 2 never spawned) when stalled Stage 1 has empty identity
+_cr73c_log="${TEST_TMP_DIR}/cr73c.log"
+: > "$_cr73c_log"
+_cr73c_out="$(bash -c '
+    set -euo pipefail
+    LOG_FILE="$4"
+    source "$1"
+    source "$2"
+    log() { :; }
+    RESULTS_DIR="$3/cr73c-res"
+    mkdir -p "$RESULTS_DIR"
+    DRY_RUN="false"
+    octo_review_modes_parse --chain --chain-order "claude,codex"
+    fleet="$(printf "claude:arch:design\ncodex:logic:bugs\n")"
+    round1_files=(); round1_agent_types=(); round1_roles=(); round1_task_ids=(); round1_prompts=(); round1_pids=(); round1_identities=(); round1_previewed=0
+    octo_agent_spec_slug() { printf "%s" "$1" | tr "/:" "--"; }
+    review_agent_for_seat() { printf "%s" "$1"; }
+    review_result_has_terminal_status() { return 1; }
+    review_process_is_running() { return 0; }
+    review_progress_fingerprint_since() { printf "same\n"; }
+    review_terminate_process_tree() { printf "TERM:%s\n" "$1" >> "$LOG_FILE"; return 0; }
+    spawn_agent_capture_pid() {
+        printf "SPAWN:%s\n" "$1" >> "$LOG_FILE"
+        # Intentionally do NOT write identity to OCTOPUS_CAPTURE_IDENTITY_FILE
+        printf "73021\n"
+    }
+    rc=0
+    octo_review_modes_dispatch_chain "$fleet" "DIFF" "ts_cr73c" 1 1 || rc=$?
+    printf "rc=%d\n" "$rc"
+' _ "${PROJECT_ROOT}/scripts/lib/review.sh" "${PROJECT_ROOT}/scripts/lib/review-modes.sh" "${TEST_TMP_DIR}" "$_cr73c_log")"
+assert_contains "$_cr73c_out" "rc=75" "chain halts with 75 when stalled Stage 1 lacks launch identity"
+assert_not_contains "$(cat "$_cr73c_log")" "SPAWN:codex" "Stage 2 never spawns when Stage 1 stalls without launch identity"
+assert_not_contains "$(cat "$_cr73c_log")" "TERM:" "bare PID is never signaled when Stage 1 lacks launch identity"
+test_pass
+
+test_case "CR7-4: Round 1 retry supervises worker via spawn_agent_capture_pid + launch identity and fails closed with 75 on unverified stop"
+# A: Retry calls spawn_agent_capture_pid (NOT bare spawn_agent) and passes captured retry_pid + retry_id + require_identity=true to review_wait_for_result_status
+_cr74a_log="${TEST_TMP_DIR}/cr74a.log"
+: > "$_cr74a_log"
+_cr74a_out="$(HOME="${TEST_TMP_DIR}/cr74a-home" WORKSPACE_DIR="${TEST_TMP_DIR}/cr74a-ws" CLAUDE_PLUGIN_DATA="" CLAUDE_OCTOPUS_WORKSPACE="" bash -c '
+    set -euo pipefail
+    LOG_FILE="$3"
+    mkdir -p "$HOME" "$WORKSPACE_DIR" "$2"
+    RESULTS_DIR="$2"
+    source "$1"
+    log() { :; }
+    check_codex_auth_freshness() { return 0; }
+    review_collect_diff() { printf "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n+x\n"; }
+    review_filter_diff() { cat; }
+    build_review_fleet() { printf "codex:logic:bugs\nclaude:arch:design\n"; }
+    review_agent_for_seat() { printf "%s" "$1"; }
+    fleet_dispatch_begin() { :; }
+    fleet_dispatch_end() { :; }
+    octo_proof_enabled() { return 1; }
+    review_supervise_round1() { :; }
+    review_openai_compat_empty_output_retryable() { [[ "$2" == "codex" ]]; }
+    spawn_agent() { printf "BARE_SPAWN_AGENT_CALLED\n" >> "$LOG_FILE"; return 1; }
+    spawn_agent_capture_pid() {
+        local atype="$1" tid="$3"
+        local rf="${RESULTS_DIR}/$(octo_agent_spec_slug "$atype")-${tid}.md"
+        if [[ "$tid" == *-retry1 ]]; then
+            printf "RETRY_CAP:%s:%s\n" "$atype" "${OCTOPUS_CAPTURE_IDENTITY_FILE:-}" >> "$LOG_FILE"
+            [[ -n "${OCTOPUS_CAPTURE_IDENTITY_FILE:-}" ]] && printf "tok-retry-74001\n" > "$OCTOPUS_CAPTURE_IDENTITY_FILE"
+            printf "## Status: SUCCESS\n## Output\n{\"findings\":[]}\n" > "$rf"
+            printf "74001\n"
+            return 0
+        fi
+        if [[ "$atype" == "codex" ]]; then
+            printf "## Status: FAILED\nReconnecting... 1/3\nEmpty output\n" > "$rf"
+        else
+            printf "## Status: SUCCESS\n## Output\n{\"findings\":[]}\n" > "$rf"
+        fi
+        printf "74000\n"
+    }
+    review_wait_for_result_status() {
+        printf "WAIT:pid=%s:id=%s:req=%s\n" "$2" "${7:-}" "${8:-}" >> "$LOG_FILE"
+        return 0
+    }
+    render_terminal_report() { :; }
+    print_provider_report() { :; }
+    review_write_latest_pointer() { :; }
+    rc=0
+    OCTOPUS_REVIEW_OPENAI_COMPAT_EMPTY_RETRY_BACKOFF_SECS=0 review_run "{\"publish\":\"never\",\"history\":\"fresh\",\"debate\":\"off\"}" || rc=$?
+    printf "rc=%d\n" "$rc"
+' _ "${PROJECT_ROOT}/scripts/lib/review.sh" "${TEST_TMP_DIR}/cr74a-res" "$_cr74a_log")"
+assert_contains "$_cr74a_out" "rc=0" "Round 1 retry succeeds via spawn_agent_capture_pid"
+assert_not_contains "$(cat "$_cr74a_log")" "BARE_SPAWN_AGENT_CALLED" "Round 1 retry never invokes bare background spawn_agent"
+assert_contains "$(cat "$_cr74a_log")" "RETRY_CAP:codex:" "Round 1 retry invokes spawn_agent_capture_pid"
+assert_contains "$(cat "$_cr74a_log")" "octo-capture-id." "Round 1 retry reserves identity file with mktemp octo-capture-id.XXXXXX"
+assert_contains "$(cat "$_cr74a_log")" "WAIT:pid=74001:id=tok-retry-74001:req=true" "Round 1 retry passes captured worker PID, launch identity, and require_identity=true to review_wait_for_result_status"
+
+# B: spawn_agent_capture_pid returning 75 on retry fails closed with exit code 75
+_cr74b_log="${TEST_TMP_DIR}/cr74b.log"
+: > "$_cr74b_log"
+_cr74b_out="$(HOME="${TEST_TMP_DIR}/cr74b-home" WORKSPACE_DIR="${TEST_TMP_DIR}/cr74b-ws" CLAUDE_PLUGIN_DATA="" CLAUDE_OCTOPUS_WORKSPACE="" bash -c '
+    set -euo pipefail
+    LOG_FILE="$3"
+    mkdir -p "$HOME" "$WORKSPACE_DIR" "$2"
+    RESULTS_DIR="$2"
+    source "$1"
+    log() { :; }
+    check_codex_auth_freshness() { return 0; }
+    review_collect_diff() { printf "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n+x\n"; }
+    review_filter_diff() { cat; }
+    build_review_fleet() { printf "codex:logic:bugs\nclaude:arch:design\n"; }
+    review_agent_for_seat() { printf "%s" "$1"; }
+    fleet_dispatch_begin() { :; }
+    fleet_dispatch_end() { :; }
+    octo_proof_enabled() { return 1; }
+    review_supervise_round1() { :; }
+    review_openai_compat_empty_output_retryable() { [[ "$2" == "codex" ]]; }
+    spawn_agent_capture_pid() {
+        local atype="$1" tid="$3"
+        [[ "$tid" == *-retry1 ]] && return 75
+        local rf="${RESULTS_DIR}/$(octo_agent_spec_slug "$atype")-${tid}.md"
+        if [[ "$atype" == "codex" ]]; then
+            printf "## Status: FAILED\nReconnecting... 1/3\nEmpty output\n" > "$rf"
+        else
+            printf "## Status: SUCCESS\n## Output\n{\"findings\":[]}\n" > "$rf"
+        fi
+        printf "74002\n"
+    }
+    review_wait_for_result_status() { printf "WAIT_SHOULD_NOT_RUN\n" >> "$LOG_FILE"; return 0; }
+    render_terminal_report() { :; }
+    print_provider_report() { cat "$1" >> "$LOG_FILE" 2>/dev/null || true; }
+    review_write_latest_pointer() { :; }
+    rc=0
+    OCTOPUS_REVIEW_OPENAI_COMPAT_EMPTY_RETRY_BACKOFF_SECS=0 review_run "{\"publish\":\"never\",\"history\":\"fresh\",\"debate\":\"off\"}" || rc=$?
+    printf "rc=%d\n" "$rc"
+' _ "${PROJECT_ROOT}/scripts/lib/review.sh" "${TEST_TMP_DIR}/cr74b-res" "$_cr74b_log")"
+assert_contains "$_cr74b_out" "rc=75" "Round 1 retry fails closed with 75 when spawn_agent_capture_pid returns 75"
+assert_not_contains "$(cat "$_cr74b_log")" "WAIT_SHOULD_NOT_RUN" "review_wait_for_result_status is skipped when retry spawn returns 75"
+assert_contains "$(cat "$_cr74b_log")" "Retry stop could not be verified" "provider status records Retry stop could not be verified on retry spawn rc=75"
+
+# C: spawn_agent_capture_pid returning 1 on retry preserves partial Round 1 continuation (rc=0)
+_cr74c_log="${TEST_TMP_DIR}/cr74c.log"
+: > "$_cr74c_log"
+_cr74c_out="$(HOME="${TEST_TMP_DIR}/cr74c-home" WORKSPACE_DIR="${TEST_TMP_DIR}/cr74c-ws" CLAUDE_PLUGIN_DATA="" CLAUDE_OCTOPUS_WORKSPACE="" bash -c '
+    set -euo pipefail
+    LOG_FILE="$3"
+    mkdir -p "$HOME" "$WORKSPACE_DIR" "$2"
+    RESULTS_DIR="$2"
+    source "$1"
+    log() { printf "%s:%s\n" "$1" "$2" >> "$LOG_FILE"; }
+    check_codex_auth_freshness() { return 0; }
+    review_collect_diff() { printf "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n+x\n"; }
+    review_filter_diff() { cat; }
+    build_review_fleet() { printf "codex:logic:bugs\nclaude:arch:design\n"; }
+    review_agent_for_seat() { printf "%s" "$1"; }
+    fleet_dispatch_begin() { :; }
+    fleet_dispatch_end() { :; }
+    octo_proof_enabled() { return 1; }
+    review_supervise_round1() { :; }
+    review_openai_compat_empty_output_retryable() { [[ "$2" == "codex" ]]; }
+    spawn_agent_capture_pid() {
+        local atype="$1" tid="$3"
+        [[ "$tid" == *-retry1 ]] && return 1
+        local rf="${RESULTS_DIR}/$(octo_agent_spec_slug "$atype")-${tid}.md"
+        if [[ "$atype" == "codex" ]]; then
+            printf "## Status: FAILED\nReconnecting... 1/3\nEmpty output\n" > "$rf"
+        else
+            printf "## Status: SUCCESS\n## Output\n{\"findings\":[]}\n" > "$rf"
+        fi
+        printf "74003\n"
+    }
+    review_wait_for_result_status() { printf "WAIT_SHOULD_NOT_RUN\n" >> "$LOG_FILE"; return 0; }
+    review_phase_provider() { printf "%s\n" "$1"; }
+    review_run_agent_sync_progress() { printf "{\"findings\":[]}\n"; }
+    render_terminal_report() { :; }
+    print_provider_report() { :; }
+    review_write_latest_pointer() { :; }
+    rc=0
+    OCTOPUS_REVIEW_OPENAI_COMPAT_EMPTY_RETRY_BACKOFF_SECS=0 review_run "{\"publish\":\"never\",\"history\":\"fresh\",\"debate\":\"off\"}" || rc=$?
+    printf "rc=%d\n" "$rc"
+' _ "${PROJECT_ROOT}/scripts/lib/review.sh" "${TEST_TMP_DIR}/cr74c-res" "$_cr74c_log")"
+assert_contains "$_cr74c_out" "rc=0" "Round 1 retry returning 1 preserves partial Round 1 continuation"
+assert_not_contains "$(cat "$_cr74c_log")" "WAIT_SHOULD_NOT_RUN" "review_wait_for_result_status is skipped when retry spawn fails normally"
+assert_contains "$(cat "$_cr74c_log")" "continuing with partial Round 1" "partial Round 1 warning logged on normal retry spawn failure"
 test_pass
 
 test_summary

@@ -601,6 +601,11 @@ spawn_agent() { :; }
 OCTOPUS_REVIEW_OPENAI_COMPAT_EMPTY_RETRY_MAX=1
 OCTOPUS_REVIEW_OPENAI_COMPAT_EMPTY_RETRY_BACKOFF_SECS=0
 spawn_agent_capture_pid() {
+    if [[ "${3:-}" == *-retry1 ]]; then
+        [[ -n "${OCTOPUS_CAPTURE_IDENTITY_FILE:-}" ]] && printf 'mock-retry-id\n' > "$OCTOPUS_CAPTURE_IDENTITY_FILE"
+        echo 999999
+        return 0
+    fi
     printf '%s\n' "$2" >> "$TMP/prompts"
     touch "$TMP/dispatched"
     echo "$1/$4" >> "$TMP/round1-calls"

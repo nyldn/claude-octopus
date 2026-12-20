@@ -2500,7 +2500,7 @@ sys.stdout.buffer.write(sys.stdin.buffer.read().decode("utf-8", errors="ignore")
             review_kill_process_tree_frozen "$pid" || true
         fi
         wait "$pid" 2>/dev/null || true
-        if [[ -n "${OCTOPUS_SPAWN_IDENTITY_FILE:-}" && -s "$_spawn_ready_file" ]]; then cp "$_spawn_ready_file" "$OCTOPUS_SPAWN_IDENTITY_FILE" 2>/dev/null || true; fi
+        if [[ -n "${OCTOPUS_SPAWN_IDENTITY_FILE:-}" && ! -L "$OCTOPUS_SPAWN_IDENTITY_FILE" && -s "$_spawn_ready_file" ]]; then cp "$_spawn_ready_file" "$OCTOPUS_SPAWN_IDENTITY_FILE" 2>/dev/null || true; fi
     rm -f "$_spawn_ready_file"
         octo_spawn_contract_finish "$_contract_seat_id" failed "" "" \
             "Worker registration failed or timed out" 74 "" >/dev/null 2>&1 || true
@@ -2509,7 +2509,7 @@ sys.stdout.buffer.write(sys.stdin.buffer.read().decode("utf-8", errors="ignore")
         log ERROR "Worker registration failed for $task_id"
         return 74
     fi
-    if [[ -n "${OCTOPUS_SPAWN_IDENTITY_FILE:-}" && -s "$_spawn_ready_file" ]]; then cp "$_spawn_ready_file" "$OCTOPUS_SPAWN_IDENTITY_FILE" 2>/dev/null || true; fi
+    if [[ -n "${OCTOPUS_SPAWN_IDENTITY_FILE:-}" && ! -L "$OCTOPUS_SPAWN_IDENTITY_FILE" && -s "$_spawn_ready_file" ]]; then cp "$_spawn_ready_file" "$OCTOPUS_SPAWN_IDENTITY_FILE" 2>/dev/null || true; fi
     rm -f "$_spawn_ready_file"
 
     _octopus_agent_lifecycle_event "spawned" "$agent_type" "$task_id" "$role" "$phase" "$pid" "$result_file" "" "running"
@@ -2599,7 +2599,10 @@ spawn_agent_capture_pid() {
         rm -f "$pid_file" 2>/dev/null || true
         return 1
     fi
-    id_file="${pid_file}.identity"
+    if ! id_file=$(mktemp "${TMPDIR:-/tmp}/octo-spawn-identity.XXXXXX"); then
+        rm -f "$pid_file" "$err_file" 2>/dev/null || true
+        return 1
+    fi
     if [[ "${OCTOPUS_SPAWN_PID_HANDOFF_FD:-}" == "9" ]]; then
         printf 'capture-file:%s\n' "$pid_file" >&9
     fi
@@ -2649,7 +2652,7 @@ spawn_agent_capture_pid() {
     done
 
     # Reconcile pid_file right after polling: hand off a late PID unless deadline expired.
-    if [[ "$deadline_reached" != true && "$deadline" -gt 0 ]] && (( $(date +%s) >= deadline )); then deadline_reached=true; fi
+    if [[ "$deadline_reached" != true && "$deadline" -gt 0 ]] && (( $(date +%s) >= deadline )); then deadline_reached=true; pid=""; fi
     if [[ -z "$pid" && "$deadline_reached" != true && -s "$pid_file" ]]; then
         pid=$(awk '/^[1-9][0-9]*$/ { value=$1 } END { print value }' "$pid_file" 2>/dev/null || true)
     fi
@@ -2687,7 +2690,7 @@ spawn_agent_capture_pid() {
         wait "$wrapper_pid" 2>/dev/null || true
 
         # Re-read pid_file after wrapper exit to catch a late registered worker PID.
-        if [[ "$deadline_reached" != true && "$deadline" -gt 0 ]] && (( $(date +%s) >= deadline )); then deadline_reached=true; fi
+        if [[ "$deadline_reached" != true && "$deadline" -gt 0 ]] && (( $(date +%s) >= deadline )); then deadline_reached=true; pid=""; fi
         [[ -s "$pid_file" ]] && late_pid=$(awk '/^[1-9][0-9]*$/ { value=$1 } END { print value }' "$pid_file" 2>/dev/null || true)
         if [[ -n "$late_pid" ]]; then
             if [[ "$deadline_reached" != true ]]; then
@@ -2726,7 +2729,7 @@ spawn_agent_capture_pid() {
     fi
     wait "$wrapper_pid" 2>/dev/null || true
     cat "$err_file" >&2 2>/dev/null || true
-    if [[ -n "${OCTOPUS_CAPTURE_IDENTITY_FILE:-}" && -s "$id_file" ]]; then cp "$id_file" "$OCTOPUS_CAPTURE_IDENTITY_FILE" 2>/dev/null || true; fi
+    if [[ -n "${OCTOPUS_CAPTURE_IDENTITY_FILE:-}" && ! -L "$OCTOPUS_CAPTURE_IDENTITY_FILE" && -s "$id_file" ]]; then cp "$id_file" "$OCTOPUS_CAPTURE_IDENTITY_FILE" 2>/dev/null || true; fi
     rm -f "$pid_file" "$err_file" "$id_file"
     echo "$pid"
 }

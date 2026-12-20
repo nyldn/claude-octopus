@@ -848,12 +848,9 @@ review_parse_provider_status_record() {
 # using the same progress-stall semantics as Round 1. No wall-clock cap.
 # shellcheck disable=SC2034
 review_wait_for_result_status() {
-    local result_file="$1"
-    local pid="$2"
-    local label="$3"
-    local results_dir="${4:-${RESULTS_DIR:-${HOME}/.claude-octopus/results}}"
-    local stall_window="${5:-${OCTOPUS_REVIEW_STALL_WINDOW:-1800}}"
-    local poll_secs="${6:-${OCTOPUS_REVIEW_POLL_SECS:-30}}"
+    local result_file="$1" pid="$2" label="$3"
+    local results_dir="${4:-${RESULTS_DIR:-${HOME}/.claude-octopus/results}}" stall_window="${5:-${OCTOPUS_REVIEW_STALL_WINDOW:-1800}}"
+    local poll_secs="${6:-${OCTOPUS_REVIEW_POLL_SECS:-30}}" expected_identity="${7:-}" require_identity="${8:-false}"
     local poll_start last_progress last_fp current_fp _term_rc=0; REVIEW_WAIT_STATUS="settled"
     [[ "$stall_window" =~ ^[0-9]+$ ]] || stall_window=1800
     [[ "$poll_secs" =~ ^[0-9]+$ ]] || poll_secs=30
@@ -879,8 +876,9 @@ review_wait_for_result_status() {
             last_progress=$(date +%s)
             log INFO "review_run: ${label} progress observed"
         elif [[ "$stall_window" -gt 0 && $(( $(date +%s) - last_progress )) -ge "$stall_window" ]]; then
-            log WARN "review_run: ${label} stalled after ${stall_window}s — stopping retry"
-            OCTO_PROCESS_CLEANUP_RESULT=""; _term_rc=0; review_terminate_process_tree "$pid" 5 || _term_rc=$?
+            log WARN "review_run: ${label} stalled after ${stall_window}s — stopping worker"
+            if [[ "$require_identity" == "true" && -z "$expected_identity" ]]; then log WARN "review_run: ${label} missing launch identity; refusing to signal bare PID ${pid}"; OCTO_PROCESS_CLEANUP_RESULT="unverified"; REVIEW_WAIT_STATUS="unverified_stop"; return 75; fi
+            OCTO_PROCESS_CLEANUP_RESULT=""; _term_rc=0; if [[ -n "$expected_identity" ]]; then review_terminate_process_tree "$pid" 5 "$expected_identity" || _term_rc=$?; else review_terminate_process_tree "$pid" 5 || _term_rc=$?; fi
             if [[ "$_term_rc" -ne 0 || "${OCTO_PROCESS_CLEANUP_RESULT:-}" == "survived" || "${OCTO_PROCESS_CLEANUP_RESULT:-}" == "unverified" ]]; then REVIEW_WAIT_STATUS="unverified_stop"; return 75; fi
             REVIEW_WAIT_STATUS="stalled_stopped"; break
         fi
@@ -2362,12 +2360,12 @@ ${agent_prompt_base}"
                 fi
                 continue
             fi
-            local round1_pid="" round1_id="" _r1_id_file="${RESULTS_DIR:-/tmp}/.octo-r1-id-$$-${task_id}"; OCTOPUS_CAPTURE_IDENTITY_FILE="$_r1_id_file"; rm -f "$OCTOPUS_CAPTURE_IDENTITY_FILE" 2>/dev/null || true
+            local round1_pid="" round1_id="" _r1_id_file=""; _r1_id_file="$(mktemp "${TMPDIR:-/tmp}/octo-capture-id.XXXXXX" 2>/dev/null || true)"; OCTOPUS_CAPTURE_IDENTITY_FILE="$_r1_id_file"
             if ! round1_pid=$(spawn_agent_capture_pid "$agent_type" "$agent_prompt" "$task_id" "$role" "review" || { _rc=$?; printf '__OCTO_CAP_RC=%d' "$_rc"; exit "$_rc"; }); then
-                OCTOPUS_CAPTURE_IDENTITY_FILE=""; rm -f "$_r1_id_file" 2>/dev/null || true; if [[ "$round1_pid" == *__OCTO_CAP_RC=75 ]]; then _r1_dispatch_rc=75; log ERROR "review_run: spawn_agent_capture_pid could not verify stop for ${agent_type}/${role}; aborting Round 1" || true; break; fi
+                OCTOPUS_CAPTURE_IDENTITY_FILE=""; [[ -z "$_r1_id_file" ]] || rm -f "$_r1_id_file" 2>/dev/null || true; if [[ "$round1_pid" == *__OCTO_CAP_RC=75 ]]; then _r1_dispatch_rc=75; log ERROR "review_run: spawn_agent_capture_pid could not verify stop for ${agent_type}/${role}; aborting Round 1" || true; break; fi
                 log WARN "review_run: spawn_agent_capture_pid failed for ${agent_type}/${role}; continuing Round 1 with remaining fleet"
                 round1_pid=""
-            elif [[ -s "$OCTOPUS_CAPTURE_IDENTITY_FILE" ]]; then round1_id=$(head -n 1 "$OCTOPUS_CAPTURE_IDENTITY_FILE" 2>/dev/null || true); fi; OCTOPUS_CAPTURE_IDENTITY_FILE=""; rm -f "$_r1_id_file" 2>/dev/null || true
+            elif [[ -n "$OCTOPUS_CAPTURE_IDENTITY_FILE" && -s "$OCTOPUS_CAPTURE_IDENTITY_FILE" ]]; then round1_id=$(head -n 1 "$OCTOPUS_CAPTURE_IDENTITY_FILE" 2>/dev/null || true); fi; OCTOPUS_CAPTURE_IDENTITY_FILE=""; [[ -z "$_r1_id_file" ]] || rm -f "$_r1_id_file" 2>/dev/null || true
             round1_pids+=("$round1_pid"); round1_identities+=("$round1_id")
         done <<< "$fleet"
     fi
@@ -2415,7 +2413,7 @@ ${agent_prompt_base}"
             local retry_file="${round1_files[$retry_idx]}"
             local retry_agent_type="${round1_agent_types[$retry_idx]}"
             if review_openai_compat_empty_output_retryable "$retry_file" "$retry_agent_type"; then
-                local reconnect_count retry_role retry_task_id retry_prompt retry_result_file retry_pid archived_file
+                local reconnect_count retry_role retry_task_id retry_prompt retry_result_file retry_pid retry_id="" retry_id_file="" _retry_cap_rc=0 archived_file
                 reconnect_count=$(grep -c 'Reconnecting' "$retry_file" 2>/dev/null || true)
                 reconnect_count=${reconnect_count:-0}
                 reconnect_count=${reconnect_count%%$'\n'*}
@@ -2429,9 +2427,10 @@ ${agent_prompt_base}"
                 retry_prompt="RETRY NOTICE: the previous ${retry_agent_type}/${retry_role} review attempt ended with Empty output after adapter reconnects. Review only the supplied diff/context; do not inspect the workspace unless strictly necessary. Return ONLY the required JSON object.
 
 ${round1_prompts[$retry_idx]}"
-                OCTOPUS_AGY_RESEARCH_ONLY="${OCTOPUS_AGY_RESEARCH_ONLY:-1}" spawn_agent "$retry_agent_type" "$retry_prompt" "$retry_task_id" "$retry_role" "review" &
-                retry_pid="$!"
-                if ! review_wait_for_result_status "$retry_result_file" "$retry_pid" "Round 1 ${retry_agent_type}/${retry_role} retry" "$RESULTS_DIR" "$review_stall_window" "$review_poll_secs"; then
+                retry_id_file="$(mktemp "${TMPDIR:-/tmp}/octo-capture-id.XXXXXX" 2>/dev/null || true)"; _retry_cap_rc=0; retry_id=""; retry_pid=""
+                retry_pid=$(OCTOPUS_AGY_RESEARCH_ONLY="${OCTOPUS_AGY_RESEARCH_ONLY:-1}" OCTOPUS_CAPTURE_IDENTITY_FILE="$retry_id_file" spawn_agent_capture_pid "$retry_agent_type" "$retry_prompt" "$retry_task_id" "$retry_role" "review") || _retry_cap_rc=$?
+                if [[ -n "$retry_id_file" && -s "$retry_id_file" ]]; then retry_id=$(head -n 1 "$retry_id_file" 2>/dev/null || true); fi; [[ -z "$retry_id_file" ]] || rm -f "$retry_id_file" 2>/dev/null || true
+                if [[ "$_retry_cap_rc" -eq 75 ]] || { [[ "$_retry_cap_rc" -eq 0 && -n "$retry_pid" ]] && ! review_wait_for_result_status "$retry_result_file" "$retry_pid" "Round 1 ${retry_agent_type}/${retry_role} retry" "$RESULTS_DIR" "$review_stall_window" "$review_poll_secs" "$retry_id" "true"; }; then
                     review_append_provider_status "$provider_status_file" "$retry_agent_type" "$retry_role" fallback "Retry stop could not be verified" || true
                     review_fail_closed "$findings_file" "$proof_dir" "$provider_status_file" "Could not verify that the Round 1 retry stopped" || return 75
                 fi
