@@ -353,6 +353,14 @@ Read the synthesis file and present:
 
 **Agent Teams continuation (CC v2.1.77+):** When `orchestrate.sh` emits `AGENT_TEAMS_RESUME:${agent_id}:${task_id}:${role}:${phase}`, resume the existing agent with `SendMessage({to: "${agent_id}", message: "<iteration prompt>"})` (never `Agent(resume: ...)`), falling back to a new agent if GC'd, and record the agent via `bridge_store_agent_id(task_id, agent_id)`.
 
+## Loop Self-Regulation
+
+When implementation enters iterative fix/retry rounds, record the validated absolute `OCTO_ROOT` selected by the Portable feature boundary step above, verify `[[ -r "$OCTO_ROOT/scripts/lib/loop-regulation.sh" ]]`, and source `"$OCTO_ROOT/scripts/lib/loop-regulation.sh"` (configured via `~/.claude-octopus/loop-config.conf`, template in `"$OCTO_ROOT/config/loop-config.conf.example"`):
+- Initialize a dedicated per-loop state file once before retrying (e.g., `LOOP_STATE="${HOME}/.claude-octopus/loop-state-<task-id>.tsv"; octo_loop_reg_init "$LOOP_STATE"`); never reinitialize it on later attempts.
+- In each fresh shell that records or evaluates an attempt, restore that saved absolute `OCTO_ROOT` path (re-running the Portable feature boundary root-resolution step only if no saved root is available), verify `[[ -r "$OCTO_ROOT/scripts/lib/loop-regulation.sh" ]]`, re-source `"$OCTO_ROOT/scripts/lib/loop-regulation.sh"`, and set `LOOP_STATE` to that same path before running `octo_loop_reg_record "$LOOP_STATE" <iteration> <files_csv> <error_sig> <metric_val> [reverts] [unrelated_files] [fix_count] [all_low_sev]` and `octo_loop_reg_evaluate "$LOOP_STATE"` (`--json` for structured output).
+
+Treat `octo_loop_reg_evaluate` as authoritative for threshold decisions: sliding-window tracking catches repeated states and `A->B->A->B` / `A->B->C->A->B->C` cycles, and cumulative WTF-likelihood penalties (`reverts`, `unrelated_files`, `wide_fixes`, `fix_count`) accumulate across iterations (+15% revert, +20% unrelated file, >20% threshold) while `all_low_sev` is a latest-entry flag only. When pattern detection or WTF score > 20% triggers, Strike 1 -> `diagnostic_retry` (change strategy/re-diagnose; clean recovery resets strikes — only cumulative penalties stay permanently elevated once they exceed 20%, whereas `all_low_sev` applies only to the latest recorded entry, so 1 revert `15%` + `all_low_sev=1` `+10%` = `25%` Strike 1 followed by a clean entry with `all_low_sev=0` drops to `15%`, returns `continue`, and resets strikes to `0`) and Strike 2 -> `halt`; the independent `HARD_CAP=50` ceiling (may be lowered below 50; values above 50 clamp to 50) always halts immediately with a structured report.
+
 ## Reference & Templates
 
 See [`references/reference.md`](references/reference.md) for context-aware banners, How It Works, Implementation Plan Format template, worked examples, workflow integration, pre-implementation checklist, and cost awareness.

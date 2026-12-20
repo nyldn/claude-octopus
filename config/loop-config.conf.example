@@ -1,0 +1,40 @@
+# Claude Octopus Loop Self-Regulation Configuration
+#
+# Copy this template to ~/.claude-octopus/loop-config.conf (or point
+# OCTOPUS_LOOP_CONFIG to a custom path) to tune loop self-regulation weights
+# and limits.
+#
+# Parsing rules:
+# - Only known numeric key=value pairs (non-negative integers, bounded <= 10000; HARD_CAP <= 50) are read.
+# - This file is parsed safely as data and is NEVER sourced or executed.
+# - Missing or invalid keys fall back to the defaults below.
+# - Per-iteration reverts, unrelated_files, wide-fix events, and fix_count accumulate
+#   in the state file independently of the sliding window (all_low_sev reflects the latest entry only).
+
+# Sliding window size (number of recent iterations retained for pattern/cycle detection; 1..10000)
+WINDOW_SIZE=10
+
+# Hard maximum iteration cap (halts immediately when max(iteration, record_count) >= HARD_CAP;
+# 1..50 — may be lowered below 50, values above 50 clamp to 50)
+HARD_CAP=50
+
+# WTF-likelihood score threshold (percentage; score > WTF_THRESHOLD triggers regulation)
+WTF_THRESHOLD=20
+
+# WTF-likelihood penalty weights (percentage points)
+# Penalty per revert (git revert, rollback, undo) — strongest single-event signal
+WEIGHT_REVERT=15
+
+# Penalty per unrelated file touched outside the stated task scope
+WEIGHT_UNRELATED_FILE=20
+
+# Penalty when a single fix touches more than WIDE_FIX_FILE_THRESHOLD files
+WEIGHT_WIDE_FIX=5
+WIDE_FIX_FILE_THRESHOLD=3
+
+# Incremental penalty per additional fix once fix count exceeds FIX_CAP_THRESHOLD
+WEIGHT_OVER_FIX_CAP=1
+FIX_CAP_THRESHOLD=15
+
+# Penalty when all remaining issues are Low severity (diminishing returns)
+WEIGHT_ALL_LOW_SEVERITY=10
