@@ -374,13 +374,13 @@ Read the synthesis file and present:
 - User needs
 - Edge cases to handle
 - Out of scope items
-- Perspectives from all providers
+- Perspectives supported by this run’s evidence
 - Requirements checklist
 - Next steps (usually tangle phase for implementation)
 
 **Include attribution:** Use the `synthesizer:` value in the validated report's
 final consensus footer. The provider that wrote the consensus can differ from
-the host presenting it.
+the host presenting it. Credit a provider for a perspective only when the run evidence identifies its contribution.
 
 ```
 *Multi-AI Problem Definition powered by Claude Octopus*
@@ -391,7 +391,7 @@ the host presenting it.
 
 ### Problem Definition Format
 
-Present requirements with Core Requirements, Technical Constraints, User Needs, Edge Cases, Out of Scope, and Perspectives (`### Codex Analysis (Technical)`, `### Antigravity Analysis (Business/User)`, and):
+Organize the definition into Core Requirements, Technical Constraints, User Needs, Edge Cases, Out of Scope, and Perspectives. Use subject headings for perspectives without a known provider.
 ```markdown
 ### Consensus Synthesis
 [Integrated problem definition]
@@ -402,7 +402,7 @@ Full template in [`references/reference.md`](references/reference.md).
 
 ### Example 1: Define Auth Requirements
 
-Execute `orchestrate.sh define` across Codex CLI, Antigravity CLI, and Claude, presenting:
+Run `orchestrate.sh define` and present the validated consensus:
 ```markdown
 ### Consensus Synthesis
 [Integrated requirements summary — full worked example in references/reference.md]
