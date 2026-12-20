@@ -2613,16 +2613,6 @@ spawn_agent_capture_pid() {
         octo_ensure_earned_skills_nonce >/dev/null
     fi
 
-    # When already running inside a command-substitution subshell (and not under
-    # parallel_execute's fd-9 signal handler), register an EXIT trap so temp files
-    # are cleaned on interruption without blocking caller signal delivery or altering
-    # caller traps. Under fd 9, parallel_execute cleans capture-file and identity-file.
-    if [[ "${OCTOPUS_SPAWN_PID_HANDOFF_FD:-}" != "9" && "${BASH_SUBSHELL:-0}" -gt 0 ]]; then
-        printf -v _cap_trap 'rm -f %q %q %q 2>/dev/null || true' "$pid_file" "$err_file" "$id_file"
-        # shellcheck disable=SC2064
-        trap "$_cap_trap" EXIT
-    fi
-
     local report_prelaunch_refusal=false
     [[ "$phase" != tangle ]] || report_prelaunch_refusal=true
     OCTOPUS_SPAWN_IDENTITY_FILE="$id_file" \
@@ -2631,6 +2621,13 @@ spawn_agent_capture_pid() {
     local wrapper_pid=$!
     if [[ "${OCTOPUS_SPAWN_PID_HANDOFF_FD:-}" == "9" ]]; then
         printf 'wrapper:%s\n' "$wrapper_pid" >&9
+    fi
+    # Register EXIT trap AFTER forking spawn_agent so Bash 3.2 background subshells
+    # cannot inherit it and delete $pid_file/$id_file when the wrapper exits.
+    if [[ "${OCTOPUS_SPAWN_PID_HANDOFF_FD:-}" != "9" && "${BASH_SUBSHELL:-0}" -gt 0 ]]; then
+        printf -v _cap_trap 'rm -f %q %q %q 2>/dev/null || true' "$pid_file" "$err_file" "$id_file"
+        # shellcheck disable=SC2064
+        trap "$_cap_trap" EXIT
     fi
 
     local pid="" wrapper_status=0
