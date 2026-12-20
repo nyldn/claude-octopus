@@ -7016,10 +7016,11 @@ Return a concise gate review with:
 4. Concrete changes needed before the next phase
 5. Evidence from the context artifact"
 
-    if declare -F octo_repo_map_context_for_prompt >/dev/null 2>&1; then
+    if [[ "${OCTOPUS_EMBRACE_REPO_MAP:-0}" == "1" ]] &&
+       declare -F octo_repo_map_context_for_prompt >/dev/null 2>&1; then
         local repo_root repo_map
-        repo_root="${OCTOPUS_PROJECT_DIR:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
-        repo_map=$(octo_repo_map_context_for_prompt "$repo_root" "${OCTOPUS_REPO_MAP_BUDGET:-1200}" "" 1) || repo_map=""
+        repo_root="${PROJECT_ROOT:-${OCTOPUS_PROJECT_DIR:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}}"
+        repo_map=$(octo_repo_map_context_for_prompt "$repo_root" "${OCTOPUS_REPO_MAP_BUDGET:-1200}" "" 1 1) || repo_map=""
         if [[ -n "$repo_map" ]]; then
             gate_prompt+=$'\n\n'"$repo_map"
         fi

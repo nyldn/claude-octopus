@@ -1653,7 +1653,13 @@ test('Windows process cleanup does not taskkill a PID after the child has exited
   });
   const taskkill = t.mock.fn();
   const spawnMock = t.mock.method(childProcess, 'spawn', () => child);
-  t.mock.timers.enable({apis: ['setTimeout']});
+  /** @type {Array<() => void>} */
+  const callbacks = [];
+  const setTimer = t.mock.method(globalThis, 'setTimeout', (/** @type {() => void} */ callback) => {
+    callbacks.push(callback);
+    return {unref() {}};
+  });
+  const clearTimer = t.mock.method(globalThis, 'clearTimeout', () => {});
   syncBuiltinESMExports();
   let pending;
   try {
@@ -1663,15 +1669,19 @@ test('Windows process cleanup does not taskkill a PID after the child has exited
       cleanupDeadlineMs: 25,
       runTaskkill: taskkill,
     });
+    // Keep the pipes open after the child exits, then deliver the wall and cleanup deadlines.
+    child.emit('exit', 0, null);
+    assert.equal(callbacks.length, 1);
+    callbacks.shift()?.();
+    assert.equal(callbacks.length, 1);
+    callbacks.shift()?.();
   } finally {
+    setTimer.mock.restore();
+    clearTimer.mock.restore();
     spawnMock.mock.restore();
     syncBuiltinESMExports();
   }
 
-  // A descendant can keep the pipes open after the process we started exits.
-  child.emit('exit', 0, null);
-  t.mock.timers.tick(50);
-  t.mock.timers.tick(25);
   const result = await pending;
   assert.equal(result.timedOut, true);
   assert.equal(result.timeoutReason, 'wall');

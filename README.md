@@ -88,7 +88,7 @@ Convene a structured 3/5/7-seat panel across independent model families with goa
 ```
 
 ### 3. `/octo:embrace` & `octopus map` — Consensus-Gated Delivery
-Run the full Double Diamond lifecycle (Discover → Define → Develop → Deliver) with 75% consensus gates between phases, grounded by **`octopus map`** structural codebase mapping so every participating model shares an accurate repository map.
+Run the full Double Diamond lifecycle (Discover → Define → Develop → Deliver) with 75% consensus gates between phases. Set `OCTOPUS_EMBRACE_REPO_MAP=1` to include `octopus map` structural metadata from Git-tracked files in the selected project's debate review prompts. `OCTOPUS_REPO_MAP=0` also disables maps for Embrace.
 
 ```bash
 octopus map --budget 4000                   # Compact structural codebase map for multi-model context

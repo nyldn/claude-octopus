@@ -511,12 +511,10 @@ test_suite "embrace debate gate provider failure reasons"
 run_gate() (
     local scenario="$1" codex_mode="$2" claude_mode="${3:-ok}"
     local root="$TEST_TMP_DIR/$scenario"
-    mkdir -p "$root/home" "$root/results" "$root/logs" "$root/workspace" "$root/project"
+    mkdir -p "$root/home" "$root/results" "$root/logs" "$root/workspace"
     export HOME="$root/home" WORKSPACE_DIR="$root/workspace"
     export RESULTS_DIR="$root/results" LOGS_DIR="$root/logs"
     export OCTOPUS_TASK_GROUP="$scenario" FIXTURE_ROOT="$root"
-    export OCTOPUS_PROJECT_DIR="$root/project"
-    printf '%s\n' 'export function buildFixture() {}' > "$root/project/build.mjs"
 
     cat > "$root/codex" <<EOF
 #!/usr/bin/env bash
@@ -560,6 +558,19 @@ EOF
     source "$PROJECT_ROOT/scripts/lib/secure.sh"
     source "$PROJECT_ROOT/scripts/lib/workflows.sh"
 
+    if [[ "$scenario" == map-* ]]; then
+        export OCTOPUS_PROJECT_DIR="$root/other-project"
+        PROJECT_ROOT="$root/selected-project"
+        mkdir -p "$PROJECT_ROOT" "$OCTOPUS_PROJECT_DIR"
+        printf '%s\n' 'export function buildFixture() {}' > "$PROJECT_ROOT/build.mjs"
+        printf '%s\n' 'export function unpublishedOutline() {}' > "$PROJECT_ROOT/draft.mjs"
+        printf '%s\n' 'export function otherProject() {}' > "$OCTOPUS_PROJECT_DIR/other.mjs"
+        if [[ "$scenario" != map-no-git ]]; then
+            git -C "$PROJECT_ROOT" init -q || return 1
+            git -C "$PROJECT_ROOT" add build.mjs || return 1
+        fi
+    fi
+
     log() { :; }
     classify_task() { printf 'standard\n'; }
     compute_dynamic_timeout() { printf '30\n'; }
@@ -598,14 +609,19 @@ EOF
         embrace_debate_gate develop-deliver 'Review delivery readiness' "$root/context.md" >"$root/gate.out" 2>&1
 )
 
-test_case "Embrace sends a project map to reviewers and honors OCTOPUS_REPO_MAP=0"
-if OCTOPUS_REPO_MAP=1 run_gate map-enabled other &&
+test_case "Embrace sends only the selected project's tracked map when enabled"
+if OCTOPUS_REPO_MAP=1 OCTOPUS_EMBRACE_REPO_MAP=1 run_gate map-enabled other &&
    grep -Fq 'buildFixture' "$TEST_TMP_DIR/map-enabled/review-prompt" &&
    grep -Fq '<<<OCTO_REPO_MAP_UNTRUSTED_DATA>>>' "$TEST_TMP_DIR/map-enabled/review-prompt" &&
+   ! grep -Eq 'otherProject|unpublishedOutline' "$TEST_TMP_DIR/map-enabled/review-prompt" &&
    ! grep -Fq '<<<OCTO_REPO_MAP_UNTRUSTED_DATA>>>' "$TEST_TMP_DIR/map-enabled/synthesis-prompt" &&
-   OCTOPUS_REPO_MAP=0 run_gate map-disabled other &&
-   [[ -s "$TEST_TMP_DIR/map-disabled/review-prompt" ]] &&
-   ! grep -Fq '<<<OCTO_REPO_MAP_UNTRUSTED_DATA>>>' "$TEST_TMP_DIR/map-disabled/review-prompt"; then
+   OCTOPUS_REPO_MAP=1 OCTOPUS_EMBRACE_REPO_MAP='' run_gate map-default other &&
+   OCTOPUS_REPO_MAP=0 OCTOPUS_EMBRACE_REPO_MAP=1 run_gate map-disabled other &&
+   OCTOPUS_REPO_MAP=1 OCTOPUS_EMBRACE_REPO_MAP=1 run_gate map-no-git other &&
+   [[ -s "$TEST_TMP_DIR/map-default/review-prompt" && -s "$TEST_TMP_DIR/map-disabled/review-prompt" &&
+      -s "$TEST_TMP_DIR/map-no-git/review-prompt" ]] &&
+   ! grep -Fq '<<<OCTO_REPO_MAP_UNTRUSTED_DATA>>>' \
+       "$TEST_TMP_DIR"/map-{default,disabled,no-git}/review-prompt; then
     test_pass
 else
     test_fail "unexpected repository map in the Embrace prompts"

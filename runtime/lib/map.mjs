@@ -82,6 +82,7 @@ Options:
   --root <dir>       Repository root directory (default: current working directory)
   --focus <paths>    Comma-separated or repeatable file/path focus hints
   --diff             Prioritize files changed in git diff / working tree
+  --tracked-only     Include only Git-tracked files (requires a Git worktree)
   --budget <tokens>  Maximum output budget in tokens (${MIN_BUDGET_TOKENS}..${MAX_BUDGET_TOKENS}, default: ${DEFAULT_BUDGET_TOKENS})
   --max-ms <ms>      Maximum directory scan duration in milliseconds (default: ${MAX_SCAN_MS})
   --json             Emit structured JSON instead of delimited text
@@ -97,8 +98,10 @@ Options:
  * @returns {string}
  */
 export function sanitizeUntrustedText(raw, maxLen = MAX_SYMBOL_LEN) {
-    // Normalize compatibility characters and strip invisible formatting before checking delimiters.
-    let text = String(raw ?? '').normalize('NFKC').replace(/\p{Cf}+/gu, '');
+    const original = String(raw ?? '').replace(/\p{Cf}+/gu, '');
+    // Check compatibility characters for delimiters without rewriting safe filenames.
+    const normalized = original.normalize('NFKC').replace(/\p{Cf}+/gu, '');
+    let text = normalized;
     // Loop until fixed point so nested delimiter tricks cannot re-form tokens.
     let prev = '';
     while (text !== prev) {
@@ -109,6 +112,7 @@ export function sanitizeUntrustedText(raw, maxLen = MAX_SYMBOL_LEN) {
             .replace(/OCTO_REPO_MAP_UNTRUSTED_DATA/gi, '[filtered]')
             .replace(/END_OCTO_REPO_MAP_UNTRUSTED_DATA/gi, '[filtered]');
     }
+    if (text === normalized) text = original;
     text = text
         .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ')
         .replace(/\s+/g, ' ')
@@ -301,16 +305,17 @@ export function extractSymbols(content, language) {
  * invocations and non-ASCII filenames match scanned relative paths identically.
  * Fails gracefully with an empty set outside a git repository.
  * @param {string} root
+ * @param {boolean} [includeUntracked]
  * @returns {Set<string>}
  */
-function getGitDiffFiles(root) {
+function getGitDiffFiles(root, includeUntracked = true) {
     /** @type {Set<string>} */
     const files = new Set();
     const commands = [
         ['diff', '--relative', '--name-only', '-z'],
         ['diff', '--cached', '--relative', '--name-only', '-z'],
-        ['ls-files', '--others', '--exclude-standard', '-z'],
     ];
+    if (includeUntracked) commands.push(['ls-files', '--others', '--exclude-standard', '-z']);
     for (const gitArgs of commands) {
         const res = runMapGit(root, gitArgs);
         if (res.status !== 0 || !res.stdout) continue;
@@ -335,14 +340,22 @@ function runMapGit(root, args) {
     });
 }
 
-/** @param {string} root */
-function getGitFiles(root) {
-    const res = runMapGit(root, ['ls-files', '--cached', '--others', '--exclude-standard', '-z']);
+/** @param {string} root @param {boolean} trackedOnly */
+function getGitFiles(root, trackedOnly) {
+    const args = ['ls-files', '--cached', '-z'];
+    if (!trackedOnly) args.push('--others', '--exclude-standard');
+    const res = runMapGit(root, args);
     const error = /** @type {NodeJS.ErrnoException | undefined} */ (res.error);
-    if (error?.code === 'ENOENT' || (res.status === 128 && res.stderr?.includes('not a git repository'))) {
+    const unavailable = error?.code === 'ENOENT' || (res.status === 128 && res.stderr?.includes('not a git repository'));
+    if (unavailable && !trackedOnly) {
         return null;
     }
-    return new Set(res.status === 0 ? res.stdout.split('\0').filter(Boolean) : []);
+    if (unavailable) throw new Error('A Git worktree is required for --tracked-only');
+    if (res.status !== 0) {
+        const reason = error?.code ?? res.signal ?? res.status;
+        throw new Error('Unable to enumerate repository files with Git (ls-files: ' + reason + ')');
+    }
+    return new Set(res.stdout.split('\0').filter(Boolean));
 }
 
 /** @param {string} name */
@@ -392,7 +405,7 @@ function inspectCandidateFile(canonicalRoot, fullPath) {
     }
     if (isBinaryBuffer(buf)) return null;
 
-    const relPath = sanitizeUntrustedText(toPosix(path.relative(canonicalRoot, fullPath)), 260);
+    const relPath = toPosix(path.relative(canonicalRoot, fullPath));
     if (!relPath) return null;
 
     const symbols = extractSymbols(buf.toString('utf8'), language);
@@ -519,7 +532,7 @@ function scanRepository(canonicalRoot, limits) {
             }
             if (!stat.isFile()) continue;
 
-            const candidateRel = sanitizeUntrustedText(toPosix(path.relative(canonicalRoot, fullPath)), 260);
+            const candidateRel = toPosix(path.relative(canonicalRoot, fullPath));
             if (!candidateRel || seenPaths.has(candidateRel)) continue;
 
             const inspected = inspectCandidateFile(canonicalRoot, fullPath);
@@ -564,6 +577,7 @@ function normalizeFocusList(rawFocus) {
  *   root?: string,
  *   focus?: string | string[],
  *   diff?: boolean,
+ *   trackedOnly?: boolean,
  *   budget?: number,
  *   maxFiles?: number,
  *   maxEntries?: number,
@@ -595,14 +609,20 @@ export function generateRepoMap(options = {}) {
         ? /** @type {number} */ (options.maxMs)
         : MAX_SCAN_MS;
     const focusList = normalizeFocusList(options.focus);
-    const diffSet = options.diff ? getGitDiffFiles(canonicalRoot) : new Set();
+    const gitFiles = getGitFiles(canonicalRoot, options.trackedOnly ?? false);
+    const diffSet = options.diff ? getGitDiffFiles(canonicalRoot, !options.trackedOnly) : new Set();
+    if (options.trackedOnly && gitFiles) {
+        for (const file of diffSet) {
+            if (!gitFiles.has(file)) diffSet.delete(file);
+        }
+    }
 
     const { files: scanned, scanTruncated } = scanRepository(canonicalRoot, {
         maxFiles,
         maxEntries,
         maxMs,
         priorityPaths: [...new Set([...focusList, ...diffSet])],
-        gitFiles: getGitFiles(canonicalRoot),
+        gitFiles,
     });
 
     // Collect priority directories from focus + diff for proximity scoring.
@@ -688,8 +708,10 @@ export function generateRepoMap(options = {}) {
     const includedEntries = [];
 
     for (const entry of ranked) {
+        const displayPath = sanitizeUntrustedText(entry.path, 260);
+        if (!displayPath) continue;
         const tag = entry.reasons.length ? ` [${entry.reasons.join(',')}]` : '';
-        const fileLine = `${entry.path}${tag}`;
+        const fileLine = `${displayPath}${tag}`;
         const fileLineCost = Buffer.byteLength(fileLine) + 1;
         if (bodyBytes + fileLineCost > bodyByteLimit) {
             truncated = true;
@@ -715,7 +737,7 @@ export function generateRepoMap(options = {}) {
         }
 
         includedEntries.push({
-            path: entry.path,
+            path: displayPath,
             language: entry.language,
             score: entry.score,
             reasons: entry.reasons,
@@ -752,11 +774,12 @@ export function generateRepoMap(options = {}) {
  * @param {string[]} argv
  */
 export function parseMapArgs(argv) {
-    /** @type {{ root: string | null, focus: string[], diff: boolean, budget: number, maxMs: number, json: boolean, help: boolean }} */
+    /** @type {{ root: string | null, focus: string[], diff: boolean, trackedOnly: boolean, budget: number, maxMs: number, json: boolean, help: boolean }} */
     const opts = {
         root: null,
         focus: [],
         diff: false,
+        trackedOnly: false,
         budget: DEFAULT_BUDGET_TOKENS,
         maxMs: MAX_SCAN_MS,
         json: false,
@@ -772,6 +795,8 @@ export function parseMapArgs(argv) {
             opts.help = true;
         } else if (arg === '--diff') {
             opts.diff = true;
+        } else if (arg === '--tracked-only') {
+            opts.trackedOnly = true;
         } else if (arg === '--json') {
             opts.json = true;
         } else if (name === '--root' || name === '--focus' || name === '--budget' || name === '--max-ms') {
@@ -839,6 +864,7 @@ export function runMapCli(argv, env = process.env, io = {}) {
             root: parsed.options.root ?? defaultRoot,
             focus: parsed.options.focus,
             diff: parsed.options.diff,
+            trackedOnly: parsed.options.trackedOnly,
             budget: parsed.options.budget,
             maxMs: parsed.options.maxMs,
         });

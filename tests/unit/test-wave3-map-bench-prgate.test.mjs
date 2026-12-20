@@ -185,6 +185,43 @@ test('map.mjs includes the UTF-8 envelope in the output budget', t => {
     assert.ok(mapped.text.endsWith('\n' + REPO_MAP_END));
 });
 
+test('map.mjs keeps distinct filenames and associates focus and diff with the original paths', t => {
+    const repo = makeTmp(t, 'octo-map-identity-');
+    assert.equal(spawnSync('git', ['init', '-q'], {cwd: repo}).status, 0);
+    writeFile(path.join(repo, 'file.mjs'), 'export function first() {}\n');
+    writeFile(path.join(repo, '\ufb01le.mjs'), 'export function second() {}\n');
+    assert.equal(spawnSync('git', ['add', '.'], {cwd: repo}).status, 0);
+
+    const mapped = generateRepoMap({root: repo, focus: ['\ufb01le.mjs'], diff: true});
+    assert.equal(mapped.files_scanned, 2);
+    assert.deepEqual(mapped.entries.map(entry => entry.path), ['\ufb01le.mjs', 'file.mjs']);
+    assert.ok(mapped.entries[0].reasons.includes('focus'));
+    assert.ok(mapped.entries[0].reasons.includes('diff'));
+    assert.ok(!mapped.entries[1].reasons.includes('focus'));
+});
+
+test('map.mjs reports a broken Git inventory and requires Git for a tracked-only map', t => {
+    const repo = makeTmp(t, 'octo-map-index-');
+    writeFile(path.join(repo, 'app.mjs'), 'export function outline() {}\n');
+    assert.throws(() => generateRepoMap({root: repo, trackedOnly: true}), /Git worktree is required/);
+    assert.equal(spawnSync('git', ['init', '-q'], {cwd: repo}).status, 0);
+    assert.equal(spawnSync('git', ['add', 'app.mjs'], {cwd: repo}).status, 0);
+    writeFile(path.join(repo, 'note.md'), '# Untracked note\n');
+    const tracked = generateRepoMap({root: repo, trackedOnly: true, diff: true, focus: ['note.md']});
+    assert.deepEqual(tracked.entries.map(entry => entry.path), ['app.mjs']);
+    assert.deepEqual(tracked.diff_files, ['app.mjs']);
+
+    writeFile(path.join(repo, '.git', 'index'), 'invalid index\n');
+    let out = '';
+    let err = '';
+    assert.equal(runMapCli(['--root', repo, '--json'], {}, {
+        stdout: value => { out += value; },
+        stderr: value => { err += value; },
+    }), 1);
+    assert.equal(out, '');
+    assert.match(err, /Unable to enumerate repository files with Git/);
+});
+
 test('map.mjs resists ReDoS on pathological Markdown and Rust lines and skips >1000-char lines', () => {
     const mdAttack = `# a${' '.repeat(20000)}x\n# Safe Heading ## \n## Sub Heading   ###\n`;
     const t0 = performance.now();
