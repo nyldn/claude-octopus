@@ -352,7 +352,7 @@ research_synthesis_select_draft() {
 }
 
 research_synthesis_publish() (
-    local draft_file="$1" synthesis_file="$2"
+    local draft_file="$1" synthesis_file="$2" save_draft="${3:-false}"
     [[ -n "${RESEARCH_RUN_DIR:-}" ]] || return 0
     local destination_dir staging_dir staged
     destination_dir=$(dirname -- "$synthesis_file") || return 2
@@ -366,6 +366,10 @@ research_synthesis_publish() (
     trap "rm -f -- $(printf '%q' "$staged"); rmdir -- $(printf '%q' "$staging_dir")" EXIT
     if ! (umask 077; cat -- "$draft_file" > "$staged"); then
         printf 'Could not stage research synthesis: %s\n' "$synthesis_file" >&2
+        return 2
+    fi
+    if [[ "$save_draft" == true ]] && ! research_save_verification_draft "$staged" "$RESEARCH_RUN_DIR"; then
+        printf 'Could not save research synthesis draft in: %s\n' "$RESEARCH_RUN_DIR" >&2
         return 2
     fi
 
@@ -1246,14 +1250,25 @@ research_probe_single_record() {
         "task_id=$task_id provider=$agent_type status=$status" || true
 }
 
+research_save_verification_draft() (
+    local draft="$1" run_dir="$2" staging_dir staged
+    staging_dir=$(mktemp -d "$run_dir/.synthesis.XXXXXX") || return 1
+    staged="$staging_dir/synthesis-draft.md"
+    # Bash 3.2 can drop function locals before running the EXIT trap.
+    # shellcheck disable=SC2064
+    trap "rm -f -- $(printf '%q' "$staged"); rmdir -- $(printf '%q' "$staging_dir")" EXIT
+    (umask 077; cat -- "$draft" > "$staged") || return 1
+    # Rename onto the saved basename, even when the input was the saved draft.
+    mv -f -- "$staged" "$run_dir/"
+)
+
 research_verify_run() {
     local run_id="$1" draft="$2"
     [[ -r "$draft" ]] || { printf 'Synthesis draft is not readable: %s\n' "$draft" >&2; return 2; }
     OCTOPUS_RESEARCH_RUN_ID="$run_id" OCTOPUS_RESEARCH_RESUME=true \
         research_run_begin "$run_id" "" "standard" || return $?
     research_collect_sources "$RESEARCH_TASK_GROUP" || return 1
-    cp "$draft" "$RESEARCH_RUN_DIR/synthesis-draft.md" || return 1
     local final="$RESULTS_DIR/probe-synthesis-$RESEARCH_RUN_ID.md"
-    research_synthesis_publish "$RESEARCH_RUN_DIR/synthesis-draft.md" "$final" || return 1
+    research_synthesis_publish "$draft" "$final" true || return 1
     printf '%s\n' "$final"
 }

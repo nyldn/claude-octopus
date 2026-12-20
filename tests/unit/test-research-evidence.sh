@@ -532,6 +532,76 @@ else
     test_fail "verification published outside the unique run path: $verify_output"
 fi
 
+for saved_draft_case in same-file destination-directory read-error replaced-after-save; do
+    test_case "research-verify preserves the saved draft contract ($saved_draft_case)"
+    if (
+        fixture="$tmp_root/saved-draft-$saved_draft_case"
+        WORKSPACE_DIR="$fixture/workspace"
+        RESULTS_DIR="$fixture/results"
+        mkdir -p "$RESULTS_DIR" || exit 1
+        OCTOPUS_RESEARCH_RUN_ID=saved-draft
+        research_run_begin 1700000007 'Verify a saved draft' quick || exit 1
+        saved="$RESEARCH_RUN_DIR/synthesis-draft.md"
+        final="$RESULTS_DIR/probe-synthesis-saved-draft.md"
+        input="$fixture/input.md"
+        printf '%s\n' '# Verified synthesis' > "$input" || exit 1
+        case "$saved_draft_case" in
+            same-file) command cp -- "$input" "$saved" || exit 1; input="$saved" ;;
+            destination-directory) mkdir -- "$saved" || exit 1 ;;
+            read-error)
+                printf '%s\n' 'Previous draft' > "$saved" || exit 1
+                cat() {
+                    if [[ "${*: -1}" == "$RESULTS_DIR"/.synthesis.*/probe-synthesis-saved-draft.md ]]; then
+                        printf '%s\n' 'Partial draft'
+                        return 73
+                    fi
+                    command cat "$@"
+                }
+                cp() {
+                    if [[ "$1" == "$input" ]]; then
+                        printf '%s\n' 'Partial draft' > "$2"
+                        return 73
+                    fi
+                    command cp "$@"
+                }
+                ;;
+            replaced-after-save)
+                mv() {
+                    command mv "$@" || return
+                    if [[ "${*: -1}" == "$RESEARCH_RUN_DIR/" ]]; then
+                        printf '%s\n' '# Later draft' > "$saved"
+                    fi
+                }
+                cp() {
+                    command cp "$@" || return
+                    if [[ "${*: -1}" == "$saved" ]]; then
+                        printf '%s\n' '# Later draft' > "$saved"
+                    fi
+                }
+                ;;
+        esac
+        status=0
+        output=$(research_dispatch_command research-verify saved-draft "$input") || status=$?
+        case "$saved_draft_case" in
+            same-file)
+                [[ "$status" == 0 && "$output" == "$final" ]] && cmp -s -- "$saved" "$final"
+                ;;
+            destination-directory)
+                [[ "$status" != 0 && ! -e "$final" && -z "$(ls -A "$saved")" ]]
+                ;;
+            read-error)
+                [[ "$status" != 0 && ! -e "$final" ]] && grep -qxF 'Previous draft' "$saved" &&
+                    ! compgen -G "$RESEARCH_RUN_DIR/.synthesis.*" >/dev/null &&
+                    ! compgen -G "$RESULTS_DIR/.synthesis.*" >/dev/null
+                ;;
+            replaced-after-save)
+                [[ "$status" == 0 && "$output" == "$final" ]] && cmp -s -- "$input" "$final" &&
+                    grep -qxF '# Later draft' "$saved"
+                ;;
+        esac
+    ); then test_pass; else test_fail "research-verify did not preserve the saved draft"; fi
+done
+
 for research_command in research-resume research-verify; do
     for publication_case in directory missing-parent manifest-failure success no-python linked-directory changed-draft; do
         test_case "$research_command reports the actual publication result ($publication_case)"
