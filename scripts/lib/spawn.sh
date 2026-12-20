@@ -1354,6 +1354,7 @@ ${_static_prefix}"
         return 2
     fi
 
+    # shellcheck disable=SC2034
     local log_file="${LOGS_DIR}/${agent_slug}-${task_id}.log"
     local result_file="${RESULTS_DIR}/${agent_slug}-${task_id}.md"
 
@@ -2664,14 +2665,30 @@ spawn_agent_capture_pid() {
         # with the same helper review.sh uses for stalled providers, falling
         # back to the old single-PID kill if review.sh wasn't sourced (e.g.
         # a test harness that loads only this file).
+        local _unverified_stop_rc=75
+        if [[ "$phase" == tangle ]]; then
+            _unverified_stop_rc=1
+        fi
         if [[ "$deadline_reached" == true ]] && declare -F review_kill_process_tree_frozen >/dev/null 2>&1; then
-            if _octopus_spawn_job_is_running "$wrapper_pid" && ! review_kill_process_tree_frozen "$wrapper_pid"; then
-                log ERROR "Could not verify cleanup after the spawn deadline for $task_id" >&2
-                rm -f "$pid_file" "$err_file"
-                return 1
+            if _octopus_spawn_job_is_running "$wrapper_pid"; then
+                local _term_rc=0
+                OCTO_PROCESS_CLEANUP_RESULT=""
+                review_kill_process_tree_frozen "$wrapper_pid" || _term_rc=$?
+                if [[ "$_term_rc" -ne 0 || "${OCTO_PROCESS_CLEANUP_RESULT:-}" == "survived" || "${OCTO_PROCESS_CLEANUP_RESULT:-}" == "unverified" ]]; then
+                    log ERROR "Could not verify cleanup after the spawn deadline for $task_id" >&2
+                    rm -f "$pid_file" "$err_file"
+                    return "$_unverified_stop_rc"
+                fi
             fi
         elif declare -F review_terminate_process_tree >/dev/null 2>&1; then
-            review_terminate_process_tree "$wrapper_pid" 5
+            local _term_rc=0
+            OCTO_PROCESS_CLEANUP_RESULT=""
+            review_terminate_process_tree "$wrapper_pid" 5 || _term_rc=$?
+            if [[ "$_term_rc" -ne 0 || "${OCTO_PROCESS_CLEANUP_RESULT:-}" == "survived" || "${OCTO_PROCESS_CLEANUP_RESULT:-}" == "unverified" ]]; then
+                log ERROR "Could not verify cleanup after failed spawn for $task_id (${OCTO_PROCESS_CLEANUP_RESULT:-unverified})" >&2
+                rm -f "$pid_file" "$err_file"
+                return "$_unverified_stop_rc"
+            fi
         else
             kill "$wrapper_pid" 2>/dev/null || true
         fi

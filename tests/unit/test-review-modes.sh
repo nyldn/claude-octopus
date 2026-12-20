@@ -1864,4 +1864,323 @@ if [[ -w /dev/full ]]; then
 fi
 test_pass
 
+test_case "CR4-1: diff prefix_mode separates external, git, and no-prefix diffs without guessing"
+_cr41_ambig_diff="$(cat <<'DIFFEOF'
+diff --git a/example.txt b/example.txt
+--- a/example.txt
++++ b/example.txt
+@@ -1 +1 @@
+-old
++new
+DIFFEOF
+)"
+_cr41_ext_py="$(OCTOPUS_REVIEW_DIFF_PREFIX_MODE=external _octo_review_diff_inspect_json "$_cr41_ambig_diff" "" "report")"
+_cr41_ext_nopy="$(PATH="${_nopy_bin}" OCTOPUS_REVIEW_DIFF_PREFIX_MODE=external bash -c '
+    set -euo pipefail
+    source "$1"
+    _octo_review_diff_inspect_json "$2" "" "report"
+' _ "${PROJECT_ROOT}/scripts/lib/review-modes.sh" "$_cr41_ambig_diff")"
+assert_equals "1" "$(printf '%s' "$_cr41_ext_py" | jq -r '.unresolved_blocks')" "Python inspector marks external a/b diff unresolved"
+assert_equals "0" "$(printf '%s' "$_cr41_ext_py" | jq -r '.entries | length')" "Python inspector emits no guessed entry for external a/b diff"
+assert_equals "1" "$(printf '%s' "$_cr41_ext_nopy" | jq -r '.unresolved_blocks')" "AWK inspector marks external a/b diff unresolved"
+assert_equals "0" "$(printf '%s' "$_cr41_ext_nopy" | jq -r '.entries | length')" "AWK inspector emits no guessed entry for external a/b diff"
+assert_equals "fallback:single-scope" "$(OCTOPUS_REVIEW_DIFF_PREFIX_MODE=external octo_review_divide_files "codex,claude" "" "" "$_cr41_ambig_diff")" "external ambiguous patch falls back to single-scope in --divide files"
+assert_equals "dimensions" "$(OCTOPUS_REVIEW_DIFF_PREFIX_MODE=external octo_review_divide_auto "codex,claude" "" "" "$_cr41_ambig_diff")" "external ambiguous patch falls back to dimensions in --divide auto"
+
+# Unambiguous external blocks still resolve cleanly
+_cr41_ext_unambig="$(cat <<'DIFFEOF'
+diff --git a/lit.txt a/lit.txt
+--- a/lit.txt
++++ a/lit.txt
+@@ -1 +1 @@
+-x
++y
+diff --git a/oldname.txt b/newname.txt
+rename from oldname.txt
+rename to renamed.txt
+diff --git old/plain.txt new/plain.txt
+--- old/plain.txt
++++ new/plain.txt
+@@ -1 +1 @@
+-p
++q
+DIFFEOF
+)"
+_cr41_eu_py="$(OCTOPUS_REVIEW_DIFF_PREFIX_MODE=external _octo_review_diff_inspect_json "$_cr41_ext_unambig" "" "report")"
+_cr41_eu_nopy="$(PATH="${_nopy_bin}" OCTOPUS_REVIEW_DIFF_PREFIX_MODE=external bash -c '
+    set -euo pipefail
+    source "$1"
+    _octo_review_diff_inspect_json "$2" "" "report"
+' _ "${PROJECT_ROOT}/scripts/lib/review-modes.sh" "$_cr41_ext_unambig")"
+assert_equals "0" "$(printf '%s' "$_cr41_eu_py" | jq -r '.unresolved_blocks')" "Python inspector resolves unambiguous external blocks"
+assert_equals "a/lit.txt,renamed.txt,new/plain.txt" "$(printf '%s' "$_cr41_eu_py" | jq -r '.entries | map(.path) | join(",")')" "Python inspector returns exact paths for unambiguous external blocks"
+assert_equals "0" "$(printf '%s' "$_cr41_eu_nopy" | jq -r '.unresolved_blocks')" "AWK inspector resolves unambiguous external blocks"
+assert_equals "a/lit.txt,renamed.txt,new/plain.txt" "$(printf '%s' "$_cr41_eu_nopy" | jq -r '.entries | map(.path) | join(",")')" "AWK inspector returns exact paths for unambiguous external blocks"
+
+# Known prefix_mode=git strips one synthetic prefix: b/b/example.txt -> b/example.txt
+_cr41_git_diff="$(cat <<'DIFFEOF'
+diff --git a/b/example.txt b/b/example.txt
+--- a/b/example.txt
++++ b/b/example.txt
+@@ -1 +1 @@
+-old
++new
+DIFFEOF
+)"
+_cr41_git_py="$(OCTOPUS_REVIEW_DIFF_PREFIX_MODE=git _octo_review_diff_inspect_json "$_cr41_git_diff" "" "report")"
+_cr41_git_nopy="$(PATH="${_nopy_bin}" OCTOPUS_REVIEW_DIFF_PREFIX_MODE=git bash -c '
+    set -euo pipefail
+    source "$1"
+    _octo_review_diff_inspect_json "$2" "" "report"
+' _ "${PROJECT_ROOT}/scripts/lib/review-modes.sh" "$_cr41_git_diff")"
+assert_equals "b/example.txt" "$(printf '%s' "$_cr41_git_py" | jq -r '.entries[0].path')" "Python prefix_mode=git strips one synthetic prefix from b/b/example.txt"
+assert_equals "b/example.txt" "$(printf '%s' "$_cr41_git_nopy" | jq -r '.entries[0].path')" "AWK prefix_mode=git strips one synthetic prefix from b/b/example.txt"
+
+# Known prefix_mode=no-prefix preserves literal b/example.txt without stripping
+_cr41_np_py="$(OCTOPUS_REVIEW_DIFF_PREFIX_MODE=no-prefix _octo_review_diff_inspect_json "$_cr41_ambig_diff" "" "report")"
+_cr41_np_nopy="$(PATH="${_nopy_bin}" OCTOPUS_REVIEW_DIFF_PREFIX_MODE=no-prefix bash -c '
+    set -euo pipefail
+    source "$1"
+    _octo_review_diff_inspect_json "$2" "" "report"
+' _ "${PROJECT_ROOT}/scripts/lib/review-modes.sh" "$_cr41_ambig_diff")"
+assert_equals "b/example.txt" "$(printf '%s' "$_cr41_np_py" | jq -r '.entries[0].path')" "Python prefix_mode=no-prefix preserves literal b/example.txt"
+assert_equals "0" "$(printf '%s' "$_cr41_np_py" | jq -r '.unresolved_blocks')" "Python prefix_mode=no-prefix has 0 unresolved blocks"
+assert_equals "b/example.txt" "$(printf '%s' "$_cr41_np_nopy" | jq -r '.entries[0].path')" "AWK prefix_mode=no-prefix preserves literal b/example.txt"
+assert_equals "0" "$(printf '%s' "$_cr41_np_nopy" | jq -r '.unresolved_blocks')" "AWK prefix_mode=no-prefix has 0 unresolved blocks"
+
+# review_collect_diff tracks OCTOPUS_REVIEW_DIFF_PREFIX_MODE for external, git, and diff.noprefix=true
+_cr41_repo="${TEST_TMP_DIR}/cr41-repo"
+_cr41_patch="${TEST_TMP_DIR}/cr41-ext.patch"
+printf '%s\n' "$_cr41_ambig_diff" > "$_cr41_patch"
+mkdir -p "$_cr41_repo"
+_cr41_modes="$(bash -c '
+    set -euo pipefail
+    source "$1"
+    source "$2"
+    cd "$3"
+    git init -q
+    git config user.email "test@example.com"
+    git config user.name "Test"
+    printf "v1\n" > file.txt
+    git add file.txt
+    git commit -qm "init"
+    printf "v2\n" > file.txt
+    git add file.txt
+    review_collect_diff "$4" >/dev/null
+    m_ext="$OCTOPUS_REVIEW_DIFF_PREFIX_MODE"
+    r_ext="$(octo_review_modes_resolve_diff_prefix_mode "$4")"
+    review_collect_diff staged >/dev/null
+    m_git="$OCTOPUS_REVIEW_DIFF_PREFIX_MODE"
+    r_git="$(octo_review_modes_resolve_diff_prefix_mode staged)"
+    git config diff.noprefix true
+    review_collect_diff staged >/dev/null
+    m_np="$OCTOPUS_REVIEW_DIFF_PREFIX_MODE"
+    r_np="$(octo_review_modes_resolve_diff_prefix_mode staged)"
+    printf "%s|%s|%s|%s|%s|%s\n" "$m_ext" "$r_ext" "$m_git" "$r_git" "$m_np" "$r_np"
+' _ "${PROJECT_ROOT}/scripts/lib/review.sh" "${PROJECT_ROOT}/scripts/lib/review-modes.sh" "$_cr41_repo" "$_cr41_patch")"
+assert_equals "external|external|git|git|no-prefix|no-prefix" "$_cr41_modes" "review_collect_diff and resolve_diff_prefix_mode track external, git, and no-prefix"
+test_pass
+
+test_case "CR4-2: two-document reply selects single findings doc before default 8000-byte cap and records confirmed-by"
+_cr42_two_doc=$'{"findings":[]}\n{"findings":[{"id":"F1","file":"src/auth.py","line":42,"severity":"normal","title":"SQL injection"}]}'
+
+# Direct finding detector (Python and Python-free jq) succeeds on raw two-document reply
+if ! _octo_review_chain_output_has_findings "$_cr42_two_doc"; then
+    test_fail "Python _octo_review_chain_output_has_findings must return 0 on two-document reply"
+fi
+_cr42_jq_has_rc=0
+PATH="${_nopy_bin}" bash -c '
+    set -euo pipefail
+    source "$1"
+    _octo_review_chain_output_has_findings "$2"
+' _ "${PROJECT_ROOT}/scripts/lib/review-modes.sh" "$_cr42_two_doc" || _cr42_jq_has_rc=$?
+assert_equals "0" "$_cr42_jq_has_rc" "jq _octo_review_chain_output_has_findings returns 0 (single yes) on two-document reply"
+
+# Pack handoff at default 8000-byte cap normalizes to ONE valid JSON doc (Python and jq)
+prior_stage_headers=("Stage 1 - claude/arch")
+prior_stage_texts=("$_cr42_two_doc")
+_octo_review_chain_pack_handoff 8000
+assert_equals "1" "$(printf '%s\n' "${_OCTO_CHAIN_HANDOFF_INCLUDED_TEXTS[0]}" | wc -l | tr -d '[:space:]')" "Python pack_handoff at 8000 cap emits single JSON line"
+assert_equals "F1" "$(printf '%s' "${_OCTO_CHAIN_HANDOFF_INCLUDED_TEXTS[0]}" | jq -r '.findings[0].id')" "Python pack_handoff selects non-empty F1 document"
+assert_not_contains "$_OCTO_CHAIN_HANDOFF_TEXT" '{"findings":[]}' "Python handoff prompt drops echoed empty findings document"
+
+_cr42_jq_pack="$(PATH="${_nopy_bin}" bash -c '
+    set -euo pipefail
+    source "$1"
+    prior_stage_headers=("Stage 1 - claude/arch")
+    prior_stage_texts=("$2")
+    _octo_review_chain_pack_handoff 8000
+    printf "LINES=%s\nID=%s\nHAS_EMPTY=%s\n" \
+        "$(printf "%s\n" "${_OCTO_CHAIN_HANDOFF_INCLUDED_TEXTS[0]}" | wc -l | tr -d "[:space:]")" \
+        "$(printf "%s" "${_OCTO_CHAIN_HANDOFF_INCLUDED_TEXTS[0]}" | jq -r ".findings[0].id")" \
+        "$([[ "$_OCTO_CHAIN_HANDOFF_TEXT" == *"{\"findings\":[]}"* ]] && echo yes || echo no)"
+' _ "${PROJECT_ROOT}/scripts/lib/review-modes.sh" "$_cr42_two_doc")"
+assert_contains "$_cr42_jq_pack" "LINES=1" "jq pack_handoff at 8000 cap emits single JSON line"
+assert_contains "$_cr42_jq_pack" "ID=F1" "jq pack_handoff selects non-empty F1 document"
+assert_contains "$_cr42_jq_pack" "HAS_EMPTY=no" "jq handoff prompt drops echoed empty findings document"
+
+# End-to-end dispatch at default 8000-byte cap records confirmed-by (not reviewed-by)
+octo_review_modes_parse --chain --chain-order "claude,codex"
+_cr42_fleet="$(printf 'claude:arch:design\ncodex:logic:bugs\n')"
+_cr42_dir="${TEST_TMP_DIR}/cr42-results"
+mkdir -p "$_cr42_dir"
+RESULTS_DIR="$_cr42_dir"
+DRY_RUN="false"
+round1_files=(); round1_agent_types=(); round1_roles=(); round1_task_ids=(); round1_prompts=(); round1_pids=(); round1_previewed=0
+octo_agent_spec_slug() { printf '%s' "$1" | tr '/:' '--'; }
+review_agent_for_seat() { printf '%s' "$1"; }
+spawn_agent_capture_pid() {
+    local atype="$1" tid="$3"
+    local rf="${RESULTS_DIR}/$(octo_agent_spec_slug "$atype")-${tid}.md"
+    case "$atype" in
+        claude) printf '## Status: SUCCESS\n## Output\n%s\n' "$_cr42_two_doc" > "$rf" ;;
+        codex)  printf '## Status: SUCCESS\n## Output\n{"verdict":"confirmed","finding_id":"F1"}\n' > "$rf" ;;
+    esac
+    printf '99991\n'
+}
+review_wait_for_result_status() { return 0; }
+review_extract_output_text() { LC_ALL=C awk '/^## Output$/{f=1;next} f{print}' "$1"; }
+OCTOPUS_REVIEW_CHAIN_MAX_CHARS=8000 octo_review_modes_dispatch_chain "$_cr42_fleet" "DIFF_BODY" "ts_cr42" 60 1
+_cr42_prov="$(octo_review_chain_format_execution_provenance "false")"
+assert_contains "$_cr42_prov" "confirmed-by codex/logic" "dispatch records confirmed-by on two-document reply at default 8000-byte cap"
+assert_not_contains "$_cr42_prov" "reviewed-by codex/logic" "dispatch does not downgrade two-document confirmation to reviewed-by"
+assert_not_contains "${round1_prompts[1]}" '{"findings":[]}' "stage 2 prompt receives normalized single findings document"
+unset -f review_agent_for_seat spawn_agent_capture_pid review_wait_for_result_status review_extract_output_text
+octo_review_modes_reset
+test_pass
+
+test_case "CR4-3: spawn_agent_capture_pid returns 75 on unverified stop and halts chain dispatch immediately"
+# A: Real spawn_agent_capture_pid returns 75 when review_terminate_process_tree reports unverified/survived
+_cr43_term_rc=0
+bash -c '
+    set -euo pipefail
+    eval "$(sed -n "/^_octopus_prune_task_id_reservations() {/,/^}/p" "$1")"
+    eval "$(sed -n "/^_octopus_next_spawn_task_id() {/,/^}/p" "$1")"
+    eval "$(sed -n "/^_octopus_spawn_job_is_running() {/,/^}/p" "$1")"
+    eval "$(sed -n "/^spawn_agent_capture_pid() {/,/^}/p" "$1")"
+    log() { :; }
+    spawn_agent() { sleep 5; }
+    review_terminate_process_tree() { OCTO_PROCESS_CLEANUP_RESULT="survived"; return 1; }
+    export OCTOPUS_SPAWN_PID_WAIT_ATTEMPTS=2
+    export WORKSPACE_DIR="$2"
+    spawn_agent_capture_pid codex "prompt" "cr43-term" "logic" "review" >/dev/null 2>&1
+' _ "${PROJECT_ROOT}/scripts/lib/spawn.sh" "$TEST_TMP_DIR" || _cr43_term_rc=$?
+assert_equals "75" "$_cr43_term_rc" "spawn_agent_capture_pid returns 75 when review_terminate_process_tree reports survived/unverified"
+
+# B: Real spawn_agent_capture_pid returns 75 when review_kill_process_tree_frozen fails after deadline
+_cr43_frozen_rc=0
+bash -c '
+    set -euo pipefail
+    eval "$(sed -n "/^_octopus_prune_task_id_reservations() {/,/^}/p" "$1")"
+    eval "$(sed -n "/^_octopus_next_spawn_task_id() {/,/^}/p" "$1")"
+    eval "$(sed -n "/^_octopus_spawn_job_is_running() {/,/^}/p" "$1")"
+    eval "$(sed -n "/^spawn_agent_capture_pid() {/,/^}/p" "$1")"
+    log() { :; }
+    export CR43_FLAG="$2/cr43-started"
+    rm -f "$CR43_FLAG"
+    date() {
+        if [[ -e "$CR43_FLAG" ]]; then printf "200\n"; else printf "199\n"; fi
+    }
+    spawn_agent() { : > "$CR43_FLAG"; sleep 5; }
+    review_kill_process_tree_frozen() { OCTO_PROCESS_CLEANUP_RESULT="unverified"; return 1; }
+    export OCTOPUS_SPAWN_PID_WAIT_ATTEMPTS=20
+    export WORKSPACE_DIR="$2"
+    spawn_agent_capture_pid codex "prompt" "cr43-frozen" "logic" "review" false "cr43-frozen" 200 >/dev/null 2>&1
+' _ "${PROJECT_ROOT}/scripts/lib/spawn.sh" "$TEST_TMP_DIR" || _cr43_frozen_rc=$?
+assert_equals "75" "$_cr43_frozen_rc" "spawn_agent_capture_pid returns 75 when review_kill_process_tree_frozen reports unverified"
+
+# C: octo_review_modes_dispatch_chain halts with rc 75 and never launches seat 2 on cap_rc=75
+octo_review_modes_parse --chain --chain-order "claude,codex"
+_cr43_fleet="$(printf 'claude:arch:design\ncodex:logic:bugs\n')"
+_cr43_dir="${TEST_TMP_DIR}/cr43-results"
+_cr43_log="${TEST_TMP_DIR}/cr43-spawns.log"
+mkdir -p "$_cr43_dir"
+: > "$_cr43_log"
+RESULTS_DIR="$_cr43_dir"
+DRY_RUN="false"
+round1_files=(); round1_agent_types=(); round1_roles=(); round1_task_ids=(); round1_prompts=(); round1_pids=(); round1_previewed=0
+octo_agent_spec_slug() { printf '%s' "$1" | tr '/:' '--'; }
+review_agent_for_seat() { printf '%s' "$1"; }
+spawn_agent_capture_pid() {
+    printf '%s\n' "$1" >> "$_cr43_log"
+    return 75
+}
+review_wait_for_result_status() { return 0; }
+_cr43_chain_rc=0
+octo_review_modes_dispatch_chain "$_cr43_fleet" "DIFF_BODY" "ts_cr43_halt" 60 1 || _cr43_chain_rc=$?
+assert_equals "75" "$_cr43_chain_rc" "dispatch_chain halts with rc 75 when spawn_agent_capture_pid returns 75"
+assert_equals "1" "$(wc -l < "$_cr43_log" | tr -d '[:space:]')" "dispatch_chain never launches seat 2 after cap_rc=75"
+assert_equals "claude" "$(cat "$_cr43_log")" "only seat 1 attempted before cap_rc=75 halt"
+
+# D: Normal spawn failure (rc 1) still records failed stage and continues to seat 2
+: > "$_cr43_log"
+round1_files=(); round1_agent_types=(); round1_roles=(); round1_task_ids=(); round1_prompts=(); round1_pids=(); round1_previewed=0
+spawn_agent_capture_pid() {
+    printf '%s\n' "$1" >> "$_cr43_log"
+    if [[ "$1" == "claude" ]]; then return 1; fi
+    local rf="${RESULTS_DIR}/$(octo_agent_spec_slug "$1")-${3}.md"
+    printf '## Status: SUCCESS\n## Output\n{"findings":[]}\n' > "$rf"
+    printf '99992\n'
+}
+review_extract_output_text() { LC_ALL=C awk '/^## Output$/{f=1;next} f{print}' "$1"; }
+_cr43_cont_rc=0
+octo_review_modes_dispatch_chain "$_cr43_fleet" "DIFF_BODY" "ts_cr43_cont" 60 1 || _cr43_cont_rc=$?
+assert_equals "0" "$_cr43_cont_rc" "dispatch_chain continues on normal spawn failure (rc 1)"
+assert_equals "2" "$(wc -l < "$_cr43_log" | tr -d '[:space:]')" "dispatch_chain launches seat 2 after normal spawn failure"
+unset -f review_agent_for_seat spawn_agent_capture_pid review_wait_for_result_status review_extract_output_text
+octo_review_modes_reset
+test_pass
+
+test_case "CR4-4: octo_review_modes_abort_dispatch overwrites stale confirmed review-latest.json with unverified sequential-chain snapshot"
+_cr44_ws="${TEST_TMP_DIR}/cr44-ws"
+_cr44_ff="${TEST_TMP_DIR}/cr44-findings.json"
+_cr44_psf="${TEST_TMP_DIR}/cr44-provider-status.tsv"
+mkdir -p "$_cr44_ws"
+cat > "${_cr44_ws}/review-latest.json" <<'JSONEOF'
+{"session_id":"sess-cr44","run_id":"review-stale","generated_at":"2026-12-19T22:00:00Z","source":"review","findings_path":"/tmp/stale.json","consensus":{"agreeing":2,"total":2,"agreement_ratio":1,"consensus_level":"confirmed","level":"confirmed","max_confidence":0.9,"consensus_score":0.9,"threshold_pct":75,"gate_passed":true}}
+JSONEOF
+printf 'codex\tlogic\tfailed\n' > "$_cr44_psf"
+
+_cr44_rc=0
+CLAUDE_PLUGIN_DATA="" CLAUDE_OCTOPUS_WORKSPACE="" WORKSPACE_DIR="$_cr44_ws" CLAUDE_CODE_SESSION_ID="sess-cr44" bash -c '
+    set -euo pipefail
+    source "$1"
+    source "$2"
+    octo_review_modes_parse --chain --chain-order "claude,codex"
+    OCTO_REVIEW_CHAIN_STAGE_LABELS=("claude/arch")
+    OCTO_REVIEW_CHAIN_STAGE_AGENTS=("claude")
+    OCTO_REVIEW_CHAIN_STAGE_ROLES=("arch")
+    OCTO_REVIEW_CHAIN_STAGE_OUTCOMES=("failed")
+    OCTO_REVIEW_CHAIN_STAGE_VERDICTS=("failed")
+    OCTO_REVIEW_ACTIVE_CHAIN_ORDER="claude/arch"
+    log() { :; }
+    fleet_dispatch_end() { :; }
+    octo_review_modes_abort_dispatch 75 "" "" "$3" "" "$4" "Chain stage 1 unverified stop"
+' _ "${PROJECT_ROOT}/scripts/lib/review.sh" "${PROJECT_ROOT}/scripts/lib/review-modes.sh" "$_cr44_ff" "$_cr44_psf" || _cr44_rc=$?
+assert_equals "75" "$_cr44_rc" "abort_dispatch preserves exit code 75"
+assert_equals "sequential-chain" "$(jq -r '.consensus.consensus_basis' "${_cr44_ws}/review-latest.json")" "review-latest.json records sequential-chain basis"
+assert_equals "unverified" "$(jq -r '.consensus.consensus_status' "${_cr44_ws}/review-latest.json")" "review-latest.json records consensus_status=unverified"
+assert_equals "unverified" "$(jq -r '.consensus.consensus_level' "${_cr44_ws}/review-latest.json")" "review-latest.json records consensus_level=unverified"
+assert_equals "false" "$(jq -r '.consensus.gate_passed' "${_cr44_ws}/review-latest.json")" "review-latest.json records gate_passed=false"
+
+# Verify band-state.mjs reads the updated unverified sequential-chain snapshot instead of stale confirmed
+if command -v node >/dev/null 2>&1; then
+    _cr44_band="$(node "${PROJECT_ROOT}/scripts/band-state.mjs" --json --state-dir "$_cr44_ws" --session-id "sess-cr44")"
+    assert_equals "unverified" "$(printf '%s' "$_cr44_band" | jq -r '.consensus.level')" "band-state.mjs reads unverified level after chain abort"
+    assert_equals "sequential-chain" "$(printf '%s' "$_cr44_band" | jq -r '.consensus.basis')" "band-state.mjs reads sequential-chain basis after chain abort"
+fi
+
+# Failing review_write_latest_pointer must never mask original rc=75
+_cr44_fail_rc=0
+bash -c '
+    set -euo pipefail
+    source "$1"
+    octo_review_modes_parse --chain --chain-order "claude,codex"
+    log() { :; }
+    review_write_latest_pointer() { return 23; }
+    octo_review_modes_abort_dispatch 75 "" "" "$2" "" ""
+' _ "${PROJECT_ROOT}/scripts/lib/review-modes.sh" "$_cr44_ff" || _cr44_fail_rc=$?
+assert_equals "75" "$_cr44_fail_rc" "failing review_write_latest_pointer never masks abort exit code 75"
+test_pass
+
 test_summary

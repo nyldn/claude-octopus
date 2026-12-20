@@ -1443,29 +1443,27 @@ review_collect_all_changes_diff() {
 # Targets can be built-in scopes (staged, working-tree, all-changes), a PR number,
 # a git pathspec, or an already-generated .diff/.patch file.
 review_collect_diff() {
-    local target="$1"
-    local exclude_path="${2:-}"
-    local diff_content=""
-    local rc=0
+    local target="$1" exclude_path="${2:-}" diff_content="" rc=0 _nopfx="git"
+    if [[ "$(git config --bool diff.noprefix 2>/dev/null || true)" == "true" ]]; then _nopfx="no-prefix"; fi
 
     case "$target" in
         staged)
-            if diff_content=$(git diff --cached 2>/dev/null); then :; else rc=$?; return "$rc"; fi
+            OCTOPUS_REVIEW_DIFF_PREFIX_MODE="$_nopfx"; if diff_content=$(git diff --cached 2>/dev/null); then :; else rc=$?; return "$rc"; fi
             ;;
         working-tree)
-            if diff_content=$(review_collect_working_tree_diff); then :; else rc=$?; return "$rc"; fi
+            OCTOPUS_REVIEW_DIFF_PREFIX_MODE="$_nopfx"; if diff_content=$(review_collect_working_tree_diff); then :; else rc=$?; return "$rc"; fi
             ;;
         all-changes)
-            if diff_content=$(review_collect_all_changes_diff "$exclude_path"); then :; else rc=$?; return "$rc"; fi
+            OCTOPUS_REVIEW_DIFF_PREFIX_MODE="$_nopfx"; if diff_content=$(review_collect_all_changes_diff "$exclude_path"); then :; else rc=$?; return "$rc"; fi
             ;;
         [0-9]*)
-            if diff_content=$(gh pr diff "$target" 2>/dev/null); then :; else rc=$?; return "$rc"; fi
+            OCTOPUS_REVIEW_DIFF_PREFIX_MODE="git"; if diff_content=$(gh pr diff "$target" 2>/dev/null); then :; else rc=$?; return "$rc"; fi
             ;;
         *)
             if [[ -f "$target" ]] && [[ -r "$target" ]] && head -n 20 "$target" 2>/dev/null | grep -Ec "^(diff --git|--- |\+\+\+ |@@ )" >/dev/null; then
-                if diff_content=$(cat "$target" 2>/dev/null); then :; else rc=$?; return "$rc"; fi
+                OCTOPUS_REVIEW_DIFF_PREFIX_MODE="external"; if diff_content=$(cat "$target" 2>/dev/null); then :; else rc=$?; return "$rc"; fi
             else
-                if diff_content=$(git diff HEAD -- "$target" 2>/dev/null); then :; else rc=$?; return "$rc"; fi
+                OCTOPUS_REVIEW_DIFF_PREFIX_MODE="$_nopfx"; if diff_content=$(git diff HEAD -- "$target" 2>/dev/null); then :; else rc=$?; return "$rc"; fi
             fi
             ;;
     esac
@@ -2148,8 +2146,8 @@ ${fenced_review_rules}"
     fi
 
     # ── Collect diff ─────────────────────────────────────────────────────────
-    local diff_content=""
-    diff_content=$(review_collect_diff "$target")
+    local diff_content="" OCTOPUS_REVIEW_DIFF_PREFIX_MODE="${OCTOPUS_REVIEW_DIFF_PREFIX_MODE:-}"
+    if [[ -z "$OCTOPUS_REVIEW_DIFF_PREFIX_MODE" ]] && declare -F octo_review_modes_resolve_diff_prefix_mode >/dev/null 2>&1; then OCTOPUS_REVIEW_DIFF_PREFIX_MODE="$(octo_review_modes_resolve_diff_prefix_mode "$target")"; fi; diff_content=$(review_collect_diff "$target")
     local review_input_diff="$diff_content"
     if ! diff_content=$(printf '%s' "$diff_content" | review_filter_diff); then
         review_fail_closed "$findings_file" "$proof_dir" "$provider_status_file" "Could not apply REVIEW.md skip patterns"

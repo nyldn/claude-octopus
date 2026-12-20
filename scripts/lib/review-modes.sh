@@ -291,15 +291,48 @@ _octo_review_render_filename() {
     esac
 }
 
+# Resolves the diff prefix mode ("git" | "no-prefix" | "external") for a review target.
+# Mirrors review_collect_diff() target classification so callers invoking review_collect_diff
+# in a subshell still know whether a diff came from an external patch or a --no-prefix git repo.
+octo_review_modes_resolve_diff_prefix_mode() {
+    local target="${1-}"
+    case "$target" in
+        [0-9]*)
+            printf 'git\n'
+            return 0
+            ;;
+        staged|working-tree|all-changes)
+            ;;
+        *)
+            if [[ -f "$target" ]] && [[ -r "$target" ]] && head -n 20 "$target" 2>/dev/null | grep -Ec "^(diff --git|--- |\+\+\+ |@@ )" >/dev/null; then
+                printf 'external\n'
+                return 0
+            fi
+            ;;
+    esac
+    if [[ "$(git config --bool diff.noprefix 2>/dev/null || true)" == "true" ]]; then
+        printf 'no-prefix\n'
+    else
+        printf 'git\n'
+    fi
+}
+
 # Inspects a unified/git diff snapshot and returns JSON:
 #   mode="array"  (default): [{"path":..., "binary":bool, "size":int}, ...]
 #   mode="report":           {"entries":[...], "unresolved_blocks":int}
 # Snapshot-authoritative: derives binary classification and byte size EXCLUSIVELY
 # from the diff blocks themselves (never probing live working-tree files on disk).
+# prefix_mode ("git" | "no-prefix" | "external") controls whether synthetic a/b/c/i/w/o/
+# prefixes are stripped, preserved literally, or treated as ambiguous (unresolved).
 _octo_review_diff_inspect_json() {
     local diff_text="${1-}"
     local _unused_base_dir="${2-}"
     local mode="${3:-array}"
+    local prefix_mode="${4:-${OCTOPUS_REVIEW_DIFF_PREFIX_MODE:-git}}"
+    case "$prefix_mode" in
+        git|no-prefix|external) ;;
+        *) prefix_mode="git" ;;
+    esac
     if [[ -z "$diff_text" ]]; then
         if [[ "$mode" == "report" ]]; then
             printf '{"entries":[],"unresolved_blocks":0}\n'
@@ -315,6 +348,9 @@ import codecs, importlib.util, json, os, re, sys
 
 helper_path = sys.argv[1]
 report_mode = sys.argv[2] if len(sys.argv) > 2 else "array"
+prefix_mode = sys.argv[3] if len(sys.argv) > 3 else "git"
+if prefix_mode not in ("git", "no-prefix", "external"):
+    prefix_mode = "git"
 DIFF_PREFIXES = ("a/", "b/", "c/", "i/", "w/", "o/")
 
 def fallback_git_path(value):
@@ -348,9 +384,17 @@ def resolve_git_block(header, blk_rename, blk_src, blk_dst):
         src_p = git_path(blk_src) if blk_src and blk_src != b"/dev/null" else None
         dst_p = git_path(blk_dst) if blk_dst and blk_dst != b"/dev/null" else None
         non_null = [p for p in (src_p, dst_p) if p]
+        if prefix_mode == "no-prefix":
+            return path
+        if prefix_mode == "external":
+            if any(p.startswith(DIFF_PREFIXES) for p in non_null):
+                return None
+            return path
         if non_null and all(p.startswith(DIFF_PREFIXES) for p in non_null):
             return path[2:]
         return path
+    if prefix_mode != "git":
+        return None
     quoted = re.fullmatch(rb"(\"(?:\\.|[^\"\\])*\") (.+)", header)
     if quoted:
         left, right = (git_path(v) for v in quoted.groups())
@@ -416,7 +460,17 @@ def flush_block():
         else:
             cand = None
         if cand and cand != "/dev/null":
-            p = strip_diff_prefix(cand)
+            non_null = [x for x in (orig, dest) if x and x != "/dev/null"]
+            if prefix_mode == "no-prefix":
+                p = cand
+            elif prefix_mode == "external":
+                if any(x.startswith(DIFF_PREFIXES) for x in non_null):
+                    p = None
+                    unresolved_blocks += 1
+                else:
+                    p = cand
+            else:
+                p = strip_diff_prefix(cand)
             if p:
                 record(p, blk_bin, 0 if blk_bin else blk_bytes)
     in_block = False
@@ -511,7 +565,7 @@ if report_mode == "report":
 else:
     sys.stdout.write(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
 sys.stdout.write("\n")
-' "${_OCTO_REVIEW_DIFF_FILTER_PY}" "$mode"
+' "${_OCTO_REVIEW_DIFF_FILTER_PY}" "$mode" "$prefix_mode"
         return 0
     fi
 
@@ -519,7 +573,7 @@ sys.stdout.write("\n")
     if command -v jq >/dev/null 2>&1; then
         local _jq_collect='.'
         [[ "$mode" == "report" ]] && _jq_collect='{entries: .[0:-1], unresolved_blocks: (.[-1].__unresolved_blocks__ // 0)}'
-        printf '%s\n' "$diff_text" | LC_ALL=C awk -v report_mode="$mode" '
+        printf '%s\n' "$diff_text" | LC_ALL=C awk -v report_mode="$mode" -v prefix_mode="$prefix_mode" '
             function json_escape(s,    out, i, c) {
                 out = ""
                 for (i = 1; i <= length(s); i++) {
@@ -577,7 +631,7 @@ sys.stdout.write("\n")
                 new_rem = (cm > 0) ? (substr(new_part, cm + 1) + 0) : 1
                 return 1
             }
-            function flush_block(    p, val, src_nn, dst_nn, all_pfx) {
+            function flush_block(    p, val, src_nn, dst_nn, all_pfx, any_pfx) {
                 if (!in_block) return
                 if (!is_git_block && blk_dst_raw == "") {
                     in_block = 0; is_git_block = 0; seen_hunk = 0; old_rem = 0; new_rem = 0; blk_no_prefix = 0; blk_hdr = ""; blk_src_raw = ""; blk_dst_raw = ""; blk_rename = ""; blk_bin = 0; blk_bytes = 0
@@ -594,11 +648,18 @@ sys.stdout.write("\n")
                         if (val != "" && val != "/dev/null") {
                             src_nn = (blk_src_raw != "" && blk_src_raw != "/dev/null")
                             dst_nn = (blk_dst_raw != "" && blk_dst_raw != "/dev/null")
-                            all_pfx = (src_nn || dst_nn) ? 1 : 0
-                            if (src_nn && !has_prefix(blk_src_raw)) all_pfx = 0
-                            if (dst_nn && !has_prefix(blk_dst_raw)) all_pfx = 0
-                            p = all_pfx ? strip_prefix(val) : val
-                        } else if (blk_hdr != "") {
+                            if (prefix_mode == "no-prefix") {
+                                p = val
+                            } else if (prefix_mode == "external") {
+                                any_pfx = ((src_nn && has_prefix(blk_src_raw)) || (dst_nn && has_prefix(blk_dst_raw))) ? 1 : 0
+                                p = any_pfx ? "" : val
+                            } else {
+                                all_pfx = (src_nn || dst_nn) ? 1 : 0
+                                if (src_nn && !has_prefix(blk_src_raw)) all_pfx = 0
+                                if (dst_nn && !has_prefix(blk_dst_raw)) all_pfx = 0
+                                p = all_pfx ? strip_prefix(val) : val
+                            }
+                        } else if (blk_hdr != "" && prefix_mode == "git") {
                             p = blk_hdr
                         }
                     }
@@ -608,7 +669,21 @@ sys.stdout.write("\n")
                 } else {
                     val = (blk_dst_raw == "/dev/null") ? blk_src_raw : blk_dst_raw
                     if (val != "" && val != "/dev/null") {
-                        p = strip_prefix(val)
+                        src_nn = (blk_src_raw != "" && blk_src_raw != "/dev/null")
+                        dst_nn = (blk_dst_raw != "" && blk_dst_raw != "/dev/null")
+                        if (prefix_mode == "no-prefix") {
+                            p = val
+                        } else if (prefix_mode == "external") {
+                            any_pfx = ((src_nn && has_prefix(blk_src_raw)) || (dst_nn && has_prefix(blk_dst_raw))) ? 1 : 0
+                            if (any_pfx) {
+                                p = ""
+                                unresolved_blocks++
+                            } else {
+                                p = val
+                            }
+                        } else {
+                            p = strip_prefix(val)
+                        }
                     }
                 }
                 if (p != "" && p != "/dev/null") {
@@ -1754,35 +1829,31 @@ EOF
     done
 }
 
-# Bounds a single stage body to budget_chars.
-# If body is structured JSON containing a findings/issues array (or top-level
-# finding array), packs complete finding objects without slicing mid-object and
-# records omitted count/IDs in metadata.
-# Populates:
-#   _OCTO_BOUND_BODY
-#   _OCTO_BOUND_OMITTED  (JSON of omitted findings when structured findings were dropped)
-# Returns 0 if structured findings JSON was packed cleanly, 1 for non-JSON / fallback text clipping.
-_octo_review_chain_bound_stage_body() {
+# Selects a single canonical findings JSON document from a stage reply BEFORE
+# any size check or packing. Handles single JSON objects/arrays, fenced JSON,
+# multi-document JSON streams (e.g. echoed empty schema + real findings object),
+# and embedded JSON objects. Prefers the last document with a non-empty
+# findings/issues array, or the last findings document if all are empty.
+# Populates _OCTO_SELECTED_DOC and returns 0 on match; returns 1 for non-JSON.
+_octo_review_chain_select_findings_doc() {
     local body="${1-}"
-    local budget="${2:-0}"
-    _OCTO_BOUND_BODY=""
-    _OCTO_BOUND_OMITTED=""
+    _OCTO_SELECTED_DOC=""
 
-    [[ "$budget" -gt 0 ]] || return 1
+    local trimmed
+    trimmed="$(_octo_review_modes_trim "$body")"
+    [[ -n "$trimmed" ]] || return 1
 
     if command -v python3 >/dev/null 2>&1; then
-        local _packed_out="" _pack_rc=0
-        _packed_out="$(printf '%s' "$body" | python3 -c '
+        local _sel_out="" _sel_rc=0
+        _sel_out="$(printf '%s' "$trimmed" | python3 -c '
 import json, re, sys
 
-budget = int(sys.argv[1])
-text = sys.stdin.read()
-trimmed = text.strip()
-if not trimmed:
+text = sys.stdin.read().strip()
+if not text:
     sys.exit(2)
 
-m = re.fullmatch(r"\x60\x60\x60[a-zA-Z0-9_-]*\s*\n(.*?)\n\x60\x60\x60", trimmed, flags=re.S)
-cand = m.group(1).strip() if m else trimmed
+m = re.fullmatch(r"\x60\x60\x60[a-zA-Z0-9_-]*\s*\n(.*?)\n\x60\x60\x60", text, flags=re.S)
+cand = m.group(1).strip() if m else text
 FINDING_KEYS = {"file", "path", "title", "severity", "detail", "message", "description", "id", "finding_id", "line"}
 
 def extract_doc(val):
@@ -1844,15 +1915,97 @@ docs = collect_docs(cand)
 if not docs:
     sys.exit(2)
 nonempty = [d for d in docs if len(d[2]) > 0]
-obj, arr_key, items = nonempty[-1] if nonempty else docs[-1]
+obj = (nonempty[-1] if nonempty else docs[-1])[0]
+sys.stdout.write(json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
+' 2>/dev/null)" || _sel_rc=$?
+        if [[ "$_sel_rc" -eq 0 && -n "$_sel_out" ]]; then
+            _OCTO_SELECTED_DOC="$_sel_out"
+            return 0
+        fi
+        return 1
+    fi
+
+    if command -v jq >/dev/null 2>&1; then
+        local _cand="$trimmed"
+        case "$_cand" in
+            '```'*'```')
+                local _first_nl="${_cand#*$'\n'}"
+                if [[ "$_first_nl" != "$_cand" ]]; then
+                    local _inner="${_first_nl%$'\n```'}"
+                    if [[ "$_inner" != "$_first_nl" ]]; then
+                        _cand="$_inner"
+                    fi
+                fi
+                ;;
+        esac
+        local _jq_sel="" _jq_rc=0
+        _jq_sel="$(printf '%s' "$_cand" | jq -sr '
+            def is_finding_obj:
+                (type == "object") and (has("file") or has("path") or has("title") or has("severity") or has("detail") or has("message") or has("description") or has("id") or has("finding_id") or has("line"));
+            def doc_entry:
+                if (type == "object") and ((.findings | type) == "array") then {k: "findings", items: .findings, doc: .}
+                elif (type == "object") and ((.issues | type) == "array") then {k: "issues", items: .issues, doc: .}
+                elif (type == "array") and ((length == 0) or any(.[]; is_finding_obj)) then {k: "findings", items: ., doc: .}
+                else empty end;
+            ([.[] | doc_entry]) as $docs
+            | if ($docs | length) == 0 then error("not_findings")
+              else (([$docs[] | select((.items | length) > 0)] | last) // ($docs | last))
+              end
+            | .doc | tojson
+        ' 2>/dev/null)" || _jq_rc=$?
+        if [[ "$_jq_rc" -eq 0 && -n "$_jq_sel" ]]; then
+            _OCTO_SELECTED_DOC="$_jq_sel"
+            return 0
+        fi
+    fi
+    return 1
+}
+
+# Bounds a single stage body to budget_chars.
+# Always selects the single canonical findings JSON document FIRST, then packs
+# complete finding objects without slicing mid-object only when that selected
+# document exceeds budget_chars.
+# Populates:
+#   _OCTO_BOUND_BODY
+#   _OCTO_BOUND_OMITTED  (JSON of omitted findings when structured findings were dropped)
+# Returns 0 if structured findings JSON was selected/packed cleanly, 1 for non-JSON / fallback text clipping.
+_octo_review_chain_bound_stage_body() {
+    local body="${1-}"
+    local budget="${2:-0}"
+    _OCTO_BOUND_BODY=""
+    _OCTO_BOUND_OMITTED=""
+
+    [[ "$budget" -gt 0 ]] || return 1
+
+    _octo_review_chain_select_findings_doc "$body" || return 1
+    local selected="$_OCTO_SELECTED_DOC"
+    if [[ "${#selected}" -le "$budget" ]]; then
+        _OCTO_BOUND_BODY="$selected"
+        _OCTO_BOUND_OMITTED=""
+        return 0
+    fi
+
+    if command -v python3 >/dev/null 2>&1; then
+        local _packed_out="" _pack_rc=0
+        _packed_out="$(printf '%s' "$selected" | python3 -c '
+import json, sys
+
+budget = int(sys.argv[1])
+obj = json.loads(sys.stdin.read())
+if isinstance(obj, dict):
+    if isinstance(obj.get("findings"), list):
+        arr_key, items = "findings", obj["findings"]
+    elif isinstance(obj.get("issues"), list):
+        arr_key, items = "issues", obj["issues"]
+    else:
+        sys.exit(2)
+elif isinstance(obj, list):
+    arr_key, items = "findings", obj
+else:
+    sys.exit(2)
 
 def dumps(val):
     return json.dumps(val, ensure_ascii=False, separators=(",", ":"))
-
-compact_orig = dumps(obj)
-if len(compact_orig) <= budget:
-    sys.stdout.write(compact_orig + "\n")
-    sys.exit(0)
 
 def extract_id(item):
     if not isinstance(item, dict):
@@ -1930,14 +2083,7 @@ sys.stdout.write(chosen_enc + "\n" + omm_payload)
 
     if command -v jq >/dev/null 2>&1; then
         local _jq_out="" _jq_rc=0
-        _jq_out="$(printf '%s' "$body" | jq -sr --argjson budget "$budget" '
-            def is_finding_obj:
-                (type == "object") and (has("file") or has("path") or has("title") or has("severity") or has("detail") or has("message") or has("description") or has("id") or has("finding_id") or has("line"));
-            def doc_entry:
-                if (type == "object") and ((.findings | type) == "array") then {k: "findings", items: .findings, doc: .}
-                elif (type == "object") and ((.issues | type) == "array") then {k: "issues", items: .issues, doc: .}
-                elif (type == "array") and ((length == 0) or any(.[]; is_finding_obj)) then {k: "findings", items: ., doc: .}
-                else empty end;
+        _jq_out="$(printf '%s' "$selected" | jq -r --argjson budget "$budget" '
             def pack_items($k; $items):
                 ($items | length) as $tot
                 | reduce range(0; $tot) as $i (
@@ -1958,16 +2104,10 @@ sys.stdout.write(chosen_enc + "\n" + omm_payload)
                   elif ({($k): []} | tojson | length) <= $budget then
                     (({($k): []} | tojson) + "\n" + ({($k): $items} | tojson))
                   else error("tiny") end;
-            ([.[] | doc_entry]) as $docs
-            | if ($docs | length) == 0 then error("not_findings")
-              else (([$docs[] | select((.items | length) > 0)] | last) // ($docs | last))
-              end
-            | . as $sel
-            | if ($sel.doc | tojson | length) <= $budget then
-                (($sel.doc | tojson) + "\n")
-              else
-                pack_items($sel.k; $sel.items)
-              end
+            if (type == "object") and ((.findings | type) == "array") then pack_items("findings"; .findings)
+            elif (type == "object") and ((.issues | type) == "array") then pack_items("issues"; .issues)
+            elif (type == "array") then pack_items("findings"; .)
+            else error("not_findings") end
         ' 2>/dev/null)" || _jq_rc=$?
         if [[ "$_jq_rc" -eq 0 && -n "$_jq_out" ]]; then
             _OCTO_BOUND_BODY="${_jq_out%%$'\n'*}"
@@ -1985,6 +2125,8 @@ sys.stdout.write(chosen_enc + "\n" + omm_payload)
 # Packs prior_stage_headers[] and prior_stage_texts[] into a bounded handoff
 # using latest-stage-first budget allocation (reverse-recency order), emitting
 # an explicit omission note for any earlier stages that did not fit.
+# Always normalizes multi-document JSON stage replies to a single findings doc
+# BEFORE checking max_chars so prompt and target validation share the exact doc.
 # Populates:
 #   _OCTO_CHAIN_HANDOFF_TEXT
 #   _OCTO_CHAIN_HANDOFF_INCLUDED_TEXTS=()
@@ -2007,6 +2149,9 @@ _octo_review_chain_pack_handoff() {
             /^[[:space:]]*$/ { blank++; if (blank <= 1) print ""; next }
             { blank = 0; print }
         ')"
+        if _octo_review_chain_select_findings_doc "$body"; then
+            body="$_OCTO_SELECTED_DOC"
+        fi
         bodies+=("$body")
         blocks+=("[${prior_stage_headers[$i]}]${nl}${body}")
         i=$((i + 1))
@@ -2173,47 +2318,54 @@ octo_review_chain_build_prompt() {
     local sanitized
     sanitized="$(_octo_review_strip_chain_delimiters "$prior_findings")"
 
-    # 2. Compress repeated blank lines and bound length to max_chars
+    # 2. Compress repeated blank lines, normalize multi-document JSON findings BEFORE
+    #    checking max_chars, and bound length to max_chars.
     sanitized="$(printf '%s' "$sanitized" | LC_ALL=C awk '
         /^[[:space:]]*$/ { blank++; if (blank <= 1) print ""; next }
         { blank = 0; print }
     ')"
 
-    if [[ "${#sanitized}" -gt "$max_chars" ]]; then
-        # Split multi-stage handoffs into [Stage N - ...] blocks and pack latest-stage-first
-        local prior_stage_headers=() prior_stage_texts=()
-        local _cur_hdr="" _cur_body="" _line _nl=$'\n' _cr=$'\r'
-        while IFS= read -r _line; do
-            _line="${_line%"$_cr"}"
-            if [[ "$_line" =~ ^\[Stage\ [0-9]+\ -\ .+\]$ ]]; then
-                if [[ -n "$_cur_hdr" ]]; then
-                    prior_stage_headers+=("$_cur_hdr")
-                    prior_stage_texts+=("$_cur_body")
-                fi
-                _cur_hdr="${_line#\[}"
-                _cur_hdr="${_cur_hdr%\]}"
-                _cur_body=""
-            elif [[ -n "$_cur_hdr" ]]; then
-                _cur_body="${_cur_body:+${_cur_body}${_nl}}${_line}"
+    # Split multi-stage handoffs into [Stage N - ...] blocks and pack latest-stage-first
+    # (also normalizes each stage's findings JSON even when total length <= max_chars).
+    local prior_stage_headers=() prior_stage_texts=()
+    local _cur_hdr="" _cur_body="" _line _nl=$'\n' _cr=$'\r'
+    while IFS= read -r _line; do
+        _line="${_line%"$_cr"}"
+        if [[ "$_line" =~ ^\[Stage\ [0-9]+\ -\ .+\]$ ]]; then
+            if [[ -n "$_cur_hdr" ]]; then
+                prior_stage_headers+=("$_cur_hdr")
+                prior_stage_texts+=("$_cur_body")
             fi
-        done <<EOF
+            _cur_hdr="${_line#\[}"
+            _cur_hdr="${_cur_hdr%\]}"
+            _cur_body=""
+        elif [[ -n "$_cur_hdr" ]]; then
+            _cur_body="${_cur_body:+${_cur_body}${_nl}}${_line}"
+        fi
+    done <<EOF
 $sanitized
 EOF
-        if [[ -n "$_cur_hdr" ]]; then
-            prior_stage_headers+=("$_cur_hdr")
-            prior_stage_texts+=("$_cur_body")
-        fi
+    if [[ -n "$_cur_hdr" ]]; then
+        prior_stage_headers+=("$_cur_hdr")
+        prior_stage_texts+=("$_cur_body")
+    fi
 
-        if [[ "${#prior_stage_headers[@]}" -ge 1 ]]; then
-            _octo_review_chain_pack_handoff "$max_chars"
-            sanitized="$_OCTO_CHAIN_HANDOFF_TEXT"
-        elif _octo_review_chain_bound_stage_body "$sanitized" "$max_chars"; then
-            sanitized="$_OCTO_BOUND_BODY"
-        else
-            local trunc_marker="...[truncated]"
-            local keep=$((max_chars - ${#trunc_marker}))
-            [[ "$keep" -lt 0 ]] && keep=0
-            sanitized="${sanitized:0:$keep}${trunc_marker}"
+    if [[ "${#prior_stage_headers[@]}" -ge 1 ]]; then
+        _octo_review_chain_pack_handoff "$max_chars"
+        sanitized="$_OCTO_CHAIN_HANDOFF_TEXT"
+    else
+        if _octo_review_chain_select_findings_doc "$sanitized"; then
+            sanitized="$_OCTO_SELECTED_DOC"
+        fi
+        if [[ "${#sanitized}" -gt "$max_chars" ]]; then
+            if _octo_review_chain_bound_stage_body "$sanitized" "$max_chars"; then
+                sanitized="$_OCTO_BOUND_BODY"
+            else
+                local trunc_marker="...[truncated]"
+                local keep=$((max_chars - ${#trunc_marker}))
+                [[ "$keep" -lt 0 ]] && keep=0
+                sanitized="${sanitized:0:$keep}${trunc_marker}"
+            fi
         fi
     fi
 
@@ -2286,6 +2438,27 @@ except Exception:
 if obj is not None:
     sys.exit(0 if json_has_findings(obj) else 1)
 
+# Handle multi-document JSON streams (e.g. echoed empty schema + real findings object)
+decoder = json.JSONDecoder()
+stream_docs = []
+pos = 0
+n = len(candidate)
+stream_ok = True
+while pos < n:
+    while pos < n and candidate[pos].isspace():
+        pos += 1
+    if pos >= n:
+        break
+    try:
+        val, end = decoder.raw_decode(candidate, pos)
+    except Exception:
+        stream_ok = False
+        break
+    stream_docs.append(val)
+    pos = end
+if stream_ok and stream_docs:
+    sys.exit(0 if any(json_has_findings(d) for d in stream_docs) else 1)
+
 # Check embedded fenced JSON blocks if present
 for fm in re.finditer(r"\x60\x60\x60(?:json)?\s*\n(.*?)\n\x60\x60\x60", text, flags=re.S | re.I):
     try:
@@ -2313,13 +2486,17 @@ sys.exit(1)
 
     if command -v jq >/dev/null 2>&1; then
         local jq_has=""
-        jq_has="$(printf '%s' "$trimmed" | jq -r '
-            if type == "object" then
-                if (.findings | type) == "array" then (if (.findings | length) > 0 then "yes" else "no" end)
-                elif (.issues | type) == "array" then (if (.issues | length) > 0 then "yes" else "no" end)
-                else "no" end
-            elif type == "array" then
-                (if ([.[] | select(type == "object" and (has("file") or has("title") or has("severity") or has("detail") or has("message") or has("id")))] | length) > 0 then "yes" else "no" end)
+        jq_has="$(printf '%s' "$trimmed" | jq -sr '
+            def has_f:
+                if type == "object" then
+                    if (.findings | type) == "array" then (.findings | length) > 0
+                    elif (.issues | type) == "array" then (.issues | length) > 0
+                    else false end
+                elif type == "array" then
+                    ([.[] | select(type == "object" and (has("file") or has("path") or has("title") or has("severity") or has("detail") or has("message") or has("description") or has("id") or has("finding_id") or has("line")))] | length) > 0
+                else false end;
+            if length == 0 then "no"
+            elif any(.[]; has_f) then "yes"
             else "no" end
         ' 2>/dev/null || true)"
         if [[ "$jq_has" == "yes" ]]; then
@@ -3560,6 +3737,31 @@ octo_review_modes_abort_dispatch() {
         printf '{"findings":[],"warning":"%s"}\n' "$summary" > "$findings_file" 2>/dev/null || \
             printf 'review_run: warning: failed to write failure findings file %s\n' "$findings_file" >&2
     fi
+    if declare -F review_write_latest_pointer >/dev/null 2>&1; then
+        local _abort_consensus=""
+        if declare -F review_consensus_summary_json >/dev/null 2>&1; then
+            _abort_consensus="$(review_consensus_summary_json 0 0 0 2>/dev/null || true)"
+        fi
+        if [[ -z "$_abort_consensus" ]]; then
+            _abort_consensus='{"level":"unverified","consensus_level":"unverified","consensus_status":"unverified","agreeing":0,"total":0,"agreement_ratio":0,"max_confidence":0,"consensus_score":0,"threshold_pct":75,"gate_passed":false}'
+        elif command -v jq >/dev/null 2>&1; then
+            _abort_consensus="$(printf '%s' "$_abort_consensus" | jq -c '. + {consensus_status:"unverified", gate_passed:false}' 2>/dev/null || printf '%s' "$_abort_consensus")"
+        fi
+        if declare -F octo_review_modes_annotate_consensus_json >/dev/null 2>&1; then
+            _abort_consensus="$(octo_review_modes_annotate_consensus_json "$_abort_consensus" 2>/dev/null || printf '%s' "$_abort_consensus")"
+        fi
+        # shellcheck disable=SC2154
+        local _abort_run_id="${8:-review-${timestamp:-aborted}}"
+        local _latest_rc=0
+        review_write_latest_pointer "$_abort_consensus" "$_abort_run_id" "$findings_file" || _latest_rc=$?
+        if [[ "$_latest_rc" -ne 0 ]]; then
+            if declare -F log >/dev/null 2>&1; then
+                log WARN "review_run: review_write_latest_pointer failed during dispatch abort (status ${_latest_rc})" || true
+            else
+                printf 'review_run: warning: review_write_latest_pointer failed during dispatch abort (status %d)\n' "$_latest_rc" >&2
+            fi
+        fi
+    fi
     if [[ -n "$proof_dir" ]]; then
         local _cleanup_err=0
         if [[ -n "$findings_file" ]] && declare -F octo_proof_artifact >/dev/null 2>&1; then
@@ -3697,8 +3899,21 @@ ${agent_prompt_base}"
             continue
         fi
 
-        local step_pid="" spawn_ok="true" stage_outcome="failed" stage_verdict="failed"
-        if ! step_pid=$(spawn_agent_capture_pid "$agent_type" "$step_prompt" "$task_id" "$role" "review"); then
+        local step_pid="" spawn_ok="true" stage_outcome="failed" stage_verdict="failed" _cap_rc=0
+        step_pid=$(spawn_agent_capture_pid "$agent_type" "$step_prompt" "$task_id" "$role" "review") || _cap_rc=$?
+        if [[ "$_cap_rc" -eq 75 ]]; then
+            if declare -F log >/dev/null 2>&1; then
+                log ERROR "review_run: chain stage ${step_index} (${agent_type}/${role}) spawn cleanup could not be verified; halting chain to prevent concurrent execution"
+            fi
+            round1_pids+=("")
+            OCTO_REVIEW_CHAIN_STAGE_LABELS+=("$seat_label")
+            OCTO_REVIEW_CHAIN_STAGE_AGENTS+=("$agent_type")
+            OCTO_REVIEW_CHAIN_STAGE_ROLES+=("$role")
+            OCTO_REVIEW_CHAIN_STAGE_OUTCOMES+=("failed")
+            OCTO_REVIEW_CHAIN_STAGE_VERDICTS+=("failed")
+            OCTO_REVIEW_ACTIVE_CHAIN_ORDER="$chain_labels_csv"
+            return 75
+        elif [[ "$_cap_rc" -ne 0 ]]; then
             spawn_ok="false"
             if declare -F log >/dev/null 2>&1; then
                 log WARN "review_run: spawn_agent_capture_pid failed for ${agent_type}/${role} (chain stage ${step_index}); continuing chain with remaining seats"
