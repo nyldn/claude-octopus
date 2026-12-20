@@ -533,7 +533,7 @@ else
 fi
 
 for research_command in research-resume research-verify; do
-    for publication_case in directory missing-parent manifest-failure success no-python linked-directory; do
+    for publication_case in directory missing-parent manifest-failure success no-python linked-directory changed-draft; do
         test_case "$research_command reports the actual publication result ($publication_case)"
         if (
             fixture="$tmp_root/publication-$research_command-$publication_case"
@@ -565,6 +565,13 @@ for research_command in research-resume research-verify; do
                     mkdir "$fixture/linked" || exit 1
                     ln -s "$fixture/linked" "$final" || exit 1
                     ;;
+                changed-draft)
+                    research_run_event() {
+                        if [[ "$2" == verification.completed ]]; then
+                            printf '%s\n' 'An unverified replacement.' > "$1/synthesis-draft.md"
+                        fi
+                    }
+                    ;;
                 manifest-failure)
                     mv() {
                         # Allow the earlier manifest updates and fail only at completion.
@@ -580,11 +587,14 @@ for research_command in research-resume research-verify; do
             status=0
             output=$(research_dispatch_command "$research_command" "${args[@]}") || status=$?
             case "$publication_case" in
-                success|no-python|linked-directory)
+                success|no-python|linked-directory|changed-draft)
                     [[ "$status" == 0 && "$output" == "$final" && ! -L "$final" ]] &&
                         cmp -s "$draft" "$final" &&
                         { [[ "$publication_case" != linked-directory ]] ||
                           [[ -z "$(ls -A "$fixture/linked")" ]]; } &&
+                        { [[ "$publication_case" != changed-draft ]] ||
+                          grep -qxF 'An unverified replacement.' "$RESEARCH_RUN_DIR/synthesis-draft.md"; } &&
+                        ! compgen -G "$RESULTS_DIR/.synthesis.*" >/dev/null &&
                         jq -e '.stage == "complete" and .status == "completed"' "$manifest" >/dev/null
                     ;;
                 *)
