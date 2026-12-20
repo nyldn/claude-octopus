@@ -283,6 +283,26 @@ test('a persistent Windows claim denial reaches the caller without writing state
   assert.deepEqual(fs.readdirSync(dir),[]);
 });
 
+test('a later lock holder supersedes an earlier Windows claim denial', {skip: !test.mock?.method}, t => {
+  const dir = fixture(t);
+  const file = path.join(dir,'store.json');
+  const lock = file + '.lock';
+  const owner = 'owner-' + os.hostname().replace(/[^A-Za-z0-9._-]/g,'_') + '-' + process.pid;
+  const platform = Object.getOwnPropertyDescriptor(process,'platform');
+  const denied = Object.assign(Error('Access denied'),{code:'EPERM'});
+  const rename = t.mock.method(fs,'renameSync',() => { throw denied; });
+  t.mock.method(Atomics,'wait',() => fs.mkdirSync(path.join(lock,owner),{recursive:true}));
+  Object.defineProperty(process,'platform',{...platform,value:'win32'});
+  try {
+    assert.throws(() => updateJson(file,() => 1),{exitCode:6});
+  } finally {
+    Object.defineProperty(process,'platform',platform);
+  }
+  assert.equal(rename.mock.callCount(),1);
+  assert.equal(fs.existsSync(file),false);
+  assert.deepEqual(fs.readdirSync(lock),[owner]);
+});
+
 test('Windows locations, junction type, and launcher contract', () => {
   const env = {HOME:'ignored',USERPROFILE:'C:\\Users\\user',LOCALAPPDATA:'D:\\Local'};
   assert.equal(homeDir(env,'win32'),env.USERPROFILE);

@@ -310,8 +310,8 @@ function acquire(lock, cleanupPaths) {
   // can reclaim each other's crashed locks without stealing an in-progress lock.
   const owner = ownerPrefix + process.pid;
   const marker = path.join(lock, owner);
-  let claimError;
   for (let attempt = 0; ; attempt++) {
+    let claimError;
     if (!fs.lstatSync(lock,{throwIfNoEntry:false})) {
       const publication = publishClaim(lock,owner,cleanupPaths);
       if (publication === true) return marker;
