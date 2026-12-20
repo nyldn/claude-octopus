@@ -325,8 +325,8 @@ for skill_file in "$TEST_TMP_DIR/discover-contract.md"; do
        || "$skill_content" != *'probe-${RUN_TIMESTAMP}-${RUN_NONCE}-<index>'* \
        || "$skill_content" != *"--research-run \"\${RUN_ID:?}\" probe-single"* \
        || "$skill_content" == *"RUN_ID='<run_id>'"* \
-       || "$skill_content" != *'probe-synthesis-${RUN_ID}.md'* \
-       || "$skill_gate_block" != *'"$RUN_ID" "$SYNTHESIS_FILE"'* \
+       || "$skill_content" != *'probe-synthesis-${RUN_ID:?}.md'* \
+       || "$skill_gate_block" != *'"${RUN_ID:?}" "${SYNTHESIS_DRAFT:?}"'* \
        || "$skill_gate_block" != *'if ! '* \
        || "$skill_gate_block" != *'exit 1'* ]]; then
         skill_gate_status=1
@@ -336,6 +336,59 @@ if [[ "$skill_gate_status" -eq 0 ]]; then
     test_pass
 else
     test_fail "flow discovery does not preserve one executable run ID through verification"
+fi
+
+test_case "Discover only replaces its handoff synthesis after verification"
+if python3 - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_DISCOVER_DRAFT'
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+root, temp = map(Path, sys.argv[1:])
+for index, tree in enumerate(('skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills')):
+    fixture = temp / f'discover synthesis {index}'
+    plugin = fixture / 'plugin'
+    tool = plugin / 'scripts/orchestrate.sh'
+    tool.parent.mkdir(parents=True)
+    tool.write_text("""#!/usr/bin/env bash
+[[ "$1" == research-verify && "$2" == "$RUN_ID" && -s "$3" ]] || exit 2
+[[ "$VERIFY_FAIL" == false ]] || exit 1
+printf '%s\n' 'Exact verified output' > "$VERIFIED_PATH" || exit 2
+printf '%s\n' "$VERIFIED_PATH"
+""")
+    tool.chmod(0o755)
+    recipe = (root / tree / 'flow-discover/references/synthesize.md').read_text()
+    allocate, verify = [part.split('```', 1)[0] for part in recipe.split('```bash\n')[1:3]]
+    output = fixture / 'runtime results/probe-synthesis-fixture.md'
+    output.parent.mkdir()
+    handoff = fixture / '.claude-octopus/results' / output.name
+    handoff.parent.mkdir(parents=True)
+    handoff.write_text('Previous verified result\n')
+    env = dict(os.environ, HOME=str(fixture), TMPDIR=str(fixture), RUN_ID='fixture',
+               OCTO_RESEARCH_ROOT=str(plugin), VERIFIED_PATH=str(output))
+    allocate_result = subprocess.run(['bash', '-eu', '-c', allocate], env=env,
+                                     capture_output=True, text=True, check=True)
+    assignments = allocate_result.stdout
+    for fail in ('true', 'false'):
+        commands = assignments + """
+printf '%s\n' 'Unverified draft' > "${SYNTHESIS_DRAFT:-$SYNTHESIS_FILE}"
+""" + verify + '\nprintf "CONTINUED:%s\n" "$SYNTHESIS_FILE"'
+        result = subprocess.run(['bash', '-eu', '-c', commands], env=dict(env, VERIFY_FAIL=fail),
+                                capture_output=True, text=True)
+        if fail == 'true':
+            assert result.returncode != 0 and 'CONTINUED:' not in result.stdout, (tree, result)
+            assert handoff.read_text() == 'Previous verified result\n', (tree, result)
+            assert not output.exists(), tree
+        else:
+            assert result.returncode == 0, (tree, result)
+            assert f'CONTINUED:{handoff}' in result.stdout, (tree, result)
+            assert handoff.read_bytes() == output.read_bytes() == b'Exact verified output\n', tree
+PY_DISCOVER_DRAFT
+then
+    test_pass
+else
+    test_fail "Discover exposed a draft or did not consume the verified synthesis"
 fi
 
 test_case "generated synthesis footer is explicitly non-evidentiary"

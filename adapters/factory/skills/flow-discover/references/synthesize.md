@@ -19,28 +19,46 @@
 - Concrete examples (code, file paths, commands) outweigh abstract discussion
 - Attribute findings to their source provider (🔴 Codex, 🧭 Antigravity, 🔵 Claude Sonnet, 🟣 Perplexity)
 
-**Write synthesis to file:**
+**Write the synthesis to a private draft:**
 
 ```bash
-SYNTHESIS_FILE="${HOME}/.claude-octopus/results/probe-synthesis-${RUN_ID}.md"
-mkdir -p "$(dirname "$SYNTHESIS_FILE")" || exit 1
-printf 'SYNTHESIS_FILE=%q\n' "$SYNTHESIS_FILE"
+draft_dir=$(mktemp -d "${TMPDIR:-/tmp}/octopus-discover-draft.XXXXXXXX") || exit 1
+SYNTHESIS_DRAFT="$draft_dir/synthesis.md"
+SYNTHESIS_FILE="${HOME}/.claude-octopus/results/probe-synthesis-${RUN_ID:?}.md"
+printf 'SYNTHESIS_DRAFT=%q\nSYNTHESIS_FILE=%q\n' "$SYNTHESIS_DRAFT" "$SYNTHESIS_FILE"
 ```
 
-Save the printed assignment in the task handoff with the run ID. Restore it
-at the start of each later shell call that uses the synthesis, including
-completion and any resumed call. Write the synthesis content to
-`$SYNTHESIS_FILE` before running the validation gate.
+Save both literal assignments with the run ID in the task handoff. Restore them
+in each shell that needs them. Write and revise the draft at `$SYNTHESIS_DRAFT`.
+Keep the draft for correction if verification fails.
 
-Before presenting the synthesis, run the mechanical evidence gate when the durable run is available:
+Before presenting the synthesis, verify the draft and use the returned result.
+When the runtime publishes under a separate host or session directory, atomically
+copy the verified result to the path used by Discover completion.
 
 ```bash
-if ! "$OCTO_RESEARCH_ROOT/scripts/orchestrate.sh" research-verify \
-    "$RUN_ID" "$SYNTHESIS_FILE"; then
-  echo "VALIDATION FAILED: Research evidence verification failed"
+if ! verified_file=$("${OCTO_RESEARCH_ROOT:?}/scripts/orchestrate.sh" research-verify \
+    "${RUN_ID:?}" "${SYNTHESIS_DRAFT:?}") || [[ ! -f "$verified_file" || ! -s "$verified_file" ]]; then
+  echo "VALIDATION FAILED: Research evidence verification failed" >&2
   exit 1
 fi
+
+if [[ "$verified_file" != "${SYNTHESIS_FILE:?}" ]]; then
+  (
+    destination=$(dirname "$SYNTHESIS_FILE") || exit 1
+    mkdir -p "$destination" || exit 1
+    staged_dir=$(mktemp -d "$destination/.discovery-handoff.XXXXXXXX") || exit 1
+    staged_file="$staged_dir/${SYNTHESIS_FILE##*/}"
+    trap 'rm -f -- "$staged_file"; rmdir -- "$staged_dir"' EXIT
+    (umask 077; cat < "$verified_file" > "$staged_file") &&
+      mv -f -- "$staged_file" "$destination/"
+  ) || exit 1
+fi
 ```
+
+After successful verification and publication, remove the private draft and its
+temporary directory. Restore the literal `SYNTHESIS_FILE` for state updates and
+completion, and use the verified content for the final response.
 
 If verification reports an unfetched source, retain the warning in the report; do not present that claim as independently verified.
 
