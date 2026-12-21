@@ -500,11 +500,24 @@ continue to reject these models.
 
 Toggle between Dev Work mode and Knowledge Work mode.
 
+The slash command saves the project preference in `.claude/claude-octopus.local.md`.
+
 **Usage:**
 ```
-/octo:km          # Show current status
-/octo:km on       # Enable Knowledge Work mode
-/octo:km off      # Disable (return to Dev Work mode)
+/octo:km          # Enable Knowledge Work mode
+/octo:km on       # Enable Knowledge Work mode explicitly
+/octo:km off      # Return to Dev Work mode
+```
+
+Context Detection reads the runtime override from the Octopus workspace.
+Runtime status shows the commands for switching or clearing the override.
+In your project directory, set `OCTO_ROOT` to the absolute path of the installed plugin.
+
+```bash
+bash "${OCTO_ROOT:?}/scripts/orchestrate.sh" km status  # Read the override without writing state
+bash "${OCTO_ROOT:?}/scripts/orchestrate.sh" km on      # Force Knowledge context
+bash "${OCTO_ROOT:?}/scripts/orchestrate.sh" km off     # Force Development context
+bash "${OCTO_ROOT:?}/scripts/orchestrate.sh" km auto    # Resume automatic detection
 ```
 
 **Modes:**

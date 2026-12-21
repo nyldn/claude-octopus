@@ -10,6 +10,8 @@ This page archives the detailed release highlights moved out of the top of `READ
 
 | Version | Highlights |
 |---------|------------|
+| **v12.1.1** | Context Detection honors the runtime work mode, research quote and number checks ignore stale snapshots, and Parallel stops when it cannot prepare dependency instructions. |
+| **v12.1.0** | Loop self-regulation, workflow cost projections, standardized research reports, review divide/chain modes, flexible `/octo:refine` budgets, cloud setup, and plugin extension points. |
 | **v11.36.2** | Security hardening across scheduler confinement, cross-provider credential isolation, prompt fencing, and hot-path guard/boot/cache/cost optimization. |
 | **v11.x** | Codex plugin ships zero bundled hooks; GPT-6.2 Sol / GPT-6.1 Terra / Claude Opus 5.5 / Sonnet 5.5 frontier defaults; Claude Code native `userConfig` and Mod status band (`octopus band-state`); strict `project_root` MCP contract; Factory NUL-byte / holdout / satisfaction hardening; Parallel wave cancellation and Design Lineage isolation; native Windows Node 20+ runtime and `PreToolUse` safety guard. |
 | **v10.x** | Durable execution contract, fail-closed contribution validation, Doctor 2.0, Provider Registry 2.0, process-tree cancellation evidence, and opt-in eval routing. |
