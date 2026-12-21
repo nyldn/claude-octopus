@@ -374,10 +374,16 @@ research_synthesis_prepare() {
 }
 
 research_synthesis_already_complete() {
-    local synthesis_file="$RESULTS_DIR/probe-synthesis-$1.md"
-    [[ -s "$synthesis_file" ]] &&
-        [[ "$(research_manifest_value "$RESEARCH_RUN_DIR/manifest.json" status)" == completed ]] || return 1
-    log INFO "✓ Research run already complete: $synthesis_file"
+    [[ "$(research_manifest_value "$RESEARCH_RUN_DIR/manifest.json" status)" == completed ]] || return 1
+    local completed_file
+    for completed_file in "$RESULTS_DIR/probe-synthesis-$RESEARCH_RUN_ID.md" \
+        "$RESULTS_DIR/probe-synthesis-$1.md"; do
+        if [[ -f "$completed_file" && -s "$completed_file" ]]; then
+            log INFO "✓ Research run already complete: $completed_file"
+            return 0
+        fi
+    done
+    return 1
 }
 
 # The caller holds the run's publication lock across collection, drafting,
@@ -394,8 +400,12 @@ research_synthesize_probe() {
             ;;
         collect) collect_sources=true ;;
         recover)
+            if research_synthesis_already_complete "$task_group"; then return 0; fi
             case "$(research_manifest_value "$RESEARCH_RUN_DIR/manifest.json" stage)" in
-                initialized|providers_complete) collect_sources=true ;;
+                initialized|providers_complete)
+                    # Standalone recovery previously made no evidence fetches.
+                    OCTOPUS_RESEARCH_FETCH=false research_collect_sources "$task_group" || return 1
+                    ;;
             esac
             ;;
     esac
