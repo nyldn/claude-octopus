@@ -425,6 +425,25 @@ auto auto
 status auto
 MODES
 
+    local advice action_one action_two runtime_command
+    printf -v runtime_command 'bash %q km' "$(cd "$PROJECT_ROOT" && pwd -P)/scripts/orchestrate.sh"
+    while read -r mode action_one action_two; do
+        test_case "km status recommends runtime commands when the override is $mode"
+        printf 'knowledge_work_mode: "%s"\n' "$mode" > "$config"
+        if advice=$(cd "$env_dir" && "${mode_env[@]}" bash "$PROJECT_ROOT/scripts/orchestrate.sh" km status 2>&1) &&
+            [[ "$advice" == *"$runtime_command $action_one"* &&
+               "$advice" == *"$runtime_command $action_two"* && "$advice" != *'/octo:km'* ]] &&
+            grep -Fxq "knowledge_work_mode: \"$mode\"" "$config"; then
+            test_pass
+        else
+            test_fail "expected two runtime commands and an unchanged $mode override"
+        fi
+    done <<'STATUS_MODES'
+true off auto
+false on auto
+auto on off
+STATUS_MODES
+
     local workflow_state="$env_dir/workflow-state"
     local interrupted_state="$env_dir/interrupted-state.json"
     mkdir -p "$workflow_state"

@@ -271,6 +271,37 @@ else
     test_fail "source ledger did not deduplicate and group sources as expected"
 fi
 
+test_case "recollected unfetched sources do not inherit snapshots from recycled IDs"
+if (
+    RESEARCH_RUN_DIR="$tmp_root/recollected"
+    RESEARCH_RUN_ID=recollected RESEARCH_TASK_GROUP=fixture RESEARCH_PROMPT=fixture RESEARCH_INTENSITY=standard
+    RESEARCH_PROVIDER_RESULTS_DIR="$RESEARCH_RUN_DIR/providers"
+    mkdir -p "$RESEARCH_RUN_DIR/snapshots" "$RESEARCH_PROVIDER_RESULTS_DIR" || exit 1
+    result="$RESEARCH_PROVIDER_RESULTS_DIR/codex-probe-fixture-0.md"
+    research_fetch_url() { printf '%s\n' '<p>Adoption reached 42%. The rollout was gradual.</p>' > "$2"; }
+    printf '%s\n' 'https://old.example/report' > "$result"
+    OCTOPUS_RESEARCH_FETCH=true OCTOPUS_RESEARCH_FETCH_MAX=1 research_collect_sources fixture || exit 1
+    draft="$RESEARCH_RUN_DIR/draft.md"
+    printf '%s\n' 'Adoption reached 42% and "the rollout was gradual" [source:S001].' > "$draft"
+    research_verify_synthesis "$draft" || exit 1
+    jq -e '.status == "passed" and .warnings == 0' "$RESEARCH_RUN_DIR/verification.json" >/dev/null || exit 1
+
+    printf '%s\n' 'https://new.example/report' > "$result"
+    research_fetch_url() { return 1; }
+    for fetch_max in 0 1; do
+        OCTOPUS_RESEARCH_FETCH=true OCTOPUS_RESEARCH_FETCH_MAX="$fetch_max" research_collect_sources fixture || exit 1
+        [[ -s "$RESEARCH_RUN_DIR/snapshots/S001.body" ]] || exit 1
+        jq -e '.source_id == "S001" and .url == "https://new.example/report" and .fetch_status != "fetched"' \
+            "$RESEARCH_RUN_DIR/sources.jsonl" >/dev/null || exit 1
+        research_verify_synthesis "$draft" || exit 1
+        jq -e '.status == "passed" and ([.checks[].kind] | sort) == ["number_unverified","quote_unverified"]' \
+            "$RESEARCH_RUN_DIR/verification.json" >/dev/null || exit 1
+    done
+); then test_pass; else test_fail "an unfetched source inherited an earlier snapshot"; fi
+
+cp "$RESEARCH_RUN_DIR/sources.jsonl" "$RESEARCH_RUN_DIR/sources.unfetched"
+jq -c 'if .source_id == "S001" then .fetch_status = "fetched" else . end' \
+    "$RESEARCH_RUN_DIR/sources.unfetched" > "$RESEARCH_RUN_DIR/sources.jsonl"
 test_case "snapshot verification accepts cited numbers that are present"
 mkdir -p "$RESEARCH_RUN_DIR/snapshots"
 printf '%s\n' '<p>Adoption reached 42% across 1,200 teams.</p>' > "$RESEARCH_RUN_DIR/snapshots/S001.body"
@@ -302,6 +333,8 @@ if [[ "$quote_verify_status" -eq 0 ]] \
 else
     test_fail "a rendered ampersand in a cited quote was rejected"
 fi
+
+mv "$RESEARCH_RUN_DIR/sources.unfetched" "$RESEARCH_RUN_DIR/sources.jsonl"
 
 test_case "research evidence library has no quiet grep checks"
 quiet_grep_sites=$(grep -nE 'grep[[:space:]]+-[^[:space:]]*q' \
@@ -449,6 +482,9 @@ else
 fi
 
 test_case "quote and number verification rejects snapshot mismatches"
+jq -c 'if .source_id == "S001" then .fetch_status = "fetched" else . end' \
+    "$RESEARCH_RUN_DIR/sources.jsonl" > "$RESEARCH_RUN_DIR/sources.fetched"
+mv "$RESEARCH_RUN_DIR/sources.fetched" "$RESEARCH_RUN_DIR/sources.jsonl"
 mkdir -p "$RESEARCH_RUN_DIR/snapshots"
 printf '%s\n' '<p>Adoption reached 41 percent. The measured result was stable.</p>' > "$RESEARCH_RUN_DIR/snapshots/S001.body"
 printf '%s\n' 'Adoption reached 42% and was "dramatically higher" [source:S001].' > "$draft"
@@ -1623,8 +1659,13 @@ _source_verification_case() {
     mkdir -p "$case_dir/snapshots"
     : > "$case_dir/sources.jsonl"
     if [[ "$catalog" != empty ]]; then
-        printf '%s\n' '{"source_id":"S001","independence_key":"content:fixture"}' > "$case_dir/sources.jsonl"
-        [[ "$catalog" == unfetched ]] || printf '%s\n' 'There are 21 templates.' > "$case_dir/snapshots/S001.body"
+        local fetch_status=not_fetched
+        if [[ "$catalog" != unfetched ]]; then
+            fetch_status=fetched
+            printf '%s\n' 'There are 21 templates.' > "$case_dir/snapshots/S001.body"
+        fi
+        printf '{"source_id":"S001","fetch_status":"%s","independence_key":"content:fixture"}\n' \
+            "$fetch_status" > "$case_dir/sources.jsonl"
     fi
     printf '%s\n' "$text" > "$case_dir/draft.md"
     test_case "source identity verification: $name"
