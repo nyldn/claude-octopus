@@ -550,6 +550,46 @@ _factory_holdout_reply_matches() {
     [[ -f "$reply_path" ]] && cmp -s -- "$reply_path" <(printf '%s\n' "$expected_reply")
 }
 
+_factory_retire_holdout_evidence() {
+    local run_dir="$1" expected_reply="$2" expected_scorecard="$3"
+    python3 -I -c '
+import fcntl
+import os
+import stat
+import sys
+
+run_dir = sys.argv[1]
+expected_reply, expected_scorecard = sys.stdin.buffer.read().split(b"\0", 1)
+holdout = "holdout-results.md"
+scorecard = "satisfaction-scores.json"
+
+def matches(directory, name, expected):
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK, dir_fd=directory)
+        with os.fdopen(fd, "rb") as artifact:
+            return (stat.S_ISREG(os.fstat(artifact.fileno()).st_mode)
+                    and artifact.read(len(expected) + 1) == expected)
+    except OSError:
+        return False
+
+try:
+    directory = os.open(run_dir, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if not matches(directory, holdout, expected_reply):
+            sys.exit(f"Cannot retry Factory with changed holdout results in {run_dir}")
+        if not matches(directory, scorecard, expected_scorecard):
+            sys.exit(f"Cannot retry Factory with a missing or changed satisfaction scorecard in {run_dir}")
+        # A failed score removal must keep the evidence that supports it.
+        os.unlink(scorecard, dir_fd=directory)
+        os.unlink(holdout, dir_fd=directory)
+    finally:
+        os.close(directory)
+except OSError as error:
+    sys.exit(f"Could not retire Factory holdout evidence in {run_dir}: {error}")
+' "$run_dir" < <(printf '%s\n\0%s\n' "$expected_reply" "$expected_scorecard")
+}
+
 _factory_quality_scorecard_matches() {
     local scorecard_path="$1" expected_scorecard="$2"
     [[ -n "$expected_scorecard" && -f "$scorecard_path" ]] &&
@@ -887,18 +927,6 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return 1
         fi
-        if ! _factory_holdout_reply_matches "$holdout_path" "$evaluated_reply"; then
-            log ERROR "Cannot retry Factory with changed holdout results in $run_dir"
-            unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
-            return 1
-        fi
-        local score_path="$run_dir/satisfaction-scores.json"
-        if [[ ! -f "$score_path" ]] ||
-           ! cmp -s -- "$score_path" <(printf '%s\n' "${score_result#*$'\n'}"); then
-            log ERROR "Cannot retry Factory with a missing or changed satisfaction scorecard in $run_dir"
-            unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
-            return 1
-        fi
         if ! _factory_quality_scorecard_matches "$quality_file" "$quality_snapshot"; then
             log ERROR "Cannot retry Factory without the original specification quality scorecard: $quality_file"
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
@@ -909,17 +937,10 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return 1
         fi
-        rm -- "$holdout_path" || {
-            log ERROR "Could not retire the previous holdout results in $run_dir"
+        if ! _factory_retire_holdout_evidence "$run_dir" "$evaluated_reply" "${score_result#*$'\n'}"; then
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return 1
-        }
-
-        # Retire the score only after archival succeeds and before remediation changes source.
-        rm -- "$score_path" || {
-            unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
-            return 1
-        }
+        fi
         echo ""
         echo -e "${YELLOW}[RETRY $retry_count/$max_retries]${NC} Re-running phases 3-4 with remediation context..."
 
