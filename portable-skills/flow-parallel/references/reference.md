@@ -136,11 +136,18 @@ If any work package has non-empty `dependencies`, validate the dependency graph 
 **Run dependency validation and wave assignment:**
 
 ```bash
-python3 << 'DEPEOF'
-import json, sys
+python3 -I - <<'DEPEOF' || exit 1
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+import tempfile
 
-with open('.octo/parallel/wbs.json') as f:
+wbs_path = Path('.octo/parallel/wbs.json').resolve(strict=True)
+with wbs_path.open(encoding='utf-8') as f:
     wbs = json.load(f)
+    wbs_mode = stat.S_IMODE(os.fstat(f.fileno()).st_mode)
 
 packages = wbs['work_packages']
 ids = {wp['id'] for wp in packages}
@@ -204,8 +211,20 @@ for wp_id in ids:
 for wp in packages:
     wp['wave'] = waves[wp['id']]
 
-with open('.octo/parallel/wbs.json', 'w') as f:
-    json.dump(wbs, f, indent=2)
+staged = None
+try:
+    with tempfile.NamedTemporaryFile(
+        mode='w', encoding='utf-8', dir=wbs_path.parent, prefix='.wbs.', delete=False,
+    ) as f:
+        staged = Path(f.name)
+        json.dump(wbs, f, indent=2)
+        os.fchmod(f.fileno(), wbs_mode)
+    os.replace(staged, wbs_path)
+except OSError as exc:
+    sys.exit(f"DEPENDENCY VALIDATION: FAILED - could not save wave assignments: {exc}")
+finally:
+    if staged is not None:
+        staged.unlink(missing_ok=True)
 
 max_wave = max(waves.values())
 print(f"DEPENDENCY VALIDATION: PASSED")

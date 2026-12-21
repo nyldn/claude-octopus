@@ -155,6 +155,46 @@ for skill in "${SKILL_FILES[@]}"; do
     done
 done
 
+# Run the shipped wave assignment with a file-size limit that permits reading
+# the existing WBS but prevents writing the replacement in full.
+for skill in "${SKILL_FILES[@]}" "$PROJECT_ROOT/portable-skills/flow-parallel/SKILL.md" \
+    "$PROJECT_ROOT/adapters/factory/skills/flow-parallel/SKILL.md"; do
+    gate="$TEST_TMP_DIR/wbs-waves.sh"
+    awk '/^python3 .*DEPEOF/{grab=1} grab{print} grab && /^DEPEOF$/{exit}' $(skill_bundle_files "$skill") > "$gate"
+    fixture="$TEST_TMP_DIR/wbs-waves"
+    mkdir -p "$fixture/.octo/parallel"
+    wbs="$fixture/.octo/parallel/wbs.json"
+    jq -n '{
+        task: ("x" * 4096),
+        work_packages: [{id: "WP-1"}, {id: "WP-2", dependencies: ["WP-1"]}]
+    }' > "$fixture/original.json"
+    cp "$fixture/original.json" "$wbs"
+    chmod 640 "$wbs"
+
+    test_case "${skill#"$PROJECT_ROOT"/} preserves the WBS when wave assignment cannot write"
+    if (cd "$fixture" && ulimit -f 2 && bash "$gate") > "$fixture/stdout" 2> "$fixture/stderr"; then
+        test_fail "wave assignment returned success after a failed write"
+    elif ! cmp -s "$fixture/original.json" "$wbs"; then
+        test_fail "wave assignment damaged the previous WBS"
+    elif ! grep -Fq 'could not save wave assignments' "$fixture/stderr"; then
+        test_fail "wave assignment did not report the write failure"
+    elif [[ -n "$(find "$fixture/.octo/parallel" -name '.wbs.*' -print)" ]]; then
+        test_fail "wave assignment left an incomplete staged file"
+    else
+        test_pass
+    fi
+
+    test_case "${skill#"$PROJECT_ROOT"/} publishes dependency waves on retry"
+    cp "$fixture/original.json" "$wbs"
+    if (cd "$fixture" && bash "$gate") > "$fixture/stdout" 2> "$fixture/stderr" &&
+        jq -e '[.work_packages[].wave] == [1, 2] and (.task | length == 4096)' "$wbs" >/dev/null &&
+        [[ -n "$(find "$wbs" -perm 640 -print)" ]]; then
+        test_pass
+    else
+        test_fail "wave assignment did not publish both dependency waves"
+    fi
+done
+
 # Step 5 must fail in a plain shell before the workflow launches workers.
 for skill in "${SKILL_FILES[@]}"; do
     gate="$TEST_TMP_DIR/instructions-gate.sh"
