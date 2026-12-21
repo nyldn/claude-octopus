@@ -353,6 +353,28 @@ research_run_update() {
     research_run_event "$RESEARCH_RUN_DIR" "run.$stage" "$detail" || true
 }
 
+# Restore the marker binding and use its saved prompt when the caller omitted one.
+research_read_synthesis_marker() {
+    local marker_file="$1" marker_task_group marker_run_id
+    local task_group="" prompt=""
+    marker_task_group=$(sed -n 's/^task_group=//p' "$marker_file")
+    marker_run_id=$(sed -n 's/^durable_research_run_id=//p' "$marker_file")
+    if ! research_safe_id "$marker_task_group" ||
+        [[ -n "$synth_task_group" && "$synth_task_group" != "$marker_task_group" ]] ||
+        { [[ -n "$marker_run_id" ]] && ! research_safe_id "$marker_run_id"; }; then
+        log ERROR "Probe synthesis marker does not match the requested task group"
+        return 1
+    fi
+    if [[ -z "$synth_prompt" ]]; then
+        # Older markers encode the saved prompt with Bash printf %q.
+        # shellcheck disable=SC1090
+        source "$marker_file" || return 1
+        synth_prompt="${prompt:-}"
+    fi
+    synth_task_group="$marker_task_group"
+    durable_research_run_id="$marker_run_id"
+}
+
 research_synthesis_prepare() {
     local task_group="$1" original_prompt="$2"
     [[ -z "${RESEARCH_RUN_DIR:-}" ]] || return 0

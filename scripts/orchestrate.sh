@@ -2651,22 +2651,7 @@ case "$COMMAND" in
             marker_file="${RESULTS_DIR}/probe-needs-synthesis-${synth_task_group}.marker"
         fi
         if [[ -n "$marker_file" && -f "$marker_file" ]]; then
-            marker_task_group=$(sed -n 's/^task_group=//p' "$marker_file")
-            marker_run_id=$(sed -n 's/^durable_research_run_id=//p' "$marker_file")
-            if ! research_safe_id "$marker_task_group" ||
-                [[ -n "$synth_task_group" && "$synth_task_group" != "$marker_task_group" ]] ||
-                { [[ -n "$marker_run_id" ]] && ! research_safe_id "$marker_run_id"; }; then
-                log ERROR "Probe synthesis marker does not match the requested task group"
-                exit 1
-            fi
-            if [[ -z "$synth_prompt" ]]; then
-                # Older markers encode the saved prompt with Bash printf %q.
-                # shellcheck disable=SC1090
-                source "$marker_file"
-                synth_prompt="${prompt:-}"
-            fi
-            synth_task_group="$marker_task_group"
-            durable_research_run_id="$marker_run_id"
+            research_read_synthesis_marker "$marker_file" || exit 1
         fi
         if [[ -z "$synth_task_group" ]]; then
             latest_result=$(octopus_latest_probe_file "$RESULTS_DIR" '*-probe-*-*.md')
