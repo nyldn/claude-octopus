@@ -212,6 +212,61 @@ PY_PARTIAL_WRITE
         test_fail "wave assignment did not publish both dependency waves"
     fi
 
+    jq '.task = "A newer task description"' "$fixture/original.json" > "$fixture/newer.json"
+    for change in mode contents replacement; do
+        cp "$fixture/original.json" "$wbs"
+        chmod 640 "$wbs"
+        cp "$fixture/newer.json" "$fixture/replacement.json"
+        expected_plan="$fixture/newer.json"
+        expected_mode=640
+        if [[ "$change" == mode ]]; then
+            expected_plan="$fixture/original.json"
+            expected_mode=600
+        elif [[ "$change" == replacement ]]; then
+            chmod 640 "$fixture/replacement.json"
+        fi
+        test_case "${skill#"$PROJECT_ROOT"/} keeps a concurrent WBS change ($change)"
+        if (
+            cd "$fixture" || exit 1
+            export WBS_TEST_CHANGE="$change"
+            python3() {
+                {
+                    cat <<'PY_CHANGE_PLAN'
+import json
+import os
+from pathlib import Path
+
+dump = json.dump
+def change_plan(document, output, **options):
+    dump(document, output, **options)
+    plan = Path('.octo/parallel/wbs.json')
+    change = os.environ['WBS_TEST_CHANGE']
+    if change == 'mode':
+        plan.chmod(0o600)
+    elif change == 'contents':
+        plan.write_bytes(Path('newer.json').read_bytes())
+    else:
+        Path('replacement.json').replace(plan)
+
+json.dump = change_plan
+PY_CHANGE_PLAN
+                    cat
+                } | command python3 "$@"
+            }
+            # shellcheck source=/dev/null
+            source "$gate"
+        ) > "$fixture/stdout" 2> "$fixture/stderr"; then
+            test_fail "wave assignment returned success after a concurrent $change change"
+        elif grep -Fq 'saved WBS changed during wave assignment' "$fixture/stderr" &&
+            cmp -s "$expected_plan" "$wbs" &&
+            [[ -n "$(find "$wbs" -perm "$expected_mode" -print)" ]] &&
+            [[ -z "$(find "$fixture/.octo/parallel" -name '.wbs.*' -print)" ]]; then
+            test_pass
+        else
+            test_fail "wave assignment did not retain the newer WBS and clean up staging"
+        fi
+    done
+
     if command -v setfacl >/dev/null && command -v getfacl >/dev/null &&
         setfacl -m d:u:65534:r-- "$(dirname "$wbs")" 2>/dev/null; then
         test_case "${skill#"$PROJECT_ROOT"/} retains the existing WBS access ACL"
