@@ -608,6 +608,38 @@ else
     test_fail "retry discarded or rejected existing work after the shared base"
 fi
 
+mkdir -p "$PLUGIN_DIR/scripts"
+cat > "$PLUGIN_DIR/scripts/agent-registry.sh" <<'REGISTRY_STUB'
+#!/bin/bash
+printf '%s\n' "$*" >> "$REGISTRY_LOG"
+REGISTRY_STUB
+chmod +x "$PLUGIN_DIR/scripts/agent-registry.sh"
+for skill in "${SKILL_FILES[@]}" "$PROJECT_ROOT/portable-skills/flow-parallel/SKILL.md" \
+    "$PROJECT_ROOT/adapters/factory/skills/flow-parallel/SKILL.md"; do
+    for blocked_file in commit-count exit-code .done; do
+        test_case "${skill#"$PROJECT_ROOT"/} keeps committed work when $blocked_file cannot be written"
+        dir=$(mktemp -d "$TEST_TMP_DIR/completion.XXXXXX")
+        wp="WP-${dir##*.}"
+        printf 'do the thing\n' > "$dir/instructions.md"
+        render_launch "$skill" "$FIXTURE" "$wp" "octo/$wp" main "$dir/launch.sh"
+        make_stub "printf 'committed\\n' > wp.txt && git add wp.txt && git commit --quiet -m 'worker commit' && mkdir -- '$dir/$blocked_file'"
+        rc=0
+        PATH="$STUB_BIN:$PATH" HOME="$TEST_TMP_DIR/home" REGISTRY_LOG="$dir/registry.log" \
+            bash "$dir/launch.sh" > "$dir/stdout" 2> "$dir/stderr" || rc=$?
+        retained="$TEST_TMP_DIR/.octo-worktree-repo-$wp"
+        if [[ "$rc" == 1 && -f "$retained/wp.txt" && -d "$dir/$blocked_file" ]] &&
+            [[ "$(git -C "$retained" rev-list --count main..HEAD)" == 1 ]] &&
+            grep -Fq "cannot write $blocked_file" "$dir/stderr" &&
+            grep -Fq "update $wp --status failed" "$dir/registry.log" &&
+            ! grep -Fq -- '--status done' "$dir/registry.log"; then
+            test_pass
+        else
+            test_fail "completion write failure returned $rc or lost its worktree or failure status"
+        fi
+    done
+done
+rm "$PLUGIN_DIR/scripts/agent-registry.sh"
+
 test_case "uncommitted work is kept, not force-removed"
 make_stub 'printf "unsaved\n" > stranded.txt; echo done'
 run_package WP-3 octo/wp-3

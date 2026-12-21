@@ -371,8 +371,9 @@ fail() {
     if [[ -x "$REGISTRY" ]]; then
         "$REGISTRY" update "$WP_ID" --status failed --error "${1}" 2>/dev/null || true
     fi
-    echo "${2:-1}" > "$SCRIPT_DIR/exit-code"
-    touch "$SCRIPT_DIR/.done"
+    if printf '%s\n' "${2:-1}" > "$SCRIPT_DIR/exit-code"; then
+        : > "$SCRIPT_DIR/.done" || true
+    fi
     exit "${2:-1}"
 }
 
@@ -442,16 +443,6 @@ EXIT_CODE=$?
 # The worker can change branches, detach HEAD or replace the repository. Admit
 # the resulting worktree again before reporting completion or removing it.
 validate_worktree
-echo $EXIT_CODE > "$SCRIPT_DIR/exit-code"
-
-# Update agent registry with completion status
-if [[ -x "$REGISTRY" ]]; then
-    if [[ "$EXIT_CODE" -eq 0 ]]; then
-        "$REGISTRY" update "$WP_ID" --status done 2>/dev/null || true
-    else
-        "$REGISTRY" update "$WP_ID" --status failed --error "Exit code $EXIT_CODE" 2>/dev/null || true
-    fi
-fi
 
 # Remove only clean worktrees with commits on the package branch. Git can
 # remove a worktree containing ignored files even without a force flag.
@@ -471,8 +462,16 @@ PY
 )" || fail "ERROR: cannot inspect worktree index flags; retained $WORKTREE_DIR"
 COMMITS="$(git -C "$WORKTREE_DIR" rev-list --count "$BASE_REF..HEAD" 2>/dev/null)" ||
     fail "ERROR: cannot inspect worktree commits; retained $WORKTREE_DIR"
-echo "$COMMITS" > "$SCRIPT_DIR/commit-count"
-cd "$PROJECT_ROOT"
+cd "$PROJECT_ROOT" || fail "ERROR: cannot return to the project; retained $WORKTREE_DIR"
+
+# Preserve the worktree until all completion evidence has been written.
+printf '%s\n' "$COMMITS" > "$SCRIPT_DIR/commit-count" ||
+    fail "ERROR: cannot write commit-count; retained $WORKTREE_DIR"
+printf '%s\n' "$EXIT_CODE" > "$SCRIPT_DIR/exit-code" ||
+    fail "ERROR: cannot write exit-code; retained $WORKTREE_DIR"
+: > "$SCRIPT_DIR/.done" ||
+    fail "ERROR: cannot write .done; retained $WORKTREE_DIR"
+
 if [[ "$HIDDEN_INDEX" == 1 ]]; then
     echo "KEPT $WORKTREE_DIR: index flags may hide uncommitted work on $WP_BRANCH" \
         >> "$SCRIPT_DIR/agent.log"
@@ -486,7 +485,14 @@ else
     echo "KEPT $WORKTREE_DIR: no commits beyond $BASE_REF on $WP_BRANCH" \
         >> "$SCRIPT_DIR/agent.log"
 fi
-touch "$SCRIPT_DIR/.done"
+
+if [[ -x "$REGISTRY" ]]; then
+    if [[ "$EXIT_CODE" -eq 0 ]]; then
+        "$REGISTRY" update "$WP_ID" --status done 2>/dev/null || true
+    else
+        "$REGISTRY" update "$WP_ID" --status failed --error "Exit code $EXIT_CODE" 2>/dev/null || true
+    fi
+fi
 LAUNCHEOF
 
 chmod +x ".octo/parallel/WP-N/launch.sh"
@@ -503,6 +509,8 @@ instead of hanging. A worktree that still holds uncommitted changes or ignored f
 reason is appended to `agent.log`.
 Worktrees with skip-worktree or assume-unchanged index flags are also retained,
 because Git status can hide local edits or deletions under those flags.
+If the launcher cannot write the commit count, exit code, or completion marker,
+the wave stops and the worktree is retained for inspection.
 
 **Validation gate: `instructions_written`** — Verify all instruction files exist:
 
