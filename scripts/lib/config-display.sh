@@ -206,25 +206,30 @@ toggle_knowledge_work_mode() {
     fi
 
     if [[ "$action" == "status" ]]; then
+        local runtime_command
+        printf -v runtime_command 'bash %q km' "$SCRIPT_DIR/orchestrate.sh"
         echo ""
         case "$KNOWLEDGE_WORK_MODE" in
             true|on)
                 echo -e "  ${MAGENTA}🎓 Knowledge Mode${NC} ${GREEN}FORCED${NC}"
                 echo ""
                 echo -e "  ${CYAN}Best for:${NC} User research, strategy analysis, literature reviews"
-                echo -e "  ${DIM}Switch:${NC} /octo:km off (dev) | /octo:km auto (auto-detect)"
+                echo -e "  ${DIM}Switch from your project directory:${NC}"
+                printf '    %s off\n    %s auto\n' "$runtime_command" "$runtime_command"
                 ;;
             false|off)
                 echo -e "  ${GREEN}🔧 Dev Mode${NC} ${CYAN}FORCED${NC}"
                 echo ""
                 echo -e "  ${CYAN}Best for:${NC} Building features, debugging code, implementing APIs"
-                echo -e "  ${DIM}Switch:${NC} /octo:km on (knowledge) | /octo:km auto (auto-detect)"
+                echo -e "  ${DIM}Switch from your project directory:${NC}"
+                printf '    %s on\n    %s auto\n' "$runtime_command" "$runtime_command"
                 ;;
             *)
                 echo -e "  ${YELLOW}🐙 Auto-Detect Mode${NC} ${CYAN}ACTIVE${NC} (v7.8+)"
                 echo ""
                 echo -e "  ${CYAN}How it works:${NC} Context detected from prompt + project type"
-                echo -e "  ${DIM}Override:${NC} /octo:km on (knowledge) | /octo:km off (dev)"
+                echo -e "  ${DIM}Override from your project directory:${NC}"
+                printf '    %s on\n    %s off\n' "$runtime_command" "$runtime_command"
                 ;;
         esac
         echo ""

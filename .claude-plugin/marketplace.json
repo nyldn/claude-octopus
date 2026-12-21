@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "nyldn plugins for Claude Code workflows.",
-    "version": "12.1.0"
+    "version": "12.1.1"
   },
   "plugins": [
     {
@@ -15,8 +15,8 @@
         "source": "url",
         "url": "https://github.com/nyldn/claude-octopus.git"
       },
-      "description": "v12.1.0 - Loop self-regulation, workflow cost projections, standardized research reports, review divide/chain modes, flexible /octo:refine budgets, cloud setup, and plugin extension points. 31 personas, 49 commands, 64 skills. Run /octo:setup.",
-      "version": "12.1.0",
+      "description": "v12.1.1 - Honor runtime work mode, ignore stale research snapshots, and stop Parallel on instruction errors. 31 personas, 49 commands, 64 skills. Run /octo:setup.",
+      "version": "12.1.1",
       "author": {
         "name": "nyldn",
         "url": "https://github.com/nyldn"

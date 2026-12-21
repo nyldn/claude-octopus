@@ -623,16 +623,20 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
 
     if [[ -n "$DEPS" ]]; then
       echo "Injecting dependency outputs into $WP_ID..."
-      echo "" >> "$WP_DIR/instructions.md"
-      echo "## Outputs from Dependencies" >> "$WP_DIR/instructions.md"
-      for DEP in $DEPS; do
-        DEP_DIR=".octo/parallel/$DEP"
-        if [[ -f "$DEP_DIR/output.md" ]]; then
-          echo "" >> "$WP_DIR/instructions.md"
-          echo "### From $DEP:" >> "$WP_DIR/instructions.md"
-          head -c 4000 "$DEP_DIR/output.md" >> "$WP_DIR/instructions.md"
-        fi
-      done
+      if [[ ! -f "$WP_DIR/instructions.md" ]] || ! (
+        printf '\n## Outputs from Dependencies\n' || exit 1
+        for DEP in $DEPS; do
+          DEP_DIR=".octo/parallel/$DEP"
+          if [[ -f "$DEP_DIR/output.md" ]]; then
+            printf '\n### From %s:\n' "$DEP" || exit 1
+            head -c 4000 "$DEP_DIR/output.md" || exit 1
+          fi
+        done
+      ) >> "$WP_DIR/instructions.md"; then
+        printf 'Wave %s blocked: could not prepare dependency instructions for %s. Regenerate the instructions for this wave before retrying.\n' \
+          "$WAVE" "$WP_ID" >&2
+        exit 1
+      fi
     fi
   done
 
