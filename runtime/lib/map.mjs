@@ -353,28 +353,41 @@ function* decodeGitPaths(output) {
 
 /** @param {string} root @param {boolean} trackedOnly @param {string[]} focusList */
 function getGitFiles(root, trackedOnly, focusList) {
-    const args = ['ls-files', '--cached', '-z'];
+    const queries = [['--cached']];
     if (trackedOnly) {
         const worktree = runMapGit(root, ['rev-parse', '--is-inside-work-tree']);
         if (worktree.status !== 0 || worktree.stdout.toString('utf8').trim() !== 'true') {
             throw new Error('A Git worktree is required for --tracked-only');
         }
     } else {
-        args.push('--others', '--exclude-standard');
+        // Git supports submodule recursion only for tracked files. Keep the
+        // tracked-only caller's inventory scoped to the selected repository.
+        queries[0].push('--recurse-submodules');
+        queries.unshift(['--others', '--exclude-standard']);
     }
-    const res = runMapGit(root, args);
-    const error = /** @type {NodeJS.ErrnoException | undefined} */ (res.error);
-    const unavailable = error?.code === 'ENOENT' ||
-        (res.status === 128 && res.stderr?.toString('utf8').includes('not a git repository'));
-    if (unavailable && !trackedOnly) {
-        return null;
+    /** @param {string[]} prefix @param {string[]} suffix @param {Set<string>} paths */
+    function listFiles(prefix, suffix, paths) {
+        let truncated = false;
+        for (const query of queries) {
+            const res = runMapGit(root, [...prefix, 'ls-files', '-z', ...query, ...suffix]);
+            const error = /** @type {NodeJS.ErrnoException | undefined} */ (res.error);
+            const unavailable = error?.code === 'ENOENT' ||
+                (res.status === 128 && res.stderr?.toString('utf8').includes('not a git repository'));
+            if (unavailable && !trackedOnly && !prefix.length) return null;
+            const outputTruncated = error?.code === 'ENOBUFS' && res.stdout.length >= MAX_GIT_OUTPUT_BYTES;
+            if (res.status !== 0 && !outputTruncated) {
+                const reason = error?.code ?? res.signal ?? res.status;
+                throw new Error('Unable to enumerate repository files with Git (ls-files: ' + reason + ')');
+            }
+            truncated ||= outputTruncated;
+            for (const file of decodeGitPaths(res.stdout.subarray(0, MAX_GIT_OUTPUT_BYTES))) paths.add(file);
+        }
+        return truncated;
     }
-    const truncated = error?.code === 'ENOBUFS' && res.stdout.length >= MAX_GIT_OUTPUT_BYTES;
-    if (res.status !== 0 && !truncated) {
-        const reason = error?.code ?? res.signal ?? res.status;
-        throw new Error('Unable to enumerate repository files with Git (ls-files: ' + reason + ')');
-    }
-    const paths = new Set(decodeGitPaths(res.stdout.subarray(0, MAX_GIT_OUTPUT_BYTES)));
+    /** @type {Set<string>} */
+    const paths = new Set();
+    const truncated = listFiles([], [], paths);
+    if (truncated === null) return null;
     /** @type {Set<string>} */
     const missingFocus = new Set();
     const focusSpellings = focusList.map(focus => {
@@ -398,14 +411,7 @@ function getGitFiles(root, trackedOnly, focusList) {
     if (missingFocus.size) {
         // Confirm explicit focus files independently when their index entries
         // may lie beyond the retained prefix. Use literal Git pathspecs.
-        const focused = runMapGit(root, ['--literal-pathspecs', ...args, '--', ...missingFocus]);
-        const focusError = /** @type {NodeJS.ErrnoException | undefined} */ (focused.error);
-        const focusTruncated = focusError?.code === 'ENOBUFS' && focused.stdout.length >= MAX_GIT_OUTPUT_BYTES;
-        if (focused.status !== 0 && !focusTruncated) {
-            const reason = focusError?.code ?? focused.signal ?? focused.status;
-            throw new Error('Unable to enumerate focused repository files with Git (ls-files: ' + reason + ')');
-        }
-        for (const file of decodeGitPaths(focused.stdout.subarray(0, MAX_GIT_OUTPUT_BYTES))) paths.add(file);
+        listFiles(['--literal-pathspecs'], ['--', ...missingFocus], paths);
     }
     const focusPaths = focusSpellings.map(spellings => spellings.find(name => paths.has(name)) ?? spellings[0]);
     return { paths, truncated, focusPaths };

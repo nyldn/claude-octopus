@@ -183,6 +183,32 @@ test('map.mjs excludes ignored and sensitive files even when focused', t => {
     assert.match(mapped.text, /visibleFunction/);
 });
 
+test('map.mjs finds tracked files in initialized submodules in ordinary maps', t => {
+    const component = makeTmp(t, 'octo-map-component-');
+    fixtureGit(component, ['init', '-q']);
+    writeFile(path.join(component, 'app.mjs'), 'export function componentApp() {}\n');
+    writeFile(path.join(component, 'credentials.mjs'), 'export function excluded() {}\n');
+    writeFile(path.join(component, '.gitignore'), 'ignored.mjs\n');
+    fixtureGit(component, ['add', '.']);
+    fixtureGit(component, ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'component']);
+
+    const repo = makeTmp(t, 'octo-map-superproject-');
+    fixtureGit(repo, ['init', '-q']);
+    fixtureGit(repo, ['-c', 'protocol.file.allow=always', 'submodule', 'add', '--', component, 'packages/component']);
+    writeFile(path.join(repo, 'a.mjs'), 'export function parentApp() {}\n');
+    writeFile(path.join(repo, 'packages', 'component', 'ignored.mjs'), 'export function ignored() {}\n');
+    fixtureGit(repo, ['add', 'a.mjs']);
+
+    const mapped = generateRepoMap({root: repo});
+    assert.deepEqual(mapped.entries.map(entry => entry.path).sort(), ['a.mjs', 'packages/component/app.mjs']);
+    const focused = generateRepoMap({root: repo, focus: 'packages/component/app.mjs', maxFiles: 1});
+    assert.equal(focused.entries[0]?.path, 'packages/component/app.mjs');
+    const scoped = generateRepoMap({root: path.join(repo, 'packages')});
+    assert.deepEqual(scoped.entries.map(entry => entry.path), ['component/app.mjs']);
+    const trackedOnly = generateRepoMap({root: repo, trackedOnly: true});
+    assert.deepEqual(trackedOnly.entries.map(entry => entry.path), ['a.mjs']);
+});
+
 test('map.mjs includes the UTF-8 envelope in the output budget', t => {
     const repo = makeTmp(t, 'octo-map-utf8-');
     for (let i = 0; i < 6; i++) {
