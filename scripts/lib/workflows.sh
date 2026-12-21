@@ -1375,6 +1375,9 @@ $web_search_context"
     {
         echo "task_group=${task_group}"
         printf 'prompt=%q\n' "$(printf '%s' "$prompt" | head -c 4096)"
+        if [[ -n "${RESEARCH_RUN_ID:-}" ]]; then
+            printf 'durable_research_run_id=%q\n' "$RESEARCH_RUN_ID"
+        fi
         echo "usable_results=${usable_results}"
         echo "timestamp=$(date -Iseconds)"
     } > "$synthesis_marker"

@@ -270,6 +270,51 @@ else
     test_fail "standalone synthesis skipped evidence collection"
 fi
 
+for marker_case in named mismatched; do
+    test_case "standalone synthesis binds recovery to its named run ($marker_case)"
+    if (
+        RESULTS_DIR="$TEST_ROOT/marker-$marker_case"
+        LOGS_DIR="$RESULTS_DIR/logs"
+        mkdir -p "$LOGS_DIR" || exit 1
+        recovery_command="$RESULTS_DIR/recover.sh"
+        sed -n '/^    synthesize-probe)/,/^        ;;$/p' "$PROJECT_ROOT/scripts/orchestrate.sh" |
+            sed '1d;$d' > "$recovery_command"
+        group="group-$marker_case"
+        run_id="run-$marker_case"
+        saved_group="$group"
+        if [[ "$marker_case" == mismatched ]]; then saved_group=other-group; fi
+        OCTOPUS_RESEARCH_EVIDENCE=true
+        OCTOPUS_RESEARCH_RUN_ID="$run_id" OCTOPUS_RESEARCH_RESUME=false \
+            research_run_begin "$saved_group" 'Resume named research' quick || exit 1
+        manifest="$RESEARCH_RUN_DIR/manifest.json"
+        unset RESEARCH_RUN_DIR RESEARCH_RUN_ID RESEARCH_TASK_GROUP RESEARCH_PROMPT RESEARCH_INTENSITY
+        marker="$RESULTS_DIR/probe-needs-synthesis-$group.marker"
+        printf 'task_group=%q\nprompt=%q\ndurable_research_run_id=%q\n' \
+            "$group" 'Resume named research' "$run_id" > "$marker"
+        printf '%s\n' '## Output' 'A collected result.' '## Status: SUCCESS' \
+            > "$RESULTS_DIR/codex-probe-$group-0.md"
+        probe_result_file_is_usable() { return 0; }
+        _synthesize_probe_results() {
+            [[ "${RESEARCH_RUN_ID:-}" == "$run_id" &&
+                "$(research_manifest_value "$manifest" stage)" == evidence_ready ]]
+        }
+        GREEN='' NC='' MAGENTA='' _BOX_TOP='' _BOX_BOT=''
+        status=0
+        (source "$recovery_command" "$group" 'Explicit recovery prompt') || status=$?
+        if [[ "$marker_case" == named ]]; then
+            [[ "$status" == 0 && ! -e "$marker" &&
+                "$(research_manifest_value "$manifest" stage)" == evidence_ready ]]
+        else
+            [[ "$status" != 0 && -f "$marker" &&
+                "$(research_manifest_value "$manifest" stage)" == initialized ]]
+        fi
+    ); then
+        test_pass
+    else
+        test_fail "standalone command did not validate the marker's named run"
+    fi
+done
+
 test_case "synthesis context follows the synthesizer's configured context budget"
 budget_verdict=$(
     (

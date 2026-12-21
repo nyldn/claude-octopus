@@ -357,13 +357,23 @@ research_synthesis_prepare() {
     local task_group="$1" original_prompt="$2"
     [[ -z "${RESEARCH_RUN_DIR:-}" ]] || return 0
 
-    local existing_research_dir=""
-    existing_research_dir=$(research_run_dir "$task_group" 2>/dev/null || true)
+    local named_run="${3:-${OCTOPUS_RESEARCH_RUN_ID:-}}"
+    local run_id="${named_run:-$task_group}" existing_research_dir
+    existing_research_dir=$(research_run_dir "$run_id") || return 1
     if [[ -r "$existing_research_dir/manifest.json" ]]; then
-        OCTOPUS_RESEARCH_RUN_ID="$task_group" OCTOPUS_RESEARCH_RESUME=true \
+        if [[ "$(research_manifest_value "$existing_research_dir/manifest.json" run_id)" != "$run_id" ||
+            "$(research_manifest_value "$existing_research_dir/manifest.json" task_group)" != "$task_group" ]]; then
+            printf 'Research run %s does not belong to task group %s.\n' "$run_id" "$task_group" >&2
+            return 1
+        fi
+        OCTOPUS_RESEARCH_RUN_ID="$run_id" OCTOPUS_RESEARCH_RESUME=true \
             research_run_begin "$task_group" "$original_prompt" \
                 "${OCTOPUS_RESEARCH_INTENSITY:-standard}" || return 1
         return 0
+    fi
+    if [[ -n "$named_run" ]]; then
+        printf 'Research run not found: %s\n' "$run_id" >&2
+        return 1
     fi
 
     # Standalone recovery also calls the synthesis function for legacy probe
