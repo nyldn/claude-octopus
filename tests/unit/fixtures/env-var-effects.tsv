@@ -157,3 +157,7 @@ OCTOPUS_PREFLIGHT_REPORT	covered-by	test-refinement-efficiency.sh
 OCTOPUS_PREFLIGHT_RUN_ID	covered-by	test-refinement-efficiency.sh
 OCTOPUS_REFINEMENT_CONTEXT_BUDGET	covered-by	test-context-budget.sh
 OCTOPUS_RESEARCH_WEB_SEARCH	covered-by	test-probe-web-research-allowlist.sh
+OCTOPUS_CODEX_NPM_SPEC	covered-by	test-cloud-setup.sh
+OCTOPUS_EXTENSIONS_DIR	covered-by	test-extensions.sh
+OCTOPUS_EXTENSIONS_DISABLE_PROJECT	covered-by	test-extensions.sh
+OCTOPUS_REMOTE_SESSION	covered-by	test-handoff.sh

@@ -585,7 +585,11 @@ test('state-path uses the workflow MD5 fallback without SHA utilities', routed, 
   for (const name of ['bash','dirname','node']) {
     linkFixtureTool(dir,name);
   }
-  fs.writeFileSync(path.join(dir,'md5sum'),'#!/bin/sh\necho 0123456789abcdef0123456789abcdef\n',{mode:0o755});
+  fs.writeFileSync(
+    path.join(dir,'md5sum'),
+    '#!/bin/sh\nwhile IFS= read -r line || [ -n "$line" ]; do :; done\necho 0123456789abcdef0123456789abcdef\n',
+    {mode:0o755},
+  );
   for (const runtime of ['bash','node','auto']) {
     const run = spawnSync(bin,['state-path'],{cwd:dir,encoding:'utf8',env:{HOME:dir,PATH:dir,OCTOPUS_RUNTIME:runtime}});
     assert.equal(run.status,0,run.stderr);

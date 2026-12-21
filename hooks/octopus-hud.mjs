@@ -40,6 +40,7 @@ if (
 
 const HOME = homedir();
 const SESSION_FILE = join(HOME, ".claude-octopus", "session.json");
+const METRICS_FILE = join(HOME, ".claude-octopus", "metrics-session.json");
 const CACHE_DIR = join(HOME, ".claude-octopus", ".hud-cache");
 const USAGE_CACHE_PATH = join(CACHE_DIR, "usage-cache.json");
 const VERSION_CACHE_PATH = join(CACHE_DIR, "version-check.json");
@@ -760,8 +761,9 @@ function readSession() {
   try {
     if (!existsSync(SESSION_FILE)) return null;
     const stat = statSync(SESSION_FILE);
-    if (Date.now() - stat.mtimeMs > 30 * 60 * 1000) return null;
-    return JSON.parse(readFileSync(SESSION_FILE, "utf8"));
+    if (!Number.isFinite(stat.mtimeMs) || Date.now() - stat.mtimeMs > 30 * 60 * 1000) return null;
+    const parsed = JSON.parse(readFileSync(SESSION_FILE, "utf8"));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
   } catch {
     return null;
   }
@@ -835,25 +837,217 @@ function qualityGate(session) {
   return "";
 }
 
-// v9.19.0: Cost projection from session metrics
-function costProjection(session, inputCost) {
+const STRICT_BUDGET_CEILING_RE = /^([0-9]+(\.[0-9]+)?|\.[0-9]+)([eE][+-]?[0-9]+)?$/;
+const MAX_PROJECTION_VALUE = 1e15;
+const ACTIVE_WORKFLOW_STATUSES = new Set([
+  "in_progress",
+  "active",
+  "running",
+  "started",
+  "starting",
+  "waiting",
+  "paused",
+  "waiting_approval",
+  "awaiting_approval",
+]);
+const ACTIVE_PHASE_STATUSES = new Set([
+  ...ACTIVE_WORKFLOW_STATUSES,
+  "completed",
+  "complete",
+  "warning",
+]);
+const DONE_PHASES = new Set(["complete", "completed", "finished", "done"]);
+
+function stripTrailingNewlines(val) {
+  if (typeof val !== "string") return "";
+  let end = val.length;
+  while (end > 0 && val.charCodeAt(end - 1) === 10) end -= 1;
+  return val.slice(0, end);
+}
+
+function getCallerSessionId(input) {
+  for (const candidate of [
+    input?.session_id,
+    process.env.CLAUDE_CODE_SESSION_ID,
+    process.env.CLAUDE_SESSION_ID,
+  ]) {
+    const clean = stripTrailingNewlines(candidate).trim();
+    if (clean) return clean;
+  }
+  return "";
+}
+
+function getActivePhase(session) {
+  if (!session || typeof session !== "object" || Array.isArray(session)) return "";
+  const raw = stripTrailingNewlines(session.current_phase).trim() || stripTrailingNewlines(session.phase).trim();
+  if (!raw || DONE_PHASES.has(raw.toLowerCase())) return "";
+  return raw;
+}
+
+function isActiveWorkflowSession(session, input) {
+  if (!getActivePhase(session)) return false;
+
+  // Overall workflow status (status / workflow_status):
+  // Reject failed (failed/error/aborted/cancelled/canceled) and terminal workflow statuses
+  // (completed/complete/done/finished/stopped/inactive/idle); allow active/running/waiting/paused states.
+  for (const rawStatus of [session.status, session.workflow_status]) {
+    const cleanStatus = stripTrailingNewlines(rawStatus).trim().toLowerCase();
+    if (cleanStatus && !ACTIVE_WORKFLOW_STATUSES.has(cleanStatus)) {
+      return false;
+    }
+  }
+
+  // Phase-level status (phase_status):
+  // Keep workflow feedback visible during supervised approval checkpoints (e.g. grasp with
+  // phase_status: "completed" while overall workflow status is active/waiting/paused/unset and
+  // phase is not terminal), while rejecting failed/aborted/cancelled or terminal workflow states.
+  const cleanPhaseStatus = stripTrailingNewlines(session.phase_status).trim().toLowerCase();
+  if (cleanPhaseStatus && !ACTIVE_PHASE_STATUSES.has(cleanPhaseStatus)) {
+    return false;
+  }
+
+  // Enforce session ID matching whenever session.json carries host_session_id or session_id
+  const stateSessionId =
+    stripTrailingNewlines(session.host_session_id).trim() ||
+    stripTrailingNewlines(session.session_id).trim();
+  if (stateSessionId) {
+    const callerSessionId = getCallerSessionId(input);
+    if (!callerSessionId || callerSessionId !== stateSessionId) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+function formatWorkflowProgress(session) {
+  const isStepInt = (v) => Number.isSafeInteger(v) && v >= 0 && v < MAX_PROJECTION_VALUE;
+  const completed = isStepInt(session?.completed_steps)
+    ? session.completed_steps
+    : isStepInt(session?.completed_phases)
+      ? session.completed_phases
+      : null;
+  let total = null;
+  if (isStepInt(session?.total_steps) && session.total_steps > 0) {
+    total = session.total_steps;
+  } else if (isStepInt(session?.total_phases) && session.total_phases > 0) {
+    total = session.total_phases;
+  } else if (completed !== null) {
+    const remaining = isStepInt(session?.remaining_steps)
+      ? session.remaining_steps
+      : isStepInt(session?.remaining_phases)
+        ? session.remaining_phases
+        : null;
+    if (remaining !== null && completed + remaining > 0 && completed + remaining < MAX_PROJECTION_VALUE) {
+      total = completed + remaining;
+    }
+  }
+  if (completed !== null && total !== null) return `${completed}/${total}`;
+  if (completed !== null) return `${completed}/?`;
+  if (total !== null) return `0/${total}`;
+  return "";
+}
+
+function parsePositiveBudgetCeiling(raw) {
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) && raw > 0 && raw < MAX_PROJECTION_VALUE ? raw : null;
+  }
+  if (typeof raw !== "string" || !STRICT_BUDGET_CEILING_RE.test(raw)) return null;
+  const val = Number(raw);
+  return Number.isFinite(val) && val > 0 && val < MAX_PROJECTION_VALUE ? val : null;
+}
+
+function readMetricsFile() {
   try {
-    const completed = session?.completed_phases || 0;
-    const total = session?.total_phases || 4;
-    const remaining = total - completed;
-    const spent = inputCost?.total_cost_usd ?? 0;
-    if (spent <= 0 || completed < 2) {
-      // Need 2+ data points to project
-      if (spent > 0) return `${C.green}$${spent.toFixed(2)}${C.reset}`;
-      return "";
+    if (!existsSync(METRICS_FILE)) return null;
+    const parsed = JSON.parse(readFileSync(METRICS_FILE, "utf8"));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+// Unified budget ceiling precedence:
+// OCTOPUS_BUDGET_CEILING > OCTO_BUDGET_CEILING > OCTOPUS_MAX_COST_USD > session/metrics file
+function resolveBudgetCeiling(session) {
+  for (const candidate of [
+    process.env.OCTOPUS_BUDGET_CEILING,
+    process.env.OCTO_BUDGET_CEILING,
+    process.env.OCTOPUS_MAX_COST_USD,
+    session?.budget_ceiling,
+    session?.budget_usd,
+    session?.budget,
+  ]) {
+    const parsed = parsePositiveBudgetCeiling(candidate);
+    if (parsed !== null) return parsed;
+  }
+  const metrics = readMetricsFile();
+  if (metrics) {
+    for (const candidate of [metrics.budget_ceiling, metrics.budget_usd, metrics.budget]) {
+      const parsed = parsePositiveBudgetCeiling(candidate);
+      if (parsed !== null) return parsed;
+    }
+  }
+  return null;
+}
+
+// Cost projection from completed workflow steps/phases (requires active session, >= 2 completed & > 0 remaining)
+function costProjection(session, inputCost, input = null) {
+  try {
+    if (!isActiveWorkflowSession(session, input)) return "";
+    const isStepInt = (v) => Number.isSafeInteger(v) && v >= 0 && v < MAX_PROJECTION_VALUE;
+    const completed = isStepInt(session?.completed_steps)
+      ? session.completed_steps
+      : isStepInt(session?.completed_phases)
+        ? session.completed_phases
+        : 0;
+    let remaining = 0;
+    if (isStepInt(session?.remaining_steps)) {
+      remaining = session.remaining_steps;
+    } else if (isStepInt(session?.remaining_phases)) {
+      remaining = session.remaining_phases;
+    } else if (isStepInt(session?.total_steps)) {
+      remaining = Math.max(0, session.total_steps - completed);
+    } else if (isStepInt(session?.total_phases)) {
+      remaining = Math.max(0, session.total_phases - completed);
+    }
+    // Track whether input cost was explicitly present & numeric before any fallback so
+    // explicit numeric 0 produces a valid $0.00 projection while missing/null/invalid cost suppresses projection.
+    const isValidCost = (v) =>
+      typeof v === "number" && Number.isFinite(v) && v >= 0 && v < MAX_PROJECTION_VALUE;
+    const hasInputCostField =
+      inputCost !== null &&
+      typeof inputCost === "object" &&
+      Object.hasOwn(inputCost, "total_cost_usd");
+    const rawInputCost = hasInputCostField ? inputCost.total_cost_usd : undefined;
+    let spent = null;
+    if (hasInputCostField && rawInputCost !== null && rawInputCost !== undefined) {
+      spent = isValidCost(rawInputCost) ? rawInputCost : null;
+    } else {
+      const sessionRaw = session?.spent_usd ?? session?.total_cost_usd;
+      spent = isValidCost(sessionRaw) ? sessionRaw : null;
+    }
+
+    if (spent === null) return "";
+    if (completed < 2 || remaining <= 0) {
+      // Need 2+ completed steps and explicit remaining/total steps to project
+      return `${C.green}Spent: $${spent.toFixed(2)}${C.reset}`;
     }
     const avg = spent / completed;
-    const projected = spent + avg * remaining;
+    const estRemaining = avg * remaining;
+    const projected = spent + estRemaining;
+    if (
+      !Number.isFinite(avg) || avg < 0 || avg >= MAX_PROJECTION_VALUE ||
+      !Number.isFinite(estRemaining) || estRemaining < 0 || estRemaining >= MAX_PROJECTION_VALUE ||
+      !Number.isFinite(projected) || projected < 0 || projected >= MAX_PROJECTION_VALUE
+    ) {
+      return `${C.green}Spent: $${spent.toFixed(2)}${C.reset}`;
+    }
     const costColor = projected >= 5 ? C.red : projected >= 1 ? C.yellow : C.green;
-    let seg = `${costColor}$${spent.toFixed(2)}\u2192~$${projected.toFixed(2)}${C.reset}`;
-    const ceiling = process.env.OCTO_BUDGET_CEILING;
-    if (ceiling && projected > parseFloat(ceiling)) {
-      seg += ` ${C.red}\u26A0${C.reset}`;
+    let seg = `${costColor}Spent: $${spent.toFixed(2)} | Est. remaining: $${estRemaining.toFixed(2)}${C.reset}`;
+    const ceiling = resolveBudgetCeiling(session);
+    if (ceiling !== null && Number(projected.toFixed(6)) > Number(ceiling.toFixed(6))) {
+      seg += ` | ${C.red}\u26A0\uFE0F Est. $${projected.toFixed(2)} > $${ceiling.toFixed(2)} budget${C.reset}`;
     }
     return seg;
   } catch {
@@ -927,7 +1121,8 @@ function render(input, session, usage, transcript, latestVersion, config) {
       return { label: lbl("Context"), value: `${warnPrefix}${contextBar(contextPct)}` };
     },
     "Cost": () => {
-      const usd = cost?.total_cost_usd ?? 0;
+      const rawUsd = cost?.total_cost_usd;
+      const usd = typeof rawUsd === "number" && Number.isFinite(rawUsd) && rawUsd >= 0 ? rawUsd : 0;
       const added = cost?.total_lines_added ?? 0;
       const removed = cost?.total_lines_removed ?? 0;
       const costColor = usd >= 1 ? C.red : usd >= 0.25 ? C.yellow : C.green;
@@ -1027,17 +1222,17 @@ function render(input, session, usage, transcript, latestVersion, config) {
   const layout = config.layout || "vertical";
   const blankLine = `\n${C.reset}\u200B`;
 
-  // Octopus workflow state
-  const isActive = session && session.current_phase && session.current_phase !== "complete";
+  // Octopus workflow state (must be active, fresh, and match caller session_id when scoped)
+  const activePhase = isActiveWorkflowSession(session, input) ? getActivePhase(session) : "";
+  const isActive = activePhase !== "";
 
   let output;
 
   if (layout === "horizontal") {
     const hParts = [];
     if (isActive) {
-      const phase = session.current_phase;
-      const emoji = PHASE_EMOJI[phase] || "\u{1F419}";
-      hParts.push(`${C.cyan}[\u{1F419}]${C.reset} ${emoji} ${phase}`);
+      const emoji = PHASE_EMOJI[activePhase] || "\u{1F419}";
+      hParts.push(`${C.cyan}[\u{1F419}]${C.reset} ${emoji} ${activePhase}`);
     }
     for (const col of columns) {
       hParts.push(`${col.label} ${col.value}`);
@@ -1056,20 +1251,19 @@ function render(input, session, usage, transcript, latestVersion, config) {
 
   // Octopus workflow row (only during active workflows)
   if (isActive) {
-    const phase = session.current_phase;
+    const phase = activePhase;
     const emoji = PHASE_EMOJI[phase] || "\u{1F419}";
-    const completed = session.completed_phases || 0;
-    const total = session.total_phases || 4;
+    const progressText = formatWorkflowProgress(session);
     const providers = providerIndicators();
     const qg = qualityGate(session);
     const agents = agentInfo(session);
 
     const octoParts = [];
     octoParts.push(`${C.cyan}[\u{1F419} Octopus]${C.reset}`);
-    octoParts.push(`${emoji} ${phase} ${C.dim}${completed}/${total}${C.reset}`);
+    octoParts.push(progressText ? `${emoji} ${phase} ${C.dim}${progressText}${C.reset}` : `${emoji} ${phase}`);
     octoParts.push(providers);
     if (qg) octoParts.push(`QG: ${qg}`);
-    const costSeg = costProjection(session, cost);
+    const costSeg = costProjection(session, cost, input);
     if (costSeg) octoParts.push(`\u{1F4B0} ${costSeg}`);
     if (agents) {
       const agentSeg = runningAgent ? `Agents: ${agents} (${runningAgent})` : `Agents: ${agents}`;

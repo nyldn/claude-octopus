@@ -18,22 +18,20 @@ When a workflow skill activates, detect context using these signals:
 
 ### Step 1: Check for Explicit Override
 
-If user has explicitly set mode via `/octo:km on` or `/octo:km off`, respect that setting.
+Verify the installed plugin root and set `OCTO_ROOT` to its absolute path.
+Read the saved mode using the same runtime command that manages the override.
 
 ```bash
-# Check if knowledge mode is explicitly set
-if [[ -f ~/.claude-octopus/config/knowledge-mode ]]; then
-  EXPLICIT_MODE=$(cat ~/.claude-octopus/config/knowledge-mode)
-  if [[ "$EXPLICIT_MODE" == "on" ]]; then
-    echo "knowledge"
-    exit 0
-  elif [[ "$EXPLICIT_MODE" == "off" ]]; then
-    echo "dev"
-    exit 0
-  fi
-fi
-# If "auto" or not set, proceed with auto-detection
+bash "${OCTO_ROOT:?}/scripts/orchestrate.sh" km status
 ```
+
+- **Knowledge Mode** with **FORCED** means use Knowledge context.
+- **Dev Mode** with **FORCED** means use Development context.
+- **Auto-Detect Mode** means continue with Step 2.
+
+The runtime reads `knowledge_work_mode` from `USER_CONFIG_FILE` when set,
+otherwise from `.user-config` in the resolved Octopus workspace. If the
+status command fails, report the failure before classifying the task.
 
 ### Step 2: Analyze Prompt Content (Strongest Signal)
 
@@ -171,7 +169,7 @@ When this skill activates:
 1. **Detect context**
    - Analyze user's prompt for knowledge vs dev indicators
    - Check project type (code repo vs doc-heavy)
-   - Check for explicit override (~/.claude-octopus/config/knowledge-mode)
+   - Check for an explicit override with the status command in Step 1
    - Determine: "dev" or "knowledge" with confidence level
 
 2. **Show context-aware banner**
