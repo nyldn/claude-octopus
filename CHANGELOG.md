@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [12.1.1] - 2026-12-21
+
 ### Fixed
 
 - Context Detection honors saved Knowledge Work settings. Checking mode status leaves the project state untouched. ([#1759](https://github.com/nyldn/claude-octopus/pull/1759))
