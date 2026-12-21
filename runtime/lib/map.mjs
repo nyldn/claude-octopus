@@ -377,13 +377,23 @@ function getGitFiles(root, trackedOnly, focusList) {
     const paths = new Set(decodeGitPaths(res.stdout.subarray(0, MAX_GIT_OUTPUT_BYTES)));
     /** @type {Set<string>} */
     const missingFocus = new Set();
-    const focusPaths = focusList.map(focus => {
-        if (paths.has(focus)) return focus;
+    const focusSpellings = focusList.map(focus => {
+        if (paths.has(focus)) return [focus];
         const resolved = resolveSafePriorityFile(root, focus, true);
-        if (!resolved) return focus;
+        if (!resolved) return [focus];
         const relative = toPosix(path.relative(root, resolved));
-        if (truncated && !paths.has(relative)) missingFocus.add(relative);
-        return relative;
+        if (paths.has(relative)) return [relative];
+        const spellings = [relative];
+        const composed = relative.normalize('NFC');
+        // Git can precompose a pathname that the filesystem lists decomposed.
+        // Accept the alias only if it resolves to the same directory entry.
+        if (composed !== relative && resolveSafePriorityFile(root, composed, true) === resolved) {
+            spellings.push(composed);
+        }
+        if (truncated) {
+            for (const spelling of spellings) missingFocus.add(spelling);
+        }
+        return spellings;
     });
     if (missingFocus.size) {
         // Confirm explicit focus files independently when their index entries
@@ -397,6 +407,7 @@ function getGitFiles(root, trackedOnly, focusList) {
         }
         for (const file of decodeGitPaths(focused.stdout.subarray(0, MAX_GIT_OUTPUT_BYTES))) paths.add(file);
     }
+    const focusPaths = focusSpellings.map(spellings => spellings.find(name => paths.has(name)) ?? spellings[0]);
     return { paths, truncated, focusPaths };
 }
 
@@ -480,13 +491,19 @@ function resolveSafePriorityFile(canonicalRoot, relPath, matchSpelling = false) 
         try {
             st = fs.lstatSync(next);
             if (matchSpelling) {
-                // Only correct casing for paths the filesystem resolved. If
-                // both spellings exist, keep the exact entry requested.
+                // Only correct spelling for paths the filesystem resolved.
+                // Prefer an exact or case-preserving match.
                 const names = fs.readdirSync(cur);
                 if (!names.includes(part)) {
-                    const actual = names.find(name => name.toLowerCase() === part.toLowerCase());
+                    const normalized = part.normalize('NFC');
+                    const folded = normalized.toLowerCase();
+                    const actual = names.find(name => name.normalize('NFC') === normalized)
+                        ?? names.find(name => name.normalize('NFC').toLowerCase() === folded);
                     if (!actual || skipPathName(actual)) return null;
                     next = path.join(cur, actual);
+                    const actualStat = fs.lstatSync(next);
+                    if (st.dev !== actualStat.dev || st.ino !== actualStat.ino) return null;
+                    st = actualStat;
                 }
             }
         } catch {
@@ -525,12 +542,17 @@ function scanRepository(canonicalRoot, limits) {
 
     // Reserve priority slots for explicit --focus / --diff files first so huge
     // repositories hitting walk bounds never drop requested target files, while
-    // still charging every priority check against maxEntries and maxMs bounds.
+    // still charging eligible candidates against maxEntries and maxMs bounds.
     const paths = gitFiles
         ? new Set([...priorityPaths.filter(rel => gitFiles.has(rel)), ...gitFiles])
         : priorityPaths;
     for (const rel of paths) {
-        if (results.length >= maxFiles || visitedEntries >= maxEntries || Date.now() >= deadline) {
+        if (Date.now() >= deadline) {
+            scanTruncated = true;
+            break;
+        }
+        if (gitFiles && rel.split('/').some(skipPathName)) continue;
+        if (results.length >= maxFiles || visitedEntries >= maxEntries) {
             scanTruncated = true;
             break;
         }
@@ -765,15 +787,34 @@ export function generateRepoMap(options = {}) {
     /** @type {{ path: string, language: string, score: number, reasons: string[], symbols: { line: number, kind: string, name: string }[] }[]} */
     const includedEntries = [];
 
-    for (const entry of ranked) {
+    const fileHeaders = ranked.flatMap(entry => {
         const displayPath = sanitizeUntrustedText(entry.path, 260);
-        if (!displayPath) continue;
+        if (!displayPath) return [];
         const tag = entry.reasons.length ? ` [${entry.reasons.join(',')}]` : '';
         const fileLine = `${displayPath}${tag}`;
-        const fileLineCost = Buffer.byteLength(fileLine) + 1;
-        if (bodyBytes + fileLineCost > bodyByteLimit) {
+        return [{ entry, displayPath, fileLine, fileLineCost: Buffer.byteLength(fileLine) + 1 }];
+    });
+
+    // Reserve focus headers while keeping files and their symbols together in
+    // the ranked output.
+    const focusHeaders = new Set();
+    let reservedBytes = 0;
+    for (const header of fileHeaders) {
+        const { entry, fileLineCost } = header;
+        if (entry.reasons.includes('focus') || entry.reasons.includes('focus-match')) {
+            if (reservedBytes + fileLineCost > bodyByteLimit) continue;
+            focusHeaders.add(header);
+            reservedBytes += fileLineCost;
+        }
+    }
+
+    for (const header of fileHeaders) {
+        const { entry, displayPath, fileLine, fileLineCost } = header;
+        if (focusHeaders.has(header)) reservedBytes -= fileLineCost;
+        if (bodyBytes + fileLineCost + reservedBytes > bodyByteLimit) {
             truncated = true;
-            break;
+            if (reservedBytes === 0) break;
+            continue;
         }
 
         bodyLines.push(fileLine);
@@ -784,7 +825,7 @@ export function generateRepoMap(options = {}) {
         for (const sym of entry.symbols) {
             const symLine = `  L${sym.line}: ${sym.kind} ${sym.name}`;
             const symCost = Buffer.byteLength(symLine) + 1;
-            if (bodyBytes + symCost > bodyByteLimit) {
+            if (bodyBytes + symCost + reservedBytes > bodyByteLimit) {
                 truncated = true;
                 break;
             }

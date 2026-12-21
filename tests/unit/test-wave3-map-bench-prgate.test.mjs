@@ -195,6 +195,22 @@ test('map.mjs includes the UTF-8 envelope in the output budget', t => {
     assert.ok(mapped.text.endsWith('\n' + REPO_MAP_END));
 });
 
+test('map.mjs reserves later focus headers before packing symbols', t => {
+    const repo = makeTmp(t, 'octo-map-focus-budget-');
+    const later = 'z-' + 'later'.repeat(8) + '.mjs';
+    writeFile(path.join(repo, 'a.mjs'), 'export function ' + 'a'.repeat(75) + '() {}\n');
+    writeFile(path.join(repo, later), 'export function later() {}\n');
+    for (const file of ['a.mjs', later]) {
+        fs.utimesSync(path.join(repo, file), 1700000000, 1700000000);
+    }
+    const mapped = generateRepoMap({root: repo, focus: ['a.mjs', later], budget: 64});
+    assert.deepEqual(mapped.entries.map(entry => entry.path), ['a.mjs', later]);
+    assert.ok(mapped.entries.every(entry => entry.reasons.includes('focus')));
+    assert.equal(mapped.entries[0].symbols.length, 0);
+    assert.equal(mapped.truncated, true);
+    assert.ok(Buffer.byteLength(mapped.text + '\n') <= 256);
+});
+
 test('map.mjs keeps distinct filenames and associates focus and diff with the original paths', t => {
     const repo = makeTmp(t, 'octo-map-identity-');
     assert.equal(fixtureGit(repo, ['init', '-q']).status, 0);
@@ -313,6 +329,73 @@ test('map.mjs reserves focus using the Git spelling on a case-insensitive worktr
     assert.deepEqual(mapped.entries.map(entry => entry.path), ['src/app.mjs']);
     assert.ok(mapped.entries[0].reasons.includes('focus'));
     assert.deepEqual(mapped.focus, [focus]);
+});
+
+test('map.mjs preserves focus when Git precomposes a decomposed directory entry', t => {
+    const repo = makeTmp(t, 'octo-map-precompose-');
+    const composed = 'z-caf\u00e9.mjs';
+    const decomposed = composed.normalize('NFD');
+    const target = path.join(repo, composed);
+    const alias = path.join(repo, decomposed);
+    fixtureGit(repo, ['init', '-q']);
+    fixtureGit(repo, ['config', 'core.precomposeunicode', 'true']);
+    writeFile(path.join(repo, 'a.mjs'), 'export function first() {}\n');
+    writeFile(target, 'export function focused() {}\n');
+    fixtureGit(repo, ['add', '.']);
+    assert.ok(fixtureGit(repo, ['ls-files', '-z']).stdout.split('\0').includes(composed));
+
+    if (!fs.existsSync(alias)) {
+        const lstat = fs.lstatSync;
+        t.mock.method(fs, 'lstatSync', (file, options) => lstat(file === alias ? target : file, options));
+    }
+    // A normalization-insensitive worktree may list the decomposed name
+    // even though Git uses the composed spelling.
+    const readdir = fs.readdirSync;
+    t.mock.method(fs, 'readdirSync', (dir, options) => {
+        const names = readdir(dir, options);
+        return dir === repo && options === undefined
+            ? names.map(name => name === composed ? decomposed : name)
+            : names;
+    });
+
+    const mapped = generateRepoMap({root: repo, trackedOnly: true, focus: decomposed, maxFiles: 1});
+    assert.deepEqual(mapped.entries.map(entry => entry.path), [composed]);
+    assert.ok(mapped.entries[0].reasons.includes('focus'));
+    assert.deepEqual(mapped.focus, [decomposed]);
+});
+
+test('map.mjs does not substitute a different tracked file for a distinct Unicode focus path', t => {
+    const repo = makeTmp(t, 'octo-map-distinct-unicode-');
+    const composed = 'z-caf\u00e9.mjs';
+    const decomposed = composed.normalize('NFD');
+    writeFile(path.join(repo, composed), 'export function trackedName() {}\n');
+    if (fs.existsSync(path.join(repo, decomposed))) {
+        t.skip('requires a normalization-sensitive filesystem');
+        return;
+    }
+    writeFile(path.join(repo, decomposed), 'export function untrackedName() {}\n');
+    writeFile(path.join(repo, 'a.mjs'), 'export function first() {}\n');
+    fixtureGit(repo, ['init', '-q']);
+    fixtureGit(repo, ['add', 'a.mjs', composed]);
+
+    const mapped = generateRepoMap({root: repo, trackedOnly: true, focus: decomposed, maxFiles: 1});
+    assert.deepEqual(mapped.entries.map(entry => entry.path), ['a.mjs']);
+});
+
+test('map.mjs skips excluded Git subtrees before applying the entry cap', t => {
+    const repo = makeTmp(t, 'octo-map-excluded-budget-');
+    fixtureGit(repo, ['init', '-q']);
+    for (let i = 0; i < 6; i += 1) {
+        writeFile(path.join(repo, 'dist', `generated${i}.mjs`), 'export function generated() {}\n');
+    }
+    writeFile(path.join(repo, 'src', 'app.mjs'), 'export function app() {}\n');
+    fixtureGit(repo, ['add', '-f', '.']);
+
+    for (const trackedOnly of [false, true]) {
+        const mapped = generateRepoMap({root: repo, trackedOnly, maxEntries: 5});
+        assert.deepEqual(mapped.entries.map(entry => entry.path), ['src/app.mjs']);
+        assert.equal(mapped.scan_truncated, false);
+    }
 });
 
 test('map.mjs tracked-only rejects Git metadata roots and accepts empty worktree subdirectories', t => {
