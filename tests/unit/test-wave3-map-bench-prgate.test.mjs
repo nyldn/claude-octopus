@@ -227,6 +227,32 @@ test('map.mjs honors submodule indexes and ignore rules in ordinary maps', t => 
     assert.equal(truncated.entries[0]?.path, focus);
 });
 
+test('map.mjs scans non-ignored nested repositories only in ordinary maps', t => {
+    const repo = makeTmp(t, 'octo-map-nested-');
+    fixtureGit(repo, ['init', '-q']);
+    writeFile(path.join(repo, '.gitignore'), 'excluded/\n');
+    writeFile(path.join(repo, 'a.mjs'), 'export function parentApp() {}\n');
+    fixtureGit(repo, ['add', '.']);
+    for (const dirname of ['nested', 'excluded']) {
+        const child = path.join(repo, dirname);
+        fs.mkdirSync(child);
+        fixtureGit(child, ['init', '-q']);
+        writeFile(path.join(child, '.gitignore'), 'ignored.mjs\n');
+        writeFile(path.join(child, 'app.mjs'), 'export function childApp() {}\n');
+        writeFile(path.join(child, 'new.mjs'), 'export function newSource() {}\n');
+        writeFile(path.join(child, 'ignored.mjs'), 'export function ignored() {}\n');
+        fixtureGit(child, ['add', 'app.mjs']);
+    }
+
+    const map = generateRepoMap({root: repo, diff: true});
+    assert.deepEqual(map.entries.map(entry => entry.path).sort(), ['a.mjs', 'nested/app.mjs', 'nested/new.mjs']);
+    assert.ok(map.entries.find(entry => entry.path === 'nested/new.mjs')?.reasons.includes('diff'));
+    const focused = generateRepoMap({root: repo, focus: 'nested/new.mjs', maxFiles: 1});
+    assert.equal(focused.entries[0]?.path, 'nested/new.mjs');
+    const trackedOnly = generateRepoMap({root: repo, trackedOnly: true});
+    assert.deepEqual(trackedOnly.entries.map(entry => entry.path), ['a.mjs']);
+});
+
 test('map.mjs includes the UTF-8 envelope in the output budget', t => {
     const repo = makeTmp(t, 'octo-map-utf8-');
     for (let i = 0; i < 6; i++) {

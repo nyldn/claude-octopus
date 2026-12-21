@@ -363,7 +363,7 @@ function getGitFiles(root, trackedOnly, focusList) {
     /** @type {Set<string>} */
     const paths = new Set();
     /** @type {Set<string>} */
-    const submoduleUntracked = new Set();
+    const childUntracked = new Set();
 
     /** @param {string[]} focus */
     function listFiles(focus) {
@@ -405,30 +405,28 @@ function getGitFiles(root, trackedOnly, focusList) {
                 throw new Error('Unable to enumerate repository files with Git (ls-files: ' + reason + ')');
             }
             truncated ||= outputTruncated || res.stdout.length > remainingBytes;
-            const seenLinks = new Set();
+            const seenChildren = new Set();
             for (const entry of decodeGitPaths(res.stdout.subarray(0, remainingBytes))) {
                 if (trackedOnly) {
                     paths.add(entry);
                     continue;
                 }
-                if (entry.startsWith('? ')) {
-                    const file = prefix + entry.slice(2);
-                    paths.add(file);
-                    if (prefix) submoduleUntracked.add(file);
-                    continue;
-                }
+                const untracked = entry.startsWith('? ');
                 const tab = entry.indexOf('\t');
-                if (tab < 0) continue;
-                const file = prefix + entry.slice(tab + 1);
-                if (entry.slice(2, 9) !== '160000 ') {
+                if (!untracked && tab < 0) continue;
+                const file = prefix + (untracked ? entry.slice(2) : entry.slice(tab + 1));
+                const childRepository = untracked ? file.endsWith('/') : entry.slice(2, 9) === '160000 ';
+                if (!childRepository) {
                     paths.add(file);
+                    if (prefix && untracked) childUntracked.add(file);
                     continue;
                 }
-                if (seenLinks.has(file)) continue;
-                seenLinks.add(file);
-                const child = resolveSafePriorityFile(root, file);
+                const childPath = file.replace(/\/$/, '');
+                if (seenChildren.has(childPath)) continue;
+                seenChildren.add(childPath);
+                const child = resolveSafePriorityFile(root, childPath);
                 if (!child || !fs.existsSync(path.join(child, '.git'))) continue;
-                const childPrefix = `${file}/`;
+                const childPrefix = `${childPath}/`;
                 const childFocus = focus.filter(name => name.startsWith(childPrefix))
                     .map(name => name.slice(childPrefix.length));
                 if (focus.length && !childFocus.length) continue;
@@ -466,7 +464,7 @@ function getGitFiles(root, trackedOnly, focusList) {
         listFiles([...missingFocus]);
     }
     const focusPaths = focusSpellings.map(spellings => spellings.find(name => paths.has(name)) ?? spellings[0]);
-    return { paths, truncated, focusPaths, submoduleUntracked };
+    return { paths, truncated, focusPaths, childUntracked };
 }
 
 /** @param {string} name */
@@ -748,7 +746,7 @@ export function generateRepoMap(options = {}) {
     const focusPaths = gitInventory?.focusPaths ?? focusList;
     const diffSet = options.diff ? getGitDiffFiles(canonicalRoot, !options.trackedOnly) : new Set();
     if (options.diff && gitInventory) {
-        for (const file of gitInventory.submoduleUntracked) diffSet.add(file);
+        for (const file of gitInventory.childUntracked) diffSet.add(file);
     }
     if (options.trackedOnly && gitFiles) {
         for (const file of diffSet) {
