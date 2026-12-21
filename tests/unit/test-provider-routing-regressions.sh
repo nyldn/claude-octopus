@@ -122,8 +122,8 @@ check "smart dispatch strategy seats codex and Antigravity with Sonnet" \
     bash -c 'grep -q "get_dispatch_strategy()" "$1" && grep -q "codex.*agy.*claude-sonnet\|codex,claude-sonnet" "$1" && grep -q "agy,claude-sonnet" "$1"' _ "$SRC"
 check "probe synthesis admits short usable results and degrades on partial results" \
     bash -c 'grep -q probe_result_file_is_usable <<< "$2" && grep -q probe_result_file_is_usable <<< "$3" &&
-             grep -A40 "synthesize_probe_results()" "$1" | grep -q "result_count.*-eq 1\|Proceeding with.*usable"' \
-    _ "$PROJECT_ROOT/scripts/lib/heuristics.sh" "$(fn_body synthesize_probe_results "$PROJECT_ROOT/scripts/lib/heuristics.sh")" \
+             grep -A40 "^_synthesize_probe_results()" "$1" | grep -q "result_count.*-eq 1\|Proceeding with.*usable"' \
+    _ "$PROJECT_ROOT/scripts/lib/heuristics.sh" "$(fn_body _synthesize_probe_results "$PROJECT_ROOT/scripts/lib/heuristics.sh")" \
     "$(fn_body build_probe_synthesis_context "$PROJECT_ROOT/scripts/lib/heuristics.sh")"
 check "Agent Teams dispatch writes a result header and the legacy path captures raw output" \
     bash -c 'grep -A50 "should_use_agent_teams.*agent_type" "$1" | grep -q "Agent.*via.*Agent Teams\|result_file" &&
@@ -378,9 +378,9 @@ check "aggregate_results ranks by the user query and annotates structured synthe
     bash -c 'grep -A5 "aggregate_results()" "$1" | grep -q user_query && grep -A30 "aggregate_results()" "$1" | grep -q rank_results_by_signals &&
              b="$(grep -A120 "aggregate_results()" "$1")" && grep -q "Key Findings" <<< "$b" && grep -q minority <<< "$b" && grep -q "Quality:" <<< "$b"' _ "$HEUR"
 check "probe synthesis ranks compact context and reports patterns and consensus" \
-    bash -c 'grep -A140 "synthesize_probe_results()" "$1" | grep -q build_probe_synthesis_context &&
+    bash -c 'grep -A140 "^_synthesize_probe_results()" "$1" | grep -q build_probe_synthesis_context &&
              grep -A80 "build_probe_synthesis_context()" "$1" | grep -q "rank_results_by_signals\|score_result_file" &&
-             grep -A120 "synthesize_probe_results()" "$1" | grep -q "Patterns & Consensus"' _ "$HEUR"
+             grep -A120 "^_synthesize_probe_results()" "$1" | grep -q "Patterns & Consensus"' _ "$HEUR"
 
 # ════════════════════════════════════════════════════════════════════════════
 # v8.24 Perplexity provider: registration, cost, probe seat, MCP detection.

@@ -306,7 +306,15 @@ REPAIR_PROMPT="$TEST_ROOT/repair-prompt"
 FIRST_REPLY="$TEST_ROOT/first-reply"
 REPAIR_REPLY="$TEST_ROOT/repair-reply"
 
-log() { :; }
+log() {
+    if [[ "${name:-}" == overlapping-verify &&
+          "$*" == 'ERROR Research synthesis failed mechanical evidence verification:'* ]]; then
+        (
+            log() { :; }
+            research_dispatch_command research-verify "$RESEARCH_RUN_ID" "$FIRST_REPLY.passing"
+        ) > "$TEST_ROOT/overlap.log" 2>&1 || true
+    fi
+}
 enhanced_error() { return 1; }
 get_cache_key() { echo "cache-key"; }
 save_to_cache() { :; }
@@ -397,6 +405,18 @@ if [[ "$repair_prompt" == *"[missing_citation]: $ELIDED_LINE"* ]] \
     test_pass
 else
     test_fail "repair prompt did not include the finding, numbered draft, workspace root and quote rule"
+fi
+
+printf '%s\n' '# A different passing draft' > "$FIRST_REPLY.passing"
+run_scenario "overlapping-verify" "$ELIDED_LINE" "$GOOD_LINE"
+test_case "an overlapping direct verification cannot replace native repair findings"
+if [[ "$scenario_status" -eq 0 && "$agent_calls" -eq 2 ]] &&
+   grep -Fq 'publication already in progress' "$TEST_ROOT/overlap.log" &&
+   grep -Fq "[missing_citation]: $ELIDED_LINE" "$REPAIR_PROMPT" &&
+   grep -Fq "$GOOD_LINE" "$synthesis_file"; then
+    test_pass
+else
+    test_fail "native repair lost its verification findings (status=$scenario_status calls=$agent_calls)"
 fi
 
 run_scenario "still-bad" "$ELIDED_LINE" "$ELIDED_LINE"

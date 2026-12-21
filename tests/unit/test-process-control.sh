@@ -1339,13 +1339,35 @@ else
 fi
 
 test_case "evidence failure path stops synthesis monitor and restores traps"
-evidence_failure_block=$(sed -n \
-    '/if declare -F research_run_update.*RESEARCH_RUN_DIR/,/# v9\.37\.0/p' \
-    "$PROJECT_ROOT/scripts/lib/workflows.sh")
-if [[ "$evidence_failure_block" == *'evidence_status'* \
-   && "$evidence_failure_block" == *'kill "$synthesis_monitor_pid" 2>/dev/null || true'* \
-   && "$evidence_failure_block" == *'wait "$synthesis_monitor_pid" 2>/dev/null || true'* \
-   && "$evidence_failure_block" == *'_octopus_probe_restore_traps'* ]]; then
+if (
+    source "$PROJECT_ROOT/scripts/lib/heuristics.sh"
+    source "$PROJECT_ROOT/scripts/lib/research-evidence.sh"
+    OCTOPUS_RESEARCH_ROOT="$TEST_TMP_DIR/evidence-failure"
+    OCTOPUS_RESEARCH_RUN_ID=evidence-failure
+    OCTOPUS_RESEARCH_RESUME=false
+    research_run_begin evidence-failure fixture quick || exit 1
+    research_collect_sources() { return 1; }
+    display_progress_summary() { return 0; }
+
+    failure_marker="$TEST_TMP_DIR/evidence-failure.marker"
+    touch "$failure_marker" || exit 1
+    sleep 30 &
+    monitor_pid=$!
+    trap 'kill "$monitor_pid" 2>/dev/null || true; wait "$monitor_pid" 2>/dev/null || true' EXIT
+    trap ':' INT
+    trap 'true' TERM
+    prior_int=$(trap -p INT)
+    prior_term=$(trap -p TERM)
+    trap 'false' INT TERM
+    OCTOPUS_ACTIVE_PROBE_TASK_GROUP=evidence-failure
+    OCTOPUS_ACTIVE_PROBE_SYNTHESIS_PID="$monitor_pid"
+    status=0
+    _octopus_probe_finalize_synthesis evidence-failure fixture 1 \
+        "$failure_marker" "$monitor_pid" "$prior_int" "$prior_term" 0 || status=$?
+    [[ "$status" -eq 1 && -f "$failure_marker" && -z "$OCTOPUS_ACTIVE_PROBE_SYNTHESIS_PID" &&
+       "$(trap -p INT)" == "$prior_int" && "$(trap -p TERM)" == "$prior_term" ]] &&
+        ! kill -0 "$monitor_pid" 2>/dev/null
+); then
     test_pass
 else
     test_fail "evidence failure can leak the synthesis monitor or installed traps"

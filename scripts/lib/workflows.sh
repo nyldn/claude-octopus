@@ -933,10 +933,11 @@ _octopus_probe_finalize_synthesis() {
     local synthesis_monitor_pid="$5"
     local previous_int_trap="${6:-}"
     local previous_term_trap="${7:-}"
+    local failed_providers="${8:-}"
     local synthesis_status=0
     local summary_status=0
 
-    synthesize_probe_results "$task_group" "$prompt" "$usable_results" \
+    synthesize_probe_results "$task_group" "$prompt" "$usable_results" true "$failed_providers" \
         || synthesis_status=$?
 
     # Preserve the marker on failure so synthesize-probe can recover the run.
@@ -1042,8 +1043,7 @@ probe_discover() {
             prompt="$RESEARCH_PROMPT"
             research_intensity="$RESEARCH_INTENSITY"
         else
-            research_collect_sources "$task_group" || return 1
-            synthesize_probe_results "$task_group" "$prompt" "0"
+            synthesize_probe_results "$task_group" "$prompt" "0" true
             return $?
         fi
     fi
@@ -1353,24 +1353,6 @@ $web_search_context"
     fi
     echo ""
 
-    if declare -F research_run_update >/dev/null 2>&1 && [[ -n "${RESEARCH_RUN_DIR:-}" ]]; then
-        local evidence_status=0
-        research_run_update "providers_complete" "running" "usable=$usable_results failed=$failure_count" \
-            || evidence_status=1
-        if [[ "$evidence_status" -eq 0 ]]; then
-            research_collect_sources "$task_group" || evidence_status=1
-        fi
-        if [[ "$evidence_status" -ne 0 ]]; then
-            if [[ -n "$synthesis_monitor_pid" ]]; then
-                kill "$synthesis_monitor_pid" 2>/dev/null || true
-                wait "$synthesis_monitor_pid" 2>/dev/null || true
-                OCTOPUS_ACTIVE_PROBE_SYNTHESIS_PID=""
-            fi
-            _octopus_probe_restore_traps "$probe_previous_int_trap" "$probe_previous_term_trap"
-            return 1
-        fi
-    fi
-
     # v9.37.0: Make provider participation explicit before synthesis so users
     # can tell which LLMs actually contributed and fail-fast if all providers
     # are required.
@@ -1406,7 +1388,7 @@ $web_search_context"
     local finalize_status=0
     _octopus_probe_finalize_synthesis "$task_group" "$prompt" "$usable_results" \
         "$synthesis_marker" "$synthesis_monitor_pid" \
-        "$probe_previous_int_trap" "$probe_previous_term_trap" \
+        "$probe_previous_int_trap" "$probe_previous_term_trap" "$failure_count" \
         || finalize_status=$?
     return "$finalize_status"
 }

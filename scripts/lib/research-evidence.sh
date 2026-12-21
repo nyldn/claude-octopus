@@ -373,6 +373,20 @@ research_synthesis_prepare() {
     return 0
 }
 
+# The caller holds the run's publication lock across collection, drafting,
+# verification and the optional repair, which reads the verification report.
+research_synthesize_probe() {
+    local task_group="$2" prompt="$3" usable="${4:-0}"
+    local collect_sources="${5:-false}" failed_providers="${6:-}"
+    if [[ -n "$failed_providers" ]]; then
+        research_run_update "providers_complete" "running" "usable=$usable failed=$failed_providers" || return 1
+    fi
+    if [[ "$collect_sources" == true ]]; then
+        research_collect_sources "$task_group" || return 1
+    fi
+    _synthesize_probe_results "$task_group" "$prompt" "$usable"
+}
+
 research_synthesis_select_draft() {
     local synthesis_file="$1" task_group="$2"
     RESEARCH_SYNTHESIS_DRAFT_FILE="$synthesis_file"
@@ -1774,8 +1788,7 @@ research_resume_run() {
         printf '%s\n' "$final"
         return 0
     fi
-    research_collect_sources "$RESEARCH_TASK_GROUP" || return 1
-    synthesize_probe_results "$RESEARCH_TASK_GROUP" "$RESEARCH_PROMPT" "0"
+    research_synthesize_probe "$run_id" "$RESEARCH_TASK_GROUP" "$RESEARCH_PROMPT" "0" true
 }
 
 research_probe_single_begin() {
