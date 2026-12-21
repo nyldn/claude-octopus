@@ -478,6 +478,35 @@ EOF
         [[ "$summary_rc" == 78 && "$summary" == *'cannot read agent status ledger'* ]]
     ); then test_pass; else test_fail "summary CLI conflated failed seats with a damaged ledger"; fi
 
+    test_case "required ledger readability distinguishes absent and inaccessible data"
+    if (
+        export OCTOPUS_RUN_ID=discover-ledger-path OCTOPUS_REQUIRE_ALL=false
+        dir="$WORKSPACE_DIR/runs/$OCTOPUS_RUN_ID"
+        ledger="$dir/agents.jsonl"
+        render_agent_summary "" null ledger --require-readable || exit 1
+        mkdir -p "$dir"
+        render_agent_summary "" null ledger --require-readable || exit 1
+        : > "$ledger"
+        render_agent_summary "" null ledger --require-readable || exit 1
+        failed_path_returns_78() {
+            summary_rc=0
+            summary="$(render_agent_summary "" null ledger --require-readable)" || summary_rc=$?
+            [[ "$summary_rc" == 78 && "$summary" == *'cannot read agent status ledger'* ]]
+        }
+        chmod 000 "$dir"
+        if [[ ! -x "$dir" ]]; then
+            rc=0
+            failed_path_returns_78 || rc=$?
+            chmod 700 "$dir"
+            [[ "$rc" == 0 ]] || exit 1
+        else
+            chmod 700 "$dir"
+        fi
+        rm -- "$ledger"
+        mkdir "$ledger"
+        failed_path_returns_78
+    ); then test_pass; else test_fail "required readability accepted a ledger it could not inspect"; fi
+
     test_case "optional Discover summary validates its ledger without jq"
     if (
         export OCTOPUS_RUN_ID=discover-no-jq OCTOPUS_REQUIRE_ALL=false

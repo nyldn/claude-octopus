@@ -72,11 +72,11 @@ if [[ "${DISCOVER_REQUIRE_ALL:-}" != true && "${DISCOVER_REQUIRE_ALL:-}" != fals
   printf '%s\n' 'Restore the Discover policy recorded by the bootstrap before synthesis.' >&2
   exit 78
 fi
+if [[ ! -d "${DISCOVER_INPUT_DIR:-}" || ! -x "$DISCOVER_INPUT_DIR" ]]; then
+  printf '%s\n' 'Restore the private Discover input directory from Step 4 before synthesis.' >&2
+  exit 78
+fi
 if [[ "$DISCOVER_REQUIRE_ALL" == true ]]; then
-  if [[ -z "${DISCOVER_INPUT_DIR:-}" ]]; then
-    printf '%s\n' 'Restore the private Discover input directory from Step 4 before synthesis.' >&2
-    exit 78
-  fi
   if [[ -z "${DISCOVER_TASK_IDS[0]:-}" ]]; then
     printf '%s\n' 'Cannot verify strict Discover results without the planned seat roster.' >&2
     exit 78

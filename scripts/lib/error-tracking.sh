@@ -649,6 +649,27 @@ render_agent_summary() {
     local dir jsonl
     dir=$(octo_run_dir)
     jsonl="$dir/agents.jsonl"
+    if [[ "$ledger_option" == --require-readable && ( ! -f "$jsonl" || ! -r "$jsonl" ) ]]; then
+        # Shell file tests cannot distinguish a missing entry from a directory
+        # we cannot search. Only a confirmed missing ledger is optional.
+        if command -v python3 >/dev/null 2>&1 && python3 -I - "$jsonl" <<'PY_MISSING_LEDGER'
+import os
+import sys
+
+try:
+    os.lstat(sys.argv[1])
+except FileNotFoundError:
+    sys.exit(0)
+except OSError:
+    pass
+sys.exit(1)
+PY_MISSING_LEDGER
+        then
+            return 0
+        fi
+        printf 'Warning: cannot read agent status ledger: %s\n' "$jsonl"
+        return 78
+    fi
     [[ -s "$jsonl" ]] || return 0
 
     if ! command -v jq >/dev/null 2>&1; then

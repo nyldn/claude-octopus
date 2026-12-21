@@ -98,9 +98,16 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
                          capture_output=True, text=True)
     assert run.returncode == 0, (tree, run)
     assert published.read_bytes() == draft.read_bytes(), tree
-    missing_dir = 'DISCOVER_REQUIRE_ALL=true\nDISCOVER_TASK_IDS=(first)\nunset DISCOVER_INPUT_DIR\n'
-    run = subprocess.run(['bash', '-uc', missing_dir + check], env=env, capture_output=True, text=True)
-    assert run.returncode == 78 and 'Restore the private Discover input directory' in run.stderr, (tree, run)
+    for strict in ('true', 'false'):
+        for directory in (None, seats / 'missing-input-directory'):
+            check_env = dict(env, DISCOVER_REQUIRE_ALL=strict)
+            if directory is None:
+                check_env.pop('DISCOVER_INPUT_DIR')
+            else:
+                check_env['DISCOVER_INPUT_DIR'] = str(directory)
+            run = subprocess.run(['bash', '-uc', 'DISCOVER_TASK_IDS=(first)\n' + check],
+                                 env=check_env, capture_output=True, text=True)
+            assert run.returncode == 78 and 'Restore the private Discover input directory' in run.stderr, (tree, run)
     first, second = (seats / name for name in ('first.status', 'second.status'))
     for status in (0, 1, 124):
         run = subprocess.run(['bash', '-c', child], env=dict(env, PROBE_STATUS=str(status)),
