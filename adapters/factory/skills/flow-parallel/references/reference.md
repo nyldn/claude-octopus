@@ -135,7 +135,7 @@ If any work package has non-empty `dependencies`, validate the dependency graph 
 
 **Run dependency validation and wave assignment:**
 
-The runner needs write access to the WBS directory to replace the saved file. Run wave assignment after other editors finish changing the plan or its permissions.
+The runner needs write access to the WBS directory and must be able to preserve the file’s owner, group, and permissions. If ownership cannot be preserved, have the plan owner run wave assignment. Use a WBS file with a single hard link, and wait for other editors to finish changing the plan or its permissions.
 
 ```bash
 python3 -I - <<'DEPEOF' || exit 1
@@ -151,6 +151,8 @@ import tempfile
 wbs_path = Path('.octo/parallel/wbs.json').resolve(strict=True)
 with wbs_path.open(encoding='utf-8') as f:
     original = os.fstat(f.fileno())
+    if original.st_nlink != 1:
+        sys.exit("DEPENDENCY VALIDATION: FAILED - saved WBS must have a single hard link")
     wbs = json.load(f)
 
 packages = wbs['work_packages']
@@ -250,10 +252,10 @@ try:
         # ctime tracks ACL and other metadata changes. Ignore atime from reads.
         current = os.lstat(wbs_path)
         if not os.path.samestat(original, current) or (
-            current.st_mode, current.st_uid, current.st_gid, current.st_size,
+            current.st_mode, current.st_uid, current.st_gid, current.st_nlink, current.st_size,
             current.st_mtime_ns, current.st_ctime_ns,
         ) != (
-            original.st_mode, original.st_uid, original.st_gid, original.st_size,
+            original.st_mode, original.st_uid, original.st_gid, original.st_nlink, original.st_size,
             original.st_mtime_ns, original.st_ctime_ns,
         ):
             raise OSError('saved WBS changed during wave assignment; retry with the current plan')

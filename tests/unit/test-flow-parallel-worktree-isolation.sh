@@ -212,6 +212,21 @@ PY_PARTIAL_WRITE
         test_fail "wave assignment did not publish both dependency waves"
     fi
 
+    test_case "${skill#"$PROJECT_ROOT"/} preserves both names of a linked WBS"
+    cp "$fixture/original.json" "$wbs"
+    alias_path="$fixture/linked-wbs.json"
+    ln "$wbs" "$alias_path"
+    if (cd "$fixture" && bash "$gate") > "$fixture/stdout" 2> "$fixture/stderr"; then
+        test_fail "wave assignment accepted a shared WBS inode"
+    elif [[ "$wbs" -ef "$alias_path" ]] &&
+        cmp -s "$fixture/original.json" "$wbs" &&
+        grep -Fq 'saved WBS must have a single hard link' "$fixture/stderr"; then
+        test_pass
+    else
+        test_fail "wave assignment did not preserve the linked WBS and explain the refusal"
+    fi
+    rm -f -- "$alias_path"
+
     jq '.task = "A newer task description"' "$fixture/original.json" > "$fixture/newer.json"
     for change in mode contents replacement; do
         cp "$fixture/original.json" "$wbs"
