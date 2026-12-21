@@ -1543,7 +1543,7 @@ for changed_attempt in initial retry binary; do
 done
 
 for production_case in dual-provider long-holdout score-only-multi-holdout oversize failed-primary failed-supplement failed-both failed-all whitespace-all scoring-failed scoring-empty scoring-whitespace scoring-malformed scoring-range scoring-negative scoring-duplicate scoring-bare-behavior scoring-bare-constraint scoring-bare-quality scoring-retry-malformed scoring-asterisk scoring-markdown scoring-fallback holdout-retry-failed holdout-retry-success holdout-retry-missing holdout-retry-blank holdout-retry-nonfile holdout-retry-replaced holdout-retry-extra-newline holdout-retry-archive-exists holdout-retry-archive-publish-fails holdout-retry-archive-late-file holdout-retry-archive-late-directory holdout-retry-archive-source-changed \
-                       holdout-retry-score-retirement-fails \
+                       holdout-retry-score-retirement-fails holdout-retry-reply-retirement-fails \
                        holdout-retry-archive-scenarios-replaced holdout-retry-archive-scenarios-removed \
                        holdout-retry-archive-visible-replaced holdout-retry-archive-visible-removed \
                        holdout-retry-archive-score-replaced holdout-retry-archive-score-removed \
@@ -1620,9 +1620,9 @@ for production_case in dual-provider long-holdout score-only-multi-holdout overs
         }
         if [[ "$production_case" == holdout-retry-* ]]; then
             rm() {
-                if [[ "$production_case" == holdout-retry-score-retirement-fails &&
-                      "${!#}" == */satisfaction-scores.json ]]; then
-                    touch score-retirement-attempted
+                if [[ "$production_case:${!#}" == holdout-retry-score-retirement-fails:*/satisfaction-scores.json ||
+                      "$production_case:${!#}" == holdout-retry-reply-retirement-fails:*/holdout-results.md ]]; then
+                    touch retirement-attempted
                     return 1
                 fi
                 command rm "$@"
@@ -1631,22 +1631,28 @@ for production_case in dual-provider long-holdout score-only-multi-holdout overs
                 if [[ "$#" == 5 && "$3" == *os.link* && "$5" == */holdout-results-before-retry-1.md ]]; then
                     prepare_retry_archive_destination "$5" || return
                 fi
-                if [[ "$production_case" == holdout-retry-score-retirement-fails &&
-                      "$#" == 4 && "$3" == *'os.unlink(scorecard,'* ]]; then
+                if [[ "$production_case" == holdout-retry-*-retirement-fails &&
+                      "${3:-}" == *'os.unlink(scorecard,'* ]]; then
                     local unlink_hook='
 import errno
 import os
+import sys
 
+blocked = sys.argv.pop()
 unlink = os.unlink
-def fail_score_retirement(path, **kwargs):
-    if path == "satisfaction-scores.json":
-        with open("score-retirement-attempted", "w"):
+def fail_retirement(path, **kwargs):
+    if path == blocked:
+        with open("retirement-attempted", "w"):
             pass
-        raise PermissionError(errno.EACCES, "fixture scorecard retirement failure")
+        raise PermissionError(errno.EACCES, "fixture retirement failure")
     return unlink(path, **kwargs)
-os.unlink = fail_score_retirement
+os.unlink = fail_retirement
 '
-                    command python3 "$1" "$2" "$unlink_hook$3" "$4"
+                    local blocked=satisfaction-scores.json
+                    if [[ "$production_case" == holdout-retry-reply-retirement-fails ]]; then
+                        blocked=holdout-results.md
+                    fi
+                    command python3 "$1" "$2" "$unlink_hook$3" "${@:4}" "$blocked"
                     return $?
                 fi
                 command python3 "$@"
@@ -1656,6 +1662,10 @@ os.unlink = fail_score_retirement
                 if [[ "${2:-}" == *'Score: '* && "${2:-}" == *' -> FAIL' &&
                       $(wc -l < implementation-calls) -eq 1 ]]; then
                     change_reply_after_scoring || exit 42
+                    if [[ "$production_case" == holdout-retry-*-retirement-fails ]]; then
+                        local run_dirs=(.octo/factory/factory-*)
+                        cp -- "${run_dirs[0]}/satisfaction-scores.json" first-scorecard || exit 42
+                    fi
                 fi
                 builtin echo "$@"
             }
@@ -1759,12 +1769,16 @@ PYGENERATE
         esac
         factory_run spec.md "$target" "$retries" true > output 2>&1 || rc=$?
         case "$production_case" in
-            holdout-retry-score-retirement-fails)
+            holdout-retry-*-retirement-fails)
                 run_dirs=(.octo/factory/factory-*)
                 run_dir=${run_dirs[0]}
-                [[ "$rc" == 1 && -f score-retirement-attempted &&
+                scorecard="$run_dir/satisfaction-scores.json"
+                if [[ "$production_case" == holdout-retry-reply-retirement-fails ]]; then
+                    scorecard="$run_dir/satisfaction-scores-before-retry-1.json"
+                fi
+                [[ "$rc" == 1 && -f retirement-attempted &&
                    $(wc -l < implementation-calls) -eq 1 && ! -e reported ]] &&
-                    jq -e '.verdict == "FAIL"' "$run_dir/satisfaction-scores.json" >/dev/null &&
+                    cmp -- first-scorecard "$scorecard" &&
                     cmp -- first-holdout-reply "$run_dir/holdout-results.md" &&
                     cmp -- first-holdout-reply "$run_dir/holdout-results-before-retry-1.md"
                 exit $?
@@ -3710,6 +3724,7 @@ import sys
 root, directory = map(Path, sys.argv[1:])
 holdout = directory / "holdout-results.md"
 scorecard = directory / "satisfaction-scores.json"
+archived_scorecard = directory / "satisfaction-scores-before-retry-1.json"
 
 def publish(reply):
     return subprocess.run(
@@ -3720,7 +3735,7 @@ def publish(reply):
 
 def retire(expected_scorecard):
     return subprocess.run(
-        ["bash", "-c", 'source "$1/scripts/lib/factory.sh"; _factory_retire_holdout_evidence "$2" "$3" "$4"',
+        ["bash", "-c", 'source "$1/scripts/lib/factory.sh"; _factory_retire_holdout_evidence "$2" 1 "$3" "$4"',
          "retire", str(root), str(directory), "original reply", expected_scorecard],
         capture_output=True, text=True, timeout=5,
     )
@@ -3738,6 +3753,7 @@ try:
     assert "Could not retire Factory holdout evidence" in result.stderr, result
     assert holdout.read_text() == "original reply\n"
     assert scorecard.read_text() == '{"score":1}\n'
+    assert not archived_scorecard.exists()
 finally:
     os.close(fd)
 
@@ -3752,9 +3768,17 @@ assert result.returncode == 1, result
 assert "missing or changed satisfaction scorecard" in result.stderr, result
 assert holdout.read_text() == "original reply\n"
 assert scorecard.read_text() == '{"score":1}\n'
+archived_scorecard.write_text('{"previous":true}\n')
+result = retire('{"score":1}')
+assert result.returncode == 1, result
+assert archived_scorecard.read_text() == '{"previous":true}\n'
+assert holdout.read_text() == "original reply\n"
+assert scorecard.read_text() == '{"score":1}\n'
+archived_scorecard.unlink()
 result = retire('{"score":1}')
 assert result.returncode == 0, result
 assert not holdout.exists() and not scorecard.exists()
+assert archived_scorecard.read_text() == '{"score":1}\n'
 assert publish("next reply").returncode == 0
 assert holdout.read_text() == "next reply\n"
 PY_HOLDOUT_LOCK

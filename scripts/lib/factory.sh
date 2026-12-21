@@ -551,21 +551,21 @@ _factory_holdout_reply_matches() {
 }
 
 _factory_retire_holdout_evidence() {
-    local run_dir="$1" expected_reply="$2" expected_scorecard="$3"
+    local run_dir="$1" retry="$2" expected_reply="$3" expected_scorecard="$4"
     python3 -I -c '
 import fcntl
 import os
 import stat
 import sys
 
-run_dir = sys.argv[1]
+run_dir, retry = sys.argv[1:]
 expected_reply, expected_scorecard = sys.stdin.buffer.read().split(b"\0", 1)
 holdout = "holdout-results.md"
 scorecard = "satisfaction-scores.json"
 
 def matches(directory, name, expected):
     try:
-        fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK, dir_fd=directory)
+        fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=directory)
         with os.fdopen(fd, "rb") as artifact:
             return (stat.S_ISREG(os.fstat(artifact.fileno()).st_mode)
                     and artifact.read(len(expected) + 1) == expected)
@@ -580,6 +580,10 @@ try:
             sys.exit(f"Cannot retry Factory with changed holdout results in {run_dir}")
         if not matches(directory, scorecard, expected_scorecard):
             sys.exit(f"Cannot retry Factory with a missing or changed satisfaction scorecard in {run_dir}")
+        # Keep the weighted score with the archived holdout even if retirement fails.
+        archived_scorecard = f"satisfaction-scores-before-retry-{retry}.json"
+        os.link(scorecard, archived_scorecard, src_dir_fd=directory, dst_dir_fd=directory,
+                follow_symlinks=False)
         # A failed score removal must keep the evidence that supports it.
         os.unlink(scorecard, dir_fd=directory)
         os.unlink(holdout, dir_fd=directory)
@@ -587,7 +591,7 @@ try:
         os.close(directory)
 except OSError as error:
     sys.exit(f"Could not retire Factory holdout evidence in {run_dir}: {error}")
-' "$run_dir" < <(printf '%s\n\0%s\n' "$expected_reply" "$expected_scorecard")
+' "$run_dir" "$retry" < <(printf '%s\n\0%s\n' "$expected_reply" "$expected_scorecard")
 }
 
 _factory_quality_scorecard_matches() {
@@ -937,7 +941,7 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return 1
         fi
-        if ! _factory_retire_holdout_evidence "$run_dir" "$evaluated_reply" "${score_result#*$'\n'}"; then
+        if ! _factory_retire_holdout_evidence "$run_dir" "$retry_count" "$evaluated_reply" "${score_result#*$'\n'}"; then
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return 1
         fi
