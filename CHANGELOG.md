@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Context Detection honors saved Knowledge Work settings. Checking mode status leaves the project state untouched. ([#1759](https://github.com/nyldn/claude-octopus/pull/1759))
+- Research verification ignores snapshots from earlier fetches when the current source was not fetched and warns about claims it could not verify. ([#1762](https://github.com/nyldn/claude-octopus/pull/1762))
+- Parallel stops before launching dependent workers if it cannot prepare their instructions. It identifies the affected package so the operator can regenerate the wave’s instructions and retry. ([#1764](https://github.com/nyldn/claude-octopus/pull/1764))
+
 ## [12.1.0] - 2026-12-20
 
 ### Added

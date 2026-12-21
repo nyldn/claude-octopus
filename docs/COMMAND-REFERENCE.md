@@ -500,6 +500,9 @@ continue to reject these models.
 
 Toggle between Dev Work mode and Knowledge Work mode.
 
+Context Detection uses the saved mode when choosing how to handle a task. Run
+`/octo:km` without arguments to check the current mode without writing project state.
+
 **Usage:**
 ```
 /octo:km          # Show current status

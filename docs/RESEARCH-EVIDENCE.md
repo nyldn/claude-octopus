@@ -86,6 +86,9 @@ When a host-native workflow writes its synthesis in conversation, verify that fi
 
 The verifier fails closed for unknown source IDs, unsupported consensus claims, and quoted or numeric claims that disagree with a fetched snapshot. Claims whose source was not fetched are retained with an explicit warning instead of being silently presented as verified.
 
+If a source was not fetched in the current run, a snapshot left by an earlier
+fetch cannot verify quotes or numbers from that source.
+
 Digits that belong to an identifier are not numeric claims: a ticket or requirement ID such as `PLAT-1181`, `T-1` or `R2`, a reference such as `#1728` or `§4.2`, a name such as `p95` or `k8s`, and a git SHA such as `89a941fda`. Standalone numbers, percentages, decimals, numbers with a unit suffix such as `15m` or `5xx`, and ranges such as `10-13` are still checked.
 
 A bare number is checked even when the research prompt names it as a ticket: `1931` needs evidence although the prompt asks about `PLAT-1931`. A synthesis that means the ticket writes `PLAT-1931`, and names probe results as `probe-4` rather than `probe 4`. The probe synthesis prompt, its repair pass and the host-native synthesis rules ask for these forms.
