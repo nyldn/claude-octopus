@@ -267,6 +267,53 @@ PY_CHANGE_PLAN
         fi
     done
 
+    for failure in no-xattrs denied-xattrs cleanup; do
+        cp "$fixture/original.json" "$wbs"
+        test_case "${skill#"$PROJECT_ROOT"/} reports the WBS save accurately ($failure)"
+        if (
+            cd "$fixture" || exit 1
+            export WBS_TEST_FAILURE="$failure"
+            python3() {
+                {
+                    cat <<'PY_SAVE_FAILURE'
+import errno
+import os
+import tempfile
+
+failure = os.environ['WBS_TEST_FAILURE']
+if failure == 'cleanup':
+    cleanup = tempfile.TemporaryDirectory.cleanup
+    def fail_cleanup(directory):
+        cleanup(directory)
+        raise OSError('injected cleanup failure')
+    tempfile.TemporaryDirectory.cleanup = fail_cleanup
+else:
+    def list_attributes(path):
+        code = errno.ENOTSUP if failure == 'no-xattrs' else errno.EACCES
+        raise OSError(code, 'injected xattr listing failure')
+    os.listxattr = list_attributes
+PY_SAVE_FAILURE
+                    cat
+                } | command python3 "$@"
+            }
+            # shellcheck source=/dev/null
+            source "$gate"
+        ) > "$fixture/stdout" 2> "$fixture/stderr"; then
+            if [[ "$failure" != denied-xattrs ]] &&
+                jq -e '[.work_packages[].wave] == [1, 2]' "$wbs" >/dev/null &&
+                { [[ "$failure" != cleanup ]] || grep -Fq 'saved wave assignments but could not clean up' "$fixture/stderr"; }; then
+                test_pass
+            else
+                test_fail "wave assignment reported success without the expected saved plan and diagnostics"
+            fi
+        elif [[ "$failure" == denied-xattrs ]] && cmp -s "$fixture/original.json" "$wbs" &&
+            grep -Eq 'could not save wave assignments: .*injected xattr listing failure' "$fixture/stderr"; then
+            test_pass
+        else
+            test_fail "unexpected wave assignment failure: $(cat "$fixture/stderr")"
+        fi
+    done
+
     if command -v setfacl >/dev/null && command -v getfacl >/dev/null &&
         setfacl -m d:u:65534:r-- "$(dirname "$wbs")" 2>/dev/null; then
         test_case "${skill#"$PROJECT_ROOT"/} retains the existing WBS access ACL"

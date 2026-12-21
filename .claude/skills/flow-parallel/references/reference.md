@@ -139,6 +139,7 @@ The runner needs write access to the WBS directory to replace the saved file. Ru
 
 ```bash
 python3 -I - <<'DEPEOF' || exit 1
+import errno
 import json
 import os
 from pathlib import Path
@@ -214,6 +215,15 @@ for wp_id in ids:
 for wp in packages:
     wp['wave'] = waves[wp['id']]
 
+def extended_attributes(path):
+    try:
+        return set(os.listxattr(path))
+    except OSError as exc:
+        if exc.errno in (errno.ENOTSUP, errno.EOPNOTSUPP):
+            return set()
+        raise
+
+published = False
 try:
     with tempfile.TemporaryDirectory(dir=wbs_path.parent, prefix='.wbs.') as staging:
         staged = Path(staging) / wbs_path.name
@@ -224,8 +234,8 @@ try:
             json.dump(wbs, f, indent=2)
         if hasattr(os, 'listxattr'):
             # Linux cp -p preserves ACLs but may omit other extended attributes.
-            source_attrs = set(os.listxattr(wbs_path))
-            staged_attrs = set(os.listxattr(staged))
+            source_attrs = extended_attributes(wbs_path)
+            staged_attrs = extended_attributes(staged)
             for name in staged_attrs - source_attrs:
                 os.removexattr(staged, name)
             for name in source_attrs:
@@ -248,8 +258,11 @@ try:
         ):
             raise OSError('saved WBS changed during wave assignment; retry with the current plan')
         os.replace(staged, wbs_path)
+        published = True
 except (OSError, subprocess.CalledProcessError) as exc:
-    sys.exit(f"DEPENDENCY VALIDATION: FAILED - could not save wave assignments: {exc}")
+    if not published:
+        sys.exit(f"DEPENDENCY VALIDATION: FAILED - could not save wave assignments: {exc}")
+    print(f"WARNING: saved wave assignments but could not clean up staging: {exc}", file=sys.stderr)
 
 max_wave = max(waves.values())
 print(f"DEPENDENCY VALIDATION: PASSED")
