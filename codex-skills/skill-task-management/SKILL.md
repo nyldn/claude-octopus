@@ -256,14 +256,25 @@ ${pending.map((t, i) => `${i + 1}. [ ] ${t.subject}`).join('\n')}
   const currentPending = TaskList().filter(t => t.status === 'pending')
   const nextTask = currentPending.find(t => !t.blockedBy?.length)
   if (nextTask) {
-    TaskUpdate({ taskId: nextTask.id, status: 'in_progress' })
-    // Begin working on nextTask
+    const started = TaskUpdate({ taskId: nextTask.id, status: 'in_progress' })
+    if (started?.success === false) {
+      throw new Error(`Could not start task ${nextTask.id}.`)
+    }
+    const verified = TaskList().find(task => task.id === nextTask.id)
+    if (verified?.status !== 'in_progress' || verified.blockedBy?.length) {
+      throw new Error(`Could not confirm start of task ${nextTask.id}.`)
+    }
+    console.log(`Proceeding with: ${verified.subject}`)
   } else if (currentPending.length) {
     console.log('All pending tasks are blocked. Resolve their dependencies before continuing.')
   } else {
     console.log('No pending tasks to resume.')
   }
   ```
+
+  Begin work only after the task tool confirms that the same task is in progress
+  and has no blockers. If the update or confirmation fails, report it and stop.
+  On retry, refresh the task state and blockers before resuming.
 
   When every pending task is blocked, report the blockers and stop without
   starting work. Do not remove dependencies to make a task eligible.
