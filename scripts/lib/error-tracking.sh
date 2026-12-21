@@ -644,11 +644,42 @@ render_agent_summary() {
     jsonl="$dir/agents.jsonl"
     [[ -s "$jsonl" ]] || return 0
 
-    command -v jq >/dev/null 2>&1 || {
-        echo "Agent run summary: $jsonl"
-        [[ "$ledger_option" != --require-readable ]] || return 78
+    if ! command -v jq >/dev/null 2>&1; then
+        if [[ "$ledger_option" == --require-readable ]]; then
+            # Discover checks planned seat exits separately. Here it only
+            # needs to know whether its diagnostic ledger can be read.
+            if [[ "${OCTOPUS_REQUIRE_ALL:-false}" == true ]]; then
+                printf '%s\n' 'Cannot evaluate strict provider status without jq.'
+                return 78
+            fi
+            if ! command -v python3 >/dev/null 2>&1 || ! python3 -I - "$jsonl" <<'PY_AGENT_LEDGER'
+import json
+import sys
+
+def reject_constant(value):
+    raise ValueError(value)
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as ledger:
+        for line in ledger:
+            if not line.strip():
+                continue
+            row = json.loads(line, parse_constant=reject_constant)
+            if not isinstance(row, dict) or not all(
+                isinstance(row.get(key), str) and row[key] for key in ("agent", "status")
+            ):
+                sys.exit(1)
+except (OSError, ValueError, RecursionError):
+    sys.exit(1)
+PY_AGENT_LEDGER
+            then
+                printf 'Warning: cannot read agent status ledger: %s\n' "$jsonl"
+                return 78
+            fi
+        fi
+        printf 'Agent run summary: %s\n' "$jsonl"
         return 0
-    }
+    fi
 
     local rows ok degraded failed timeout cancelled total selected_rows
     # Process substitutions hide jq's exit status from the loop. Parse first

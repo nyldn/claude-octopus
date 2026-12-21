@@ -478,6 +478,30 @@ EOF
         [[ "$summary_rc" == 78 && "$summary" == *'cannot read agent status ledger'* ]]
     ); then test_pass; else test_fail "summary CLI conflated failed seats with a damaged ledger"; fi
 
+    test_case "optional Discover summary validates its ledger without jq"
+    if (
+        export OCTOPUS_RUN_ID=discover-no-jq OCTOPUS_REQUIRE_ALL=false
+        write_agent_status codex ok 1 1 '' 0 '' researcher spawn-success
+        ledger="$WORKSPACE_DIR/runs/$OCTOPUS_RUN_ID/agents.jsonl"
+        cp "$ledger" "$TEST_TMP_DIR/healthy.jsonl"
+        command() {
+            if [[ "$*" == '-v jq' ]]; then return 1; fi
+            builtin command "$@"
+        }
+        summary="$(render_agent_summary "" null ledger --require-readable)" || exit 1
+        [[ "$summary" == *"$ledger"* ]] || exit 1
+        for corrupt_row in '{"agent":' '[]' '{"agent":"codex","status":NaN}'; do
+            printf '%s\n' "$corrupt_row" >> "$ledger"
+            summary_rc=0
+            summary="$(render_agent_summary "" null ledger --require-readable)" || summary_rc=$?
+            [[ "$summary_rc" == 78 && "$summary" == *'cannot read agent status ledger'* ]] || exit 1
+            cp "$TEST_TMP_DIR/healthy.jsonl" "$ledger"
+        done
+        summary_rc=0
+        summary="$(OCTOPUS_REQUIRE_ALL=true render_agent_summary "" null ledger --require-readable)" || summary_rc=$?
+        [[ "$summary_rc" == 78 ]]
+    ); then test_pass; else test_fail "no-jq summary rejected a healthy ledger or accepted damaged data"; fi
+
     # Exercise the CLI option contract of the installer's minimum jq version.
     # The installed jq evaluates filters; this shim rejects the post-1.5 option.
     test_case "scoped ledger readers work without jq's newer rawfile option"
