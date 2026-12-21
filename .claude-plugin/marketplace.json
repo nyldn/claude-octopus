@@ -15,7 +15,7 @@
         "source": "url",
         "url": "https://github.com/nyldn/claude-octopus.git"
       },
-      "description": "v12.1.1 - Honor saved work mode, warn on unfetched research sources, and stop Parallel on instruction errors. 31 personas, 49 commands, 64 skills. Run /octo:setup.",
+      "description": "v12.1.1 - Honor runtime work mode, ignore stale research snapshots, and stop Parallel on instruction errors. 31 personas, 49 commands, 64 skills. Run /octo:setup.",
       "version": "12.1.1",
       "author": {
         "name": "nyldn",

@@ -1,7 +1,7 @@
 {
   "name": "octo",
   "version": "12.1.1",
-  "description": "v12.1.1 \u2014 Honor saved work mode, warn on unfetched research sources, and stop Parallel on instruction errors. Run /octo:setup.",
+  "description": "v12.1.1 \u2014 Honor runtime work mode, ignore stale research snapshots, and stop Parallel on instruction errors. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"
