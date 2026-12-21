@@ -481,13 +481,22 @@ EOF
     test_case "optional Discover summary validates its ledger without jq"
     if (
         export OCTOPUS_RUN_ID=discover-no-jq OCTOPUS_REQUIRE_ALL=false
-        write_agent_status codex ok 1 1 '' 0 '' researcher spawn-success
-        ledger="$WORKSPACE_DIR/runs/$OCTOPUS_RUN_ID/agents.jsonl"
-        cp "$ledger" "$TEST_TMP_DIR/healthy.jsonl"
         command() {
             if [[ "$*" == '-v jq' ]]; then return 1; fi
             builtin command "$@"
         }
+        reason=$'ERROR: invalid value "x" in \\path\nNext line\twith a tab'
+        output=$'results/a "quoted" \\name\n.md'
+        role='research "review"'
+        seat='spawn-\partial'
+        write_agent_status codex ok 1 1 '' 0 '' researcher spawn-success
+        write_agent_status claude failed 1 0 "$reason" 12 "$output" "$role" "$seat"
+        ledger="$WORKSPACE_DIR/runs/$OCTOPUS_RUN_ID/agents.jsonl"
+        cp "$ledger" "$TEST_TMP_DIR/healthy.jsonl"
+        jq -es --arg reason "$reason" --arg output "$output" --arg role "$role" --arg seat "$seat" '
+            length == 2 and (.[1] | .reason == $reason and .output_file == $output
+                and .role == $role and .seat_id == $seat and .duration_ms == 12)
+        ' "$ledger" >/dev/null || exit 1
         summary="$(render_agent_summary "" null ledger --require-readable)" || exit 1
         [[ "$summary" == *"$ledger"* ]] || exit 1
         for corrupt_row in '{"agent":' '[]' '{"agent":"codex","status":NaN}'; do

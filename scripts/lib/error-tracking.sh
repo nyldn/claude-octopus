@@ -522,9 +522,16 @@ write_agent_status() {
             '{agent:$agent,role:$role,status:$status,schema_version:$schema_version,seat_id:$seat_id,transition:$transition,contribution:$contribution,tokens_in:$tokens_in,tokens_out:$tokens_out,duration_ms:$duration_ms,reason:(if ($reason|length)>0 then $reason else "" end),output_file:(if ($output_file|length)>0 then $output_file else "" end),ts:$ts}' \
             >> "$dir/agents.jsonl" 2>/dev/null || true
     else
-        printf '{"agent":"%s","role":"%s","status":"%s","schema_version":"%s","seat_id":"%s","transition":"%s","contribution":"%s","tokens_in":%d,"tokens_out":%d,"duration_ms":%d,"reason":"%s","output_file":"%s","ts":"%s"}\n' \
-            "$agent" "$role" "$status" "${OCTO_RUN_SCHEMA_VERSION:-10.0}" "$seat_id" "$transition" "$contribution" "$tokens_in" "$tokens_out" "$duration_ms" \
-            "$reason" "$output_file" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$dir/agents.jsonl"
+        local timestamp field quoted
+        local string_fields=()
+        timestamp=$(date -u +%Y-%m-%dT%H:%M:%SZ) || return 1
+        for field in "$agent" "$role" "$status" "${OCTO_RUN_SCHEMA_VERSION:-10.0}" \
+                     "$seat_id" "$transition" "$contribution" "$reason" "$output_file" "$timestamp"; do
+            quoted=$(octo_json_quote "$field") || return 1
+            string_fields+=("$quoted")
+        done
+        printf '{"agent":%s,"role":%s,"status":%s,"schema_version":%s,"seat_id":%s,"transition":%s,"contribution":%s,"reason":%s,"output_file":%s,"ts":%s,"tokens_in":%d,"tokens_out":%d,"duration_ms":%d}\n' \
+            "${string_fields[@]}" "$tokens_in" "$tokens_out" "$duration_ms" >> "$dir/agents.jsonl"
     fi
 
     write_agent_run_snapshot
