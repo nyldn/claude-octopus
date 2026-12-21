@@ -937,7 +937,7 @@ _octopus_probe_finalize_synthesis() {
     local synthesis_status=0
     local summary_status=0
 
-    synthesize_probe_results "$task_group" "$prompt" "$usable_results" true "$failed_providers" \
+    synthesize_probe_results "$task_group" "$prompt" "$usable_results" collect "$failed_providers" \
         || synthesis_status=$?
 
     # Preserve the marker on failure so synthesize-probe can recover the run.
@@ -1023,10 +1023,7 @@ probe_discover() {
         task_group="$RESEARCH_TASK_GROUP"
         prompt="$RESEARCH_PROMPT"
         research_intensity="$RESEARCH_INTENSITY"
-        local resumed_synthesis="${RESULTS_DIR}/probe-synthesis-${task_group}.md"
-        if [[ -s "$resumed_synthesis" ]] \
-           && [[ "$(research_manifest_value "$RESEARCH_RUN_DIR/manifest.json" status)" == completed ]]; then
-            log INFO "✓ Research run already complete: $resumed_synthesis"
+        if research_synthesis_already_complete "$task_group"; then
             return 0
         fi
     fi
@@ -1043,7 +1040,7 @@ probe_discover() {
             prompt="$RESEARCH_PROMPT"
             research_intensity="$RESEARCH_INTENSITY"
         else
-            synthesize_probe_results "$task_group" "$prompt" "0" true
+            synthesize_probe_results "$task_group" "$prompt" "0" resume
             return $?
         fi
     fi

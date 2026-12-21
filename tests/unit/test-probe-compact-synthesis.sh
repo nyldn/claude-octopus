@@ -216,6 +216,48 @@ else
 fi
 unset RESEARCH_PROVIDER_RESULTS_DIR
 
+test_case "native resume preserves a result published before it acquired the lock"
+if (
+    RESULTS_DIR="$TEST_ROOT/completed-resume"
+    mkdir -p "$RESULTS_DIR" || exit 1
+    OCTOPUS_RESEARCH_EVIDENCE=true
+    OCTOPUS_RESEARCH_RUN_ID=completed-resume
+    OCTOPUS_RESEARCH_RESUME=false
+    research_run_begin completed-resume 'Recover a completed result' quick || exit 1
+    draft="$RESEARCH_RUN_DIR/synthesis-draft.md"
+    printf '%s\n' '# Published by direct verification' > "$draft" || exit 1
+    final=$(research_dispatch_command research-verify completed-resume "$draft") || exit 1
+    research_collect_sources() { return 79; }
+    _synthesize_probe_results() { return 78; }
+    synthesize_probe_results completed-resume 'Recover a completed result' 1 resume &&
+        cmp -s "$draft" "$final" &&
+        [[ "$(research_manifest_value "$RESEARCH_RUN_DIR/manifest.json" status)" == completed ]]
+); then
+    test_pass
+else
+    test_fail "native resume restarted a completed run"
+fi
+
+test_case "standalone synthesis recovery completes the interrupted evidence collection"
+if (
+    RESULTS_DIR="$TEST_ROOT/interrupted-collection"
+    mkdir -p "$RESULTS_DIR" || exit 1
+    OCTOPUS_RESEARCH_EVIDENCE=true
+    OCTOPUS_RESEARCH_RUN_ID=interrupted-collection
+    OCTOPUS_RESEARCH_RESUME=false
+    research_run_begin interrupted-collection 'Recover after failed collection' quick || exit 1
+    research_run_update providers_complete running || exit 1
+    _synthesize_probe_results() {
+        [[ -s "$RESEARCH_RUN_DIR/source-catalog.md" &&
+           "$(research_manifest_value "$RESEARCH_RUN_DIR/manifest.json" stage)" == evidence_ready ]]
+    }
+    synthesize_probe_results interrupted-collection 'Recover after failed collection' 1
+); then
+    test_pass
+else
+    test_fail "standalone synthesis skipped evidence collection"
+fi
+
 test_case "synthesis context follows the synthesizer's configured context budget"
 budget_verdict=$(
     (

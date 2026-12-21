@@ -373,11 +373,32 @@ research_synthesis_prepare() {
     return 0
 }
 
+research_synthesis_already_complete() {
+    local synthesis_file="$RESULTS_DIR/probe-synthesis-$1.md"
+    [[ -s "$synthesis_file" ]] &&
+        [[ "$(research_manifest_value "$RESEARCH_RUN_DIR/manifest.json" status)" == completed ]] || return 1
+    log INFO "✓ Research run already complete: $synthesis_file"
+}
+
 # The caller holds the run's publication lock across collection, drafting,
 # verification and the optional repair, which reads the verification report.
 research_synthesize_probe() {
     local task_group="$2" prompt="$3" usable="${4:-0}"
-    local collect_sources="${5:-false}" failed_providers="${6:-}"
+    local mode="${5:-recover}" failed_providers="${6:-}" collect_sources=false
+    case "$mode" in
+        resume)
+            # A direct verification could have completed between the workflow's
+            # initial check and lock acquisition.
+            if research_synthesis_already_complete "$task_group"; then return 0; fi
+            collect_sources=true
+            ;;
+        collect) collect_sources=true ;;
+        recover)
+            case "$(research_manifest_value "$RESEARCH_RUN_DIR/manifest.json" stage)" in
+                initialized|providers_complete) collect_sources=true ;;
+            esac
+            ;;
+    esac
     if [[ -n "$failed_providers" ]]; then
         research_run_update "providers_complete" "running" "usable=$usable failed=$failed_providers" || return 1
     fi
@@ -1788,7 +1809,7 @@ research_resume_run() {
         printf '%s\n' "$final"
         return 0
     fi
-    research_synthesize_probe "$run_id" "$RESEARCH_TASK_GROUP" "$RESEARCH_PROMPT" "0" true
+    research_synthesize_probe "$run_id" "$RESEARCH_TASK_GROUP" "$RESEARCH_PROMPT" "0" collect
 }
 
 research_probe_single_begin() {
