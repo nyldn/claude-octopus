@@ -777,14 +777,14 @@ successful_plans = ('success', 'late success', 'legacy wave default', 'plan repl
                     'ordered file replacement', 'similar output names')
 worker_exit_cases = ('worker exits without marker', 'worker fails after marker')
 sibling_cases = ('launcher failure cancels sibling', 'reported failure cancels sibling')
-for tree in ('.claude/skills', 'skills', 'codex-skills'):
+for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills'):
     skill_dir = root / tree / 'flow-parallel'
     ref_file = skill_dir / 'references/reference.md'
     text = (ref_file if ref_file.is_file() else skill_dir / 'SKILL.md').read_text()
     section = text.split('**Wave-based launch sequence:**', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
     for scenario in ('success', 'failed', 'missing status', 'invalid status',
-                     'timeout', 'missing dependency', 'failed dependency',
+                     'timeout', 'missing dependency', 'failed dependency', 'instruction write failure',
                      'final failed', 'final missing status', 'final invalid status',
                      *worker_exit_cases, *sibling_cases, *successful_plans[1:], *bad_plans):
         with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
@@ -945,6 +945,10 @@ exit 70
                     if affected and scenario == 'worker fails after marker':
                         script += 'exit 19\n'
                 (directory / 'launch.sh').write_text(script)
+            if scenario == 'instruction write failure':
+                instructions = parallel / 'WP-2/instructions.md'
+                instructions.unlink()
+                instructions.mkdir()
             wbs = parallel / 'wbs.json'
             if scenario == 'legacy wave default':
                 for package in packages:
@@ -965,10 +969,13 @@ exit 70
                 wbs.write_text(json.dumps(dict(work_packages=[])))
             elif scenario != 'missing WBS':
                 wbs.write_text(json.dumps(dict(work_packages=packages)))
+            fixture_home = project / 'home'
+            fixture_home.mkdir()
+            plugin_root = str(project / 'inert-plugin')
             env = dict(os.environ, PATH=str(binary) + ':' + os.environ['PATH'],
+                       HOME=str(fixture_home), OCTO_ROOT=plugin_root,
                        WAVE_SCENARIO=scenario, WAVE_CLOCK=str(project / 'clock'),
-                       CLAUDE_PLUGIN_ROOT=str(project / 'inert-plugin'),
-                       CODEX_PLUGIN_ROOT=str(project / 'inert-plugin'))
+                       CLAUDE_PLUGIN_ROOT=plugin_root, CODEX_PLUGIN_ROOT=plugin_root)
             try:
                 result = subprocess.run(['bash', '-c', recipe], cwd=project, env=env,
                                         capture_output=True, text=True, timeout=10)
@@ -993,6 +1000,11 @@ exit 70
                 valid = valid and (parallel / 'WP-3/launched').exists()
             if scenario.startswith('final '):
                 valid = (result.returncode != 0 and (second / 'launched').exists()
+                         and 'All waves executed.' not in result.stdout)
+            elif scenario == 'instruction write failure':
+                valid = (result.returncode != 0 and not (second / 'launched').exists()
+                         and (second / 'instructions.md').is_dir()
+                         and 'could not prepare dependency instructions for WP-2' in result.stderr
                          and 'All waves executed.' not in result.stdout)
             elif scenario not in successful_plans:
                 valid = (result.returncode != 0 and not (second / 'launched').exists()
