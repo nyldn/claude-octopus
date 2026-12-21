@@ -211,6 +211,23 @@ test('map.mjs reserves later focus headers before packing symbols', t => {
     assert.ok(Buffer.byteLength(mapped.text + '\n') <= 256);
 });
 
+test('map.mjs retains symbols for directory and substring focus under a tight budget', t => {
+    const repo = makeTmp(t, 'octo-map-partial-focus-');
+    fixtureGit(repo, ['init', '-q']);
+    for (let i = 0; i < 12; i += 1) {
+        writeFile(path.join(repo, 'src', `module${i}.mjs`), 'export function initializeModule() {}\n');
+    }
+    fixtureGit(repo, ['add', '.']);
+
+    for (const focus of ['src', 'module']) {
+        const mapped = generateRepoMap({root: repo, trackedOnly: true, focus, budget: 64});
+        assert.ok(mapped.entries[0].reasons.includes('focus-match'));
+        assert.ok(mapped.symbols_included > 0, `No symbols emitted for focus ${focus}`);
+        assert.equal(mapped.truncated, true);
+        assert.ok(Buffer.byteLength(mapped.text + '\n') <= 256);
+    }
+});
+
 test('map.mjs keeps distinct filenames and associates focus and diff with the original paths', t => {
     const repo = makeTmp(t, 'octo-map-identity-');
     assert.equal(fixtureGit(repo, ['init', '-q']).status, 0);

@@ -795,13 +795,13 @@ export function generateRepoMap(options = {}) {
         return [{ entry, displayPath, fileLine, fileLineCost: Buffer.byteLength(fileLine) + 1 }];
     });
 
-    // Reserve focus headers while keeping files and their symbols together in
-    // the ranked output.
+    // Reserve headers for explicitly focused files. Broad focus hints affect
+    // ranking without reserving space for every match.
     const focusHeaders = new Set();
     let reservedBytes = 0;
     for (const header of fileHeaders) {
         const { entry, fileLineCost } = header;
-        if (entry.reasons.includes('focus') || entry.reasons.includes('focus-match')) {
+        if (entry.reasons.includes('focus')) {
             if (reservedBytes + fileLineCost > bodyByteLimit) continue;
             focusHeaders.add(header);
             reservedBytes += fileLineCost;
