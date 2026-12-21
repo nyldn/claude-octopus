@@ -24,6 +24,7 @@ const MAX_LINE_LEN = 1000;
 const MAX_SCAN_FILES = 4000;
 const MAX_SCAN_ENTRIES = 50000;
 const MAX_SCAN_MS = 5000;
+const MAX_GIT_OUTPUT_BYTES = 8 * 1024 * 1024;
 const SENSITIVE_NAME = /^(?:id_.+|.*(?:credentials|secret).*|.*\.(?:key|pem|p12|pfx|kdbx)|.*\.tfstate.*)$/i;
 
 const SKIP_DIRS = new Set([
@@ -329,12 +330,12 @@ function getGitDiffFiles(root, includeUntracked = true) {
 
 /** @param {string} root @param {string[]} args */
 function runMapGit(root, args) {
-    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')));
     return spawnSync('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-C', root, ...args], {
         env: {...env, LC_ALL: 'C'},
         shell: false,
         timeout: 5000,
-        maxBuffer: 8 * 1024 * 1024,
+        maxBuffer: MAX_GIT_OUTPUT_BYTES,
     });
 }
 
@@ -350,8 +351,8 @@ function* decodeGitPaths(output) {
     }
 }
 
-/** @param {string} root @param {boolean} trackedOnly */
-function getGitFiles(root, trackedOnly) {
+/** @param {string} root @param {boolean} trackedOnly @param {string[]} focusList */
+function getGitFiles(root, trackedOnly, focusList) {
     const args = ['ls-files', '--cached', '-z'];
     if (trackedOnly) {
         const worktree = runMapGit(root, ['rev-parse', '--is-inside-work-tree']);
@@ -368,11 +369,35 @@ function getGitFiles(root, trackedOnly) {
     if (unavailable && !trackedOnly) {
         return null;
     }
-    if (res.status !== 0) {
+    const truncated = error?.code === 'ENOBUFS' && res.stdout.length >= MAX_GIT_OUTPUT_BYTES;
+    if (res.status !== 0 && !truncated) {
         const reason = error?.code ?? res.signal ?? res.status;
         throw new Error('Unable to enumerate repository files with Git (ls-files: ' + reason + ')');
     }
-    return new Set(decodeGitPaths(res.stdout));
+    const paths = new Set(decodeGitPaths(res.stdout.subarray(0, MAX_GIT_OUTPUT_BYTES)));
+    /** @type {Set<string>} */
+    const missingFocus = new Set();
+    const focusPaths = focusList.map(focus => {
+        if (paths.has(focus)) return focus;
+        const resolved = resolveSafePriorityFile(root, focus, true);
+        if (!resolved) return focus;
+        const relative = toPosix(path.relative(root, resolved));
+        if (truncated && !paths.has(relative)) missingFocus.add(relative);
+        return relative;
+    });
+    if (missingFocus.size) {
+        // Confirm explicit focus files independently when their index entries
+        // may lie beyond the retained prefix. Use literal Git pathspecs.
+        const focused = runMapGit(root, ['--literal-pathspecs', ...args, '--', ...missingFocus]);
+        const focusError = /** @type {NodeJS.ErrnoException | undefined} */ (focused.error);
+        const focusTruncated = focusError?.code === 'ENOBUFS' && focused.stdout.length >= MAX_GIT_OUTPUT_BYTES;
+        if (focused.status !== 0 && !focusTruncated) {
+            const reason = focusError?.code ?? focused.signal ?? focused.status;
+            throw new Error('Unable to enumerate focused repository files with Git (ls-files: ' + reason + ')');
+        }
+        for (const file of decodeGitPaths(focused.stdout.subarray(0, MAX_GIT_OUTPUT_BYTES))) paths.add(file);
+    }
+    return { paths, truncated, focusPaths };
 }
 
 /** @param {string} name */
@@ -439,9 +464,10 @@ function inspectCandidateFile(canonicalRoot, fullPath) {
  * real (non-symlink) directory/file and does not enter skipped directories.
  * @param {string} canonicalRoot
  * @param {string} relPath
+ * @param {boolean} [matchSpelling]
  * @returns {string | null}
  */
-function resolveSafePriorityFile(canonicalRoot, relPath) {
+function resolveSafePriorityFile(canonicalRoot, relPath, matchSpelling = false) {
     const clean = toPosix(relPath).replace(/^\/+/, '').replace(/\/+$/, '');
     if (!clean) return null;
     const parts = clean.split('/');
@@ -449,15 +475,26 @@ function resolveSafePriorityFile(canonicalRoot, relPath) {
     for (let i = 0; i < parts.length; i += 1) {
         const part = parts[i];
         if (!part || skipPathName(part)) return null;
-        cur = path.join(cur, part);
+        let next = path.join(cur, part);
         let st;
         try {
-            st = fs.lstatSync(cur);
+            st = fs.lstatSync(next);
+            if (matchSpelling) {
+                // Only correct casing for paths the filesystem resolved. If
+                // both spellings exist, keep the exact entry requested.
+                const names = fs.readdirSync(cur);
+                if (!names.includes(part)) {
+                    const actual = names.find(name => name.toLowerCase() === part.toLowerCase());
+                    if (!actual || skipPathName(actual)) return null;
+                    next = path.join(cur, actual);
+                }
+            }
         } catch {
             return null;
         }
         if (st.isSymbolicLink()) return null;
         if (i < parts.length - 1 && !st.isDirectory()) return null;
+        cur = next;
     }
     return cur;
 }
@@ -626,7 +663,9 @@ export function generateRepoMap(options = {}) {
         ? /** @type {number} */ (options.maxMs)
         : MAX_SCAN_MS;
     const focusList = normalizeFocusList(options.focus);
-    const gitFiles = getGitFiles(canonicalRoot, options.trackedOnly ?? false);
+    const gitInventory = getGitFiles(canonicalRoot, options.trackedOnly ?? false, focusList);
+    const gitFiles = gitInventory?.paths ?? null;
+    const focusPaths = gitInventory?.focusPaths ?? focusList;
     const diffSet = options.diff ? getGitDiffFiles(canonicalRoot, !options.trackedOnly) : new Set();
     if (options.trackedOnly && gitFiles) {
         for (const file of diffSet) {
@@ -634,20 +673,21 @@ export function generateRepoMap(options = {}) {
         }
     }
 
-    const { files: scanned, scanTruncated } = scanRepository(canonicalRoot, {
+    const { files: scanned, scanTruncated: walkTruncated } = scanRepository(canonicalRoot, {
         maxFiles,
         maxEntries,
         maxMs,
-        priorityPaths: [...new Set([...focusList, ...diffSet])],
+        priorityPaths: [...new Set([...focusPaths, ...diffSet])],
         gitFiles,
     });
+    const scanTruncated = walkTruncated || (gitInventory?.truncated ?? false);
 
     // Collect priority directories from focus + diff for proximity scoring.
     /** @type {Set<string>} */
     const priorityDirs = new Set();
     /** @type {Set<string>} */
     const priorityTopDirs = new Set();
-    for (const p of [...focusList, ...diffSet]) {
+    for (const p of [...focusPaths, ...diffSet]) {
         const dir = path.posix.dirname(p);
         if (dir && dir !== '.') priorityDirs.add(dir);
         const top = p.split('/')[0];
@@ -667,8 +707,8 @@ export function generateRepoMap(options = {}) {
         /** @type {string[]} */
         const reasons = [];
 
-        const exactFocus = focusList.some((f) => file.path === f);
-        const partialFocus = !exactFocus && focusList.some((f) =>
+        const exactFocus = focusPaths.some((f) => file.path === f);
+        const partialFocus = !exactFocus && focusPaths.some((f) =>
             file.path.startsWith(`${f}/`)
             || file.path.endsWith(`/${f}`)
             || path.posix.basename(file.path) === f
@@ -712,7 +752,8 @@ export function generateRepoMap(options = {}) {
     ranked.sort((a, b) => (b.score - a.score) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 
     const maxBytes = budget * CHARS_PER_TOKEN;
-    const headerBase = `# Repo Map (budget: ${budget} tokens, scanned: ${scanned.length} files)`;
+    const scanLabel = scanTruncated ? ', scan truncated' : '';
+    const headerBase = `# Repo Map (budget: ${budget} tokens, scanned: ${scanned.length} files${scanLabel})`;
     const prefix = REPO_MAP_BEGIN + '\n' + headerBase + '\n';
     const bodyByteLimit = maxBytes - Buffer.byteLength(prefix + REPO_MAP_END + '\n');
 

@@ -59,10 +59,10 @@ function writeFile(filePath, content) {
     fs.writeFileSync(filePath, typeof content === 'string' ? content : JSON.stringify(content, null, 2));
 }
 
-function fixtureGit(cwd, args) {
+function fixtureGit(cwd, args, input) {
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')));
     const result = spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=' + os.devNull, ...args], {
-        cwd, env, encoding: 'utf8',
+        cwd, env, encoding: 'utf8', input,
     });
     assert.equal(result.status, 0, `git ${args.join(' ')}: ${result.error ?? result.stderr}`);
     return result;
@@ -243,6 +243,76 @@ test('map.mjs reports a broken Git inventory and requires Git for a tracked-only
     }), 1);
     assert.equal(out, '');
     assert.match(err, /Unable to enumerate repository files with Git/);
+});
+
+test('map.mjs bounds a large Git inventory and reserves focus outside the retained prefix', t => {
+    const repo = makeTmp(t, 'octo-map-large-index-');
+    fixtureGit(repo, ['init', '-q']);
+    writeFile(path.join(repo, 'a.mjs'), 'export function first() {}\n');
+    writeFile(path.join(repo, 'z[focus].mjs'), 'export function focused() {}\n');
+    fixtureGit(repo, ['add', '.']);
+    const oid = fixtureGit(repo, ['rev-parse', ':a.mjs']).stdout.trim();
+    const entries = Array.from({length: 38000}, (_, i) =>
+        `100644 ${oid}\tm-${'x'.repeat(220)}-${i}.mjs\0`).join('');
+    fixtureGit(repo, ['update-index', '-z', '--index-info'], entries);
+
+    for (const trackedOnly of [false, true]) {
+        const prefix = generateRepoMap({root: repo, trackedOnly, maxFiles: 2, maxMs: 30000});
+        assert.deepEqual(prefix.entries.map(entry => entry.path), ['a.mjs']);
+        assert.equal(prefix.scan_truncated, true);
+
+        const focused = generateRepoMap({
+            root: repo, trackedOnly, maxFiles: 1, focus: ['z[focus].mjs', '../outside.mjs'],
+        });
+        assert.deepEqual(focused.entries.map(entry => entry.path), ['z[focus].mjs']);
+        assert.ok(focused.entries[0].reasons.includes('focus'));
+        assert.equal(focused.scan_truncated, true);
+        assert.match(focused.text, /scan truncated/);
+    }
+});
+
+test('map.mjs ignores mixed-case Git routing variables on Windows', {skip: process.platform !== 'win32'}, t => {
+    const repo = makeTmp(t, 'octo-map-git-routing-');
+    const other = makeTmp(t, 'octo-map-other-index-');
+    fixtureGit(repo, ['init', '-q']);
+    fixtureGit(other, ['init', '-q']);
+    writeFile(path.join(repo, 'local.mjs'), 'export function local() {}\n');
+    writeFile(path.join(other, 'other.mjs'), 'export function other() {}\n');
+    fixtureGit(repo, ['add', '.']);
+    fixtureGit(other, ['add', '.']);
+
+    const previous = process.env.git_dir;
+    t.after(() => {
+        if (previous === undefined) delete process.env.git_dir;
+        else process.env.git_dir = previous;
+    });
+    // Reinsert the variable so the child receives the lowercase spelling.
+    delete process.env.git_dir;
+    process.env.git_dir = path.join(other, '.git');
+    const mapped = generateRepoMap({root: repo, trackedOnly: true});
+    assert.deepEqual(mapped.entries.map(entry => entry.path), ['local.mjs']);
+});
+
+test('map.mjs reserves focus using the Git spelling on a case-insensitive worktree', t => {
+    const repo = makeTmp(t, 'octo-map-case-');
+    fixtureGit(repo, ['init', '-q']);
+    writeFile(path.join(repo, 'a.mjs'), 'export function first() {}\n');
+    writeFile(path.join(repo, 'src', 'app.mjs'), 'export function focused() {}\n');
+    fixtureGit(repo, ['add', '.']);
+
+    const focus = 'SRC/APP.MJS';
+    if (!fs.existsSync(path.join(repo, focus))) {
+        const lstat = fs.lstatSync;
+        const aliases = new Map([
+            [path.join(repo, 'SRC'), path.join(repo, 'src')],
+            [path.join(repo, 'src', 'APP.MJS'), path.join(repo, 'src', 'app.mjs')],
+        ]);
+        t.mock.method(fs, 'lstatSync', (target, options) => lstat(aliases.get(target) ?? target, options));
+    }
+    const mapped = generateRepoMap({root: repo, trackedOnly: true, focus, maxFiles: 1});
+    assert.deepEqual(mapped.entries.map(entry => entry.path), ['src/app.mjs']);
+    assert.ok(mapped.entries[0].reasons.includes('focus'));
+    assert.deepEqual(mapped.focus, [focus]);
 });
 
 test('map.mjs tracked-only rejects Git metadata roots and accepts empty worktree subdirectories', t => {
