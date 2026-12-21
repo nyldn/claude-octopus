@@ -446,6 +446,91 @@ else
     test_fail "Discover exposed a draft or did not consume the verified synthesis"
 fi
 
+test_case "Discover carries its evidence setting into fresh probe shells"
+if python3 - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_DISCOVER_SETTING'
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+root, temp = map(Path, sys.argv[1:])
+for index, tree in enumerate(('skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills')):
+    fixture = temp / f'discover setting {index}'
+    recipe = root / tree / 'flow-discover'
+    bootstrap = (recipe / 'SKILL.md').read_text().split('```bash\n')[2].split('```', 1)[0]
+    dispatch = (recipe / 'references/dispatch.md').read_text().split('```bash\n')[1].split('```', 1)[0]
+    fake_root = fixture / 'plugin'
+    tool = fake_root / 'scripts/orchestrate.sh'
+    tool.parent.mkdir(parents=True)
+    tool.write_text('printf "%s\\n" "${OCTOPUS_RESEARCH_EVIDENCE:-true}"\n')
+    env = dict(os.environ, HOME=str(fixture), TMPDIR=str(fixture), OCTO_ROOT=str(root),
+               CLAUDE_PLUGIN_DATA=str(fixture / 'workspace'))
+    env.pop('OCTOPUS_RESEARCH_EVIDENCE', None)
+    for selection in ('false', None):
+        bootstrap_env = env if selection is None else dict(env, OCTOPUS_RESEARCH_EVIDENCE=selection)
+        assignments = subprocess.check_output(['bash', '-eu', '-c', bootstrap],
+                                              env=bootstrap_env, text=True)
+        result = subprocess.run(['bash', '-eu', '-c', assignments + dispatch], text=True,
+                                env=dict(env, OCTO_RESEARCH_ROOT=str(fake_root), AGENT_TYPE='fixture',
+                                         TASK_ID='fixture', PERSPECTIVE_FILE='fixture',
+                                         ORIGINAL_PROMPT_FILE='fixture'),
+                                capture_output=True, check=True)
+        assert result.stdout.strip() == (selection or 'true'), (tree, selection, result)
+PY_DISCOVER_SETTING
+then
+    test_pass
+else
+    test_fail "Discover lost the invocation's evidence setting before probe dispatch"
+fi
+
+test_case "Discover preserves the prior handoff when the real verifier rejects a draft"
+if python3 - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_DISCOVER_VERIFIER'
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+root, temp = map(Path, sys.argv[1:])
+home = temp / 'discover verifier'
+workspace = home / 'runtime workspace'
+handoff = home / '.claude-octopus/results/probe-synthesis-control.md'
+handoff.parent.mkdir(parents=True)
+previous = '# Previous verified result\n'
+handoff.write_text(previous)
+env = dict(os.environ, HOME=str(home), TMPDIR=str(home), CLAUDE_PLUGIN_DATA=str(workspace),
+           WORKSPACE_DIR=str(workspace), RESULTS_DIR=str(workspace / 'results'), OCTO_RESEARCH_ROOT=str(root),
+           OCTOPUS_RESEARCH_RUN_ID='control', RUN_ID='control', OCTOPUS_RESEARCH_FETCH='false',
+           OCTOPUS_RESEARCH_EVIDENCE='true', OCTOPUS_RESEARCH_RESUME='false')
+for session_var in ('CLAUDE_CODE_SESSION_ID', 'CLAUDE_SESSION_ID', 'CODEX_SESSION_ID', 'CODEX_TASK_ID'):
+    env.pop(session_var, None)
+subprocess.run(['bash', '-eu', '-c', '''
+source "$OCTO_RESEARCH_ROOT/scripts/lib/research-evidence.sh"
+mkdir -p "$RESULTS_DIR"
+research_run_begin "$RUN_ID" 'Offline handoff test' quick
+'''], env=env, cwd=home, check=True)
+
+recipe = (root / 'skills/flow-discover/references/synthesize.md').read_text()
+allocate, verify = [part.split('```', 1)[0] for part in recipe.split('```bash\n')[1:3]]
+assignments = subprocess.check_output(['bash', '-eu', '-c', allocate], env=env, text=True)
+commands = assignments + 'printf "%s\\n" "$DRAFT_CONTENT" > "$SYNTHESIS_DRAFT"\n' + verify
+report = workspace / 'research-runs/control/verification.json'
+rejected = subprocess.run(['bash', '-eu', '-c', commands], env=dict(env, DRAFT_CONTENT='Adoption reached 42%.'),
+                          cwd=home, capture_output=True, text=True)
+assert rejected.returncode != 0 and handoff.read_text() == previous, rejected
+assert any(check['kind'] == 'missing_citation' for check in json.loads(report.read_text())['checks'])
+
+valid = 'Adoption may be rising [inference].'
+subprocess.run(['bash', '-eu', '-c', commands], env=dict(env, DRAFT_CONTENT=valid), cwd=home, check=True)
+published = workspace / 'results' / handoff.name
+assert handoff.read_bytes() == published.read_bytes() == (valid + '\n').encode()
+PY_DISCOVER_VERIFIER
+then
+    test_pass
+else
+    test_fail "Discover handoff did not match the real verification result"
+fi
+
 test_case "generated synthesis footer is explicitly non-evidentiary"
 heuristics_content=$(<"$PROJECT_ROOT/scripts/lib/heuristics.sh")
 if [[ "$heuristics_content" == *'*Synthesized from $result_count research threads (task group: $task_group)* [inference]'* ]]; then

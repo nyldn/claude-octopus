@@ -32,9 +32,9 @@ Save both literal assignments with the run ID in the task handoff. Restore them
 in each shell that needs them. Write and revise the draft at `$SYNTHESIS_DRAFT`.
 Keep the draft for correction if verification fails.
 
-Before presenting the synthesis, verify the draft and use the returned result.
-If this invocation explicitly set `OCTOPUS_RESEARCH_EVIDENCE=false` for its probes,
-restore that setting alongside the run ID. In that mode, publish the draft
+Before presenting the synthesis, restore `OCTOPUS_RESEARCH_EVIDENCE` from the
+bootstrap alongside the run ID. Verify the draft and use the returned result.
+If the saved setting is `false`, publish the draft
 without mechanical evidence verification and tell the user that it was disabled.
 A missing durable run or failed verification otherwise stops publication.
 
