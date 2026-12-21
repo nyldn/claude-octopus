@@ -135,11 +135,24 @@ If any work package has non-empty `dependencies`, validate the dependency graph 
 
 **Run dependency validation and wave assignment:**
 
-```bash
-python3 << 'DEPEOF'
-import json, sys
+The runner needs write access to the WBS directory and must be able to preserve the file’s owner, group, and permissions. If ownership cannot be preserved, have the plan owner run wave assignment. Use a WBS file with a single hard link, and wait for other editors to finish changing the plan or its permissions.
 
-with open('.octo/parallel/wbs.json') as f:
+```bash
+python3 -I - <<'DEPEOF' || exit 1
+import errno
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import tempfile
+
+wbs_path = Path('.octo/parallel/wbs.json').resolve(strict=True)
+with wbs_path.open(encoding='utf-8') as f:
+    original = os.fstat(f.fileno())
+    if original.st_nlink != 1:
+        sys.exit("DEPENDENCY VALIDATION: FAILED - saved WBS must have a single hard link")
     wbs = json.load(f)
 
 packages = wbs['work_packages']
@@ -204,8 +217,54 @@ for wp_id in ids:
 for wp in packages:
     wp['wave'] = waves[wp['id']]
 
-with open('.octo/parallel/wbs.json', 'w') as f:
-    json.dump(wbs, f, indent=2)
+def extended_attributes(path):
+    try:
+        return set(os.listxattr(path))
+    except OSError as exc:
+        if exc.errno in (errno.ENOTSUP, errno.EOPNOTSUPP):
+            return set()
+        raise
+
+published = False
+try:
+    with tempfile.TemporaryDirectory(dir=wbs_path.parent, prefix='.wbs.') as staging:
+        staged = Path(staging) / wbs_path.name
+        # Preserve access ACLs with the host's cp. Keep the staged plan
+        # private until the copy and the new contents have both succeeded.
+        subprocess.run(['cp', '-p', wbs_path, staged], check=True)
+        with staged.open('w', encoding='utf-8') as f:
+            json.dump(wbs, f, indent=2)
+        if hasattr(os, 'listxattr'):
+            # Linux cp -p preserves ACLs but may omit other extended attributes.
+            source_attrs = extended_attributes(wbs_path)
+            staged_attrs = extended_attributes(staged)
+            for name in staged_attrs - source_attrs:
+                os.removexattr(staged, name)
+            for name in source_attrs:
+                value = os.getxattr(wbs_path, name)
+                if name not in staged_attrs or os.getxattr(staged, name) != value:
+                    os.setxattr(staged, name, value)
+        copied = staged.stat()
+        if (copied.st_uid, copied.st_gid, stat.S_IMODE(copied.st_mode)) != (
+            original.st_uid, original.st_gid, stat.S_IMODE(original.st_mode),
+        ):
+            raise OSError('could not preserve ownership and mode')
+        # ctime tracks ACL and other metadata changes. Ignore atime from reads.
+        current = os.lstat(wbs_path)
+        if not os.path.samestat(original, current) or (
+            current.st_mode, current.st_uid, current.st_gid, current.st_nlink, current.st_size,
+            current.st_mtime_ns, current.st_ctime_ns,
+        ) != (
+            original.st_mode, original.st_uid, original.st_gid, original.st_nlink, original.st_size,
+            original.st_mtime_ns, original.st_ctime_ns,
+        ):
+            raise OSError('saved WBS changed during wave assignment; retry with the current plan')
+        os.replace(staged, wbs_path)
+        published = True
+except (OSError, subprocess.CalledProcessError) as exc:
+    if not published:
+        sys.exit(f"DEPENDENCY VALIDATION: FAILED - could not save wave assignments: {exc}")
+    print(f"WARNING: saved wave assignments but could not clean up staging: {exc}", file=sys.stderr)
 
 max_wave = max(waves.values())
 print(f"DEPENDENCY VALIDATION: PASSED")
@@ -623,16 +682,20 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
 
     if [[ -n "$DEPS" ]]; then
       echo "Injecting dependency outputs into $WP_ID..."
-      echo "" >> "$WP_DIR/instructions.md"
-      echo "## Outputs from Dependencies" >> "$WP_DIR/instructions.md"
-      for DEP in $DEPS; do
-        DEP_DIR=".octo/parallel/$DEP"
-        if [[ -f "$DEP_DIR/output.md" ]]; then
-          echo "" >> "$WP_DIR/instructions.md"
-          echo "### From $DEP:" >> "$WP_DIR/instructions.md"
-          head -c 4000 "$DEP_DIR/output.md" >> "$WP_DIR/instructions.md"
-        fi
-      done
+      if [[ ! -f "$WP_DIR/instructions.md" ]] || ! (
+        printf '\n## Outputs from Dependencies\n' || exit 1
+        for DEP in $DEPS; do
+          DEP_DIR=".octo/parallel/$DEP"
+          if [[ -f "$DEP_DIR/output.md" ]]; then
+            printf '\n### From %s:\n' "$DEP" || exit 1
+            head -c 4000 "$DEP_DIR/output.md" || exit 1
+          fi
+        done
+      ) >> "$WP_DIR/instructions.md"; then
+        printf 'Wave %s blocked: could not prepare dependency instructions for %s. Regenerate the instructions for this wave before retrying.\n' \
+          "$WAVE" "$WP_ID" >&2
+        exit 1
+      fi
     fi
   done
 
