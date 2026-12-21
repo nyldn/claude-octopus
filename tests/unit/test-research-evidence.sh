@@ -403,6 +403,12 @@ printf '%s\n' 'State file already exists and is valid' "$VERIFIED_PATH"
     allocate_result = subprocess.run(['bash', '-eu', '-c', allocate], env=env,
                                      capture_output=True, text=True, check=True)
     assignments = allocate_result.stdout
+    for evidence in ('true', 'false'):
+        result = subprocess.run(['bash', '-eu', '-c', assignments + ': > "$SYNTHESIS_DRAFT"\n' + verify],
+                                env=dict(env, VERIFY_FAIL='false', OCTOPUS_RESEARCH_EVIDENCE=evidence),
+                                capture_output=True, text=True)
+        assert result.returncode != 0 and 'Synthesis draft is missing or empty' in result.stderr, (tree, result)
+        assert handoff.read_text() == 'Previous verified result\n' and not output.exists(), (tree, result)
     for fail, evidence in (('true', 'true'), ('false', 'true'), ('true', 'false')):
         commands = assignments + """
 printf '%s\n' 'Unverified draft' > "${SYNTHESIS_DRAFT:-$SYNTHESIS_FILE}"
@@ -483,7 +489,7 @@ else
     test_fail "Discover lost the invocation's evidence setting before probe dispatch"
 fi
 
-test_case "Discover preserves the prior handoff when the real verifier rejects a draft"
+test_case "Discover and the real verifier preserve the prior handoff on draft rejection"
 if python3 - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_DISCOVER_VERIFIER'
 import json
 import os
@@ -524,6 +530,21 @@ valid = 'Adoption may be rising [inference].'
 subprocess.run(['bash', '-eu', '-c', commands], env=dict(env, DRAFT_CONTENT=valid), cwd=home, check=True)
 published = workspace / 'results' / handoff.name
 assert handoff.read_bytes() == published.read_bytes() == (valid + '\n').encode()
+
+# The default workspace can put the verifier's destination at the handoff path.
+shared_workspace = home / '.claude-octopus'
+shared_env = dict(env, CLAUDE_PLUGIN_DATA=str(shared_workspace), WORKSPACE_DIR=str(shared_workspace),
+                  RESULTS_DIR=str(handoff.parent))
+subprocess.run(['bash', '-eu', '-c', '''
+source "$OCTO_RESEARCH_ROOT/scripts/lib/research-evidence.sh"
+research_run_begin "$RUN_ID" 'Offline shared handoff test' quick
+'''], env=shared_env, cwd=home, check=True)
+handoff.write_text(previous)
+empty_draft = home / 'empty.md'
+empty_draft.touch()
+empty = subprocess.run([str(root / 'scripts/orchestrate.sh'), 'research-verify', 'control', str(empty_draft)],
+                       env=shared_env, cwd=home, capture_output=True, text=True)
+assert empty.returncode != 0 and handoff.read_text() == previous, (empty, handoff.read_bytes())
 PY_DISCOVER_VERIFIER
 then
     test_pass

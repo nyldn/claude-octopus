@@ -39,6 +39,11 @@ without mechanical evidence verification and tell the user that it was disabled.
 A missing durable run or failed verification otherwise stops publication.
 
 ```bash
+if [[ ! -f "${SYNTHESIS_DRAFT:?}" || ! -s "$SYNTHESIS_DRAFT" ]]; then
+  echo "VALIDATION FAILED: Synthesis draft is missing or empty" >&2
+  exit 1
+fi
+
 if [[ "${OCTOPUS_RESEARCH_EVIDENCE:-true}" == false ]]; then
   publication_source="${SYNTHESIS_DRAFT:?}"
   printf '%s\n' 'Discover evidence verification was explicitly disabled for this run.' >&2
