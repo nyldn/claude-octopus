@@ -624,7 +624,8 @@ for skill in "${SKILL_FILES[@]}" "$PROJECT_ROOT/portable-skills/flow-parallel/SK
         render_launch "$skill" "$FIXTURE" "$wp" "octo/$wp" main "$dir/launch.sh"
         make_stub "printf 'committed\\n' > wp.txt && git add wp.txt && git commit --quiet -m 'worker commit' && mkdir -- '$dir/$blocked_file'"
         rc=0
-        PATH="$STUB_BIN:$PATH" HOME="$TEST_TMP_DIR/home" REGISTRY_LOG="$dir/registry.log" \
+        PATH="$STUB_BIN:$PATH" HOME="$TEST_TMP_DIR/home" OCTO_ROOT="$PLUGIN_DIR" \
+            REGISTRY_LOG="$dir/registry.log" \
             bash "$dir/launch.sh" > "$dir/stdout" 2> "$dir/stderr" || rc=$?
         retained="$TEST_TMP_DIR/.octo-worktree-repo-$wp"
         if [[ "$rc" == 1 && -f "$retained/wp.txt" && -d "$dir/$blocked_file" ]] &&
