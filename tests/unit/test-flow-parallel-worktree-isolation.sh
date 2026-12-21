@@ -843,10 +843,13 @@ exit 70
                 wbs.write_text(json.dumps(dict(work_packages=[])))
             elif scenario != 'missing WBS':
                 wbs.write_text(json.dumps(dict(work_packages=packages)))
+            fixture_home = project / 'home'
+            fixture_home.mkdir()
+            plugin_root = str(project / 'inert-plugin')
             env = dict(os.environ, PATH=str(binary) + ':' + os.environ['PATH'],
+                       HOME=str(fixture_home), OCTO_ROOT=plugin_root,
                        WAVE_SCENARIO=scenario, WAVE_CLOCK=str(project / 'clock'),
-                       CLAUDE_PLUGIN_ROOT=str(project / 'inert-plugin'),
-                       CODEX_PLUGIN_ROOT=str(project / 'inert-plugin'))
+                       CLAUDE_PLUGIN_ROOT=plugin_root, CODEX_PLUGIN_ROOT=plugin_root)
             try:
                 result = subprocess.run(['bash', '-c', recipe], cwd=project, env=env,
                                         capture_output=True, text=True, timeout=10)
