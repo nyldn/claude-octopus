@@ -328,13 +328,13 @@ function getGitDiffFiles(root, includeUntracked = true) {
     return files;
 }
 
-/** @param {string} root @param {string[]} args */
-function runMapGit(root, args) {
+/** @param {string} root @param {string[]} args @param {number} [timeout] */
+function runMapGit(root, args, timeout = MAX_SCAN_MS) {
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')));
     return spawnSync('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-C', root, ...args], {
         env: {...env, LC_ALL: 'C'},
         shell: false,
-        timeout: 5000,
+        timeout,
         maxBuffer: MAX_GIT_OUTPUT_BYTES,
     });
 }
@@ -353,40 +353,92 @@ function* decodeGitPaths(output) {
 
 /** @param {string} root @param {boolean} trackedOnly @param {string[]} focusList */
 function getGitFiles(root, trackedOnly, focusList) {
-    const queries = [['--cached']];
     if (trackedOnly) {
         const worktree = runMapGit(root, ['rev-parse', '--is-inside-work-tree']);
         if (worktree.status !== 0 || worktree.stdout.toString('utf8').trim() !== 'true') {
             throw new Error('A Git worktree is required for --tracked-only');
         }
-    } else {
-        // Git supports submodule recursion only for tracked files. Keep the
-        // tracked-only caller's inventory scoped to the selected repository.
-        queries[0].push('--recurse-submodules');
-        queries.unshift(['--others', '--exclude-standard']);
     }
-    /** @param {string[]} prefix @param {string[]} suffix @param {Set<string>} paths */
-    function listFiles(prefix, suffix, paths) {
+
+    /** @type {Set<string>} */
+    const paths = new Set();
+    /** @type {Set<string>} */
+    const submoduleUntracked = new Set();
+
+    /** @param {string[]} focus */
+    function listFiles(focus) {
+        const deadline = Date.now() + MAX_SCAN_MS;
+        let remainingBytes = MAX_GIT_OUTPUT_BYTES;
+        const pending = [{directory: root, prefix: '', focus}];
+        let next = 0;
         let truncated = false;
-        for (const query of queries) {
-            const res = runMapGit(root, [...prefix, 'ls-files', '-z', ...query, ...suffix]);
+        while (next < pending.length) {
+            const {directory, prefix, focus: localFocus} = pending[next++];
+            const timeout = deadline - Date.now();
+            if (timeout <= 0 || remainingBytes <= 0) return true;
+
+            const args = ['ls-files', '-z', '--cached'];
+            if (!trackedOnly) args.push('-t', '--stage', '--abbrev=4', '--others', '--exclude-standard');
+            if (localFocus.length) {
+                // A pathspec inside a gitlink does not select the link itself.
+                const pathspecs = new Set(localFocus);
+                if (!trackedOnly) {
+                    for (const file of localFocus) {
+                        for (let parent = path.posix.dirname(file); parent !== '.'; parent = path.posix.dirname(parent)) {
+                            const candidate = resolveSafePriorityFile(directory, parent);
+                            if (candidate && fs.existsSync(path.join(candidate, '.git'))) pathspecs.add(parent);
+                        }
+                    }
+                }
+                args.unshift('--literal-pathspecs');
+                args.push('--', ...pathspecs);
+            }
+            const res = runMapGit(directory, args, timeout);
             const error = /** @type {NodeJS.ErrnoException | undefined} */ (res.error);
             const unavailable = error?.code === 'ENOENT' ||
                 (res.status === 128 && res.stderr?.toString('utf8').includes('not a git repository'));
-            if (unavailable && !trackedOnly && !prefix.length) return null;
+            if (unavailable && !trackedOnly && !prefix && !focus.length) return null;
             const outputTruncated = error?.code === 'ENOBUFS' && res.stdout.length >= MAX_GIT_OUTPUT_BYTES;
+            if (error?.code === 'ETIMEDOUT' && prefix) return true;
             if (res.status !== 0 && !outputTruncated) {
                 const reason = error?.code ?? res.signal ?? res.status;
                 throw new Error('Unable to enumerate repository files with Git (ls-files: ' + reason + ')');
             }
-            truncated ||= outputTruncated;
-            for (const file of decodeGitPaths(res.stdout.subarray(0, MAX_GIT_OUTPUT_BYTES))) paths.add(file);
+            truncated ||= outputTruncated || res.stdout.length > remainingBytes;
+            const seenLinks = new Set();
+            for (const entry of decodeGitPaths(res.stdout.subarray(0, remainingBytes))) {
+                if (trackedOnly) {
+                    paths.add(entry);
+                    continue;
+                }
+                if (entry.startsWith('? ')) {
+                    const file = prefix + entry.slice(2);
+                    paths.add(file);
+                    if (prefix) submoduleUntracked.add(file);
+                    continue;
+                }
+                const tab = entry.indexOf('\t');
+                if (tab < 0) continue;
+                const file = prefix + entry.slice(tab + 1);
+                if (entry.slice(2, 9) !== '160000 ') {
+                    paths.add(file);
+                    continue;
+                }
+                if (seenLinks.has(file)) continue;
+                seenLinks.add(file);
+                const child = resolveSafePriorityFile(root, file);
+                if (!child || !fs.existsSync(path.join(child, '.git'))) continue;
+                const childPrefix = `${file}/`;
+                const childFocus = focus.filter(name => name.startsWith(childPrefix))
+                    .map(name => name.slice(childPrefix.length));
+                if (focus.length && !childFocus.length) continue;
+                pending.push({directory: child, prefix: childPrefix, focus: childFocus});
+            }
+            remainingBytes -= res.stdout.length;
         }
         return truncated;
     }
-    /** @type {Set<string>} */
-    const paths = new Set();
-    const truncated = listFiles([], [], paths);
+    const truncated = listFiles([]);
     if (truncated === null) return null;
     /** @type {Set<string>} */
     const missingFocus = new Set();
@@ -411,10 +463,10 @@ function getGitFiles(root, trackedOnly, focusList) {
     if (missingFocus.size) {
         // Confirm explicit focus files independently when their index entries
         // may lie beyond the retained prefix. Use literal Git pathspecs.
-        listFiles(['--literal-pathspecs'], ['--', ...missingFocus], paths);
+        listFiles([...missingFocus]);
     }
     const focusPaths = focusSpellings.map(spellings => spellings.find(name => paths.has(name)) ?? spellings[0]);
-    return { paths, truncated, focusPaths };
+    return { paths, truncated, focusPaths, submoduleUntracked };
 }
 
 /** @param {string} name */
@@ -695,6 +747,9 @@ export function generateRepoMap(options = {}) {
     const gitFiles = gitInventory?.paths ?? null;
     const focusPaths = gitInventory?.focusPaths ?? focusList;
     const diffSet = options.diff ? getGitDiffFiles(canonicalRoot, !options.trackedOnly) : new Set();
+    if (options.diff && gitInventory) {
+        for (const file of gitInventory.submoduleUntracked) diffSet.add(file);
+    }
     if (options.trackedOnly && gitFiles) {
         for (const file of diffSet) {
             if (!gitFiles.has(file)) diffSet.delete(file);

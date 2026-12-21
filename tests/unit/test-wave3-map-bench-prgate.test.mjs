@@ -183,7 +183,7 @@ test('map.mjs excludes ignored and sensitive files even when focused', t => {
     assert.match(mapped.text, /visibleFunction/);
 });
 
-test('map.mjs finds tracked files in initialized submodules in ordinary maps', t => {
+test('map.mjs honors submodule indexes and ignore rules in ordinary maps', t => {
     const component = makeTmp(t, 'octo-map-component-');
     fixtureGit(component, ['init', '-q']);
     writeFile(path.join(component, 'app.mjs'), 'export function componentApp() {}\n');
@@ -197,16 +197,34 @@ test('map.mjs finds tracked files in initialized submodules in ordinary maps', t
     fixtureGit(repo, ['-c', 'protocol.file.allow=always', 'submodule', 'add', '--', component, 'packages/component']);
     writeFile(path.join(repo, 'a.mjs'), 'export function parentApp() {}\n');
     writeFile(path.join(repo, 'packages', 'component', 'ignored.mjs'), 'export function ignored() {}\n');
+    writeFile(path.join(repo, 'packages', 'component', 'new.mjs'), 'export function newSource() {}\n');
     fixtureGit(repo, ['add', 'a.mjs']);
 
     const mapped = generateRepoMap({root: repo});
-    assert.deepEqual(mapped.entries.map(entry => entry.path).sort(), ['a.mjs', 'packages/component/app.mjs']);
-    const focused = generateRepoMap({root: repo, focus: 'packages/component/app.mjs', maxFiles: 1});
-    assert.equal(focused.entries[0]?.path, 'packages/component/app.mjs');
+    assert.deepEqual(mapped.entries.map(entry => entry.path).sort(), [
+        'a.mjs', 'packages/component/app.mjs', 'packages/component/new.mjs',
+    ]);
+    for (const focus of ['packages/component/app.mjs', 'packages/component/new.mjs']) {
+        const focused = generateRepoMap({root: repo, focus, maxFiles: 1});
+        assert.equal(focused.entries[0]?.path, focus);
+    }
+    const diff = generateRepoMap({root: repo, diff: true});
+    assert.ok(diff.entries.find(entry => entry.path === 'packages/component/new.mjs')?.reasons.includes('diff'));
     const scoped = generateRepoMap({root: path.join(repo, 'packages')});
-    assert.deepEqual(scoped.entries.map(entry => entry.path), ['component/app.mjs']);
+    assert.deepEqual(scoped.entries.map(entry => entry.path).sort(), ['component/app.mjs', 'component/new.mjs']);
     const trackedOnly = generateRepoMap({root: repo, trackedOnly: true});
     assert.deepEqual(trackedOnly.entries.map(entry => entry.path), ['a.mjs']);
+
+    // Put the gitlink beyond the retained index prefix. A literal focus probe
+    // still needs to discover the gitlink before querying its worktree.
+    const oid = fixtureGit(repo, ['rev-parse', ':a.mjs']).stdout.trim();
+    const entries = Array.from({length: 38000}, (_, i) =>
+        `100644 ${oid}\tb-${'x'.repeat(220)}-${i}.mjs\0`).join('');
+    fixtureGit(repo, ['update-index', '-z', '--index-info'], entries);
+    const focus = 'packages/component/new.mjs';
+    const truncated = generateRepoMap({root: repo, focus, maxFiles: 1});
+    assert.equal(truncated.scan_truncated, true);
+    assert.equal(truncated.entries[0]?.path, focus);
 });
 
 test('map.mjs includes the UTF-8 envelope in the output budget', t => {
