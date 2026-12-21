@@ -429,6 +429,31 @@ _factory_publish_holdout_reply() (
     if [[ "${3:-}" == --exclusive ]]; then
         python3 -I -c 'import os, sys; os.link(sys.argv[1], sys.argv[2], follow_symlinks=False)' \
             "$temporary" "$destination"
+    elif [[ "${destination##*/}" == holdout-results.md ]]; then
+        python3 -I -c '
+import fcntl
+import os
+import sys
+
+source, destination = sys.argv[1:]
+try:
+    directory = os.open(os.path.dirname(destination), os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        # Share the scorecard publisher lock. A scored holdout is retired by
+        # the retry path before another evaluation can replace it.
+        fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            os.stat("satisfaction-scores.json", dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            os.replace(os.path.basename(source), os.path.basename(destination),
+                       src_dir_fd=directory, dst_dir_fd=directory)
+        else:
+            sys.exit("Cannot replace Factory holdout results while their scorecard exists")
+    finally:
+        os.close(directory)
+except OSError as error:
+    sys.exit(f"Could not publish Factory holdout results: {error}")
+' "$temporary" "$destination"
     else
         python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$temporary" "$destination"
     fi

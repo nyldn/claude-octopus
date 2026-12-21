@@ -3658,4 +3658,50 @@ finally:
 PY_SCORECARD_LOCK
 ); then test_pass; else test_fail "a competing publisher could change the scorecard"; fi
 
+
+test_case "Factory cannot replace the holdout reply during or after scorecard publication"
+if (
+    directory="$TEST_TMP_DIR/holdout-publication-lock"
+    mkdir "$directory" || exit 1
+    command python3 -I - "$PROJECT_ROOT" "$directory" <<'PY_HOLDOUT_LOCK'
+import fcntl
+from pathlib import Path
+import os
+import subprocess
+import sys
+
+root, directory = map(Path, sys.argv[1:])
+holdout = directory / "holdout-results.md"
+scorecard = directory / "satisfaction-scores.json"
+
+def publish(reply):
+    return subprocess.run(
+        ["bash", "-c", 'source "$1/scripts/lib/factory.sh"; _factory_publish_holdout_reply "$2" "$3"',
+         "publish", str(root), str(holdout), reply],
+        capture_output=True, text=True, timeout=5,
+    )
+
+assert publish("original reply").returncode == 0
+fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    result = publish("competing reply")
+    assert result.returncode == 1, result
+    assert holdout.read_text() == "original reply\n"
+    scorecard.write_text('{"score":1}\n')
+finally:
+    os.close(fd)
+
+result = publish("later reply")
+assert result.returncode == 1, result
+assert "while their scorecard exists" in result.stderr, result
+assert holdout.read_text() == "original reply\n"
+assert scorecard.read_text() == '{"score":1}\n'
+assert not list(directory.glob(".holdout-results.md.tmp.*"))
+scorecard.unlink()
+assert publish("next reply").returncode == 0
+assert holdout.read_text() == "next reply\n"
+PY_HOLDOUT_LOCK
+); then test_pass; else test_fail "a competing holdout publication changed scored evidence"; fi
+
 test_summary
