@@ -10,6 +10,7 @@ import {
     MAX_READ_BYTES,
     budgetStatus,
     collectBandState,
+    computeCostProjection,
     formatSummary,
     inClaudeContext,
     main,
@@ -1221,6 +1222,449 @@ test('out-of-order call completions preserve reconcileUsageLog accumulation orde
     assert.equal(warmState.spend.budget_status, 'over', 'warm checkpoint must match reconcileUsageLog accumulation order');
     assert.deepEqual(warmState.spend, coldState.spend);
     assert.deepEqual(warmState.providers, coldState.providers);
+});
+
+test('cost projection attaches only when >= 2 completed and > 0 remaining steps, and surfaces budget warnings', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    write(path.join(dir, 'metrics-session.json'), {
+        phases: [
+            { agent: 'codex', estimated_tokens: 500, estimated_cost_usd: 1.2 },
+            { agent: 'gemini', estimated_tokens: 500, estimated_cost_usd: 1.2 },
+        ],
+        totals: { estimated_cost_usd: 2.4, agent_calls: 2, estimated_tokens: 1000 },
+    });
+
+    // Fewer than 2 completed steps -> no projection
+    write(path.join(dir, 'session.json'), {
+        current_phase: 'grasp',
+        status: 'in_progress',
+        host_session_id: 's1',
+        completed_steps: 1,
+        remaining_steps: 3,
+    });
+    const underMin = collect(dir, home, { sessionId: 's1' });
+    assertValid(underMin);
+    assert.equal(underMin.spend.projection, undefined);
+    assert.ok(!formatSummary(underMin).includes('Est. remaining:'));
+
+    // Zero remaining steps -> no projection
+    write(path.join(dir, 'session.json'), {
+        current_phase: 'ink',
+        status: 'in_progress',
+        host_session_id: 's1',
+        completed_steps: 4,
+        remaining_steps: 0,
+    });
+    const noRemaining = collect(dir, home, { sessionId: 's1' });
+    assertValid(noRemaining);
+    assert.equal(noRemaining.spend.projection, undefined);
+
+    // 2 completed, 3 remaining, $2.40 spent -> avg $1.20, est remaining $3.60, total $6.00 (under $10 ceiling)
+    write(path.join(dir, 'session.json'), {
+        current_phase: 'tangle',
+        status: 'in_progress',
+        host_session_id: 's1',
+        completed_steps: 2,
+        remaining_steps: 3,
+    });
+    const underBudget = collect(dir, home, { sessionId: 's1', env: { OCTOPUS_BUDGET_CEILING: '10.00' } });
+    assertValid(underBudget);
+    assert.deepEqual(underBudget.spend.projection, {
+        completed_steps: 2,
+        remaining_steps: 3,
+        avg_cost_per_step: 1.2,
+        projected_remaining: 3.6,
+        projected_total: 6,
+        budget_ceiling: 10,
+        budget_warning: false,
+        budget_overage: 0,
+    });
+    assert.ok(formatSummary(underBudget).includes('Est. remaining: $3.60'));
+    assert.ok(!formatSummary(underBudget).includes('> $10.00 budget'));
+
+    // Over $5.00 budget ceiling -> budget_warning true, overage $1.00
+    const overBudget = collect(dir, home, { sessionId: 's1', env: { OCTOPUS_BUDGET_CEILING: '5.00' } });
+    assertValid(overBudget);
+    assert.equal(overBudget.spend.projection.budget_warning, true);
+    assert.equal(overBudget.spend.projection.budget_overage, 1);
+    assert.ok(formatSummary(overBudget).includes('Est. remaining: $3.60'));
+    assert.ok(formatSummary(overBudget).includes('Est. $6.00 > $5.00 budget'));
+});
+
+test('cost projection requires active fresh session and actual measured spend source', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    const sessionFile = path.join(dir, 'session.json');
+    const metricsFile = path.join(dir, 'metrics-session.json');
+
+    // Active session with no spend source at all -> no projection (never projects $0.00 from missing spend)
+    write(sessionFile, {
+        current_phase: 'tangle',
+        status: 'in_progress',
+        host_session_id: 's1',
+        completed_steps: 2,
+        remaining_steps: 3,
+    });
+    const missingSpend = collect(dir, home, { sessionId: 's1' });
+    assertValid(missingSpend);
+    assert.equal(missingSpend.workflow.active, true);
+    assert.equal(missingSpend.spend.source, null);
+    assert.equal(missingSpend.spend.projection, undefined);
+    assert.equal(computeCostProjection([dir], null, null, {}, { workflowActive: true }), null);
+    assert.equal(computeCostProjection([dir], undefined, null, {}, { workflowActive: true }), null);
+
+    // Spend file lacking any numeric cost field -> no projection
+    write(metricsFile, { totals: { agent_calls: 2, estimated_tokens: 500 } });
+    const missingCostField = collect(dir, home, { sessionId: 's1' });
+    assertValid(missingCostField);
+    assert.equal(missingCostField.spend.projection, undefined);
+
+    // Explicit measured $0.00 spend on active session -> projection IS computed
+    write(metricsFile, { totals: { estimated_cost_usd: 0, agent_calls: 2, estimated_tokens: 500 } });
+    const zeroMeasured = collect(dir, home, { sessionId: 's1' });
+    assertValid(zeroMeasured);
+    assert.deepEqual(zeroMeasured.spend.projection, {
+        completed_steps: 2,
+        remaining_steps: 3,
+        avg_cost_per_step: 0,
+        projected_remaining: 0,
+        projected_total: 0,
+        budget_ceiling: null,
+        budget_warning: false,
+        budget_overage: 0,
+    });
+
+    // Populate real spend ($2.40) and verify session-activity/freshness gates
+    write(metricsFile, { totals: { estimated_cost_usd: 2.4, agent_calls: 2, estimated_tokens: 1000 } });
+
+    // Foreign session id -> workflow inactive -> no projection
+    const foreignSession = collect(dir, home, { sessionId: 'other-session' });
+    assertValid(foreignSession);
+    assert.equal(foreignSession.workflow.active, false);
+    assert.equal(foreignSession.spend.projection, undefined);
+
+    // Missing caller session id -> workflow inactive -> no projection
+    const noSession = collect(dir, home);
+    assertValid(noSession);
+    assert.equal(noSession.workflow.active, false);
+    assert.equal(noSession.spend.projection, undefined);
+
+    // Completed / failed status or complete phase -> workflow inactive -> no projection
+    for (const inactiveSession of [
+        { current_phase: 'tangle', status: 'completed', host_session_id: 's1', completed_steps: 2, remaining_steps: 3 },
+        { current_phase: 'tangle', status: 'failed', host_session_id: 's1', completed_steps: 2, remaining_steps: 3 },
+        { current_phase: 'complete', status: 'in_progress', host_session_id: 's1', completed_steps: 2, remaining_steps: 3 },
+    ]) {
+        write(sessionFile, inactiveSession);
+        const inactive = collect(dir, home, { sessionId: 's1' });
+        assertValid(inactive);
+        assert.equal(inactive.workflow.active, false);
+        assert.equal(inactive.spend.projection, undefined);
+    }
+
+    // Expired session (> 24h old mtime) -> workflow inactive -> no projection
+    write(sessionFile, {
+        current_phase: 'tangle',
+        status: 'in_progress',
+        host_session_id: 's1',
+        completed_steps: 2,
+        remaining_steps: 3,
+    });
+    const expiredTime = new Date(NOW - 86401 * 1000);
+    fs.utimesSync(sessionFile, expiredTime, expiredTime);
+    const expired = collect(dir, home, { sessionId: 's1' });
+    assertValid(expired);
+    assert.equal(expired.workflow.active, false);
+    assert.equal(expired.spend.projection, undefined);
+
+    // Session without total_steps / total_phases / remaining_steps -> no projection
+    write(sessionFile, {
+        current_phase: 'tangle',
+        status: 'in_progress',
+        host_session_id: 's1',
+        completed_phases: 2,
+    });
+    const noTotal = collect(dir, home, { sessionId: 's1' });
+    assertValid(noTotal);
+    assert.equal(noTotal.workflow.active, true);
+    assert.equal(noTotal.spend.projection, undefined);
+});
+
+test('cost projection enforces unified budget ceiling precedence, strict numeric grammar, and finite bounds', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    const sessionFile = path.join(dir, 'session.json');
+    const metricsFile = path.join(dir, 'metrics-session.json');
+
+    write(sessionFile, {
+        current_phase: 'tangle',
+        status: 'in_progress',
+        host_session_id: 's1',
+        completed_steps: 2,
+        remaining_steps: 3,
+    });
+    write(metricsFile, {
+        totals: { estimated_cost_usd: 2.4, agent_calls: 2, estimated_tokens: 1000 },
+    });
+
+    // Scientific notation 4e0 and OCTOPUS_MAX_COST_USD=4 parity
+    const sci = collect(dir, home, { sessionId: 's1', env: { OCTOPUS_BUDGET_CEILING: '4e0' } });
+    assertValid(sci);
+    assert.equal(sci.spend.projection.budget_ceiling, 4);
+    assert.equal(sci.spend.projection.budget_warning, true);
+    assert.equal(sci.spend.projection.budget_overage, 2);
+
+    const maxCost = collect(dir, home, { sessionId: 's1', env: { OCTOPUS_MAX_COST_USD: '4' } });
+    assertValid(maxCost);
+    assert.equal(maxCost.spend.projection.budget_ceiling, 4);
+    assert.equal(maxCost.spend.projection.budget_warning, true);
+    assert.equal(maxCost.spend.projection.budget_overage, 2);
+
+    // Invalid ambient env vars are safely ignored and fall through to the next precedence source
+    const fallthrough = collect(dir, home, {
+        sessionId: 's1',
+        env: { OCTOPUS_BUDGET_CEILING: 'abc', OCTO_BUDGET_CEILING: '0x10', OCTOPUS_MAX_COST_USD: '4' },
+    });
+    assertValid(fallthrough);
+    assert.equal(fallthrough.spend.projection.budget_ceiling, 4);
+    assert.equal(fallthrough.spend.projection.budget_warning, true);
+
+    // Precedence: OCTOPUS_BUDGET_CEILING > OCTO_BUDGET_CEILING > OCTOPUS_MAX_COST_USD > session/metrics file
+    write(sessionFile, {
+        current_phase: 'tangle',
+        status: 'in_progress',
+        host_session_id: 's1',
+        completed_steps: 2,
+        remaining_steps: 3,
+        budget_ceiling: 3,
+    });
+    assert.equal(
+        collect(dir, home, {
+            sessionId: 's1',
+            env: { OCTOPUS_BUDGET_CEILING: '10', OCTO_BUDGET_CEILING: '5', OCTOPUS_MAX_COST_USD: '4' },
+        }).spend.projection.budget_ceiling,
+        10,
+    );
+    assert.equal(
+        collect(dir, home, {
+            sessionId: 's1',
+            env: { OCTOPUS_BUDGET_CEILING: ' 10', OCTO_BUDGET_CEILING: '5', OCTOPUS_MAX_COST_USD: '4' },
+        }).spend.projection.budget_ceiling,
+        5,
+    );
+    assert.equal(
+        collect(dir, home, {
+            sessionId: 's1',
+            env: { OCTOPUS_BUDGET_CEILING: 'abc', OCTO_BUDGET_CEILING: 'NaN', OCTOPUS_MAX_COST_USD: '4e0' },
+        }).spend.projection.budget_ceiling,
+        4,
+    );
+    assert.equal(
+        collect(dir, home, {
+            sessionId: 's1',
+            env: { OCTOPUS_BUDGET_CEILING: ' 5', OCTO_BUDGET_CEILING: '0x10', OCTOPUS_MAX_COST_USD: 'Infinity' },
+        }).spend.projection.budget_ceiling,
+        3,
+    );
+
+    // Reject strict grammar violations across all invalid forms when no fallback exists
+    write(sessionFile, {
+        current_phase: 'tangle',
+        status: 'in_progress',
+        host_session_id: 's1',
+        completed_steps: 2,
+        remaining_steps: 3,
+    });
+    for (const bad of ['abc', ' 5', '5 ', '5\n', '0x10', 'Infinity', 'NaN', '1e15', '1e999', '0', '-5']) {
+        const res = collect(dir, home, {
+            sessionId: 's1',
+            env: { OCTOPUS_BUDGET_CEILING: bad, OCTO_BUDGET_CEILING: bad, OCTOPUS_MAX_COST_USD: bad },
+        });
+        assertValid(res);
+        assert.equal(res.spend.projection.budget_ceiling, null, `must reject ${JSON.stringify(bad)}`);
+        assert.equal(res.spend.projection.budget_warning, false, `must not warn on ${JSON.stringify(bad)}`);
+    }
+
+    // Astronomical spend or computed projection >= 1e15 suppresses projection instead of overflowing
+    write(metricsFile, { totals: { estimated_cost_usd: 1e15, agent_calls: 2 } });
+    assert.equal(collect(dir, home, { sessionId: 's1' }).spend.projection, undefined);
+
+    write(sessionFile, {
+        current_phase: 'tangle',
+        status: 'in_progress',
+        host_session_id: 's1',
+        completed_steps: 2,
+        remaining_steps: 100,
+    });
+    write(metricsFile, { totals: { estimated_cost_usd: 1e14, agent_calls: 2 } });
+    assert.equal(collect(dir, home, { sessionId: 's1' }).spend.projection, undefined);
+});
+
+test('usage ledger tracks hasNumericCost across accumulator, pending records, and checkpoints (null cost suppresses $0.00 projection, explicit 0 projects $0.00)', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    const sessionFile = path.join(dir, 'session.json');
+    const log = path.join(dir, 'usage-session.json.log');
+    const cpPath = path.join(dir, 'band-usage-checkpoint.json');
+
+    write(sessionFile, {
+        current_phase: 'tangle',
+        status: 'in_progress',
+        host_session_id: 's1',
+        completed_steps: 2,
+        remaining_steps: 3,
+    });
+
+    // 1. Ledger events with only cost_usd: null -> no $0.00 projection (cold scan + warm checkpoint hit)
+    write(log, [
+        ledgerEvent('null-1', 'completed', 'codex', null, 500, '2026-12-13T10:00:00Z'),
+        ledgerEvent('null-2', 'completed', 'gemini', null, 600, '2026-12-13T10:01:00Z'),
+        '',
+    ].join('\n'));
+    const coldNull = collect(dir, home, { sessionId: 's1' });
+    assertValid(coldNull);
+    assert.equal(coldNull.spend.source, 'usage-session.json.log');
+    assert.equal(coldNull.spend.total_calls, 2);
+    assert.equal(coldNull.spend.total_cost_usd, 0);
+    assert.equal(coldNull.spend.projection ?? null, null);
+    assert.ok(!formatSummary(coldNull).includes('Est. remaining:'));
+
+    const cpNull = JSON.parse(fs.readFileSync(cpPath, 'utf8'));
+    assert.equal(cpNull.totals.hasNumericCost, false);
+
+    // Warm checkpoint hit preserves hasNumericCost: false
+    const warmNull = collect(dir, home, { sessionId: 's1' });
+    assertValid(warmNull);
+    assert.equal(warmNull.spend.projection ?? null, null);
+
+    // Legacy checkpoint missing totals.hasNumericCost triggers full rescan and rewrites flag cleanly
+    delete cpNull.totals.hasNumericCost;
+    fs.writeFileSync(cpPath, JSON.stringify(cpNull));
+    const rescannedNull = collect(dir, home, { sessionId: 's1' });
+    assertValid(rescannedNull);
+    assert.equal(rescannedNull.spend.projection ?? null, null);
+    assert.equal(JSON.parse(fs.readFileSync(cpPath, 'utf8')).totals.hasNumericCost, false);
+
+    // 2. Reserved event with numeric cost_usd -> projected while pending; completed with cost_usd: null replaces it -> suppressed
+    fs.appendFileSync(log, ledgerEvent('pend-1', 'reserved', 'codex', 2.0, 200, '2026-12-13T10:02:00Z') + '\n');
+    const pendingNumeric = collect(dir, home, { sessionId: 's1' });
+    assertValid(pendingNumeric);
+    assert.equal(pendingNumeric.spend.projection?.projected_total, 5);
+    assert.equal(JSON.parse(fs.readFileSync(cpPath, 'utf8')).totals.hasNumericCost, false);
+
+    fs.appendFileSync(log, ledgerEvent('pend-1', 'completed', 'codex', null, 250, '2026-12-13T10:03:00Z') + '\n');
+    const resolvedNull = collect(dir, home, { sessionId: 's1' });
+    assertValid(resolvedNull);
+    assert.equal(resolvedNull.spend.projection ?? null, null);
+    assert.equal(JSON.parse(fs.readFileSync(cpPath, 'utf8')).totals.hasNumericCost, false);
+
+    // 3. Appending explicit numeric cost_usd: 0 flips hasNumericCost to true and projects $0.00 (cold + warm)
+    fs.appendFileSync(log, ledgerEvent('zero-1', 'completed', 'claude', 0, 100, '2026-12-13T10:04:00Z') + '\n');
+    const appendedZero = collect(dir, home, { sessionId: 's1' });
+    assertValid(appendedZero);
+    assert.deepEqual(appendedZero.spend.projection, {
+        completed_steps: 2,
+        remaining_steps: 3,
+        avg_cost_per_step: 0,
+        projected_remaining: 0,
+        projected_total: 0,
+        budget_ceiling: null,
+        budget_warning: false,
+        budget_overage: 0,
+    });
+    assert.ok(formatSummary(appendedZero).includes('Est. remaining: $0.00'));
+    assert.equal(JSON.parse(fs.readFileSync(cpPath, 'utf8')).totals.hasNumericCost, true);
+
+    // Warm checkpoint hit preserves hasNumericCost: true and $0.00 projection
+    const warmZero = collect(dir, home, { sessionId: 's1' });
+    assertValid(warmZero);
+    assert.deepEqual(warmZero.spend.projection, appendedZero.spend.projection);
+
+    // 4. Fresh log with only a pending reserved cost_usd: 0 also projects $0.00
+    const zeroPendingDir = tmp(t);
+    write(path.join(zeroPendingDir, 'session.json'), {
+        current_phase: 'tangle',
+        status: 'in_progress',
+        host_session_id: 's1',
+        completed_steps: 2,
+        remaining_steps: 3,
+    });
+    write(path.join(zeroPendingDir, 'usage-session.json.log'), ledgerEvent('z-res', 'reserved', 'codex', 0, 50, '2026-12-13T10:05:00Z') + '\n');
+    const pendingZero = collect(zeroPendingDir, home, { sessionId: 's1' });
+    assertValid(pendingZero);
+    assert.equal(pendingZero.spend.projection?.projected_total, 0);
+});
+
+test('computeCostProjection uses passed validated session snapshot without re-reading disk and validates disk reads when omitted', t => {
+    const dir = tmp(t);
+    const sessionFile = path.join(dir, 'session.json');
+
+    // Write a DIFFERENT, expired, foreign session.json on disk
+    write(sessionFile, {
+        current_phase: 'tangle',
+        status: 'in_progress',
+        host_session_id: 'foreign-session',
+        completed_steps: 9,
+        remaining_steps: 1,
+        budget_ceiling: 1,
+    });
+    const expiredTime = new Date(NOW - 86401 * 1000);
+    fs.utimesSync(sessionFile, expiredTime, expiredTime);
+
+    // 1. Passing an already-validated session snapshot uses it directly without reading disk
+    const snapshot = {
+        current_phase: 'tangle',
+        status: 'in_progress',
+        host_session_id: 's1',
+        completed_steps: 2,
+        remaining_steps: 3,
+        budget_ceiling: 5,
+    };
+    const fromSnapshot = computeCostProjection([dir], 2.4, null, {}, {
+        workflowActive: true,
+        session: snapshot,
+    });
+    assert.deepEqual(fromSnapshot, {
+        completed_steps: 2,
+        remaining_steps: 3,
+        avg_cost_per_step: 1.2,
+        projected_remaining: 3.6,
+        projected_total: 6,
+        budget_ceiling: 5,
+        budget_warning: true,
+        budget_overage: 1,
+    });
+
+    // 2. Works with passed snapshot even when no session.json exists on disk at all
+    const emptyDir = tmp(t);
+    const fromSnapshotNoDisk = computeCostProjection([emptyDir], 2.4, null, {}, {
+        workflowActive: true,
+        session: snapshot,
+    });
+    assert.deepEqual(fromSnapshotNoDisk, fromSnapshot);
+
+    // 3. Explicit workflowActive: false still suppresses projection even if session snapshot is provided
+    assert.equal(computeCostProjection([emptyDir], 2.4, null, {}, {
+        workflowActive: false,
+        session: snapshot,
+    }), null);
+
+    // 4. Without options.session, disk session.json MUST pass readWorkflow validation (rejects expired/foreign even if workflowActive: true)
+    assert.equal(computeCostProjection([dir], 2.4, null, {}, {
+        workflowActive: true,
+        sessionId: 's1',
+        now: NOW,
+    }), null);
+
+    // 5. Once session.json on disk is fresh and matches caller sessionId, omitting options.session validates once and succeeds
+    write(sessionFile, snapshot);
+    fs.utimesSync(sessionFile, new Date(NOW), new Date(NOW));
+    const fromValidatedDisk = computeCostProjection([dir], 2.4, null, {}, {
+        sessionId: 's1',
+        now: NOW,
+    });
+    assert.deepEqual(fromValidatedDisk, fromSnapshot);
 });
 
 test('consensus_basis preserves sequential-chain vs parallel-independent in JSON, schema, and status band formatting', t => {

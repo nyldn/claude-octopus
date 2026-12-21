@@ -150,11 +150,58 @@ show_config_summary() {
     echo ""
 }
 
+# Skip only the leading options accepted by the late parser. Status and
+# invalid actions should both leave the workspace alone.
+knowledge_mode_is_read_only() {
+    while :; do
+        case "${1:-status}" in
+            -n|--dry-run|--debug|-v|--verbose|-Q|--quick|-P|--premium|--cost-first|--quality-first|--openrouter-nitro|--openrouter-floor|--intensity=*|--breadth=*|--research-run=*|--resume-research=*)
+                shift ;;
+            --tier|--provider|--intensity|--breadth|--research-run|--resume-research)
+                [[ -n "${2:-}" ]] || return 0
+                shift 2 ;;
+            on|enable|off|disable|auto|toggle) return 1 ;;
+            *) return 0 ;;
+        esac
+    done
+}
+
 toggle_knowledge_work_mode() {
     local action="${1:-status}"
 
     KNOWLEDGE_WORK_MODE="auto"
-    if [[ -f "$USER_CONFIG_FILE" ]]; then
+    # File tests also return false when a parent directory denies traversal.
+    if [[ "$action" == status && ! -e "$USER_CONFIG_FILE" && ! -L "$USER_CONFIG_FILE" ]]; then
+        local ancestor="$USER_CONFIG_FILE"
+        while [[ ! -e "$ancestor" && ! -L "$ancestor" ]]; do
+            case "$ancestor" in
+                */*) ancestor="${ancestor%/*}"; ancestor="${ancestor:-/}" ;;
+                *) ancestor=.; break ;;
+            esac
+        done
+        if [[ ( -e "$ancestor" || -L "$ancestor" ) && ( ! -d "$ancestor" || ! -x "$ancestor" ) ]]; then
+            printf '%s\n' 'Could not read the knowledge work mode configuration.' >&2
+            return 1
+        fi
+    fi
+    if [[ "$action" == status && ( -e "$USER_CONFIG_FILE" || -L "$USER_CONFIG_FILE" ) ]]; then
+        local mode_line config_source="$USER_CONFIG_FILE" rc=0
+        if [[ ! -f "$USER_CONFIG_FILE" || ! -r "$USER_CONFIG_FILE" ]]; then
+            printf '%s\n' 'Could not read the knowledge work mode configuration.' >&2
+            return 1
+        fi
+        case "$config_source" in
+            -*) config_source="./$config_source" ;;
+        esac
+        mode_line=$(grep '^knowledge_work_mode:' "$config_source" 2>/dev/null) || rc=$?
+        if (( rc > 1 )); then
+            printf '%s\n' 'Could not read the knowledge work mode configuration.' >&2
+            return 1
+        fi
+        if (( rc == 0 )); then
+            KNOWLEDGE_WORK_MODE=$(printf '%s\n' "$mode_line" | sed 's/.*: *//' | tr -d '"')
+        fi
+    elif [[ -f "$USER_CONFIG_FILE" ]]; then
         KNOWLEDGE_WORK_MODE=$(grep "^knowledge_work_mode:" "$USER_CONFIG_FILE" 2>/dev/null | sed 's/.*: *//' | tr -d '"' || echo "auto")
     fi
 
