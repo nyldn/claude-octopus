@@ -68,26 +68,33 @@ research_dispatch_command() {
 research_dispatch_publication() (
     local handler="$1" run_id="$2"
     shift 2
-    local run_dir lock token owner_pid
+    local run_dir
     run_dir=$(research_run_dir "$run_id") || return $?
     if [[ ! -r "$run_dir/manifest.json" ]]; then
         printf 'Research run not found: %s\n' "$run_id" >&2
         return 1
     fi
-    lock="$run_dir/.publication.lock"
-    # Bash 3.2 has no BASHPID. An exec in the command substitution lets sh
-    # report the PID of this enclosing subshell, which holds the lock.
-    owner_pid="${BASHPID:-$(exec /bin/sh -c 'printf "%s\n" "$PPID"')}"
-    if [[ ! "$owner_pid" =~ ^[1-9][0-9]*$ ]] ||
-        ! token=$(research_lock_acquire "$lock" "$owner_pid"); then
+    # The run directory is stable across publication attempts. The lock
+    # belongs to this open descriptor and remains held by publishing children
+    # even if this shell exits before them.
+    if ! { exec 9< "$run_dir"; } 2>/dev/null || ! research_hold_publication_lock; then
         printf 'Could not lock research run %s; publication already in progress or lock unavailable.\n' "$run_id" >&2
         return 1
     fi
-    # Capture the lock arguments before the subshell's EXIT trap runs.
-    # shellcheck disable=SC2064
-    trap "research_lock_release $(printf '%q' "$lock") $(printf '%q' "$token")" EXIT
     "$handler" "$run_id" "$@"
 )
+
+research_hold_publication_lock() {
+    if command -v flock >/dev/null 2>&1; then
+        flock -n 9
+    elif command -v perl >/dev/null 2>&1; then
+        # macOS provides Perl's flock but does not ship the flock utility.
+        perl -MFcntl=:flock -e 'open(my $lock, "<&=9") or exit 1; flock($lock, LOCK_EX | LOCK_NB) or exit 1'
+    else
+        printf 'Research publication requires flock or Perl.\n' >&2
+        return 1
+    fi
+}
 
 research_sha256() {
     local file="$1"
@@ -164,8 +171,8 @@ research_run_dir() {
 }
 
 research_lock_acquire() {
-    local lock="$1" owner_pid="${2:-}" tries=0
-    local token="${owner_pid:-$$}.$RANDOM.$RANDOM"
+    local lock="$1" tries=0
+    local token="$$.$RANDOM.$RANDOM"
     # Some mkdir implementations report success after losing a concurrent
     # creation race. Claim the owner exclusively as well: no contender may
     # replace an existing owner's token and enter its critical section (#1166).
@@ -177,18 +184,11 @@ research_lock_acquire() {
         # deleting the live path after a check would race with a new owner.
         if [[ -d "$lock" ]] \
            && [[ -n "$(find "$lock" -prune -mmin +5 -print 2>/dev/null)" ]]; then
-            local stale_lock="${lock}.stale.${token}.${tries}" recorded_owner="" recorded_pid
-            [[ -r "$lock/owner" ]] && IFS= read -r recorded_owner < "$lock/owner"
-            recorded_pid="${recorded_owner%%.*}"
-            # Publication can outlast the age threshold while fetching sources.
-            # Reclaim its aged lock only after the recorded owner has exited.
-            if [[ -z "$owner_pid" || ! "$recorded_pid" =~ ^[1-9][0-9]*$ ]] ||
-                ! kill -0 "$recorded_pid" 2>/dev/null; then
-                if mv "$lock" "$stale_lock" 2>/dev/null; then
-                    rm -f "$stale_lock/owner" "$stale_lock/pid" 2>/dev/null || true
-                    rmdir "$stale_lock" 2>/dev/null || true
-                    continue
-                fi
+            local stale_lock="${lock}.stale.${token}.${tries}"
+            if mv "$lock" "$stale_lock" 2>/dev/null; then
+                rm -f "$stale_lock/owner" "$stale_lock/pid" 2>/dev/null || true
+                rmdir "$stale_lock" 2>/dev/null || true
+                continue
             fi
         fi
         [[ "$tries" -ge 100 ]] && return 1

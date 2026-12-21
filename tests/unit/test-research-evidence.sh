@@ -607,10 +607,10 @@ for saved_draft_case in same-file literal-dash destination-directory read-error 
     ); then test_pass; else test_fail "research-verify did not preserve the saved draft"; fi
 done
 
-for publication_lock_age in fresh aged; do
-    test_case "research-resume cannot publish concurrently with verification ($publication_lock_age lock)"
+for publication_lock_backend in default perl; do
+    test_case "research-resume cannot publish concurrently with verification ($publication_lock_backend lock)"
     if (
-        fixture="$tmp_root/publication-overlap-$publication_lock_age"
+        fixture="$tmp_root/publication-overlap-$publication_lock_backend"
         WORKSPACE_DIR="$fixture/workspace"
         RESULTS_DIR="$fixture/results"
         mkdir -p "$RESULTS_DIR" || exit 1
@@ -620,11 +620,15 @@ for publication_lock_age in fresh aged; do
         saved="$RESEARCH_RUN_DIR/synthesis-draft.md"
         final="$RESULTS_DIR/probe-synthesis-publication-overlap.md"
         printf '%s\n' '# Original draft' > "$saved" || exit 1
+        if [[ "$publication_lock_backend" == perl ]]; then
+            command -v perl >/dev/null || exit 1
+            command() {
+                if [[ "${1:-}" == -v && "${2:-}" == flock ]]; then return 1; fi
+                builtin command "$@"
+            }
+        fi
         mv() {
             if [[ "${*: -1}" == "$RESULTS_DIR/" ]]; then
-                if [[ "$publication_lock_age" == aged ]]; then
-                    touch -t 200001010000 "$RESEARCH_RUN_DIR/.publication.lock" || return 1
-                fi
                 (
                     unset -f mv
                     research_dispatch_command research-resume publication-overlap
@@ -642,7 +646,52 @@ for publication_lock_age in fresh aged; do
 
 done
 
-test_case "research-verify recovers an aged publication lock after the owner exits"
+test_case "research publication remains locked while a publishing child outlives its wrapper"
+if (
+    fixture="$tmp_root/publication-child"
+    WORKSPACE_DIR="$fixture/workspace"
+    RESULTS_DIR="$fixture/results"
+    mkdir -p "$RESULTS_DIR" || exit 1
+    OCTOPUS_RESEARCH_RUN_ID=publication-child
+    OCTOPUS_RESEARCH_RESUME=false
+    research_run_begin 1700000006 'Verify a publication fixture' quick || exit 1
+    hold_publication() {
+        local wrapper
+        wrapper="${BASHPID:-$(exec /bin/sh -c 'printf "%s\n" "$PPID"')}"
+        (
+            for ((attempt=0; attempt<250; attempt++)); do
+                [[ ! -f "$fixture/release" ]] || exit 0
+                sleep 0.02
+            done
+        ) &
+        printf '%s\n' "$wrapper" > "$fixture/ready"
+        wait "$!"
+    }
+    (research_dispatch_publication hold_publication publication-child) &
+    launcher=$!
+    for ((attempt=0; attempt<100; attempt++)); do
+        [[ ! -s "$fixture/ready" ]] || break
+        sleep 0.02
+    done
+    read -r wrapper < "$fixture/ready" || exit 1
+    [[ "$wrapper" =~ ^[1-9][0-9]*$ && "$wrapper" != "$$" ]] || exit 1
+    if [[ -d "$RESEARCH_RUN_DIR/.publication.lock" ]]; then
+        touch -t 200001010000 "$RESEARCH_RUN_DIR/.publication.lock" || exit 1
+    fi
+    kill -KILL "$wrapper" || exit 1
+    wait "$launcher" 2>/dev/null || true
+    status=0
+    research_dispatch_publication true publication-child 2> "$fixture/overlap.log" || status=$?
+    touch "$fixture/release" || exit 1
+    [[ "$status" != 0 ]] && grep -Fq 'publication already in progress' "$fixture/overlap.log" || exit 1
+    for ((attempt=0; attempt<100; attempt++)); do
+        if research_dispatch_publication true publication-child 2>/dev/null; then exit 0; fi
+        sleep 0.02
+    done
+    exit 1
+); then test_pass; else test_fail "publication lock did not follow the surviving child"; fi
+
+test_case "research-verify ignores stale PID metadata from an earlier publication"
 if (
     fixture="$tmp_root/publication-abandoned"
     WORKSPACE_DIR="$fixture/workspace"
@@ -655,15 +704,14 @@ if (
     printf '%s\n' '# Draft for verification' > "$draft" || exit 1
     lock="$RESEARCH_RUN_DIR/.publication.lock"
     mkdir "$lock" || exit 1
-    (exit 0) &
-    dead_owner=$!
-    wait "$dead_owner" || exit 1
-    printf '%s.1.1\n' "$dead_owner" > "$lock/owner" || exit 1
+    # A live but unrelated PID is indistinguishable from a recycled PID to
+    # a contender that only checks whether the recorded number exists.
+    printf '%s.1.1\n' "$$" > "$lock/owner" || exit 1
     touch -t 200001010000 "$lock" || exit 1
     output=$(research_dispatch_command research-verify publication-abandoned "$draft") || exit 1
     [[ "$output" == "$RESULTS_DIR/probe-synthesis-publication-abandoned.md" ]] &&
-        cmp -s "$draft" "$output" && [[ ! -e "$lock" ]]
-); then test_pass; else test_fail "abandoned research publication lock did not recover"; fi
+        cmp -s "$draft" "$output"
+); then test_pass; else test_fail "unrelated PID prevented research publication"; fi
 
 for research_command in research-resume research-verify; do
     for publication_case in directory missing-parent manifest-failure success no-python linked-directory changed-draft; do
