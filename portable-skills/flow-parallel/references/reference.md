@@ -141,13 +141,14 @@ import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 import sys
 import tempfile
 
 wbs_path = Path('.octo/parallel/wbs.json').resolve(strict=True)
 with wbs_path.open(encoding='utf-8') as f:
     wbs = json.load(f)
-    wbs_mode = stat.S_IMODE(os.fstat(f.fileno()).st_mode)
+    original = os.fstat(f.fileno())
 
 packages = wbs['work_packages']
 ids = {wp['id'] for wp in packages}
@@ -211,20 +212,32 @@ for wp_id in ids:
 for wp in packages:
     wp['wave'] = waves[wp['id']]
 
-staged = None
 try:
-    with tempfile.NamedTemporaryFile(
-        mode='w', encoding='utf-8', dir=wbs_path.parent, prefix='.wbs.', delete=False,
-    ) as f:
-        staged = Path(f.name)
-        json.dump(wbs, f, indent=2)
-        os.fchmod(f.fileno(), wbs_mode)
-    os.replace(staged, wbs_path)
-except OSError as exc:
+    with tempfile.TemporaryDirectory(dir=wbs_path.parent, prefix='.wbs.') as staging:
+        staged = Path(staging) / wbs_path.name
+        # Preserve access ACLs with the host's cp. Keep the staged plan
+        # private until the copy and the new contents have both succeeded.
+        subprocess.run(['cp', '-p', wbs_path, staged], check=True)
+        with staged.open('w', encoding='utf-8') as f:
+            json.dump(wbs, f, indent=2)
+        if hasattr(os, 'listxattr'):
+            # Linux cp -p preserves ACLs but may omit other extended attributes.
+            source_attrs = set(os.listxattr(wbs_path))
+            staged_attrs = set(os.listxattr(staged))
+            for name in staged_attrs - source_attrs:
+                os.removexattr(staged, name)
+            for name in source_attrs:
+                value = os.getxattr(wbs_path, name)
+                if name not in staged_attrs or os.getxattr(staged, name) != value:
+                    os.setxattr(staged, name, value)
+        copied = staged.stat()
+        if (copied.st_uid, copied.st_gid, stat.S_IMODE(copied.st_mode)) != (
+            original.st_uid, original.st_gid, stat.S_IMODE(original.st_mode),
+        ):
+            raise OSError('could not preserve ownership and mode')
+        os.replace(staged, wbs_path)
+except (OSError, subprocess.CalledProcessError) as exc:
     sys.exit(f"DEPENDENCY VALIDATION: FAILED - could not save wave assignments: {exc}")
-finally:
-    if staged is not None:
-        staged.unlink(missing_ok=True)
 
 max_wave = max(waves.values())
 print(f"DEPENDENCY VALIDATION: PASSED")

@@ -161,7 +161,7 @@ for skill in "${SKILL_FILES[@]}" "$PROJECT_ROOT/portable-skills/flow-parallel/SK
     "$PROJECT_ROOT/adapters/factory/skills/flow-parallel/SKILL.md"; do
     gate="$TEST_TMP_DIR/wbs-waves.sh"
     awk '/^python3 .*DEPEOF/{grab=1} grab{print} grab && /^DEPEOF$/{exit}' $(skill_bundle_files "$skill") > "$gate"
-    fixture="$TEST_TMP_DIR/wbs-waves"
+    fixture=$(mktemp -d "$TEST_TMP_DIR/wbs-waves.XXXXXX")
     mkdir -p "$fixture/.octo/parallel"
     wbs="$fixture/.octo/parallel/wbs.json"
     jq -n '{
@@ -204,13 +204,25 @@ PY_PARTIAL_WRITE
     fi
 
     test_case "${skill#"$PROJECT_ROOT"/} publishes dependency waves on retry"
-    cp "$fixture/original.json" "$wbs"
     if (cd "$fixture" && bash "$gate") > "$fixture/stdout" 2> "$fixture/stderr" &&
         jq -e '[.work_packages[].wave] == [1, 2] and .task == "Keep the existing task description"' "$wbs" >/dev/null &&
         [[ -n "$(find "$wbs" -perm 640 -print)" ]]; then
         test_pass
     else
         test_fail "wave assignment did not publish both dependency waves"
+    fi
+
+    if command -v setfacl >/dev/null && command -v getfacl >/dev/null &&
+        setfacl -m d:u:65534:r-- "$(dirname "$wbs")" 2>/dev/null; then
+        test_case "${skill#"$PROJECT_ROOT"/} retains the existing WBS access ACL"
+        getfacl -cp "$wbs" > "$fixture/acl.before"
+        if (cd "$fixture" && bash "$gate") > "$fixture/stdout" 2> "$fixture/stderr" &&
+            getfacl -cp "$wbs" > "$fixture/acl.after" &&
+            cmp -s "$fixture/acl.before" "$fixture/acl.after"; then
+            test_pass
+        else
+            test_fail "wave assignment changed the WBS access ACL"
+        fi
     fi
 done
 
