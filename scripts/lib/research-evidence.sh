@@ -435,8 +435,14 @@ research_synthesize_probe() {
             if research_synthesis_already_complete "$task_group"; then return 0; fi
             case "$(research_manifest_value "$RESEARCH_RUN_DIR/manifest.json" stage)" in
                 initialized|providers_complete)
-                    # Standalone recovery previously made no evidence fetches.
-                    OCTOPUS_RESEARCH_FETCH=false research_collect_sources "$task_group" || return 1
+                    # Collection publishes the ledger before advancing the manifest.
+                    # Preserve any fetched evidence even if catalog publication stopped.
+                    if [[ -f "$RESEARCH_RUN_DIR/sources.jsonl" ]]; then
+                        research_publish_source_catalog "$RESEARCH_RUN_DIR" || return 1
+                    else
+                        # Standalone recovery does not fetch new evidence.
+                        OCTOPUS_RESEARCH_FETCH=false research_collect_sources "$task_group" || return 1
+                    fi
                     ;;
             esac
             ;;
@@ -1009,7 +1015,7 @@ research_number_in_snapshot() {
 research_collect_sources() {
     local task_group="$1" run_dir="${RESEARCH_RUN_DIR:?}"
     local sources="$run_dir/sources.jsonl" tmp="$run_dir/.sources.$$"
-    local catalog="$run_dir/source-catalog.md" seen="$run_dir/.source-urls.$$"
+    local seen="$run_dir/.source-urls.$$"
     : > "$tmp"; : > "$seen"
     local fetch_max
     case "${RESEARCH_INTENSITY:-standard}" in quick) fetch_max=0 ;; deep) fetch_max=20 ;; *) fetch_max=8 ;; esac
@@ -1054,26 +1060,43 @@ research_collect_sources() {
                 "$(research_json_string "$sha")" "$(research_json_string "$independence")" >> "$tmp"
         done < <(research_extract_urls "$result")
     done
-    mv -f "$tmp" "$sources"; rm -f "$seen"
+    rm -f "$seen"
+    if [[ -d "$sources" ]] || ! mv -f "$tmp" "$sources"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    research_publish_source_catalog "$run_dir"
+}
+
+research_publish_source_catalog() (
+    local run_dir="$1" sources="$1/sources.jsonl" catalog="$1/source-catalog.md"
+    local staged source_ids sid surl spub sind sstatus index=0 fetched=0
+    [[ -f "$sources" && -r "$sources" && ! -d "$catalog" ]] || return 1
+    source_ids=$(sed -n 's/.*"source_id":"\([^"]*\)".*/\1/p' "$sources") || return 1
+    staged=$(mktemp "$run_dir/.source-catalog.XXXXXXXX") || return 1
+    # Bash 3.2 can drop function locals before running the EXIT trap.
+    # shellcheck disable=SC2064
+    trap "rm -f -- $(printf '%q' "$staged")" EXIT
     {
-        echo "# Research Source Catalog"
-        echo
-        if [[ "$index" -eq 0 ]]; then
+        printf '%s\n\n' '# Research Source Catalog' || return 1
+        if [[ -z "$source_ids" ]]; then
             echo "No external source URLs were found. Treat provider conclusions as analysis, not independent evidence."
         else
-            local sid surl spub sind sstatus
             while IFS= read -r sid; do
-                surl=$(research_source_field "$sources" "$sid" canonical_url)
-                spub=$(research_source_field "$sources" "$sid" publisher)
-                sind=$(research_source_field "$sources" "$sid" independence_key)
-                sstatus=$(research_source_field "$sources" "$sid" fetch_status)
+                surl=$(research_source_field "$sources" "$sid" canonical_url) || return 1
+                spub=$(research_source_field "$sources" "$sid" publisher) || return 1
+                sind=$(research_source_field "$sources" "$sid" independence_key) || return 1
+                sstatus=$(research_source_field "$sources" "$sid" fetch_status) || return 1
                 printf -- '- [source:%s] %s (publisher: %s; independence: %s; snapshot: %s)\n' \
-                    "$sid" "$surl" "${spub:-unknown}" "$sind" "$sstatus"
-            done < <(sed -n 's/.*"source_id":"\([^"]*\)".*/\1/p' "$sources")
+                    "$sid" "$surl" "${spub:-unknown}" "$sind" "$sstatus" || return 1
+                index=$((index + 1))
+                if [[ "$sstatus" == fetched ]]; then fetched=$((fetched + 1)); fi
+            done <<< "$source_ids"
         fi
-    } > "$catalog"
+    } > "$staged" || return 1
+    mv -f "$staged" "$catalog" || return 1
     research_run_update "evidence_ready" "running" "sources=$index fetched=$fetched"
-}
+)
 
 research_source_catalog() {
     [[ -r "${RESEARCH_RUN_DIR:-}/source-catalog.md" ]] && cat "$RESEARCH_RUN_DIR/source-catalog.md"
