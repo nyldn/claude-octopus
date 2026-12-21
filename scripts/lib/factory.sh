@@ -370,6 +370,10 @@ After all scenarios, output:
     fi
     local eval_result="" evaluator
     local -a factory_agents
+    # Standalone holdout callers can source factory.sh without the orchestrator.
+    if ! declare -F _factory_routes >/dev/null; then
+        source "$(dirname "${BASH_SOURCE[0]}")/factory-spec.sh" || return 1
+    fi
     _factory_routes holdout qa-reviewer agy codex claude || return 1
     for evaluator in "${factory_agents[@]}"; do
         eval_result=$(_factory_dispatch "$evaluator" "$holdout_prompt" "${TIMEOUT:-300}" qa-reviewer) || {
