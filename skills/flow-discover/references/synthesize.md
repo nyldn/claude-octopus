@@ -69,8 +69,12 @@ if [[ "$publication_source" != "${SYNTHESIS_FILE:?}" ]]; then
     staged_dir=$(mktemp -d "$destination/.discovery-handoff.XXXXXXXX") || exit 1
     staged_file="$staged_dir/${SYNTHESIS_FILE##*/}"
     trap 'rm -f -- "$staged_file"; rmdir -- "$staged_dir"' EXIT
-    (umask 077; cat < "$publication_source" > "$staged_file") &&
-      mv -f -- "$staged_file" "$destination/"
+    (umask 077; cat < "$publication_source" > "$staged_file") || exit 1
+    if [[ ! -s "$staged_file" ]]; then
+      echo "VALIDATION FAILED: Staged research synthesis is empty" >&2
+      exit 1
+    fi
+    mv -f -- "$staged_file" "$destination/"
   ) || exit 1
 fi
 ```

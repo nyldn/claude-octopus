@@ -423,6 +423,22 @@ printf '%s\n' 'Unverified draft' > "${SYNTHESIS_DRAFT:-$SYNTHESIS_FILE}"
             assert result.returncode == 0, (tree, result)
             assert f'CONTINUED:{handoff}' in result.stdout, (tree, result)
             assert handoff.read_bytes() == output.read_bytes() == b'Exact verified output\n', tree
+
+
+    handoff.write_text('Previous verified result\n')
+    # Model the verified path becoming empty after the recipe checks it.
+    commands = assignments + '''
+printf '%s\n' 'Unverified draft' > "$SYNTHESIS_DRAFT"
+cat() { : > "$publication_source"; command cat; }
+''' + verify + '\nprintf "CONTINUED:%s\n" "$SYNTHESIS_FILE"'
+    result = subprocess.run(['bash', '-eu', '-c', commands],
+                            env=dict(env, VERIFY_FAIL='false', OCTOPUS_RESEARCH_EVIDENCE='true'),
+                            capture_output=True, text=True)
+    assert result.returncode != 0 and 'CONTINUED:' not in result.stdout, (tree, result)
+    assert handoff.read_text() == 'Previous verified result\n', tree
+    assert 'Staged research synthesis is empty' in result.stderr, (tree, result)
+    assert not list(handoff.parent.glob('.discovery-handoff.*')), tree
+
 PY_DISCOVER_DRAFT
 then
     test_pass
