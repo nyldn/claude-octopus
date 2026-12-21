@@ -155,6 +155,194 @@ for skill in "${SKILL_FILES[@]}"; do
     done
 done
 
+# Run the shipped wave assignment with a serializer that writes part of the
+# plan before the output fails, independently of platform file-limit signals.
+for skill in "${SKILL_FILES[@]}" "$PROJECT_ROOT/portable-skills/flow-parallel/SKILL.md" \
+    "$PROJECT_ROOT/adapters/factory/skills/flow-parallel/SKILL.md"; do
+    gate="$TEST_TMP_DIR/wbs-waves.sh"
+    awk '/^python3 .*DEPEOF/{grab=1} grab{print} grab && /^DEPEOF$/{exit}' $(skill_bundle_files "$skill") > "$gate"
+    fixture=$(mktemp -d "$TEST_TMP_DIR/wbs-waves.XXXXXX")
+    mkdir -p "$fixture/.octo/parallel"
+    wbs="$fixture/.octo/parallel/wbs.json"
+    jq -n '{
+        task: "Keep the existing task description",
+        work_packages: [{id: "WP-1"}, {id: "WP-2", dependencies: ["WP-1"]}]
+    }' > "$fixture/original.json"
+    cp "$fixture/original.json" "$wbs"
+    chmod 640 "$wbs"
+
+    test_case "${skill#"$PROJECT_ROOT"/} preserves the WBS when wave assignment cannot write"
+    if (
+        cd "$fixture" || exit 1
+        python3() {
+            {
+                cat <<'PY_PARTIAL_WRITE'
+import errno
+import json
+
+def partial_write(document, output, **options):
+    output.write("{")
+    raise OSError(errno.ENOSPC, "injected partial write")
+
+json.dump = partial_write
+PY_PARTIAL_WRITE
+                cat
+            } | command python3 "$@"
+        }
+        # shellcheck source=/dev/null
+        source "$gate"
+    ) > "$fixture/stdout" 2> "$fixture/stderr"; then
+        test_fail "wave assignment returned success after a failed write"
+    elif ! cmp -s "$fixture/original.json" "$wbs"; then
+        test_fail "wave assignment damaged the previous WBS"
+    elif ! grep -Eq 'could not save wave assignments: .*injected partial write' "$fixture/stderr"; then
+        test_fail "wave assignment did not report the write failure: $(cat "$fixture/stderr")"
+    elif [[ -n "$(find "$fixture/.octo/parallel" -name '.wbs.*' -print)" ]]; then
+        test_fail "wave assignment left an incomplete staged file"
+    else
+        test_pass
+    fi
+
+    test_case "${skill#"$PROJECT_ROOT"/} publishes dependency waves on retry"
+    if (cd "$fixture" && bash "$gate") > "$fixture/stdout" 2> "$fixture/stderr" &&
+        jq -e '[.work_packages[].wave] == [1, 2] and .task == "Keep the existing task description"' "$wbs" >/dev/null &&
+        [[ -n "$(find "$wbs" -perm 640 -print)" ]]; then
+        test_pass
+    else
+        test_fail "wave assignment did not publish both dependency waves"
+    fi
+
+    test_case "${skill#"$PROJECT_ROOT"/} preserves both names of a linked WBS"
+    cp "$fixture/original.json" "$wbs"
+    alias_path="$fixture/linked-wbs.json"
+    ln "$wbs" "$alias_path"
+    if (cd "$fixture" && bash "$gate") > "$fixture/stdout" 2> "$fixture/stderr"; then
+        test_fail "wave assignment accepted a shared WBS inode"
+    elif [[ "$wbs" -ef "$alias_path" ]] &&
+        cmp -s "$fixture/original.json" "$wbs" &&
+        grep -Fq 'saved WBS must have a single hard link' "$fixture/stderr"; then
+        test_pass
+    else
+        test_fail "wave assignment did not preserve the linked WBS and explain the refusal"
+    fi
+    rm -f -- "$alias_path"
+
+    jq '.task = "A newer task description"' "$fixture/original.json" > "$fixture/newer.json"
+    for change in mode contents replacement; do
+        cp "$fixture/original.json" "$wbs"
+        chmod 640 "$wbs"
+        cp "$fixture/newer.json" "$fixture/replacement.json"
+        expected_plan="$fixture/newer.json"
+        expected_mode=640
+        if [[ "$change" == mode ]]; then
+            expected_plan="$fixture/original.json"
+            expected_mode=600
+        elif [[ "$change" == replacement ]]; then
+            chmod 640 "$fixture/replacement.json"
+        fi
+        test_case "${skill#"$PROJECT_ROOT"/} keeps a concurrent WBS change ($change)"
+        if (
+            cd "$fixture" || exit 1
+            export WBS_TEST_CHANGE="$change"
+            python3() {
+                {
+                    cat <<'PY_CHANGE_PLAN'
+import json
+import os
+from pathlib import Path
+
+dump = json.dump
+def change_plan(document, output, **options):
+    dump(document, output, **options)
+    plan = Path('.octo/parallel/wbs.json')
+    change = os.environ['WBS_TEST_CHANGE']
+    if change == 'mode':
+        plan.chmod(0o600)
+    elif change == 'contents':
+        plan.write_bytes(Path('newer.json').read_bytes())
+    else:
+        Path('replacement.json').replace(plan)
+
+json.dump = change_plan
+PY_CHANGE_PLAN
+                    cat
+                } | command python3 "$@"
+            }
+            # shellcheck source=/dev/null
+            source "$gate"
+        ) > "$fixture/stdout" 2> "$fixture/stderr"; then
+            test_fail "wave assignment returned success after a concurrent $change change"
+        elif grep -Fq 'saved WBS changed during wave assignment' "$fixture/stderr" &&
+            cmp -s "$expected_plan" "$wbs" &&
+            [[ -n "$(find "$wbs" -perm "$expected_mode" -print)" ]] &&
+            [[ -z "$(find "$fixture/.octo/parallel" -name '.wbs.*' -print)" ]]; then
+            test_pass
+        else
+            test_fail "wave assignment did not retain the newer WBS and clean up staging"
+        fi
+    done
+
+    for failure in no-xattrs denied-xattrs cleanup; do
+        cp "$fixture/original.json" "$wbs"
+        test_case "${skill#"$PROJECT_ROOT"/} reports the WBS save accurately ($failure)"
+        if (
+            cd "$fixture" || exit 1
+            export WBS_TEST_FAILURE="$failure"
+            python3() {
+                {
+                    cat <<'PY_SAVE_FAILURE'
+import errno
+import os
+import tempfile
+
+failure = os.environ['WBS_TEST_FAILURE']
+if failure == 'cleanup':
+    cleanup = tempfile.TemporaryDirectory.cleanup
+    def fail_cleanup(directory):
+        cleanup(directory)
+        raise OSError('injected cleanup failure')
+    tempfile.TemporaryDirectory.cleanup = fail_cleanup
+else:
+    def list_attributes(path):
+        code = errno.ENOTSUP if failure == 'no-xattrs' else errno.EACCES
+        raise OSError(code, 'injected xattr listing failure')
+    os.listxattr = list_attributes
+PY_SAVE_FAILURE
+                    cat
+                } | command python3 "$@"
+            }
+            # shellcheck source=/dev/null
+            source "$gate"
+        ) > "$fixture/stdout" 2> "$fixture/stderr"; then
+            if [[ "$failure" != denied-xattrs ]] &&
+                jq -e '[.work_packages[].wave] == [1, 2]' "$wbs" >/dev/null &&
+                { [[ "$failure" != cleanup ]] || grep -Fq 'saved wave assignments but could not clean up' "$fixture/stderr"; }; then
+                test_pass
+            else
+                test_fail "wave assignment reported success without the expected saved plan and diagnostics"
+            fi
+        elif [[ "$failure" == denied-xattrs ]] && cmp -s "$fixture/original.json" "$wbs" &&
+            grep -Eq 'could not save wave assignments: .*injected xattr listing failure' "$fixture/stderr"; then
+            test_pass
+        else
+            test_fail "unexpected wave assignment failure: $(cat "$fixture/stderr")"
+        fi
+    done
+
+    if command -v setfacl >/dev/null && command -v getfacl >/dev/null &&
+        setfacl -m d:u:65534:r-- "$(dirname "$wbs")" 2>/dev/null; then
+        test_case "${skill#"$PROJECT_ROOT"/} retains the existing WBS access ACL"
+        getfacl -cp "$wbs" > "$fixture/acl.before"
+        if (cd "$fixture" && bash "$gate") > "$fixture/stdout" 2> "$fixture/stderr" &&
+            getfacl -cp "$wbs" > "$fixture/acl.after" &&
+            cmp -s "$fixture/acl.before" "$fixture/acl.after"; then
+            test_pass
+        else
+            test_fail "wave assignment changed the WBS access ACL"
+        fi
+    fi
+done
+
 # Step 5 must fail in a plain shell before the workflow launches workers.
 for skill in "${SKILL_FILES[@]}"; do
     gate="$TEST_TMP_DIR/instructions-gate.sh"
