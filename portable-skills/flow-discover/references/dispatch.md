@@ -1,9 +1,10 @@
 ### STEP 4: Launch Parallel Agent Subagents (MANDATORY - Use Agent Tool)
 
 Restore the literal `OCTO_ROOT`, `RUN_ID`, `RUN_TIMESTAMP`, `RUN_NONCE` and
-`DISCOVER_REQUIRE_ALL` printed by the bootstrap. Set `OCTO_RESEARCH_ROOT` to that same root. Carry these values
-through every separate shell and child prompt, including after compaction. Do
-not generate or look up a newer run ID to replace this invocation's identity.
+`DISCOVER_REQUIRE_ALL` and `OCTOPUS_RESEARCH_EVIDENCE` printed by the bootstrap.
+Set `OCTO_RESEARCH_ROOT` to that same root. Carry these values through every
+separate shell and child prompt, including after compaction. Do not generate
+or look up a newer run ID to replace this invocation’s identity.
 
 
 **Launch each perspective as a background Agent subagent.** Each agent calls `orchestrate.sh probe-single` which handles persona application, credential isolation, result file writing, and durable evidence-run recording. Pass the nonce-bearing `$RUN_ID` to every child and include `$RUN_NONCE` in every task ID so parallel runs cannot share result filenames.
@@ -23,14 +24,17 @@ files could not be written.
 Keep the complete planned task ID roster from `FLEET_OUTPUT`, including seats
 that could not launch, as the Bash array `DISCOVER_TASK_IDS` for Step 5.
 
-Give each agent the resolved `OCTO_RESEARCH_ROOT`, the original `RUN_ID`, its
+Give each agent the resolved `OCTO_RESEARCH_ROOT`, the original `RUN_ID`,
+`OCTOPUS_RESEARCH_EVIDENCE`, its
 `AGENT_TYPE` and `TASK_ID`, and the absolute `DISCOVER_INPUT_DIR`,
 `PERSPECTIVE_FILE` and `ORIGINAL_PROMPT_FILE` paths. Restore these as shell-escaped literal assignments
 before running this command. Pass the question and perspective through the files.
 
 ```bash
 probe_rc=0
-OCTOPUS_RUN_ID="${RUN_ID:?}" bash "${OCTO_RESEARCH_ROOT:?}/scripts/orchestrate.sh" \
+OCTOPUS_RUN_ID="${RUN_ID:?}" \
+OCTOPUS_RESEARCH_EVIDENCE="${OCTOPUS_RESEARCH_EVIDENCE:-true}" \
+  bash "${OCTO_RESEARCH_ROOT:?}/scripts/orchestrate.sh" \
   --research-run "${RUN_ID:?}" probe-single "${AGENT_TYPE:?}" \
   --perspective-file "${PERSPECTIVE_FILE:?}" "${TASK_ID:?}" \
   --original-prompt-file "${ORIGINAL_PROMPT_FILE:?}" || probe_rc=$?

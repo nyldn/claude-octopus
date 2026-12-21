@@ -27,7 +27,9 @@ if [[ "$1" == agent-summary ]]; then
   printf '%s' "${OCTOPUS_RUN_ID}"
   exit "${SUMMARY_STATUS:-0}"
 elif [[ "$1" == research-verify ]]; then
-  [[ "$2" == "$RUN_ID" && "$3" == "$SYNTHESIS_FILE" ]] || exit 97
+  [[ "$2" == "$RUN_ID" && "$3" == "$SYNTHESIS_DRAFT" ]] || exit 97
+  cp "$SYNTHESIS_DRAFT" "$SYNTHESIS_FILE" || exit 97
+  printf '%s\n' "$SYNTHESIS_FILE"
 else
   [[ "$1" == --research-run && "$2" == "$RUN_ID" && "$3" == probe-single ]] || exit 2
   exit "$PROBE_STATUS"
@@ -88,9 +90,14 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
     assert (run.returncode, run.stdout) == (1, env['RUN_ID']), (tree, run)
     assert 'See the relevant logs' in run.stderr, (tree, run)
     assert 'Perform this cleanup even when either check exits nonzero.' in dispatch, tree
-    run = subprocess.run(['bash', '-uc', verification], env=dict(env, SYNTHESIS_FILE='/unused-synthesis'),
+    draft, published = (seats / name for name in ('draft.md', 'published.md'))
+    draft.write_text('Current synthesis\n')
+    run = subprocess.run(['bash', '-uc', verification],
+                         env=dict(env, SYNTHESIS_DRAFT=str(draft), SYNTHESIS_FILE=str(published),
+                                  OCTOPUS_RESEARCH_EVIDENCE='true'),
                          capture_output=True, text=True)
     assert run.returncode == 0, (tree, run)
+    assert published.read_bytes() == draft.read_bytes(), tree
     missing_dir = 'DISCOVER_REQUIRE_ALL=true\nDISCOVER_TASK_IDS=(first)\nunset DISCOVER_INPUT_DIR\n'
     run = subprocess.run(['bash', '-uc', missing_dir + check], env=env, capture_output=True, text=True)
     assert run.returncode == 78 and 'Restore the private Discover input directory' in run.stderr, (tree, run)
