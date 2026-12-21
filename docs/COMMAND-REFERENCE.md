@@ -510,6 +510,7 @@ The slash command saves the project preference in `.claude/claude-octopus.local.
 ```
 
 Context Detection reads the runtime override from the Octopus workspace.
+The runtime status output may show slash-command shortcuts. Use the runtime commands below to change this override.
 In your project directory, set `OCTO_ROOT` to the absolute path of the installed plugin.
 
 ```bash
