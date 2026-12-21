@@ -28,6 +28,53 @@ run_agent_sync() {
     echo 'Score: 1.00'
 }
 
+test_case "Factory routes each operation and skips excluded providers even without health checks"
+if (
+    source "$PROJECT_ROOT/scripts/lib/model-resolver.sh"
+    source "$PROJECT_ROOT/scripts/lib/agent-spec.sh"
+    PLUGIN_DIR="$PROJECT_ROOT"
+    run_dir="$TEST_TMP_DIR/routing"
+    mkdir -p "$run_dir"
+    OCTOPUS_PROVIDERS_CONFIG="$run_dir/providers.json"
+    printf 'Check the invoice total.\n' > "$run_dir/spec.md"
+    printf '### Scenario 1: total\nCheck the sum.\n' > "$run_dir/scenarios-holdout.md"
+    cat > "$OCTOPUS_PROVIDERS_CONFIG" <<'JSON'
+{"routing":{"roles":{"spec-quality-analyst":{"provider":"openrouter","model":"openai/gpt-5.3"}},
+            "phases":{"factory":"commandcode:research"},
+            "fallbackChains":{"factory":[{"provider":"openai-compatible","model":"fixture-model"},
+                                         {"provider":"codex"}]}},
+ "providers":{"commandcode":{"research":"deepseek/deepseek-v4-pro"}}}
+JSON
+    run_agent_sync() {
+        printf '%s %s\n' "$4" "$1" >> "$run_dir/calls"
+        case "$4" in
+            spec-quality-analyst) echo '{"completeness":1,"clarity":1,"testability":1,"feasibility":1,"specificity":1,"structure":1,"consistency":1,"behavioral_coverage":1,"constraint_clarity":1,"dependency_completeness":1,"acceptance_criteria":1,"complexity_match":1}' ;;
+            qa-engineer) printf '### Scenario 1: invoice\nCheck the total.\n' ;;
+            qa-reviewer) printf '### Scenario 1: total\n**Verdict:** PASS\nScore: 1.00\n' ;;
+            evaluator) printf 'behavior_coverage: 1\nconstraint_adherence: 1\nquality: 1\n' ;;
+        esac
+    }
+    OCTOPUS_OPENROUTER_MODEL=openai/gpt-5.4 score_nlspec_quality "$run_dir/spec.md" "$run_dir" || exit 1
+    generate_factory_scenarios "$run_dir/spec.md" "$run_dir" || exit 1
+    OCTOPUS_FACTORY_AGENT=agy
+    OCTOPUS_FACTORY_QUALITY_AGENT=codex score_nlspec_quality "$run_dir/spec.md" "$run_dir" || exit 1
+    OCTOPUS_FACTORY_SCENARIOS_AGENT=codex generate_factory_scenarios "$run_dir/spec.md" "$run_dir" || exit 1
+    OCTO_ALLOWED_PROVIDERS=codex,agy
+    OCTOPUS_FACTORY_HOLDOUT_AGENT=openai-tools:fixture-model run_holdout_tests "$run_dir" || exit 1
+    OCTOPUS_FACTORY_SATISFACTION_AGENT=openai-compatible-agent:fixture-model score_satisfaction "$run_dir" 0.9 1 || exit 1
+    run_holdout_tests "$run_dir" || exit 1
+    diff -u - "$run_dir/calls" <<'EXPECTED'
+spec-quality-analyst openrouter:openai/gpt-5.4
+qa-engineer commandcode:deepseek/deepseek-v4-pro
+spec-quality-analyst codex
+qa-engineer codex
+qa-reviewer codex
+evaluator codex
+qa-reviewer agy
+EXPECTED
+); then test_pass
+else test_fail "Unexpected Factory provider or model"; fi
+
 for input in missing empty unstructured header headings single; do
     test_case "holdout rejects $input evidence before calling a provider"
     case_dir="$TEST_TMP_DIR/$input"
@@ -607,7 +654,7 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
             format_review_scorecard() { :; }
             write_structured_decision() { :; }
             octopus_complete() { :; }
-            octo_provider_allowed() { return 1; }
+            OCTO_ALLOWED_PROVIDERS=codex
             run_agent_sync() {
                 if [[ "$5" == ink ]]; then
                     if [[ "$pipeline_case" == ink-review-unavailable ]]; then return 42; fi

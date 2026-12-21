@@ -137,7 +137,6 @@ check "factory wraps embrace autonomously and records its artifacts" \
                      satisfaction-scores.json "holdout_count.*awk.*printf" scenarios-visible.md scenarios-holdout.md \
                      "holdout_count -lt 1" "step.*total.*holdout_count" "0\.40.*0\.20.*0\.25.*0\.15" \
                      "verdict.*FAIL.*retry_count.*max_retries"; do grep -q -- "$p" "$1" || exit 1; done
-             grep -A60 "generate_factory_scenarios()" "$1" | grep -q run_agent_sync || exit 1
              for v in PASS WARN FAIL; do grep -Eq "verdict[[:space:]]*=[[:space:]]*\"$v\"" "$1" || exit 1; done' _ "$SRC"
 check "factory command documents aliases, spec flag, cost, and pipeline" \
     bash -c 'f="$1"; grep -q "command: factory" "$f" && grep -q dark-factory "$f" && grep -qE "orchestrate[.]sh\"?[[:space:]]+factory" "$f" &&
