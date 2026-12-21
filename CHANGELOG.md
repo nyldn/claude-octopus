@@ -6,7 +6,7 @@
 
 ### Fixed
 
-- Context Detection honors the runtime work mode. Runtime status checks leave project state untouched.
+- Context Detection honors the runtime work mode. Runtime status leaves project state untouched and shows the commands for changing the override or resuming automatic detection.
   ([#1759](https://github.com/nyldn/claude-octopus/pull/1759))
 - Research verification ignores stale snapshots when checking quotes and numbers from unfetched sources.
   ([#1762](https://github.com/nyldn/claude-octopus/pull/1762))
