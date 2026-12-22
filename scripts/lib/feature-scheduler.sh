@@ -190,21 +190,26 @@ _feature_tasks_write_report() {
     mkdir -p "${report%/*}" || return 1
     # Name the file here: Bash 3.2 loses a name set in the subshell before its EXIT trap runs.
     # The subshell keeps the caller's own traps.
-    tmp="${report}.tmp-$$-${RANDOM}"
+    # A long run ID leaves no room for a suffix on the report's own name.
+    tmp="${report%/*}/.tangle-$$-${RANDOM}"
     if ! (
         trap 'rm -f "$tmp"' EXIT
         trap 'exit 1' HUP INT TERM
         exec > "$tmp" || exit 1
         printf '# TANGLE Phase Validation Report\n<!-- octopus-workflow-invocation: %s -->\n' "${OCTOPUS_WORKFLOW_INVOCATION_ID:-}" &&
         printf '<!-- octopus-task-bytes: %s -->\n## Task: %s\n## Generated: %s\n\n' "$bytes" "$task" "$generated" &&
-        printf '### Quality Gate: WARNING\n- No new coding task ran, so this run validated no new code changes.\n' || exit 1
+        printf '### Quality Gate: WARNING\n- No new coding task ran, so this run validated no new code changes.\n' &&
+        printf '\n### Completed Tasks\nEvidence: %s\n' "$FEATURE_TASK_REPORT" &&
+        jq -r '[.completed[].id] | join(" ")' "$FEATURE_TASK_REPORT" || exit 1
         [[ ${#reasoning_outputs[@]} -eq 0 ]] ||
-            printf '\n### Reasoning Results\nFull text: %s/%s-<heading>.md\n' "$FEATURE_TASK_SCHEDULER_DIR" "$task_group" || exit 1
+            printf '\n### Reasoning Results\nExcerpts, as far as they fit. Full text: %s/%s-<heading>.md\n' "$FEATURE_TASK_SCHEDULER_DIR" "$task_group" || exit 1
         # Deliver reads only the first 12,000 bytes by default. Share what is left.
-        share=$(( (11900 - $(wc -c < "$tmp")) / (${#reasoning_outputs[@]} + 1) ))
+        [[ ${#reasoning_outputs[@]} -eq 0 ]] ||
+            share=$(( (12000 - $(wc -c < "$tmp")) / ${#reasoning_outputs[@]} ))
         for output in ${reasoning_outputs[@]+"${reasoning_outputs[@]}"}; do
             label="${output##*/"$task_group"-}"
             label="${label%.md}"
+            (( share > ${#label} + 11 )) || continue
             printf '\n#### %s\n' "$label" || exit 1
             # Quote it so that its text cannot pass for a status line of this report.
             LC_ALL=C awk -v left="$((share - ${#label} - 7))" '
@@ -212,8 +217,6 @@ _feature_tasks_write_report() {
                 length(line) >= left { print substr(line, 1, left - 1); exit }
                 { print line; left -= length(line) + 1 }' "$output" || exit 1
         done
-        printf '\n### Completed Tasks\n' &&
-        jq -r '.completed[] | "- \(.id): \(.evidence)"' "$FEATURE_TASK_REPORT" || exit 1
         # A hard link publishes the whole file at once and never replaces another report.
         [[ ! -d "$report" ]] && ln "$tmp" "$report" 2>/dev/null
     ); then
