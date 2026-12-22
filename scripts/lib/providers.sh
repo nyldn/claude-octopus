@@ -727,12 +727,13 @@ detect_claude_code_version() {
     # it only when a switch is on, in the environment or in a settings file. AWS variables
     # alone do not turn it on.
     # Claude Code keeps the local settings file at the root of the main checkout.
-    local _claude_settings_file _claude_main_checkout
-    _claude_main_checkout="$(git -C "${PROJECT_ROOT:-$PWD}" worktree list --porcelain 2>/dev/null |
+    local _claude_settings_file _claude_main_checkout _claude_project
+    _claude_project="$(cd "${PROJECT_ROOT:-$PWD}" >/dev/null 2>&1 && pwd)" || _claude_project="$PWD"
+    _claude_main_checkout="$(git -C "$_claude_project" worktree list --porcelain 2>/dev/null |
         awk 'NR == 1 && sub(/^worktree /, "")')" || _claude_main_checkout=""
-    local -a _claude_settings=("${_claude_main_checkout:-${PROJECT_ROOT:-$PWD}}/.claude/settings.local.json"
+    local -a _claude_settings=("${_claude_main_checkout:-$_claude_project}/.claude/settings.local.json"
         "${CLAUDE_CONFIG_DIR:-${HOME}/.claude}/settings.json"
-        "${PROJECT_ROOT:-$PWD}/.claude/settings.json" "${PROJECT_ROOT:-$PWD}/.claude/settings.local.json"
+        "$_claude_project/.claude/settings.json" "$_claude_project/.claude/settings.local.json"
         /etc/claude-code/managed-settings.json /etc/claude-code/managed-settings.d/*.json
         "/Library/Application Support/ClaudeCode/managed-settings.json"
         "/Library/Application Support/ClaudeCode/managed-settings.d"/*.json)
@@ -741,6 +742,8 @@ detect_claude_code_version() {
     while IFS= read -r _claude_arg; do
         case "$_claude_arg" in
             CLAUDE_CODE_USE_BEDROCK=*|CLAUDE_CODE_USE_MANTLE=*) _claude_switches+=" ${_claude_arg#*=}" ;;
+            CLAUDE_CONFIG_DIR=*) _claude_settings+=("${_claude_arg#*=}/settings.json") ;;
+            HOME=*) _claude_settings+=("${_claude_arg#*=}/.claude/settings.json") ;;
             --settings=*) _claude_settings+=("${_claude_arg#*=}") ;;
             *) [[ "$_claude_previous_arg" != --settings ]] || _claude_settings+=("$_claude_arg") ;;
         esac
@@ -749,9 +752,10 @@ detect_claude_code_version() {
         octo_dispatch_command_to_argv "${OCTOPUS_CLAUDE_BIN:-claude}" && printf '%s\n' "${OCTO_COMMAND_ARGV[@]}")
     if [[ "$SUPPORTS_CLAUDE_5_6" != true || " $_claude_switches " =~ \ (1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn])\  ]] ||
        grep -ciE '"CLAUDE_CODE_USE_(BEDROCK|MANTLE)":"?(1|true|yes|on)[",}]' >/dev/null \
-           <<< "$(for _claude_settings_file in "${_claude_settings[@]}"; do
+           <<< "$(cd "$_claude_project" || true # Workers resolve relative paths here.
+           for _claude_settings_file in "${_claude_settings[@]}"; do
                if [[ -f "$_claude_settings_file" ]]; then
-                   head -c 1000000 "$_claude_settings_file" 2>/dev/null
+                   head -c 2097152 "$_claude_settings_file" 2>/dev/null
                elif [[ "$_claude_settings_file" == *"{"* ]]; then
                    printf '%s\n' "$_claude_settings_file" # --settings also takes JSON.
                fi

@@ -179,6 +179,9 @@ EOF
           "$(OCTOPUS_CLAUDE_BIN="env CLAUDE_CODE_USE_BEDROCK=1 claude" detected_sonnet 2.1.354 "" false)" == claude-sonnet-5-5 &&
           "$(OCTOPUS_CLAUDE_BIN="env CLAUDE_CODE_USE_BEDROCK=0 claude" detected_sonnet 2.1.354 "" false)" == claude-sonnet-5-6 &&
           "$(OCTOPUS_CLAUDE_BIN="claude --settings $TEST_TMP_DIR/bedrock-settings/settings.json" detected_sonnet 2.1.354 "" false)" == claude-sonnet-5-5 &&
+          "$(PROJECT_ROOT="$TEST_TMP_DIR" OCTOPUS_CLAUDE_BIN="claude --settings ./bedrock-settings/settings.json" detected_sonnet 2.1.354 "" false)" == claude-sonnet-5-5 &&
+          "$(cd "$TEST_TMP_DIR" && mkdir -p app/.claude && cp bedrock-settings/settings.json app/.claude/ && PROJECT_ROOT=app detected_sonnet 2.1.354)" == claude-sonnet-5-5 &&
+          "$(OCTOPUS_CLAUDE_BIN="env CLAUDE_CONFIG_DIR=$TEST_TMP_DIR/bedrock-settings claude" detected_sonnet 2.1.354 "" false)" == claude-sonnet-5-5 &&
           "$(OCTOPUS_CLAUDE_BIN="claude --settings='{\"env\":{\"CLAUDE_CODE_USE_MANTLE\":\"1\"}}'" detected_sonnet 2.1.354 "" false)" == claude-sonnet-5-5 &&
           "$(CLAUDE_CODE_USE_MANTLE=1 detected_sonnet 2.1.354 opus_default_model)" == claude-opus-5-5 ]]; then
         test_pass
