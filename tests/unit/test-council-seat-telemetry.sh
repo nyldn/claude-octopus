@@ -696,9 +696,17 @@ council_seat_usage_cases() {
     sessions="$WORK/codex-home/sessions/2026/12/22"
     mkdir -p "$sessions"
     # Three requests; the second is repeated by a rate-limit update and only the third is long.
-    session_event() { printf '{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":%s},"last_token_usage":{"input_tokens":%s,"cached_input_tokens":%s,"output_tokens":100}}}}\n' "$@"; }
-    { session_event 100000 100000 0; session_event 300000 200000 100000; session_event 300000 200000 100000
-      session_event 600000 300000 200000; } > "$sessions/rollout-2026-12-22T10-00-00-long-1.jsonl"
+    # Write one event per "input,cached" request, twice, as Codex does when only limits change.
+    session() {
+        local input=0 cached=0 output=0 request event
+        for request in "$@"; do
+            input=$((input + ${request%,*})); cached=$((cached + ${request#*,})); output=$((output + 100))
+            event="$(printf '{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":%s,"cached_input_tokens":%s,"output_tokens":%s},"last_token_usage":{"input_tokens":%s,"cached_input_tokens":%s,"output_tokens":100}}}}' \
+                "$input" "$cached" "$output" "${request%,*}" "${request#*,}")"
+            printf '%s\n%s\n' "$event" "$event"
+        done
+    }
+    session 100000,0 200000,100000 300000,200000 > "$sessions/rollout-2026-12-22T10-00-00-long-1.jsonl"
     if (
         WORKSPACE_DIR="$WORK"
         source "$PROJECT_ROOT/scripts/lib/models.sh"
@@ -727,12 +735,18 @@ council_seat_usage_cases() {
     test_case "codex long rates survive odd settings and unreadable sessions do not block the answer"
     out="$WORK/codex-odd.out"; ledger="$WORK/codex-odd.jsonl"
     # Impossible cached counts that still add up to the turn; a pipe nobody writes to.
-    { session_event 300000 300000 350000; session_event 500000 200000 50000; } > "$sessions/rollout-2026-12-22T10-00-01-bad-1.jsonl"
+    session 300000,350000 200000,50000 > "$sessions/rollout-2026-12-22T10-00-01-bad-1.jsonl"
     mkfifo "$sessions/rollout-2026-12-22T10-00-02-pipe-1.jsonl"
     # Two turns whose totals swap a request, though all of them add up overall.
-    { session_event 300000 300000 0; session_event 400000 100000 0; } > "$sessions/rollout-2026-12-22T10-00-03-swap-1.jsonl"
-    session_event 300000 300000 0 > "$sessions/rollout-2026-12-22T10-00-04-one-1.jsonl"
-    session_event 300000 300000 -1 > "$sessions/rollout-2026-12-22T10-00-05-negative-1.jsonl"
+    session 300000,0 100000,0 > "$sessions/rollout-2026-12-22T10-00-03-swap-1.jsonl"
+    session 300000,0 > "$sessions/rollout-2026-12-22T10-00-04-one-1.jsonl"
+    session 300000,-1 > "$sessions/rollout-2026-12-22T10-00-05-negative-1.jsonl"
+    session 300000,0 | sed 's/"cached_input_tokens":0/"cached_input_tokens":false/g' > "$sessions/rollout-2026-12-22T10-00-06-false-1.jsonl"
+    # The first running total contradicts its request, and a line too deep to parse.
+    session 300000,0 100000,0 | sed 's/"total_token_usage":{"input_tokens":300000/"total_token_usage":{"input_tokens":200000/' \
+        > "$sessions/rollout-2026-12-22T10-00-07-total-1.jsonl"
+    { printf '{"token_count":'; head -c 200000 /dev/zero | tr '\0' '['; } | sed 's/"token_count"/"type":"token_count","x"/' \
+        > "$sessions/rollout-2026-12-22T10-00-08-deep-1.jsonl"
     awk -F'\t' -v OFS='\t' '$1 == "request-rule" && $2 == "gpt-6.2-sol" {$3 = "0280000"} {print}' \
         "$PROJECT_ROOT/config/model-pricing.tsv" > "$WORK/padded.tsv"
     { cat "$PROJECT_ROOT/config/model-pricing.tsv"; printf 'provider-override\tcodex\t0.00\t0.00\tfixture\n'; } > "$WORK/override.tsv"
@@ -756,10 +770,12 @@ council_seat_usage_cases() {
         real="$PROJECT_ROOT/config/model-pricing.tsv"
         seat bad-1 "$real" 500000,400000,200 && seat pipe-1 "$real" 300000,0,100 &&
             seat swap-1 "$real" 100000,0,100 300000,0,100 && seat negative-1 "$real" 300000,0,100 &&
+            seat false-1 "$real" 300000,0,100 && seat total-1 "$real" 400000,0,200 && seat deep-1 "$real" 300000,0,100 &&
             seat one-1 "$WORK/padded.tsv" 300000,0,100 && seat gone "$WORK/override.tsv" 300000,0,100
     ) && jq -se 'map([.cost_usd, .cost_source]) == [[0.242, "estimated-list-price-minimum"],
           [0.601, "estimated-list-price-minimum"], [0.802, "estimated-list-price-minimum"],
-          [0.601, "estimated-list-price-minimum"],
+          [0.601, "estimated-list-price-minimum"], [0.601, "estimated-list-price-minimum"],
+          [0.802, "estimated-list-price-minimum"], [0.601, "estimated-list-price-minimum"],
           [1.2015, "estimated-list-price"], [0, "estimated-list-price"]]' "$ledger" >/dev/null; then
         test_pass
     else

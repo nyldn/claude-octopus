@@ -86,6 +86,13 @@ def counts(usage):
     return {name: num(usage.get(key)) for name, key in COUNTS.items()}
 
 
+def exact_counts(usage):
+    """Return the counts, or raise ValueError if one that is present is not a count."""
+    if any(type(usage[key]) is not int or usage[key] < 0 for key in COUNTS.values() if key in usage):
+        raise ValueError("invalid token count")
+    return counts(usage)
+
+
 def add(rows):
     return {name: sum(row[name] for row in rows) for name in COUNTS}
 
@@ -98,7 +105,7 @@ def codex_requests(thread_id):
     paths = glob.glob(os.path.join(glob.escape(home), "sessions", "*", "*", "*", f"rollout-*-{thread_id}.jsonl"))
     if len(paths) != 1:
         return []
-    requests, previous = [], None
+    requests, previous = [], counts({})
     try:
         # Never wait on a pipe here: the seat's answer is not published yet.
         descriptor = os.open(paths[0], os.O_RDONLY | os.O_NONBLOCK)
@@ -110,17 +117,17 @@ def codex_requests(thread_id):
                     continue
                 payload = json.loads(line).get("payload") or {}
                 info = payload.get("info") if payload.get("type") == "token_count" else None
-                # Codex repeats an event when only its rate limits changed.
-                if not info or info["total_token_usage"] == previous:
+                if not info:
                     continue
-                previous = info["total_token_usage"]
-                usage = info["last_token_usage"]
-                request = counts(usage)
-                if (any(key in usage and usage[key] != request[name] for name, key in COUNTS.items())
-                        or request["read"] + request["write"] > request["input"]):
+                total, request = exact_counts(info["total_token_usage"]), exact_counts(info["last_token_usage"])
+                # Codex repeats an event when only its rate limits changed.
+                if total == previous:
+                    continue
+                if add([previous, request]) != total or request["read"] + request["write"] > request["input"]:
                     return []
+                previous = total
                 requests.append(request)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    except Exception:  # Accounting must never cost the seat its answer.
         return []
     return requests
 
