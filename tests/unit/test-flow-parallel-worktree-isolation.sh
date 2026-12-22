@@ -951,15 +951,22 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
     summary = re.search(r'```bash\n(.*?)\n```', text.split('### STEP 7: Aggregate & Present', 1)[1], re.S)[1]
     launcher = re.search(r"<< 'LAUNCHEOF'\n(.*?)\nLAUNCHEOF", text, re.S)[1]
-    for write_fails in (True, False):
+    for scenario in ('write failure', 'success', 'concurrent retry', 'retry pending cleanup'):
+        write_fails = scenario == 'write failure'
+        concurrent = scenario == 'concurrent retry'
+        pending = scenario == 'retry pending cleanup'
         with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
             project = Path(temporary) / 'repo'
             project.mkdir()
+            home = Path(temporary) / 'home'
+            home.mkdir()
+            env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / '.config'),
+                       GIT_CONFIG_GLOBAL=str(home / '.gitconfig'), GIT_CONFIG_NOSYSTEM='1')
             for args in (('init', '-q'), ('config', 'user.name', 'Fixture'),
                          ('config', 'user.email', 'fixture@example.invalid'),
                          ('commit', '-qm', 'base', '--allow-empty')):
-                subprocess.run(['git', *args], cwd=project, check=True)
-            base = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=project, text=True).strip()
+                subprocess.run(['git', *args], cwd=project, env=env, check=True)
+            base = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=project, env=env, text=True).strip()
             worker = project / '.octo/parallel/WP-1'
             worker.mkdir(parents=True)
             (worker.parent / 'wbs.json').write_text(json.dumps({'work_packages': [{'id': 'WP-1'}]}))
@@ -969,7 +976,20 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                                             .replace('<base-ref>', base))
             binary = Path(temporary) / 'bin'
             binary.mkdir()
-            provider = '#!/bin/bash\ngit commit -qm worker --allow-empty\n'
+            provider = """#!/bin/bash
+if [[ -n "${RETRY_SIGNAL_DIR:-}" ]]; then
+    : > "$RETRY_SIGNAL_DIR/retry-ready"
+    for ((i=0; i<500; i++)); do
+        if [[ -e "$RETRY_SIGNAL_DIR/release-retry" ]]; then
+            [[ -d "$PWD" ]] || exit 71
+            exit 7
+        fi
+        /bin/sleep 0.01
+    done
+    exit 70
+fi
+git commit -qm worker --allow-empty
+"""
             for cli in ('claude', 'codex', 'droid'):
                 path = binary / cli
                 path.write_text(provider)
@@ -981,7 +1001,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
             manifest = plugin / '.claude-plugin/plugin.json'
             manifest.parent.mkdir(parents=True)
             manifest.write_text('{"name":"octo"}')
-            env = dict(os.environ, PATH=str(binary) + ':' + os.environ['PATH'],
+            env.update(PATH=str(binary) + ':' + os.environ['PATH'],
                        CLAUDE_PLUGIN_ROOT=str(plugin), CODEX_PLUGIN_ROOT=str(plugin), OCTO_ROOT=str(plugin))
             wave_recipe = recipe
             if write_fails:
@@ -990,11 +1010,55 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
   command cp "$@"
 }
 ''' + recipe
+            if concurrent:
+                wave_recipe = '''bash() {
+  if [[ "$2" != --cleanup ]]; then command bash "$@"; return $?; fi
+  RETRY_SIGNAL_DIR="$PWD" command bash "$1" > retry.log 2>&1 &
+  local retry_pid=$! cleanup_status=0
+  for ((i=0; i<300; i++)); do
+    [[ ! -e retry-ready ]] || break
+    /bin/sleep 0.01
+  done
+  if [[ ! -e retry-ready ]]; then
+    wait "$retry_pid"
+    return 72
+  fi
+  command bash "$@" || cleanup_status=$?
+  [[ ! -d ../.octo-worktree-repo-WP-1 ]] || : > checkout-retained
+  : > release-retry
+  wait "$retry_pid"
+  return "$cleanup_status"
+}
+''' + recipe
+            if pending:
+                wave_recipe = '''bash() {
+  if [[ "$2" == --cleanup ]]; then exit 73; fi
+  command bash "$@"
+}
+''' + recipe
             result = subprocess.run(['bash', '-c', wave_recipe], cwd=project, env=env,
                                     capture_output=True, text=True, timeout=15)
             worktree = project.parent / '.octo-worktree-repo-WP-1'
             run_dir = next(worker.parent.glob('run-results.*'))
-            branch_commit = subprocess.check_output(['git', 'rev-parse', 'octo/wp-1'], cwd=project, text=True).strip()
+            branch_commit = subprocess.check_output(['git', 'rev-parse', 'octo/wp-1'], cwd=project, env=env, text=True).strip()
+            if pending:
+                retry = subprocess.run(['bash', '-c', recipe], cwd=project,
+                                       env=dict(env, PARALLEL_RETRY_FROM=str(run_dir)),
+                                       capture_output=True, text=True, timeout=15)
+                checks += 1
+                if result.returncode != 73 or retry.returncode or worktree.exists() or branch_commit == base:
+                    failures.append(f'{tree}: retry did not reconcile deferred cleanup\n'
+                                    f'{result.stdout}{result.stderr}{retry.stdout}{retry.stderr}')
+                continue
+            if concurrent:
+                checks += 1
+                retry_status = worker / 'exit-code'
+                if (result.returncode or not (project / 'checkout-retained').exists()
+                        or not retry_status.is_file() or retry_status.read_text().strip() != '7'
+                        or branch_commit == base):
+                    failures.append(f'{tree}: previous monitor removed the concurrent retry worktree\n'
+                                    f'{result.stdout}{result.stderr}')
+                continue
             checks += 1
             if (branch_commit == base or worktree.exists() != write_fails
                     or (run_dir / 'WP-1/exit-code').exists() == write_fails

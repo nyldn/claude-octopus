@@ -380,6 +380,20 @@ fail() {
     exit "${2:-1}"
 }
 
+# Keep cleanup and launcher admission on the same lock. The descriptor stays
+# open through worker execution so cleanup cannot remove an active checkout.
+if ! { exec 9>>"$SCRIPT_DIR/.launch.lock"; } ||
+   ! python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' 2>/dev/null; then
+    echo "ERROR: cannot lock $WP_ID for launch or cleanup; retained its worktree" >&2
+    exit 1
+fi
+if [[ "$MODE" == --cleanup ]]; then
+    # A completed retry can leave HEAD unchanged, too. Require the matching
+    # invocation's marker before using the checkout.
+    IFS= read -r completion 2>/dev/null < "$SCRIPT_DIR/.done" || exit 0
+    [[ -n "${3:-}" && "$completion" == "cleanup $2 $3" ]] || exit 0
+fi
+
 # A retry must not inherit the previous run's completion status.
 if [[ "$MODE" != --cleanup ]]; then
     rm -f "$SCRIPT_DIR/.done" "$SCRIPT_DIR/exit-code" || fail "ERROR: cannot clear completion markers"
@@ -499,7 +513,7 @@ if [[ "$HIDDEN_INDEX" == 1 ]]; then
 elif [[ -z "$LOCAL_FILES" && "$COMMITS" -gt 0 ]]; then
     if [[ "$MODE" == --defer-cleanup ]]; then
         if [[ "$EXIT_CODE" == 0 ]]; then
-            printf 'cleanup %s\n' "$WORKTREE_HEAD" > "$PENDING_DONE" ||
+            printf 'cleanup %s %s\n' "$WORKTREE_HEAD" "${2:?missing Parallel invocation}" > "$PENDING_DONE" ||
                 fail "ERROR: cannot write cleanup request; retained $WORKTREE_DIR"
         fi
     else
@@ -685,6 +699,17 @@ WAVEPLAN
 ) || exit 1
 read -r MAX_WAVE <<< "$WAVE_PLAN"
 TIMEOUT=600  # 10 minutes per wave
+reconcile_cleanup() {
+  local package_id="$1" request="$PARALLEL_RESULTS_DIR/$1/cleanup-request"
+  local cleanup_commit cleanup_owner
+  if [[ -f "$request" ]] && read -r cleanup_commit cleanup_owner < "$request"; then
+    if bash ".octo/parallel/$package_id/launch.sh" --cleanup "$cleanup_commit" "$cleanup_owner"; then
+      rm -f -- "$request"
+    else
+      printf 'Deferred cleanup for %s did not finish. Its checkout is available for inspection or cleanup on retry.\n' "$package_id" >&2
+    fi
+  fi
+}
 if [[ -n "${PARALLEL_RETRY_FROM:-}" ]]; then
   if [[ "$PARALLEL_RETRY_FROM" != "$PROJECT_ROOT/.octo/parallel/"run-results.* ]] ||
      ! cmp -s "$PARALLEL_RETRY_FROM/wbs.json" "$WBS_FILE"; then
@@ -697,16 +722,20 @@ if [[ -n "${PARALLEL_RETRY_FROM:-}" ]]; then
     if IFS= read -r code 2>/dev/null < "$previous_result/exit-code" && [[ "$code" == 0 ]]; then
       cp -R -- "$previous_result" "$PARALLEL_RESULTS_DIR/$previous_id" || exit 1
       touch "$PARALLEL_RESULTS_DIR/$previous_id/.reused" || exit 1
+      reconcile_cleanup "$previous_id"
     fi
   done <<< "$WAVE_PLAN"
 fi
 printf 'PARALLEL_RESULTS_DIR=%q\n' "$PARALLEL_RESULTS_DIR" || exit 1
 
 publish_observed_result() {
-  local package_id="$1" status="$2" staging evidence
+  local package_id="$1" status="$2" cleanup_commit="$3" staging evidence
   staging=$(mktemp -d "$PARALLEL_RESULTS_DIR/.$package_id.XXXXXX") || return 1
   if (
     printf '%s\n' "$status" > "$staging/exit-code" || exit 1
+    if [[ -n "$cleanup_commit" ]]; then
+      printf '%s %s\n' "$cleanup_commit" "${PARALLEL_RESULTS_DIR##*/}" > "$staging/cleanup-request" || exit 1
+    fi
     for evidence in output.md agent.log; do
       if [[ -f ".octo/parallel/$package_id/$evidence" ]]; then
         cp -- ".octo/parallel/$package_id/$evidence" "$staging/$evidence" || exit 1
@@ -810,7 +839,7 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
       stop_failed_wave "${WAVE_PIDS[@]}"
       exit 1
     fi
-    bash ".octo/parallel/$WP_ID/launch.sh" --defer-cleanup &
+    bash ".octo/parallel/$WP_ID/launch.sh" --defer-cleanup "${PARALLEL_RESULTS_DIR##*/}" &
     WP_PID=$!
     WAVE_IDS+=("$WP_ID")
     WAVE_PIDS+=("$WP_PID")
@@ -851,8 +880,14 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
           result_status=$(cat ".octo/parallel/$WP_ID/exit-code" 2>/dev/null) || result_status=''
         fi
       fi
-      # Only this invocation's monitor can record a reaped launcher result.
-      if ! publish_observed_result "$WP_ID" "$result_status"; then
+      cleanup_commit=''
+      if [[ "$result_status" == 0 ]] &&
+         read -r cleanup_action expected_commit cleanup_owner < ".octo/parallel/$WP_ID/.done" &&
+         [[ "$cleanup_action" == cleanup && "$cleanup_owner" == "${PARALLEL_RESULTS_DIR##*/}" ]]; then
+        cleanup_commit="$expected_commit"
+      fi
+      # Keep pending cleanup with the observed evidence so retries can finish it.
+      if ! publish_observed_result "$WP_ID" "$result_status" "$cleanup_commit"; then
         echo "Wave $WAVE failed: cannot record the observed result for $WP_ID." >&2
         stop_failed_wave "${WAVE_PIDS[@]}"
         exit 1
@@ -870,12 +905,7 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
         stop_failed_wave "${WAVE_PIDS[@]}"
         exit 1
       fi
-      if read -r cleanup_action cleanup_commit < ".octo/parallel/$WP_ID/.done" &&
-         [[ "$cleanup_action" == cleanup && -n "$cleanup_commit" ]]; then
-        if ! bash ".octo/parallel/$WP_ID/launch.sh" --cleanup "$cleanup_commit"; then
-          printf 'Wave %s: %s completed, but its worktree cleanup failed.\n' "$WAVE" "$WP_ID" >&2
-        fi
-      fi
+      reconcile_cleanup "$WP_ID"
       unset 'WAVE_PIDS[WP_INDEX]'
       COMPLETED=$((COMPLETED + 1))
     done
@@ -1045,6 +1075,7 @@ Created and managed by this skill:
     exit-code           # Process exit code (created by launch.sh)
     pid                 # Process ID (created by orchestrator)
     .done               # Completion marker (created by launch.sh)
+    .launch.lock        # Serializes launcher admission and deferred cleanup
   run-results.XXXXXX/   # Plan, observed statuses, and captured evidence for one wave invocation
   WP-2/
     ...
