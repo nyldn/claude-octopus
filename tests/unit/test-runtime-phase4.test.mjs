@@ -1658,13 +1658,14 @@ test('runProcess checks pre-aborted AbortSignal before spawning and preserves po
   assert.equal(fs.existsSync(marker), false);
 
   // Abort after startup terminates the running child with a numeric PID.
+  // The cleanup deadline leaves time for Windows to start taskkill on a slow runner.
   const liveAbort = new AbortController();
   const timer = setTimeout(() => liveAbort.abort(), 100);
   t.after?.(() => clearTimeout(timer));
   const postRes = await runProcess(
     process.execPath,
     ['-e', 'setTimeout(() => {}, 10000);'],
-    {signal: liveAbort.signal, timeoutMs: 5000, killGraceMs: 40, cleanupDeadlineMs: 120},
+    {signal: liveAbort.signal, timeoutMs: 5000, killGraceMs: 40, cleanupDeadlineMs: 5000},
   );
   assert.equal(typeof postRes.pid, 'number');
   assert.equal(postRes.timedOut, true);
