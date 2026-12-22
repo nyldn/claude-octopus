@@ -806,6 +806,17 @@ export TASK_DECISION_RIGHTS=human TASK_AI_ROLE=none
 export TASK_EXECUTION_DISPOSITION=human-only TASK_ESCALATION_DECISION='User chose human-only handling'
 export TASK_ALLOCATION_MODE=not-applicable
 
+mkdir -p "$TEST_TMP_DIR/intent-bin"
+for program in bash cat date mktemp mv rm rmdir; do
+    ln -s "$(command -v "$program")" "$TEST_TMP_DIR/intent-bin/$program"
+done
+mkdir -p "$TEST_TMP_DIR/intent-interrupt"
+cat > "$TEST_TMP_DIR/intent-interrupt/cat" <<'STUB'
+#!/usr/bin/env bash
+kill -TERM "$PPID"
+STUB
+chmod +x "$TEST_TMP_DIR/intent-interrupt/cat"
+
 for intent_skill in "${INTENT_SKILLS[@]}" \
         "$PROJECT_ROOT/codex-skills/skill-intent-contract/SKILL.md" \
         "$PROJECT_ROOT/portable-skills/skill-intent-contract/SKILL.md" \
@@ -857,6 +868,30 @@ EXPECTED
         test_pass
     else
         test_fail "an interrupted replacement must leave the previous contract intact"
+    fi
+
+    test_case "${intent_skill#"$PROJECT_ROOT/"} publishes a small replacement under the same limit without Python"
+    if (
+            ulimit -f 1
+            trap '' XFSZ
+            PATH="$TEST_TMP_DIR/intent-bin" USER_GOAL='Small replacement' bash -e "$TEST_TMP_DIR/write-intent.sh"
+        ) 2> "$TEST_TMP_DIR/write-error" &&
+        grep -Fxq 'Small replacement' "$INTENT_TEST_PLAN_DIR/session-intent.md" &&
+        [[ -z "$(find "$INTENT_TEST_PLAN_DIR" -name '.session-intent.md.tmp.*' -print)" ]]; then
+        test_pass
+    else
+        test_fail "a contract below the limit must publish with the shell tools alone"
+    fi
+
+    test_case "${intent_skill#"$PROJECT_ROOT/"} removes the staged contract on termination"
+    cp "$INTENT_TEST_PLAN_DIR/session-intent.md" "$TEST_TMP_DIR/previous-intent.md"
+    if ! PATH="$TEST_TMP_DIR/intent-interrupt:$PATH" USER_GOAL='Interrupted replacement' \
+        bash -e "$TEST_TMP_DIR/write-intent.sh" 2> "$TEST_TMP_DIR/write-error" &&
+        cmp -s "$INTENT_TEST_PLAN_DIR/session-intent.md" "$TEST_TMP_DIR/previous-intent.md" &&
+        [[ -z "$(find "$INTENT_TEST_PLAN_DIR" -name '.session-intent.md.tmp.*' -print)" ]]; then
+        test_pass
+    else
+        test_fail "termination during rendering must remove the draft and preserve the contract"
     fi
 
     test_case "${intent_skill#"$PROJECT_ROOT/"} never replaces captured intent with a pending allocation"

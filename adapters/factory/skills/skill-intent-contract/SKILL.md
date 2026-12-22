@@ -259,8 +259,17 @@ fi
 PLAN_STORAGE="${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}/scripts/plan-storage.sh"
 OCTO_PLAN_DIR="$("$PLAN_STORAGE" current "$PWD" 2>/dev/null || "$PLAN_STORAGE" create "$PWD")" || exit 1
 (
-    contract_tmp=$(mktemp "${OCTO_PLAN_DIR}/.session-intent.md.tmp.XXXXXX") || exit 1
-    trap 'rm -f -- "$contract_tmp"' EXIT
+    contract_stage=''
+    trap 'if [[ -n "$contract_stage" ]]; then
+        rm -f -- "$contract_stage/session-intent.md"
+        rmdir -- "$contract_stage"
+    fi' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    contract_stage=$(mktemp -d "${OCTO_PLAN_DIR}/.session-intent.md.tmp.XXXXXX") || exit 1
+    contract_tmp="$contract_stage/session-intent.md"
+    (umask 077; : > "$contract_tmp") || exit 1
     cat > "$contract_tmp" <<EOF || exit 1
 # Intent Contract
 
@@ -306,8 +315,7 @@ ${THREE_QUESTION_ANSWERS}
 - [ ] Respects all boundaries
 - [ ] Works for all stakeholders
 EOF
-    python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' \
-        "$contract_tmp" "${OCTO_PLAN_DIR}/session-intent.md"
+    mv -f -- "$contract_tmp" "${OCTO_PLAN_DIR}/"
 ) || exit 1
 ```
 
