@@ -182,14 +182,12 @@ _feature_tasks_parallel_wave() {
 # report. Embrace, Deliver and the workflow result check all need one.
 # Uses reasoning_outputs from _feature_tasks_execute: the results of this run.
 _feature_tasks_write_report() {
-    local task_group="$1" task="$2" report tmp bytes generated limit output label
+    local task_group="$1" task="$2" report tmp bytes generated share output label
     report="${RESULTS_DIR:-${HOME}/.claude-octopus/results}/tangle-validation-${task_group}.md"
-    # Deliver reads only the first 12,000 bytes by default. Keep the task and the
-    # results inside them.
-    # shortcut: more than about 85 results do not fit, raise OCTOPUS_INK_FILE_CONTEXT_CHARS then.
-    [[ ${#task} -le 1000 ]] || task="${task:0:1000}..."
-    limit=$(( 7000 / (${#reasoning_outputs[@]} + 1) - 40 ))
-    (( limit >= 40 )) || limit=40
+    # Deliver reads only the first 12,000 bytes by default. A short task and 9,000
+    # bytes of results, headings included, stay inside them.
+    [[ ${#task} -le 300 ]] || task="${task:0:300}..."
+    share=$(( 9000 / (${#reasoning_outputs[@]} > 0 ? ${#reasoning_outputs[@]} : 1) ))
     bytes=$(LC_ALL=C printf '%s' "$task" | wc -c | tr -d '[:space:]') || return 1
     generated=$(date) && [[ -n "$generated" ]] || return 1
     mkdir -p "${report%/*}" || return 1
@@ -197,30 +195,32 @@ _feature_tasks_write_report() {
     if ! (
         printf '# TANGLE Phase Validation Report\n<!-- octopus-workflow-invocation: %s -->\n' "${OCTOPUS_WORKFLOW_INVOCATION_ID:-}" &&
         printf '<!-- octopus-task-bytes: %s -->\n## Task: %s\n## Generated: %s\n\n' "$bytes" "$task" "$generated" &&
-        printf '### Quality Gate: WARNING\n- No new coding task ran, so this run validated no new code changes.\n' &&
-        printf -- '- Full reasoning results: %s\n' "$FEATURE_TASK_SCHEDULER_DIR" &&
+        printf '### Quality Gate: WARNING\n- No new coding task ran, so this run validated no new code changes.\n' || exit 1
+        [[ ${#reasoning_outputs[@]} -eq 0 ]] ||
+            printf '\n### Reasoning Results\nFull text: %s/%s-<heading>.md\n' "$FEATURE_TASK_SCHEDULER_DIR" "$task_group" || exit 1
         for output in ${reasoning_outputs[@]+"${reasoning_outputs[@]}"}; do
-            label="${output##*-}" # Task IDs are "T" and digits.
-            printf '\n### Reasoning Result: %s\n' "${label%.md}" &&
+            label="${output##*/"$task_group"-}"
+            label="${label%.md}"
+            printf '\n#### %s\n' "$label" || exit 1
             # Quote it so that its text cannot pass for a status line of this report.
-            LC_ALL=C awk -v left="$limit" '
+            LC_ALL=C awk -v left="$((share - ${#label} - 7))" '
                 { line = "> " $0 }
                 length(line) >= left { print substr(line, 1, left - 1); exit }
                 { print line; left -= length(line) + 1 }' "$output" || exit 1
-        done &&
+        done
         printf '\n### Completed Tasks\n' &&
         jq -r '.completed[] | "- \(.id): \(.evidence)"' "$FEATURE_TASK_REPORT"
     ) > "$tmp"; then
         rm -f "$tmp"
         return 1
     fi
-    # Reserve the name first, so that a report from another run is never replaced.
-    if ! ( set -C; : > "$report" ) 2>/dev/null; then
+    # A hard link publishes the whole file at once and never replaces another report.
+    if [[ -d "$report" ]] || ! ln "$tmp" "$report" 2>/dev/null; then
         rm -f "$tmp"
         log ERROR "Validation report already exists or cannot be written: $report"
         return 1
     fi
-    mv -f "$tmp" "$report" || { rm -f "$tmp" "$report"; return 1; }
+    rm -f "$tmp"
     TANGLE_VALIDATION_FILE="$report"
     log INFO "Validation complete: $report"
 }

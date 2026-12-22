@@ -1241,8 +1241,8 @@ printf 'inactive-safe\\n'
         text = report.read_text()
         self.assertIn("### Quality Gate: WARNING\n- No new coding task ran", text)
         self.assertIn("- T001: run:runtime-fixture-wave-1\n", text)
-        self.assertIn(f"- Full reasoning results: {runtime}/features/task-runs/runtime-fixture\n", text)
-        self.assertIn("### Reasoning Result: T001\n> Verified reasoning fixture result\n", text)
+        self.assertIn(f"Full text: {runtime}/features/task-runs/runtime-fixture/runtime-fixture-<heading>.md\n", text)
+        self.assertIn("#### wave-1-T001\n> Verified reasoning fixture result\n", text)
         # A report that already exists belongs to another run.
         result, _, _ = self.run_dispatcher(contract, FIXTURE_REASONING_LONG="true")
         self.assertNotEqual(result.returncode, 0)
@@ -1264,7 +1264,7 @@ printf 'inactive-safe\\n'
         result, _, _ = self.run_dispatcher(two, FIXTURE_REASONING_LONG="true")
         self.assertEqual(result.returncode, 0, (result.stdout + result.stderr).decode())
         text = report.read_text()
-        self.assertLess(len(text), 8000)
+        self.assertLess(len(text), 10500)
         self.assertEqual(text.count("\n> Verified reasoning fixture result\n"), 2)
         self.assertNotRegex(text, r"(?m)^#+ (Quality Gate|Status): FAILED")
         report.unlink()
@@ -1275,7 +1275,7 @@ printf 'inactive-safe\\n'
         text = report.read_text()
         self.assertTrue((runtime / "features/task-runs/runtime-fixture/runtime-fixture-wave-1-T002.md").exists())
         self.assertNotIn("T002", text)
-        self.assertLess(len(text), 8000)
+        self.assertLess(len(text), 10500)
         source = (PLUGIN / "scripts/lib/workflows.sh").read_text()
         reader = "tangle_report_gate() {" + source.split("tangle_report_gate() {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
         gate = lambda: subprocess.run(["bash", "-c", reader + 'tangle_report_gate "$1"', "bash", str(report)],
@@ -1292,6 +1292,31 @@ printf 'inactive-safe\\n'
         self.assertFalse(report.exists())
         summary = json.loads(next((runtime / "features/task-runs").glob("*/summary.json")).read_text())
         self.assertEqual(summary["completed"], [])
+
+    def test_reasoning_report_fits_every_result_and_publishes_whole_or_not_at_all(self):
+        root = Path(self.temp.name) / "report"
+        (root / "runs").mkdir(parents=True)
+        (root / "summary.json").write_text(json.dumps(
+            {"completed": [{"id": f"T{i:03}", "evidence": "run:r"} for i in range(1, 257)]}))
+        for i in range(1, 257):
+            (root / f"runs/r-wave-{(i + 5) // 6}-T{i:03}.md").write_text("long result " * 500)
+        script = '''source "$1/scripts/lib/feature-scheduler.sh"; log() { :; }
+            reasoning_outputs=("$2"/runs/r-*.md); [[ -z "${3:-}" ]] || reasoning_outputs+=("$3")
+            RESULTS_DIR="$2/results" FEATURE_TASK_SCHEDULER_DIR="$2/runs" FEATURE_TASK_REPORT="$2/summary.json"
+            _feature_tasks_write_report r "$(printf 'é%.0s' {1..5000})"'''
+        def write(*extra):
+            return subprocess.run(["bash", "-c", script, "bash", str(PLUGIN), str(root), *extra], capture_output=True).returncode
+        results, report = root / "results", root / "results/tangle-validation-r.md"
+        self.assertNotEqual(write(str(root / "missing.md")), 0)
+        self.assertEqual(list(results.iterdir()), [])
+        report.symlink_to("/dev/null")
+        self.assertNotEqual(write(), 0)
+        self.assertEqual(list(results.iterdir()), [report])
+        self.assertTrue(report.is_symlink())
+        report.unlink()
+        self.assertEqual(write(), 0)
+        self.assertEqual(list(results.iterdir()), [report])
+        self.assertEqual(report.read_bytes()[:12000].count(b"\n> long"), 256)
 
     def test_actual_reasoning_wave_revalidates_after_task_gate(self):
         contract = self.contract(self.task(1, kind="reasoning", files=[], reads=["src/file1.py"]))
