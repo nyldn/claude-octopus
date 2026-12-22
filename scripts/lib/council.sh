@@ -6403,7 +6403,7 @@ council_create_run_dir() {
 council_usage_summary_json() {
     local ledger="${COUNCIL_RUN_DIR:-}/usage.jsonl"
     [[ -n "${COUNCIL_RUN_DIR:-}" && -s "$ledger" ]] || { printf 'null\n'; return 0; }
-    { CODEX_HOME="${CODEX_HOME:-}" python3 -I "${_agent_sync_lib_dir}/../helpers/seat-usage.py" settle "$ledger" 2>/dev/null || cat "$ledger"; } |
+    { CODEX_HOME="${CODEX_HOME:-}" python3 -I "${_agent_sync_lib_dir:-${BASH_SOURCE[0]%/*}}/../helpers/seat-usage.py" settle "$ledger" 2>/dev/null || cat "$ledger"; } |
         jq -R 'fromjson? // empty | if type == "object" then del(.session) else . end' 2>/dev/null | jq -s -c '
         def total: {
             dispatches: length,
