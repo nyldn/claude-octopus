@@ -197,7 +197,10 @@ separate records.
 ```bash
 QUICK_COMMIT="<quick-commit-sha>"
 TASK_DESCRIPTION="user task description"
-QUICK_COMMIT=$(git rev-parse --verify --end-of-options "$QUICK_COMMIT^{commit}") || exit 1
+case "$QUICK_COMMIT" in
+    ''|-*) printf '%s\n' 'Expected the Quick Mode commit SHA.' >&2; exit 1 ;;
+esac
+QUICK_COMMIT=$(git rev-parse --verify "$QUICK_COMMIT^{commit}") || exit 1
 quick_subject="$(git show --no-show-signature -s --format=%s "$QUICK_COMMIT" --)" || exit 1
 quick_stat="$(git show --no-show-signature --format= --stat "$QUICK_COMMIT" --)" || exit 1
 quick_files="$(git show --no-show-signature --format= --name-only "$QUICK_COMMIT" --)" || exit 1
@@ -279,11 +282,13 @@ echo "📝 Summary saved to: $summary_dir/$summary_name"
    state writes succeed.
 
 5. **Generate summary**
+
    ```text
    Created: .claude-octopus/quick/20260129-143045-<task-commit-sha>-summary.md
    ```
 
 6. **Report to user**
+
    ```
    ✅ Fixed typo in README.md
    📝 Commit: abc123f

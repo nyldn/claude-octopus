@@ -352,7 +352,8 @@ class QuickCommit(unittest.TestCase):
             recipe = re.search(r'```bash\n(.*?)\n```', summary, re.S)[1]
             state_recipe = re.search(r'```bash\n(.*?)\n```', state, re.S)[1]
             for scenario in ('root commit', 'head advanced', 'same-second summaries',
-                             'failed summary write', 'missing commit',
+                             'failed summary write', 'legacy Git', 'missing commit',
+                             'option-like commit',
                              'failed decision write', 'failed metric write'):
                 with self.subTest(entry=str(entry), scenario=scenario):
                     self.check_summary(recipe, state_recipe, request, scenario)
@@ -381,6 +382,7 @@ class QuickCommit(unittest.TestCase):
             if scenario in ('head advanced', 'failed decision write', 'failed metric write'):
                 state_dir = repo / 'workflow-state'
                 env['CLAUDE_PLUGIN_ROOT'] = str(root)
+                env['OCTO_ROOT'] = str(root)
                 env['OCTOPUS_WORKFLOW_STATE_DIR'] = str(state_dir)
                 subprocess.run([str(root / 'scripts/state-manager.sh'), 'init_state'],
                                cwd=repo, env=env, check=True, capture_output=True, timeout=10)
@@ -416,6 +418,8 @@ class QuickCommit(unittest.TestCase):
                 self.assertIn('summary reached', updated.stdout)
             if scenario == 'missing commit':
                 commit = '0' * 40
+            if scenario == 'option-like commit':
+                commit = '--help'
             recipe = recipe.replace('"<quick-commit-sha>"', shlex.quote(commit))
             recipe = recipe.replace('"user task description"', shlex.quote(request))
             if scenario == 'same-second summaries':
@@ -437,10 +441,19 @@ class QuickCommit(unittest.TestCase):
 
             if scenario == 'failed summary write':
                 recipe = "cat() { printf '%s\\n' 'partial output'; return 1; }\n" + recipe
+            if scenario == 'legacy Git':
+                recipe = (
+                    'git() {\n'
+                    '    if [[ $1 == rev-parse && $3 == --end-of-options ]]; then\n'
+                    '        return 129\n'
+                    '    fi\n'
+                    '    command git "$@"\n'
+                    '}\n' + recipe
+                )
             result = subprocess.run(['bash', '-c', recipe], cwd=repo, env=env,
                                     capture_output=True, text=True, timeout=10)
             summaries = list(repo.glob('.claude-octopus/quick/*-summary.md'))
-            if scenario in ('missing commit', 'failed summary write'):
+            if scenario in ('missing commit', 'option-like commit', 'failed summary write'):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(summaries)
                 self.assertFalse(list(repo.glob('.claude-octopus/quick/.summary.*')))
