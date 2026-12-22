@@ -194,32 +194,34 @@ EOF
         test_fail "Claude 5.6 support did not come from the worker that receives the model"
     fi
 
-    test_case "the lowest Claude version in the launcher and project folders decides the model"
-    mkdir -p "$TEST_TMP_DIR/new/bin" "$TEST_TMP_DIR/old/bin" "$TEST_TMP_DIR/new2" "$TEST_TMP_DIR/broken" "$TEST_TMP_DIR/shims" "$TEST_TMP_DIR/shim-cache"
-    printf '#!/usr/bin/env bash\nread -r version < version || exit 19\necho "$version (Claude Code)"\n' 2>/dev/null > "$TEST_TMP_DIR/shims/claude"
-    chmod +x "$TEST_TMP_DIR/shims/claude"
-    for dir in new:2.1.354 new2:2.1.354 old:2.1.353; do echo "${dir#*:}" > "$TEST_TMP_DIR/${dir%%:*}/version"; done
-    cp "$TEST_TMP_DIR/shims/claude" "$TEST_TMP_DIR/new/bin/claude"
-    cp "$TEST_TMP_DIR/shims/claude" "$TEST_TMP_DIR/old/bin/claude"
-    shim_sonnet() { # launcher project [path entry]
-        ( cd "$TEST_TMP_DIR/$1" && export PATH="${3:-$TEST_TMP_DIR/shims}:$PATH" TMPDIR="$TEST_TMP_DIR/shim-cache" PROJECT_ROOT="$TEST_TMP_DIR/$2"
-          detected_sonnet "" "" false )
-    }
-    if [[ "$(shim_sonnet new new2)" == claude-sonnet-5-6 && "$(shim_sonnet new old)" == claude-sonnet-5-5 &&
-          "$(shim_sonnet old new)" == claude-sonnet-5-5 && "$(shim_sonnet new old bin)" == claude-sonnet-5-5 &&
-          "$(shim_sonnet new broken)" == claude-sonnet-5-5 &&
-          "$(OCTOPUS_CLAUDE_BIN=./bin/claude shim_sonnet new old)" == claude-sonnet-5-5 &&
-          "$(OCTOPUS_CLAUDE_BIN=./bin/claude shim_sonnet new new)" == claude-sonnet-5-6 &&
-          "$(WORKER_VERSION=2.1.354 OCTOPUS_CLAUDE_BIN="$TEST_TMP_DIR/worker" shim_sonnet new broken)" == claude-sonnet-5-6 ]]; then
+    test_case "a Claude command that can change by folder keeps the 5.5 default"
+    mkdir -p "$TEST_TMP_DIR/manager/shims" "$TEST_TMP_DIR/manager/.volta/bin" "$TEST_TMP_DIR/manager/direct"
+    for dir in shims .volta/bin direct; do
+        printf '#!/usr/bin/env bash\necho "2.1.354 (Claude Code)"\n' > "$TEST_TMP_DIR/manager/$dir/claude"
+        chmod +x "$TEST_TMP_DIR/manager/$dir/claude"
+    done
+    managed_sonnet() { ( cd "$TEST_TMP_DIR/manager" && PATH="$1:$PATH" detected_sonnet 2.1.354 "" false ); }
+    if [[ "$(managed_sonnet "$TEST_TMP_DIR/manager/direct")" == claude-sonnet-5-6 &&
+          "$(managed_sonnet "$TEST_TMP_DIR/manager/shims")" == claude-sonnet-5-5 &&
+          "$(managed_sonnet "$TEST_TMP_DIR/manager/.volta/bin")" == claude-sonnet-5-5 &&
+          "$(managed_sonnet shims)" == claude-sonnet-5-5 && "$(managed_sonnet direct)" == claude-sonnet-5-5 &&
+          "$(OCTOPUS_CLAUDE_BIN=./direct/claude managed_sonnet "$TEST_TMP_DIR/manager/direct")" == claude-sonnet-5-5 &&
+          "$(OCTOPUS_CLAUDE_BIN="env A=1 claude" managed_sonnet "$TEST_TMP_DIR/manager/shims")" == claude-sonnet-5-5 &&
+          "$(OCTOPUS_CLAUDE_BIN="$TEST_TMP_DIR/manager/direct/claude" managed_sonnet "$TEST_TMP_DIR/manager/shims")" == claude-sonnet-5-6 &&
+          "$(OCTOPUS_OPUS_MODEL=claude-opus-5-6 PATH="$TEST_TMP_DIR/manager/shims:$PATH" detected_sonnet 2.1.354 opus_default_model false)" == claude-opus-5-6 ]]; then
         test_pass
     else
-        test_fail "a seat could receive a model its Claude version does not support"
+        test_fail "a folder-dependent Claude decided the 5.6 default"
     fi
 
-    test_case "a version manager's downgrade in the same project is seen at once"
-    [[ "$(shim_sonnet new new)" == claude-sonnet-5-6 ]] || test_fail "the new version was not detected"
-    echo 2.1.353 > "$TEST_TMP_DIR/new/version"
-    if [[ "$(shim_sonnet new new)" == claude-sonnet-5-5 ]]; then test_pass; else test_fail "a cached version kept the 5.6 default"; fi
+    test_case "Bedrock settings in the folder Octopus starts in count with --dir"
+    mkdir -p "$TEST_TMP_DIR/bedrock-launcher/.claude" "$TEST_TMP_DIR/other-project"
+    cp "$TEST_TMP_DIR/bedrock-settings/settings.json" "$TEST_TMP_DIR/bedrock-launcher/.claude/settings.json"
+    if [[ "$(cd "$TEST_TMP_DIR/bedrock-launcher" && PROJECT_ROOT="$TEST_TMP_DIR/other-project" detected_sonnet 2.1.354)" == claude-sonnet-5-5 ]]; then
+        test_pass
+    else
+        test_fail "the launcher's Bedrock switch was missed"
+    fi
 
     test_case "every Fable spelling meets the premium-seat guards, and a changed guard is not cached"
     if ( export OCTOPUS_COST_MODE=premium OCTOPUS_CLAUDE_REASONING=max

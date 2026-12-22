@@ -51,6 +51,9 @@ earlier Opus and Sonnet that the client supports. Octopus checks the CLI version
 not whether the account can use a model. It sees Bedrock from the environment and
 Claude Code's settings files; if a wrapper script, a macOS or Windows device
 policy, or another source turns it on, pin the 5.5 models.
+A `claude` that runs through a version manager's shim or a relative path can change
+version between folders, so it keeps the 5.5 defaults. Pin the 5.6 models or set
+`OCTOPUS_CLAUDE_BIN` to the full path of the binary to use 5.6.
 A Codex host does not check the Claude version and uses older defaults.
 Fable 5.1 and GPT-6 Astra are cataloged but remain explicit capability
 escalations. Neither is an automatic default, premium-tier target, or generic
