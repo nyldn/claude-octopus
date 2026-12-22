@@ -1620,6 +1620,9 @@ test('synchronous version probe and runProcess launch the executable found with 
     const result = await runProcess('tool', [], {...options, isolateEnv, extraEnv: {'=c:': 'C:\\saved'}});
     assert.equal(result.stdout.trim(), '9.8.7');
   }
+  const listed = {Path: 'C:bin', PATHEXT: '.EXE', '=C:': 'C:\\stale'};
+  const result = await runProcess('tool', [], {...options, env: listed, isolateEnv: false, extraEnv: {'=c:': 'C:\\saved'}});
+  assert.equal(result.stdout.trim(), '9.8.7');
 });
 
 test('version probes start a real executable when a drive directory is saved', async () => {

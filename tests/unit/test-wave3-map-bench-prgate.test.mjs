@@ -438,6 +438,39 @@ test('map.mjs applies parent ignore rules inside untracked nested repositories',
     assert.ok(!map.diff_files.some(file => /local-notes|hidden/.test(file)));
 });
 
+test('map.mjs applies submodule ignore rules inside its untracked nested repositories', t => {
+    const repo = makeTmp(t, 'octo-map-submodule-ignore-');
+    const component = path.join(repo, 'component');
+    const scratch = path.join(component, 'scratch');
+    fs.mkdirSync(scratch, {recursive: true});
+    for (const directory of [repo, component, scratch]) fixtureGit(directory, ['init', '-q']);
+    fixtureGit(repo, ['update-index', '--add', '--cacheinfo', `160000,${'1'.repeat(40)},component`]);
+    writeFile(path.join(component, '.gitignore'), '/scratch/local.md\n');
+    writeFile(path.join(scratch, 'local.md'), '# Local only\n');
+    writeFile(path.join(scratch, 'shown.md'), '# Shown\n');
+    const map = generateRepoMap({root: repo, diff: true});
+    assert.deepEqual(map.entries.map(entry => entry.path), ['component/scratch/shown.md']);
+    assert.ok(!map.diff_files.includes('component/scratch/local.md'));
+});
+
+test('map.mjs keeps nested files when Git cannot check ignore rules', {skip: process.platform === 'win32'}, t => {
+    const repo = makeTmp(t, 'octo-map-ignore-failure-');
+    fixtureGit(repo, ['init', '-q']);
+    fs.mkdirSync(path.join(repo, 'nested'));
+    fixtureGit(path.join(repo, 'nested'), ['init', '-q']);
+    writeFile(path.join(repo, 'nested', 'app.mjs'), 'export function app() {}\n');
+    const bin = makeTmp(t, 'octo-map-git-double-');
+    const previous = process.env.PATH;
+    const git = previous.split(path.delimiter).map(dir => path.join(dir, 'git')).find(file => fs.existsSync(file));
+    fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh
+case " $* " in *" check-ignore "*) printf 'nested/app.mjs\\0'; exit 2;; esac
+exec '${git}' "$@"
+`, {mode: 0o755});
+    process.env.PATH = `${bin}${path.delimiter}${previous}`;
+    t.after(() => { process.env.PATH = previous; });
+    assert.deepEqual(generateRepoMap({root: repo}).entries.map(entry => entry.path), ['nested/app.mjs']);
+});
+
 test('map.mjs matches nested changes by exact name', {skip: process.platform === 'win32'}, t => {
     const repo = makeTmp(t, 'octo-map-nested-names-');
     fixtureGit(repo, ['init', '-q']);

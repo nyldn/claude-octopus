@@ -85,7 +85,8 @@ Options:
   --diff             Prioritize files changed in git diff / working tree
   --tracked-only     Include only Git-tracked files (requires a Git worktree)
   --budget <tokens>  Maximum output budget in tokens (${MIN_BUDGET_TOKENS}..${MAX_BUDGET_TOKENS}, default: ${DEFAULT_BUDGET_TOKENS})
-  --max-ms <ms>      Maximum directory scan duration in milliseconds (default: ${MAX_SCAN_MS})
+  --max-ms <ms>      Maximum file scan duration in milliseconds (default: ${MAX_SCAN_MS});
+                     listing files with Git has a separate ${MAX_SCAN_MS} ms limit
   --json             Emit structured JSON instead of delimited text
   -h, --help         Show this help
 `;
@@ -365,19 +366,20 @@ function getGitFiles(root, trackedOnly, focusList) {
     const paths = new Set();
     /** @type {Set<string>} */
     const childUntracked = new Set();
-    // Files in untracked nested repositories, where the root ignore rules apply.
-    /** @type {Set<string>} */
-    const embeddedFiles = new Set();
+    // Files in untracked nested repositories, grouped by the enclosing
+    // repository whose ignore rules apply to them.
+    /** @type {Map<string, {directory: string, files: Set<string>}>} */
+    const embeddedFiles = new Map();
+    const deadline = Date.now() + MAX_SCAN_MS;
 
     /** @param {string[]} focus */
     function listFiles(focus) {
-        const deadline = Date.now() + MAX_SCAN_MS;
         let remainingBytes = MAX_GIT_OUTPUT_BYTES;
-        const pending = [{directory: root, prefix: '', focus, embedded: false}];
+        const pending = [{directory: root, prefix: '', focus, owner: {directory: root, prefix: ''}}];
         let next = 0;
         let truncated = false;
         while (next < pending.length) {
-            const {directory, prefix, focus: localFocus, embedded} = pending[next++];
+            const {directory, prefix, focus: localFocus, owner} = pending[next++];
             const timeout = deadline - Date.now();
             if (timeout <= 0 || remainingBytes <= 0) return true;
 
@@ -411,7 +413,7 @@ function getGitFiles(root, trackedOnly, focusList) {
                 continue;
             }
             const outputTruncated = error?.code === 'ENOBUFS' && res.stdout.length >= MAX_GIT_OUTPUT_BYTES;
-            if (error?.code === 'ETIMEDOUT' && prefix) return true;
+            if (error?.code === 'ETIMEDOUT' && (prefix || focus.length)) return true;
             if (res.status !== 0 && !outputTruncated) {
                 const reason = error?.code ?? res.signal ?? res.status;
                 throw new Error('Unable to enumerate repository files with Git (ls-files: ' + reason + ')');
@@ -431,7 +433,11 @@ function getGitFiles(root, trackedOnly, focusList) {
                 if (!childRepository) {
                     paths.add(file);
                     if (prefix && untracked) childUntracked.add(file);
-                    if (embedded) embeddedFiles.add(file);
+                    if (owner.prefix !== prefix) {
+                        const group = embeddedFiles.get(owner.prefix) ?? {directory: owner.directory, files: new Set()};
+                        group.files.add(file.slice(owner.prefix.length));
+                        embeddedFiles.set(owner.prefix, group);
+                    }
                     continue;
                 }
                 const childPath = file.replace(/\/$/, '');
@@ -447,7 +453,8 @@ function getGitFiles(root, trackedOnly, focusList) {
                 if (focus.length && !wholeChild && !childFocus.length) continue;
                 pending.push({
                     directory: child, prefix: childPrefix, focus: childFocus,
-                    embedded: untracked && (embedded || !prefix),
+                    // A submodule has its own rules; an untracked repository also follows its owner's.
+                    owner: untracked ? owner : {directory: child, prefix: childPrefix},
                 });
             }
             remainingBytes -= res.stdout.length;
@@ -485,11 +492,13 @@ function getGitFiles(root, trackedOnly, focusList) {
     for (const missing of [missingFiles, missingDirectories]) {
         if (missing.size) listFiles([...missing]);
     }
-    if (embeddedFiles.size) {
-        const ignored = runMapGit(root, ['check-ignore', '-z', '--stdin'], MAX_SCAN_MS, [...embeddedFiles].join('\0') + '\0');
+    for (const [ownerPrefix, {directory, files}] of embeddedFiles) {
+        const timeout = Math.max(deadline - Date.now(), 1000);
+        const ignored = runMapGit(directory, ['check-ignore', '-z', '--stdin'], timeout, [...files].join('\0') + '\0');
+        if (ignored.status !== 0) continue;
         for (const file of decodeGitPaths(ignored.stdout)) {
-            paths.delete(file);
-            childUntracked.delete(file);
+            paths.delete(ownerPrefix + file);
+            childUntracked.delete(ownerPrefix + file);
         }
     }
     const focusPaths = focusSpellings.map(spellings => spellings.find(name => paths.has(name)) ?? spellings[0]);

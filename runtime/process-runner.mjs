@@ -443,7 +443,7 @@ export function runProcess(command, args = [], options = {}) {
 
     let spec;
     try {
-      const lookupEnv = win ? {...env, ...savedDriveDirectories(baseEnv), ...savedDriveDirectories(env)} : env;
+      const lookupEnv = win ? {...env, ...savedDriveDirectories(baseEnv), ...savedDriveDirectories(options.extraEnv || {})} : env;
       spec = options.spawnSpec || prepareSpawnSpec(command, args, {env: lookupEnv, platform, cwd: options.cwd});
     } catch (error) {
       reject(error);

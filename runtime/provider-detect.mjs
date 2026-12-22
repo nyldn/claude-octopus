@@ -188,7 +188,7 @@ function resolveWindowsPath(target, base, env) {
   if (!drive) return path.win32.resolve(base, target);
 
   const sameDrive = base.slice(0, 2).toLowerCase() === drive.toLowerCase();
-  const saved = readEnvCaseInsensitive(env, '=' + drive);
+  const saved = readEnvCaseInsensitive(env, '=' + drive.toUpperCase());
   const savedOnDrive = saved && path.win32.isAbsolute(saved) &&
     saved.slice(0, 2).toLowerCase() === drive.toLowerCase();
   const directory = sameDrive ? base : savedOnDrive ? saved : drive + '\\';
