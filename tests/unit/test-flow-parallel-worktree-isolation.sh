@@ -648,56 +648,60 @@ for skill in "${SKILL_FILES[@]}" "$PROJECT_ROOT/portable-skills/flow-parallel/SK
 done
 rm "$PLUGIN_DIR/scripts/agent-registry.sh"
 
-# Observe the shipped fresh-shell summary while Git cleanup is still running.
+# Observe the launcher evidence while Git cleanup is still running.
 TEST_REAL_GIT="$(command -v git)"
 export TEST_REAL_GIT
 cat > "$STUB_BIN/git" <<'GITSTUB'
 #!/usr/bin/env bash
 if [[ "$*" == "worktree remove "* ]]; then
-    bash "$AGGREGATION" > "$AGGREGATION.during"
+    if [[ -f .octo/parallel/WP-1/.done ]]; then : > "$EARLY_MARKER"; fi
     if [[ "$CLEANUP_RESULT" == fail ]]; then exit 77; fi
-    if [[ "$CLEANUP_RESULT" == block-publication ]]; then
+    if [[ "$CLEANUP_RESULT" == block-* ]]; then
         "$TEST_REAL_GIT" "$@" &&
             rm -- .octo/parallel/WP-1/agent.log &&
             mkdir -- .octo/parallel/WP-1/.done .octo/parallel/WP-1/agent.log
         exit $?
     fi
 fi
+if [[ "$*" == "worktree add "* && "$CLEANUP_RESULT" == block-reattachment && -d .octo/parallel/WP-1/.done ]]; then
+    exit 77
+fi
 exec "$TEST_REAL_GIT" "$@"
 GITSTUB
 chmod +x "$STUB_BIN/git"
 for skill in "${SKILL_FILES[@]}" "$PROJECT_ROOT/portable-skills/flow-parallel/SKILL.md" \
     "$PROJECT_ROOT/adapters/factory/skills/flow-parallel/SKILL.md"; do
-    for cleanup_result in success fail block-publication; do
+    for cleanup_result in success fail block-publication block-reattachment; do
         test_case "${skill#"$PROJECT_ROOT"/} waits for $cleanup_result cleanup before reporting completion"
         dir="$FIXTURE/.octo/parallel/WP-1"
         mkdir -p "$dir"
         printf '{"work_packages":[{"id":"WP-1"}]}\n' > "$dir/../wbs.json"
         printf 'do the thing\n' > "$dir/instructions.md"
-        aggregation="$(mktemp "$TEST_TMP_DIR/aggregate.XXXXXX")"
-        awk '/^# Read the declared IDs in this shell before reading any worker results\./{grab=1} grab && /^```$/{exit} grab{print}' \
-            "$(dirname "$skill")/references/reference.md" > "$aggregation"
-        render_launch "$skill" "$FIXTURE" WP-1 "octo/${aggregation##*/}" main "$dir/launch.sh"
+        run_dir=$(mktemp -d "$TEST_TMP_DIR/cleanup.XXXXXX")
+        branch="octo/${run_dir##*/}"
+        render_launch "$skill" "$FIXTURE" WP-1 "$branch" main "$dir/launch.sh"
         make_stub 'printf "committed\n" > wp.txt && git add wp.txt && git commit --quiet -m "worker commit"'
         rc=0
         PATH="$STUB_BIN:$PATH" HOME="$TEST_TMP_DIR/home" OCTO_ROOT="$PLUGIN_DIR" \
-            AGGREGATION="$aggregation" CLEANUP_RESULT="$cleanup_result" \
+            EARLY_MARKER="$run_dir/early-marker" CLEANUP_RESULT="$cleanup_result" \
             bash "$dir/launch.sh" > "$dir/stdout" 2> "$dir/stderr" || rc=$?
-        (cd "$FIXTURE" && bash "$aggregation") > "$aggregation.after"
         retained="$TEST_TMP_DIR/.octo-worktree-repo-WP-1"
         case "$cleanup_result" in
-            success) expected_rc=0; expected_result='WP-1: SUCCESS' ;;
-            fail) expected_rc=1; expected_result='WP-1: FAILED (exit code: 1)' ;;
-            block-publication) expected_rc=1; expected_result='N/A (not completed)' ;;
+            success) [[ "$rc" == 0 && ! -d "$retained" && -f "$dir/.done" ]] ;;
+            fail) [[ "$rc" == 1 && -f "$retained/wp.txt" && -f "$dir/.done" ]] ;;
+            block-publication) [[ "$rc" == 1 && -f "$retained/wp.txt" && -d "$dir/.done" ]] ;;
+            block-reattachment) [[ "$rc" == 1 && ! -d "$retained" && -d "$dir/.done" ]] &&
+                git -C "$FIXTURE" show "$branch:wp.txt" >/dev/null &&
+                grep -Fq "recover commits from $branch" "$dir/stderr" ;;
+        esac && state_matches=1 || state_matches=0
+        case "$cleanup_result" in
+            success) expected_rc=0 ;;
+            *) expected_rc=1 ;;
         esac
-        if [[ "$rc" == "$expected_rc" ]] &&
-           grep -Fq 'N/A (not completed)' "$aggregation.during" &&
-           grep -Fq "$expected_result" "$aggregation.after" &&
-           { [[ "$rc" == 0 && ! -d "$retained" ]] ||
-             [[ "$rc" == 1 && -f "$retained/wp.txt" && "$(cat "$dir/exit-code")" == 1 ]]; }; then
+        if [[ "$state_matches" == 1 && ! -e "$run_dir/early-marker" && "$(cat "$dir/exit-code")" == "$expected_rc" ]]; then
             test_pass
         else
-            test_fail "cleanup $cleanup_result: $(cat "$aggregation.during" "$aggregation.after")"
+            test_fail "cleanup $cleanup_result (exit $rc): $(cat "$dir/stderr")"
         fi
         if [[ -d "$retained" ]]; then
             "$TEST_REAL_GIT" -C "$FIXTURE" worktree remove "$retained"
@@ -945,8 +949,10 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
     text = (ref_file if ref_file.is_file() else skill_dir / 'SKILL.md').read_text()
     section = text.split('**Wave-based launch sequence:**', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+    summary = re.search(r'```bash\n(.*?)\n```', text.split('### STEP 7: Aggregate & Present', 1)[1], re.S)[1]
     for scenario in ('success', 'failed', 'missing status', 'invalid status',
                      'timeout', 'missing dependency', 'failed dependency', 'instruction write failure',
+                     'unclearable stale evidence',
                      'final failed', 'final missing status', 'final invalid status',
                      *worker_exit_cases, *sibling_cases, *successful_plans[1:], *bad_plans):
         with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
@@ -1020,6 +1026,10 @@ fi
 exec /bin/cat "$@"
 ''')
             cat.chmod(0o755)
+            if scenario == 'unclearable stale evidence':
+                remove = binary / 'rm'
+                remove.write_text('#!/bin/bash\nif [[ "$*" == *WP-1/.done* ]]; then exit 1; fi\nexec /bin/rm "$@"\n')
+                remove.chmod(0o755)
             dependency = 'WP-0' if scenario == 'unknown dependency' else 'WP-1'
             packages = [dict(id='WP-1', wave=1, dependencies=[]),
                         dict(id='WP-2', wave=2, dependencies=[dependency])]
@@ -1107,6 +1117,9 @@ exit 70
                     if affected and scenario == 'worker fails after marker':
                         script += 'exit 19\n'
                 (directory / 'launch.sh').write_text(script)
+            if scenario == 'unclearable stale evidence':
+                (parallel / 'WP-1/.done').touch()
+                (parallel / 'WP-1/exit-code').write_text('0\n')
             if scenario == 'instruction write failure':
                 instructions = parallel / 'WP-2/instructions.md'
                 instructions.unlink()
@@ -1184,6 +1197,17 @@ exit 70
                          and 'TIMEOUT' not in result.stderr)
             if scenario == 'timeout':
                 valid = valid and 'TIMEOUT: Wave 1' in result.stderr
+            if scenario in ('success', 'unclearable stale evidence', 'worker fails after marker'):
+                run_dirs = list(parallel.glob('run-results.*'))
+                summary_env = dict(env, PARALLEL_RESULTS_DIR=str(run_dirs[0]) if run_dirs else '')
+                report = subprocess.run(['bash', '-c', summary], cwd=project, env=summary_env,
+                                        capture_output=True, text=True, timeout=5)
+                expected = ('WP-1: SUCCESS' if scenario == 'success' else
+                            'WP-1: FAILED (exit code: 19)' if scenario == 'worker fails after marker' else
+                            'WP-1: FAILED (exit code: N/A (not completed))')
+                valid = valid and report.returncode == 0 and expected in report.stdout
+                if not valid:
+                    failures.append(f'{tree}: {scenario} summary: {report.stdout}{report.stderr}')
             if scenario in bad_plans:
                 valid = (valid and not (parallel / 'WP-1/launched').exists()
                          and not (parallel / 'WP-1/pid').exists())

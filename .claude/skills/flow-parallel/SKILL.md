@@ -103,7 +103,7 @@ Execute waves sequentially (`Wave 1`, then `Wave 2`, ...), launching packages wi
 
 ### STEP 7: Aggregate & Present (MANDATORY)
 
-Run the **Step 7: Aggregate & Present** script in [`references/reference.md`](references/reference.md) to collect declared `WP-N` exit codes, verify `.done` markers, read `output.md`, summarize succeeded/failed packages, and present merge/next steps.
+Restore the `PARALLEL_RESULTS_DIR` printed by Step 6 and run **Step 7: Aggregate & Present** in [`references/reference.md`](references/reference.md). Use the observed launcher results to summarize succeeded, failed and incomplete packages, then review `output.md` and present next steps.
 
 ---
 

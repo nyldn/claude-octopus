@@ -1305,6 +1305,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
             project = Path(temporary)
             output = project / '.octo/parallel'
             output.mkdir(parents=True)
+            results = output / 'run-results.test'
+            results.mkdir()
             wbs = output / 'wbs.json'
             wbs.write_text(json.dumps({'work_packages': [{'id': 'WP-1'}, {'id': 'WP-2'}]}))
             for number, code in ((1, '0'), (2, '7')):
@@ -1332,7 +1334,10 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                 wbs.write_text('{"work_packages": {"WP-1": {}}}')
             elif mode == 'missing-wbs':
                 wbs.unlink()
-            env = dict(os.environ)
+            for worker in output.glob('WP-*'):
+                if (worker / '.done').is_file() and (worker / 'exit-code').is_file():
+                    (results / worker.name).write_bytes((worker / 'exit-code').read_bytes())
+            env = dict(os.environ, PARALLEL_RESULTS_DIR=str(results))
             env.pop('WP_COUNT', None)
             if mode == 'stale':
                 env['WP_COUNT'] = '99'

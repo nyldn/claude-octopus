@@ -525,8 +525,10 @@ instead of hanging. A worktree that still holds uncommitted changes or ignored f
 reason is appended to `agent.log`.
 Worktrees with skip-worktree or assume-unchanged index flags are also retained,
 because Git status can hide local edits or deletions under those flags.
-If the launcher cannot write the commit count, exit code, or completion marker,
-the wave stops and the worktree is retained for inspection.
+If a completion write fails before removal, the wave stops with the worktree
+still available for inspection. If the final marker fails after removal, the
+launcher attempts to reattach the worktree. If Git cannot reattach it, recover
+the committed work from the package branch named in the error.
 
 **Validation gate: `instructions_written`** — Verify all instruction files exist:
 
@@ -656,6 +658,8 @@ WAVEPLAN
 ) || exit 1
 read -r MAX_WAVE <<< "$WAVE_PLAN"
 TIMEOUT=600  # 10 minutes per wave
+PARALLEL_RESULTS_DIR=$(mktemp -d "$PROJECT_ROOT/.octo/parallel/run-results.XXXXXX") || exit 1
+printf 'PARALLEL_RESULTS_DIR=%q\n' "$PARALLEL_RESULTS_DIR" || exit 1
 
 stop_failed_wave() {
   local pid
@@ -772,7 +776,22 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
       fi
       launcher_status=0
       wait "$WP_PID" || launcher_status=$?
-      if [[ "$launcher_status" -ne 0 || ! -f ".octo/parallel/$WP_ID/.done" ]]; then
+      result_status=$launcher_status
+      marker_observed=false
+      if [[ "$launcher_status" == 0 ]]; then
+        result_status=''
+        if [[ -f ".octo/parallel/$WP_ID/.done" ]]; then
+          marker_observed=true
+          result_status=$(cat ".octo/parallel/$WP_ID/exit-code" 2>/dev/null) || result_status=''
+        fi
+      fi
+      # Only this invocation's monitor can record a reaped launcher result.
+      if ! printf '%s\n' "$result_status" > "$PARALLEL_RESULTS_DIR/$WP_ID"; then
+        echo "Wave $WAVE failed: cannot record the observed result for $WP_ID." >&2
+        stop_failed_wave "${WAVE_PIDS[@]}"
+        exit 1
+      fi
+      if [[ "$marker_observed" == false ]]; then
         printf 'Wave %s failed: %s launcher exited with status %s without a successful completion. Inspect its retained evidence before retrying.\n' \
           "$WAVE" "$WP_ID" "$launcher_status" >&2
         stop_failed_wave "${WAVE_PIDS[@]}"
@@ -780,7 +799,7 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
       fi
       # A completion marker proves termination. Check the reported result
       # before waiting for other workers in the same wave.
-      if [[ "$(cat ".octo/parallel/$WP_ID/exit-code" 2>/dev/null)" != 0 ]]; then
+      if [[ "$result_status" != 0 ]]; then
         echo "Wave $WAVE failed: $WP_ID has no successful exit status. Inspect its retained evidence before retrying." >&2
         stop_failed_wave "${WAVE_PIDS[@]}"
         exit 1
@@ -818,18 +837,25 @@ echo "All waves executed."
 
 **IMPORTANT:** Run the complete wave sequence in one Bash invocation. The shell that starts the workers must monitor them and collect their exit statuses. The monitor loop will block until each wave completes or times out.
 
-**DO NOT PROCEED TO STEP 7 until all waves complete.**
+Proceed to Step 7 when the wave command returns. Restore the exact
+`PARALLEL_RESULTS_DIR` assignment printed by that invocation in the next shell.
 
 ---
 
 ### STEP 7: Aggregate & Present (MANDATORY)
 
-After all work packages complete (or timeout), aggregate results.
+Aggregate the results observed by this invocation. After a failed or timed-out
+wave, report packages whose launchers were never confirmed as incomplete. Their
+worktrees and diagnostic files can still be inspected.
 
 **Read all outputs and exit codes:**
 
 ```bash
 # Read the declared IDs in this shell before reading any worker results.
+if [[ "${PARALLEL_RESULTS_DIR:-}" != "$(pwd)/.octo/parallel/"run-results.* || ! -d "$PARALLEL_RESULTS_DIR" ]]; then
+  echo 'Restore the results directory printed by the current wave invocation.' >&2
+  exit 1
+fi
 package_ids=$(jq -ers '
   if length == 1 then .[0].work_packages else error("expected one WBS document") end
   | if type == "array" and length > 0 then map(.id) else error("expected work packages") end
@@ -846,9 +872,8 @@ SUCCEEDED=0
 while IFS= read -r package_id; do
   WP_DIR=".octo/parallel/$package_id"
 
-  if [[ -f "$WP_DIR/.done" && -f "$WP_DIR/exit-code" ]]; then
-    EXIT_CODE=$(cat "$WP_DIR/exit-code")
-  else
+  EXIT_CODE=$(cat "$PARALLEL_RESULTS_DIR/$package_id" 2>/dev/null) || EXIT_CODE=''
+  if [[ ! "$EXIT_CODE" =~ ^[0-9]+$ ]]; then
     EXIT_CODE="N/A (not completed)"
   fi
 
@@ -914,7 +939,7 @@ Failed Work Packages (if any):
 Coordination Files: .octo/parallel/
 ```
 
-**Validation gate: `all_work_packages_complete`** — All WPs have `.done` files and exit codes checked.
+**Validation gate: `all_work_packages_complete`** — All declared WPs have a successful result recorded by this wave invocation.
 
 **Agent registry summary** (v8.44.0):
 
@@ -945,6 +970,7 @@ Created and managed by this skill:
     exit-code           # Process exit code (created by launch.sh)
     pid                 # Process ID (created by orchestrator)
     .done               # Completion marker (created by launch.sh)
+  run-results.XXXXXX/   # Observed launcher statuses for one wave invocation
   WP-2/
     ...
   WP-N/
