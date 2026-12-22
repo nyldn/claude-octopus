@@ -190,15 +190,17 @@ octo_claude_cli_id() {
 }
 
 octo_model_in_allowlist() {
-    local model="$1" allowlist="$2" allowed
+    local model="$1" allowlist="$2" provider="$3" allowed
     [[ -n "$model" ]] || return 1
     [[ ",$allowlist," != *",$model,"* ]] || return 0
-    [[ "$model" == claude-* ]] || return 1
+    # On another provider, two spellings can be two deployments.
+    [[ "$model" == claude-* && ( "$provider" == claude || "$provider" == claude-sdk ) ]] || return 1
     model="$(octo_claude_cli_id "$model")"
-    local -a entries=()
-    IFS=, read -r -a entries <<< "$allowlist"
-    for allowed in ${entries[@]+"${entries[@]}"}; do
-        [[ "$(octo_claude_cli_id "$allowed")" != "$model" ]] || return 0
+    allowlist+=,
+    while [[ -n "$allowlist" ]]; do
+        allowed="${allowlist%%,*}"
+        allowlist="${allowlist#*,}"
+        [[ "$allowed" == *$'\n'* || "$(octo_claude_cli_id "$allowed")" != "$model" ]] || return 0
     done
     return 1
 }
@@ -209,7 +211,7 @@ octo_agent_spec_exact_model_allowed() {
     allowlist_var="$(octo_provider_model_allowlist_var "$spec" 2>/dev/null || true)"
     [[ -n "$allowlist_var" ]] || return 0
     allowlist="${!allowlist_var:-}"
-    [[ -z "$allowlist" ]] || octo_model_in_allowlist "$model" "$allowlist"
+    [[ -z "$allowlist" ]] || octo_model_in_allowlist "$model" "$allowlist" "$(octo_agent_spec_provider "$spec")"
 }
 
 octo_agent_spec_is_security_dispatch() {

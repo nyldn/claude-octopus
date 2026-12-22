@@ -257,7 +257,7 @@ _octopus_allowlist_fallback_ok() {
     case "$provider" in claude|claude-sdk) ;; *) return 1 ;; esac
     model="$(octo_claude_catalog_id "$model")"
     octo_model_automatic_target_allowed "$model" "$provider" && return 0
-    [[ -n "$model" && "$model" != *fable* ]] &&
+    [[ -n "$model" ]] && ! fable5_is_model "$model" &&
         ! is_known_model "$(octo_model_canonical_id "$model")"
 }
 
@@ -282,6 +282,11 @@ _octopus_allowed_model_or_fallback() {
 octo_dispatch_command_model() {
     local command="${1:-}" fallback="${2:-}" resolved short_model_flag=""
     case "$command" in
+        env\ OCTOPUS_CLAUDE_SDK_MODEL=*)
+            resolved="${command#env OCTOPUS_CLAUDE_SDK_MODEL=}"
+            printf '%s\n' "${resolved%% *}"
+            return 0
+            ;;
         opencode\ *|env\ OPENCODE_PURE=1\ opencode\ *) short_model_flag=-m ;;
     esac
     resolved="$(printf '%s\n' "$command" | awk -v short_flag="$short_model_flag" '
@@ -894,8 +899,8 @@ get_agent_command() {
             if ! model=$(get_agent_model "$agent_type" "$phase" "$role"); then return 1; fi
             _octopus_validate_exact_claude_dispatch_model "$model" "$role" "$agent_type" "$phase" "$prompt_bytes" || return 1
             model="$(_octopus_apply_nonexact_fable_input_gate "$model" "$agent_type" "$prompt_bytes")" || return 1
-            # Name "default" when the environment sets a model, or the helper would use that one.
-            if [[ -n "$model" && ( "$model" != default || -n "${OCTOPUS_CLAUDE_SDK_MODEL:-}" ) ]]; then
+            # Name "default" too, or the helper would use another model.
+            if [[ -n "$model" ]]; then
                 if [[ "$agent_type" == *:* ]] && declare -f fable5_is_model >/dev/null 2>&1 && fable5_is_model "$model"; then
                     echo "env OCTOPUS_CLAUDE_SDK_MODEL=${model} OCTOPUS_FABLE5_NO_RETRY=1 ${PLUGIN_DIR}/scripts/helpers/claude-sdk-exec.sh"
                 else
@@ -1788,7 +1793,7 @@ validate_model_allowed() {
     local allowlist="${!allowlist_var:-}"
     [[ -z "$allowlist" ]] && return 0  # No allowlist = all allowed
 
-    octo_model_in_allowlist "$model" "$allowlist" && return 0
+    octo_model_in_allowlist "$model" "$allowlist" "$provider" && return 0
 
     log WARN "Model '$model' blocked by $allowlist_var (allowed: $allowlist)"
     # v8.49.0: Use capability-aware fallback instead of naive first-in-list
@@ -1796,13 +1801,13 @@ validate_model_allowed() {
     # An allowlist written for 5.5 keeps the same family when the default is 5.6.
     local same_family=""
     [[ "$provider" != claude ]] || same_family="$(octo_claude_cli_id "$model")"
-    if [[ "$same_family" == claude-*-5-6 ]] && octo_model_in_allowlist "${same_family%-6}-5" "$allowlist"; then
+    if [[ "$same_family" == claude-*-5-6 ]] && octo_model_in_allowlist "${same_family%-6}-5" "$allowlist" claude; then
         fallback="${same_family%-6}-5"
     elif command -v find_capable_fallback &>/dev/null 2>&1; then
         # Try to find a model with matching capabilities that IS in the allowlist
         local capable
         capable=$(find_capable_fallback "$model" "$provider" 2>/dev/null) || true
-        if [[ -n "$capable" ]] && [[ ",$allowlist," == *",$capable,"* ]]; then
+        if octo_model_in_allowlist "$capable" "$allowlist" "$provider"; then
             fallback="$capable"
             log WARN "Capability-aware fallback: $fallback (matches blocked model's capabilities)"
         fi

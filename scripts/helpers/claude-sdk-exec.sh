@@ -86,7 +86,7 @@ sdk_allowlist="${OCTOPUS_CLAUDE_SDK_ALLOWED_MODELS:-}"
 if _is_fable "$model" && [[ "${OCTOPUS_FABLE5_NO_RETRY:-}" != "1" && "${OCTOPUS_FABLE5_MODE:-auto}" != "off" ]] &&
    { [[ -z "$sdk_allowlist" ]] ||
        { source "$(dirname "${BASH_SOURCE[0]}")/../lib/agent-spec.sh" &&
-           octo_model_in_allowlist "$fallback_model" "$sdk_allowlist"; }; }; then
+           octo_model_in_allowlist "$fallback_model" "$sdk_allowlist" claude-sdk; }; }; then
     set +e
     output="$(_sdk_run "$model")"
     rc=$?

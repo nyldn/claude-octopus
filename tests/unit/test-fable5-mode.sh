@@ -341,8 +341,18 @@ STUB
         test_fail "an allowlisted fallback was skipped: $(cat "$CALL_LOG")"
     fi
 
-    test_case "shim and dispatch agree on which models are Fable"
+    test_case "the security reroute leaves another provider's aliases alone"
     source "$PROJECT_ROOT/scripts/lib/fable5.sh"
+    if [[ "$(fable5_maybe_reroute fable security-auditor openai-compatible review)" == fable &&
+          "$(fable5_maybe_reroute claude-fable-5.1 security-auditor openai-compatible review)" == claude-fable-5.1 &&
+          "$(fable5_maybe_reroute claude-fable-5-1 security-auditor openai-compatible review 2>/dev/null)" == claude-opus-5 &&
+          "$(fable5_maybe_reroute fable security-auditor claude-opus review 2>/dev/null)" == claude-opus-5 ]]; then
+        test_pass
+    else
+        test_fail "the reroute changed a gateway alias or missed a Claude seat"
+    fi
+
+    test_case "shim and dispatch agree on which models are Fable"
     eval "$(sed -n '/^_is_fable() {/,/^}/p' "$PROJECT_ROOT/scripts/helpers/claude-sdk-exec.sh")"
     local id disagree=""
     for id in fable claude-fable-5 claude-fable-5.1 claude-fable-5-2 us.anthropic.claude-fable-5-2 claude-fable-50 \

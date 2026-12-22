@@ -156,6 +156,11 @@ fable5_is_security_dispatch() {
 # dispatch. Swaps Fable 5 for the configured current-Opus fallback.
 fable5_maybe_reroute() {
     local model="${1:-}"
+    # Another provider can use an alias such as "fable" for anything.
+    case "${3:-}:$model" in
+        claude*|:*|*:claude-fable-5|*:claude-fable-5-1|*:claude-fable-5-2) ;;
+        *) echo "$model"; return 0 ;;
+    esac
     if fable5_is_model "$model" && [[ "${OCTOPUS_FABLE5_MODE:-auto}" != "off" ]] \
         && fable5_is_security_dispatch "${2:-}" "${3:-}" "${4:-}"; then
         local fallback_model
@@ -279,7 +284,7 @@ fable5_escalation_candidate() {
     ! declare -f opus_saved_model >/dev/null 2>&1 || [[ -z "$(opus_saved_model)" ]] || return 1
     # The allowlist would replace Fable at dispatch and waste the run's one claim.
     [[ -z "${OCTOPUS_CLAUDE_ALLOWED_MODELS:-}" ]] ||
-        octo_model_in_allowlist "$FABLE5_MODEL_ID" "$OCTOPUS_CLAUDE_ALLOWED_MODELS" || return 1
+        octo_model_in_allowlist "$FABLE5_MODEL_ID" "$OCTOPUS_CLAUDE_ALLOWED_MODELS" claude || return 1
     if declare -f octo_frontier_policy_enabled >/dev/null 2>&1 &&
        octo_frontier_policy_enabled claude "$FABLE5_MODEL_ID"; then
         premium_frontier=true
