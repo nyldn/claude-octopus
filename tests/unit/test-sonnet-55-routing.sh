@@ -39,14 +39,19 @@ EOF
     detected_sonnet() {
         (
             set +u
-            export SUPPORTS_SONNET_5_5=false SUPPORTS_SONNET_5=false OCTOPUS_HOST=claude CLAUDE_CODE_VERSION=""
+            export SUPPORTS_CLAUDE_5_6=false SUPPORTS_OPUS_5_5=false SUPPORTS_SONNET_5_5=false SUPPORTS_SONNET_5=false OCTOPUS_HOST=claude CLAUDE_CODE_VERSION=""
             export OCTOPUS_TEST_VERSION="$1" OCTOPUS_SKIP_PROVIDER_PROBES=true
             detect_claude_code_version >/dev/null 2>&1
-            sonnet_default_model
+            "${2:-sonnet_default_model}"
         )
     }
-    test_case "detected Claude Code versions select Sonnet 5.5 only at its release floor"
-    if [[ "$(detected_sonnet 2.1.284)" == claude-sonnet-5-5 &&
+    test_case "detected Claude Code versions select each Claude release only at its floor"
+    if [[ "$(detected_sonnet 2.1.354)" == claude-sonnet-5-6 &&
+    "$(detected_sonnet 2.1.353)" == claude-sonnet-5-5 &&
+    "$(detected_sonnet 2.1.354 opus_default_model)" == claude-opus-5-6 &&
+    "$(detected_sonnet 2.1.353 opus_default_model)" == claude-opus-5-5 &&
+    "$(OCTOPUS_OPUS_MODEL=claude-opus-5-5 detected_sonnet 2.1.354 opus_default_model)" == claude-opus-5-5 &&
+    "$(detected_sonnet 2.1.284)" == claude-sonnet-5-5 &&
     "$(detected_sonnet 2.1.283)" == claude-sonnet-5 &&
     "$(detected_sonnet 2.1.196)" == claude-sonnet-4.6 ]]; then
         test_pass
@@ -70,6 +75,17 @@ EOF
         test_pass
     else
         test_fail "Sonnet model or effort did not reach the executable"
+    fi
+
+    test_case "Claude 5.6 is dispatched by default and the documented 5.5 pins restore 5.5"
+    if ( export SUPPORTS_CLAUDE_5_6=true
+         run_dispatch claude-sonnet && grep -Fxq claude-sonnet-5-6 "$OCTOPUS_TEST_CAPTURE" &&
+         run_dispatch claude-opus && grep -Fxq claude-opus-5-6 "$OCTOPUS_TEST_CAPTURE" &&
+         OCTOPUS_CLAUDE_MODEL=claude-sonnet-5-5 run_dispatch claude-sonnet && grep -Fxq claude-sonnet-5-5 "$OCTOPUS_TEST_CAPTURE" &&
+         OCTOPUS_OPUS_MODEL=claude-opus-5-5 run_dispatch claude-opus && grep -Fxq claude-opus-5-5 "$OCTOPUS_TEST_CAPTURE" ); then
+        test_pass
+    else
+        test_fail "Claude 5.6 default or 5.5 pin did not reach the executable: $(tr '\n' ' ' < "$OCTOPUS_TEST_CAPTURE")"
     fi
 
     test_case "saved provider model and effort pins survive the standard-model migration"

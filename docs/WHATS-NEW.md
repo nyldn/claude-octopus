@@ -32,7 +32,7 @@ This page archives the detailed release highlights moved out of the top of `READ
 - Cursor (`.cursor-plugin/plugin.json`), Factory AI Droid (`adapters/factory/`), OpenCode (`opencode.json`), GitHub Copilot CLI (`.github/plugin/`), Gemini CLI (`adapters/gemini/`), and Devin (`adapters/devin/`) all ship hook-free adapters.
 
 ### Frontier Model Roster & Explicit-Only Escalations
-- Default roster: **Claude Opus 5.5** leads architecture, planning, security reasoning, and final judgment; **GPT-6.2 Sol** is the independent implementation/review peer (with **GPT-6.1 Terra** as fallback); **Claude Sonnet 5.5** is the standard Claude seat.
+- Default roster: **Claude Opus 5.6** leads architecture, planning, security reasoning, and final judgment; **GPT-6.2 Sol** is the independent implementation/review peer (with **GPT-6.1 Terra** as fallback); **Claude Sonnet 5.6** is the standard Claude seat.
 - **Claude Fable 5.1** and **GPT-6 Astra** remain explicit-only premium escalations (`OCTOPUS_OPUS_MODEL=claude-fable-5-1`, `OCTOPUS_CODEX_MODEL=gpt-6-astra`, or `/octo:model-config tier premium ...`) with strict cost, security-reroute, and effort-clamp guards.
 - See [Model Routing Strategy](MODEL-ROUTING-STRATEGY.md) and run `/octo:model-config` to inspect or override active pins.
 

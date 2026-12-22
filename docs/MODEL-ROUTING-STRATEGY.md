@@ -43,10 +43,10 @@ operator configures an object tier.
 
 ## Decision
 
-Claude Octopus uses Opus 5.5 (Opus 5 on Claude Code before v2.1.280) as its
-premium lead model, GPT-6.2 Sol as the independent coding/review peer, and
-Sonnet 5.5 as the standard Claude seat on Claude Code v2.1.284 and newer.
-Older clients retain Sonnet 5 or Sonnet 4.6.
+Claude Octopus uses Opus 5.6 as its premium lead model, GPT-6.2 Sol as the
+independent coding/review peer, and Sonnet 5.6 as the standard Claude seat.
+Both Claude defaults need Claude Code v2.1.354 or newer. Older clients use the
+newest Opus and Sonnet that they support.
 Fable 5.1 and GPT-6 Astra are cataloged but remain explicit capability
 escalations. Neither is an automatic default, premium-tier target, or generic
 fallback.
@@ -135,15 +135,17 @@ and [Claude Code v2.1.321](https://github.com/anthropics/claude-code/releases/ta
 | `claude-opus-5-6` | 1,000,000 | $4 / $20 |
 | `claude-sonnet-5-6` | 1,000,000 | $2 / $10 |
 
-Both models are available as pins through the Claude CLI, `claude-sdk` and
+Both models are available through the Claude CLI, `claude-sdk` and
 `anthropic-api` seats. The CLI needs Claude Code v2.1.354 or newer. They always
 use adaptive thinking and reject `between_tools`.
 
-Built-in defaults stay on Opus 5.5 and Sonnet 5.5. Opus 5.6 requires 30-day data
+They are the defaults for unpinned Claude CLI seats on supported clients. The
+`anthropic-api` seat stays on Sonnet 5.5 because `between_tools` needs it, and
+the `claude-sdk` default does not change. Opus 5.6 requires 30-day data
 retention unless the organization is eligible for zero data retention, and both
 models are off on Enterprise plans until an administrator enables them. Set
-`OCTOPUS_OPUS_MODEL=claude-opus-5-6` to move the premium seat, or
-`OCTOPUS_CLAUDE_MODEL=claude-sonnet-5-6` to move the standard seat.
+`OCTOPUS_OPUS_MODEL=claude-opus-5-5` to keep the premium seat on 5.5, or
+`OCTOPUS_CLAUDE_MODEL=claude-sonnet-5-5` to keep the standard seat there.
 
 This refresh also corrects OpenRouter's GLM-5 and Kimi K2.5 prices and adds the
 published cached-input rates for 22 Claude and OpenAI models. Earlier estimates
@@ -240,13 +242,15 @@ and [Agent SDK thinking types](https://code.claude.com/docs/en/agent-sdk/python#
 
 | Model | Default job | Standard price per MTok (input/output) |
 |---|---|---:|
-| Claude Opus 5.5 | architecture, planning, security reasoning, final judgment | $4 / $20 |
+| Claude Opus 5.6 | architecture, planning, security reasoning, final judgment | $4 / $20 |
+| Claude Opus 5.5 | premium lead when Opus 5.6 is unavailable | $4 / $20 |
 | Claude Opus 5 | premium lead when Opus 5.5 is unavailable; Fable security and refusal fallback | $5 / $25 |
 | GPT-6.2 Sol | implementation, terminal work, independent code review (Codex CLI v0.171.0+) | $2 / $10 |
 | GPT-6.1 Terra | balanced Codex alternative | $1 / $5 |
 | GPT-5.6 Luna | budget Codex alternative | $0.20 / $1.20 |
-| Claude Sonnet 5.5 | standard Claude orchestration and synthesis on supported clients | $2 / $10 |
-| Claude Sonnet 5 | standard Claude fallback on older clients | $2 / $10 |
+| Claude Sonnet 5.6 | standard Claude orchestration and synthesis on supported clients | $2 / $10 |
+| Claude Sonnet 5.5 | standard Claude seat when Sonnet 5.6 is unavailable | $2 / $10 |
+| Claude Sonnet 5 | standard Claude seat on clients older than v2.1.284 | $2 / $10 |
 | Claude Haiku 4.5 | budget Claude work | $1 / $5 |
 | Claude Haiku 5.5 | opt-in budget pin for classification, extraction and short tool tasks | $0.10 / $0.50 through 100K input; $0.50 / $2.50 above 100K |
 | Claude Fable 5.1 | opt-in judgment-class escalation, at most one automatic escalation per run | $10 / $50 |
@@ -452,8 +456,8 @@ capability, cost-tier, and release defaults:
 |---|---|---|
 | Mechanical | GPT-5.6 Luna | Haiku 4.5 |
 | Balanced | GPT-6.1 Terra | current supported Sonnet |
-| Premium | GPT-6.2 Sol | Opus 5.5, with Opus 5 fallback |
-| Review or security | GPT-6.2 Sol | Opus 5.5, with Opus 5 fallback |
+| Premium | GPT-6.2 Sol | Opus 5.6, with Opus 5.5 and Opus 5 fallbacks |
+| Review or security | GPT-6.2 Sol | Opus 5.6, with Opus 5.5 and Opus 5 fallbacks |
 
 The policy and task class are part of the model-cache key. A mechanical result
 therefore cannot be reused for a later premium seat. Routing decisions report a
@@ -469,9 +473,10 @@ honored, but coverage is marked `degraded-same-family`.
 Role defaults:
 
 - `architect`, `strategist`, `security-reviewer`, `implementer-heavy`: current
-  Opus, preferring Opus 5.5 on Claude Code v2.1.280+ and Opus 5 on v2.1.219+.
+  Opus, preferring Opus 5.6 on Claude Code v2.1.354+, Opus 5.5 on v2.1.280+ and
+  Opus 5 on v2.1.219+.
 - `implementer`, `code-reviewer`: GPT-6.2 Sol.
-- `synthesizer`: current Sonnet, preferring Sonnet 5.5 on Claude Code v2.1.284+ and Sonnet 5 on v2.1.197+.
+- `synthesizer`: current Sonnet, preferring Sonnet 5.6 on Claude Code v2.1.354+, Sonnet 5.5 on v2.1.284+ and Sonnet 5 on v2.1.197+.
 - `researcher`: Antigravity, retaining an independent research role.
 
 ## Fallbacks
@@ -516,8 +521,8 @@ defaults.
 The existing model-version fallbacks below are separate: they resolve a model
 within a provider family rather than selecting a different dispatch candidate.
 
-- Opus: Opus 5.5 → Opus 5 → Opus 4.8 → Opus 4.7 → Opus 4.6.
-- Sonnet: Sonnet 5.5 → Sonnet 5 → Sonnet 4.6.
+- Opus: Opus 5.6 → Opus 5.5 → Opus 5 → Opus 4.8 → Opus 4.7 → Opus 4.6.
+- Sonnet: Sonnet 5.6 → Sonnet 5.5 → Sonnet 5 → Sonnet 4.6.
 - Fable 5/5.1 refusal and security fallback: Opus 5, overridable with
   `OCTOPUS_FABLE5_FALLBACK_MODEL`.
 - Fable input gate: 524,288 bytes by default, overridable with
@@ -604,7 +609,7 @@ Tariff sources checked on 2026-11-15:
 
 ## Prompt policy
 
-For Opus 5.5, Opus 5, and Sonnet 5, prompts should state the goal, relevant context,
+For current Opus and Sonnet models, prompts should state the goal, relevant context,
 boundaries, reasons for unusual constraints, and checkable acceptance criteria.
 Avoid duplicated reminders, all-caps emphasis without a real compliance need,
 token countdowns, and requests to reveal hidden reasoning. The runtime policy

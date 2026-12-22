@@ -138,7 +138,7 @@ AskUserQuestion({
 
 Build options dynamically from detected providers. Only show providers that are installed/configured:
 
-For Claude, fill the resolved default from the active cost mode and installed CLI, preserving configured pins. Sonnet 5.5 requires Claude Code 2.1.284+ and Opus 5.5 requires 2.1.280+. Older clients use their supported fallback.
+For Claude, fill the resolved default from the active cost mode and installed CLI, preserving configured pins. Opus 5.6 and Sonnet 5.6 require Claude Code 2.1.354+, Sonnet 5.5 requires 2.1.284+ and Opus 5.5 requires 2.1.280+. Older clients use their supported fallback.
 
 ```
 AskUserQuestion({
@@ -189,18 +189,20 @@ These GPT-6 models have a 1,050,000-token API context limit. Codex's effective
 context depends on the client and its configuration. Inputs above 272,000 tokens
 cost 2x input and 1.5x output for the whole request. The catalog also includes
 `claude-sonnet-5-5`, selected for unpinned standard Claude seats on Claude Code
-v2.1.284 and newer. Older clients retain their supported Sonnet default. Other
+v2.1.284 through v2.1.353. Older clients retain their supported Sonnet default. Other
 saved pins remain unchanged, apart from the Codex migration described below;
 catalogue presence does not confirm account access. Catalog
 specifications and sources are in `docs/MODEL-ROUTING-STRATEGY.md`.
 GPT-6.1 Terra tools require Responses; the Chat Completions adapter accepts it
 only with `--tool-policy none`. It supports `none` reasoning, unlike GPT-6.1 Sol.
 
-`claude-opus-5-6` and `claude-sonnet-5-6` can be pinned at the same prices as
-their 5.5 versions. They need Claude Code v2.1.354 or newer on the CLI path.
+`claude-opus-5-6` and `claude-sonnet-5-6` are the defaults for unpinned Claude
+CLI seats on Claude Code v2.1.354 and newer, at the same prices as their 5.5
+versions.
 Opus 5.6 requires 30-day provider retention unless the organization is eligible
 for zero data retention, and Enterprise administrators must enable both models.
-Unpinned Claude seats therefore stay on Opus 5.5 and Sonnet 5.5.
+To stay on 5.5, set `OCTOPUS_OPUS_MODEL=claude-opus-5-5` and
+`OCTOPUS_CLAUDE_MODEL=claude-sonnet-5-5`.
 
 `claude-fable-5-2` is available through an explicit model-qualified Claude or
 Claude SDK seat, or a session environment pin. It costs USD 8 per million input

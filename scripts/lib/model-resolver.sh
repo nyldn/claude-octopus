@@ -70,7 +70,8 @@ fi
 
 # Current-model pickers. Explicit user pins/configuration are resolved before
 # these fallbacks, and OCTOPUS_OPUS_MODEL remains the final Opus-specific pin.
-# Opus 5.5 requires Claude Code v2.1.280+; Opus 5 requires v2.1.219+;
+# Opus 5.6 and Sonnet 5.6 require Claude Code v2.1.354+;
+# Opus 5.5 requires v2.1.280+; Opus 5 requires v2.1.219+;
 # Sonnet 5.5 requires v2.1.284+; Sonnet 5 requires v2.1.197+.
 # Claude Fable 5.1 (Mythos-class, $10/$50 MTok, 1M ctx) remains opt-in only:
 # pin OCTOPUS_OPUS_MODEL=claude-fable-5-1. Never auto-selected — $10/$50 per MTok,
@@ -80,7 +81,9 @@ opus_default_model() {
         echo "$OCTOPUS_OPUS_MODEL"
         return 0
     fi
-    if [[ "${SUPPORTS_OPUS_5_5:-false}" == "true" ]]; then
+    if [[ "${SUPPORTS_CLAUDE_5_6:-false}" == "true" ]]; then
+        echo "claude-opus-5-6"
+    elif [[ "${SUPPORTS_OPUS_5_5:-false}" == "true" ]]; then
         echo "claude-opus-5-5"
     elif [[ "${SUPPORTS_OPUS_5:-false}" == "true" ]]; then
         echo "claude-opus-5"
@@ -94,7 +97,9 @@ opus_default_model() {
 }
 
 sonnet_default_model() {
-    if [[ "${SUPPORTS_SONNET_5_5:-false}" == "true" ]]; then
+    if [[ "${SUPPORTS_CLAUDE_5_6:-false}" == "true" ]]; then
+        echo "claude-sonnet-5-6"
+    elif [[ "${SUPPORTS_SONNET_5_5:-false}" == "true" ]]; then
         echo "claude-sonnet-5-5"
     elif [[ "${SUPPORTS_SONNET_5:-false}" == "true" ]]; then
         echo "claude-sonnet-5"
@@ -491,6 +496,11 @@ resolve_octopus_model() {
     [[ "$canonical_provider" == qwen ]] && cache_revision=MC_V4
     # V4: V3 entries predate reading saved Spark settings as Luna.
     [[ "$canonical_provider" == codex ]] && cache_revision=MC_V4
+    # Claude defaults follow the installed CLI, which can change during a session.
+    if [[ "$canonical_provider" == claude ]]; then
+        cache_revision="MC_V5_$(opus_default_model)_$(sonnet_default_model)"
+        cache_revision="${cache_revision//[^a-zA-Z0-9]/_}"
+    fi
     cache_key="${cache_revision}_${safe_p}_A_${safe_a}_P_${safe_ph}_R_${safe_r}_M_${safe_cm}_RP_${safe_rp}_TC_${safe_tc}_C_${safe_cfg}"
     local cached_val
     eval "cached_val=\"\${_OCTO_MODEL_CACHE_${cache_key}:-}\""

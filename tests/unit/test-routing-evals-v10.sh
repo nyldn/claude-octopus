@@ -126,6 +126,16 @@ else
     test_fail "Opus 5.5-capable verifier route returned: $opus55_review"
 fi
 
+test_case "evaluated premium routing prefers Opus 5.6 when the host supports it"
+opus56_decision="$(SUPPORTS_CLAUDE_5_6=true SUPPORTS_OPUS_5_5=true bash -c \
+    'source "$1"; octo_route_decision premium eval "" "" false "" ""' \
+    _ "$PROFILE_LIB")"
+if jq -e '.provider == "claude-opus" and .model == "claude-opus-5-6"' <<< "$opus56_decision" >/dev/null; then
+    test_pass
+else
+    test_fail "Opus 5.6-capable premium route returned: $opus56_decision"
+fi
+
 test_case "Fable input gate accepts the default byte ceiling exactly"
 if bash -c 'source "$1"; fable5_prompt_within_budget 524288' _ "$FABLE_LIB"; then
     test_pass
