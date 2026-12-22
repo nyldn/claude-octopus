@@ -440,8 +440,8 @@ fable5_clamp_effort_for_model() {
         log "WARN" "Invalid OCTOPUS_FABLE5_MAX_EFFORT=${requested_cap}; using high"
     fi
     case "$cap:$effort" in
-        high:xhigh|high:max) resolved="high" ;;
-        xhigh:max) resolved="xhigh" ;;
+        high:xhigh|high:max|high:ultra) resolved="high" ;;
+        xhigh:max|xhigh:ultra) resolved="xhigh" ;;
     esac
     if [[ "$resolved" != "$effort" ]] && declare -f log >/dev/null 2>&1; then
         log "WARN" "Fable 5 effort clamp: ${effort} → ${resolved} (raise OCTOPUS_FABLE5_MAX_EFFORT only for an explicit high-value run)"

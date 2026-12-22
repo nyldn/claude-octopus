@@ -89,7 +89,7 @@ opus_saved_model() {
             return 0
         fi
         # Setup used to write "opus": "claude-opus-5" to every config, so it is not a choice.
-    done < <(jq -r --arg field "${1:-}" '.providers.claude | (select($field == "opus_model") | .opus_model | strings), (.opus | strings | select(. != "claude-opus-5")), (.opus_model | strings)' "$config_file" 2>/dev/null)
+    done < <(jq -r --arg field "${1:-}" '.providers.claude | (select($field == "opus_model") | .opus_model | strings), (.opus | strings | select(. != "claude-opus-5")), (.opus_model | strings) | select(contains("\n") | not)' "$config_file" 2>/dev/null)
 }
 
 opus_default_model() {

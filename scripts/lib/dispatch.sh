@@ -119,6 +119,11 @@ _octopus_apply_nonexact_fable_input_gate() {
                 log "ERROR" "Invalid Fable 5 fallback model"
                 return 1
             fi
+            fallback_model="$(_octopus_allowed_model_or_fallback claude "$fallback_model")" || return 1
+            if fable5_is_model "$fallback_model"; then
+                log "ERROR" "Prompt is too large for Fable 5, and OCTOPUS_CLAUDE_ALLOWED_MODELS permits no other model"
+                return 1
+            fi
             log "WARN" "Fable 5 input gate: ${prompt_bytes} bytes exceeds ${OCTOPUS_FABLE5_MAX_INPUT_BYTES:-524288}; using ${fallback_model} before dispatch"
             printf '%s\n' "$fallback_model"
             ;;

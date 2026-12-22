@@ -133,8 +133,13 @@ EOF
          save '.tiers.premium.claude = "opus_model"' &&
          [[ "$(OCTOPUS_COST_MODE=premium get_agent_model claude)" == claude-opus-5 ]] &&
          [[ "$(OCTOPUS_COST_MODE=premium OCTOPUS_OPUS_MODEL=claude-opus-4.8 get_agent_model claude)" == claude-opus-4.8 ]] &&
-         [[ "$(save '.providers.claude.opus = "claude-fable-5-1" | .tiers.premium.claude = "opus"'; OCTOPUS_COST_MODE=premium get_agent_model claude)" == claude-opus-5 ]] &&
+         [[ "$(save '.providers.claude.opus = "claude-opus-5-5\ninvalid" | .tiers.premium.claude = "opus"'; OCTOPUS_COST_MODE=premium get_agent_model claude)" == claude-opus-5 ]] &&
          [[ "$(OCTOPUS_COST_MODE=premium OCTOPUS_OPUS_MODEL=claude-fable-5-1 OCTOPUS_CLAUDE_REASONING=max get_agent_command claude 2>/dev/null)" == *"claude-fable-5-1"*"--effort high"* ]] &&
+         [[ "$(OCTOPUS_COST_MODE=premium OCTOPUS_OPUS_MODEL=claude-fable-5-1 OCTOPUS_CLAUDE_REASONING=ultra get_agent_command claude 2>/dev/null)" == *"--effort high"* ]] &&
+         export OCTOPUS_FABLE5_MAX_INPUT_BYTES=10 &&
+         [[ "$(OCTOPUS_COST_MODE=premium OCTOPUS_OPUS_MODEL=claude-fable-5-1 OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-sonnet-5-5,claude-fable-5-1 get_agent_command claude "" "" 11 2>/dev/null)" == *"--model claude-sonnet-5-5 "* ]] &&
+         ! OCTOPUS_COST_MODE=premium OCTOPUS_OPUS_MODEL=claude-fable-5-1 OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-fable-5-1 get_agent_command claude "" "" 11 >/dev/null 2>&1 &&
+         unset OCTOPUS_FABLE5_MAX_INPUT_BYTES &&
          save '.providers.claude.opus = "claude-opus-5-5" | .tiers.premium.claude = "opus_model" | del(.providers.claude.opus_model)' &&
          [[ "$(OCTOPUS_COST_MODE=premium get_agent_model claude)" == claude-opus-5-5 ]] &&
          [[ "$(OCTOPUS_CLAUDE_MODEL=claude-sonnet-5-5 OCTOPUS_OPUS_MODEL=claude-opus-4.8 get_agent_model claude-opus)" == claude-opus-4.8 ]] ); then
