@@ -648,6 +648,27 @@ council_seat_usage_cases() {
     # fresh 2000 * 4 + cached 8000 * 2 + output 500 * 20 per MTok
     if jq -e '.cost_usd == 0.034' "$ledger" >/dev/null; then test_pass; else test_fail "$(cat "$ledger")"; fi
 
+    test_case "invalid cache ratios and overrides fall back to valid rates"
+    out="$WORK/codex-invalid.out"; ledger="$WORK/codex-invalid.jsonl"
+    for ratio in -1 nan inf bad; do
+        printf '%s\n' "$CODEX_JSONL" > "$out"
+        OCTOPUS_CODEX_CACHED_INPUT_RATIO="$ratio" python3 "$HELPER" codex "$out" "$ledger" "critique|x" m 4 20 0.05 "$ratio"
+    done
+    # The model's 0.05 read rate survives: 2000 * 4 + 8000 * 0.2 + 500 * 20 per MTok
+    if jq -se 'length == 4 and all(.[]; .cost_usd == 0.0196)' "$ledger" >/dev/null; then test_pass; else test_fail "$(cat "$ledger")"; fi
+
+    test_case "a malformed cache-rule row uses the default rates"
+    out="$WORK/codex-malformed.out"; ledger="$WORK/codex-malformed.jsonl"
+    printf '%s\n' "$CODEX_JSONL" > "$out"
+    printf 'cache-rule\tgpt-test\t\t1.25\t1.00\n' > "$WORK/malformed.tsv"
+    if (
+        get_model_pricing() { printf '4:20\n'; }
+        unset OCTOPUS_CODEX_CACHED_INPUT_RATIO
+        OCTOPUS_MODEL_PRICING_FILE="$WORK/malformed.tsv"
+        _OCTOPUS_SEAT_USAGE_FILE="$ledger" _OCTOPUS_SEAT_USAGE_LABEL="critique|x"
+        octo_seat_usage_record codex "$out" gpt-test codex ""
+    ) && jq -e '.cost_usd == 0.0212' "$ledger" >/dev/null; then test_pass; else test_fail "$(cat "$ledger" 2>/dev/null)"; fi
+
     test_case "codex seats use the model's own cached and cache-write rates"
     out="$WORK/codex-rates.out"; ledger="$WORK/codex-rates.jsonl"
     if (

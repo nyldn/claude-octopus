@@ -17,6 +17,7 @@ Input tokens exclude cache reads and writes. Reasoning tokens are part of
 output tokens.
 """
 import json
+import math
 import os
 import sys
 import time
@@ -130,9 +131,10 @@ def parse_codex(raw, input_price, output_price, cache_read_ratio, cache_write_ra
 
 def price(value):
     try:
-        return float(value)
+        number = float(value)
     except (TypeError, ValueError):
         return None
+    return number if math.isfinite(number) and number >= 0 else None
 
 
 def main(argv):
