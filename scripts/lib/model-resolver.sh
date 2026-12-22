@@ -76,11 +76,12 @@ fi
 # Claude Fable 5.1 (Mythos-class, $10/$50 MTok, 1M ctx) remains opt-in only:
 # pin OCTOPUS_OPUS_MODEL=claude-fable-5-1. Never auto-selected — $10/$50 per MTok,
 # and Anthropic retains prompts/outputs up to 30 days for safety classifiers.
+# Pass opus_model when a tier names that field, so it is read before .opus.
 opus_saved_model() {
     local config_file="${OCTOPUS_PROVIDERS_CONFIG:-${HOME}/.claude-octopus/config/providers.json}" saved=""
     if [[ -f "$config_file" ]] && command -v jq >/dev/null 2>&1; then
         # Setup used to write "opus": "claude-opus-5" to every config, so it is not a choice.
-        saved="$(jq -r '.providers.claude | [(.opus | strings | select(. != "claude-opus-5")), (.opus_model | strings)] | first // empty' "$config_file" 2>/dev/null)" || saved=""
+        saved="$(jq -r --arg field "${1:-}" '.providers.claude | [(select($field == "opus_model") | .opus_model | strings), (.opus | strings | select(. != "claude-opus-5")), (.opus_model | strings)] | first // empty' "$config_file" 2>/dev/null)" || saved=""
         saved="${saved#claude:}"
     fi
     if [[ -n "$saved" ]] &&
@@ -92,7 +93,7 @@ opus_saved_model() {
 
 opus_default_model() {
     local saved
-    saved="${OCTOPUS_OPUS_MODEL:-$(opus_saved_model)}"
+    saved="${OCTOPUS_OPUS_MODEL:-$(opus_saved_model "${1:-}")}"
     if [[ -n "$saved" ]]; then
         echo "$saved"
     elif [[ "${SUPPORTS_CLAUDE_5_6:-false}" == "true" ]]; then
@@ -856,7 +857,7 @@ resolve_octopus_model() {
                 local opus_pin=""
                 if [[ "$canonical_provider:$resolved_model" == claude:opus || "$canonical_provider:$resolved_model" == claude:opus_model ]]; then
                     opus_pin="${OCTOPUS_OPUS_MODEL:-}"
-                    resolved_model="$(opus_default_model)"
+                    resolved_model="$(opus_default_model "$resolved_model")"
                 elif [[ -n "$resolved_model" && "$resolved_model" =~ ^[a-z_]+$ ]]; then
                     # Capability ref in tier map
                     local tier_mapped_model

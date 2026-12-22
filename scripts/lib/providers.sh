@@ -698,7 +698,14 @@ detect_claude_code_version() {
         SUPPORTS_CLAUDE_5_6=true
     fi
     # A separate worker receives the model, so its version decides which models work.
-    if [[ "$_cc_effort_cacheable" != true && "$_cc_effort_bin" != "$(command -v claude 2>/dev/null)" ]]; then
+    # A shim manager links every tool to one file, so the name must match as well.
+    local _claude_host_bin _claude_worker_bin
+    _claude_host_bin="$(command -v claude 2>/dev/null)" || _claude_host_bin=""
+    _claude_worker_bin="$(source "${BASH_SOURCE[0]%/*}/command-argv.sh" &&
+        octo_dispatch_command_to_argv "${OCTOPUS_CLAUDE_BIN:-claude}" &&
+        command -v "${OCTO_COMMAND_ARGV[0]:-}" 2>/dev/null)" || _claude_worker_bin=""
+    if [[ "$_cc_effort_cacheable" != true && "$_claude_worker_bin" != "$_claude_host_bin" ]] &&
+       ! [[ "${_claude_worker_bin##*/}" == claude && "$_claude_worker_bin" -ef "$_claude_host_bin" ]]; then
         local _claude_worker_version _claude_model_floor
         _claude_worker_version="$(unset MISTRAL_API_KEY
             ! _octo_skip_discovery_probes &&
@@ -726,7 +733,7 @@ detect_claude_code_version() {
         "/Library/Application Support/ClaudeCode/managed-settings.json"
         "/Library/Application Support/ClaudeCode/managed-settings.d"/*.json)
     if [[ "$SUPPORTS_CLAUDE_5_6" != true || " ${CLAUDE_CODE_USE_BEDROCK:-} ${CLAUDE_CODE_USE_MANTLE:-} " =~ \ (1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn])\  ]] ||
-       grep -qiE '"CLAUDE_CODE_USE_(BEDROCK|MANTLE)":"?(1|true|yes|on)[",}]' \
+       grep -ciE '"CLAUDE_CODE_USE_(BEDROCK|MANTLE)":"?(1|true|yes|on)[",}]' >/dev/null \
            <<< "$(for _claude_settings_file in "${_claude_settings[@]}"; do
                [[ ! -f "$_claude_settings_file" ]] || head -c 1000000 "$_claude_settings_file" 2>/dev/null
            done | tr -d '[:space:]')"; then
