@@ -332,7 +332,10 @@ function getGitDiffFiles(root, includeUntracked, deadline, base) {
         if (timeout <= 0) break;
         const res = runMapGit(root, [...gitArgs, '--', '.', ...GIT_SKIP_PATHSPECS], timeout, undefined, MAX_GIT_DIFF_BYTES);
         const error = /** @type {NodeJS.ErrnoException | undefined} */ (res.error);
-        if ((res.status !== 0 && error?.code !== 'ENOBUFS' && error?.code !== 'ETIMEDOUT') || !res.stdout) continue;
+        if ((res.status !== 0 && error?.code !== 'ENOBUFS' && error?.code !== 'ETIMEDOUT') || !res.stdout) {
+            if (base && gitArgs.at(-1) === base) throw new Error(`Unable to compare with commit ${base}`);
+            continue;
+        }
         for (const rawEntry of decodeGitPaths(res.stdout)) {
             const norm = toPosix(rawEntry);
             if (norm) files.add(norm);
@@ -359,6 +362,16 @@ function isDirectory(file) {
         return fs.lstatSync(file).isDirectory();
     } catch {
         return false;
+    }
+}
+
+/** @param {string} file */
+function isMissing(file) {
+    try {
+        fs.lstatSync(file);
+        return false;
+    } catch {
+        return true;
     }
 }
 
@@ -405,6 +418,7 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
     /** @type {NodeJS.ProcessEnv | undefined} */
     let rootEnv;
     let rootTracked = false;
+    let gitMissing = false;
 
     /**
      * List source without its own Git data through an empty repository, so its
@@ -509,7 +523,10 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
             }
             const unavailable = error?.code === 'ENOENT' ||
                 (res.status === 128 && /not a git repository|must be run in a work tree/.test(res.stderr?.toString('utf8') ?? ''));
-            if (unavailable && !trackedOnly && !prefix && !gitEnv && !focus.length) return null;
+            if (unavailable && !trackedOnly && !prefix && !gitEnv && !focus.length) {
+                gitMissing = error?.code === 'ENOENT';
+                return null;
+            }
             if ((prefix || gitEnv) && res.status === 128) {
                 // A moved or incomplete submodule can leave a stale .git pointer.
                 // Git words this error differently across platforms.
@@ -643,8 +660,9 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
         embeddedFiles.clear();
     }
     let truncated = listFiles([]);
-    if (truncated === null) return null;
-    const exportedRoot = trackedOnly || rootTracked ? null : findExportedRoot();
+    if (gitMissing) return null;
+    // Without a repository, the root's own ignore rules still apply.
+    const exportedRoot = truncated === null ? root : trackedOnly || rootTracked ? null : findExportedRoot();
     if (exportedRoot) {
         // The first listing applied the parent's rules, so replace it.
         paths.clear();
@@ -654,6 +672,7 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
         truncated = rootEnv ? listFiles([]) ?? true : true;
         if (!rootEnv) return { paths, truncated, focusPaths: focusList, childUntracked };
     }
+    truncated ??= true;
     /** @type {Set<string>} */
     const missingFiles = new Set();
     /** @type {Set<string>} */
@@ -695,7 +714,7 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
     }
     // Finish the listing first, so slow change discovery cannot use up its time.
     removeIgnored();
-    // The parent repository records no changes inside such a submodule.
+    // No repository records changes to such a root.
     const changedFiles = exportedRoot ? [] : findChangedFiles();
     if (truncated) {
         // Changed files may also lie beyond the retained prefix. Query them in
@@ -1153,6 +1172,7 @@ export function generateRepoMap(options = {}) {
     /** @type {Set<string>} */
     const includedPaths = new Set();
 
+    /** @type {{ entry: typeof ranked[number] | null, fileLine: string, fileLineCost: number }[]} */
     const fileHeaders = ranked.flatMap(entry => {
         const displayPath = sanitizeUntrustedText(entry.path, 260);
         if (!displayPath) return [];
@@ -1161,13 +1181,24 @@ export function generateRepoMap(options = {}) {
         return [{ entry, fileLine, fileLineCost: Buffer.byteLength(fileLine) + 1 }];
     });
 
+    // Name deleted files after the other changed files. They have no source to scan.
+    const firstUnchanged = fileHeaders.findIndex(({ entry }) => entry !== null && entry.score < 700);
+    fileHeaders.splice(firstUnchanged < 0 ? fileHeaders.length : firstUnchanged, 0, ...[...diffSet].sort()
+        .filter(file => isMissing(path.join(canonicalRoot, file)))
+        .flatMap(file => {
+            const displayPath = sanitizeUntrustedText(file, 260);
+            if (!displayPath) return [];
+            const fileLine = `${displayPath} [deleted]`;
+            return [{ entry: null, fileLine, fileLineCost: Buffer.byteLength(fileLine) + 1 }];
+        }));
+
     // Reserve headers for explicitly focused files. Broad focus hints affect
     // ranking without reserving space for every match.
     const focusHeaders = new Set();
     let reservedBytes = 0;
     for (const header of fileHeaders) {
         const { entry, fileLineCost } = header;
-        if (entry.reasons.includes('focus')) {
+        if (entry?.reasons.includes('focus')) {
             if (reservedBytes + fileLineCost > bodyByteLimit) continue;
             focusHeaders.add(header);
             reservedBytes += fileLineCost;
@@ -1184,6 +1215,7 @@ export function generateRepoMap(options = {}) {
 
         bodyLines.push(fileLine);
         bodyBytes += fileLineCost;
+        if (!entry) continue;
 
         /** @type {{ line: number, kind: string, name: string }[]} */
         const packedSymbols = [];

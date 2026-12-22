@@ -585,7 +585,9 @@ EOF
             case "$scenario" in
                 map-run-isolated)
                     printf '%s\n' 'export function changedInRun() {}' > "$run_worktree/build.mjs"
-                    git -C "$run_worktree" "${fixture_commit[@]}" -a || return 1 ;;
+                    git -C "$run_worktree" "${fixture_commit[@]}" -a || return 1
+                    printf '%s\n' 'export function addedInRun() {}' > "$run_worktree/added.mjs"
+                    rm "$run_worktree/pkg/a.mjs" ;;
                 map-run-package) PROJECT_ROOT="$PROJECT_ROOT/pkg" ;;
                 map-run-link)
                     rm -r "$run_worktree/pkg"
@@ -661,6 +663,8 @@ export OCTOPUS_REPO_MAP=1 OCTOPUS_EMBRACE_REPO_MAP=1
 if run_gate map-run-isolated other && run_gate map-run-package other &&
    run_gate map-run-link other && run_gate map-run-foreign other &&
    grep -Eq '^build\.mjs \[diff\]' "$TEST_TMP_DIR/map-run-isolated/review-prompt" &&
+   grep -Fq 'addedInRun' "$TEST_TMP_DIR/map-run-isolated/review-prompt" &&
+   grep -Fq 'pkg/a.mjs [deleted]' "$TEST_TMP_DIR/map-run-isolated/review-prompt" &&
    grep -Fq 'changedInRun' "$TEST_TMP_DIR/map-run-isolated/review-prompt" &&
    grep -Fq 'packageCode' "$TEST_TMP_DIR/map-run-package/review-prompt" &&
    ! grep -Fq 'siblingCode' "$TEST_TMP_DIR/map-run-package/review-prompt" &&

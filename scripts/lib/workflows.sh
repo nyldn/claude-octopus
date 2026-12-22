@@ -7045,12 +7045,14 @@ Return a concise gate review with:
 
     if [[ "${OCTOPUS_EMBRACE_REPO_MAP:-0}" == "1" ]] &&
        declare -F octo_repo_map_context_for_prompt >/dev/null 2>&1; then
-        local repo_root map_source repo_map=""
+        local repo_root map_source tracked_only=1 repo_map=""
         repo_root="${PROJECT_ROOT:-${OCTOPUS_PROJECT_DIR:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}}"
         # Tangle leaves its changes in the run's own worktree, so map that one.
         if map_source=$(embrace_gate_map_source "$context_file" "$repo_root"); then
+            # New files in the run's worktree are its own work. The project may hold private ones.
+            [[ -z "${map_source%%$'\n'*}" ]] || tracked_only=0
             repo_map=$(octo_repo_map_context_for_prompt "${map_source#*$'\n'}" "${OCTOPUS_REPO_MAP_BUDGET:-1200}" \
-                "" 1 1 "${map_source%%$'\n'*}") || repo_map=""
+                "" 1 "$tracked_only" "${map_source%%$'\n'*}") || repo_map=""
         fi
         if [[ -n "$repo_map" ]]; then
             gate_prompt+=$'\n\n'"$repo_map"

@@ -676,8 +676,21 @@ test('map.mjs --diff reports staged deletions and changes since a base commit', 
     let output = '';
     const args = ['--root', repo, '--tracked-only', '--json', '--diff-base'];
     assert.equal(runMapCli([...args, base], {}, {stdout: text => { output += text; }}), 0);
-    assert.deepEqual(JSON.parse(output).diff_files, ['committed.mjs', 'deleted.mjs']);
+    const map = JSON.parse(output);
+    assert.deepEqual(map.diff_files, ['committed.mjs', 'deleted.mjs']);
+    assert.match(map.text, /committed\.mjs \[diff\][^]*\ndeleted\.mjs \[deleted\]\nkept\.mjs/);
+    assert.throws(() => generateRepoMap({root: repo, diffBase: '1'.repeat(40), diff: true}), /Unable to compare/);
     assert.equal(runMapCli([...args, 'HEAD'], {}, {stderr: () => {}}), 2);
+});
+
+test('map.mjs applies ignore rules to a project without a repository', t => {
+    const root = makeTmp(t, 'octo-map-archive-');
+    writeFile(path.join(root, '.gitignore'), 'generated.mjs\n');
+    for (const name of ['app.mjs', 'generated.mjs', 'src/generated.mjs']) writeFile(path.join(root, name), 'export function f() {}\n');
+    const map = generateRepoMap({root, diff: true, focus: 'generated.mjs'});
+    assert.deepEqual(map.entries.map(entry => entry.path), ['app.mjs']);
+    assert.deepEqual(map.diff_files, []);
+    assert.equal(map.scan_truncated, false);
 });
 
 test('map.mjs maps loose files beside a bare repository', t => {
