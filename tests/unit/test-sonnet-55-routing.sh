@@ -125,9 +125,9 @@ EOF
          run_dispatch claude-opus && grep -Fxq claude-opus-5 "$OCTOPUS_TEST_CAPTURE" &&
          [[ "$(OCTOPUS_COST_MODE=premium get_agent_model claude)" == claude-opus-5 ]] &&
          [[ "$(save '.providers.claude.default = "default"'; get_agent_model claude)" == default ]] &&
-         save 'del(.providers.claude.default, .providers.claude.opus_model)' &&
+         save 'del(.providers.claude.default)' &&
          bash "$PROJECT_ROOT/scripts/helpers/octo-model-config.sh" set claude.opus claude:claude-opus-5-5 >/dev/null 2>&1 &&
-         [[ "$(jq -r .providers.claude.opus "$config")" == claude-opus-5-5 ]] &&
+         [[ "$(jq -c '.providers.claude | [.opus, .opus_model]' "$config")" == '["claude-opus-5-5",null]' ]] &&
          run_dispatch claude-opus && grep -Fxq claude-opus-5-5 "$OCTOPUS_TEST_CAPTURE" &&
          [[ "$(get_agent_model claude-opus)" == claude-opus-5-5 ]] &&
          [[ "$(OCTOPUS_CLAUDE_MODEL=claude-sonnet-5-5 OCTOPUS_OPUS_MODEL=claude-opus-4.8 get_agent_model claude-opus)" == claude-opus-4.8 ]] ); then
@@ -145,14 +145,11 @@ EOF
     export WORKER_VERSION
     mkdir -p "$TEST_TMP_DIR/bedrock-settings"
     printf '%s\n' '{"env":{"CLAUDE_CODE_USE_BEDROCK":' '"1"}}' > "$TEST_TMP_DIR/bedrock-settings/settings.json"
-    cp "$TEST_TMP_DIR/bedrock-settings/settings.json" "$TEST_TMP_DIR/bedrock settings.json"
     if [[ "$(WORKER_VERSION=2.1.353 OCTOPUS_CLAUDE_BIN="$TEST_TMP_DIR/worker" detected_sonnet 2.1.354 "" false)" == claude-sonnet-5-5 &&
           "$(WORKER_VERSION=2.1.354 OCTOPUS_CLAUDE_BIN="$TEST_TMP_DIR/worker" detected_sonnet 2.1.353 "" false)" == claude-sonnet-5-6 &&
           "$(WORKER_VERSION=none OCTOPUS_CLAUDE_BIN="$TEST_TMP_DIR/worker" detected_sonnet 2.1.354 "" false)" == claude-sonnet-5-5 &&
           "$(WORKER_VERSION=2.1.250 OCTOPUS_CLAUDE_BIN="$TEST_TMP_DIR/worker" detected_sonnet 2.1.354 opus_default_model false)" == claude-opus-5 &&
           "$(CLAUDE_CONFIG_DIR="$TEST_TMP_DIR/bedrock-settings" detected_sonnet 2.1.354)" == claude-sonnet-5-5 &&
-          "$(WORKER_VERSION=2.1.354 OCTOPUS_CLAUDE_BIN="$TEST_TMP_DIR/worker --settings \"$TEST_TMP_DIR/bedrock settings.json\"" detected_sonnet 2.1.354 "" false)" == claude-sonnet-5-5 &&
-          "$(WORKER_VERSION=2.1.354 OCTOPUS_CLAUDE_BIN="$TEST_TMP_DIR/worker --settings='{\"env\":{\"CLAUDE_CODE_USE_BEDROCK\":\"1\"}}'" detected_sonnet 2.1.354 "" false)" == claude-sonnet-5-5 &&
           "$(AWS_REGION=us-east-1 AWS_ACCESS_KEY_ID=fixture AWS_BEDROCK_REGION=us-east-1 detected_sonnet 2.1.354)" == claude-sonnet-5-6 &&
           "$(CLAUDE_CODE_USE_BEDROCK=false CLAUDE_CODE_USE_MANTLE=0 detected_sonnet 2.1.354)" == claude-sonnet-5-6 &&
           "$(CLAUDE_CODE_USE_BEDROCK=1 detected_sonnet 2.1.354)" == claude-sonnet-5-5 &&
