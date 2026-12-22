@@ -336,16 +336,25 @@ function getGitDiffFiles(root, includeUntracked, deadline) {
     return files;
 }
 
-/** @param {string} root @param {string[]} args @param {number} [timeout] @param {string} [input] @param {number} [maxBuffer] */
-function runMapGit(root, args, timeout = MAX_SCAN_MS, input, maxBuffer = MAX_GIT_OUTPUT_BYTES) {
+/** @param {string} root @param {string[]} args @param {number} [timeout] @param {string} [input] @param {number} [maxBuffer] @param {NodeJS.ProcessEnv} [gitEnv] */
+function runMapGit(root, args, timeout = MAX_SCAN_MS, input, maxBuffer = MAX_GIT_OUTPUT_BYTES, gitEnv = {}) {
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')));
     return spawnSync('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-C', root, ...args], {
-        env: {...env, LC_ALL: 'C'},
+        env: {...env, ...gitEnv, LC_ALL: 'C'},
         shell: false,
         input,
         timeout,
         maxBuffer,
     });
+}
+
+/** @param {string} directory */
+function hasFiles(directory) {
+    try {
+        return fs.readdirSync(directory).length > 0;
+    } catch {
+        return false;
+    }
 }
 
 /** @param {Buffer} output */
@@ -381,11 +390,12 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline) {
     /** @param {string[]} focus */
     function listFiles(focus) {
         let remainingBytes = MAX_GIT_OUTPUT_BYTES;
+        /** @type {{directory: string, prefix: string, focus: string[], owner: {directory: string, prefix: string}, gitEnv?: NodeJS.ProcessEnv}[]} */
         const pending = [{directory: root, prefix: '', focus, owner: {directory: root, prefix: ''}}];
         let next = 0;
         let truncated = false;
         while (next < pending.length) {
-            const {directory, prefix, focus: localFocus, owner} = pending[next++];
+            const {directory, prefix, focus: localFocus, owner, gitEnv} = pending[next++];
             const timeout = deadline - Date.now();
             if (timeout <= 0 || remainingBytes <= 0) return true;
 
@@ -411,7 +421,7 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline) {
             } else {
                 args.push('--', '.', ...GIT_SKIP_PATHSPECS);
             }
-            const res = runMapGit(directory, args, timeout);
+            const res = runMapGit(directory, args, timeout, undefined, undefined, gitEnv);
             const error = /** @type {NodeJS.ErrnoException | undefined} */ (res.error);
             const unavailable = error?.code === 'ENOENT' ||
                 (res.status === 128 && res.stderr?.toString('utf8').includes('not a git repository'));
@@ -444,7 +454,7 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline) {
                     // A listed file is already checked or queued, so a retry must not queue it again.
                     const listed = paths.has(file);
                     paths.add(file);
-                    if (prefix && untracked) childUntracked.add(file);
+                    if (prefix && untracked && !gitEnv) childUntracked.add(file);
                     if (owner.prefix !== prefix && !listed) {
                         const group = embeddedFiles.get(owner.prefix) ?? {directory: owner.directory, files: new Set()};
                         group.files.add(file.slice(owner.prefix.length));
@@ -456,15 +466,30 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline) {
                 if (seenChildren.has(childPath)) continue;
                 seenChildren.add(childPath);
                 const child = resolveSafePriorityFile(root, childPath);
-                if (!child || !fs.existsSync(path.join(child, '.git'))) continue;
+                if (!child) continue;
+                const exported = !fs.existsSync(path.join(child, '.git'));
+                if (exported && (untracked || !hasFiles(child))) continue;
                 const childPrefix = `${childPath}/`;
                 // Focus on this repository or a parent directory selects all of it.
                 const wholeChild = focus.some(name => childPrefix.startsWith(`${name}/`));
                 const childFocus = wholeChild ? [] : focus.filter(name => name.startsWith(childPrefix))
                     .map(name => name.slice(childPrefix.length));
                 if (focus.length && !wholeChild && !childFocus.length) continue;
+                /** @type {NodeJS.ProcessEnv | undefined} */
+                let childEnv;
+                if (exported) {
+                    // Source without its own Git data: list it through the parent's
+                    // repository with an empty index, so ignore rules still apply.
+                    const gitDir = runMapGit(directory, ['rev-parse', '--absolute-git-dir'], Math.max(1, deadline - Date.now()), undefined, undefined, gitEnv);
+                    if (gitDir.status !== 0) {
+                        truncated = true;
+                        continue;
+                    }
+                    const parentGit = gitDir.stdout.toString('utf8').replace(/\r?\n$/, '');
+                    childEnv = {GIT_DIR: parentGit, GIT_WORK_TREE: child, GIT_INDEX_FILE: path.join(parentGit, 'octopus-empty-index')};
+                }
                 pending.push({
-                    directory: child, prefix: childPrefix, focus: childFocus,
+                    directory: child, prefix: childPrefix, focus: childFocus, gitEnv: childEnv,
                     // A submodule has its own rules; an untracked repository also follows its owner's.
                     owner: untracked ? owner : {directory: child, prefix: childPrefix},
                 });
@@ -519,7 +544,7 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline) {
             spellings.push(composed);
         }
         if (truncated) {
-            const missing = fs.lstatSync(resolved).isDirectory() ? missingDirectories : missingFiles;
+            const missing = fs.lstatSync(resolved, {throwIfNoEntry: false})?.isDirectory() ? missingDirectories : missingFiles;
             for (const spelling of spellings) missing.add(spelling);
         }
         return spellings;
@@ -987,7 +1012,6 @@ export function generateRepoMap(options = {}) {
         if (focusHeaders.has(header)) reservedBytes -= fileLineCost;
         if (bodyBytes + fileLineCost + reservedBytes > bodyByteLimit) {
             truncated = true;
-            if (reservedBytes === 0) break;
             continue;
         }
 
