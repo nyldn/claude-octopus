@@ -1260,15 +1260,16 @@ printf 'inactive-safe\\n'
         result, _, _ = self.run_dispatcher(contract, keep_run=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(evidence.read_text(), text)
-        # So does an interrupted run, which has no summary: first by its result, then by its record.
-        run_dir = evidence.parent
-        (run_dir / "summary.json").unlink()
-        for leftover in (next(run_dir.glob("*.md")), run_dir / "completed.json"):
-            kept = leftover.read_text()
+        # So does an interrupted run, which has no summary, by its result or by its record.
+        kept = {path: path.read_text() for path in (evidence, evidence.parent / "completed.json")}
+        for leftover, text in kept.items():
+            shutil.rmtree(evidence.parent)
+            evidence.parent.mkdir()
+            leftover.write_text(text)
             result, _, _ = self.run_dispatcher(contract, keep_run=True)
             self.assertNotEqual(result.returncode, 0)
-            self.assertEqual(leftover.read_text(), kept)
-            leftover.unlink()
+            self.assertEqual([path.name for path in evidence.parent.iterdir()], [leftover.name])
+            self.assertEqual(leftover.read_text(), text)
         checker = PLUGIN / "scripts/helpers/workflow-result.sh"
         reader = checker.read_text().split("<<'PYTHON'\n", 1)[1].split("\nPYTHON\n", 1)[0]
         marker = Path(self.temp.name) / "invocation-fixture"
@@ -1310,6 +1311,17 @@ printf 'inactive-safe\\n'
         self.assertFalse(report.exists())
         summary = json.loads(next((runtime / "features/task-runs").glob("*/summary.json")).read_text())
         self.assertEqual(summary["completed"], [])
+
+    def test_reused_run_check_reads_a_bracketed_state_directory_literally(self):
+        root = Path(self.temp.name)
+        script = ('source "$1/scripts/lib/feature-scheduler.sh"; log() { :; }; '
+                  'RESULTS_DIR="$2/none" FEATURE_RUNTIME_DIR="$2/state[1]"; _feature_tasks_require_new_run r')
+        check = lambda: subprocess.run(["bash", "-c", script, "bash", str(PLUGIN), str(root)]).returncode
+        for name, expected in (("state1", 0), ("state[1]", 1)):
+            run = root / name / "task-runs/r"
+            run.mkdir(parents=True)
+            (run / "r-wave-1-T001.md").touch()
+            self.assertEqual(check(), expected)
 
     def test_reasoning_report_fits_every_result_and_publishes_whole_or_not_at_all(self):
         root = Path(self.temp.name) / "report"

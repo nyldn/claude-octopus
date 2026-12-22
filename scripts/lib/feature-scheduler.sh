@@ -238,7 +238,7 @@ _feature_tasks_require_new_run() {
     run_dir="$(_feature_tasks_run_dir "$1")"
     # Another session keeps its reports elsewhere, but shares this directory of results.
     # An interrupted run has task results but no summary.
-    if [[ -e "$run_dir/summary.json" ]] || compgen -G "$run_dir/*.md" >/dev/null ||
+    if [[ -e "$run_dir/summary.json" ]] || [[ -n "$(find "$run_dir" -maxdepth 1 -name "*.md" 2>/dev/null)" ]] ||
        jq -e '.tasks | length > 0' "$run_dir/completed.json" >/dev/null 2>&1; then
         log ERROR "Run ID $1 already has task results; use another OCTOPUS_TANGLE_RUN_ID"
         return 1
