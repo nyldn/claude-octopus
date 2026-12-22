@@ -678,7 +678,7 @@ test('map.mjs tells a submodule without Git data from a replaced file', t => {
     // A conflicted submodule has no stage 0 entry. Case matching follows the repository setting.
     writeFile(path.join(repo, 'component', '.gitignore'), '/src/Build.mjs\n');
     writeFile(path.join(repo, 'component', 'src', 'build.mjs'), 'export function build() {}\n');
-    fixtureGit(repo, ['update-index', '-z', '--index-info'], [1, 2, 3].map(stage => `160000 ${String(stage).repeat(40)} ${stage}\tcomponent\0`).join(''));
+    fixtureGit(repo, ['update-index', '-z', '--index-info'], [1, 2, 3].map(stage => `${stage === 1 ? '100644' : '160000'} ${String(stage).repeat(40)} ${stage}\tcomponent\0`).join(''));
     fs.appendFileSync(path.join(repo, '.git', 'info', 'exclude'), 'build.mjs\n');
     for (const [ignoreCase, expected] of [['false', ['build.mjs']], ['true', []]]) {
         fixtureGit(repo, ['config', 'core.ignorecase', /** @type {string} */ (ignoreCase)]);
@@ -686,6 +686,17 @@ test('map.mjs tells a submodule without Git data from a replaced file', t => {
         assert.deepEqual(map.entries.map(entry => entry.path), expected);
         assert.deepEqual(map.diff_files, []);
     }
+});
+
+test('map.mjs checks ignore rules for a nested repository with an unusual name', {skip: process.platform === 'win32'}, t => {
+    const repo = makeTmp(t, 'octo-map-magic-');
+    fixtureGit(repo, ['init', '-q']);
+    writeFile(path.join(repo, '.gitignore'), 'ignored.mjs\n');
+    const nested = path.join(repo, ':(bad)nested');
+    fs.mkdirSync(nested);
+    fixtureGit(nested, ['init', '-q']);
+    for (const name of ['app.mjs', 'ignored.mjs']) writeFile(path.join(nested, name), 'export function f() {}\n');
+    assert.deepEqual(generateRepoMap({root: repo}).entries.map(entry => entry.path), [':(bad)nested/app.mjs']);
 });
 
 test('map.mjs continues when a focused file is deleted during the scan', t => {

@@ -420,9 +420,10 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
         for (let directory = root; name && name !== '.'; name = path.posix.dirname(name)) {
             const listed = runMapGit(root, ['ls-files', '-z', '--stage', '--full-name', '--', `:(top,literal)${name}`],
                 Math.max(1, deadline - Date.now()), undefined, 64 * 1024);
-            // A submodule is the only entry at its path, so the first one settles it.
-            const [entry = ''] = decodeGitPaths(listed.stdout);
-            if (entry.startsWith('160000 ') && entry.slice(entry.indexOf('\t') + 1).replace(/\/$/, '') === name) return directory;
+            // During a merge conflict, one path can have several entries.
+            for (const entry of decodeGitPaths(listed.stdout)) {
+                if (entry.startsWith('160000 ') && entry.slice(entry.indexOf('\t') + 1).replace(/\/$/, '') === name) return directory;
+            }
             directory = path.dirname(directory);
         }
         return null;
@@ -538,7 +539,7 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
         for (const [ownerPrefix, {directory, files, gitEnv}] of embeddedFiles) {
             const timeout = deadline - Date.now();
             const ignored = timeout > 0
-                ? runMapGit(directory, ['check-ignore', '--no-index', '-z', '--stdin'], timeout, [...files].join('\0') + '\0', undefined, gitEnv)
+                ? runMapGit(directory, ['check-ignore', '--no-index', '-z', '--stdin'], timeout, [...files].map(file => `./${file}\0`).join(''), undefined, gitEnv)
                 : null;
             const error = /** @type {NodeJS.ErrnoException | undefined} */ (ignored?.error);
             if (!ignored || error?.code === 'ETIMEDOUT') {
@@ -551,7 +552,9 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
                 continue;
             }
             if (ignored.status !== 0) continue;
-            for (const file of decodeGitPaths(ignored.stdout)) {
+            // Git repeats each name as given. The `./` stops it from reading a leading `:` as pathspec syntax.
+            for (const name of decodeGitPaths(ignored.stdout)) {
+                const file = name.slice(2);
                 paths.delete(ownerPrefix + file);
                 childUntracked.delete(ownerPrefix + file);
             }
