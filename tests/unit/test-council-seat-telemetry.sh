@@ -732,6 +732,7 @@ council_seat_usage_cases() {
     # Two turns whose totals swap a request, though all of them add up overall.
     { session_event 300000 300000 0; session_event 400000 100000 0; } > "$sessions/rollout-2026-12-22T10-00-03-swap-1.jsonl"
     session_event 300000 300000 0 > "$sessions/rollout-2026-12-22T10-00-04-one-1.jsonl"
+    session_event 300000 300000 -1 > "$sessions/rollout-2026-12-22T10-00-05-negative-1.jsonl"
     awk -F'\t' -v OFS='\t' '$1 == "request-rule" && $2 == "gpt-6.2-sol" {$3 = "0280000"} {print}' \
         "$PROJECT_ROOT/config/model-pricing.tsv" > "$WORK/padded.tsv"
     { cat "$PROJECT_ROOT/config/model-pricing.tsv"; printf 'provider-override\tcodex\t0.00\t0.00\tfixture\n'; } > "$WORK/override.tsv"
@@ -754,10 +755,11 @@ council_seat_usage_cases() {
         }
         real="$PROJECT_ROOT/config/model-pricing.tsv"
         seat bad-1 "$real" 500000,400000,200 && seat pipe-1 "$real" 300000,0,100 &&
-            seat swap-1 "$real" 100000,0,100 300000,0,100 &&
+            seat swap-1 "$real" 100000,0,100 300000,0,100 && seat negative-1 "$real" 300000,0,100 &&
             seat one-1 "$WORK/padded.tsv" 300000,0,100 && seat gone "$WORK/override.tsv" 300000,0,100
     ) && jq -se 'map([.cost_usd, .cost_source]) == [[0.242, "estimated-list-price-minimum"],
           [0.601, "estimated-list-price-minimum"], [0.802, "estimated-list-price-minimum"],
+          [0.601, "estimated-list-price-minimum"],
           [1.2015, "estimated-list-price"], [0, "estimated-list-price"]]' "$ledger" >/dev/null; then
         test_pass
     else
