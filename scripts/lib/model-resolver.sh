@@ -919,8 +919,9 @@ resolve_octopus_model() {
 
     # Codex retired Spark on 2026-09-14. A saved setting that still selects it gets the
     # model behind codex:spark. Environment pins returned earlier and stay as written.
-    if [[ "$canonical_provider" == codex && "$resolved_model" == *gpt-5.3-codex-spark* &&
-          "$(octo_model_canonical_id "$resolved_model")" == gpt-5.3-codex-spark ]]; then
+    if [[ "$canonical_provider" == codex && "$resolved_model" == *gpt-5.3-codex-spark* ]] &&
+       validate_model_name_for_provider codex "$resolved_model" &&
+       [[ "$(octo_model_canonical_id "$resolved_model")" == gpt-5.3-codex-spark ]]; then
         ! declare -f log >/dev/null 2>&1 ||
             log WARN "Codex retired gpt-5.3-codex-spark. The saved setting that names it uses gpt-5.6-luna. If OCTOPUS_CODEX_ALLOWED_MODELS is set, add gpt-5.6-luna to it."
         [[ "$tier_model" != "$resolved_model" ]] || tier_model="gpt-5.6-luna"

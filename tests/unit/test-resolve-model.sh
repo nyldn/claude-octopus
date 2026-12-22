@@ -1457,6 +1457,9 @@ configure
 edit_config '.cost_mode = "budget" | .tiers.budget.codex = {capability:"codex:gpt-5.3-codex-spark",reasoning:"low"}'
 spark_res="$(resolve_octopus_model codex codex '' '' tier-reasoning 2>/dev/null)" || spark_res=failed
 [[ "$spark_res" == low ]] || spark_failures+="tier effort=[$spark_res] "
+configure
+edit_config '.cost_mode = "standard" | .tiers = {} | .routing = {} | .providers.codex.default = "/gpt-5.3-codex-spark"'
+spark_res="$(resolve_octopus_model codex codex 2>/dev/null)" && spark_failures+="invalid path accepted=[$spark_res] "
 [[ -z "$spark_failures" ]] && test_pass || test_fail "saved Spark settings did not resolve to Luna: $spark_failures"
 test_summary
 ;;
