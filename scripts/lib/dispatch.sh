@@ -1813,7 +1813,8 @@ validate_model_allowed() {
         fi
     fi
     # Final fallback: the first allowed model that may be selected automatically,
-    # else the first one, which callers refuse.
+    # else the first one, which callers refuse. A broken first entry yields nothing:
+    # command substitution would strip its line break and make it look valid.
     if [[ -z "$fallback" ]]; then
         local candidate rest="$allowlist,"
         while [[ -n "$rest" ]]; do
@@ -1825,8 +1826,8 @@ validate_model_allowed() {
                 break
             fi
         done
-        fallback="${fallback:-${allowlist%%,*}}"
-        log WARN "Falling back to first allowed: $fallback"
+        [[ -n "$fallback" || "${allowlist%%,*}" == *$'\n'* ]] || fallback="${allowlist%%,*}"
+        log WARN "Falling back to first allowed: ${fallback:-none}"
     fi
     echo "$fallback"
     return 1
