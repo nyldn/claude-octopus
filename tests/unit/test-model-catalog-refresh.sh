@@ -403,6 +403,43 @@ else
     test_fail "current model metadata or namespaced pricing is missing"
 fi
 
+test_case "Claude 5.6 models can be pinned without replacing the 5.5 defaults"
+if (
+    source "$PROJECT_ROOT/scripts/lib/model-resolver.sh"
+    source "$PROJECT_ROOT/scripts/metrics-tracker.sh" >/dev/null
+    unset OCTOPUS_OPUS_MODEL
+    export SUPPORTS_OPUS_5_5=true SUPPORTS_SONNET_5_5=true
+    [[ "$(get_model_catalog claude-opus-5-6)" == "1000|yes|yes|yes|claude|premium|active" &&
+       "$(get_model_catalog claude-sonnet-5-6)" == "1000|yes|yes|yes|claude|standard|active" &&
+       "$(get_model_pricing anthropic/claude-opus-5-6)" == "4.00:20.00" &&
+       "$(get_model_pricing claude-sonnet-5-6)" == "2.00:10.00" &&
+       "$(get_model_cost claude-opus-5-6):$(get_model_cost claude-sonnet-5-6)" == "4.00:2.00" &&
+       "$(opus_default_model):$(sonnet_default_model)" == "claude-opus-5-5:claude-sonnet-5-5" &&
+       "$(OCTOPUS_OPUS_MODEL=claude-opus-5-6 opus_default_model)" == "claude-opus-5-6" ]] &&
+    validate_model_name_for_provider anthropic-api claude-opus-5-6 &&
+    validate_model_name_for_provider anthropic-api claude-sonnet-5-6 &&
+    [[ "$(octo_model_ids | grep -Ec '^claude-(opus|sonnet)-5-6$')" == 2 ]]
+); then
+    test_pass
+else
+    test_fail "Claude 5.6 metadata, pinning, or default isolation is wrong"
+fi
+
+test_case "cached input uses each model's published rate and keeps provider fallbacks"
+if [[ "$(octo_get_cache_tariff claude-opus-5-6 claude)" == "0.05:1.25:1.00" &&
+      "$(octo_get_cache_tariff claude-fable-5-2 claude)" == "0.025:1.25:1.00" &&
+      "$(octo_get_cache_tariff gpt-6.2-sol codex)" == "0.05:1.25:1.00" &&
+      "$(octo_get_cache_tariff gpt-6-luna codex)" == "0.10:1.25:1.00" &&
+      "$(octo_get_cache_tariff gpt-5.6 codex)" == "$(octo_get_cache_tariff gpt-5.6-sol codex)" &&
+      "$(octo_get_cache_tariff gpt-5.6 codex)" == "0.10:1.25:1.00" &&
+      "$(octo_get_cache_tariff gpt-5.5 codex)" == "0.10:1.00:1.00" &&
+      "$(octo_get_cache_tariff claude-opus-5 claude)" == "0.10:1.25:1.00" &&
+      "$(octo_get_cache_tariff gpt-unlisted codex)" == "0.50:1.00:1.00" ]]; then
+    test_pass
+else
+    test_fail "cached-input tariff is missing or replaced a provider fallback"
+fi
+
 test_case "OpenAI long-context pricing changes only above 272000 input tokens"
 if PRICING_FILE="$pricing_file" python3 -I - <<'PY'
 import os, subprocess

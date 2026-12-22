@@ -77,12 +77,12 @@ else
   test_fail "actual component price did not replace the reservation"
 fi
 
-test_case "known cache tariff prices cached input tokens at provider multiplier"
+test_case "known cache tariff prices cached input tokens at the model's published rate"
 cached_id="$(record_agent_start codex-api gpt-5.6-sol x pricing)"
 record_agent_call codex-api gpt-5.6-sol x pricing reviewer 0 "$cached_id"
 record_agent_complete "$cached_id" codex-api gpt-5.6-sol "" pricing 30 0 1 10 10 10 0 0
 report="$(generate_usage_json)"
-if jq -e --arg id "$cached_id" '.calls[] | select(.call_id == $id) | .cost_usd == 0.000375 and .cost_status == "actual"' >/dev/null <<<"$report"; then
+if jq -e --arg id "$cached_id" '.calls[] | select(.call_id == $id) | .cost_usd == 0.000355 and .cost_status == "actual"' >/dev/null <<<"$report"; then
   test_pass
 else
   test_fail "known cached-token tariff was not computed accurately: $report"
@@ -164,9 +164,9 @@ else
 fi
 
 test_case "OpenRouter GLM-5 and Kimi K2.5 list prices match the 2026-12-14 listing"
-if [[ "$(get_model_pricing z-ai/glm-5 openrouter)" == "1.00:3.20" &&
+if [[ "$(get_model_pricing z-ai/glm-5 openrouter)" == "0.60:1.92" &&
       "$(get_model_capability z-ai/glm-5 context_k)" == 204 &&
-      "$(get_model_pricing moonshotai/kimi-k2.5 openrouter)" == "0.50:2.50" ]]; then
+      "$(get_model_pricing moonshotai/kimi-k2.5 openrouter)" == "0.60:3.00" ]]; then
   test_pass
 else
   test_fail "OpenRouter GLM-5 or Kimi K2.5 pricing drifted"
