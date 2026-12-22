@@ -924,8 +924,9 @@ function scanRepository(canonicalRoot, limits) {
     // still charging eligible candidates against maxEntries and maxMs bounds.
     const paths = new Set([
         ...focusPaths.filter(rel => gitFiles.has(rel)),
-        ...[...gitFiles].filter(rel => focusPaths.some(focus => rel.startsWith(`${focus}/`))),
         ...priorityPaths.filter(rel => gitFiles.has(rel)),
+        // A focused directory can fill the whole limit, so changed files go before it.
+        ...[...gitFiles].filter(rel => focusPaths.some(focus => rel.startsWith(`${focus}/`))),
         ...gitFiles,
     ]);
     for (const rel of paths) {

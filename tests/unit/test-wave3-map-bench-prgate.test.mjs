@@ -193,6 +193,19 @@ test('map.mjs excludes ignored and sensitive files even when focused', t => {
     assert.match(mapped.text, /visibleFunction/);
 });
 
+test('map.mjs keeps changed files when a focused directory fills the limit', t => {
+    const repo = makeTmp(t, 'octo-map-focus-diff-');
+    fixtureGit(repo, ['init', '-q']);
+    for (const name of ['a', 'b', 'c']) writeFile(path.join(repo, 'packages', `${name}.mjs`), `export function ${name}() {}\n`);
+    writeFile(path.join(repo, 'z.mjs'), 'export function before() {}\n');
+    fixtureGit(repo, ['add', '.']);
+    fixtureGit(repo, ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'base']);
+    writeFile(path.join(repo, 'z.mjs'), 'export function after() {}\n');
+
+    const map = generateRepoMap({root: repo, focus: 'packages', diff: true, maxFiles: 2});
+    assert.deepEqual(map.entries.map(entry => entry.path).sort(), ['packages/a.mjs', 'z.mjs']);
+});
+
 test('map.mjs honors submodule indexes and ignore rules in ordinary maps', t => {
     const component = makeTmp(t, 'octo-map-component-');
     fixtureGit(component, ['init', '-q']);

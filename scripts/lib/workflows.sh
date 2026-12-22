@@ -6521,10 +6521,11 @@ build_ink_delivery_context() {
     local candidate
 
     # A caller that names its validation report must not get another run's report too.
-    # Portable task waves of one run share the name before "-wave-".
+    # Portable task waves of one run differ only in the number after "-wave-".
     local own_run="${tangle_results##*/}"
     own_run="${own_run%.md}"
-    own_run="${own_run%-wave-*}"
+    [[ ! "$own_run" =~ -wave-[0-9]+$ ]] || own_run="${own_run%-wave-*}"
+    local candidate_run
     for candidate in \
         "${tangle_results:-$(ls -t "$RESULTS_DIR"/tangle-validation-*.md 2>/dev/null | head -1)}" \
         "$(ls -t "$RESULTS_DIR"/grasp-consensus-*.md 2>/dev/null | head -1)" \
@@ -6539,8 +6540,11 @@ build_ink_delivery_context() {
     for candidate in "$RESULTS_DIR"/*.md; do
         [[ -f "$candidate" ]] || continue
         [[ "${candidate##*/}" == *aggregate* || "${candidate##*/}" == *delivery* ]] && continue
-        [[ -n "$tangle_results" && "${candidate##*/}" == tangle-validation-* && \
-           "${candidate##*/}" != "$own_run"-wave-* ]] && continue
+        if [[ -n "$tangle_results" && "${candidate##*/}" == tangle-validation-* ]]; then
+            candidate_run="${candidate##*/}"
+            candidate_run="${candidate_run%.md}"
+            [[ "$candidate_run" =~ -wave-[0-9]+$ && "${candidate_run%-wave-*}" == "$own_run" ]] || continue
+        fi
         [[ "$seen" == *"|$candidate|"* ]] && continue
         files+=("$candidate")
         seen="${seen}${candidate}|"

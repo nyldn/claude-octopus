@@ -966,6 +966,7 @@ test_case "delivery context keeps the earlier waves of the named run"
 printf '%s\n' "# Tangle" "FIRST_WAVE_REPORT" > "$RESULTS_DIR/tangle-validation-100-wave-1.md"
 printf '%s\n' "# Tangle" "SECOND_WAVE_REPORT" > "$RESULTS_DIR/tangle-validation-100-wave-2.md"
 printf '%s\n' "# Tangle" "OTHER_RUN_REPORT" > "$RESULTS_DIR/tangle-validation-1001-wave-1.md"
+printf '%s\n' "# Tangle" "OTHER_RUN_REPORT" > "$RESULTS_DIR/tangle-validation-100-wave-hotfix.md"
 wave_context="$(OCTOPUS_INK_CONTEXT_CHARS=60000 build_ink_delivery_context "$RESULTS_DIR/tangle-validation-100-wave-2.md")"
 rm -f "$RESULTS_DIR"/tangle-validation-100*-wave-*.md
 if [[ "$wave_context" == *"FIRST_WAVE_REPORT"* && "$wave_context" == *"SECOND_WAVE_REPORT"* && \
