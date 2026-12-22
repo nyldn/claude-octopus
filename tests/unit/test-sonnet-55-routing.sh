@@ -118,6 +118,9 @@ EOF
          [[ "$(OCTOPUS_COST_MODE=premium OCTOPUS_OPUS_MODEL=claude-fable-5-1 get_agent_model claude)" == claude-fable-5-1 ]] &&
          save '.providers.claude.opus_model = "claude-opus-4.7"' &&
          [[ "$(get_agent_model claude-opus)" == claude-opus-4.7 ]] &&
+         save '.providers.claude.opus = "claude-opus-4-8"' &&
+         [[ "$(get_agent_model claude-opus) $(OCTOPUS_COST_MODE=premium get_agent_model claude)" == "claude-opus-4.8 claude-opus-4.8" ]] &&
+         save '.providers.claude.opus = "claude-opus-5"' &&
          OCTOPUS_COST_MODE=standard &&
          save '.providers.claude.reasoning_effort = "high" | .tiers.standard.claude = {capability: "default", reasoning: "low"}' &&
          run_dispatch claude-sonnet && grep -Fxq claude-sonnet-5-6 "$OCTOPUS_TEST_CAPTURE" && grep -Fxq low "$OCTOPUS_TEST_CAPTURE" &&
@@ -202,6 +205,7 @@ EOF
     done
     mkdir "$TEST_TMP_DIR/manager/linked"
     ln -s ../shims/claude "$TEST_TMP_DIR/manager/linked/claude"
+    ln -s shims "$TEST_TMP_DIR/manager/linked-folder"
     managed_sonnet() { ( cd "$TEST_TMP_DIR/manager" && PATH="$1:$PATH" detected_sonnet 2.1.354 "" false ); }
     if [[ "$(managed_sonnet "$TEST_TMP_DIR/manager/direct")" == claude-sonnet-5-6 &&
           "$(managed_sonnet "$TEST_TMP_DIR/manager/shims")" == claude-sonnet-5-5 &&
@@ -210,6 +214,8 @@ EOF
           "$(managed_sonnet shims)" == claude-sonnet-5-5 && "$(managed_sonnet direct)" == claude-sonnet-5-5 &&
           "$(managed_sonnet "./node_modules/.bin:$TEST_TMP_DIR/manager/direct")" == claude-sonnet-5-5 &&
           "$(managed_sonnet "$TEST_TMP_DIR/manager/linked")" == claude-sonnet-5-5 &&
+          "$(managed_sonnet "$TEST_TMP_DIR/manager/linked-folder")" == claude-sonnet-5-5 &&
+          "$(managed_sonnet "~+/bin:$TEST_TMP_DIR/manager/direct")" == claude-sonnet-5-5 &&
           "$(managed_sonnet "$TEST_TMP_DIR/manager/direct/:/usr/bin:/bin:./later")" == claude-sonnet-5-6 &&
           "$(managed_sonnet ":$TEST_TMP_DIR/manager/direct")" == claude-sonnet-5-5 &&
           "$(managed_sonnet "$TEST_TMP_DIR/manager/empty:~/bin:$TEST_TMP_DIR/manager/direct:./later")" == claude-sonnet-5-6 &&
@@ -252,7 +258,7 @@ EOF
     if ( export OCTOPUS_COST_MODE=premium OCTOPUS_CLAUDE_REASONING=max
          printf '%s\n' '{"version":"3.0","providers":{},"tiers":{"premium":{"claude":"opus"}}}' > "$TEST_TMP_DIR/premium.json"
          export OCTOPUS_PROVIDERS_CONFIG="$TEST_TMP_DIR/premium.json"
-         for OCTOPUS_OPUS_MODEL in fable claude-fable-5.1 claude-fable-5.2 us.anthropic.claude-fable-5-2 claude-fable-5-1; do
+         for OCTOPUS_OPUS_MODEL in fable claude-fable-5.1 claude-fable-5.2 us.anthropic.claude-fable-5-2 arn:aws:bedrock:us-east-1:000000000000:inference-profile/us.anthropic.claude-fable-5-2 claude-fable-5-1; do
              export OCTOPUS_OPUS_MODEL
              [[ "$(get_agent_command claude 2>/dev/null)" == *fable*"--effort high"* &&
                 "$(get_agent_command claude review security-auditor 2>/dev/null)" == *"--model claude-opus-5 "* &&

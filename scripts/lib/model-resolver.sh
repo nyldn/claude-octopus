@@ -81,7 +81,7 @@ opus_saved_model() {
     local config_file="${OCTOPUS_PROVIDERS_CONFIG:-${HOME}/.claude-octopus/config/providers.json}" saved
     [[ -f "$config_file" ]] && command -v jq >/dev/null 2>&1 || return 0
     while IFS= read -r saved; do
-        saved="${saved#claude:}"
+        saved="$(octo_claude_catalog_id "${saved#claude:}")"
         if [[ -n "$saved" ]] &&
            validate_model_name_for_provider claude "$saved" >/dev/null 2>&1 &&
            _octo_automatic_model_allowed "$saved" claude; then

@@ -255,13 +255,8 @@ _octopus_allowlist_fallback_ok() {
     declare -f octo_model_automatic_target_allowed >/dev/null 2>&1 || return 1
     octo_model_automatic_target_allowed "$model" "$provider" && return 0
     case "$provider" in claude|claude-sdk) ;; *) return 1 ;; esac
-    # The catalog spells older versions with a dot: claude-opus-4-8-fast is claude-opus-4.8-fast.
-    if [[ "$model" =~ ^(claude-[a-z]+-[0-9]+)-([0-9].*)$ ]]; then
-        model="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
-        octo_model_automatic_target_allowed "$model" "$provider" && return 0
-        is_known_model "$model" && return 1
-        model="$1"
-    fi
+    model="$(octo_claude_catalog_id "$model")"
+    octo_model_automatic_target_allowed "$model" "$provider" && return 0
     [[ -n "$model" && "$model" != *fable* ]] &&
         ! is_known_model "$(octo_model_canonical_id "$model")"
 }

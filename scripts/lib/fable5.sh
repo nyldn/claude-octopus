@@ -43,6 +43,7 @@ fi
 # Bedrock ID such as us.anthropic.claude-fable-5-2. A vendor/ID belongs to another provider.
 fable5_is_model() {
     case "${1:-}" in
+        arn:*.claude-fable-5*) return 0 ;;
         */*) return 1 ;;
         fable|claude-fable-5|claude-fable-5[.-]*|*.claude-fable-5*) return 0 ;;
     esac

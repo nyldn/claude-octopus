@@ -741,8 +741,10 @@ detect_claude_code_version() {
     _claude_worker_bin="$(command -v -- "$_claude_command" 2>/dev/null)" || _claude_worker_bin=""
     [[ "$_claude_worker_bin" == /* ]] || SUPPORTS_CLAUDE_5_6=false
     local _claude_link="$_claude_worker_bin" _claude_link_target _claude_link_count
-    for _claude_link_count in 1 2 3 4 5 6 7 8; do
-        case "$_claude_link" in */shims/*|*/.volta/bin/*) SUPPORTS_CLAUDE_5_6=false ;; esac
+    for _claude_link_count in 1 2 3 4 5 6 7 8 last; do
+        [[ "$_claude_link_count" != last ]] || SUPPORTS_CLAUDE_5_6=false
+        # The folder can be a link to the shims as well.
+        case "$_claude_link:$(cd "${_claude_link%/*}/" 2>/dev/null && pwd -P)/" in */shims/*|*/.volta/bin/*) SUPPORTS_CLAUDE_5_6=false ;; esac
         _claude_link_target="$(readlink "$_claude_link" 2>/dev/null)" || break
         [[ "$_claude_link_target" == /* ]] || _claude_link_target="${_claude_link%/*}/$_claude_link_target"
         _claude_link="$_claude_link_target"
@@ -750,8 +752,9 @@ detect_claude_code_version() {
     # An earlier relative PATH entry can also hide this Claude in another folder.
     local _claude_path_before=":$PATH:"
     _claude_path_before="${_claude_path_before//\/:/:}"
+    _claude_path_before="${_claude_path_before//:\~\//:/}" # Bash expands ~/ here, and ~+/ by folder.
     _claude_path_before="${_claude_path_before%%":${_claude_worker_bin%/*}:"*}:"
-    if [[ "$_claude_path_before" == *:[!/~]* && "$_claude_command" != /* ]]; then
+    if [[ "$_claude_path_before" == *:[!/]* && "$_claude_command" != /* ]]; then
         SUPPORTS_CLAUDE_5_6=false
     fi
     # Bedrock keeps the 5.5 defaults because 5.6 is not in every region. Claude Code uses
