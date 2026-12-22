@@ -83,10 +83,10 @@ opus_default_model() {
     fi
     local config_file="${OCTOPUS_PROVIDERS_CONFIG:-${HOME}/.claude-octopus/config/providers.json}" saved=""
     if [[ -f "$config_file" ]] && command -v jq >/dev/null 2>&1; then
-        saved="$(jq -r '.providers.claude.opus? | strings' "$config_file" 2>/dev/null)" || saved=""
+        # Setup used to write "opus": "claude-opus-5" to every config, so it is not a choice.
+        saved="$(jq -r '.providers.claude | [(.opus | strings | select(. != "claude-opus-5")), (.opus_model | strings)] | first // empty' "$config_file" 2>/dev/null)" || saved=""
     fi
-    # Setup used to write claude-opus-5 to every config, so it is not a choice.
-    if [[ -n "$saved" && "$saved" != "claude-opus-5" ]] &&
+    if [[ -n "$saved" ]] &&
        validate_model_name_for_provider claude "$saved" >/dev/null 2>&1 &&
        _octo_automatic_model_allowed "$saved" claude; then
         echo "$saved"
@@ -850,16 +850,18 @@ resolve_octopus_model() {
                 if [[ -n "$resolved_model" && "$resolved_model" == *:* ]]; then
                     resolved_model="$(_octo_tier_target_model "$canonical_provider" "$resolved_model" 2>/dev/null || true)"
                 fi
-                if [[ -n "$resolved_model" && "$resolved_model" =~ ^[a-z_]+$ ]]; then
+                if [[ "$canonical_provider:$resolved_model" == claude:opus ]]; then
+                    resolved_model="$(opus_default_model)"
+                elif [[ -n "$resolved_model" && "$resolved_model" =~ ^[a-z_]+$ ]]; then
                     # Capability ref in tier map
                     local tier_mapped_model
                     tier_mapped_model=$(echo "$config_data" | jq -r --arg p "$canonical_provider" --arg model "$resolved_model" '.providers[$p][$model] // .providers[$p][($model + "_model")] // empty' 2>/dev/null)
                     [[ -n "$tier_mapped_model" && "$tier_mapped_model" != "null" ]] && resolved_model="$tier_mapped_model"
-                    # Fresh configs leave these two to the defaults for the installed CLI.
-                    case "$canonical_provider:$resolved_model" in
-                        claude:default) resolved_model="" ;;
-                        claude:opus) resolved_model="$(opus_default_model)" ;;
-                    esac
+                    # Fresh configs leave the standard model to the installed CLI.
+                    if [[ "$canonical_provider:$resolved_model" == claude:default ]]; then
+                        resolved_model="$(jq -r '.providers.claude.model // empty' <<< "$config_data" 2>/dev/null)" || resolved_model=""
+                        [[ -n "$resolved_model" ]] || resolved_model="$(sonnet_default_model)"
+                    fi
                 fi
                 if [[ -n "$resolved_model" && "$resolved_model" != "null" ]] && ! _octo_automatic_model_allowed "$resolved_model" "$canonical_provider"; then
                     [[ -n "$_trace" ]] && echo "[model-trace] Tier 5 (cost mode ${cost_mode}): REJECTED explicit-only model $resolved_model" >&2

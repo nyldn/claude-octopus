@@ -697,20 +697,31 @@ detect_claude_code_version() {
     if version_compare "$CLAUDE_CODE_VERSION" "2.1.354" ">="; then
         SUPPORTS_CLAUDE_5_6=true
     fi
-    # A configured worker receives the model, so its version decides instead.
+    # A configured worker receives the model, so its version decides which models work.
     if [[ "$_cc_effort_cacheable" != true ]]; then
-        local _claude_worker_version
+        local _claude_worker_version _claude_model_floor
         _claude_worker_version="$(unset MISTRAL_API_KEY
             ! _octo_skip_discovery_probes &&
                 source "${BASH_SOURCE[0]%/*}/provider-versions.sh" && octo_claude_installed_version)" ||
             _claude_worker_version=unknown
         SUPPORTS_CLAUDE_5_6=false
-        if [[ "$_claude_worker_version" =~ ^[0-9] ]] && version_compare "$_claude_worker_version" "2.1.354" ">="; then
-            SUPPORTS_CLAUDE_5_6=true
+        if [[ "$_claude_worker_version" =~ ^[0-9] ]]; then
+            for _claude_model_floor in OPUS_4_7:2.1.111 OPUS_4_8:2.1.154 SONNET_5:2.1.197 OPUS_5:2.1.219 \
+                OPUS_5_5:2.1.280 SONNET_5_5:2.1.284 CLAUDE_5_6:2.1.354; do
+                if version_compare "$_claude_worker_version" "${_claude_model_floor#*:}" ">="; then
+                    printf -v "SUPPORTS_${_claude_model_floor%%:*}" true
+                else
+                    printf -v "SUPPORTS_${_claude_model_floor%%:*}" false
+                fi
+            done
         fi
     fi
-    # Bedrock keeps the 5.5 defaults because 5.6 is not in every region.
-    [[ "${CLAUDE_CODE_USE_BEDROCK:-0}${CLAUDE_CODE_USE_MANTLE:-0}" == 00 ]] || SUPPORTS_CLAUDE_5_6=false
+    # Bedrock keeps the 5.5 defaults because 5.6 is not in every region. These are the
+    # signs detect_enterprise_backend uses, plus Claude Code's own switches.
+    if [[ "${CLAUDE_CODE_USE_BEDROCK:-0}${CLAUDE_CODE_USE_MANTLE:-0}" != 00 || -n "${AWS_BEDROCK_REGION:-}" ||
+          ( -n "${AWS_REGION:-}" && -n "${AWS_ACCESS_KEY_ID:-}" ) ]]; then
+        SUPPORTS_CLAUDE_5_6=false
+    fi
 
     log "INFO" "Claude Code v$CLAUDE_CODE_VERSION detected"
     log "INFO" "Task Management: $SUPPORTS_TASK_MANAGEMENT | Fork Context: $SUPPORTS_FORK_CONTEXT | Agent Teams: $SUPPORTS_AGENT_TEAMS"

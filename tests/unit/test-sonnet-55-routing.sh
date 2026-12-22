@@ -114,6 +114,12 @@ EOF
          [[ "$(OCTOPUS_COST_MODE=premium get_agent_model claude)" == claude-opus-5-6 ]] &&
          save '.providers.claude.opus = "claude-opus-5"' && # An old setup default.
          run_dispatch claude-opus && grep -Fxq claude-opus-5-6 "$OCTOPUS_TEST_CAPTURE" &&
+         [[ "$(OCTOPUS_COST_MODE=premium OCTOPUS_OPUS_MODEL=claude-opus-4.8 get_agent_model claude)" == claude-opus-4.8 ]] &&
+         save '.providers.claude.opus_model = "claude-opus-4.7"' &&
+         [[ "$(get_agent_model claude-opus)" == claude-opus-4.7 ]] &&
+         OCTOPUS_COST_MODE=standard &&
+         save '.providers.claude.reasoning_effort = "high" | .tiers.standard.claude = {capability: "default", reasoning: "low"}' &&
+         run_dispatch claude-sonnet && grep -Fxq claude-sonnet-5-6 "$OCTOPUS_TEST_CAPTURE" && grep -Fxq low "$OCTOPUS_TEST_CAPTURE" &&
          save '.providers.claude.opus = "claude-opus-5-5"' &&
          run_dispatch claude-opus && grep -Fxq claude-opus-5-5 "$OCTOPUS_TEST_CAPTURE" &&
          [[ "$(get_agent_model claude-opus)" == claude-opus-5-5 ]] &&
@@ -133,6 +139,8 @@ EOF
     if [[ "$(WORKER_VERSION=2.1.353 OCTOPUS_CLAUDE_BIN="$TEST_TMP_DIR/worker" detected_sonnet 2.1.354 "" false)" == claude-sonnet-5-5 &&
           "$(WORKER_VERSION=2.1.354 OCTOPUS_CLAUDE_BIN="$TEST_TMP_DIR/worker" detected_sonnet 2.1.353 "" false)" == claude-sonnet-5-6 &&
           "$(WORKER_VERSION=none OCTOPUS_CLAUDE_BIN="$TEST_TMP_DIR/worker" detected_sonnet 2.1.354 "" false)" == claude-sonnet-5-5 &&
+          "$(WORKER_VERSION=2.1.250 OCTOPUS_CLAUDE_BIN="$TEST_TMP_DIR/worker" detected_sonnet 2.1.354 opus_default_model false)" == claude-opus-5 &&
+          "$(AWS_BEDROCK_REGION=us-east-1 detected_sonnet 2.1.354)" == claude-sonnet-5-5 &&
           "$(CLAUDE_CODE_USE_BEDROCK=1 detected_sonnet 2.1.354)" == claude-sonnet-5-5 &&
           "$(CLAUDE_CODE_USE_MANTLE=1 detected_sonnet 2.1.354 opus_default_model)" == claude-opus-5-5 ]]; then
         test_pass

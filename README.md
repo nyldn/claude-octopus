@@ -177,7 +177,7 @@ Octopus aligns with the **Agent Plugins v1.0.0** open `plugin.json` specificatio
 <!-- BEGIN CURRENT RELEASE -->
 > 🆕 **v12.1.2 — Add Claude Opus 5.6 and Sonnet 5.6, retire Codex Spark, and make Windows and Parallel more reliable.**
 >
-> **Default roster:** Claude Opus 5.6 leads architecture, planning, security reasoning, and final judgment; GPT-6.2 Sol is the independent implementation/review peer; Claude Sonnet 5.6 is the standard Claude seat; Claude Code before v2.1.354 uses the newest Opus and Sonnet it supports; Fable 5.1 remains an opt-in judgment escalation. Existing model pins and provider configuration still win, except for the saved Codex model migration that `/octo:model-config` describes; it also lists the settings and files you must update yourself. See [the routing strategy](docs/MODEL-ROUTING-STRATEGY.md).
+> **Default roster:** Claude Opus 5.6 leads architecture, planning, security reasoning, and final judgment; GPT-6.2 Sol is the independent implementation/review peer; Claude Sonnet 5.6 is the standard Claude seat; Claude Code before v2.1.354 uses the newest Opus and Sonnet it supports; Fable 5.1 remains an opt-in judgment escalation. Existing model pins and provider configuration still win, except for the old setup-written Opus 5 value and the saved Codex model migration that `/octo:model-config` describes; it also lists the settings and files you must update yourself. See [the routing strategy](docs/MODEL-ROUTING-STRATEGY.md).
 <!-- END CURRENT RELEASE -->
 
 <!-- BEGIN CURRENT MODEL DEFAULTS -->
