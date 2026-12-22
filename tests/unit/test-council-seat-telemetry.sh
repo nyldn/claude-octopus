@@ -658,13 +658,13 @@ council_seat_usage_cases() {
         unset OCTOPUS_CODEX_CACHED_INPUT_RATIO
         _OCTOPUS_SEAT_USAGE_FILE="$ledger" _OCTOPUS_SEAT_USAGE_LABEL="critique|x"
         for model in gpt-6.2-sol gpt-5.2-codex; do
-            printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":10000,"cached_input_tokens":10000,"cache_write_input_tokens":10000,"output_tokens":100}}' > "$out"
+            printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":12000,"cached_input_tokens":4000,"cache_write_input_tokens":7000,"output_tokens":100}}' > "$out"
             octo_seat_usage_record codex "$out" "$model" codex ""
         done
     ) &&
-       # gpt-6.2-sol: 10000 * 0.10 + 10000 * 2.50 + 100 * 10 per MTok
-       # gpt-5.2-codex has no rates of its own: 10000 * 0.175 + 10000 * 1.75 + 100 * 14
-       jq -se 'map(.cost_usd) == [0.027, 0.02065]' "$ledger" >/dev/null; then
+       # gpt-6.2-sol: fresh 1000 * 2 + read 4000 * 0.10 + write 7000 * 2.50 + output 100 * 10 per MTok
+       # gpt-5.2-codex has no rates of its own: 1000 * 1.75 + 4000 * 0.175 + 7000 * 1.75 + 100 * 14
+       jq -se 'map(.cost_usd) == [0.0209, 0.0161] and all(.[]; .input_tokens == 1000)' "$ledger" >/dev/null; then
         test_pass
     else
         test_fail "$(cat "$ledger" 2>/dev/null)"

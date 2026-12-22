@@ -93,10 +93,11 @@ def parse_codex(raw, input_price, output_price, cache_read_ratio, cache_write_ra
             usage = event.get("usage") or {}
             turns += 1
             cached = num(usage.get("cached_input_tokens"))
-            # Codex input_tokens includes the cached part.
-            tokens["input_tokens"] += max(num(usage.get("input_tokens")) - cached, 0)
+            written = num(usage.get("cache_write_input_tokens"))
+            # Codex input_tokens includes cache reads and writes.
+            tokens["input_tokens"] += max(num(usage.get("input_tokens")) - cached - written, 0)
             tokens["cache_read_tokens"] += cached
-            tokens["cache_write_tokens"] += num(usage.get("cache_write_input_tokens"))
+            tokens["cache_write_tokens"] += written
             tokens["output_tokens"] += num(usage.get("output_tokens"))
             tokens["reasoning_tokens"] += num(usage.get("reasoning_output_tokens"))
         elif kind in ("error", "turn.failed"):
