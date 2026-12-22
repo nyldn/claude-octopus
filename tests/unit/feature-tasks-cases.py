@@ -505,7 +505,7 @@ if [[ "$EXEC_MODE" == tangle ]]; then
 else
     parallel_execute "${FIXTURE_PASSED_CONTRACT:-$FEATURE_TASK_CONTRACT}" || rc=$?
 fi
-printf 'rc=%s\n' "$rc"
+printf 'rc=%s\nvalidation=%s\n' "$rc" "${TANGLE_VALIDATION_FILE:-}"
 exit "$rc"
 '''
 
@@ -1233,8 +1233,27 @@ printf 'inactive-safe\\n'
         self.assertIn('"id":"T001"', prompt)
         summary = json.loads(next((runtime / "features/task-runs").glob("*/summary.json")).read_text())
         self.assertEqual(summary["completed"][0]["id"], "T001")
+        # Embrace and the workflow result check need a report that belongs to this run.
+        report = runtime / "results/tangle-validation-runtime-fixture.md"
+        self.assertIn(f"validation={report}\n", result.stdout.decode())
+        self.assertIn(f"Validation complete: {report}\n", (runtime / "log").read_text())
+        text = report.read_text()
+        self.assertIn("### Quality Gate: WARNING\n- No coding task ran", text)
+        self.assertIn("- T001: run:runtime-fixture-wave-1\n", text)
+        self.assertIn("### Reasoning Result: T001.md\nVerified reasoning fixture result\n", text)
+        checker = PLUGIN / "scripts/helpers/workflow-result.sh"
+        reader = checker.read_text().split("<<'PYTHON'\n", 1)[1].split("\nPYTHON\n", 1)[0]
+        marker = Path(self.temp.name) / "invocation-fixture"
+        marker.touch()
+        os.utime(marker, (1, 1))
+        result, runtime, events = self.run_dispatcher(contract, OCTOPUS_WORKFLOW_INVOCATION_ID=marker.name)
+        checked = subprocess.run([sys.executable, "-I", "-", "develop", str(marker), str(report.parent)],
+                                 input=reader, capture_output=True, text=True)
+        self.assertEqual((checked.returncode, checked.stdout.strip()), (0, str(report.resolve())), checked.stderr)
+        report.unlink()
         result, runtime, events = self.run_dispatcher(contract, FIXTURE_REASONING_EMPTY="true")
         self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(report.exists())
         summary = json.loads(next((runtime / "features/task-runs").glob("*/summary.json")).read_text())
         self.assertEqual(summary["completed"], [])
 

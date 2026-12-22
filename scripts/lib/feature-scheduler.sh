@@ -176,10 +176,35 @@ _feature_tasks_parallel_wave() {
         "$before" "$wire" "$start_head" "$manifest" "$before_state" "$expected_ids"
 }
 
+# Reasoning and resumed tasks skip the coding validation that writes the run's
+# report. Embrace, Deliver and the workflow result check all need one.
+_feature_tasks_write_report() {
+    local task_group="$1" prompt="$2" waves="$3" report bytes wave output
+    report="${RESULTS_DIR:-${HOME}/.claude-octopus/results}/tangle-validation-${task_group}.md"
+    bytes=$(LC_ALL=C printf '%s' "$prompt" | wc -c | tr -d '[:space:]') || return 1
+    mkdir -p "${report%/*}" || return 1
+    {
+        printf '# TANGLE Phase Validation Report\n<!-- octopus-workflow-invocation: %s -->\n' "${OCTOPUS_WORKFLOW_INVOCATION_ID:-}"
+        printf '<!-- octopus-task-bytes: %s -->\n## Task: %s\n## Generated: %s\n\n' "$bytes" "$prompt" "$(date)"
+        printf '### Quality Gate: WARNING\n- No coding task ran, so this run validated no code changes.\n\n### Completed Tasks\n'
+        jq -r '.completed[] | "- \(.id): \(.evidence)"' "$FEATURE_TASK_REPORT" || return 1
+        for (( wave=1; wave<=waves; wave++ )); do
+            for output in "${FEATURE_TASK_SCHEDULER_DIR}/${task_group}-wave-${wave}-"*.md; do
+                [[ -f "$output" ]] || continue
+                printf '\n### Reasoning Result: %s\n' "${output##*-}"
+                cat "$output" || return 1
+            done
+        done
+    } > "${report}.tmp" || return 1
+    mv -f "${report}.tmp" "$report" || return 1
+    TANGLE_VALIDATION_FILE="$report"
+    log INFO "Validation complete: $report"
+}
+
 _feature_tasks_execute() {
     local mode="$1" prompt="$2" grasp_file="$3" task_group="$4" plan_file="$5" source_tasks="${6:-}"
     local grasp_results_root="${7:-}"
-    local total wave_number=0 wave_file wave_seal gate_subset task tid wave_rc=0 remaining selected_count
+    local coding_ran=false total wave_number=0 wave_file wave_seal gate_subset task tid wave_rc=0 remaining selected_count
     local FEATURE_TASK_SCHEDULER_DIR FEATURE_TASK_WAVE_LIMIT FEATURE_TASK_COMPLETION FEATURE_TASK_REPORT FEATURE_TASK_CONTRACT_SEAL
     FEATURE_TASK_SCHEDULER_DIR="${FEATURE_RUNTIME_DIR:-${WORKSPACE_DIR:-${HOME}/.claude-octopus}/features}/task-runs/${task_group}"
     mkdir -p "$FEATURE_TASK_SCHEDULER_DIR" || return 1
@@ -247,6 +272,7 @@ Original feature intent: $prompt"
         if [[ "$(jq -r '.decomposition == null' "$wave_file")" == true ]]; then
             _feature_tasks_reasoning_wave "$wave_file" "$run_group" "$wave_prompt" || wave_rc=$?
         elif [[ "$mode" == tangle ]]; then
+            coding_ran=true
             _tangle_develop_in_workspace "$wave_prompt" "$grasp_file" "$run_group" "$plan_file" "$grasp_results_root" || wave_rc=$?
         else
             _feature_tasks_parallel_wave "$wave_file" "$run_group" "$source_tasks" "$wave_prompt" || wave_rc=$?
@@ -268,7 +294,8 @@ Original feature intent: $prompt"
     FEATURE_LAST_TASK_REPORT="$FEATURE_TASK_REPORT"
     FEATURE_LAST_TASK_COMPLETION="$FEATURE_TASK_COMPLETION"
     export FEATURE_LAST_TASK_REPORT FEATURE_LAST_TASK_COMPLETION
-    [[ "$remaining" -eq 0 ]]
+    [[ "$remaining" -eq 0 ]] || return 1
+    [[ "$mode" != tangle || "$coding_ran" == true ]] || _feature_tasks_write_report "$task_group" "$prompt" "$wave_number"
 }
 
 feature_tasks_tangle_execute() {
