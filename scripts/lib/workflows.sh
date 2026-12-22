@@ -7467,7 +7467,6 @@ ${obs_ctx}"
     # ═══════════════════════════════════════════════════════════════════════════
     local probe_synthesis grasp_consensus="" tangle_validation
     # The validation file known to belong to this workflow, or empty.
-    local own_tangle_validation=""
     local grasp_results_root="$RESULTS_DIR"
     local define_gate_output="" develop_gate_output=""
 
@@ -7585,10 +7584,10 @@ ${obs_ctx}"
             _abort_embrace_phase "tangle" "tangle_develop returned non-zero" "$TANGLE_VALIDATION_FILE"
             return 1
         fi
-        [[ ! -f "$TANGLE_VALIDATION_FILE" ]] || own_tangle_validation="$TANGLE_VALIDATION_FILE"
-        tangle_validation="${own_tangle_validation:-$(_latest_embrace_output "$RESULTS_DIR"/tangle-validation-*.md)}"
-        if [[ -z "$tangle_validation" ]]; then
-            _abort_embrace_phase "tangle" "missing tangle validation artifact (expected tangle-validation-*.md)" "$grasp_consensus"
+        # Never substitute the newest report: it can belong to another run.
+        tangle_validation="$TANGLE_VALIDATION_FILE"
+        if [[ ! -f "$tangle_validation" ]]; then
+            _abort_embrace_phase "tangle" "Develop wrote no validation report for this run" "$grasp_consensus"
             return 1
         fi
 
@@ -7607,13 +7606,11 @@ ${obs_ctx}"
 
         OCTOPUS_COMPLETED_PHASES=3
         _write_embrace_session_state "tangle" "$tangle_status"
-        save_session_checkpoint "tangle" "$tangle_status" "$own_tangle_validation"
+        save_session_checkpoint "tangle" "$tangle_status" "$tangle_validation"
         handle_autonomy_checkpoint "tangle" "$tangle_status"
         sleep 1
     else
         tangle_validation=$(get_phase_output "tangle")
-        own_tangle_validation="$tangle_validation"
-        [[ -z "$tangle_validation" ]] && tangle_validation=$(_latest_embrace_output "$RESULTS_DIR"/tangle-validation-*.md)
         if [[ -z "$tangle_validation" || ! -f "$tangle_validation" ]]; then
             _abort_embrace_phase "tangle" "resume requested but tangle validation artifact is missing" "$grasp_consensus"
             return 1
@@ -7625,7 +7622,7 @@ ${obs_ctx}"
     if embrace_debate_gate_requested "develop-deliver"; then
         export OCTOPUS_WORKFLOW_PHASE="debate-develop-deliver"
         _write_embrace_session_state "debate-develop-deliver" "running"
-        if ! embrace_debate_gate "develop-deliver" "$prompt" "$own_tangle_validation"; then
+        if ! embrace_debate_gate "develop-deliver" "$prompt" "$tangle_validation"; then
             _abort_embrace_phase "debate-develop-deliver" "requested debate gate failed" "$tangle_validation"
             return 1
         fi

@@ -341,6 +341,7 @@ export function terminateProcessTree(pid, options = {}) {
       const killer = spawner('taskkill', args, {stdio: 'ignore', windowsHide: true, shell: false});
       killer.on('error', () => taskkillDone(false));
       killer.on('close', code => taskkillDone(code === 0));
+      killer.unref?.();
     } catch {
       taskkillDone(false);
     }
@@ -587,6 +588,7 @@ export function runProcess(command, args = [], options = {}) {
       }
       // Bounded final cleanup deadline: guarantee runProcess never hangs if
       // taskkill fails or a descendant keeps stdout/stderr pipes open.
+      // Keep this timer referenced: it can be the last thing that settles the result.
       cleanupTimer = setTimeout(() => {
         if (settled) return;
         cleanupIncomplete = true;
@@ -596,7 +598,6 @@ export function runProcess(command, args = [], options = {}) {
         try { child.stderr?.destroy(); } catch {}
         settleResult(observedExitCode, observedSignal);
       }, cleanupDeadlineMs);
-      cleanupTimer.unref?.();
     };
 
     function onAbort() {

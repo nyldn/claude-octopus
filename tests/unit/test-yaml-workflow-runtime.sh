@@ -1193,9 +1193,10 @@ tangle_develop() {
         TANGLE_VALIDATION_FILE="$RESULTS_DIR/tangle-validation-test.md"
         return 7
     fi
-    printf '%s\n' "### Quality Gate: PASSED" > "$RESULTS_DIR/tangle-validation-test.md"
     printf '%s\n' "# unrelated validation" > "$RESULTS_DIR/tangle-validation-other.md"
     touch -t 209912310000 "$RESULTS_DIR/tangle-validation-other.md"
+    [[ "$CASE_NAME" != "no_own_validation" ]] || return 0
+    printf '%s\n' "### Quality Gate: PASSED" > "$RESULTS_DIR/tangle-validation-test.md"
     TANGLE_VALIDATION_FILE="$RESULTS_DIR/tangle-validation-test.md"
 }
 
@@ -1278,6 +1279,17 @@ if [[ "$EMBRACE_STATUS" -ne 0 ]] && \
     test_pass
 else
     test_fail "embrace did not stop cleanly when tangle returned non-zero"
+fi
+
+test_case "a Develop phase without its own report stops before the gate and ink"
+run_embrace_case "no_own_validation" "both" || true
+if [[ "$EMBRACE_STATUS" -ne 0 ]] && \
+   [[ "$PHASE_CALLS" == "probe grasp tangle " ]] && \
+   [[ "$CHECKPOINTS" == *"tangle:failed:"* ]] && \
+   ! ls "$RESULTS_DIR"/embrace-gate-develop-deliver-*.md >/dev/null 2>&1; then
+    test_pass
+else
+    test_fail "embrace continued with another run's validation report"
 fi
 
 test_case "missing delivery artifact fails after ink"

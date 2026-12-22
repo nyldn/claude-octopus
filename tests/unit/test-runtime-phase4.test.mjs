@@ -1760,6 +1760,30 @@ test('runProcess reports whether Windows taskkill ended the tree', async () => {
   }
 });
 
+test('runProcess settles at the deadline when taskkill never reports', {skip: IS_WIN}, async t => {
+  const script = path.join(makeTmpDir(t), 'caller.mjs');
+  // A separate process, because the test runner itself would keep the event loop alive.
+  fs.writeFileSync(script, `
+    import {EventEmitter} from 'node:events';
+    import {runProcess} from ${JSON.stringify(new URL('../../runtime/process-runner.mjs', import.meta.url).href)};
+    const args = ['-e', 'setTimeout(() => {}, 10000)'];
+    const res = await runProcess(process.execPath, args, {
+      platform: 'win32',
+      spawnSpec: {file: process.execPath, args, windowsVerbatimArguments: false},
+      timeoutMs: 100,
+      cleanupDeadlineMs: 200,
+      spawnTaskkill: (_file, killArgs) => {
+        process.kill(Number(killArgs[1]), 'SIGKILL');
+        return new EventEmitter();
+      },
+    });
+    console.log(res.timeoutReason, res.cleanupIncomplete);
+  `);
+  const res = childProcess.spawnSync(process.execPath, [script], {encoding: 'utf8', timeout: 20000});
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(res.stdout.trim(), 'wall true');
+});
+
 test('probeVersionAsync says when a timed-out probe may still be running', async () => {
   const result = await probeVersionAsync(process.execPath, {
     processRunner: async () => ({
