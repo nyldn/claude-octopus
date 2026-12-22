@@ -38,7 +38,7 @@ request-rule	gpt-5.4	272000	2.00	1.50	Whole-request multiplier above 272K input;
 model	gpt-5.4-pro	30.00	180.00	OpenAI Pro
 request-rule	gpt-5.4-pro	272000	2.00	1.50	Whole-request multiplier above 272K input; verified 2026-11-15 against official OpenAI model page
 model	gpt-5.3-codex	1.75	14.00	OpenAI Codex
-model	gpt-5.3-codex-spark	1.75	14.00	OpenAI Codex Spark
+model	gpt-5.3-codex-spark	1.75	14.00	OpenAI Codex Spark; retired from Codex 2026-09-14, kept for past usage
 model	gpt-5.2-codex	1.75	14.00	OpenAI Codex
 model	gpt-5.1-codex-max	1.25	10.00	OpenAI Codex
 model	gpt-5.4-mini	0.75	4.50	OpenAI budget; verified 2026-11-11 against official model page
