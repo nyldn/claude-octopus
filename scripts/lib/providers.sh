@@ -731,11 +731,17 @@ detect_claude_code_version() {
         /*) ;;
         *) SUPPORTS_CLAUDE_5_6=false ;;
     esac
+    # An earlier relative PATH entry can also hide this Claude in another folder.
+    local _claude_path_before=":$PATH:"
+    _claude_path_before="${_claude_path_before%%":${_claude_worker_bin%/*}:"*}:"
+    if [[ "$_claude_path_before" == *:[!/~]* && "${OCTOPUS_CLAUDE_BIN:-claude}" != /* && "${OCTOPUS_CLAUDE_BIN:-}" != \"/* ]]; then
+        SUPPORTS_CLAUDE_5_6=false
+    fi
     # Bedrock keeps the 5.5 defaults because 5.6 is not in every region. Claude Code uses
     # it only when a switch is on, in the environment or in a settings file. AWS variables
     # alone do not turn it on.
     # Claude Code keeps the local settings file at the root of the main checkout.
-    local _claude_settings_file _claude_main_checkout _claude_project
+    local _claude_settings_file _claude_main_checkout _claude_project _claude_dir
     _claude_project="$(cd "${PROJECT_ROOT:-$PWD}" >/dev/null 2>&1 && pwd)" || _claude_project="$PWD"
     _claude_main_checkout="$(git -C "$_claude_project" worktree list --porcelain 2>/dev/null |
         awk 'NR == 1 && sub(/^worktree /, "")')" || _claude_main_checkout=""
@@ -761,13 +767,15 @@ detect_claude_code_version() {
         octo_dispatch_command_to_argv "${OCTOPUS_CLAUDE_BIN:-claude}" && printf '%s\n' "${OCTO_COMMAND_ARGV[@]}")
     if [[ "$SUPPORTS_CLAUDE_5_6" != true || " $_claude_switches " =~ \ (1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn])\  ]] ||
        grep -ciE '"CLAUDE_CODE_USE_(BEDROCK|MANTLE)":"?(1|true|yes|on)[",}]' >/dev/null \
-           <<< "$(cd "$_claude_project" || true # Workers resolve relative paths here.
-           for _claude_settings_file in "${_claude_settings[@]}"; do
-               if [[ -f "$_claude_settings_file" ]]; then
-                   head -c 2097152 "$_claude_settings_file" 2>/dev/null
-               elif [[ "$_claude_settings_file" == *"{"* ]]; then
-                   printf '%s\n' "$_claude_settings_file" # --settings also takes JSON.
-               fi
+           <<< "$(for _claude_dir in "$_claude_project" "$PWD"; do
+               cd "$_claude_dir" || continue # Seats resolve relative paths in either folder.
+               for _claude_settings_file in "${_claude_settings[@]}"; do
+                   if [[ -f "$_claude_settings_file" ]]; then
+                       head -c 2097152 "$_claude_settings_file" 2>/dev/null
+                   elif [[ "$_claude_settings_file" == *"{"* ]]; then
+                       printf '%s\n' "$_claude_settings_file" # --settings also takes JSON.
+                   fi
+               done
            done | tr -d '[:space:]')"; then
         SUPPORTS_CLAUDE_5_6=false
     fi

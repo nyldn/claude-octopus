@@ -206,6 +206,10 @@ EOF
           "$(managed_sonnet "$TEST_TMP_DIR/manager/.volta/bin")" == claude-sonnet-5-5 &&
           "$(PATH="$TEST_TMP_DIR/manager/shims:$PATH" detected_sonnet 2.1.354 "" true)" == claude-sonnet-5-5 &&
           "$(managed_sonnet shims)" == claude-sonnet-5-5 && "$(managed_sonnet direct)" == claude-sonnet-5-5 &&
+          "$(managed_sonnet "./node_modules/.bin:$TEST_TMP_DIR/manager/direct")" == claude-sonnet-5-5 &&
+          "$(managed_sonnet ":$TEST_TMP_DIR/manager/direct")" == claude-sonnet-5-5 &&
+          "$(managed_sonnet "/usr/bin:~/bin:$TEST_TMP_DIR/manager/direct:./later")" == claude-sonnet-5-6 &&
+          "$(OCTOPUS_CLAUDE_BIN="$TEST_TMP_DIR/manager/direct/claude" managed_sonnet "./node_modules/.bin")" == claude-sonnet-5-6 &&
           "$(OCTOPUS_CLAUDE_BIN=./direct/claude managed_sonnet "$TEST_TMP_DIR/manager/direct")" == claude-sonnet-5-5 &&
           "$(OCTOPUS_CLAUDE_BIN="env A=1 claude" managed_sonnet "$TEST_TMP_DIR/manager/shims")" == claude-sonnet-5-5 &&
           "$(OCTOPUS_CLAUDE_BIN="$TEST_TMP_DIR/manager/direct/claude" managed_sonnet "$TEST_TMP_DIR/manager/shims")" == claude-sonnet-5-6 &&
@@ -218,7 +222,9 @@ EOF
     test_case "Bedrock settings in the folder Octopus starts in count with --dir"
     mkdir -p "$TEST_TMP_DIR/bedrock-launcher/.claude" "$TEST_TMP_DIR/other-project"
     cp "$TEST_TMP_DIR/bedrock-settings/settings.json" "$TEST_TMP_DIR/bedrock-launcher/.claude/settings.json"
-    if [[ "$(cd "$TEST_TMP_DIR/bedrock-launcher" && PROJECT_ROOT="$TEST_TMP_DIR/other-project" detected_sonnet 2.1.354)" == claude-sonnet-5-5 ]]; then
+    if [[ "$(cd "$TEST_TMP_DIR/bedrock-launcher" && PROJECT_ROOT="$TEST_TMP_DIR/other-project" detected_sonnet 2.1.354)" == claude-sonnet-5-5 &&
+          "$(cd "$TEST_TMP_DIR" && CLAUDE_CONFIG_DIR=./bedrock-settings PROJECT_ROOT="$TEST_TMP_DIR/other-project" detected_sonnet 2.1.354)" == claude-sonnet-5-5 &&
+          "$(cd "$TEST_TMP_DIR/other-project" && CLAUDE_CONFIG_DIR=./bedrock-settings PROJECT_ROOT="$TEST_TMP_DIR" detected_sonnet 2.1.354)" == claude-sonnet-5-5 ]]; then
         test_pass
     else
         test_fail "the launcher's Bedrock switch was missed"
