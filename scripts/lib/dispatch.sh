@@ -122,7 +122,7 @@ _octopus_apply_nonexact_fable_input_gate() {
             local provider=claude
             [[ "$agent_type" != claude-sdk* ]] || provider=claude-sdk
             fallback_model="$(_octopus_allowed_model_or_fallback "$provider" "$fallback_model")" || return 1
-            if ! octo_model_automatic_target_allowed "$fallback_model" "$provider"; then
+            if ! _octopus_allowlist_fallback_ok "$fallback_model" "$provider"; then
                 log "ERROR" "Prompt is too large for Fable 5, and the $provider allowlist has no model that can replace it"
                 return 1
             fi
@@ -244,6 +244,17 @@ _build_codex_exec_command() {
     else
         echo "$base"
     fi
+}
+
+# A Claude allowlist may hold aliases (sonnet) and platform IDs the catalog lacks.
+# Only models known to need an explicit choice are refused there.
+_octopus_allowlist_fallback_ok() {
+    local model="$1" provider="$2"
+    declare -f octo_model_automatic_target_allowed >/dev/null 2>&1 || return 1
+    octo_model_automatic_target_allowed "$model" "$provider" && return 0
+    case "$provider" in claude|claude-sdk) ;; *) return 1 ;; esac
+    [[ -n "$model" && "$model" != *fable* ]] &&
+        ! is_known_model "$(octo_model_canonical_id "$model")"
 }
 
 _octopus_allowed_model_or_fallback() {
@@ -536,7 +547,7 @@ get_agent_command() {
             fi
             local opus_requested="$opus_model_flag"
             opus_model_flag="$(_octopus_allowed_model_or_fallback "claude" "$opus_model_flag")" || return 1
-            if [[ "$opus_model_flag" != "$opus_requested" ]] && ! octo_model_automatic_target_allowed "$opus_model_flag" claude; then
+            if [[ "$opus_model_flag" != "$opus_requested" ]] && ! _octopus_allowlist_fallback_ok "$opus_model_flag" claude; then
                 log "ERROR" "Restriction fallback '$opus_model_flag' requires an explicit model selection"
                 return 1
             fi
@@ -1746,7 +1757,7 @@ get_agent_model() {
                 log ERROR "Invalid LiteLLM fallback model name"
                 return 1
             fi
-            if ! octo_model_automatic_target_allowed "$fallback" "$provider"; then
+            if ! _octopus_allowlist_fallback_ok "$fallback" "$provider"; then
                 log ERROR "Restriction fallback '$fallback' requires an explicit model selection"
                 return 1
             fi
@@ -1782,7 +1793,7 @@ validate_model_allowed() {
     # v8.49.0: Use capability-aware fallback instead of naive first-in-list
     local fallback=""
     # An allowlist written for 5.5 keeps the same family when the default is 5.6.
-    if [[ "$model" == claude-*-5-6 && ",$allowlist," == *",${model%-6}-5,"* ]]; then
+    if [[ "$provider" == claude && "$model" == claude-*-5-6 && ",$allowlist," == *",${model%-6}-5,"* ]]; then
         fallback="${model%-6}-5"
     elif command -v find_capable_fallback &>/dev/null 2>&1; then
         # Try to find a model with matching capabilities that IS in the allowlist
@@ -1800,8 +1811,7 @@ validate_model_allowed() {
         local -a candidates=()
         IFS=, read -r -a candidates <<< "$allowlist"
         for candidate in "${candidates[@]}"; do
-            if declare -f octo_model_automatic_target_allowed >/dev/null 2>&1 &&
-               octo_model_automatic_target_allowed "$candidate" "$provider"; then
+            if _octopus_allowlist_fallback_ok "$candidate" "$provider"; then
                 fallback="$candidate"
                 break
             fi

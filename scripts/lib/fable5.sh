@@ -39,9 +39,10 @@ if ! declare -f octo_frontier_claim >/dev/null 2>&1; then
     source "${_fable5_lib_dir}/frontier-escalation.sh" 2>/dev/null || true
 fi
 
+# Pins may use the Claude alias or a dotted version; dispatch rewrites dots later.
 fable5_is_model() {
     case "${1:-}" in
-        "$FABLE5_MODEL_ID"|"$FABLE5_LEGACY_MODEL_ID"|claude-fable-5-2) return 0 ;;
+        fable|claude-fable-5|claude-fable-5[.-]*) return 0 ;;
     esac
     return 1
 }

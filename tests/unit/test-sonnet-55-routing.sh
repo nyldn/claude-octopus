@@ -194,6 +194,55 @@ EOF
         test_fail "Claude 5.6 support did not come from the worker that receives the model"
     fi
 
+    test_case "a relative worker path is checked in the project that runs it"
+    mkdir -p "$TEST_TMP_DIR/launcher/bin" "$TEST_TMP_DIR/project/bin"
+    for dir in launcher:2.1.354 project:2.1.353; do
+        printf '#!/usr/bin/env bash\necho "%s (Claude Code)"\n' "${dir#*:}" > "$TEST_TMP_DIR/${dir%%:*}/bin/claude"
+        chmod +x "$TEST_TMP_DIR/${dir%%:*}/bin/claude"
+    done
+    if [[ "$(cd "$TEST_TMP_DIR/launcher" && PROJECT_ROOT="$TEST_TMP_DIR/project" OCTOPUS_CLAUDE_BIN=./bin/claude detected_sonnet 2.1.354 "" false)" == claude-sonnet-5-5 &&
+          "$(cd "$TEST_TMP_DIR/project" && PROJECT_ROOT="$TEST_TMP_DIR/launcher" OCTOPUS_CLAUDE_BIN=./bin/claude detected_sonnet 2.1.353 "" false)" == claude-sonnet-5-6 ]]; then
+        test_pass
+    else
+        test_fail "the launcher directory decided the worker version"
+    fi
+
+    test_case "every Fable spelling meets the premium-seat guards, and a changed guard is not cached"
+    if ( export OCTOPUS_COST_MODE=premium OCTOPUS_CLAUDE_REASONING=max
+         printf '%s\n' '{"version":"3.0","providers":{},"tiers":{"premium":{"claude":"opus"}}}' > "$TEST_TMP_DIR/premium.json"
+         export OCTOPUS_PROVIDERS_CONFIG="$TEST_TMP_DIR/premium.json"
+         for OCTOPUS_OPUS_MODEL in fable claude-fable-5.1 claude-fable-5.2 claude-fable-5-1; do
+             export OCTOPUS_OPUS_MODEL
+             [[ "$(get_agent_command claude 2>/dev/null)" == *fable*"--effort high"* &&
+                "$(get_agent_command claude review security-auditor 2>/dev/null)" == *"--model claude-opus-5 "* &&
+                "$(OCTOPUS_FABLE5_FALLBACK_MODEL=fable get_agent_command claude review security-auditor 2>/dev/null)" == *"--model claude-opus-5 "* &&
+                "$(OCTOPUS_FABLE5_FALLBACK_MODEL=sonnet OCTOPUS_FABLE5_MAX_INPUT_BYTES=10 get_agent_command claude "" "" 11 2>/dev/null)" == *"--model sonnet "* ]] || exit 1
+         done
+         get_agent_model claude review security-auditor >/dev/null 2>&1
+         [[ "$(OCTOPUS_FABLE5_FALLBACK_MODEL=claude-opus-5-5 get_agent_model claude review security-auditor 2>/dev/null)" == claude-opus-5-5 &&
+            "$(OCTOPUS_FABLE5_MODE=off get_agent_model claude review security-auditor 2>/dev/null)" == claude-fable-5-1 ]] ); then
+        test_pass
+    else
+        test_fail "a Fable pin escaped a guard or kept an old route"
+    fi
+
+    test_case "Claude allowlists accept aliases and platform IDs, and still refuse Fable"
+    if [[ "$(OCTOPUS_CLAUDE_ALLOWED_MODELS=sonnet get_agent_command claude-opus develop implementer 2>/dev/null)" == *"--model sonnet "* &&
+          "$(OCTOPUS_CLAUDE_ALLOWED_MODELS=fable,us.anthropic.claude-opus-5-v1:0 validate_model_allowed claude claude-opus-5-6 2>/dev/null)" == us.anthropic.claude-opus-5-v1:0 ]] &&
+       ! OCTOPUS_CLAUDE_ALLOWED_MODELS=fable get_agent_command claude-opus develop implementer >/dev/null 2>&1 &&
+       ! OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-fable-5-1 get_agent_command claude-opus develop implementer >/dev/null 2>&1; then
+        test_pass
+    else
+        test_fail "a usable Claude allowlist was refused, or Fable was admitted"
+    fi
+
+    test_case "the 5.5 family preference stays on the Claude seats"
+    if [[ "$(OCTOPUS_ANTHROPIC_API_ALLOWED_MODELS=claude-sonnet-5-5,claude-opus-5-5 validate_model_allowed anthropic-api claude-opus-5-6 2>/dev/null)" == claude-sonnet-5-5 ]]; then
+        test_pass
+    else
+        test_fail "the Claude seat preference changed another provider"
+    fi
+
     test_case "an allowlist written for Claude 5.5 keeps the same family"
     if [[ "$(OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-sonnet-5-5,claude-opus-5-5 validate_model_allowed claude claude-opus-5-6 2>/dev/null)" == claude-opus-5-5 ]]; then
         test_pass

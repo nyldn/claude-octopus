@@ -699,17 +699,24 @@ detect_claude_code_version() {
     fi
     # A separate worker receives the model, so its version decides which models work.
     # A shim manager links every tool to one file, so the name must match as well.
-    local _claude_host_bin _claude_worker_bin
+    local _claude_host_bin _claude_worker_bin _claude_project
+    _claude_project="$(cd "${PROJECT_ROOT:-$PWD}" >/dev/null 2>&1 && pwd)" || _claude_project="$PWD"
     _claude_host_bin="$(command -v claude 2>/dev/null)" || _claude_host_bin=""
     _claude_worker_bin="$(source "${BASH_SOURCE[0]%/*}/command-argv.sh" &&
+        cd "$_claude_project" &&
         octo_dispatch_command_to_argv "${OCTOPUS_CLAUDE_BIN:-claude}" &&
         command -v "${OCTO_COMMAND_ARGV[0]:-}" 2>/dev/null)" || _claude_worker_bin=""
+    # Workers start in the project, so a relative path means the file there.
+    if [[ "$_claude_worker_bin" == */* && "$_claude_worker_bin" != /* ]]; then
+        _claude_worker_bin="$_claude_project/$_claude_worker_bin"
+    fi
     if [[ "$_cc_effort_cacheable" != true && "$_claude_worker_bin" != "$_claude_host_bin" ]] &&
        ! [[ "${_claude_worker_bin##*/}" == claude && "$_claude_worker_bin" -ef "$_claude_host_bin" ]]; then
         local _claude_worker_version _claude_model_floor
         _claude_worker_version="$(unset MISTRAL_API_KEY
             ! _octo_skip_discovery_probes &&
-                source "${BASH_SOURCE[0]%/*}/provider-versions.sh" && octo_claude_installed_version)" ||
+                source "$(cd "${BASH_SOURCE[0]%/*}" && pwd)/provider-versions.sh" &&
+                cd "$_claude_project" && octo_claude_installed_version)" ||
             _claude_worker_version=unknown
         SUPPORTS_CLAUDE_5_6=false
         if [[ "$_claude_worker_version" =~ ^[0-9] ]]; then
@@ -727,8 +734,7 @@ detect_claude_code_version() {
     # it only when a switch is on, in the environment or in a settings file. AWS variables
     # alone do not turn it on.
     # Claude Code keeps the local settings file at the root of the main checkout.
-    local _claude_settings_file _claude_main_checkout _claude_project
-    _claude_project="$(cd "${PROJECT_ROOT:-$PWD}" >/dev/null 2>&1 && pwd)" || _claude_project="$PWD"
+    local _claude_settings_file _claude_main_checkout
     _claude_main_checkout="$(git -C "$_claude_project" worktree list --porcelain 2>/dev/null |
         awk 'NR == 1 && sub(/^worktree /, "")')" || _claude_main_checkout=""
     local -a _claude_settings=("${_claude_main_checkout:-$_claude_project}/.claude/settings.local.json"
