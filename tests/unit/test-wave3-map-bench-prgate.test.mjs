@@ -683,6 +683,30 @@ test('map.mjs --diff reports staged deletions and changes since a base commit', 
     assert.equal(runMapCli([...args, 'HEAD'], {}, {stderr: () => {}}), 2);
 });
 
+test('map.mjs requires Git to apply ignore rules', {skip: process.platform === 'win32'}, t => {
+    const root = makeTmp(t, 'octo-map-no-git-');
+    writeFile(path.join(root, '.gitignore'), 'generated.mjs\n');
+    writeFile(path.join(root, 'generated.mjs'), 'export function f() {}\n');
+    const previous = process.env.PATH;
+    t.after(() => { process.env.PATH = previous; });
+    process.env.PATH = path.join(root, 'empty');
+    let error = '';
+    assert.notEqual(runMapCli(['--root', root], {}, {stderr: text => { error += text; }}), 0);
+    assert.match(error, /Git is required/);
+});
+
+test('map.mjs --diff omits files that Git now ignores', t => {
+    const repo = makeTmp(t, 'octo-map-untracked-ignored-');
+    fixtureGit(repo, ['init', '-q']);
+    for (const name of ['generated.mjs', 'removed.mjs']) writeFile(path.join(repo, name), 'export function f() {}\n');
+    fixtureGit(repo, ['add', '.']);
+    fixtureGit(repo, ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 'fixture']);
+    fixtureGit(repo, ['rm', '-q', '--cached', 'generated.mjs', 'removed.mjs']);
+    fs.rmSync(path.join(repo, 'removed.mjs'));
+    writeFile(path.join(repo, '.gitignore'), 'generated.mjs\nremoved.mjs\n');
+    assert.deepEqual(generateRepoMap({root: repo, diff: true}).diff_files.filter(file => file.endsWith('.mjs')), ['removed.mjs']);
+});
+
 test('map.mjs labels only files that Git reports as deleted', t => {
     const repo = makeTmp(t, 'octo-map-sparse-diff-');
     const commit = ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qam', 'fixture'];

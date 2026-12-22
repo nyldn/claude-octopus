@@ -82,7 +82,7 @@ const LANG_BY_EXT = new Map([
 
 const USAGE = `Usage: octopus map [options]
 
-Generate a compact, token-budgeted structural repository map.
+Generate a compact, token-budgeted structural repository map. Requires Git.
 
 Options:
   --root <dir>       Repository root directory (default: current working directory)
@@ -316,12 +316,14 @@ export function extractSymbols(content, language) {
  * @param {boolean} includeUntracked
  * @param {number} deadline
  * @param {string} [base]
- * @param {Set<string>} [deleted] receives the paths Git reports as deleted
- * @returns {Set<string>}
+ * @returns {{files: Set<string>, deleted: Set<string>, truncated: boolean}}
  */
-function getGitDiffFiles(root, includeUntracked, deadline, base, deleted = new Set()) {
+function getGitDiffFiles(root, includeUntracked, deadline, base) {
     /** @type {Set<string>} */
     const files = new Set();
+    /** @type {Set<string>} */
+    const deleted = new Set();
+    let truncated = false;
     const commands = [
         ['diff', '--relative', '--name-status', '--no-renames', '-z'],
         ['diff', '--cached', '--relative', '--name-status', '--no-renames', '-z'],
@@ -330,10 +332,15 @@ function getGitDiffFiles(root, includeUntracked, deadline, base, deleted = new S
     if (includeUntracked) commands.push(['ls-files', '--others', '--exclude-standard', '-z']);
     for (const gitArgs of commands) {
         const timeout = deadline - Date.now();
-        if (timeout <= 0) break;
+        if (timeout <= 0) {
+            truncated = true;
+            break;
+        }
         const res = runMapGit(root, [...gitArgs, '--', '.', ...GIT_SKIP_PATHSPECS], timeout, undefined, MAX_GIT_DIFF_BYTES);
         const error = /** @type {NodeJS.ErrnoException | undefined} */ (res.error);
-        if ((res.status !== 0 && error?.code !== 'ENOBUFS' && error?.code !== 'ETIMEDOUT') || !res.stdout) {
+        const partial = error?.code === 'ENOBUFS' || error?.code === 'ETIMEDOUT';
+        truncated ||= partial;
+        if ((res.status !== 0 && !partial) || !res.stdout) {
             if (base && gitArgs.at(-1) === base) throw new Error(`Unable to compare with commit ${base}`);
             continue;
         }
@@ -352,7 +359,7 @@ function getGitDiffFiles(root, includeUntracked, deadline, base, deleted = new S
             status = '';
         }
     }
-    return files;
+    return { files, deleted, truncated };
 }
 
 /** @param {string} root @param {string[]} args @param {number} [timeout] @param {string} [input] @param {number} [maxBuffer] @param {NodeJS.ProcessEnv} [gitEnv] */
@@ -430,7 +437,6 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
     /** @type {NodeJS.ProcessEnv | undefined} */
     let rootEnv;
     let rootTracked = false;
-    let gitMissing = false;
 
     /**
      * List source without its own Git data through an empty repository, so its
@@ -536,7 +542,7 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
             const unavailable = error?.code === 'ENOENT' ||
                 (res.status === 128 && /not a git repository|must be run in a work tree/.test(res.stderr?.toString('utf8') ?? ''));
             if (unavailable && !trackedOnly && !prefix && !gitEnv && !focus.length) {
-                gitMissing = error?.code === 'ENOENT';
+                if (error?.code === 'ENOENT') throw new Error('Git is required, because its ignore rules decide which files are listed');
                 return null;
             }
             if ((prefix || gitEnv) && res.status === 128) {
@@ -672,7 +678,6 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
         embeddedFiles.clear();
     }
     let truncated = listFiles([]);
-    if (gitMissing) return null;
     // Without a repository, the root's own ignore rules still apply.
     const exportedRoot = truncated === null ? root : trackedOnly || rootTracked ? null : findExportedRoot();
     if (exportedRoot) {
@@ -882,12 +887,12 @@ function resolveSafePriorityFile(canonicalRoot, relPath, matchSpelling = false) 
  *   maxMs: number,
  *   priorityPaths?: string[],
  *   focusPaths?: string[],
- *   gitFiles?: Set<string> | null,
+ *   gitFiles: Set<string>,
  * }} limits
  * @returns {{ files: { path: string, language: string, mtimeMs: number, symbols: { line: number, kind: string, name: string }[] }[], scanTruncated: boolean }}
  */
 function scanRepository(canonicalRoot, limits) {
-    const { maxFiles, maxEntries, maxMs, priorityPaths = [], focusPaths = [], gitFiles = null } = limits;
+    const { maxFiles, maxEntries, maxMs, priorityPaths = [], focusPaths = [], gitFiles } = limits;
     /** @type {{ path: string, language: string, mtimeMs: number, symbols: { line: number, kind: string, name: string }[] }[]} */
     const results = [];
     /** @type {Set<string>} */
@@ -899,20 +904,18 @@ function scanRepository(canonicalRoot, limits) {
     // Reserve priority slots for explicit --focus / --diff files first so huge
     // repositories hitting walk bounds never drop requested target files, while
     // still charging eligible candidates against maxEntries and maxMs bounds.
-    const paths = gitFiles
-        ? new Set([
-            ...focusPaths.filter(rel => gitFiles.has(rel)),
-            ...[...gitFiles].filter(rel => focusPaths.some(focus => rel.startsWith(`${focus}/`))),
-            ...priorityPaths.filter(rel => gitFiles.has(rel)),
-            ...gitFiles,
-        ])
-        : priorityPaths;
+    const paths = new Set([
+        ...focusPaths.filter(rel => gitFiles.has(rel)),
+        ...[...gitFiles].filter(rel => focusPaths.some(focus => rel.startsWith(`${focus}/`))),
+        ...priorityPaths.filter(rel => gitFiles.has(rel)),
+        ...gitFiles,
+    ]);
     for (const rel of paths) {
         if (Date.now() >= deadline) {
             scanTruncated = true;
             break;
         }
-        if (gitFiles && rel.split('/').some(skipPathName)) continue;
+        if (rel.split('/').some(skipPathName)) continue;
         if (results.length >= maxFiles || visitedEntries >= maxEntries) {
             scanTruncated = true;
             break;
@@ -926,67 +929,6 @@ function scanRepository(canonicalRoot, limits) {
         seenPaths.add(inspected.path);
         results.push(inspected);
     }
-    if (gitFiles || scanTruncated) return { files: results, scanTruncated };
-
-    const stack = [canonicalRoot];
-
-    while (stack.length > 0) {
-        if (results.length >= maxFiles || visitedEntries >= maxEntries || Date.now() >= deadline) {
-            scanTruncated = true;
-            break;
-        }
-        const currentDir = /** @type {string} */ (stack.pop());
-        /** @type {fs.Dirent[]} */
-        let entries;
-        try {
-            entries = fs.readdirSync(currentDir, { withFileTypes: true });
-        } catch {
-            continue;
-        }
-        entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-
-        /** @type {string[]} */
-        const subdirs = [];
-        for (const entry of entries) {
-            if (results.length >= maxFiles || visitedEntries >= maxEntries || Date.now() >= deadline) {
-                scanTruncated = true;
-                break;
-            }
-            visitedEntries += 1;
-            if (skipPathName(entry.name)) continue;
-            const fullPath = path.join(currentDir, entry.name);
-            let stat;
-            try {
-                stat = fs.lstatSync(fullPath);
-            } catch {
-                continue;
-            }
-            // Never follow symlinks (prevents escaping canonicalRoot or cycles).
-            if (stat.isSymbolicLink()) continue;
-
-            if (stat.isDirectory()) {
-                subdirs.push(fullPath);
-                continue;
-            }
-            if (!stat.isFile()) continue;
-
-            const candidateRel = toPosix(path.relative(canonicalRoot, fullPath));
-            if (!candidateRel || seenPaths.has(candidateRel)) continue;
-
-            const inspected = inspectCandidateFile(canonicalRoot, fullPath);
-            if (!inspected) continue;
-            seenPaths.add(inspected.path);
-            results.push(inspected);
-        }
-
-        if (scanTruncated) break;
-
-        // Push subdirectories in reverse order so lexicographically earlier dirs pop first.
-        for (let i = subdirs.length - 1; i >= 0; i -= 1) {
-            stack.push(subdirs[i]);
-        }
-    }
-
     return { files: results, scanTruncated };
 }
 
@@ -1052,14 +994,17 @@ export function generateRepoMap(options = {}) {
     /** @type {Set<string>} */
     let diffSet = new Set();
     /** @type {Set<string>} */
-    const deletedFiles = new Set();
+    let deletedFiles = new Set();
     let diffTruncated = false;
     let emptyGit = '';
     let gitInventory;
     try {
         gitInventory = getGitFiles(canonicalRoot, options.trackedOnly ?? false, focusList, () => {
-            if (options.diff) diffSet = getGitDiffFiles(canonicalRoot, !options.trackedOnly, gitDeadline, options.diffBase, deletedFiles);
-            diffTruncated = options.diff === true && Date.now() >= gitDeadline;
+            if (options.diff) {
+                ({ files: diffSet, deleted: deletedFiles, truncated: diffTruncated } =
+                    getGitDiffFiles(canonicalRoot, !options.trackedOnly, gitDeadline, options.diffBase));
+                diffTruncated ||= Date.now() >= gitDeadline;
+            }
             return diffSet;
         }, gitDeadline, () => {
             if (emptyGit) return emptyGit;
@@ -1080,15 +1025,16 @@ export function generateRepoMap(options = {}) {
     } finally {
         if (emptyGit) fs.rmSync(emptyGit, { recursive: true, force: true });
     }
-    const gitFiles = gitInventory?.paths ?? null;
-    const focusPaths = gitInventory?.focusPaths ?? focusList;
-    if (options.diff && gitInventory) {
+    const gitFiles = gitInventory.paths;
+    const focusPaths = gitInventory.focusPaths;
+    if (options.diff) {
         for (const file of gitInventory.childUntracked) diffSet.add(file);
     }
     for (const file of diffSet) {
-        // A tracked-only map keeps deletions, but not files that Git stopped tracking.
+        // Keep deletions, but not files on disk that Git now ignores or that a tracked-only map leaves out.
         const excluded = file.split('/').some(skipPathName);
-        if (excluded || (options.trackedOnly && gitFiles && !gitFiles.has(file) && fs.existsSync(path.join(canonicalRoot, file)))) diffSet.delete(file);
+        const onDisk = path.join(canonicalRoot, file);
+        if (excluded || (!gitFiles.has(file) && !isMissing(onDisk) && !isDirectory(onDisk))) diffSet.delete(file);
     }
 
     const { files: scanned, scanTruncated: walkTruncated } = scanRepository(canonicalRoot, {
@@ -1099,7 +1045,7 @@ export function generateRepoMap(options = {}) {
         focusPaths,
         gitFiles,
     });
-    const scanTruncated = walkTruncated || diffTruncated || (gitInventory?.truncated ?? false);
+    const scanTruncated = walkTruncated || diffTruncated || gitInventory.truncated;
 
     // Collect priority directories from focus + diff for proximity scoring.
     /** @type {Set<string>} */
@@ -1276,7 +1222,7 @@ export function generateRepoMap(options = {}) {
         scan_truncated: scanTruncated,
         focus: focusList,
         // Nested repositories can add many files, so list only those in the map.
-        diff_files: [...diffSet].filter(file => !gitInventory?.childUntracked.has(file) || includedPaths.has(file)).sort(),
+        diff_files: [...diffSet].filter(file => !gitInventory.childUntracked.has(file) || includedPaths.has(file)).sort(),
         entries: includedEntries,
         text,
     };
