@@ -2,6 +2,35 @@
 
 ## [Unreleased]
 
+### Added
+
+- Claude Opus 5.6 and Sonnet 5.6 in the model picker, with pricing. They need Claude Code 2.1.354 or later, and Enterprise admins must enable them first. The built-in defaults stay on Opus 5.5 and Sonnet 5.5.
+  ([#1770](https://github.com/nyldn/claude-octopus/pull/1770))
+
+### Changed
+
+- GPT-5.3-Codex-Spark is no longer in the model picker because Codex has retired it. Saved Codex settings that select it now use GPT-5.6 Luna and show a warning. If you set `OCTOPUS_CODEX_ALLOWED_MODELS`, add `gpt-5.6-luna` to it.
+  ([#1772](https://github.com/nyldn/claude-octopus/pull/1772))
+- Cost estimates use each model's published cached-input rate instead of one rate per provider.
+  ([#1770](https://github.com/nyldn/claude-octopus/pull/1770))
+- `octopus map` requires Git, follows Git ignore rules, and leaves out files with sensitive names. Set `OCTOPUS_EMBRACE_REPO_MAP=1` to include the map in Embrace review prompts.
+  ([#1755](https://github.com/nyldn/claude-octopus/pull/1755))
+- Embrace gives Deliver only the validation report from the current Develop run, and stops if that run did not write one.
+  ([#1755](https://github.com/nyldn/claude-octopus/pull/1755))
+
+### Fixed
+
+- Windows finds provider commands from the project folder, and says when a timed-out process may still be running.
+  ([#1755](https://github.com/nyldn/claude-octopus/pull/1755))
+- Discover keeps the previous verified result when a new draft fails verification.
+  ([#1761](https://github.com/nyldn/claude-octopus/pull/1761))
+- Parallel keeps the saved plan if it cannot write the wave assignments.
+  ([#1763](https://github.com/nyldn/claude-octopus/pull/1763))
+- Resume starts work only after confirming that the task is in progress and has no blockers.
+  ([#1767](https://github.com/nyldn/claude-octopus/pull/1767))
+- Octopus gives Python two seconds to respond, so a busy computer is less likely to see "a capable Python interpreter outside the project is required".
+  ([#1774](https://github.com/nyldn/claude-octopus/pull/1774))
+
 ## [12.1.1] - 2026-12-21
 
 ### Fixed

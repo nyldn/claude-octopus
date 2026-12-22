@@ -10,6 +10,7 @@ This page archives the detailed release highlights moved out of the top of `READ
 
 | Version | Highlights |
 |---------|------------|
+| **v12.1.2** | Claude Opus 5.6 and Sonnet 5.6 are available in the model picker, saved GPT-5.3-Codex-Spark settings move to GPT-5.6 Luna, and Windows process handling, Discover, Parallel and task resume are more reliable. |
 | **v12.1.1** | Context Detection honors the runtime work mode, research quote and number checks ignore stale snapshots, and Parallel stops when it cannot prepare dependency instructions. |
 | **v12.1.0** | Loop self-regulation, workflow cost projections, standardized research reports, review divide/chain modes, flexible `/octo:refine` budgets, cloud setup, and plugin extension points. |
 | **v11.36.2** | Security hardening across scheduler confinement, cross-provider credential isolation, prompt fencing, and hot-path guard/boot/cache/cost optimization. |
