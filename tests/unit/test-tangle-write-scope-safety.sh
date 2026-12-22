@@ -576,6 +576,7 @@ if (
     /bin/date >/dev/null || exit 1
     mktemp "$TEST_TMP_DIR/after-validation.XXXXXX" >/dev/null || exit 1
     report="$RESULTS_DIR/tangle-validation-oversized.md"
+    [[ "$TANGLE_VALIDATION_FILE" == "$report" ]] || exit 1
     grep -Fxq '**Status:** FAILED' "$report" &&
         grep -Fxq '**Reason:** deterministic write-scope pre-gate' "$report" &&
         grep -Fxq '#### FAILED: Out-of-Scope Worktree Changes' "$report" &&
