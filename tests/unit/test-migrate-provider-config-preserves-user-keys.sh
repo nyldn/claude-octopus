@@ -284,9 +284,9 @@ JSON
 
     # Regression for a review finding on this fix (#807): the first pass used
     # gpt-5.4*/gpt-5.3-codex* wildcards, which also matched gpt-5.4-mini (budget
-    # tier) and gpt-5.3-codex-spark (spark tier). The fix narrowed the case arm to
-    # exact names. gpt-5.4-mini is still current and must NOT migrate. Codex has
-    # since retired Spark, which has its own migration below.
+    # tier) and gpt-5.3-codex-spark (spark tier) — still-current, differently
+    # tiered models a user may have deliberately pinned, not stale defaults. The
+    # fix narrowed the case arm to exact names; these must NOT migrate.
     assert_current_tier_variant_is_untouched() {
         local current_model="$1"
         local fixture_home="$TEST_TMP_DIR/home-untouched-$current_model"
@@ -311,47 +311,9 @@ JSON
         [[ "$val" == "$current_model" ]] && test_pass || test_fail "expected $current_model (unchanged), got: $val"
     }
 
-    for current_model in gpt-5.4-mini; do
+    for current_model in gpt-5.4-mini gpt-5.3-codex-spark; do
         assert_current_tier_variant_is_untouched "$current_model"
     done
-
-    test_case "retired Codex Spark moves to Luna in every Codex slot, tier and route"
-    spark_home="$TEST_TMP_DIR/home-spark"
-    spark_file="$spark_home/.claude-octopus/config/providers.json"
-    mkdir -p "$(dirname "$spark_file")"
-    cat >"$spark_file" <<'JSON'
-{
-  "version": "3.0",
-  "providers": {
-    "codex": {"default": "gpt-5.3-codex-spark", "spark": "gpt-5.3-codex-spark", "mini": "gpt-5.4-mini"},
-    "opencode": {"default": "gpt-5.3-codex-spark"}
-  },
-  "routing": {
-    "phases": {"ink": "codex:gpt-5.3-codex-spark", "probe": "codex:spark"},
-    "roles": {"reviewer": {"provider": "codex", "model": "gpt-5.3-codex-spark"}}
-  },
-  "tiers": {"budget": {"codex": "gpt-5.3-codex-spark"}, "standard": {"codex": "codex:gpt-5.3-codex-spark"},
-            "premium": {"codex": {"model": "gpt-5.3-codex-spark", "reasoning": "low"}}},
-  "overrides": {"codex": "gpt-5.3-codex-spark"}, "note": "kept"
-}
-JSON
-    (
-        log() { :; }
-        HOME="$spark_home"
-        source "$PROJECT_ROOT/scripts/lib/provider-routing.sh" >/dev/null 2>&1
-        migrate_provider_config
-    )
-    if jq -e '.providers.codex.default == "gpt-5.6-luna" and .providers.codex.spark == "gpt-5.6-luna"
-        and .providers.codex.mini == "gpt-5.4-mini" and .providers.opencode.default == "gpt-5.3-codex-spark"
-        and .routing.phases == {"ink": "codex:gpt-5.6-luna", "probe": "codex:spark"}
-        and .routing.roles.reviewer == {"provider": "codex", "model": "gpt-5.6-luna"}
-        and .tiers.budget.codex == "gpt-5.6-luna" and .tiers.standard.codex == "codex:gpt-5.6-luna"
-        and .tiers.premium.codex == {"model": "gpt-5.6-luna", "reasoning": "low"}
-        and .overrides.codex == "gpt-5.6-luna" and .note == "kept"' "$spark_file" >/dev/null; then
-        test_pass
-    else
-        test_fail "saved Spark settings were not migrated: $(jq -c . "$spark_file")"
-    fi
 
     test_case "legacy gemini provider config migrates one-way to agy"
     legacy_val="$(jq -r '.providers.gemini // "missing"' "$CONFIG_FILE")"

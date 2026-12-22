@@ -550,6 +550,15 @@ resolve_octopus_model() {
         # Load config once for this resolution tree
         local config_data
         config_data=$(<"$config_file")
+        # Codex retired Spark on 2026-09-14. Read saved Spark names as the model behind
+        # codex:spark, so a budget setting does not fall through to a costlier default.
+        # The user's file does not change.
+        if [[ "$canonical_provider" == codex && "$config_data" == *'gpt-5.3-codex-spark"'* ]]; then
+            config_data="${config_data//gpt-5.3-codex-spark\"/gpt-5.6-luna\"}"
+            if declare -F log >/dev/null 2>&1; then
+                log WARN "Codex retired gpt-5.3-codex-spark. Saved settings that name it use gpt-5.6-luna."
+            fi
+        fi
 
         # Priority 1b: Session-only config overrides
         resolved_model=$(echo "$config_data" | jq -r --arg p "$canonical_provider" '.overrides[$p] // empty' 2>/dev/null)

@@ -1026,30 +1026,6 @@ EOF
         log "INFO" "Migrating retired Gemini provider settings to Antigravity"
     fi
 
-    # Codex retired Spark on 2026-09-14. Its slots, tiers and routes move to the model
-    # behind codex:spark, so a budget setting does not fall back to a costlier default.
-    local spark_migrated
-    spark_migrated=$(echo "$content" | jq '
-        def live: if . == "gpt-5.3-codex-spark" then "gpt-5.6-luna" else . end;
-        def live_codex: if type == "object" then map_values(live) else live end;
-        def live_route:
-            if . == "codex:gpt-5.3-codex-spark" then "codex:gpt-5.6-luna"
-            elif type == "object" and .provider? == "codex" then live_codex
-            else . end;
-        if (.providers.codex? | type) == "object" then .providers.codex |= live_codex else . end |
-        if .overrides.codex? != null then .overrides.codex |= live_codex else . end |
-        if (.tiers? | type) == "object" then .tiers |= map_values(
-            if type == "object" and .codex? != null then .codex |= (live_route | live_codex) else . end
-        ) else . end |
-        if (.routing.phases? | type) == "object" then .routing.phases |= map_values(live_route) else . end |
-        if (.routing.roles? | type) == "object" then .routing.roles |= map_values(live_route) else . end
-    ' 2>/dev/null) || spark_migrated=""
-    if [[ -n "$spark_migrated" && "$spark_migrated" != "$(echo "$content" | jq . 2>/dev/null)" ]]; then
-        log "WARN" "Migrating retired Codex model in config: 'gpt-5.3-codex-spark' → 'gpt-5.6-luna'"
-        content="$spark_migrated"
-        changed=true
-    fi
-
     # Map of paths to check for stale models
     local -a stale_paths=(
         '.providers.codex.default'
@@ -1083,7 +1059,7 @@ EOF
                 replacement="gpt-6.2-sol" ;;
             gpt-5.5|gpt-5.5-pro|gpt-5.4|gpt-5.4-pro|gpt-5.3-codex|gpt-5.2-codex|gpt-5.1-codex-max)
                 replacement="gpt-6.2-sol" ;;  # gpt-5.x line predates GPT-5.6 (#798). Exact names, not wildcards —
-                                               # gpt-5.4-mini is a distinct current tier, not stale
+                                               # gpt-5.4-mini is a distinct current tier; the resolver reads Spark as Luna
             gpt-5.6|gpt-5.6-sol)
                 replacement="gpt-6.2-sol" ;;   # Codex retires GPT-5.6 Sol and Terra on 2026-12-23
             gpt-5.6-terra)
