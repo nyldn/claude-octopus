@@ -1323,6 +1323,7 @@ edit_config '.tiers.budget.codex.reasoning = "auto"'
 expect "explicit automatic effort does not inherit provider high" "$(octopus_resolve_reasoning_level codex)" ''
 configure
 expect "an allowlist fallback does not inherit tier effort" "$(OCTOPUS_CODEX_ALLOWED_MODELS=gpt-6.2-sol octopus_resolve_reasoning_level codex)" high
+expect "an allowlist fallback skips a retired first entry" "$(OCTOPUS_CODEX_ALLOWED_MODELS=gpt-5.3-codex-spark,gpt-6.1-terra validate_model_allowed codex gpt-6.2-sol 2>/dev/null)" gpt-6.1-terra
 expect "a dispatched allowlist fallback does not inherit tier effort" "$(OCTOPUS_CODEX_ALLOWED_MODELS=gpt-6.2-sol octopus_resolve_reasoning_level codex '' '' codex gpt-6.2-sol)" high
 command_line="$(OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-sonnet-5 get_agent_command claude develop implementer)"
 expect "Claude fallback uses provider effort instead of discarded tier effort" "$([[ "$command_line" == *'--model claude-sonnet-5'* && "$command_line" == *'--effort high'* ]] && echo yes || echo no)" yes

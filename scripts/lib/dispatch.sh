@@ -1771,9 +1771,18 @@ validate_model_allowed() {
             log WARN "Capability-aware fallback: $fallback (matches blocked model's capabilities)"
         fi
     fi
-    # Final fallback: first allowed model if capability match not found
+    # Final fallback: first allowed model that automatic selection accepts, else the first entry
     if [[ -z "$fallback" ]]; then
-        fallback=$(echo "$allowlist" | cut -d',' -f1)
+        local allowed_model
+        local -a allowed_models=()
+        IFS=',' read -r -a allowed_models <<< "$allowlist"
+        fallback="${allowed_models[0]:-}"
+        for allowed_model in "${allowed_models[@]}"; do
+            if octo_model_automatic_target_allowed "$allowed_model" "$provider"; then
+                fallback="$allowed_model"
+                break
+            fi
+        done
         log WARN "Falling back to first allowed: $fallback"
     fi
     echo "$fallback"
