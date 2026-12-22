@@ -1580,25 +1580,32 @@ test('Windows command lookup uses the child directory and saved working director
   assert.equal(spec.args.at(-1), '""C:\\saved\\tool.cmd" sample"');
 });
 
-test('version probe runs the executable found with the saved drive directory', async t => {
+test('version probe environment keeps only valid saved drive directories on Windows', () => {
+  const env = {Path: 'C:bin', '=c:': 'C:\\saved', '=D:': 'E:\\other', '=E:': 'sample-value', '=ExitCode': '1'};
+  assert.deepEqual(buildMinimalProbeEnv(env, 'win32'), {Path: 'C:bin', '=C:': 'C:\\saved'});
+  assert.deepEqual(buildMinimalProbeEnv({PATH: '/bin', '=C:': 'C:\\saved'}, 'linux'), {PATH: '/bin'});
+});
+
+test('version probes find the same executable as full lookup with a saved drive directory', async t => {
   const executable = 'C:\\saved\\bin\\tool.exe';
-  t.mock.method(fs, 'statSync', file => ({isFile: () => String(file) === executable}));
+  t.mock.method(fs, 'statSync', file => ({isFile: () => [executable, 'C:\\bin\\missing.exe'].includes(String(file))}));
   t.mock.method(fs, 'accessSync', () => {});
-  const calls = [];
-  const options = {
-    platform: 'win32',
-    cwd: 'D:\\other',
-    env: {Path: 'C:bin', PATHEXT: '.EXE', '=C:': 'C:\\saved'},
-    processRunner: async (command, _args, runOptions) => {
-      calls.push({command, env: runOptions.env});
-      return {exitCode: 0, signal: null, timedOut: false, stdout: 'tool 1.2.3', stderr: ''};
-    },
+  const found = [];
+  const options = {platform: 'win32', cwd: 'D:\\other', env: {Path: 'C:bin', PATHEXT: '.EXE', '=C:': 'C:\\saved'}};
+  const processRunner = async (command, _args, runOptions) => {
+    found.push(resolveExecutable(command, {...options, env: runOptions.env}));
+    return {exitCode: 0, signal: null, timedOut: false, stdout: 'tool 1.2.3', stderr: ''};
   };
-  assert.equal((await probeVersionAsync('tool', options)).ok, true);
-  await probeVersionAsync('missing', options);
-  await probeVersionAsync('tool', {...options, platform: 'linux'});
-  assert.deepEqual(calls.map(call => call.command), [executable, 'missing', 'tool']);
-  assert.ok(calls.every(call => !('=C:' in call.env)));
+  await probeVersionAsync('tool', {...options, processRunner});
+  await probeVersionAsync('missing', {...options, processRunner});
+  assert.deepEqual(found, [executable, '']);
+});
+
+test('version probes start a real executable when a drive directory is saved', async () => {
+  const cwd = process.cwd();
+  const options = {env: {...process.env, [`=${cwd.slice(0, 2)}`]: cwd}, timeoutMs: 15000};
+  assert.equal(probeVersion(process.execPath, options).version, process.versions.node);
+  assert.equal((await probeVersionAsync(process.execPath, options)).version, process.versions.node);
 });
 
 test('runProcess checks pre-aborted AbortSignal before spawning and preserves post-start abort (Thread #17)', async t => {

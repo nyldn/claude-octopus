@@ -381,11 +381,12 @@ function getGitFiles(root, trackedOnly, focusList) {
             if (!trackedOnly) args.push('-t', '--stage', '--abbrev=4', '--others', '--exclude-standard');
             if (localFocus.length) {
                 // A pathspec inside a gitlink does not select the link itself.
-                // Untracked repositories also need the trailing slash.
+                // Untracked repositories need the trailing slash, even when
+                // the repository directory is the focus.
                 const pathspecs = new Set(localFocus);
                 if (!trackedOnly) {
                     for (const file of localFocus) {
-                        for (let parent = path.posix.dirname(file); parent !== '.'; parent = path.posix.dirname(parent)) {
+                        for (let parent = file; parent !== '.'; parent = path.posix.dirname(parent)) {
                             const candidate = resolveSafePriorityFile(directory, parent);
                             if (candidate && fs.existsSync(path.join(candidate, '.git'))) pathspecs.add(`${parent}/`);
                         }
@@ -399,6 +400,11 @@ function getGitFiles(root, trackedOnly, focusList) {
             const unavailable = error?.code === 'ENOENT' ||
                 (res.status === 128 && res.stderr?.toString('utf8').includes('not a git repository'));
             if (unavailable && !trackedOnly && !prefix && !focus.length) return null;
+            if (unavailable && prefix) {
+                // A moved or incomplete submodule can leave a stale .git pointer.
+                truncated = true;
+                continue;
+            }
             const outputTruncated = error?.code === 'ENOBUFS' && res.stdout.length >= MAX_GIT_OUTPUT_BYTES;
             if (error?.code === 'ETIMEDOUT' && prefix) return true;
             if (res.status !== 0 && !outputTruncated) {
@@ -428,9 +434,11 @@ function getGitFiles(root, trackedOnly, focusList) {
                 const child = resolveSafePriorityFile(root, childPath);
                 if (!child || !fs.existsSync(path.join(child, '.git'))) continue;
                 const childPrefix = `${childPath}/`;
-                const childFocus = focus.filter(name => name.startsWith(childPrefix))
+                // Focus on this repository or a parent directory selects all of it.
+                const wholeChild = focus.some(name => childPrefix.startsWith(`${name}/`));
+                const childFocus = wholeChild ? [] : focus.filter(name => name.startsWith(childPrefix))
                     .map(name => name.slice(childPrefix.length));
-                if (focus.length && !childFocus.length) continue;
+                if (focus.length && !wholeChild && !childFocus.length) continue;
                 pending.push({directory: child, prefix: childPrefix, focus: childFocus});
             }
             remainingBytes -= res.stdout.length;
@@ -749,10 +757,9 @@ export function generateRepoMap(options = {}) {
     if (options.diff && gitInventory) {
         for (const file of gitInventory.childUntracked) diffSet.add(file);
     }
-    if (options.trackedOnly && gitFiles) {
-        for (const file of diffSet) {
-            if (!gitFiles.has(file)) diffSet.delete(file);
-        }
+    for (const file of diffSet) {
+        const excluded = file.split('/').some(skipPathName);
+        if (excluded || (options.trackedOnly && gitFiles && !gitFiles.has(file))) diffSet.delete(file);
     }
 
     const { files: scanned, scanTruncated: walkTruncated } = scanRepository(canonicalRoot, {

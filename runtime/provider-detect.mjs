@@ -77,6 +77,15 @@ export function buildMinimalProbeEnv(env = process.env, platform = process.platf
     if (!win && key !== upper && !['SystemRoot', 'ComSpec'].includes(key)) continue;
     minimal[key] = value;
   }
+  if (win) {
+    // Drive-relative PATH entries need these. Windows omits them from process.env
+    // enumeration, so read each one by name.
+    for (const letter of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') {
+      const key = `=${letter}:`;
+      const saved = readEnvCaseInsensitive(env, key);
+      if (saved && /^[a-z]:[\\/]/i.test(saved) && saved[0].toUpperCase() === letter) minimal[key] = saved;
+    }
+  }
   return minimal;
 }
 
@@ -494,12 +503,8 @@ export async function probeVersionAsync(executable, options = {}) {
   if ('errorResult' in validated) return validated.errorResult;
 
   const probeEnv = buildMinimalProbeEnv(env, platform);
-  // The minimal environment drops the saved per-drive directories (`=C:`).
-  const command = isWindows(platform)
-    ? resolveExecutable(executable, {env, platform, cwd: options.cwd}) || executable
-    : executable;
   try {
-    const res = await runner(command, args, {
+    const res = await runner(executable, args, {
       cwd: options.cwd,
       env: probeEnv,
       isolateEnv: false,

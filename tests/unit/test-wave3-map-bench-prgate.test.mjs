@@ -240,6 +240,7 @@ test('map.mjs scans non-ignored nested repositories only in ordinary maps', t =>
         writeFile(path.join(child, '.gitignore'), 'ignored.mjs\n');
         writeFile(path.join(child, 'app.mjs'), 'export function childApp() {}\n');
         writeFile(path.join(child, 'new.mjs'), 'export function newSource() {}\n');
+        writeFile(path.join(child, 'credentials-fixture.md'), '# Excluded name\n');
         writeFile(path.join(child, 'ignored.mjs'), 'export function ignored() {}\n');
         fixtureGit(child, ['add', 'app.mjs']);
     }
@@ -247,6 +248,8 @@ test('map.mjs scans non-ignored nested repositories only in ordinary maps', t =>
     const map = generateRepoMap({root: repo, diff: true});
     assert.deepEqual(map.entries.map(entry => entry.path).sort(), ['a.mjs', 'nested/app.mjs', 'nested/new.mjs']);
     assert.ok(map.entries.find(entry => entry.path === 'nested/new.mjs')?.reasons.includes('diff'));
+    assert.ok(map.diff_files.includes('nested/new.mjs'));
+    assert.ok(!map.diff_files.some(file => file.includes('credentials')));
     const focused = generateRepoMap({root: repo, focus: 'nested/new.mjs', maxFiles: 1});
     assert.equal(focused.entries[0]?.path, 'nested/new.mjs');
     const trackedOnly = generateRepoMap({root: repo, trackedOnly: true});
@@ -381,6 +384,27 @@ test('map.mjs bounds a large Git inventory and reserves focus outside the retain
     const nested = generateRepoMap({root: repo, maxFiles: 1, focus: 'z-nested/app.mjs'});
     assert.equal(nested.scan_truncated, true);
     assert.deepEqual(nested.entries.map(entry => entry.path), ['z-nested/app.mjs']);
+    const directory = generateRepoMap({root: repo, focus: 'z-nested'});
+    assert.equal(directory.entries[0]?.path, 'z-nested/app.mjs');
+
+    const deep = path.join(repo, 'z-parent', 'nested');
+    fs.mkdirSync(deep, {recursive: true});
+    fixtureGit(deep, ['init', '-q']);
+    writeFile(path.join(deep, 'deep.mjs'), 'export function deepApp() {}\n');
+    const parent = generateRepoMap({root: repo, focus: 'z-parent'});
+    assert.equal(parent.entries[0]?.path, 'z-parent/nested/deep.mjs');
+});
+
+test('map.mjs skips a submodule whose .git pointer is stale', t => {
+    const repo = makeTmp(t, 'octo-map-stale-gitlink-');
+    fixtureGit(repo, ['init', '-q']);
+    writeFile(path.join(repo, 'anchor.mjs'), 'export function anchor() {}\n');
+    fixtureGit(repo, ['add', '.']);
+    fixtureGit(repo, ['update-index', '--add', '--cacheinfo', `160000,${'1'.repeat(40)},component`]);
+    writeFile(path.join(repo, 'component', '.git'), 'gitdir: ../missing/modules/component\n');
+    const map = generateRepoMap({root: repo});
+    assert.deepEqual(map.entries.map(entry => entry.path), ['anchor.mjs']);
+    assert.equal(map.scan_truncated, true);
 });
 
 test('map.mjs ignores mixed-case Git routing variables on Windows', {skip: process.platform !== 'win32'}, t => {
