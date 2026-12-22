@@ -221,6 +221,16 @@ EOF
         test_fail "a folder-dependent Claude decided the 5.6 default"
     fi
 
+    test_case "Bedrock settings committed at the repository root count from a subfolder"
+    git init -q "$TEST_TMP_DIR/bedrock-repo"
+    mkdir -p "$TEST_TMP_DIR/bedrock-repo/.claude" "$TEST_TMP_DIR/bedrock-repo/src"
+    cp "$TEST_TMP_DIR/bedrock-settings/settings.json" "$TEST_TMP_DIR/bedrock-repo/.claude/settings.json"
+    if [[ "$(cd "$TEST_TMP_DIR/bedrock-repo/src" && PROJECT_ROOT="$PWD" detected_sonnet 2.1.354)" == claude-sonnet-5-5 ]]; then
+        test_pass
+    else
+        test_fail "the committed Bedrock switch was missed"
+    fi
+
     test_case "Bedrock settings in the folder Octopus starts in count with --dir"
     mkdir -p "$TEST_TMP_DIR/bedrock-launcher/.claude" "$TEST_TMP_DIR/other-project"
     cp "$TEST_TMP_DIR/bedrock-settings/settings.json" "$TEST_TMP_DIR/bedrock-launcher/.claude/settings.json"
@@ -236,7 +246,7 @@ EOF
     if ( export OCTOPUS_COST_MODE=premium OCTOPUS_CLAUDE_REASONING=max
          printf '%s\n' '{"version":"3.0","providers":{},"tiers":{"premium":{"claude":"opus"}}}' > "$TEST_TMP_DIR/premium.json"
          export OCTOPUS_PROVIDERS_CONFIG="$TEST_TMP_DIR/premium.json"
-         for OCTOPUS_OPUS_MODEL in fable claude-fable-5.1 claude-fable-5.2 claude-fable-5-1; do
+         for OCTOPUS_OPUS_MODEL in fable claude-fable-5.1 claude-fable-5.2 us.anthropic.claude-fable-5-2 claude-fable-5-1; do
              export OCTOPUS_OPUS_MODEL
              [[ "$(get_agent_command claude 2>/dev/null)" == *fable*"--effort high"* &&
                 "$(get_agent_command claude review security-auditor 2>/dev/null)" == *"--model claude-opus-5 "* &&

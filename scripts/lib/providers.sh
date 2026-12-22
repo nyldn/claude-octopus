@@ -749,12 +749,15 @@ detect_claude_code_version() {
     # Bedrock keeps the 5.5 defaults because 5.6 is not in every region. Claude Code uses
     # it only when a switch is on, in the environment or in a settings file. AWS variables
     # alone do not turn it on.
-    # Claude Code keeps the local settings file at the root of the main checkout.
-    local _claude_settings_file _claude_main_checkout _claude_project _claude_dir
+    # Claude Code keeps the local settings file at the root of the main checkout. New worktrees
+    # start at the repository root, with the settings committed there.
+    local _claude_settings_file _claude_main_checkout _claude_project _claude_dir _claude_repo_root
     _claude_project="$(cd "${PROJECT_ROOT:-$PWD}" >/dev/null 2>&1 && pwd)" || _claude_project="$PWD"
     _claude_main_checkout="$(git -C "$_claude_project" worktree list --porcelain 2>/dev/null |
         awk 'NR == 1 && sub(/^worktree /, "")')" || _claude_main_checkout=""
+    _claude_repo_root="$(git -C "$_claude_project" rev-parse --show-toplevel 2>/dev/null)" || _claude_repo_root=""
     local -a _claude_settings=("${_claude_main_checkout:-$_claude_project}/.claude/settings.local.json"
+        "${_claude_repo_root:-$_claude_project}/.claude/settings.json"
         "${CLAUDE_CONFIG_DIR:-${HOME}/.claude}/settings.json"
         "$_claude_project/.claude/settings.json" "$_claude_project/.claude/settings.local.json"
         "$PWD/.claude/settings.json" "$PWD/.claude/settings.local.json" # Some seats run here.

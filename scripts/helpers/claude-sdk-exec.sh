@@ -67,7 +67,7 @@ _sdk_run() {
 # Opus 5 by default, or OCTOPUS_FABLE5_FALLBACK_MODEL when set, instead of
 # failing the seat. Opt out with OCTOPUS_FABLE5_NO_RETRY=1 or
 # OCTOPUS_FABLE5_MODE=off. Mirrors the agy-exec silent-empty replay pattern.
-_is_fable() { case "$1" in fable|claude-fable-5|claude-fable-5[.-]*) return 0 ;; esac; return 1; }
+_is_fable() { case "$1" in fable|claude-fable-5|claude-fable-5[.-]*|*.claude-fable-5*) return 0 ;; esac; return 1; }
 fallback_model="${OCTOPUS_FABLE5_FALLBACK_MODEL:-claude-opus-5}"
 if _is_fable "$fallback_model"; then
     ! _is_fable "$model" || echo "claude-sdk-exec: rejecting a Fable model as its own fallback; using claude-opus-5" >&2
