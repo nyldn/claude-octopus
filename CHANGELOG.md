@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [12.1.2] - 2026-12-22
+
 ### Added
 
 - Claude Opus 5.6 and Sonnet 5.6 in the model picker, with pricing. They need Claude Code 2.1.354 or later, and Enterprise admins must enable them first. The built-in defaults stay on Opus 5.5 and Sonnet 5.5.
