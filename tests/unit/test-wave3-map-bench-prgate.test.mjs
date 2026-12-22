@@ -376,6 +376,20 @@ test('map.mjs bounds a large Git inventory and reserves focus outside the retain
         assert.match(focused.text, /scan truncated/);
     }
 
+    // Changed files past the retained prefix are confirmed too.
+    const absent = entries.split('\0').map(entry => entry.split('\t')[1]).filter(Boolean).join('\0') + '\0';
+    fixtureGit(repo, ['update-index', '--skip-worktree', '-z', '--stdin'], absent);
+    fixtureGit(repo, ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 'fixture']);
+    writeFile(path.join(repo, 'z[focus].mjs'), 'export function changed() {}\n');
+    writeFile(path.join(repo, 'zz-new.mjs'), 'export function added() {}\n');
+    for (const [trackedOnly, expected] of [[false, ['z[focus].mjs', 'zz-new.mjs']], [true, ['z[focus].mjs']]]) {
+        const changed = generateRepoMap({root: repo, diff: true, trackedOnly});
+        const marked = changed.entries.filter(entry => entry.reasons.includes('diff')).map(entry => entry.path);
+        for (const file of expected) assert.ok(marked.includes(file), `${file} missing from ${marked}`);
+        assert.equal(marked.includes('zz-new.mjs'), !trackedOnly);
+    }
+    fs.rmSync(path.join(repo, 'zz-new.mjs'));
+
     // Git lists an untracked nested repository only for a pathspec ending in a slash.
     const child = path.join(repo, 'z-nested');
     fs.mkdirSync(child);

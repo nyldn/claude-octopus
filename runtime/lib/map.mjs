@@ -353,8 +353,8 @@ function* decodeGitPaths(output) {
     }
 }
 
-/** @param {string} root @param {boolean} trackedOnly @param {string[]} focusList */
-function getGitFiles(root, trackedOnly, focusList) {
+/** @param {string} root @param {boolean} trackedOnly @param {string[]} focusList @param {Iterable<string>} changedFiles */
+function getGitFiles(root, trackedOnly, focusList, changedFiles) {
     if (trackedOnly) {
         const worktree = runMapGit(root, ['rev-parse', '--is-inside-work-tree']);
         if (worktree.status !== 0 || worktree.stdout.toString('utf8').trim() !== 'true') {
@@ -491,6 +491,25 @@ function getGitFiles(root, trackedOnly, focusList) {
     // directory cannot exhaust the output limit before an exact file is found.
     for (const missing of [missingFiles, missingDirectories]) {
         if (missing.size) listFiles([...missing]);
+    }
+    if (truncated) {
+        // Changed files may also lie beyond the retained prefix. Query them in
+        // batches that fit the Windows command-line limit.
+        /** @type {string[]} */
+        let batch = [];
+        let batchBytes = 0;
+        for (const changed of changedFiles) {
+            if (paths.has(changed)) continue;
+            const size = Buffer.byteLength(changed) + 1;
+            if (batch.length && batchBytes + size > 16000) {
+                listFiles(batch);
+                batch = [];
+                batchBytes = 0;
+            }
+            batch.push(changed.replace(/\/$/, ''));
+            batchBytes += size;
+        }
+        if (batch.length) listFiles(batch);
     }
     for (const [ownerPrefix, {directory, files}] of embeddedFiles) {
         const timeout = Math.max(deadline - Date.now(), 1000);
@@ -785,10 +804,10 @@ export function generateRepoMap(options = {}) {
         ? /** @type {number} */ (options.maxMs)
         : MAX_SCAN_MS;
     const focusList = normalizeFocusList(options.focus);
-    const gitInventory = getGitFiles(canonicalRoot, options.trackedOnly ?? false, focusList);
+    const diffSet = options.diff ? getGitDiffFiles(canonicalRoot, !options.trackedOnly) : new Set();
+    const gitInventory = getGitFiles(canonicalRoot, options.trackedOnly ?? false, focusList, diffSet);
     const gitFiles = gitInventory?.paths ?? null;
     const focusPaths = gitInventory?.focusPaths ?? focusList;
-    const diffSet = options.diff ? getGitDiffFiles(canonicalRoot, !options.trackedOnly) : new Set();
     if (options.diff && gitInventory) {
         for (const file of gitInventory.childUntracked) diffSet.add(file);
     }
