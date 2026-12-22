@@ -251,16 +251,33 @@ ${inProgress.map(t => `⚙️ ${t.subject}`).join('\n')}
 ${pending.map((t, i) => `${i + 1}. [ ] ${t.subject}`).join('\n')}
 
 **Would you like me to:**
-1. Continue with the next task?
+1. Continue work?
 2. Modify the plan?
 3. See more details about current state?
 ```
 
 #### Step 4: Execute Based on Choice
 
-- If "continue with next task" → Refresh task state and start the first unblocked pending task:
+- If "continue work" → Refresh task state. Resume the only in-progress task if
+  it is unblocked, or start the first unblocked pending task if none is in progress:
   ```javascript
-  const currentPending = TaskList().filter(t => t.status === 'pending')
+  const currentTasks = TaskList()
+  const active = currentTasks.filter(t => t.status === 'in_progress')
+  if (active.length > 1) {
+    console.log('Multiple tasks are in progress. Choose which task to resume.')
+    return
+  }
+  if (active.length === 1) {
+    const task = active[0]
+    if (task.blockedBy?.length) {
+      console.log(`Task ${task.id} is blocked by ${task.blockedBy.join(', ')}.`)
+    } else {
+      console.log(`Proceeding with: ${task.subject}`)
+    }
+    return
+  }
+
+  const currentPending = currentTasks.filter(t => t.status === 'pending')
   const nextTask = currentPending.find(t => !t.blockedBy?.length)
   if (nextTask) {
     const started = TaskUpdate({ taskId: nextTask.id, status: 'in_progress' })
@@ -281,7 +298,9 @@ ${pending.map((t, i) => `${i + 1}. [ ] ${t.subject}`).join('\n')}
 
   Begin work only after the task tool confirms that the same task is in progress
   and has no blockers. If the update or confirmation fails, report it and stop.
-  On retry, refresh the task state and blockers before resuming.
+  A retry can resume a task whose start was saved before the confirmation failed.
+  When several tasks are in progress, ask which one to resume. Refresh that
+  exact task and confirm it is still in progress and unblocked before working.
 
   When every pending task is blocked, report the blockers and stop without
   starting work. Do not remove dependencies to make a task eligible.
