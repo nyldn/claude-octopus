@@ -659,6 +659,27 @@ test('map.mjs scans tracked files before untracked generated files', t => {
     assert.deepEqual(large.entries.map(entry => entry.path).sort(), ['app.mjs', 'component/part.mjs']);
 });
 
+test('map.mjs --diff reports staged deletions and changes since a base commit', t => {
+    const repo = makeTmp(t, 'octo-map-diff-base-');
+    const commit = ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 'fixture'];
+    fixtureGit(repo, ['init', '-q']);
+    for (const name of ['committed.mjs', 'deleted.mjs', 'kept.mjs', 'untracked.mjs']) writeFile(path.join(repo, name), 'export function f() {}\n');
+    fixtureGit(repo, ['add', '.']);
+    fixtureGit(repo, commit);
+    const base = fixtureGit(repo, ['rev-parse', 'HEAD']).stdout.trim();
+    writeFile(path.join(repo, 'committed.mjs'), 'export function changed() {}\n');
+    fixtureGit(repo, [...commit, '-a']);
+    fs.rmSync(path.join(repo, 'deleted.mjs'));
+    fixtureGit(repo, ['add', '-u']);
+    fixtureGit(repo, ['rm', '-q', '--cached', 'untracked.mjs']);
+    assert.deepEqual(generateRepoMap({root: repo, trackedOnly: true, diff: true}).diff_files, ['deleted.mjs']);
+    let output = '';
+    const args = ['--root', repo, '--tracked-only', '--json', '--diff-base'];
+    assert.equal(runMapCli([...args, base], {}, {stdout: text => { output += text; }}), 0);
+    assert.deepEqual(JSON.parse(output).diff_files, ['committed.mjs', 'deleted.mjs']);
+    assert.equal(runMapCli([...args, 'HEAD'], {}, {stderr: () => {}}), 2);
+});
+
 test('map.mjs maps loose files beside a bare repository', t => {
     const repo = makeTmp(t, 'octo-map-bare-');
     fixtureGit(repo, ['init', '-q', '--bare', '.bare']);

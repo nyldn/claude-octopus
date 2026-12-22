@@ -88,6 +88,7 @@ Options:
   --root <dir>       Repository root directory (default: current working directory)
   --focus <paths>    Comma-separated or repeatable file/path focus hints
   --diff             Prioritize files changed in git diff / working tree
+  --diff-base <sha>  Like --diff, but also include changes since this commit
   --tracked-only     Include only Git-tracked files (requires a Git worktree)
   --budget <tokens>  Maximum output budget in tokens (${MIN_BUDGET_TOKENS}..${MAX_BUDGET_TOKENS}, default: ${DEFAULT_BUDGET_TOKENS})
   --max-ms <ms>      Maximum file scan duration in milliseconds (default: ${MAX_SCAN_MS});
@@ -314,15 +315,17 @@ export function extractSymbols(content, language) {
  * @param {string} root
  * @param {boolean} includeUntracked
  * @param {number} deadline
+ * @param {string} [base]
  * @returns {Set<string>}
  */
-function getGitDiffFiles(root, includeUntracked, deadline) {
+function getGitDiffFiles(root, includeUntracked, deadline, base) {
     /** @type {Set<string>} */
     const files = new Set();
     const commands = [
         ['diff', '--relative', '--name-only', '-z'],
         ['diff', '--cached', '--relative', '--name-only', '-z'],
     ];
+    if (base) commands.push(['diff', '--relative', '--name-only', '-z', base]);
     if (includeUntracked) commands.push(['ls-files', '--others', '--exclude-standard', '-z']);
     for (const gitArgs of commands) {
         const timeout = deadline - Date.now();
@@ -442,9 +445,6 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
 
     /** @type {Set<string>} */
     const untrackedPaths = new Set();
-    // Tracked files known to be missing from the worktree.
-    /** @type {Set<string>} */
-    const absentPaths = new Set();
     /** @type {Map<string, boolean>} */
     const directories = new Map();
     /** @param {string} file */
@@ -539,7 +539,6 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
                     const file = prefix + entry.slice(trackedOnly ? 2 : entry.indexOf('\t') + 1);
                     if (!isPresent(file)) {
                         if (!prefix) rootTracked = true;
-                        absentPaths.add(file);
                         continue;
                     }
                 }
@@ -653,7 +652,7 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
         embeddedFiles.clear();
         rootEnv = exportedEnv(exportedRoot);
         truncated = rootEnv ? listFiles([]) ?? true : true;
-        if (!rootEnv) return { paths, truncated, focusPaths: focusList, childUntracked, absentPaths };
+        if (!rootEnv) return { paths, truncated, focusPaths: focusList, childUntracked };
     }
     /** @type {Set<string>} */
     const missingFiles = new Set();
@@ -724,7 +723,7 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
     for (const file of untrackedPaths) {
         if (paths.delete(file)) paths.add(file);
     }
-    return { paths, truncated, focusPaths, childUntracked, absentPaths };
+    return { paths, truncated, focusPaths, childUntracked };
 }
 
 /** @param {string} name */
@@ -985,6 +984,7 @@ function normalizeFocusList(rawFocus) {
  *   root?: string,
  *   focus?: string | string[],
  *   diff?: boolean,
+ *   diffBase?: string,
  *   trackedOnly?: boolean,
  *   budget?: number,
  *   maxFiles?: number,
@@ -1025,7 +1025,7 @@ export function generateRepoMap(options = {}) {
     let gitInventory;
     try {
         gitInventory = getGitFiles(canonicalRoot, options.trackedOnly ?? false, focusList, () => {
-            if (options.diff) diffSet = getGitDiffFiles(canonicalRoot, !options.trackedOnly, gitDeadline);
+            if (options.diff) diffSet = getGitDiffFiles(canonicalRoot, !options.trackedOnly, gitDeadline, options.diffBase);
             diffTruncated = options.diff === true && Date.now() >= gitDeadline;
             return diffSet;
         }, gitDeadline, () => {
@@ -1053,8 +1053,9 @@ export function generateRepoMap(options = {}) {
         for (const file of gitInventory.childUntracked) diffSet.add(file);
     }
     for (const file of diffSet) {
+        // A tracked-only map keeps deletions, but not files that Git stopped tracking.
         const excluded = file.split('/').some(skipPathName);
-        if (excluded || (options.trackedOnly && gitFiles && !gitFiles.has(file) && !gitInventory?.absentPaths.has(file))) diffSet.delete(file);
+        if (excluded || (options.trackedOnly && gitFiles && !gitFiles.has(file) && fs.existsSync(path.join(canonicalRoot, file)))) diffSet.delete(file);
     }
 
     const { files: scanned, scanTruncated: walkTruncated } = scanRepository(canonicalRoot, {
@@ -1239,11 +1240,12 @@ export function generateRepoMap(options = {}) {
  * @param {string[]} argv
  */
 export function parseMapArgs(argv) {
-    /** @type {{ root: string | null, focus: string[], diff: boolean, trackedOnly: boolean, budget: number, maxMs: number, json: boolean, help: boolean }} */
+    /** @type {{ root: string | null, focus: string[], diff: boolean, diffBase: string | undefined, trackedOnly: boolean, budget: number, maxMs: number, json: boolean, help: boolean }} */
     const opts = {
         root: null,
         focus: [],
         diff: false,
+        diffBase: undefined,
         trackedOnly: false,
         budget: DEFAULT_BUDGET_TOKENS,
         maxMs: MAX_SCAN_MS,
@@ -1264,7 +1266,7 @@ export function parseMapArgs(argv) {
             opts.trackedOnly = true;
         } else if (arg === '--json') {
             opts.json = true;
-        } else if (name === '--root' || name === '--focus' || name === '--budget' || name === '--max-ms') {
+        } else if (name === '--root' || name === '--focus' || name === '--diff-base' || name === '--budget' || name === '--max-ms') {
             const inline = eq > 0;
             const value = inline ? arg.slice(eq + 1) : argv[i + 1];
             if (value === undefined || value === '' || (!inline && value.startsWith('-'))) {
@@ -1275,6 +1277,12 @@ export function parseMapArgs(argv) {
                 opts.root = value;
             } else if (name === '--focus') {
                 opts.focus.push(value);
+            } else if (name === '--diff-base') {
+                if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value)) {
+                    return { ok: false, error: `--diff-base must be a full commit ID (got: ${value})` };
+                }
+                opts.diff = true;
+                opts.diffBase = value;
             } else if (name === '--budget') {
                 if (!/^[1-9][0-9]*$/.test(value)) {
                     return { ok: false, error: `--budget must be an integer between ${MIN_BUDGET_TOKENS} and ${MAX_BUDGET_TOKENS} (got: ${value})` };
@@ -1329,6 +1337,7 @@ export function runMapCli(argv, env = process.env, io = {}) {
             root: parsed.options.root ?? defaultRoot,
             focus: parsed.options.focus,
             diff: parsed.options.diff,
+            diffBase: parsed.options.diffBase,
             trackedOnly: parsed.options.trackedOnly,
             budget: parsed.options.budget,
             maxMs: parsed.options.maxMs,

@@ -571,19 +571,32 @@ EOF
             git -C "$PROJECT_ROOT" add build.mjs || return 1
         fi
         if [[ "$scenario" == map-run-* ]]; then
-            local run_worktree="$root/run"
+            local run_worktree="$root/run" start
+            local -a fixture_commit=(-c user.name=Test -c user.email=test@example.invalid -c core.hooksPath=/dev/null commit -qm fixture)
             context="$root/tangle-validation-7.md"
             mv "$root/context.md" "$context"
-            git -C "$PROJECT_ROOT" -c user.name=Test -c user.email=test@example.invalid \
-                -c core.hooksPath=/dev/null commit -qm fixture || return 1
+            mkdir -p "$PROJECT_ROOT/pkg" "$PROJECT_ROOT/sibling"
+            printf '%s\n' 'export function packageCode() {}' > "$PROJECT_ROOT/pkg/a.mjs"
+            printf '%s\n' 'export function siblingCode() {}' > "$PROJECT_ROOT/sibling/a.mjs"
+            git -C "$PROJECT_ROOT" add pkg sibling || return 1
+            git -C "$PROJECT_ROOT" "${fixture_commit[@]}" || return 1
+            start=$(git -C "$PROJECT_ROOT" rev-parse HEAD) || return 1
             git -C "$PROJECT_ROOT" worktree add -q --detach "$run_worktree" || return 1
-            printf '%s\n' 'export function changedInRun() {}' > "$run_worktree/build.mjs"
-            [[ "$scenario" != map-run-foreign ]] || {
-                run_worktree="$OCTOPUS_PROJECT_DIR"
-                git -C "$run_worktree" init -q || return 1
-                git -C "$run_worktree" add . || return 1
-            }
-            jq -n --arg worktree "$run_worktree" '{runWorktree:$worktree}' > "$root/.tangle-7-git.json"
+            case "$scenario" in
+                map-run-isolated)
+                    printf '%s\n' 'export function changedInRun() {}' > "$run_worktree/build.mjs"
+                    git -C "$run_worktree" "${fixture_commit[@]}" -a || return 1 ;;
+                map-run-package) PROJECT_ROOT="$PROJECT_ROOT/pkg" ;;
+                map-run-link)
+                    rm -r "$run_worktree/pkg"
+                    ln -s sibling "$run_worktree/pkg"
+                    PROJECT_ROOT="$PROJECT_ROOT/pkg" ;;
+                map-run-foreign)
+                    run_worktree="$OCTOPUS_PROJECT_DIR"
+                    git -C "$run_worktree" init -q || return 1
+                    git -C "$run_worktree" add . || return 1 ;;
+            esac
+            jq -n --arg worktree "$run_worktree" --arg start "$start" '{runWorktree:$worktree,sourceCommit:$start}' > "$root/.tangle-7-git.json"
         fi
     fi
 
@@ -643,17 +656,21 @@ else
     test_fail "unexpected repository map in the Embrace prompts"
 fi
 
-test_case "Embrace maps the Tangle run's own worktree and never another repository"
-if OCTOPUS_REPO_MAP=1 OCTOPUS_EMBRACE_REPO_MAP=1 run_gate map-run-isolated other &&
+test_case "Embrace maps the Tangle run's committed changes within the selected directory"
+export OCTOPUS_REPO_MAP=1 OCTOPUS_EMBRACE_REPO_MAP=1
+if run_gate map-run-isolated other && run_gate map-run-package other &&
+   run_gate map-run-link other && run_gate map-run-foreign other &&
+   grep -Eq '^build\.mjs \[diff\]' "$TEST_TMP_DIR/map-run-isolated/review-prompt" &&
    grep -Fq 'changedInRun' "$TEST_TMP_DIR/map-run-isolated/review-prompt" &&
-   ! grep -Fq 'buildFixture' "$TEST_TMP_DIR/map-run-isolated/review-prompt" &&
-   OCTOPUS_REPO_MAP=1 OCTOPUS_EMBRACE_REPO_MAP=1 run_gate map-run-foreign other &&
-   [[ -s "$TEST_TMP_DIR/map-run-foreign/review-prompt" ]] &&
-   ! grep -Fq '<<<OCTO_REPO_MAP_UNTRUSTED_DATA>>>' "$TEST_TMP_DIR/map-run-foreign/review-prompt"; then
+   grep -Fq 'packageCode' "$TEST_TMP_DIR/map-run-package/review-prompt" &&
+   ! grep -Fq 'siblingCode' "$TEST_TMP_DIR/map-run-package/review-prompt" &&
+   [[ -s "$TEST_TMP_DIR/map-run-link/review-prompt" && -s "$TEST_TMP_DIR/map-run-foreign/review-prompt" ]] &&
+   ! grep -Fq '<<<OCTO_REPO_MAP_UNTRUSTED_DATA>>>' "$TEST_TMP_DIR"/map-run-{link,foreign}/review-prompt; then
     test_pass
 else
-    test_fail "the gate did not map the selected run's worktree"
+    test_fail "the gate did not map the selected part of the run's worktree"
 fi
+unset OCTOPUS_REPO_MAP OCTOPUS_EMBRACE_REPO_MAP
 
 test_case "a codex usage-limit failure is named in the gate artifact and the synthesis prompt"
 run_gate usage-limit usage-limit && rc=0 || rc=$?
