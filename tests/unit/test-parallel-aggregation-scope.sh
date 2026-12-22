@@ -1307,7 +1307,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
             output.mkdir(parents=True)
             results = output / 'run-results.test'
             results.mkdir()
-            wbs = output / 'wbs.json'
+            wbs = results / 'wbs.json'
             wbs.write_text(json.dumps({'work_packages': [{'id': 'WP-1'}, {'id': 'WP-2'}]}))
             for number, code in ((1, '0'), (2, '7')):
                 worker = output / f'WP-{number}'
@@ -1336,7 +1336,9 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                 wbs.unlink()
             for worker in output.glob('WP-*'):
                 if (worker / '.done').is_file() and (worker / 'exit-code').is_file():
-                    (results / worker.name).write_bytes((worker / 'exit-code').read_bytes())
+                    record = results / worker.name
+                    record.mkdir()
+                    (record / 'exit-code').write_text((worker / 'exit-code').read_text() + '\n')
             env = dict(os.environ, PARALLEL_RESULTS_DIR=str(results))
             env.pop('WP_COUNT', None)
             if mode == 'stale':
@@ -1346,11 +1348,12 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                                     env=env, capture_output=True, text=True, timeout=5)
             if mode in ('missing-done', 'missing-all-done', 'all-success'):
                 assert result.returncode == 0, (tree, mode, result.stderr)
-                expected = ('Total: 2 | Succeeded: 2 | Failed: 0' if mode == 'all-success'
-                            else 'Total: 2 | Succeeded: 0 | Failed: 2')
+                expected = {'all-success': 'Total: 2 | Succeeded: 2 | Failed: 0 | Incomplete: 0',
+                            'missing-done': 'Total: 2 | Succeeded: 0 | Failed: 1 | Incomplete: 1',
+                            'missing-all-done': 'Total: 2 | Succeeded: 0 | Failed: 0 | Incomplete: 2'}[mode]
                 assert expected in result.stdout, (tree, mode, result.stdout)
                 if mode != 'all-success':
-                    assert 'WP-1: FAILED (exit code: N/A (not completed))' in result.stdout, result.stdout
+                    assert 'WP-1: INCOMPLETE' in result.stdout, result.stdout
                 assert 'WP-3:' not in result.stdout, result.stdout
             elif mode == 'sparse':
                 assert result.returncode == 0, (tree, mode, result.stderr)
@@ -1361,8 +1364,12 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
             elif mode in ('fresh', 'stale', 'missing-exit'):
                 assert result.returncode == 0, (tree, mode, result.stderr)
                 assert 'WP-1: SUCCESS' in result.stdout, (tree, mode, result.stdout)
-                assert 'WP-2: FAILED' in result.stdout, (tree, mode, result.stdout)
-                assert 'Total: 2 | Succeeded: 1 | Failed: 1' in result.stdout, result.stdout
+                if mode == 'missing-exit':
+                    assert 'WP-2: INCOMPLETE' in result.stdout, result.stdout
+                    assert 'Total: 2 | Succeeded: 1 | Failed: 0 | Incomplete: 1' in result.stdout, result.stdout
+                else:
+                    assert 'WP-2: FAILED' in result.stdout, result.stdout
+                    assert 'Total: 2 | Succeeded: 1 | Failed: 1 | Incomplete: 0' in result.stdout, result.stdout
                 assert 'WP-3:' not in result.stdout, result.stdout
             else:
                 assert result.returncode != 0, (tree, mode, result.stdout)

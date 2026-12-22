@@ -586,8 +586,10 @@ alone does not declare a dependency.
 
 ```bash
 PROJECT_ROOT="$(pwd)"
-WBS_FILE=".octo/parallel/wbs.json"
 # Capture the plan once. Step 5 may have run in a different shell.
+PARALLEL_RESULTS_DIR=$(mktemp -d "$PROJECT_ROOT/.octo/parallel/run-results.XXXXXX") || exit 1
+WBS_FILE="$PARALLEL_RESULTS_DIR/wbs.json"
+cp -- .octo/parallel/wbs.json "$WBS_FILE" || exit 1
 WAVE_PLAN=$(python3 - "$WBS_FILE" <<'WAVEPLAN'
 import json
 import os
@@ -658,8 +660,41 @@ WAVEPLAN
 ) || exit 1
 read -r MAX_WAVE <<< "$WAVE_PLAN"
 TIMEOUT=600  # 10 minutes per wave
-PARALLEL_RESULTS_DIR=$(mktemp -d "$PROJECT_ROOT/.octo/parallel/run-results.XXXXXX") || exit 1
+if [[ -n "${PARALLEL_RETRY_FROM:-}" ]]; then
+  if [[ "$PARALLEL_RETRY_FROM" != "$PROJECT_ROOT/.octo/parallel/"run-results.* ]] ||
+     ! cmp -s "$PARALLEL_RETRY_FROM/wbs.json" "$WBS_FILE"; then
+    echo 'Restore the previous results directory and its unchanged work breakdown before retrying.' >&2
+    exit 1
+  fi
+  while read -r _ previous_id _; do
+    [[ -n "$previous_id" ]] || continue
+    previous_result="$PARALLEL_RETRY_FROM/$previous_id"
+    if IFS= read -r code 2>/dev/null < "$previous_result/exit-code" && [[ "$code" == 0 ]]; then
+      cp -R -- "$previous_result" "$PARALLEL_RESULTS_DIR/$previous_id" || exit 1
+      touch "$PARALLEL_RESULTS_DIR/$previous_id/.reused" || exit 1
+    fi
+  done <<< "$WAVE_PLAN"
+fi
 printf 'PARALLEL_RESULTS_DIR=%q\n' "$PARALLEL_RESULTS_DIR" || exit 1
+
+publish_observed_result() {
+  local package_id="$1" status="$2" staging evidence
+  staging=$(mktemp -d "$PARALLEL_RESULTS_DIR/.$package_id.XXXXXX") || return 1
+  if (
+    printf '%s\n' "$status" > "$staging/exit-code" || exit 1
+    for evidence in output.md agent.log; do
+      if [[ -f ".octo/parallel/$package_id/$evidence" ]]; then
+        cp -- ".octo/parallel/$package_id/$evidence" "$staging/$evidence" || exit 1
+      fi
+    done
+    python3 -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' \
+      "$staging" "$PARALLEL_RESULTS_DIR/$package_id"
+  ); then
+    return 0
+  fi
+  rm -rf -- "$staging"
+  return 1
+}
 
 stop_failed_wave() {
   local pid
@@ -687,12 +722,20 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
   echo "=== WAVE $WAVE ==="
   echo ""
 
-  WAVE_WPS=$(awk -v wave="$WAVE" 'NR > 1 && $(1) == wave { print $(2) }' <<< "$WAVE_PLAN") || exit 1
+  WAVE_WPS=()
+  while read -r planned_wave planned_id _; do
+    if [[ "$planned_wave" == "$WAVE" && -n "$planned_id" && ! -d "$PARALLEL_RESULTS_DIR/$planned_id" ]]; then
+      WAVE_WPS+=("$planned_id")
+    fi
+  done <<< "$WAVE_PLAN"
+  WAVE_TOTAL=${#WAVE_WPS[@]}
+  [[ "$WAVE_TOTAL" -gt 0 ]] || continue
 
   # Validate every dependency before modifying instructions or launching this wave.
-  for WP_ID in $WAVE_WPS; do
+  for WP_ID in "${WAVE_WPS[@]}"; do
     DEPS=$(awk -v id="$WP_ID" '$(2) == id { for (i = 3; i <= NF; i++) print $i }' <<< "$WAVE_PLAN") || exit 1
     for DEP in $DEPS; do
+      [[ ! -f "$PARALLEL_RESULTS_DIR/$DEP/.reused" ]] || continue
       DEP_DIR=".octo/parallel/$DEP"
       if [[ ! -f "$DEP_DIR/.done" || "$(cat "$DEP_DIR/exit-code" 2>/dev/null)" != 0 ]]; then
         echo "Wave $WAVE blocked: dependency $DEP of $WP_ID has not completed successfully. Inspect its retained evidence before retrying." >&2
@@ -702,7 +745,7 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
   done
 
   # Inject outputs from successful dependency WPs into instructions
-  for WP_ID in $WAVE_WPS; do
+  for WP_ID in "${WAVE_WPS[@]}"; do
     WP_NUM="${WP_ID#WP-}"
     WP_DIR=".octo/parallel/$WP_ID"
 
@@ -713,7 +756,7 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
       if [[ ! -f "$WP_DIR/instructions.md" ]] || ! (
         printf '\n## Outputs from Dependencies\n' || exit 1
         for DEP in $DEPS; do
-          DEP_DIR=".octo/parallel/$DEP"
+          DEP_DIR="$PARALLEL_RESULTS_DIR/$DEP"
           if [[ -f "$DEP_DIR/output.md" ]]; then
             printf '\n### From %s:\n' "$DEP" || exit 1
             head -c 4000 "$DEP_DIR/output.md" || exit 1
@@ -734,7 +777,7 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
   # Job control gives each background launcher its own process group, so a
   # failed wave can stop the launcher and its provider together.
   set -m || exit 1
-  for WP_ID in $WAVE_WPS; do
+  for WP_ID in "${WAVE_WPS[@]}"; do
     WP_NUM="${WP_ID#WP-}"
     echo "Launching $WP_ID at $(date '+%H:%M:%S')..."
     # Clear before background launch, so the monitor cannot see a stale result.
@@ -751,8 +794,7 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
     WAVE_COUNT=$((WAVE_COUNT + 1))
 
     # 12-second stagger within wave (skip after last)
-    REMAINING=$(echo "$WAVE_WPS" | wc -w | tr -d ' ')
-    if [[ "$WAVE_COUNT" -lt "$REMAINING" ]]; then
+    if [[ "$WAVE_COUNT" -lt "$WAVE_TOTAL" ]]; then
       echo "  Waiting 12 seconds before next launch..."
       sleep 12
     fi
@@ -762,7 +804,6 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
   # Monitor this wave
   START_TIME=$(date +%s)
   COMPLETED=0
-  WAVE_TOTAL=$(echo "$WAVE_WPS" | wc -w | tr -d ' ')
 
   echo "Monitoring Wave $WAVE ($WAVE_TOTAL WPs, timeout: ${TIMEOUT}s)..."
 
@@ -786,7 +827,7 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
         fi
       fi
       # Only this invocation's monitor can record a reaped launcher result.
-      if ! printf '%s\n' "$result_status" > "$PARALLEL_RESULTS_DIR/$WP_ID"; then
+      if ! publish_observed_result "$WP_ID" "$result_status"; then
         echo "Wave $WAVE failed: cannot record the observed result for $WP_ID." >&2
         stop_failed_wave "${WAVE_PIDS[@]}"
         exit 1
@@ -839,6 +880,10 @@ echo "All waves executed."
 
 Proceed to Step 7 when the wave command returns. Restore the exact
 `PARALLEL_RESULTS_DIR` assignment printed by that invocation in the next shell.
+To retry failed or incomplete packages, first stop or wait for any remaining
+workers. With the same saved work breakdown, set `PARALLEL_RETRY_FROM` to the
+previous invocation's results directory and rerun Step 6. The new results
+include the prior successful packages and the outcomes of the packages retried.
 
 ---
 
@@ -848,7 +893,7 @@ Aggregate the results observed by this invocation. After a failed or timed-out
 wave, report packages whose launchers were never confirmed as incomplete. Their
 worktrees and diagnostic files can still be inspected.
 
-**Read all outputs and exit codes:**
+**Read the captured outputs and exit codes:**
 
 ```bash
 # Read the declared IDs in this shell before reading any worker results.
@@ -862,22 +907,20 @@ package_ids=$(jq -ers '
   | if all(.[]; type == "string" and test("\\AWP-[1-9][0-9]*\\z"))
        and length == (unique | length)
     then .[] else error("expected unique WP-N IDs") end
-' .octo/parallel/wbs.json) || exit 1
+' "$PARALLEL_RESULTS_DIR/wbs.json") || exit 1
 echo "=== WORK PACKAGE RESULTS ==="
 echo ""
 
 FAILED=0
 SUCCEEDED=0
+INCOMPLETE=0
 
 while IFS= read -r package_id; do
-  WP_DIR=".octo/parallel/$package_id"
-
-  EXIT_CODE=$(cat "$PARALLEL_RESULTS_DIR/$package_id" 2>/dev/null) || EXIT_CODE=''
-  if [[ ! "$EXIT_CODE" =~ ^[0-9]+$ ]]; then
-    EXIT_CODE="N/A (not completed)"
-  fi
-
-  if [[ "$EXIT_CODE" == "0" ]]; then
+  WP_DIR="$PARALLEL_RESULTS_DIR/$package_id"
+  if ! IFS= read -r EXIT_CODE 2>/dev/null < "$WP_DIR/exit-code" || [[ ! "$EXIT_CODE" =~ ^[0-9]+$ ]]; then
+    STATUS="INCOMPLETE"
+    INCOMPLETE=$((INCOMPLETE + 1))
+  elif [[ "$EXIT_CODE" == "0" ]]; then
     STATUS="SUCCESS"
     SUCCEEDED=$((SUCCEEDED + 1))
   else
@@ -898,10 +941,11 @@ while IFS= read -r package_id; do
 done <<< "$package_ids"
 
 echo "=== SUMMARY ==="
-echo "Total: $((SUCCEEDED + FAILED)) | Succeeded: $SUCCEEDED | Failed: $FAILED"
+echo "Total: $((SUCCEEDED + FAILED + INCOMPLETE)) | Succeeded: $SUCCEEDED | Failed: $FAILED | Incomplete: $INCOMPLETE"
 ```
 
-**Then read each output.md** using the Read tool and **review quality before declaring success:**
+**Then read the captured `output.md` and `agent.log` files** in the package's
+subdirectory of `PARALLEL_RESULTS_DIR` and **review quality before declaring success:**
 
 1. Read all `output.md` files from completed WPs
 2. Flag any failed WPs (non-zero exit code) with their `agent.log` content
@@ -970,7 +1014,7 @@ Created and managed by this skill:
     exit-code           # Process exit code (created by launch.sh)
     pid                 # Process ID (created by orchestrator)
     .done               # Completion marker (created by launch.sh)
-  run-results.XXXXXX/   # Observed launcher statuses for one wave invocation
+  run-results.XXXXXX/   # Plan, observed statuses, and captured evidence for one wave invocation
   WP-2/
     ...
   WP-N/

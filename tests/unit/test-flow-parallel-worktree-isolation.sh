@@ -952,7 +952,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
     summary = re.search(r'```bash\n(.*?)\n```', text.split('### STEP 7: Aggregate & Present', 1)[1], re.S)[1]
     for scenario in ('success', 'failed', 'missing status', 'invalid status',
                      'timeout', 'missing dependency', 'failed dependency', 'instruction write failure',
-                     'unclearable stale evidence',
+                     'unclearable stale evidence', 'partial result write',
                      'final failed', 'final missing status', 'final invalid status',
                      *worker_exit_cases, *sibling_cases, *successful_plans[1:], *bad_plans):
         with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
@@ -1067,7 +1067,7 @@ exec /bin/cat "$@"
                 status_case = scenario.removeprefix('final ')
                 affected = number == (2 if scenario.startswith('final ') else 1)
                 code = '7' if status_case == 'failed' else 'invalid' if status_case == 'invalid status' else '0'
-                script = 'cd "$(dirname "$0")" || exit 1\nprintf "launched\\n" > launched\n'
+                script = 'cd "$(dirname "$0")" || exit 1\nprintf "launched\\n" >> launched\n'
                 if scenario == 'late success':
                     script += '/bin/sleep 0.05\n'
                 script += 'printf "retained worker evidence\\n" > output.md\n'
@@ -1152,7 +1152,17 @@ exit 70
                        WAVE_SCENARIO=scenario, WAVE_CLOCK=str(project / 'clock'),
                        CLAUDE_PLUGIN_ROOT=plugin_root, CODEX_PLUGIN_ROOT=plugin_root)
             try:
-                result = subprocess.run(['bash', '-c', recipe], cwd=project, env=env,
+                wave_recipe = recipe
+                if scenario == 'partial result write':
+                    wave_recipe = '''printf() {
+  if [[ "$#" == 2 && "$1" == '%s\\n' && "$2" == 0 ]]; then
+    builtin printf '%s' "$2"
+    return 1
+  fi
+  builtin printf "$@"
+}
+''' + recipe
+                result = subprocess.run(['bash', '-c', wave_recipe], cwd=project, env=env,
                                         capture_output=True, text=True, timeout=10)
             finally:
                 if scenario in sibling_cases:
@@ -1176,6 +1186,23 @@ exit 70
             if scenario.startswith('final '):
                 valid = (result.returncode != 0 and (second / 'launched').exists()
                          and 'All waves executed.' not in result.stdout)
+                if scenario == 'final failed':
+                    prior = next(parallel.glob('run-results.*'))
+                    launcher = second / 'launch.sh'
+                    launcher.write_text(launcher.read_text().replace('"7" > exit-code', '"0" > exit-code'))
+                    retry = subprocess.run(['bash', '-c', recipe], cwd=project,
+                                           env=dict(env, PARALLEL_RETRY_FROM=str(prior)),
+                                           capture_output=True, text=True, timeout=10)
+                    new_run = next(path for path in parallel.glob('run-results.*') if path != prior)
+                    report = subprocess.run(['bash', '-c', summary], cwd=project,
+                                            env=dict(env, PARALLEL_RESULTS_DIR=str(new_run)),
+                                            capture_output=True, text=True, timeout=5)
+                    valid = (valid and retry.returncode == report.returncode == 0
+                             and (parallel / 'WP-1/launched').read_text() == 'launched\n'
+                             and (second / 'launched').read_text() == 'launched\nlaunched\n'
+                             and 'Total: 2 | Succeeded: 2 | Failed: 0 | Incomplete: 0' in report.stdout)
+                    if not valid:
+                        failures.append(f'{tree}: selective retry: {retry.stdout}{retry.stderr}{report.stdout}{report.stderr}')
             elif scenario == 'instruction write failure':
                 valid = (result.returncode != 0 and not (second / 'launched').exists()
                          and (second / 'instructions.md').is_dir()
@@ -1197,15 +1224,21 @@ exit 70
                          and 'TIMEOUT' not in result.stderr)
             if scenario == 'timeout':
                 valid = valid and 'TIMEOUT: Wave 1' in result.stderr
-            if scenario in ('success', 'unclearable stale evidence', 'worker fails after marker'):
+            if scenario in ('success', 'plan replaced after admission', 'unclearable stale evidence',
+                            'partial result write', 'worker fails after marker'):
                 run_dirs = list(parallel.glob('run-results.*'))
                 summary_env = dict(env, PARALLEL_RESULTS_DIR=str(run_dirs[0]) if run_dirs else '')
+                if scenario == 'success':
+                    (parallel / 'WP-1/output.md').write_text('overwritten by a later attempt\n')
                 report = subprocess.run(['bash', '-c', summary], cwd=project, env=summary_env,
                                         capture_output=True, text=True, timeout=5)
-                expected = ('WP-1: SUCCESS' if scenario == 'success' else
+                expected = ('WP-1: SUCCESS' if scenario in successful_plans else
                             'WP-1: FAILED (exit code: 19)' if scenario == 'worker fails after marker' else
-                            'WP-1: FAILED (exit code: N/A (not completed))')
+                            'WP-1: INCOMPLETE')
                 valid = valid and report.returncode == 0 and expected in report.stdout
+                if scenario == 'success':
+                    valid = (valid and 'Output: 25 bytes' in report.stdout
+                             and 'Output: 31 bytes' not in report.stdout)
                 if not valid:
                     failures.append(f'{tree}: {scenario} summary: {report.stdout}{report.stderr}')
             if scenario in bad_plans:

@@ -104,7 +104,7 @@ Restore the `PARALLEL_RESULTS_DIR` printed by Step 6 and run **Step 7: Aggregate
 
 ## Error Handling
 
-- **Worker failed (non-zero exit code):** Read `.octo/parallel/WP-N/agent.log`, report the error, and offer to retry only the failed WP.
+- **Worker failed (non-zero exit code):** Read the captured `WP-N/agent.log` in the invocation results directory and report the error. Use the Step 6 retry procedure to keep successful packages and rerun failed or incomplete packages.
 - **Monitoring timeout:** Report completed vs running PIDs and ask whether to wait longer or stop remaining workers.
 - **`claude` CLI unavailable:** Check `command -v claude` and stop immediately.
 
