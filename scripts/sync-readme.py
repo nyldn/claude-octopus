@@ -331,7 +331,7 @@ def sync_main_readme(text: str, facts: dict[str, object]) -> str:
         f"{sonnet} is the standard Claude seat; Claude Code before v2.1.354, "
         "Amazon Bedrock and Codex hosts use earlier Claude defaults; Fable 5.1 remains an opt-in judgment "
         "escalation. Existing model pins and provider configuration still win, except "
-        "for a saved `claude-opus-5` that setup wrote (pin it with `OCTOPUS_OPUS_MODEL`) and the saved Codex model migration that `/octo:model-config` describes; it "
+        "for `providers.claude.opus` saved as `claude-opus-5`, which setup wrote (pin it with `OCTOPUS_OPUS_MODEL`) and the saved Codex model migration that `/octo:model-config` describes; it "
         "also lists the settings and files you must update yourself. "
         "See [the routing strategy](docs/MODEL-ROUTING-STRATEGY.md)."
     )
