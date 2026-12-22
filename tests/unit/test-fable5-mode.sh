@@ -341,6 +341,21 @@ STUB
         test_fail "an allowlisted fallback was skipped: $(cat "$CALL_LOG")"
     fi
 
+    test_case "shim and dispatch agree on which models are Fable"
+    source "$PROJECT_ROOT/scripts/lib/fable5.sh"
+    eval "$(sed -n '/^_is_fable() {/,/^}/p' "$PROJECT_ROOT/scripts/helpers/claude-sdk-exec.sh")"
+    local id disagree=""
+    for id in fable claude-fable-5 claude-fable-5.1 claude-fable-5-2 us.anthropic.claude-fable-5-2 claude-fable-50 \
+        arn:aws:bedrock:us-east-1:000000000000:inference-profile/us.anthropic.claude-fable-5-2 \
+        vendor/x.claude-fable-5 openrouter/anthropic/claude-fable-5-1 claude-opus-5 ""; do
+        [[ "$(_is_fable "$id"; echo $?)" == "$(fable5_is_model "$id"; echo $?)" ]] || disagree+=" $id"
+    done
+    if [[ -z "$disagree" ]]; then
+        test_pass
+    else
+        test_fail "the helper would retry differently from dispatch for:$disagree"
+    fi
+
     test_case "shim does not retry when Fable 5 output is non-empty"
     : >"$CALL_LOG"
     cat >"$STUB_DIR/claude" <<STUB

@@ -152,6 +152,7 @@ EOF
          export OCTOPUS_FABLE5_MAX_INPUT_BYTES=10 &&
          [[ "$(OCTOPUS_COST_MODE=premium OCTOPUS_OPUS_MODEL=claude-fable-5-1 OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-fable-5-1,claude-opus-4.8-fast,claude-sonnet-5-5 get_agent_command claude "" "" 11 2>/dev/null)" == *"--model claude-sonnet-5-5 "* ]] &&
          [[ "$(OCTOPUS_CLAUDE_SDK_MODEL=claude-fable-5-1 OCTOPUS_CLAUDE_SDK_ALLOWED_MODELS=claude-fable-5-1,claude-opus-5 OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-sonnet-5-5 get_agent_command claude-sdk "" "" 11 2>/dev/null)" == *"OCTOPUS_CLAUDE_SDK_MODEL=claude-opus-5 "* ]] &&
+         [[ "$(OCTOPUS_CLAUDE_SDK_MODEL=claude-fable-5-1 OCTOPUS_CLAUDE_SDK_ALLOWED_MODELS=claude-fable-5-1,default,sonnet get_agent_command claude-sdk "" "" 11 2>/dev/null)" == *"OCTOPUS_CLAUDE_SDK_MODEL=claude-opus-5 "* ]] &&
          ! OCTOPUS_COST_MODE=premium OCTOPUS_OPUS_MODEL=claude-fable-5-1 OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-fable-5-1 get_agent_command claude "" "" 11 >/dev/null 2>&1 &&
          [[ "$(OCTOPUS_OPUS_MODEL=claude-fable-5-1 OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-fable-5-1,claude-sonnet-5-5 get_agent_command claude-opus "" "" 11 2>/dev/null)" == *"--model claude-sonnet-5-5 "* ]] &&
          ! OCTOPUS_OPUS_MODEL=claude-fable-5-1 OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-fable-5-1 get_agent_command claude-opus "" "" 11 >/dev/null 2>&1 &&
@@ -215,7 +216,13 @@ EOF
     no_claude_path=""
     IFS=: read -r -a path_dirs <<< "$PATH"
     for dir in "${path_dirs[@]}"; do
-        [[ -x "$dir/claude" ]] || no_claude_path+="${no_claude_path:+:}$dir"
+        if [[ -x "$dir/claude" ]]; then # Keep the folder's other tools.
+            copy="$(mktemp -d "$TEST_TMP_DIR/no-claude.XXXXXX")"
+            ln -s "$dir"/* "$copy/"
+            rm "$copy/claude"
+            dir="$copy"
+        fi
+        no_claude_path+="${no_claude_path:+:}$dir"
     done
     if [[ -x /usr/local/bin/claude ]]; then
         test_skip "Claude is installed in /usr/local/bin"

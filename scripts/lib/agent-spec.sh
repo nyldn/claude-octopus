@@ -179,13 +179,21 @@ octo_provider_model_allowlist_var() {
     esac
 }
 
+octo_model_in_allowlist() {
+    local model="$1" allowlist="$2"
+    [[ -n "$model" ]] || return 1
+    [[ ",$allowlist," != *",$model,"* ]] || return 0
+    # claude-opus-4-8 and claude-opus-4.8 are the same model.
+    [[ "$model" == claude-* && ",${allowlist//./-}," == *",${model//./-},"* ]]
+}
+
 octo_agent_spec_exact_model_allowed() {
     local spec="${1:-}" model allowlist_var allowlist
     model="$(octo_agent_spec_explicit_model "$spec")" || return 1
     allowlist_var="$(octo_provider_model_allowlist_var "$spec" 2>/dev/null || true)"
     [[ -n "$allowlist_var" ]] || return 0
     allowlist="${!allowlist_var:-}"
-    [[ -z "$allowlist" || ",$allowlist," == *",$model,"* ]]
+    [[ -z "$allowlist" ]] || octo_model_in_allowlist "$model" "$allowlist"
 }
 
 octo_agent_spec_is_security_dispatch() {

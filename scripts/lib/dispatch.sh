@@ -894,7 +894,9 @@ get_agent_command() {
             if ! model=$(get_agent_model "$agent_type" "$phase" "$role"); then return 1; fi
             _octopus_validate_exact_claude_dispatch_model "$model" "$role" "$agent_type" "$phase" "$prompt_bytes" || return 1
             model="$(_octopus_apply_nonexact_fable_input_gate "$model" "$agent_type" "$prompt_bytes")" || return 1
-            if [[ -n "$model" && "$model" != "default" ]]; then
+            # The helper would read a blocked model from the environment again, so name its default.
+            [[ -n "$model" && "$model" != default ]] || model="${OCTOPUS_CLAUDE_SDK_MODEL:+claude-opus-5}"
+            if [[ -n "$model" ]]; then
                 if [[ "$agent_type" == *:* ]] && declare -f fable5_is_model >/dev/null 2>&1 && fable5_is_model "$model"; then
                     echo "env OCTOPUS_CLAUDE_SDK_MODEL=${model} OCTOPUS_FABLE5_NO_RETRY=1 ${PLUGIN_DIR}/scripts/helpers/claude-sdk-exec.sh"
                 else
@@ -1787,15 +1789,7 @@ validate_model_allowed() {
     local allowlist="${!allowlist_var:-}"
     [[ -z "$allowlist" ]] && return 0  # No allowlist = all allowed
 
-    # Check if model is in comma-separated allowlist
-    # v9.5: bash builtin substring check (zero subshells, was echo|grep)
-    if [[ -n "$model" && ",$allowlist," == *",$model,"* ]]; then
-        return 0
-    fi
-    # claude-opus-4-8 and claude-opus-4.8 are the same model.
-    if [[ "$model" == claude-* && ",${allowlist//./-}," == *",${model//./-},"* ]]; then
-        return 0
-    fi
+    octo_model_in_allowlist "$model" "$allowlist" && return 0
 
     log WARN "Model '$model' blocked by $allowlist_var (allowed: $allowlist)"
     # v8.49.0: Use capability-aware fallback instead of naive first-in-list
