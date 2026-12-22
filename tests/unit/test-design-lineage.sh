@@ -490,6 +490,23 @@ for tree in skills .claude/skills codex-skills; do
         test_fail "expected $current, got ${chosen:-<none>}"
     fi
 
+    test_case "$tree keeps the current branch revision when its predecessor is touched later"
+    if (
+        export HOME="$fixture/$tree-touched-revision-home"
+        scoped_dir=$(design_store "$fixture/project" "$HOME") || exit 1
+        mkdir -p "$scoped_dir" || exit 1
+        cp -p "$designs_dir/$older" "$designs_dir/$current" "$designs_dir/$other" "$scoped_dir/" || exit 1
+        touch -t 202605020101 "$scoped_dir/$older" || exit 1
+        cd "$fixture/project" || exit 1
+        discovered=$(bash -c "$lookup"$'\n'"$discovery"$'\nprintf "Chosen: %s\\n%s" "$SUPERSEDES" "$DESIGN_CONTEXT"') || exit 1
+        [[ "$discovered" == *"$current"*"$older"*"Chosen: $current"*'Latest matching design'* &&
+           "$discovered" != *"$other"* ]]
+    ); then
+        test_pass
+    else
+        test_fail "the touched historical design replaced its current revision"
+    fi
+
     history_dir="$fixture/$tree-history"
     mkdir -p "$history_dir"
     history_head=reviewer-feature-auth-design-20260103-010101.md

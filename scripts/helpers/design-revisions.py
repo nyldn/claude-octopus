@@ -91,6 +91,38 @@ def print_heads(root):
         print(f"Drift check skipped {len(current) - 10} older designs", file=sys.stderr)
 
 
+def print_branch_designs(root, branch):
+    """Print the current branch revision first, followed by recent branch history."""
+    metadata = {}
+    for design in root.glob("*-design-*.md"):
+        try:
+            metadata[design.name] = read_metadata(design)
+        except (OSError, ValueError):
+            continue
+    matches = sorted(((mtime, name) for name, (_, owner, mtime) in metadata.items()
+                      if owner == branch), reverse=True)
+    superseded = set()
+    for _, name in matches:
+        # Follow legacy links without branch metadata until the next named revision.
+        predecessor = metadata[name][0]
+        visited = set()
+        while predecessor in metadata and predecessor not in visited:
+            visited.add(predecessor)
+            older, owner, _ = metadata[predecessor]
+            if owner:
+                if owner == branch:
+                    superseded.add(predecessor)
+                break
+            predecessor = older
+    current = next((name for _, name in matches if name not in superseded), None)
+    if current is None:
+        if matches:
+            sys.exit(f"Revision chain selection incomplete: no current design for branch {branch!r}.")
+        return
+    recent = [name for _, name in matches if name != current]
+    print("\n".join([current, *recent[:2]]))
+
+
 def print_history(root, current, branch=None):
     history = []
     previous = "the current checkout"
@@ -132,12 +164,15 @@ def main():
     operation = parser.add_mutually_exclusive_group()
     operation.add_argument("--publish-to", type=Path)
     operation.add_argument("--history-from")
+    operation.add_argument("--branch-designs")
     parser.add_argument("--branch")
     options = parser.parse_args()
     if options.publish_to is not None:
         publish(options.directory, options.publish_to)
     elif options.history_from is not None:
         print_history(options.directory, options.history_from, options.branch)
+    elif options.branch_designs is not None:
+        print_branch_designs(options.directory, options.branch_designs)
     else:
         print_heads(options.directory)
 
