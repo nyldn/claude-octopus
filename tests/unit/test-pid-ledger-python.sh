@@ -327,6 +327,16 @@ else
     test_fail "capability validation executed startup code or lost its sibling imports"
 fi
 
+test_case "a Python that takes two seconds to start is still accepted"
+slow_python="$TEST_TMP_DIR/slow-python"
+printf '#!/bin/sh\nsleep 2\nexit 0\n' > "$slow_python"
+chmod +x "$slow_python"
+if ( source "$PROJECT_ROOT/scripts/lib/pid-ledger.sh"; _octo_pid_python_capable "$slow_python" ); then
+    test_pass
+else
+    test_fail "a slow but working Python was rejected"
+fi
+
 test_summary
 ;;
 crash-recovery)
