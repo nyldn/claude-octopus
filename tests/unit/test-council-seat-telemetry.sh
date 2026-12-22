@@ -795,8 +795,14 @@ with open(sys.argv[3], "w") as handle:
     handle.write("#!/bin/sh\nexec sleep 120\n")
 os.chmod(sys.argv[3], 0o755)
 helper.sys.executable = sys.argv[3]
+limits, communicate = [], helper.subprocess.Popen.communicate
+def recorded(self, *args, timeout=None):
+    limits.append(timeout)
+    return communicate(self, *args, timeout=timeout)
+helper.subprocess.Popen.communicate = recorded
 started = time.monotonic()
-sys.exit(helper.main(["", "settle", sys.argv[2]]) != 1 or time.monotonic() - started > 20)
+stalled = helper.main(["", "settle", sys.argv[2]]) == 1 and time.monotonic() - started < 20
+sys.exit(not stalled or limits[0] != 5)
 PY
     then
         test_pass

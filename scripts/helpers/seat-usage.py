@@ -154,7 +154,8 @@ def settle_row(row):
         return
     ratios = session["ratios"]
     long_usage = add([request for request in requests if request["input"] > session["long_input"]])
-    row["cost_usd"] = round(row["cost_usd"] + charge(long_usage, *session["long_prices"], *ratios)
+    row["cost_usd"] = round(charge(session["usage"], *session["prices"], *ratios)
+                            + charge(long_usage, *session["long_prices"], *ratios)
                             - charge(long_usage, *session["prices"], *ratios), 6)
     row["cost_source"] = "estimated-list-price"
 
