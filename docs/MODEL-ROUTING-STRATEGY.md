@@ -146,8 +146,8 @@ models are off on Enterprise plans until an administrator enables them. Set
 `OCTOPUS_CLAUDE_MODEL=claude-sonnet-5-6` to move the standard seat.
 
 This refresh also corrects OpenRouter's GLM-5 and Kimi K2.5 prices and adds the
-published cached-input rate for each current Claude and OpenAI model. Earlier
-estimates used one rate per provider and overstated cached-input cost.
+published cached-input rates for 22 Claude and OpenAI models. Earlier estimates
+used one rate per provider and overstated cached-input cost for some of them.
 
 Sources checked on 2026-12-22:
 [Claude models](https://platform.claude.com/docs/en/about-claude/models/overview),

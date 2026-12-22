@@ -21,11 +21,13 @@
   - Saved Codex settings that select it now run GPT-5.6 Luna and show a warning. The settings file is not changed.
   - Explicit pins such as `OCTOPUS_CODEX_MODEL` are not moved to Luna, so replace Spark there yourself.
   - `OCTOPUS_CODEX_ALLOWED_MODELS` still applies to both. If you set it, add `gpt-5.6-luna`.
-- Cost estimates use a model's published cached-input rate where the catalog has one, then a matching family or provider rate. With no match, a call with cached tokens has an unknown cost.
+- Add published cached-input rates for 22 Claude and OpenAI models to cost estimates.
   ([#1770](https://github.com/nyldn/claude-octopus/pull/1770))
 - Update OpenRouter prices for GLM-5 and Kimi K2.5.
   ([#1770](https://github.com/nyldn/claude-octopus/pull/1770))
-- `octopus map` requires Git, follows Git ignore rules, and leaves out files with sensitive names. Set `OCTOPUS_EMBRACE_REPO_MAP=1` to include the map in Embrace debate-gate prompts.
+- `octopus map` requires Git, follows Git ignore rules, and leaves out files with sensitive names.
+  ([#1755](https://github.com/nyldn/claude-octopus/pull/1755))
+- Embrace debate-gate prompts leave out the repository map unless you set `OCTOPUS_EMBRACE_REPO_MAP=1`.
   ([#1755](https://github.com/nyldn/claude-octopus/pull/1755))
 - Embrace gives Deliver only validation reports from the current Develop run, and stops if that run did not write one.
   ([#1755](https://github.com/nyldn/claude-octopus/pull/1755))
