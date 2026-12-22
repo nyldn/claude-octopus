@@ -234,6 +234,56 @@ test('stale owner reclamation and concurrent JSON updates', async t => {
   assert.equal(fs.existsSync(lock),false);
 });
 
+for (const scenario of ['temporary denial', 'persistent denial', 'lost ownership', 'other error']) {
+  test('Windows JSON replacement handles ' + scenario, {skip: !test.mock?.method}, t => {
+    const dir = fixture(t);
+    const file = path.join(dir,'store.json');
+    const lock = file + '.lock';
+    updateJson(file,() => 1);
+    const rename = fs.renameSync;
+    const denied = Object.assign(Error('JSON destination is in use'), {
+      code: scenario === 'other error' ? 'EISDIR' : 'EPERM'
+    });
+    let attempts = 0, writes = 0;
+    t.mock.method(fs,'renameSync',(source,destination) => {
+      if (destination === file && (++attempts === 1 || scenario !== 'temporary denial')) throw denied;
+      return rename(source,destination);
+    });
+    const wait = t.mock.method(Atomics,'wait',() => {
+      assert.equal(readJson(file),1);
+      if (scenario === 'lost ownership') {
+        rename(lock,path.join(dir,'previous-lock'));
+        fs.mkdirSync(path.join(lock,'successor'),{recursive:true});
+      }
+      return 'timed-out';
+    });
+    const platform = Object.getOwnPropertyDescriptor(process,'platform');
+    Object.defineProperty(process,'platform',{...platform,value:'win32'});
+    try {
+      const write = () => updateJson(file,value => { writes++; return value + 1; });
+      if (scenario === 'temporary denial') write();
+      else assert.throws(write,error => error === denied);
+    } finally {
+      Object.defineProperty(process,'platform',platform);
+    }
+    assert.equal(writes,1);
+    assert.equal(readJson(file),scenario === 'temporary denial' ? 2 : 1);
+    if (scenario === 'persistent denial') {
+      assert.ok(attempts > 1 && attempts <= 21);
+    } else {
+      assert.equal(attempts,scenario === 'temporary denial' ? 2 : 1);
+    }
+    if (scenario === 'other error') assert.equal(wait.mock.callCount(),0);
+    if (scenario === 'lost ownership') {
+      assert.equal(wait.mock.callCount(),1);
+      assert.deepEqual(fs.readdirSync(lock),['successor']);
+    } else {
+      assert.equal(fs.existsSync(lock),false);
+    }
+    assert.ok(fs.readdirSync(dir).every(name => !name.startsWith('.octopus-')));
+  });
+}
+
 for (const scenario of ['temporary denial', 'persistent denial', 'successor']) {
   test('Windows receipt lock retirement handles ' + scenario, {skip: !test.mock?.method}, t => {
     const dir = fixture(t);

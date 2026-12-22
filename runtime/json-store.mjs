@@ -430,9 +430,19 @@ function replaceText(file, change, io, boundary, suffix, cleanupPaths) {
       if (process.platform !== 'win32') fs.fchmodSync(fd, 0o600);
       io.fsyncSync(fd);
     } finally { fs.closeSync(fd); }
-    if (checkPath(file, false, boundary) !== target) throw Error('JSON destination changed during write');
-    if (!ownsLock()) throw Error('JSON lock ownership changed during write');
-    fs.renameSync(temp, target);
+    for (let attempt = 0; ; attempt++) {
+      if (checkPath(file, false, boundary) !== target) throw Error('JSON destination changed during write');
+      if (!ownsLock()) throw Error('JSON lock ownership changed during write');
+      try {
+        fs.renameSync(temp, target);
+        break;
+      } catch (error) {
+        // A Windows reader may briefly keep the destination open without delete sharing.
+        if (process.platform !== 'win32' || errorCode(error) !== 'EPERM' || attempt >= 20) throw error;
+        Atomics.wait(pause, 0, 0, 20);
+        if (!ownsLock()) throw error;
+      }
+    }
     committed = true;
     temp = '';
     try {
