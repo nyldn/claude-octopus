@@ -204,6 +204,7 @@ EOF
     if [[ "$(managed_sonnet "$TEST_TMP_DIR/manager/direct")" == claude-sonnet-5-6 &&
           "$(managed_sonnet "$TEST_TMP_DIR/manager/shims")" == claude-sonnet-5-5 &&
           "$(managed_sonnet "$TEST_TMP_DIR/manager/.volta/bin")" == claude-sonnet-5-5 &&
+          "$(PATH="$TEST_TMP_DIR/manager/shims:$PATH" detected_sonnet 2.1.354 "" true)" == claude-sonnet-5-5 &&
           "$(managed_sonnet shims)" == claude-sonnet-5-5 && "$(managed_sonnet direct)" == claude-sonnet-5-5 &&
           "$(OCTOPUS_CLAUDE_BIN=./direct/claude managed_sonnet "$TEST_TMP_DIR/manager/direct")" == claude-sonnet-5-5 &&
           "$(OCTOPUS_CLAUDE_BIN="env A=1 claude" managed_sonnet "$TEST_TMP_DIR/manager/shims")" == claude-sonnet-5-5 &&
