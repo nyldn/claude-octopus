@@ -444,12 +444,11 @@ then test_pass; else test_fail "Discover preparation and guidance disagree about
 for skill_tree in skills codex-skills; do
     test_case "$skill_tree synthesis passes its output path to a fresh shell"
     synthesis_reference="$PROJECT_ROOT/$skill_tree/flow-discover/references/synthesize.md"
-    path_recipe="$(sed -n '/^SYNTHESIS_FILE=/,/^```/ { /^```/d; p; }' "$synthesis_reference")"
+    path_recipe="$(sed -n '/^draft_dir=\$(mktemp /,/^```/ { /^```/d; p; }' "$synthesis_reference")"
     fixture_run_id='flow-1700000000-0123456789abcdef0123456789abcdef'
     expected_path="$HOME/.claude-octopus/results/probe-synthesis-${fixture_run_id}.md"
-    if assignment="$(RUN_ID="$fixture_run_id" bash -eu -c $'mkdir() { return 0; }\n'"$path_recipe")" &&
-       [[ "$assignment" == SYNTHESIS_FILE=* ]] &&
-       restored_path="$(bash -eu -c "$assignment"$'\nprintf "%s" "${SYNTHESIS_FILE:?}"')" &&
+    if assignment="$(RUN_ID="$fixture_run_id" TMPDIR="$TEST_TMP_DIR" bash -eu -c "$path_recipe")" &&
+       restored_path="$(bash -eu -c "$assignment"$'\n[[ -d "${SYNTHESIS_DRAFT%/*}" && ! -e "$SYNTHESIS_DRAFT" && "$SYNTHESIS_DRAFT" != "$SYNTHESIS_FILE" ]] && printf "%s" "${SYNTHESIS_FILE:?}"')" &&
        [[ "$restored_path" == "$expected_path" ]]; then
         test_pass
     else
