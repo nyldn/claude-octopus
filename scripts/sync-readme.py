@@ -328,10 +328,10 @@ def sync_main_readme(text: str, facts: dict[str, object]) -> str:
         ">\n"
         f"> **Default roster:** {opus} leads architecture, planning, security reasoning, "
         f"and final judgment; {codex} is the independent implementation/review peer; "
-        f"{sonnet} is the standard Claude seat; Claude Code before v2.1.354 uses the "
-        "newest Opus and Sonnet it supports; Fable 5.1 remains an opt-in judgment "
+        f"{sonnet} is the standard Claude seat; Claude Code before v2.1.354, "
+        "Amazon Bedrock and Codex hosts use earlier Claude defaults; Fable 5.1 remains an opt-in judgment "
         "escalation. Existing model pins and provider configuration still win, except "
-        "for the old setup-written Opus 5 value and the saved Codex model migration that `/octo:model-config` describes; it "
+        "for a saved `claude-opus-5` that setup wrote (pin it with `OCTOPUS_OPUS_MODEL`) and the saved Codex model migration that `/octo:model-config` describes; it "
         "also lists the settings and files you must update yourself. "
         "See [the routing strategy](docs/MODEL-ROUTING-STRATEGY.md)."
     )
@@ -355,7 +355,7 @@ def sync_main_readme(text: str, facts: dict[str, object]) -> str:
     model_body = (
         f"- Current fresh configurations use **{codex}** for Codex implementation/review, "
         f"**{opus}** for premium Claude work, and **{sonnet}** for the standard Claude "
-        "seat. Claude Code before v2.1.354 uses the newest Opus and Sonnet it supports. Some saved Codex model settings, including GPT-5.6 Sol and Terra pins "
+        "seat. Claude Code before v2.1.354, Amazon Bedrock and Codex hosts use earlier Claude defaults. Some saved Codex model settings, including GPT-5.6 Sol and Terra pins "
         "(retiring 2026-12-23), move to current models; `/octo:model-config` lists which "
         "fields migrate and which settings, files and models you must update yourself. "
         "`OCTOPUS_LEGACY_ROLES=1` restores the pre-frontier role mapping."

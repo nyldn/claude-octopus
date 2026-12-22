@@ -48,7 +48,9 @@ independent coding/review peer, and Sonnet 5.6 as the standard Claude seat.
 Both Claude defaults need Claude Code v2.1.354 or newer in the CLI that runs the
 seat. Older clients, and clients configured for Amazon Bedrock, use the newest
 earlier Opus and Sonnet that the client supports. Octopus checks the CLI version,
-not whether the account can use a model.
+not whether the account can use a model. It sees Bedrock from the environment and
+Claude Code's settings files; if a wrapper script turns it on, pin the 5.5 models.
+A Codex host does not check the Claude version and uses older defaults.
 Fable 5.1 and GPT-6 Astra are cataloged but remain explicit capability
 escalations. Neither is an automatic default, premium-tier target, or generic
 fallback.
@@ -246,13 +248,13 @@ and [Agent SDK thinking types](https://code.claude.com/docs/en/agent-sdk/python#
 | Model | Default job | Standard price per MTok (input/output) |
 |---|---|---:|
 | Claude Opus 5.6 | architecture, planning, security reasoning, final judgment | $4 / $20 |
-| Claude Opus 5.5 | premium lead on clients older than v2.1.354, or when pinned | $4 / $20 |
+| Claude Opus 5.5 | premium lead on Claude Code v2.1.280 to v2.1.353 and on Bedrock, or when pinned | $4 / $20 |
 | Claude Opus 5 | premium lead when Opus 5.5 is unavailable; Fable security and refusal fallback | $5 / $25 |
 | GPT-6.2 Sol | implementation, terminal work, independent code review (Codex CLI v0.171.0+) | $2 / $10 |
 | GPT-6.1 Terra | balanced Codex alternative | $1 / $5 |
 | GPT-5.6 Luna | budget Codex alternative | $0.20 / $1.20 |
 | Claude Sonnet 5.6 | standard Claude orchestration and synthesis on supported clients | $2 / $10 |
-| Claude Sonnet 5.5 | standard Claude seat on clients older than v2.1.354, or when pinned | $2 / $10 |
+| Claude Sonnet 5.5 | standard Claude seat on Claude Code v2.1.284 to v2.1.353 and on Bedrock, or when pinned | $2 / $10 |
 | Claude Sonnet 5 | standard Claude seat on clients older than v2.1.284 | $2 / $10 |
 | Claude Haiku 4.5 | budget Claude work | $1 / $5 |
 | Claude Haiku 5.5 | opt-in budget pin for classification, extraction and short tool tasks | $0.10 / $0.50 through 100K input; $0.50 / $2.50 above 100K |

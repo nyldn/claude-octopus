@@ -717,9 +717,13 @@ detect_claude_code_version() {
         fi
     fi
     # Bedrock keeps the 5.5 defaults because 5.6 is not in every region. These are the
-    # signs detect_enterprise_backend uses, plus Claude Code's own switches.
+    # signs detect_enterprise_backend uses, plus Claude Code's own switches, which can
+    # also be set in its settings files.
     if [[ "${CLAUDE_CODE_USE_BEDROCK:-0}${CLAUDE_CODE_USE_MANTLE:-0}" != 00 || -n "${AWS_BEDROCK_REGION:-}" ||
-          ( -n "${AWS_REGION:-}" && -n "${AWS_ACCESS_KEY_ID:-}" ) ]]; then
+          ( -n "${AWS_REGION:-}" && -n "${AWS_ACCESS_KEY_ID:-}" ) ]] ||
+       grep -qsE '"CLAUDE_CODE_USE_(BEDROCK|MANTLE)"[[:space:]]*:[[:space:]]*"?(1|true)' \
+           "${CLAUDE_CONFIG_DIR:-${HOME}/.claude}/settings.json" "${PROJECT_ROOT:-$PWD}/.claude/settings.json" \
+           "${PROJECT_ROOT:-$PWD}/.claude/settings.local.json"; then
         SUPPORTS_CLAUDE_5_6=false
     fi
 
