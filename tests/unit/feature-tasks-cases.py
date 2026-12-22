@@ -1244,9 +1244,11 @@ printf 'inactive-safe\\n'
         self.assertIn(f"- Full reasoning results: {runtime}/features/task-runs/runtime-fixture\n", text)
         self.assertIn("### Reasoning Result: T001\n> Verified reasoning fixture result\n", text)
         # A report that already exists belongs to another run.
-        result, _, _ = self.run_dispatcher(contract)
+        result, _, _ = self.run_dispatcher(contract, FIXTURE_REASONING_LONG="true")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(report.read_text(), text)
+        evidence = runtime / "features/task-runs/runtime-fixture/runtime-fixture-wave-1-T001.md"
+        self.assertEqual(evidence.read_text(), "Verified reasoning fixture result\n")
         report.unlink()
         checker = PLUGIN / "scripts/helpers/workflow-result.sh"
         reader = checker.read_text().split("<<'PYTHON'\n", 1)[1].split("\nPYTHON\n", 1)[0]
@@ -1281,7 +1283,8 @@ printf 'inactive-safe\\n'
         self.assertEqual(gate(), "WARNING")
         report.write_text(text.replace("Gate: WARNING", "Gate: FAILED"))
         self.assertEqual(gate(), "FAILED")
-        report.write_text("# Older report\n### Quality Gate: WARNING\n### Quality Gate: FAILED\n")
+        report.write_text("# Older report\n## Task: quote\n<!-- octopus-task-bytes: 4096 -->\n"
+                          "### Quality Gate: WARNING\n### Quality Gate: FAILED\n")
         self.assertEqual(gate(), "FAILED")
         report.unlink()
         result, runtime, events = self.run_dispatcher(contract, FIXTURE_REASONING_EMPTY="true")

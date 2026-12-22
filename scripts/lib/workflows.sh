@@ -4918,7 +4918,8 @@ tangle_next_run_id() {
 # length fails if any gate line does.
 tangle_report_gate() {
     LC_ALL=C awk '
-        NR <= 3 && /^<!-- octopus-task-bytes: [0-9]+ -->$/ { framed = 1; skip = $3 + length("## Task: ") + 1; next }
+        NR == 2 && /^<!-- octopus-workflow-invocation: .* -->$/ { invocation = 1; next }
+        (NR == 2 || (NR == 3 && invocation)) && /^<!-- octopus-task-bytes: [0-9]+ -->$/ { framed = 1; skip = $3 + length("## Task: ") + 1; next }
         skip > 0 { skip -= length($0) + 1; next }
         /^### Quality Gate: / && (framed || $4 == "FAILED") { print $4; exit }' "$1" 2>/dev/null
 }
@@ -6556,6 +6557,9 @@ build_ink_delivery_context() {
             candidate_run="${candidate##*/}"
             candidate_run="${candidate_run%.md}"
             [[ -n "$own_run" && "$candidate_run" =~ -wave-[0-9]+$ && "${candidate_run%-wave-*}" == "$own_run" ]] || continue
+            # A reused run ID can leave waves of an earlier run behind.
+            [[ "$(sed -n '2{/octopus-workflow-invocation/p;q;}' "$candidate")" == \
+               "$(sed -n '2{/octopus-workflow-invocation/p;q;}' "$tangle_results")" ]] || continue
         fi
         [[ "$seen" == *"|$candidate|"* ]] && continue
         files+=("$candidate")

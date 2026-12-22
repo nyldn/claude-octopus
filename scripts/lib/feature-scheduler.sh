@@ -194,7 +194,7 @@ _feature_tasks_write_report() {
     generated=$(date) && [[ -n "$generated" ]] || return 1
     mkdir -p "${report%/*}" || return 1
     tmp=$(mktemp "${report}.XXXXXX") || return 1
-    if ! {
+    if ! (
         printf '# TANGLE Phase Validation Report\n<!-- octopus-workflow-invocation: %s -->\n' "${OCTOPUS_WORKFLOW_INVOCATION_ID:-}" &&
         printf '<!-- octopus-task-bytes: %s -->\n## Task: %s\n## Generated: %s\n\n' "$bytes" "$task" "$generated" &&
         printf '### Quality Gate: WARNING\n- No new coding task ran, so this run validated no new code changes.\n' &&
@@ -206,11 +206,11 @@ _feature_tasks_write_report() {
             LC_ALL=C awk -v left="$limit" '
                 { line = "> " $0 }
                 length(line) >= left { print substr(line, 1, left - 1); exit }
-                { print line; left -= length(line) + 1 }' "$output" || break
+                { print line; left -= length(line) + 1 }' "$output" || exit 1
         done &&
         printf '\n### Completed Tasks\n' &&
         jq -r '.completed[] | "- \(.id): \(.evidence)"' "$FEATURE_TASK_REPORT"
-    } > "$tmp"; then
+    ) > "$tmp"; then
         rm -f "$tmp"
         return 1
     fi
@@ -220,7 +220,7 @@ _feature_tasks_write_report() {
         log ERROR "Validation report already exists or cannot be written: $report"
         return 1
     fi
-    mv -f "$tmp" "$report" || return 1
+    mv -f "$tmp" "$report" || { rm -f "$tmp" "$report"; return 1; }
     TANGLE_VALIDATION_FILE="$report"
     log INFO "Validation complete: $report"
 }
@@ -231,6 +231,11 @@ _feature_tasks_execute() {
     local coding_ran=false total wave_number=0 wave_file wave_seal gate_subset task tid wave_rc=0 remaining selected_count
     local -a reasoning_outputs=()
     local FEATURE_TASK_SCHEDULER_DIR FEATURE_TASK_WAVE_LIMIT FEATURE_TASK_COMPLETION FEATURE_TASK_REPORT FEATURE_TASK_CONTRACT_SEAL
+    # Stop before a reused run ID overwrites the results that report refers to.
+    if [[ "$mode" == tangle && -e "${RESULTS_DIR:-${HOME}/.claude-octopus/results}/tangle-validation-${task_group}.md" ]]; then
+        log ERROR "Run ID $task_group already has a validation report; use another OCTOPUS_TANGLE_RUN_ID"
+        return 1
+    fi
     FEATURE_TASK_SCHEDULER_DIR="${FEATURE_RUNTIME_DIR:-${WORKSPACE_DIR:-${HOME}/.claude-octopus}/features}/task-runs/${task_group}"
     mkdir -p "$FEATURE_TASK_SCHEDULER_DIR" || return 1
     FEATURE_TASK_WAVE_LIMIT="${MAX_PARALLEL:-6}"
