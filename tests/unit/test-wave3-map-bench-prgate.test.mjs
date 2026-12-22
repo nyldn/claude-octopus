@@ -663,6 +663,31 @@ test('map.mjs lists submodule source that has no Git data', t => {
     assert.ok(!deep.diff_files.includes('component/nested/new.mjs'));
 });
 
+test('map.mjs tells a submodule without Git data from a replaced file', t => {
+    const repo = makeTmp(t, 'octo-map-replaced-');
+    fixtureGit(repo, ['init', '-q']);
+    writeFile(path.join(repo, '.gitignore'), '/replace/ignored.mjs\n');
+    writeFile(path.join(repo, 'replace'), 'a file\n');
+    fixtureGit(repo, ['add', '.']);
+    fs.rmSync(path.join(repo, 'replace'));
+    for (const name of ['ignored.mjs', 'visible.mjs']) writeFile(path.join(repo, 'replace', name), 'export function f() {}\n');
+    const replaced = generateRepoMap({root: path.join(repo, 'replace'), diff: true});
+    assert.deepEqual(replaced.entries.map(entry => entry.path), ['visible.mjs']);
+    assert.deepEqual(replaced.diff_files, ['visible.mjs']);
+
+    // A conflicted submodule has no stage 0 entry. Case matching follows the repository setting.
+    writeFile(path.join(repo, 'component', '.gitignore'), '/src/Build.mjs\n');
+    writeFile(path.join(repo, 'component', 'src', 'build.mjs'), 'export function build() {}\n');
+    fixtureGit(repo, ['update-index', '-z', '--index-info'], [1, 2, 3].map(stage => `160000 ${String(stage).repeat(40)} ${stage}\tcomponent\0`).join(''));
+    fs.appendFileSync(path.join(repo, '.git', 'info', 'exclude'), 'build.mjs\n');
+    for (const [ignoreCase, expected] of [['false', ['build.mjs']], ['true', []]]) {
+        fixtureGit(repo, ['config', 'core.ignorecase', /** @type {string} */ (ignoreCase)]);
+        const map = generateRepoMap({root: path.join(repo, 'component', 'src'), diff: true});
+        assert.deepEqual(map.entries.map(entry => entry.path), expected);
+        assert.deepEqual(map.diff_files, []);
+    }
+});
+
 test('map.mjs continues when a focused file is deleted during the scan', t => {
     for (const replaceParent of [false, true]) {
         const repo = fs.realpathSync(makeTmp(t, 'octo-map-deleted-'));

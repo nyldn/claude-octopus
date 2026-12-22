@@ -418,9 +418,11 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
         if (prefix.status !== 0) return null;
         let name = prefix.stdout.toString('utf8').replace(/\/?\n$/, '');
         for (let directory = root; name && name !== '.'; name = path.posix.dirname(name)) {
-            const entry = runMapGit(root, ['rev-parse', '--verify', '-q', `:0:${name}`], Math.max(1, deadline - Date.now()));
-            // Only a submodule is a directory with its own index entry.
-            if (entry.status === 0) return directory;
+            const listed = runMapGit(root, ['ls-files', '-z', '--stage', '--full-name', '--', `:(top,literal)${name}`],
+                Math.max(1, deadline - Date.now()), undefined, 64 * 1024);
+            // A submodule is the only entry at its path, so the first one settles it.
+            const [entry = ''] = decodeGitPaths(listed.stdout);
+            if (entry.startsWith('160000 ') && entry.slice(entry.indexOf('\t') + 1).replace(/\/$/, '') === name) return directory;
             directory = path.dirname(directory);
         }
         return null;
@@ -928,11 +930,14 @@ export function generateRepoMap(options = {}) {
             return diffSet;
         }, gitDeadline, () => {
             if (emptyGit) return emptyGit;
+            // Git recorded whether this filesystem ignores case when it created the repository.
+            const setting = runMapGit(canonicalRoot, ['config', '--type=bool', 'core.ignorecase'], Math.max(1, gitDeadline - Date.now()));
+            const ignoreCase = setting.stdout?.toString('utf8').trim() === 'true';
             try {
                 // Written directly, because user settings can make `git init` fail.
                 emptyGit = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-map-git-'));
                 for (const name of ['objects', 'refs']) fs.mkdirSync(path.join(emptyGit, name));
-                fs.writeFileSync(path.join(emptyGit, 'config'), `[core]\n\tignorecase = ${process.platform !== 'linux'}\n`);
+                fs.writeFileSync(path.join(emptyGit, 'config'), `[core]\n\tignorecase = ${ignoreCase}\n`);
                 fs.writeFileSync(path.join(emptyGit, 'HEAD'), 'ref: refs/heads/main\n');
             } catch {
                 return null;
