@@ -182,17 +182,18 @@ _feature_tasks_parallel_wave() {
 # report. Embrace, Deliver and the workflow result check all need one.
 # Uses reasoning_outputs from _feature_tasks_execute: the results of this run.
 _feature_tasks_write_report() {
-    local task_group="$1" task="$2" report tmp="" bytes generated share output label
+    local task_group="$1" task="$2" report tmp bytes generated share output label
     report="${RESULTS_DIR:-${HOME}/.claude-octopus/results}/tangle-validation-${task_group}.md"
     [[ ${#task} -le 300 ]] || task="${task:0:300}..."
     bytes=$(LC_ALL=C printf '%s' "$task" | wc -c | tr -d '[:space:]') || return 1
     generated=$(date) && [[ -n "$generated" ]] || return 1
     mkdir -p "${report%/*}" || return 1
-    # The subshell keeps the caller's traps and removes the temporary file however it ends.
+    # Name the file here: Bash 3.2 loses a name set in the subshell before its EXIT trap runs.
+    # The subshell keeps the caller's own traps.
+    tmp="${report}.tmp-$$-${RANDOM}"
     if ! (
         trap 'rm -f "$tmp"' EXIT
         trap 'exit 1' HUP INT TERM
-        tmp=$(mktemp "${report}.XXXXXX") || exit 1
         exec > "$tmp" || exit 1
         printf '# TANGLE Phase Validation Report\n<!-- octopus-workflow-invocation: %s -->\n' "${OCTOPUS_WORKFLOW_INVOCATION_ID:-}" &&
         printf '<!-- octopus-task-bytes: %s -->\n## Task: %s\n## Generated: %s\n\n' "$bytes" "$task" "$generated" &&
@@ -216,6 +217,7 @@ _feature_tasks_write_report() {
         # A hard link publishes the whole file at once and never replaces another report.
         [[ ! -d "$report" ]] && ln "$tmp" "$report" 2>/dev/null
     ); then
+        rm -f "$tmp"
         log ERROR "Validation report already exists or cannot be written: $report"
         return 1
     fi
