@@ -464,26 +464,41 @@ COMMITS="$(git -C "$WORKTREE_DIR" rev-list --count "$BASE_REF..HEAD" 2>/dev/null
     fail "ERROR: cannot inspect worktree commits; retained $WORKTREE_DIR"
 cd "$PROJECT_ROOT" || fail "ERROR: cannot return to the project; retained $WORKTREE_DIR"
 
-# Preserve the worktree until all completion evidence has been written.
+# Stage completion evidence before cleanup. The summary checks .done even
+# after a timeout, so publish that marker only after cleanup succeeds.
 printf '%s\n' "$COMMITS" > "$SCRIPT_DIR/commit-count" ||
     fail "ERROR: cannot write commit-count; retained $WORKTREE_DIR"
 printf '%s\n' "$EXIT_CODE" > "$SCRIPT_DIR/exit-code" ||
     fail "ERROR: cannot write exit-code; retained $WORKTREE_DIR"
-: > "$SCRIPT_DIR/.done" ||
+[[ ! -e "$SCRIPT_DIR/.done" && ! -L "$SCRIPT_DIR/.done" ]] ||
     fail "ERROR: cannot write .done; retained $WORKTREE_DIR"
+PENDING_DONE="$(mktemp "$SCRIPT_DIR/.done.XXXXXX")" ||
+    fail "ERROR: cannot stage .done; retained $WORKTREE_DIR"
+trap 'rm -f -- "$PENDING_DONE"' EXIT
 
+WORKTREE_REMOVED=0
 if [[ "$HIDDEN_INDEX" == 1 ]]; then
     echo "KEPT $WORKTREE_DIR: index flags may hide uncommitted work on $WP_BRANCH" \
         >> "$SCRIPT_DIR/agent.log"
 elif [[ -z "$LOCAL_FILES" && "$COMMITS" -gt 0 ]]; then
     git worktree remove "$WORKTREE_DIR" 2>/dev/null ||
         fail "ERROR: cannot remove worktree; retained $WORKTREE_DIR"
+    WORKTREE_REMOVED=1
 elif [[ -n "$LOCAL_FILES" ]]; then
     echo "KEPT $WORKTREE_DIR: uncommitted changes or ignored files present on $WP_BRANCH" \
         >> "$SCRIPT_DIR/agent.log"
 else
     echo "KEPT $WORKTREE_DIR: no commits beyond $BASE_REF on $WP_BRANCH" \
         >> "$SCRIPT_DIR/agent.log"
+fi
+
+if ! python3 -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' \
+    "$PENDING_DONE" "$SCRIPT_DIR/.done"; then
+    if [[ "$WORKTREE_REMOVED" == 1 ]]; then
+        git worktree add "$WORKTREE_DIR" "$WP_BRANCH" >> "$SCRIPT_DIR/agent.log" 2>&1 ||
+            fail "ERROR: cannot publish .done or recreate the worktree; recover commits from $WP_BRANCH"
+    fi
+    fail "ERROR: cannot publish .done; retained $WORKTREE_DIR"
 fi
 
 if [[ -x "$REGISTRY" ]]; then
