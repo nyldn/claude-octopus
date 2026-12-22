@@ -1315,13 +1315,18 @@ printf 'inactive-safe\\n'
     def test_reused_run_check_reads_a_bracketed_state_directory_literally(self):
         root = Path(self.temp.name)
         script = ('source "$1/scripts/lib/feature-scheduler.sh"; log() { :; }; '
-                  'RESULTS_DIR="$2/none" FEATURE_RUNTIME_DIR="$2/state[1]"; _feature_tasks_require_new_run r')
-        check = lambda: subprocess.run(["bash", "-c", script, "bash", str(PLUGIN), str(root)]).returncode
+                  'RESULTS_DIR="$2/none" FEATURE_RUNTIME_DIR="$2/state[1]"; _feature_tasks_require_new_run "${3:-r}"')
+        check = lambda *run: subprocess.run(["bash", "-c", script, "bash", str(PLUGIN), str(root), *run]).returncode
         for name, expected in (("state1", 0), ("state[1]", 1)):
             run = root / name / "task-runs/r"
             run.mkdir(parents=True)
             (run / "r-wave-1-T001.md").touch()
             self.assertEqual(check(), expected)
+        # An empty run directory is new, whatever its name. A linked one is read through the link.
+        run.with_name("r.md").mkdir()
+        self.assertEqual(check("r.md"), 0)
+        run.with_name("linked").symlink_to(run)
+        self.assertEqual(check("linked"), 1)
 
     def test_reasoning_report_fits_every_result_and_publishes_whole_or_not_at_all(self):
         root = Path(self.temp.name) / "report"
