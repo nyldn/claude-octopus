@@ -27,7 +27,7 @@ _octo_pid_python_capable() (
     # Capability checks are not provider dispatches and must not publish a peer
     # dispatch acknowledgement inherited from their caller.
     unset OCTOPUS_AUTO_PEER_DISPATCH_MARKER OCTO_EVENT_LOG || return 1
-    OCTOPUS_TIMEOUT_KILL_GRACE=2 \
+    OCTOPUS_TIMEOUT_KILL_GRACE=1 \
         run_with_timeout --portable-supervisor 2 "$1" -E -s "$_OCTO_PID_LEDGER_HELPER" capability \
         </dev/null >/dev/null 2>&1
 )
