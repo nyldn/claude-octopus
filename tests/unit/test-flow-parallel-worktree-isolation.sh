@@ -155,6 +155,57 @@ for skill in "${SKILL_FILES[@]}"; do
     done
 done
 
+# Exercise initial WBS publication independently of validation and wave assignment.
+for skill in "${SKILL_FILES[@]}" "$PROJECT_ROOT/portable-skills/flow-parallel/SKILL.md" \
+    "$PROJECT_ROOT/adapters/factory/skills/flow-parallel/SKILL.md"; do
+    recipe="$TEST_TMP_DIR/wbs-publish.sh"
+    awk '/^# Create parallel coordination directory$/{grab=1} grab && /^```$/{exit} grab' $(skill_bundle_files "$skill") > "$recipe"
+    fixture=$(mktemp -d "$TEST_TMP_DIR/wbs-publish.XXXXXX")
+    mkdir -p "$fixture/.octo/parallel"
+    wbs="$fixture/.octo/parallel/wbs.json"
+    printf '%s\n' '{"task":"Previous plan","work_packages":[{"id":"WP-1"}]}' > "$fixture/prior.json"
+    cp "$fixture/prior.json" "$wbs"
+    chmod 640 "$wbs"
+    python3 -I - "$recipe" <<'PY_LARGE_WBS'
+from pathlib import Path
+import sys
+
+recipe = Path(sys.argv[1])
+recipe.write_text(recipe.read_text().replace("<compound task description>", "a" * 16384))
+PY_LARGE_WBS
+
+    test_case "${skill#"$PROJECT_ROOT"/} preserves the saved WBS after an interrupted initial write"
+    if (cd "$fixture" && ulimit -c 0 && ulimit -f 1 && OCTO_ROOT="$PROJECT_ROOT" bash "$recipe") > "$fixture/stdout" 2> "$fixture/stderr"; then
+        test_fail "WBS publication returned success after a partial write"
+    elif ! cmp -s "$fixture/prior.json" "$wbs"; then
+        test_fail "the failed WBS publication damaged the previous plan"
+    elif [[ -n "$(find "$fixture/.octo/parallel" -name '.wbs.*' -print)" ]]; then
+        test_fail "the failed WBS publication left an incomplete staged file"
+    else
+        test_pass
+    fi
+
+    test_case "${skill#"$PROJECT_ROOT"/} publishes a complete replacement WBS on retry"
+    if (cd "$fixture" && OCTO_ROOT="$PROJECT_ROOT" bash "$recipe") > "$fixture/stdout" 2> "$fixture/stderr" &&
+        jq -e '(.task | length) == 16384 and .work_packages[0].id == "WP-1"' "$wbs" >/dev/null &&
+        [[ -n "$(find "$wbs" -perm 640 -print)" ]]; then
+        test_pass
+    else
+        test_fail "WBS retry did not publish the complete plan with the original permissions"
+    fi
+
+    test_case "${skill#"$PROJECT_ROOT"/} publishes a WBS into a fresh project"
+    fresh=$(mktemp -d "$TEST_TMP_DIR/wbs-fresh.XXXXXX")
+    if (cd "$fresh" && OCTO_ROOT="$PROJECT_ROOT" bash "$recipe") > "$fixture/stdout" 2> "$fixture/stderr" &&
+        jq -e '(.task | length) == 16384 and .work_packages[0].id == "WP-1"' "$fresh/.octo/parallel/wbs.json" >/dev/null; then
+        test_pass
+    else
+        test_fail "WBS publication did not create and fill the plan in a fresh project"
+    fi
+done
+
+export OCTO_ROOT="$PROJECT_ROOT"
+
 # Run the shipped wave assignment with a serializer that writes part of the
 # plan before the output fails, independently of platform file-limit signals.
 for skill in "${SKILL_FILES[@]}" "$PROJECT_ROOT/portable-skills/flow-parallel/SKILL.md" \
@@ -272,7 +323,7 @@ PY_CHANGE_PLAN
             source "$gate"
         ) > "$fixture/stdout" 2> "$fixture/stderr"; then
             test_fail "wave assignment returned success after a concurrent $change change"
-        elif grep -Fq 'saved WBS changed during wave assignment' "$fixture/stderr" &&
+        elif grep -Fq 'saved WBS changed during publication' "$fixture/stderr" &&
             cmp -s "$expected_plan" "$wbs" &&
             [[ -n "$(find "$wbs" -perm "$expected_mode" -print)" ]] &&
             [[ -z "$(find "$fixture/.octo/parallel" -name '.wbs.*' -print)" ]]; then
@@ -316,7 +367,7 @@ PY_SAVE_FAILURE
         ) > "$fixture/stdout" 2> "$fixture/stderr"; then
             if [[ "$failure" != denied-xattrs ]] &&
                 jq -e '[.work_packages[].wave] == [1, 2]' "$wbs" >/dev/null &&
-                { [[ "$failure" != cleanup ]] || grep -Fq 'saved wave assignments but could not clean up' "$fixture/stderr"; }; then
+                { [[ "$failure" != cleanup ]] || grep -Fq 'saved WBS but could not clean up' "$fixture/stderr"; }; then
                 test_pass
             else
                 test_fail "wave assignment reported success without the expected saved plan and diagnostics"

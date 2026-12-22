@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""Publish a Parallel work breakdown without truncating its saved plan."""
+
+import errno
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+
+
+def extended_attributes(path):
+    try:
+        return set(os.listxattr(path))
+    except OSError as exc:
+        if exc.errno in (errno.ENOTSUP, errno.EOPNOTSUPP):
+            return set()
+        raise
+
+
+def publish_wbs(wbs_path, original, write):
+    """Stage a complete update and preserve the existing plan's access settings."""
+    published = False
+    try:
+        with tempfile.TemporaryDirectory(dir=wbs_path.parent, prefix='.wbs.') as staging:
+            staged = Path(staging) / wbs_path.name
+            if original is not None:
+                if not stat.S_ISREG(original.st_mode) or original.st_nlink != 1:
+                    raise OSError('saved WBS must be a regular file with a single hard link')
+                # The host's cp preserves access ACLs, including on macOS.
+                subprocess.run(['cp', '-p', wbs_path, staged], check=True)
+            write(staged)
+            if original is None:
+                # Publish only if another writer has not already created the plan.
+                os.link(staged, wbs_path)
+            else:
+                preserve_metadata_and_replace(wbs_path, staged, original)
+            published = True
+    except (OSError, subprocess.CalledProcessError) as exc:
+        if not published:
+            raise
+        print(f"WARNING: saved WBS but could not clean up staging: {exc}", file=sys.stderr)
+
+
+def preserve_metadata_and_replace(wbs_path, staged, original):
+    if hasattr(os, 'listxattr'):
+        # Linux cp -p preserves ACLs but may omit other extended attributes.
+        source_attrs = extended_attributes(wbs_path)
+        staged_attrs = extended_attributes(staged)
+        for name in staged_attrs - source_attrs:
+            os.removexattr(staged, name)
+        for name in source_attrs:
+            value = os.getxattr(wbs_path, name)
+            if name not in staged_attrs or os.getxattr(staged, name) != value:
+                os.setxattr(staged, name, value)
+    copied = staged.stat()
+    if (copied.st_uid, copied.st_gid, stat.S_IMODE(copied.st_mode)) != (
+        original.st_uid, original.st_gid, stat.S_IMODE(original.st_mode),
+    ):
+        raise OSError('could not preserve ownership and mode')
+    # ctime tracks ACL and other metadata changes. Ignore atime from reads.
+    current = os.lstat(wbs_path)
+    if not os.path.samestat(original, current) or (
+        current.st_mode, current.st_uid, current.st_gid, current.st_nlink, current.st_size,
+        current.st_mtime_ns, current.st_ctime_ns,
+    ) != (
+        original.st_mode, original.st_uid, original.st_gid, original.st_nlink, original.st_size,
+        original.st_mtime_ns, original.st_ctime_ns,
+    ):
+        raise OSError('saved WBS changed during publication; retry with the current plan')
+    os.replace(staged, wbs_path)
+
+
+def main():
+    try:
+        wbs_path = Path(sys.argv[1]).resolve()
+        wbs_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            original = wbs_path.stat()
+        except FileNotFoundError:
+            original = None
+
+        def write(staged):
+            with staged.open('wb') as f:
+                shutil.copyfileobj(sys.stdin.buffer, f)
+
+        publish_wbs(wbs_path, original, write)
+    except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
+        sys.exit(f"WBS publication: FAILED - could not save the plan: {exc}")
+
+
+if __name__ == '__main__':
+    main()

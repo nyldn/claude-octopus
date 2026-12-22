@@ -16,10 +16,9 @@ Claude analyzes the compound task and produces a Work Breakdown Structure.
 
 ```bash
 # Create parallel coordination directory
-mkdir -p .octo/parallel
-
-# Write wbs.json
-cat > .octo/parallel/wbs.json << 'WBSEOF'
+# Publish the complete plan before validation or worker setup.
+python3 -I "${OCTO_ROOT:-${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}}/scripts/helpers/publish-parallel-wbs.py" \
+    .octo/parallel/wbs.json <<'WBSEOF' || exit 1
 {
   "task": "<compound task description>",
   "created": "<ISO timestamp>",
@@ -40,6 +39,9 @@ WBSEOF
 ```
 
 **You MUST write actual WBS content** based on your analysis of the compound task. The JSON above is a template — populate it with real decomposition. Template or placeholder WBS produces vague instructions that agents interpret differently, causing duplicate work or missed scope.
+
+If publication fails, stop before validation and keep any previously saved
+plan available for retry.
 
 **Validation gate `wbs_generated`** checks that `.octo/parallel/wbs.json` has a nonempty list of uniquely identified work packages. When a package declares dependencies, they must be a list of `WP-N` IDs.
 
@@ -138,16 +140,15 @@ If any work package has non-empty `dependencies`, validate the dependency graph 
 The runner needs write access to the WBS directory and must be able to preserve the file’s owner, group, and permissions. If ownership cannot be preserved, have the plan owner run wave assignment. Use a WBS file with a single hard link, and wait for other editors to finish changing the plan or its permissions.
 
 ```bash
-python3 -I - <<'DEPEOF' || exit 1
-import errno
+python3 -I - "${OCTO_ROOT:-${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}}/scripts/helpers/publish-parallel-wbs.py" <<'DEPEOF' || exit 1
 import json
 import os
 from pathlib import Path
-import stat
+from runpy import run_path
 import subprocess
 import sys
-import tempfile
 
+publish_wbs = run_path(sys.argv[1])['publish_wbs']
 wbs_path = Path('.octo/parallel/wbs.json').resolve(strict=True)
 with wbs_path.open(encoding='utf-8') as f:
     original = os.fstat(f.fileno())
@@ -217,54 +218,14 @@ for wp_id in ids:
 for wp in packages:
     wp['wave'] = waves[wp['id']]
 
-def extended_attributes(path):
-    try:
-        return set(os.listxattr(path))
-    except OSError as exc:
-        if exc.errno in (errno.ENOTSUP, errno.EOPNOTSUPP):
-            return set()
-        raise
+def write(staged):
+    with staged.open('w', encoding='utf-8') as f:
+        json.dump(wbs, f, indent=2)
 
-published = False
 try:
-    with tempfile.TemporaryDirectory(dir=wbs_path.parent, prefix='.wbs.') as staging:
-        staged = Path(staging) / wbs_path.name
-        # Preserve access ACLs with the host's cp. Keep the staged plan
-        # private until the copy and the new contents have both succeeded.
-        subprocess.run(['cp', '-p', wbs_path, staged], check=True)
-        with staged.open('w', encoding='utf-8') as f:
-            json.dump(wbs, f, indent=2)
-        if hasattr(os, 'listxattr'):
-            # Linux cp -p preserves ACLs but may omit other extended attributes.
-            source_attrs = extended_attributes(wbs_path)
-            staged_attrs = extended_attributes(staged)
-            for name in staged_attrs - source_attrs:
-                os.removexattr(staged, name)
-            for name in source_attrs:
-                value = os.getxattr(wbs_path, name)
-                if name not in staged_attrs or os.getxattr(staged, name) != value:
-                    os.setxattr(staged, name, value)
-        copied = staged.stat()
-        if (copied.st_uid, copied.st_gid, stat.S_IMODE(copied.st_mode)) != (
-            original.st_uid, original.st_gid, stat.S_IMODE(original.st_mode),
-        ):
-            raise OSError('could not preserve ownership and mode')
-        # ctime tracks ACL and other metadata changes. Ignore atime from reads.
-        current = os.lstat(wbs_path)
-        if not os.path.samestat(original, current) or (
-            current.st_mode, current.st_uid, current.st_gid, current.st_nlink, current.st_size,
-            current.st_mtime_ns, current.st_ctime_ns,
-        ) != (
-            original.st_mode, original.st_uid, original.st_gid, original.st_nlink, original.st_size,
-            original.st_mtime_ns, original.st_ctime_ns,
-        ):
-            raise OSError('saved WBS changed during wave assignment; retry with the current plan')
-        os.replace(staged, wbs_path)
-        published = True
+    publish_wbs(wbs_path, original, write)
 except (OSError, subprocess.CalledProcessError) as exc:
-    if not published:
-        sys.exit(f"DEPENDENCY VALIDATION: FAILED - could not save wave assignments: {exc}")
-    print(f"WARNING: saved wave assignments but could not clean up staging: {exc}", file=sys.stderr)
+    sys.exit(f"DEPENDENCY VALIDATION: FAILED - could not save wave assignments: {exc}")
 
 max_wave = max(waves.values())
 print(f"DEPENDENCY VALIDATION: PASSED")
