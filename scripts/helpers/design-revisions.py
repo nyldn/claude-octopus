@@ -57,15 +57,15 @@ def read_designs(root):
 def read_chains(root):
     """Read and validate revision links before selecting or publishing designs."""
     designs, predecessors, branches = read_designs(root)
-    validate_links(predecessors, branches)
+    validate_links(predecessors, branches, predecessors)
     return designs, predecessors
 
 
-def validate_links(predecessors, branches):
+def validate_links(predecessors, branches, starting_revisions):
     # Cache the nearest named branch in each validated suffix. A revision
     # without branch metadata must not break the check across that suffix.
     nearest_named = {"": None}
-    for name in predecessors:
+    for name in starting_revisions:
         revision = name
         chain = []
         seen = set()
@@ -85,6 +85,7 @@ def validate_links(predecessors, branches):
                     sys.exit(f"Revision chain selection incomplete: {revision!r} and {named!r} name different branches.")
                 named = revision
             nearest_named[revision] = named
+    return nearest_named
 
 
 def print_heads(root):
@@ -102,24 +103,12 @@ def print_branch_designs(root, branch):
     designs, predecessors, branches = read_designs(root)
     matches = sorted(((mtime, name) for mtime, name in designs if branches[name] == branch),
                      reverse=True)
-    superseded = set()
-    for _, name in matches:
-        # Follow legacy links without branch metadata until the next named revision.
-        predecessor = predecessors[name]
-        visited = set()
-        while predecessor in predecessors and predecessor not in visited:
-            visited.add(predecessor)
-            owner = branches[predecessor]
-            if owner:
-                if owner == branch:
-                    superseded.add(predecessor)
-                break
-            predecessor = predecessors[predecessor]
-    current = next((name for _, name in matches if name not in superseded), None)
-    if current is None:
-        if matches:
-            sys.exit(f"Revision chain selection incomplete: no current design for branch {branch!r}.")
+    if not matches:
         return
+
+    nearest_named = validate_links(predecessors, branches, (name for _, name in matches))
+    superseded = {nearest_named[predecessors[name]] for _, name in matches}
+    current = next(name for _, name in matches if name not in superseded)
     recent = [name for _, name in matches if name != current]
     print("\n".join([current, *recent[:2]]))
 

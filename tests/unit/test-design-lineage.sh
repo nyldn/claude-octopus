@@ -527,6 +527,27 @@ for tree in skills .claude/skills codex-skills; do
         test_fail "incomplete metadata must prevent selecting an older design"
     fi
 
+    test_case "$tree rejects a cyclic branch head before selecting an older design"
+    if (
+        export HOME="$fixture/$tree-cyclic-revision-home"
+        scoped_dir=$(design_store "$fixture/project" "$HOME") || exit 1
+        mkdir -p "$scoped_dir" || exit 1
+        cp -p "$designs_dir/$older" "$scoped_dir/" || exit 1
+        legacy=reviewer-legacy-design-20260104-010101.md
+        printf '%s\n' '---' "supersedes: $current" '---' > "$scoped_dir/$legacy" || exit 1
+        printf '%s\n' '---' 'branch: feature/auth' "supersedes: $legacy" '---' > "$scoped_dir/$current" || exit 1
+        cd "$fixture/project" || exit 1
+        if chosen=$(bash -c "$lookup"$'\nprintf "%s" "$SUPERSEDES"' 2>"$HOME/lookup-error"); then
+            exit 1
+        fi
+        [[ -z "$chosen" ]] &&
+            grep -Fq 'Revision chain selection incomplete: cycle' "$HOME/lookup-error"
+    ); then
+        test_pass
+    else
+        test_fail "a cycle must prevent selecting an older design"
+    fi
+
     history_dir="$fixture/$tree-history"
     mkdir -p "$history_dir"
     history_head=reviewer-feature-auth-design-20260103-010101.md
