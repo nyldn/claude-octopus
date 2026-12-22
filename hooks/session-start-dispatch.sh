@@ -504,7 +504,7 @@ case "${OCTOPUS_FABLE5_MODE:-auto}" in
         for _fm in "${OCTOPUS_OPUS_MODEL:-}" "${OCTOPUS_CLAUDE_SDK_MODEL:-}" \
             "${OCTOPUS_CLAUDE_MODEL:-}" "${CLAUDE_MODEL:-}"; do
             case "$_fm" in
-                claude-fable-5|claude-fable-5-1|claude-fable-5-2) _ssd_run_fable=true; break ;;
+                fable|claude-fable-5|claude-fable-5[.-]*) _ssd_run_fable=true; break ;;
             esac
         done
         ;;

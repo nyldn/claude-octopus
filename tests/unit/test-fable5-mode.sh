@@ -387,7 +387,9 @@ STUB
     fi
 
     test_case "hook injects context with a Fable 5.1 pin"
-    out=$(OCTOPUS_OPUS_MODEL=claude-fable-5-1 bash "$PROJECT_ROOT/hooks/fable5-inject.sh" 2>/dev/null)
+    [[ "$(OCTOPUS_OPUS_MODEL=fable bash "$PROJECT_ROOT/hooks/fable5-inject.sh" 2>/dev/null)" == *"FABLE 5 MODE ACTIVE"* ]] ||
+        test_fail "the session hook ignored the fable alias"
+    out=$(OCTOPUS_OPUS_MODEL=claude-fable-5.1 bash "$PROJECT_ROOT/hooks/fable5-inject.sh" 2>/dev/null)
     if [[ "$out" == *"additionalContext"* && "$out" == *"FABLE 5 MODE ACTIVE"* ]]; then
         test_pass
     else
@@ -572,8 +574,9 @@ group_fable5_escalation() {
     fi
 
     test_case "an allowlist without Fable stops the escalation before it is claimed"
-    if [[ "$(escalate architect OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-opus-5)" == claude-opus-5 &&
-          "$(escalate architect OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-opus-5,claude-fable-5-1)" == claude-fable-5-1 ]]; then
+    if [[ "$(escalate architect OCTOPUS_RUN_ID=allowlist-claim OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-opus-5)" == claude-opus-5 &&
+          "$(escalate architect OCTOPUS_RUN_ID=allowlist-claim OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-opus-5,claude-fable-5-1)" == claude-fable-5-1 &&
+          "$(escalate architect OCTOPUS_RUN_ID=allowlist-claim)" == claude-opus-5 ]]; then
         test_pass
     else
         test_fail "the Claude allowlist did not decide whether Fable is claimed"

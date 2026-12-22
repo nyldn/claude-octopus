@@ -217,7 +217,8 @@ EOF
         ( cd "$TEST_TMP_DIR/launcher" && export PATH="$TEST_TMP_DIR/shim:$PATH" TMPDIR="$TEST_TMP_DIR/shim-cache" PROJECT_ROOT="$TEST_TMP_DIR/$1"
           detected_sonnet "" "" false )
     }
-    if [[ "$(shim_sonnet launcher) $(shim_sonnet project) $(shim_sonnet launcher)" == "claude-sonnet-5-6 claude-sonnet-5-5 claude-sonnet-5-6" ]]; then
+    if [[ "$(shim_sonnet launcher) $(shim_sonnet project) $(shim_sonnet launcher)" == "claude-sonnet-5-6 claude-sonnet-5-5 claude-sonnet-5-6" &&
+          "$(cd "$TEST_TMP_DIR/launcher" && PATH="bin:$PATH" TMPDIR="$TEST_TMP_DIR/shim-cache" PROJECT_ROOT="$TEST_TMP_DIR/project" detected_sonnet "" "" false)" == claude-sonnet-5-5 ]]; then
         test_pass
     else
         test_fail "the launcher's Claude version decided the project's model"
