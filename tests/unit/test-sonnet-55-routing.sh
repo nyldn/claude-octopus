@@ -228,7 +228,14 @@ EOF
     fi
 
     test_case "Claude allowlists accept aliases and platform IDs, and still refuse Fable"
-    if [[ "$(OCTOPUS_CLAUDE_ALLOWED_MODELS=sonnet get_agent_command claude-opus develop implementer 2>/dev/null)" == *"--model sonnet "* &&
+    platform_id=us.anthropic.claude-opus-5-v1:0
+    for seat in claude claude-sonnet claude-opus; do
+        [[ "$(OCTOPUS_CLAUDE_ALLOWED_MODELS=$platform_id get_agent_command $seat 2>/dev/null)" == *"--model $platform_id "* ]] || platform_id="rewritten for $seat"
+    done
+    if [[ "$platform_id" == us.* &&
+          "$(OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-opus-4-8-fast,claude-haiku-4.5 get_agent_command claude-sonnet 2>/dev/null)" == *"--model claude-haiku-4-5 "* &&
+          "$(OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-opus-4-8 get_agent_command claude-opus 2>/dev/null)" == *"--model claude-opus-4-8 "* &&
+          "$(OCTOPUS_CLAUDE_ALLOWED_MODELS=sonnet get_agent_command claude-opus develop implementer 2>/dev/null)" == *"--model sonnet "* &&
           "$(OCTOPUS_CLAUDE_ALLOWED_MODELS=fable,us.anthropic.claude-opus-5-v1:0 validate_model_allowed claude claude-opus-5-6 2>/dev/null)" == us.anthropic.claude-opus-5-v1:0 ]] &&
        ! OCTOPUS_CLAUDE_ALLOWED_MODELS=fable get_agent_command claude-opus develop implementer >/dev/null 2>&1 &&
        ! OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-fable-5-1 get_agent_command claude-opus develop implementer >/dev/null 2>&1; then

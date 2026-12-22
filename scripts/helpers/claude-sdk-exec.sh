@@ -68,7 +68,14 @@ _sdk_run() {
 # failing the seat. Opt out with OCTOPUS_FABLE5_NO_RETRY=1 or
 # OCTOPUS_FABLE5_MODE=off. Mirrors the agy-exec silent-empty replay pattern.
 _is_fable() { case "$1" in fable|claude-fable-5|claude-fable-5[.-]*) return 0 ;; esac; return 1; }
+fallback_model="${OCTOPUS_FABLE5_FALLBACK_MODEL:-claude-opus-5}"
+if _is_fable "$fallback_model"; then
+    ! _is_fable "$model" || echo "claude-sdk-exec: rejecting a Fable model as its own fallback; using claude-opus-5" >&2
+    fallback_model="claude-opus-5"
+fi
+# A retry must stay inside the seat's allowlist.
 if _is_fable "$model" && [[ "${OCTOPUS_FABLE5_NO_RETRY:-}" != "1" \
+      && ( -z "${OCTOPUS_CLAUDE_SDK_ALLOWED_MODELS:-}" || ",${OCTOPUS_CLAUDE_SDK_ALLOWED_MODELS:-}," == *",${fallback_model},"* ) \
       && "${OCTOPUS_FABLE5_MODE:-auto}" != "off" ]]; then
     set +e
     output="$(_sdk_run "$model")"
@@ -80,11 +87,6 @@ if _is_fable "$model" && [[ "${OCTOPUS_FABLE5_NO_RETRY:-}" != "1" \
     if [[ $rc -eq 0 && -n "${output//[[:space:]]/}" ]]; then
         printf '%s\n' "$output"
         exit 0
-    fi
-    fallback_model="${OCTOPUS_FABLE5_FALLBACK_MODEL:-claude-opus-5}"
-    if _is_fable "$fallback_model"; then
-        echo "claude-sdk-exec: rejecting a Fable model as its own fallback; using claude-opus-5" >&2
-        fallback_model="claude-opus-5"
     fi
     echo "claude-sdk-exec: ${model} dispatch returned rc=${rc}, output_bytes=${#output} — retrying once on ${fallback_model} (OCTOPUS_FABLE5_NO_RETRY=1 to disable)" >&2
     _sdk_run "$fallback_model"

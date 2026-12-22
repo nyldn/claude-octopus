@@ -255,6 +255,13 @@ _octopus_allowlist_fallback_ok() {
     declare -f octo_model_automatic_target_allowed >/dev/null 2>&1 || return 1
     octo_model_automatic_target_allowed "$model" "$provider" && return 0
     case "$provider" in claude|claude-sdk) ;; *) return 1 ;; esac
+    # The catalog spells older versions with a dot: claude-opus-4-8-fast is claude-opus-4.8-fast.
+    if [[ "$model" =~ ^(claude-[a-z]+-[0-9]+)-([0-9].*)$ ]]; then
+        model="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+        octo_model_automatic_target_allowed "$model" "$provider" && return 0
+        is_known_model "$model" && return 1
+        model="$1"
+    fi
     [[ -n "$model" && "$model" != *fable* ]] &&
         ! is_known_model "$(octo_model_canonical_id "$model")"
 }
@@ -464,7 +471,7 @@ get_agent_command() {
             fi
             reasoning_policy="$(octopus_resolve_reasoning_policy claude "$phase" "$role")" || return 1
             reasoning_fragment="$(_octopus_claude_reasoning_fragment "$reasoning_level" "$reasoning_policy")" || return 1
-            [[ "$agent_type" == *:* ]] || model="${model//./-}"
+            [[ "$agent_type" == *:* || "$model" != claude-* ]] || model="${model//./-}"
             echo "${_claude_bin}${_BARE_OPT} --print --model ${model} ${reasoning_fragment} ${claude_perm}" ;;
         claude-sonnet)
             local reasoning_level reasoning_policy reasoning_fragment
@@ -479,7 +486,7 @@ get_agent_command() {
             fi
             reasoning_policy="$(octopus_resolve_reasoning_policy claude "$phase" "$role")" || return 1
             reasoning_fragment="$(_octopus_claude_reasoning_fragment "$reasoning_level" "$reasoning_policy")" || return 1
-            [[ "$agent_type" == *:* ]] || model="${model//./-}"
+            [[ "$agent_type" == *:* || "$model" != claude-* ]] || model="${model//./-}"
             echo "${_claude_bin}${_BARE_OPT} --print --model ${model} ${reasoning_fragment} ${claude_perm}" ;;
         claude-opus|claude-opus-fast)
             # Resolve a concrete model so current-host detection and user pins
@@ -564,7 +571,7 @@ get_agent_command() {
                     return 1
                     ;;
             esac
-            [[ "$agent_type" == *:* ]] || opus_model_flag="${opus_model_flag//./-}"
+            [[ "$agent_type" == *:* || "$opus_model_flag" != claude-* ]] || opus_model_flag="${opus_model_flag//./-}"
             local opus_reasoning_fragment=""
             opus_reasoning_fragment="$(_octopus_claude_reasoning_fragment "$opus_effort" best_effort)" || return 1
             echo "${_claude_bin}${_BARE_OPT} --print --model ${opus_model_flag}${opus_reasoning_fragment:+ ${opus_reasoning_fragment}} ${claude_perm}"
