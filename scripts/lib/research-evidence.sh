@@ -1108,7 +1108,7 @@ research_collect_sources() {
 
 research_publish_source_catalog() (
     local run_dir="$1" sources="$1/sources.jsonl" catalog="$1/source-catalog.md"
-    local staged source_ids sid surl spub sind sstatus index=0 fetched=0
+    local staged source_ids sid surl spub sind sstatus snapshot expected_sha actual_sha index=0 fetched=0
     [[ -f "$sources" && -r "$sources" && ! -d "$catalog" ]] || return 1
     source_ids=$(sed -n 's/.*"source_id":"\([^"]*\)".*/\1/p' "$sources") || return 1
     staged=$(mktemp "$run_dir/.source-catalog.XXXXXXXX") || return 1
@@ -1125,10 +1125,21 @@ research_publish_source_catalog() (
                 spub=$(research_source_field "$sources" "$sid" publisher) || return 1
                 sind=$(research_source_field "$sources" "$sid" independence_key) || return 1
                 sstatus=$(research_source_field "$sources" "$sid" fetch_status) || return 1
+                if [[ "$sstatus" == fetched ]]; then
+                    # An interrupted collection may have replaced a body before committing its ledger.
+                    snapshot="$run_dir/snapshots/${sid}.body"
+                    expected_sha=$(research_source_field "$sources" "$sid" content_sha256) || return 1
+                    if [[ ! "$sid" =~ ^S[0-9]{3,}$ || ! "$expected_sha" =~ ^[0-9a-f]{64}$ ||
+                          ! -f "$snapshot" || -L "$snapshot" ]] ||
+                       ! actual_sha=$(research_sha256 "$snapshot") || [[ "$actual_sha" != "$expected_sha" ]]; then
+                        printf 'Fetched research snapshot does not match the source ledger: %s\n' "$sid" >&2
+                        return 1
+                    fi
+                    fetched=$((fetched + 1))
+                fi
                 printf -- '- [source:%s] %s (publisher: %s; independence: %s; snapshot: %s)\n' \
                     "$sid" "$surl" "${spub:-unknown}" "$sind" "$sstatus" || return 1
                 index=$((index + 1))
-                if [[ "$sstatus" == fetched ]]; then fetched=$((fetched + 1)); fi
             done <<< "$source_ids"
         fi
     } > "$staged" || return 1
