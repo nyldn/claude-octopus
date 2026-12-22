@@ -200,6 +200,8 @@ EOF
         printf '#!/usr/bin/env bash\necho "2.1.354 (Claude Code)"\n' > "$TEST_TMP_DIR/manager/$dir/claude"
         chmod +x "$TEST_TMP_DIR/manager/$dir/claude"
     done
+    mkdir "$TEST_TMP_DIR/manager/linked"
+    ln -s ../shims/claude "$TEST_TMP_DIR/manager/linked/claude"
     managed_sonnet() { ( cd "$TEST_TMP_DIR/manager" && PATH="$1:$PATH" detected_sonnet 2.1.354 "" false ); }
     if [[ "$(managed_sonnet "$TEST_TMP_DIR/manager/direct")" == claude-sonnet-5-6 &&
           "$(managed_sonnet "$TEST_TMP_DIR/manager/shims")" == claude-sonnet-5-5 &&
@@ -207,6 +209,8 @@ EOF
           "$(PATH="$TEST_TMP_DIR/manager/shims:$PATH" detected_sonnet 2.1.354 "" true)" == claude-sonnet-5-5 &&
           "$(managed_sonnet shims)" == claude-sonnet-5-5 && "$(managed_sonnet direct)" == claude-sonnet-5-5 &&
           "$(managed_sonnet "./node_modules/.bin:$TEST_TMP_DIR/manager/direct")" == claude-sonnet-5-5 &&
+          "$(managed_sonnet "$TEST_TMP_DIR/manager/linked")" == claude-sonnet-5-5 &&
+          "$(managed_sonnet "$TEST_TMP_DIR/manager/direct/:/usr/bin:/bin:./later")" == claude-sonnet-5-6 &&
           "$(managed_sonnet ":$TEST_TMP_DIR/manager/direct")" == claude-sonnet-5-5 &&
           "$(managed_sonnet "/usr/bin:~/bin:$TEST_TMP_DIR/manager/direct:./later")" == claude-sonnet-5-6 &&
           "$(OCTOPUS_CLAUDE_BIN="$TEST_TMP_DIR/manager/direct/claude" managed_sonnet "./node_modules/.bin")" == claude-sonnet-5-6 &&
@@ -260,6 +264,13 @@ EOF
         test_pass
     else
         test_fail "a Fable pin escaped a guard or kept an old route"
+    fi
+
+    test_case "an OpenCode pin to a Bedrock Fable model is left alone"
+    if [[ "$(OCTOPUS_OPENCODE_MODEL=amazon-bedrock/us.anthropic.claude-fable-5-2 get_agent_model opencode review security-auditor 2>/dev/null)" == amazon-bedrock/us.anthropic.claude-fable-5-2 ]]; then
+        test_pass
+    else
+        test_fail "the Claude reroute changed another provider's model"
     fi
 
     test_case "Claude allowlists accept aliases and platform IDs, and still refuse Fable"

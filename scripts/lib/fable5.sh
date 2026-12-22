@@ -40,9 +40,10 @@ if ! declare -f octo_frontier_claim >/dev/null 2>&1; then
 fi
 
 # Pins may use the Claude alias, a dotted version (dispatch rewrites dots later) or a
-# Bedrock ID such as us.anthropic.claude-fable-5-2.
+# Bedrock ID such as us.anthropic.claude-fable-5-2. A vendor/ID belongs to another provider.
 fable5_is_model() {
     case "${1:-}" in
+        */*) return 1 ;;
         fable|claude-fable-5|claude-fable-5[.-]*|*.claude-fable-5*) return 0 ;;
     esac
     return 1
