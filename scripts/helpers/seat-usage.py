@@ -26,6 +26,7 @@ import json
 import math
 import os
 import re
+import stat
 import sys
 import time
 
@@ -99,7 +100,11 @@ def codex_requests(thread_id):
         return []
     requests, previous = [], None
     try:
-        with open(paths[0], encoding="utf-8", errors="replace") as handle:
+        # Never wait on a pipe here: the seat's answer is not published yet.
+        descriptor = os.open(paths[0], os.O_RDONLY | os.O_NONBLOCK)
+        with os.fdopen(descriptor, encoding="utf-8", errors="replace") as handle:
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                return []
             for line in handle:
                 if '"token_count"' not in line:
                     continue
@@ -109,10 +114,19 @@ def codex_requests(thread_id):
                 if not info or info["total_token_usage"] == previous:
                     continue
                 previous = info["total_token_usage"]
-                requests.append(counts(info["last_token_usage"]))
+                request = counts(info["last_token_usage"])
+                if request["read"] + request["write"] > request["input"]:
+                    return []
+                requests.append(request)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return []
     return requests
+
+
+def explains(requests, turns):
+    """Report whether consecutive requests add up to each turn and leave none over."""
+    sums = [add(requests[:end]) for end in range(len(requests) + 1)]
+    return sums[-1] == add(turns) and all(add(turns[:end]) in sums for end in range(1, len(turns)))
 
 
 def parse_codex(raw, input_price, output_price, cache_read_ratio, cache_write_ratio, long_rates=None):
@@ -166,7 +180,7 @@ def parse_codex(raw, input_price, output_price, cache_read_ratio, cache_write_ra
         long_requests = []
         if long_rates and any(turn["input"] > long_rates[0] for turn in turn_usage):
             requests = codex_requests(thread_id)
-            if add(requests) == add(turn_usage):
+            if explains(requests, turn_usage):
                 long_requests = [request for request in requests if request["input"] > long_rates[0]]
             else:
                 source = "estimated-list-price-minimum"

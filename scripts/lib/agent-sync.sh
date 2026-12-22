@@ -1489,11 +1489,13 @@ octo_seat_usage_record() {
         long_input="$(awk -F'\t' -v id="$pricing_id" '$1 == "request-rule" && $2 == id && $3 ~ /^[0-9]+$/ {print $3; exit}' \
             "${OCTOPUS_MODEL_PRICING_FILE:-/dev/null}" 2>/dev/null)" || long_input=""
         if [[ -n "$long_input" ]]; then
-            pricing="$(get_model_pricing "$model" "$agent_type" "$((long_input + 1))" 2>/dev/null || true)"
-            [[ "$pricing" == *:* ]] && long_in_price="${pricing%%:*}" long_out_price="${pricing##*:}"
+            pricing="$(get_model_pricing "$model" "$agent_type" "$((10#$long_input + 1))" 2>/dev/null || true)"
+            # A provider override has one price for every request size.
+            [[ "$pricing" == *:* && "$pricing" != "$in_price:$out_price" ]] &&
+                long_in_price="${pricing%%:*}" long_out_price="${pricing##*:}"
         fi
     fi
-    python3 -I "${_agent_sync_lib_dir}/../helpers/seat-usage.py" "$kind" "$out_file" \
+    CODEX_HOME="${CODEX_HOME:-}" python3 -I "${_agent_sync_lib_dir}/../helpers/seat-usage.py" "$kind" "$out_file" \
         "$_OCTOPUS_SEAT_USAGE_FILE" "${_OCTOPUS_SEAT_USAGE_LABEL:-}" "$model" "$in_price" "$out_price" "$cache_read" "$cache_write" \
         "$long_input" "$long_in_price" "$long_out_price" \
         2>/dev/null || log DEBUG "seat usage: could not finish recording $kind output" >&2

@@ -724,6 +724,46 @@ council_seat_usage_cases() {
         test_fail "$(cat "$ledger" 2>/dev/null)"
     fi
 
+    test_case "codex long rates survive odd settings and unreadable sessions do not block the answer"
+    out="$WORK/codex-odd.out"; ledger="$WORK/codex-odd.jsonl"
+    # Impossible cached counts that still add up to the turn; a pipe nobody writes to.
+    { session_event 300000 300000 350000; session_event 500000 200000 50000; } > "$sessions/rollout-2026-12-22T10-00-01-bad-1.jsonl"
+    mkfifo "$sessions/rollout-2026-12-22T10-00-02-pipe-1.jsonl"
+    # Two turns whose totals swap a request, though all of them add up overall.
+    { session_event 300000 300000 0; session_event 400000 100000 0; } > "$sessions/rollout-2026-12-22T10-00-03-swap-1.jsonl"
+    session_event 300000 300000 0 > "$sessions/rollout-2026-12-22T10-00-04-one-1.jsonl"
+    awk -F'\t' -v OFS='\t' '$1 == "request-rule" && $2 == "gpt-6.2-sol" {$3 = "0280000"} {print}' \
+        "$PROJECT_ROOT/config/model-pricing.tsv" > "$WORK/padded.tsv"
+    { cat "$PROJECT_ROOT/config/model-pricing.tsv"; printf 'provider-override\tcodex\t0.00\t0.00\tfixture\n'; } > "$WORK/override.tsv"
+    if (
+        WORKSPACE_DIR="$WORK"
+        source "$PROJECT_ROOT/scripts/lib/models.sh"
+        source "$PROJECT_ROOT/scripts/lib/cost.sh"
+        source "$PROJECT_ROOT/scripts/lib/agent-sync.sh"
+        unset OCTOPUS_CODEX_CACHED_INPUT_RATIO CODEX_HOME
+        CODEX_HOME="$WORK/codex-home" # Not exported.
+        _OCTOPUS_SEAT_USAGE_FILE="$ledger" _OCTOPUS_SEAT_USAGE_LABEL="critique|x"
+        seat() {
+            local thread="$1" table="$2" usage; shift 2
+            {
+                printf '{"type":"thread.started","thread_id":"%s"}\n{"type":"item.completed","item":{"type":"agent_message","text":"kept"}}\n' "$thread"
+                for usage in "$@"; do printf '{"type":"turn.completed","usage":{"input_tokens":%s,"cached_input_tokens":%s,"output_tokens":%s}}\n' ${usage//,/ }; done
+            } > "$out"
+            OCTOPUS_MODEL_PRICING_FILE="$table" octo_seat_usage_record codex "$out" gpt-6.2-sol codex
+            [[ "$(cat "$out")" == kept ]]
+        }
+        real="$PROJECT_ROOT/config/model-pricing.tsv"
+        seat bad-1 "$real" 500000,400000,200 && seat pipe-1 "$real" 300000,0,100 &&
+            seat swap-1 "$real" 100000,0,100 300000,0,100 &&
+            seat one-1 "$WORK/padded.tsv" 300000,0,100 && seat gone "$WORK/override.tsv" 300000,0,100
+    ) && jq -se 'map([.cost_usd, .cost_source]) == [[0.242, "estimated-list-price-minimum"],
+          [0.601, "estimated-list-price-minimum"], [0.802, "estimated-list-price-minimum"],
+          [1.2015, "estimated-list-price"], [0, "estimated-list-price"]]' "$ledger" >/dev/null; then
+        test_pass
+    else
+        test_fail "$(cat "$ledger" 2>/dev/null)"
+    fi
+
     test_case "plain text output is left untouched and records nothing"
     out="$WORK/plain.out"; ledger="$WORK/plain.jsonl"
     printf 'Plain answer.\nVERDICT: REVISE\n' > "$out"
