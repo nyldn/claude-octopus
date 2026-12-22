@@ -40,7 +40,7 @@ EOF
         (
             set +u
             export SUPPORTS_CLAUDE_5_6=false SUPPORTS_OPUS_5_5=false SUPPORTS_SONNET_5_5=false SUPPORTS_SONNET_5=false OCTOPUS_HOST=claude CLAUDE_CODE_VERSION=""
-            export OCTOPUS_TEST_VERSION="$1" OCTOPUS_SKIP_PROVIDER_PROBES=true
+            export OCTOPUS_TEST_VERSION="$1" OCTOPUS_SKIP_PROVIDER_PROBES="${3:-true}"
             detect_claude_code_version >/dev/null 2>&1
             "${2:-sonnet_default_model}"
         )
@@ -98,6 +98,54 @@ EOF
     fi
     export OCTOPUS_PROVIDERS_CONFIG="$TEST_TMP_DIR/empty-reset.json"
     printf '%s\n' '{"version":"3.0","providers":{}}' >"$OCTOPUS_PROVIDERS_CONFIG"
+
+    test_case "a fresh config follows the installed CLI, and a saved Opus pin reaches dispatch"
+    if ( export SUPPORTS_CLAUDE_5_6=true HOME="$TEST_TMP_DIR/fresh-home"
+         mkdir -p "$HOME"; unset OCTOPUS_PROVIDERS_CONFIG
+         bash "$PROJECT_ROOT/scripts/helpers/octo-model-config.sh" list >/dev/null 2>&1
+         config="$HOME/.claude-octopus/config/providers.json"
+         save() { jq "$1" "$config" > "$config.tmp" && mv "$config.tmp" "$config"; }
+         for mode in standard premium; do
+             export OCTOPUS_COST_MODE="$mode"
+             run_dispatch claude-opus && grep -Fxq claude-opus-5-6 "$OCTOPUS_TEST_CAPTURE" &&
+             [[ "$(get_agent_model claude-opus)" == claude-opus-5-6 ]] || exit 1
+         done
+         OCTOPUS_COST_MODE=standard run_dispatch claude-sonnet && grep -Fxq claude-sonnet-5-6 "$OCTOPUS_TEST_CAPTURE" &&
+         [[ "$(OCTOPUS_COST_MODE=premium get_agent_model claude)" == claude-opus-5-6 ]] &&
+         save '.providers.claude.opus = "claude-opus-5"' && # An old setup default.
+         run_dispatch claude-opus && grep -Fxq claude-opus-5-6 "$OCTOPUS_TEST_CAPTURE" &&
+         save '.providers.claude.opus = "claude-opus-5-5"' &&
+         run_dispatch claude-opus && grep -Fxq claude-opus-5-5 "$OCTOPUS_TEST_CAPTURE" &&
+         [[ "$(get_agent_model claude-opus)" == claude-opus-5-5 ]] &&
+         [[ "$(OCTOPUS_CLAUDE_MODEL=claude-sonnet-5-5 OCTOPUS_OPUS_MODEL=claude-opus-4.8 get_agent_model claude-opus)" == claude-opus-4.8 ]] ); then
+        test_pass
+    else
+        test_fail "fresh or saved Claude settings did not reach dispatch: $(tr '\n' ' ' < "$OCTOPUS_TEST_CAPTURE")"
+    fi
+
+    test_case "Claude 5.6 follows the configured worker and stays off on Bedrock"
+    cat >"$TEST_TMP_DIR/worker" <<'EOF'
+#!/usr/bin/env bash
+printf '%s (Claude Code)\n' "${WORKER_VERSION:-}"
+EOF
+    chmod +x "$TEST_TMP_DIR/worker"
+    export WORKER_VERSION
+    if [[ "$(WORKER_VERSION=2.1.353 OCTOPUS_CLAUDE_BIN="$TEST_TMP_DIR/worker" detected_sonnet 2.1.354 "" false)" == claude-sonnet-5-5 &&
+          "$(WORKER_VERSION=2.1.354 OCTOPUS_CLAUDE_BIN="$TEST_TMP_DIR/worker" detected_sonnet 2.1.353 "" false)" == claude-sonnet-5-6 &&
+          "$(WORKER_VERSION=none OCTOPUS_CLAUDE_BIN="$TEST_TMP_DIR/worker" detected_sonnet 2.1.354 "" false)" == claude-sonnet-5-5 &&
+          "$(CLAUDE_CODE_USE_BEDROCK=1 detected_sonnet 2.1.354)" == claude-sonnet-5-5 &&
+          "$(CLAUDE_CODE_USE_MANTLE=1 detected_sonnet 2.1.354 opus_default_model)" == claude-opus-5-5 ]]; then
+        test_pass
+    else
+        test_fail "Claude 5.6 support did not come from the worker that receives the model"
+    fi
+
+    test_case "an allowlist written for Claude 5.5 keeps the same family"
+    if [[ "$(OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-sonnet-5-5,claude-opus-5-5 validate_model_allowed claude claude-opus-5-6 2>/dev/null)" == claude-opus-5-5 ]]; then
+        test_pass
+    else
+        test_fail "the 5.6 default fell back to another Claude family"
+    fi
 
     test_case "exact older Sonnet pins and maximum effort stay exact"
     if OCTOPUS_CLAUDE_REASONING=max run_dispatch claude:claude-sonnet-5 &&

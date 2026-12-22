@@ -81,6 +81,17 @@ opus_default_model() {
         echo "$OCTOPUS_OPUS_MODEL"
         return 0
     fi
+    local config_file="${OCTOPUS_PROVIDERS_CONFIG:-${HOME}/.claude-octopus/config/providers.json}" saved=""
+    if [[ -f "$config_file" ]] && command -v jq >/dev/null 2>&1; then
+        saved="$(jq -r '.providers.claude.opus? | strings' "$config_file" 2>/dev/null)" || saved=""
+    fi
+    # Setup used to write claude-opus-5 to every config, so it is not a choice.
+    if [[ -n "$saved" && "$saved" != "claude-opus-5" ]] &&
+       validate_model_name_for_provider claude "$saved" >/dev/null 2>&1 &&
+       _octo_automatic_model_allowed "$saved" claude; then
+        echo "$saved"
+        return 0
+    fi
     if [[ "${SUPPORTS_CLAUDE_5_6:-false}" == "true" ]]; then
         echo "claude-opus-5-6"
     elif [[ "${SUPPORTS_OPUS_5_5:-false}" == "true" ]]; then
@@ -448,6 +459,10 @@ resolve_octopus_model() {
     else
         env_var="OCTOPUS_$(echo "$canonical_provider" | tr '[:lower:]' '[:upper:]' | tr '-' '_')_MODEL"
     fi
+    # Opus seats dispatch opus_default_model, which reads only the Opus pin.
+    if [[ "$agent_type" == claude-opus && -n "${OCTOPUS_OPUS_MODEL:-}" ]]; then
+        env_var="OCTOPUS_OPUS_MODEL"
+    fi
     local env_model="${!env_var:-}"
     [[ "$canonical_provider" != atlascloud ]] || env_model="${ATLASCLOUD_MODEL:-$env_model}"
     if [[ -z "$env_model" && "$canonical_provider" == "claude" && -n "${CLAUDE_MODEL:-}" ]]; then
@@ -498,7 +513,11 @@ resolve_octopus_model() {
     [[ "$canonical_provider" == codex ]] && cache_revision=MC_V4
     # Claude defaults follow the installed CLI, which can change during a session.
     if [[ "$canonical_provider" == claude ]]; then
-        cache_revision="MC_V5_$(opus_default_model)_$(sonnet_default_model)"
+        cache_revision="${OCTOPUS_OPUS_MODEL:-}"
+        cache_revision="${cache_revision//./_D}"
+        cache_revision="${cache_revision//\//_S}"
+        cache_revision="${cache_revision//:/_C}"
+        cache_revision="MC_V5_${SUPPORTS_CLAUDE_5_6:-}_${SUPPORTS_OPUS_5_5:-}_${SUPPORTS_OPUS_5:-}_${SUPPORTS_OPUS_4_8:-}_${SUPPORTS_OPUS_4_7:-}_${SUPPORTS_SONNET_5_5:-}_${SUPPORTS_SONNET_5:-}_${cache_revision}"
         cache_revision="${cache_revision//[^a-zA-Z0-9]/_}"
     fi
     cache_key="${cache_revision}_${safe_p}_A_${safe_a}_P_${safe_ph}_R_${safe_r}_M_${safe_cm}_RP_${safe_rp}_TC_${safe_tc}_C_${safe_cfg}"
@@ -780,7 +799,9 @@ resolve_octopus_model() {
                 capability="$agent_type"
             fi
 
-            if [[ -n "$capability" && "$capability" != "$canonical_provider" ]]; then
+            if [[ "$canonical_provider:$capability" == claude:opus ]]; then
+                resolved_model="$(opus_default_model)"
+            elif [[ -n "$capability" && "$capability" != "$canonical_provider" ]]; then
                 # Support both short capability (spark) and full model aliases (spark_model).
                 # Only strings are models, so a legacy {default, policy} effort object
                 # at providers.<p>.reasoning falls through instead of failing validation.
@@ -834,6 +855,11 @@ resolve_octopus_model() {
                     local tier_mapped_model
                     tier_mapped_model=$(echo "$config_data" | jq -r --arg p "$canonical_provider" --arg model "$resolved_model" '.providers[$p][$model] // .providers[$p][($model + "_model")] // empty' 2>/dev/null)
                     [[ -n "$tier_mapped_model" && "$tier_mapped_model" != "null" ]] && resolved_model="$tier_mapped_model"
+                    # Fresh configs leave these two to the defaults for the installed CLI.
+                    case "$canonical_provider:$resolved_model" in
+                        claude:default) resolved_model="" ;;
+                        claude:opus) resolved_model="$(opus_default_model)" ;;
+                    esac
                 fi
                 if [[ -n "$resolved_model" && "$resolved_model" != "null" ]] && ! _octo_automatic_model_allowed "$resolved_model" "$canonical_provider"; then
                     [[ -n "$_trace" ]] && echo "[model-trace] Tier 5 (cost mode ${cost_mode}): REJECTED explicit-only model $resolved_model" >&2

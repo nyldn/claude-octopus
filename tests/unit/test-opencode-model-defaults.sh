@@ -120,8 +120,7 @@ if jq -e '
     .providers.codex.default == "gpt-6.2-sol" and
     .providers.codex.fallback == "gpt-6.1-terra" and
     .providers.codex.mini == "gpt-5.6-luna" and
-    .providers.claude.default == "claude-sonnet-5" and
-    .providers.claude.opus == "claude-opus-5" and
+    .providers.claude == {"budget": "claude-haiku-4.5"} and
     (.providers.claude | has("fable") | not) and
     .providers.opencode.default == "opencode/deepseek-v4.1-flash-free" and
     .providers.opencode.fast == "opencode/deepseek-v4.1-flash-free" and

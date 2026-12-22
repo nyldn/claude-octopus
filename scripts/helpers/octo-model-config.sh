@@ -114,9 +114,7 @@ ensure_config() {
       "flash": "Gemini 3.5 Flash (Low)"
     },
     "claude": {
-      "default": "claude-sonnet-5",
-      "budget": "claude-haiku-4.5",
-      "opus": "claude-opus-5"
+      "budget": "claude-haiku-4.5"
     },
     "perplexity": {
       "default": "sonar-pro",

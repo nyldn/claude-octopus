@@ -1762,7 +1762,10 @@ validate_model_allowed() {
     log WARN "Model '$model' blocked by $allowlist_var (allowed: $allowlist)"
     # v8.49.0: Use capability-aware fallback instead of naive first-in-list
     local fallback=""
-    if command -v find_capable_fallback &>/dev/null 2>&1; then
+    # An allowlist written for 5.5 keeps the same family when the default is 5.6.
+    if [[ "$model" == claude-*-5-6 && ",$allowlist," == *",${model%-6}-5,"* ]]; then
+        fallback="${model%-6}-5"
+    elif command -v find_capable_fallback &>/dev/null 2>&1; then
         # Try to find a model with matching capabilities that IS in the allowlist
         local capable
         capable=$(find_capable_fallback "$model" "$provider" 2>/dev/null) || true

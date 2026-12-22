@@ -109,6 +109,7 @@ _octo_cc_bin_stat() {
 
 detect_claude_code_version() {
     _octo_host_version_probe_attempted=false
+    SUPPORTS_CLAUDE_5_6=false
     # v9.16.0: Non-Claude hosts skip CC version detection entirely.
     if [[ "$OCTOPUS_HOST" == "codex" ]]; then
         CLAUDE_CODE_VERSION=""
@@ -696,6 +697,20 @@ detect_claude_code_version() {
     if version_compare "$CLAUDE_CODE_VERSION" "2.1.354" ">="; then
         SUPPORTS_CLAUDE_5_6=true
     fi
+    # A configured worker receives the model, so its version decides instead.
+    if [[ "$_cc_effort_cacheable" != true ]]; then
+        local _claude_worker_version
+        _claude_worker_version="$(unset MISTRAL_API_KEY
+            ! _octo_skip_discovery_probes &&
+                source "${BASH_SOURCE[0]%/*}/provider-versions.sh" && octo_claude_installed_version)" ||
+            _claude_worker_version=unknown
+        SUPPORTS_CLAUDE_5_6=false
+        if [[ "$_claude_worker_version" =~ ^[0-9] ]] && version_compare "$_claude_worker_version" "2.1.354" ">="; then
+            SUPPORTS_CLAUDE_5_6=true
+        fi
+    fi
+    # Bedrock keeps the 5.5 defaults because 5.6 is not in every region.
+    [[ "${CLAUDE_CODE_USE_BEDROCK:-0}${CLAUDE_CODE_USE_MANTLE:-0}" == 00 ]] || SUPPORTS_CLAUDE_5_6=false
 
     log "INFO" "Claude Code v$CLAUDE_CODE_VERSION detected"
     log "INFO" "Task Management: $SUPPORTS_TASK_MANAGEMENT | Fork Context: $SUPPORTS_FORK_CONTEXT | Agent Teams: $SUPPORTS_AGENT_TEAMS"

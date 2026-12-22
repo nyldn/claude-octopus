@@ -61,6 +61,6 @@ Existing configuration is authoritative:
 3. cost tier;
 4. current-model fallback.
 
-Fresh configurations use the version-gated Opus default, Sonnet 5, and GPT-5.6 defaults. Fable 5.1 and
+Fresh configurations use the version-gated Opus and Sonnet defaults and the current GPT defaults. Fable 5.1 and
 GPT-6 Astra remain outside every built-in default and fallback. Existing
 configurations are not silently rewritten to those models.

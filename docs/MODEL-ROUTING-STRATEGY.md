@@ -45,8 +45,10 @@ operator configures an object tier.
 
 Claude Octopus uses Opus 5.6 as its premium lead model, GPT-6.2 Sol as the
 independent coding/review peer, and Sonnet 5.6 as the standard Claude seat.
-Both Claude defaults need Claude Code v2.1.354 or newer. Older clients use the
-newest Opus and Sonnet that they support.
+Both Claude defaults need Claude Code v2.1.354 or newer in the CLI that runs the
+seat. Older clients, and clients configured for Amazon Bedrock, use the newest
+earlier Opus and Sonnet that the client supports. Octopus checks the CLI version,
+not whether the account can use a model.
 Fable 5.1 and GPT-6 Astra are cataloged but remain explicit capability
 escalations. Neither is an automatic default, premium-tier target, or generic
 fallback.
@@ -143,7 +145,8 @@ They are the defaults for unpinned Claude CLI seats on supported clients. The
 `anthropic-api` seat stays on Sonnet 5.5 because `between_tools` needs it, and
 the `claude-sdk` default does not change. Opus 5.6 requires 30-day data
 retention unless the organization is eligible for zero data retention, and both
-models are off on Enterprise plans until an administrator enables them. Set
+models are off on Enterprise plans until an administrator enables them. Octopus
+does not detect this, so enable them or pin 5.5. Set
 `OCTOPUS_OPUS_MODEL=claude-opus-5-5` to keep the premium seat on 5.5, or
 `OCTOPUS_CLAUDE_MODEL=claude-sonnet-5-5` to keep the standard seat there.
 
@@ -243,13 +246,13 @@ and [Agent SDK thinking types](https://code.claude.com/docs/en/agent-sdk/python#
 | Model | Default job | Standard price per MTok (input/output) |
 |---|---|---:|
 | Claude Opus 5.6 | architecture, planning, security reasoning, final judgment | $4 / $20 |
-| Claude Opus 5.5 | premium lead when Opus 5.6 is unavailable | $4 / $20 |
+| Claude Opus 5.5 | premium lead on clients older than v2.1.354, or when pinned | $4 / $20 |
 | Claude Opus 5 | premium lead when Opus 5.5 is unavailable; Fable security and refusal fallback | $5 / $25 |
 | GPT-6.2 Sol | implementation, terminal work, independent code review (Codex CLI v0.171.0+) | $2 / $10 |
 | GPT-6.1 Terra | balanced Codex alternative | $1 / $5 |
 | GPT-5.6 Luna | budget Codex alternative | $0.20 / $1.20 |
 | Claude Sonnet 5.6 | standard Claude orchestration and synthesis on supported clients | $2 / $10 |
-| Claude Sonnet 5.5 | standard Claude seat when Sonnet 5.6 is unavailable | $2 / $10 |
+| Claude Sonnet 5.5 | standard Claude seat on clients older than v2.1.354, or when pinned | $2 / $10 |
 | Claude Sonnet 5 | standard Claude seat on clients older than v2.1.284 | $2 / $10 |
 | Claude Haiku 4.5 | budget Claude work | $1 / $5 |
 | Claude Haiku 5.5 | opt-in budget pin for classification, extraction and short tool tasks | $0.10 / $0.50 through 100K input; $0.50 / $2.50 above 100K |
