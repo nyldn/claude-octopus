@@ -379,7 +379,7 @@ function* decodeGitPaths(output) {
     }
 }
 
-/** @param {string} root @param {boolean} trackedOnly @param {string[]} focusList @param {() => Iterable<string>} findChangedFiles @param {number} deadline @param {() => string} emptyGitDir */
+/** @param {string} root @param {boolean} trackedOnly @param {string[]} focusList @param {() => Iterable<string>} findChangedFiles @param {number} deadline @param {() => string | null} emptyGitDir */
 function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, emptyGitDir) {
     if (trackedOnly) {
         const worktree = runMapGit(root, ['rev-parse', '--is-inside-work-tree'], deadline - Date.now());
@@ -397,11 +397,40 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
     /** @type {Map<string, {directory: string, files: Set<string>, gitEnv?: NodeJS.ProcessEnv}>} */
     const embeddedFiles = new Map();
 
+    // Set when the root lies inside a submodule that has no Git data.
+    /** @type {NodeJS.ProcessEnv | undefined} */
+    let rootEnv;
+    let rootTracked = false;
+
+    /**
+     * List source without its own Git data through an empty repository, so its
+     * ignore rules apply and those of the parent do not.
+     * @param {string} worktree
+     */
+    function exportedEnv(worktree) {
+        const gitDir = emptyGitDir();
+        return gitDir ? {GIT_DIR: gitDir, GIT_WORK_TREE: worktree} : undefined;
+    }
+
+    /** Find the submodule without Git data that contains the root. */
+    function findExportedRoot() {
+        const prefix = runMapGit(root, ['rev-parse', '--show-prefix'], Math.max(1, deadline - Date.now()));
+        if (prefix.status !== 0) return null;
+        let name = prefix.stdout.toString('utf8').replace(/\/?\n$/, '');
+        for (let directory = root; name && name !== '.'; name = path.posix.dirname(name)) {
+            const entry = runMapGit(root, ['rev-parse', '--verify', '-q', `:0:${name}`], Math.max(1, deadline - Date.now()));
+            // Only a submodule is a directory with its own index entry.
+            if (entry.status === 0) return directory;
+            directory = path.dirname(directory);
+        }
+        return null;
+    }
+
     /** @param {string[]} focus */
     function listFiles(focus) {
         let remainingBytes = MAX_GIT_OUTPUT_BYTES;
         /** @type {{directory: string, prefix: string, focus: string[], owner: {directory: string, prefix: string, gitEnv?: NodeJS.ProcessEnv}, gitEnv?: NodeJS.ProcessEnv}[]} */
-        const pending = [{directory: root, prefix: '', focus, owner: {directory: root, prefix: ''}}];
+        const pending = [{directory: root, prefix: '', focus, owner: {directory: root, prefix: '', gitEnv: rootEnv}, gitEnv: rootEnv}];
         let next = 0;
         let truncated = false;
         while (next < pending.length) {
@@ -435,8 +464,8 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
             const error = /** @type {NodeJS.ErrnoException | undefined} */ (res.error);
             const unavailable = error?.code === 'ENOENT' ||
                 (res.status === 128 && res.stderr?.toString('utf8').includes('not a git repository'));
-            if (unavailable && !trackedOnly && !prefix && !focus.length) return null;
-            if (prefix && res.status === 128) {
+            if (unavailable && !trackedOnly && !prefix && !gitEnv && !focus.length) return null;
+            if ((prefix || gitEnv) && res.status === 128) {
                 // A moved or incomplete submodule can leave a stale .git pointer.
                 // Git words this error differently across platforms.
                 truncated = true;
@@ -460,6 +489,7 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
                 if (!untracked && tab < 0) continue;
                 const file = prefix + (untracked ? entry.slice(2) : entry.slice(tab + 1));
                 const childRepository = untracked ? file.endsWith('/') : entry.slice(2, 9) === '160000 ';
+                if (!prefix && !untracked && file !== './') rootTracked = true;
                 if (!childRepository) {
                     // A listed file is already checked or queued, so a retry must not queue it again.
                     const listed = paths.has(file);
@@ -475,20 +505,21 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
                 const childPath = file.replace(/\/$/, '');
                 if (seenChildren.has(childPath)) continue;
                 seenChildren.add(childPath);
-                // Git lists a root that is itself a submodule without Git data as `./`.
-                const child = childPath === '.' ? root : resolveSafePriorityFile(root, childPath);
+                const child = resolveSafePriorityFile(root, childPath);
                 if (!child) continue;
                 const exported = !fs.existsSync(path.join(child, '.git'));
                 if (exported && (untracked || !hasFiles(child))) continue;
-                const childPrefix = childPath === '.' ? '' : `${childPath}/`;
+                const childPrefix = `${childPath}/`;
                 // Focus on this repository or a parent directory selects all of it.
                 const wholeChild = focus.some(name => childPrefix.startsWith(`${name}/`));
                 const childFocus = wholeChild ? [] : focus.filter(name => name.startsWith(childPrefix))
                     .map(name => name.slice(childPrefix.length));
                 if (focus.length && !wholeChild && !childFocus.length) continue;
-                // Source without its own Git data: list it through an empty repository, so
-                // its ignore rules apply and those of the parent do not.
-                const childEnv = exported ? {GIT_DIR: emptyGitDir(), GIT_WORK_TREE: child} : undefined;
+                const childEnv = exported ? exportedEnv(child) : undefined;
+                if (exported && !childEnv) {
+                    truncated = true;
+                    continue;
+                }
                 pending.push({
                     directory: child, prefix: childPrefix, focus: childFocus, gitEnv: childEnv,
                     // A submodule has its own rules; an untracked repository also follows its owner's.
@@ -527,6 +558,16 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
     }
     let truncated = listFiles([]);
     if (truncated === null) return null;
+    const exportedRoot = trackedOnly || rootTracked ? null : findExportedRoot();
+    if (exportedRoot) {
+        // The first listing applied the parent's rules, so replace it.
+        paths.clear();
+        childUntracked.clear();
+        embeddedFiles.clear();
+        rootEnv = exportedEnv(exportedRoot);
+        truncated = rootEnv ? listFiles([]) ?? true : true;
+        if (!rootEnv) return { paths, truncated, focusPaths: focusList, childUntracked };
+    }
     /** @type {Set<string>} */
     const missingFiles = new Set();
     /** @type {Set<string>} */
@@ -558,7 +599,8 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
     }
     // Finish the listing first, so slow change discovery cannot use up its time.
     removeIgnored();
-    const changedFiles = findChangedFiles();
+    // The parent repository records no changes inside such a submodule.
+    const changedFiles = exportedRoot ? [] : findChangedFiles();
     if (truncated) {
         // Changed files may also lie beyond the retained prefix. Query them in
         // batches that fit the Windows command-line limit.
@@ -885,9 +927,15 @@ export function generateRepoMap(options = {}) {
             diffTruncated = options.diff === true && Date.now() >= gitDeadline;
             return diffSet;
         }, gitDeadline, () => {
-            if (!emptyGit) {
+            if (emptyGit) return emptyGit;
+            try {
+                // Written directly, because user settings can make `git init` fail.
                 emptyGit = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-map-git-'));
-                runMapGit(emptyGit, ['init', '-q', '--bare', '--template='], Math.max(1, gitDeadline - Date.now()));
+                for (const name of ['objects', 'refs']) fs.mkdirSync(path.join(emptyGit, name));
+                fs.writeFileSync(path.join(emptyGit, 'config'), `[core]\n\tignorecase = ${process.platform !== 'linux'}\n`);
+                fs.writeFileSync(path.join(emptyGit, 'HEAD'), 'ref: refs/heads/main\n');
+            } catch {
+                return null;
             }
             return emptyGit;
         });

@@ -637,6 +637,21 @@ test('map.mjs lists submodule source that has no Git data', t => {
     assert.deepEqual(generateRepoMap({root: repo}).entries.map(entry => entry.path).sort(), ['app.mjs', 'component/app.mjs']);
     const inside = generateRepoMap({root: path.join(repo, 'component')});
     assert.deepEqual(inside.entries.map(entry => entry.path), ['app.mjs']);
+    writeFile(path.join(repo, 'component', 'src', 'app.mjs'), 'export function deep() {}\n');
+    writeFile(path.join(repo, 'component', 'src', 'ignored.mjs'), 'export function deep() {}\n');
+    const below = generateRepoMap({root: path.join(repo, 'component', 'src'), diff: true});
+    assert.deepEqual(below.entries.map(entry => entry.path), ['app.mjs']);
+    assert.deepEqual(below.diff_files, []);
+
+    // Without a temporary directory, the ignore rules cannot be checked.
+    const tmpdir = t.mock.method(os, 'tmpdir', () => path.join(repo, 'missing'));
+    for (const [root, expected] of [[repo, ['app.mjs']], [path.join(repo, 'component'), []]]) {
+        const partial = generateRepoMap({root: /** @type {string} */ (root)});
+        assert.deepEqual(partial.entries.map(entry => entry.path), expected);
+        assert.equal(partial.scan_truncated, true);
+    }
+    tmpdir.mock.restore();
+    fs.rmSync(path.join(repo, 'component', 'src'), {recursive: true});
 
     // Its own rules also cover repositories nested inside it.
     const nested = path.join(repo, 'component', 'nested');
