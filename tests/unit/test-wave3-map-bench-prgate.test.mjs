@@ -572,6 +572,26 @@ test('map.mjs does not spend the Git output limit on skipped directories', t => 
     }
 });
 
+test('map.mjs lists the checked-out files of a large sparse checkout', t => {
+    const repo = makeTmp(t, 'octo-map-sparse-');
+    fixtureGit(repo, ['init', '-q']);
+    writeFile(path.join(repo, 'z-selected', 'app.mjs'), 'export function app() {}\n');
+    writeFile(path.join(repo, 'z-selected', 'kept.mjs'), 'export function kept() {}\n');
+    fixtureGit(repo, ['add', '.']);
+    const oid = fixtureGit(repo, ['rev-parse', ':z-selected/app.mjs']).stdout.trim();
+    // Enough names to pass both the 50,000-file limit and the 8 MiB listing limit.
+    const absent = Array.from({length: 51000}, (_, i) => `a-large/${'x'.repeat(170)}-${i}.mjs\0`);
+    fixtureGit(repo, ['update-index', '-z', '--index-info'], absent.map(name => `100644 ${oid}\t${name}`).join(''));
+    // A skipped file that is still on disk stays in the map.
+    fixtureGit(repo, ['update-index', '--skip-worktree', '-z', '--stdin'], absent.join('') + 'z-selected/kept.mjs\0');
+    fixtureGit(repo, ['config', 'core.sparseCheckout', 'true']);
+    for (const trackedOnly of [false, true]) {
+        const map = generateRepoMap({root: repo, trackedOnly});
+        assert.deepEqual(map.entries.map(entry => entry.path).sort(), ['z-selected/app.mjs', 'z-selected/kept.mjs']);
+        assert.equal(map.scan_truncated, false);
+    }
+});
+
 test('map.mjs keeps changed files when a staged diff exceeds the listing cap', t => {
     const repo = makeTmp(t, 'octo-map-large-diff-');
     fixtureGit(repo, ['init', '-q']);

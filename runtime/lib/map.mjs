@@ -27,6 +27,7 @@ const MAX_SCAN_ENTRIES = 50000;
 const MAX_SCAN_MS = 5000;
 const MAX_GIT_OUTPUT_BYTES = 8 * 1024 * 1024;
 const MAX_GIT_DIFF_BYTES = 4 * MAX_GIT_OUTPUT_BYTES;
+const MAX_GIT_SPARSE_BYTES = 16 * MAX_GIT_OUTPUT_BYTES;
 const SENSITIVE_NAME = /^(?:id_.+|.*(?:credentials|secret).*|.*\.(?:key|pem|p12|pfx|kdbx)|.*\.tfstate.*)$/i;
 
 const SKIP_DIRS = new Set([
@@ -429,6 +430,20 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
         return null;
     }
 
+    /** @type {Map<string, boolean>} */
+    const sparseDirectories = new Map();
+    /** Whether a sparse checkout leaves this file out of the worktree. @param {string} entry @param {string} file */
+    function isOutsideSparse(entry, file) {
+        if (!entry.startsWith('S ')) return false;
+        const directory = path.posix.dirname(file);
+        let present = sparseDirectories.get(directory);
+        if (present === undefined) {
+            present = fs.existsSync(path.join(root, directory));
+            sparseDirectories.set(directory, present);
+        }
+        return !present || !fs.existsSync(path.join(root, file));
+    }
+
     /** @param {string[]} focus */
     function listFiles(focus) {
         let remainingBytes = MAX_GIT_OUTPUT_BYTES;
@@ -441,8 +456,8 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
             const timeout = deadline - Date.now();
             if (timeout <= 0 || remainingBytes <= 0) return true;
 
-            const args = ['ls-files', '-z', '--cached'];
-            if (!trackedOnly) args.push('-t', '--stage', '--abbrev=4', '--others', '--exclude-standard');
+            const args = ['ls-files', '-z', '-t', '--cached'];
+            if (!trackedOnly) args.push('--stage', '--abbrev=4', '--others', '--exclude-standard');
             if (localFocus.length) {
                 // A pathspec inside a gitlink does not select the link itself.
                 // Untracked repositories need the trailing slash, even when
@@ -463,8 +478,16 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
             } else {
                 args.push('--', '.', ...GIT_SKIP_PATHSPECS);
             }
-            const res = runMapGit(directory, args, timeout, undefined, undefined, gitEnv);
-            const error = /** @type {NodeJS.ErrnoException | undefined} */ (res.error);
+            let res = runMapGit(directory, args, timeout, undefined, undefined, gitEnv);
+            let error = /** @type {NodeJS.ErrnoException | undefined} */ (res.error);
+            if (error?.code === 'ENOBUFS') {
+                // A sparse checkout can list far more files than it has, so read past the absent ones.
+                const sparse = runMapGit(directory, ['config', '--type=bool', 'core.sparseCheckout'], Math.max(1, deadline - Date.now()), undefined, undefined, gitEnv);
+                if (sparse.stdout?.toString('utf8').trim() === 'true') {
+                    res = runMapGit(directory, args, Math.max(1, deadline - Date.now()), undefined, MAX_GIT_SPARSE_BYTES, gitEnv);
+                    error = /** @type {NodeJS.ErrnoException | undefined} */ (res.error);
+                }
+            }
             const unavailable = error?.code === 'ENOENT' ||
                 (res.status === 128 && res.stderr?.toString('utf8').includes('not a git repository'));
             if (unavailable && !trackedOnly && !prefix && !gitEnv && !focus.length) return null;
@@ -480,17 +503,27 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
                 const reason = error?.code ?? res.signal ?? res.status;
                 throw new Error('Unable to enumerate repository files with Git (ls-files: ' + reason + ')');
             }
-            truncated ||= outputTruncated || res.stdout.length > remainingBytes;
+            truncated ||= outputTruncated;
             const seenChildren = new Set();
-            for (const entry of decodeGitPaths(res.stdout.subarray(0, remainingBytes))) {
+            for (const entry of decodeGitPaths(res.stdout)) {
+                const listedFile = prefix + entry.slice(trackedOnly || entry.startsWith('? ') ? 2 : entry.indexOf('\t') + 1);
+                if (isOutsideSparse(entry, listedFile)) {
+                    if (!prefix) rootTracked = true;
+                    continue;
+                }
+                remainingBytes -= Buffer.byteLength(entry) + 1;
+                if (remainingBytes < 0) {
+                    truncated = true;
+                    break;
+                }
                 if (trackedOnly) {
-                    paths.add(entry);
+                    paths.add(listedFile);
                     continue;
                 }
                 const untracked = entry.startsWith('? ');
                 const tab = entry.indexOf('\t');
                 if (!untracked && tab < 0) continue;
-                const file = prefix + (untracked ? entry.slice(2) : entry.slice(tab + 1));
+                const file = listedFile;
                 const childRepository = untracked ? file.endsWith('/') : entry.slice(2, 9) === '160000 ';
                 if (!prefix && !untracked && file !== './') rootTracked = true;
                 if (!childRepository) {
@@ -529,7 +562,6 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
                     owner: untracked ? owner : {directory: child, prefix: childPrefix, gitEnv: childEnv},
                 });
             }
-            remainingBytes -= res.stdout.length;
         }
         return truncated;
     }
@@ -791,9 +823,10 @@ function scanRepository(canonicalRoot, limits) {
             scanTruncated = true;
             break;
         }
-        visitedEntries += 1;
         const safePath = resolveSafePriorityFile(canonicalRoot, rel);
         if (!safePath) continue;
+        // Git also lists files missing from the worktree. They do not use up the limit.
+        visitedEntries += 1;
         const inspected = inspectCandidateFile(canonicalRoot, safePath);
         if (!inspected || seenPaths.has(inspected.path)) continue;
         seenPaths.add(inspected.path);
