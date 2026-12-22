@@ -438,6 +438,7 @@ feature_workflow_gate() {
 run_agent_sync_consultative() {
     printf '%s\n' "$2" >> "$FIXTURE_RUNTIME/reasoning-prompts"
     [[ "${FIXTURE_REASONING_EMPTY:-false}" == true ]] || printf 'Verified reasoning fixture result\n'
+    [[ "${FIXTURE_REASONING_LONG:-false}" != true ]] || printf '### Quality Gate: FAILED\n## Status: FAILED\n%20000s\n' end
 }
 spawn_agent_capture_pid() {
     local id="$3"
@@ -1238,9 +1239,15 @@ printf 'inactive-safe\\n'
         self.assertIn(f"validation={report}\n", result.stdout.decode())
         self.assertIn(f"Validation complete: {report}\n", (runtime / "log").read_text())
         text = report.read_text()
-        self.assertIn("### Quality Gate: WARNING\n- No coding task ran", text)
+        self.assertIn("### Quality Gate: WARNING\n- No new coding task ran", text)
         self.assertIn("- T001: run:runtime-fixture-wave-1\n", text)
-        self.assertIn("### Reasoning Result: T001.md\nVerified reasoning fixture result\n", text)
+        self.assertIn("### Reasoning Result: T001\nFull result: ", text)
+        self.assertIn("\n> Verified reasoning fixture result\n", text)
+        # A report that already exists belongs to another run.
+        result, _, _ = self.run_dispatcher(contract)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(report.read_text(), text)
+        report.unlink()
         checker = PLUGIN / "scripts/helpers/workflow-result.sh"
         reader = checker.read_text().split("<<'PYTHON'\n", 1)[1].split("\nPYTHON\n", 1)[0]
         marker = Path(self.temp.name) / "invocation-fixture"
@@ -1250,6 +1257,13 @@ printf 'inactive-safe\\n'
         checked = subprocess.run([sys.executable, "-I", "-", "develop", str(marker), str(report.parent)],
                                  input=reader, capture_output=True, text=True)
         self.assertEqual((checked.returncode, checked.stdout.strip()), (0, str(report.resolve())), checked.stderr)
+        report.unlink()
+        two = self.contract(*(self.task(i, kind="reasoning", files=[], reads=["src/file1.py"]) for i in (1, 2)))
+        result, _, _ = self.run_dispatcher(two, FIXTURE_REASONING_LONG="true")
+        self.assertEqual(result.returncode, 0, (result.stdout + result.stderr).decode())
+        text = report.read_text()
+        self.assertLess(text.index("### Reasoning Result: T002\n"), 6000)
+        self.assertNotRegex(text, r"(?m)^#+ (Quality Gate|Status): FAILED")
         report.unlink()
         result, runtime, events = self.run_dispatcher(contract, FIXTURE_REASONING_EMPTY="true")
         self.assertNotEqual(result.returncode, 0)

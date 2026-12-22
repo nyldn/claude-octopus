@@ -5286,7 +5286,8 @@ tangle_develop() {
 
     task_group="${OCTOPUS_TANGLE_RUN_ID:-}"
     if [[ -n "$task_group" ]]; then
-        if [[ ! "$task_group" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ || "$task_group" == *..* ]]; then
+        # "-wave-<n>" names the waves of a run, so a run cannot use it itself.
+        if [[ ! "$task_group" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ || "$task_group" == *..* || "$task_group" =~ -wave-[0-9]+$ ]]; then
             log ERROR "Invalid OCTOPUS_TANGLE_RUN_ID: $task_group"
             return 1
         fi
@@ -5322,7 +5323,7 @@ tangle_develop() {
 _tangle_develop_in_workspace() {
     local prompt="$1"
     local grasp_file="${2:-}"
-    local task_group="${3:-$(date +%s)}"
+    local task_group="${3:-$(tangle_next_run_id)}"
     local pre_resolved_plan_file="${4:-}"
     local grasp_results_root="${5:-}"
 
@@ -6656,7 +6657,7 @@ ink_deliver() {
 
     # Check 2: No critical failures from tangle phase
     if [[ "$audit_mode" != --committed-audit && -n "$tangle_results" && -f "$tangle_results" ]]; then
-        if grep -q "Quality Gate: FAILED" "$tangle_results" 2>/dev/null; then
+        if grep -q "^### Quality Gate: FAILED" "$tangle_results" 2>/dev/null; then
             log WARN "Development phase has failed quality gate. Proceeding with caution."
             checks_passed=false
 
@@ -7607,7 +7608,7 @@ ${obs_ctx}"
 
         # Check quality gate status for autonomy
         local tangle_status="completed"
-        if grep -q "Quality Gate: FAILED" "$tangle_validation" 2>/dev/null; then
+        if grep -q "^### Quality Gate: FAILED" "$tangle_validation" 2>/dev/null; then
             tangle_status="warning"
         fi
         # v8.14.0: Capture phase context in persistent state

@@ -76,10 +76,12 @@ run_id_log="$TEST_ROOT/invalid-run-id.log"
 log() { printf '%s %s\n' "$1" "$2" >> "$run_id_log"; }
 status=0
 tangle_develop "invalid run id" || status=$?
+# Another run's wave would share this name.
+OCTOPUS_TANGLE_RUN_ID="run-wave-2" tangle_develop "reserved run id" && status=0
 log() { :; }
 if [[ "$status" -ne 0 \
     && -z "$SEEN_PROJECT_ROOT" \
-    && "$(grep -c 'Invalid OCTOPUS_TANGLE_RUN_ID' "$run_id_log" 2>/dev/null || true)" -eq 1 ]]; then
+    && "$(grep -c 'Invalid OCTOPUS_TANGLE_RUN_ID' "$run_id_log" 2>/dev/null || true)" -eq 2 ]]; then
     test_pass
 else
     test_fail "invalid run ID reached delegated execution: ${SEEN_PROJECT_ROOT:-none}"

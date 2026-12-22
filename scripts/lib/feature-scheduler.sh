@@ -179,21 +179,31 @@ _feature_tasks_parallel_wave() {
 # Reasoning and resumed tasks skip the coding validation that writes the run's
 # report. Embrace, Deliver and the workflow result check all need one.
 _feature_tasks_write_report() {
-    local task_group="$1" prompt="$2" waves="$3" report bytes wave output
+    local task_group="$1" prompt="$2" waves="$3" report bytes generated limit wave output label
+    local -a outputs=()
     report="${RESULTS_DIR:-${HOME}/.claude-octopus/results}/tangle-validation-${task_group}.md"
+    [[ ! -e "$report" && ! -L "$report" ]] || { log ERROR "Validation report already exists: $report"; return 1; }
     bytes=$(LC_ALL=C printf '%s' "$prompt" | wc -c | tr -d '[:space:]') || return 1
+    generated=$(date) && [[ -n "$generated" ]] || return 1
+    for (( wave=1; wave<=waves; wave++ )); do
+        for output in "${FEATURE_TASK_SCHEDULER_DIR}/${task_group}-wave-${wave}-"*.md; do
+            [[ ! -f "$output" ]] || outputs+=("$output")
+        done
+    done
+    # Deliver reads a bounded prefix of this file, so share it between the results.
+    limit=$(( 8000 / (${#outputs[@]} + 1) ))
     mkdir -p "${report%/*}" || return 1
     {
-        printf '# TANGLE Phase Validation Report\n<!-- octopus-workflow-invocation: %s -->\n' "${OCTOPUS_WORKFLOW_INVOCATION_ID:-}"
-        printf '<!-- octopus-task-bytes: %s -->\n## Task: %s\n## Generated: %s\n\n' "$bytes" "$prompt" "$(date)"
-        printf '### Quality Gate: WARNING\n- No coding task ran, so this run validated no code changes.\n\n### Completed Tasks\n'
+        printf '# TANGLE Phase Validation Report\n<!-- octopus-workflow-invocation: %s -->\n' "${OCTOPUS_WORKFLOW_INVOCATION_ID:-}" &&
+        printf '<!-- octopus-task-bytes: %s -->\n## Task: %s\n## Generated: %s\n\n' "$bytes" "$prompt" "$generated" &&
+        printf '### Quality Gate: WARNING\n- No new coding task ran, so this run validated no new code changes.\n\n### Completed Tasks\n' &&
         jq -r '.completed[] | "- \(.id): \(.evidence)"' "$FEATURE_TASK_REPORT" || return 1
-        for (( wave=1; wave<=waves; wave++ )); do
-            for output in "${FEATURE_TASK_SCHEDULER_DIR}/${task_group}-wave-${wave}-"*.md; do
-                [[ -f "$output" ]] || continue
-                printf '\n### Reasoning Result: %s\n' "${output##*-}"
-                cat "$output" || return 1
-            done
+        for output in ${outputs[@]+"${outputs[@]}"}; do
+            label="${output##*-}" # Task IDs are "T" and digits.
+            printf '\n### Reasoning Result: %s\nFull result: %s\n\n' "${label%.md}" "$output" || return 1
+            # Quote it so that its text cannot pass for a status line of this report.
+            head -c "$limit" "$output" | LC_ALL=C sed 's/^/> /' || return 1
+            printf '\n' || return 1
         done
     } > "${report}.tmp" || return 1
     mv -f "${report}.tmp" "$report" || return 1
