@@ -54,13 +54,15 @@ model	auto	0.00	0.00	Copilot subscription auto selector
 model	claude-haiku-4.5	1.00	5.00	Anthropic
 model	claude-haiku-5-5	0.10	0.50	Anthropic Haiku 5.5; base rate through 100K input tokens
 request-rule	claude-haiku-5-5	100000	5.00	5.00	Whole-request multiplier when input exceeds threshold
-model	claude-sonnet-5-5	2.00	10.00	Anthropic current Sonnet
+model	claude-sonnet-5-6	2.00	10.00	Anthropic; verified 2026-12-22 https://platform.claude.com/docs/en/about-claude/pricing
+model	claude-sonnet-5-5	2.00	10.00	Anthropic default Sonnet
 model	claude-sonnet-5	2.00	10.00	Anthropic
 model	claude-sonnet-4.5	3.00	15.00	Anthropic legacy
 model	claude-sonnet-4.6	3.00	15.00	Anthropic
 model	claude-fable-5-2	8.00	40.00	Anthropic explicit-only frontier
 model	claude-fable-5-1	10.00	50.00	Anthropic explicit-only frontier
 model	claude-fable-5	10.00	50.00	Anthropic opt-in
+model	claude-opus-5-6	4.00	20.00	Anthropic; verified 2026-12-22 https://platform.claude.com/docs/en/about-claude/pricing
 model	claude-opus-5-5	4.00	20.00	Anthropic
 model	claude-opus-5	5.00	25.00	Anthropic
 model	claude-opus-5-fast	10.00	50.00	Anthropic fast
@@ -78,8 +80,8 @@ model	gpt-5.6-luna-high	0.00	0.00	Cursor subscription route
 model	claude-sonnet-5-thinking-high	0.00	0.00	Cursor subscription route
 model	claude-opus-5-thinking-high	0.00	0.00	Cursor subscription route
 model	gemini-3.7-flash-high	0.00	0.00	Cursor subscription route
-model	z-ai/glm-5	1.00	3.20	OpenRouter; verified 2026-12-14 https://openrouter.ai/api/v1/models
-model	moonshotai/kimi-k2.5	0.50	2.50	OpenRouter; verified 2026-12-14 https://openrouter.ai/api/v1/models
+model	z-ai/glm-5	0.60	1.92	OpenRouter; verified 2026-12-22 https://openrouter.ai/api/v1/models
+model	moonshotai/kimi-k2.5	0.60	3.00	OpenRouter; verified 2026-12-22 https://openrouter.ai/api/v1/models
 model	deepseek/deepseek-v4-pro	0.888188	1.5082	OpenRouter catalog estimate; verified 2026-12-18 https://openrouter.ai/api/v1/models
 model	deepseek/deepseek-v4-flash	0.30	1.20	DeepSeek Flash peak uncached fallback; legacy alias now serves V4.1 Flash; verified 2026-11-12 https://api-docs.deepseek.com/quick_start/pricing/; gateway billing varies
 model	deepseek/deepseek-r1-0528	0.50	2.15	OpenRouter legacy route estimate; verified 2026-12-18 https://openrouter.ai/api/v1/models
@@ -113,6 +115,27 @@ provider-override	cursor-agent	0.00	0.00	Cursor subscription pricing wins over m
 provider-override	grok	3.00	15.00	Standalone xAI pricing wins over Cursor model metadata
 cache-rule	claude	0.10	1.25	1.00	Anthropic prompt caching (0.1x read, 1.25x 5m write, reasoning at output rate)
 cache-rule	claude-sdk	0.10	1.25	1.00	Anthropic Agent SDK prompt caching
+cache-rule	claude-opus-5-6	0.05	1.25	1.00	Published cached-input rate; verified 2026-12-22 https://platform.claude.com/docs/en/about-claude/pricing
+cache-rule	claude-opus-5-5	0.05	1.25	1.00	Published cached-input rate; verified 2026-12-22 https://platform.claude.com/docs/en/about-claude/pricing
+cache-rule	claude-sonnet-5-6	0.05	1.25	1.00	Published cached-input rate; verified 2026-12-22 https://platform.claude.com/docs/en/about-claude/pricing
+cache-rule	claude-sonnet-5-5	0.05	1.25	1.00	Published cached-input rate; verified 2026-12-22 https://platform.claude.com/docs/en/about-claude/pricing
+cache-rule	claude-fable-5-2	0.025	1.25	1.00	Published cached-input rate; verified 2026-12-22 https://platform.claude.com/docs/en/about-claude/pricing
+cache-rule	claude-fable-5-1	0.025	1.25	1.00	Published cached-input rate; verified 2026-12-22 https://platform.claude.com/docs/en/about-claude/pricing
+cache-rule	gpt-6.3-astra	0.05	1.00	1.00	Published cached-input rate; verified 2026-12-22 https://developers.openai.com/api/docs/pricing
+cache-rule	gpt-6.2-astra	0.05	1.00	1.00	Published cached-input rate; verified 2026-12-22 https://developers.openai.com/api/docs/pricing
+cache-rule	gpt-6.2-sol	0.05	1.00	1.00	Published cached-input rate; verified 2026-12-22 https://developers.openai.com/api/docs/pricing
+cache-rule	gpt-6.1-sol	0.05	1.00	1.00	Published cached-input rate; verified 2026-12-22 https://developers.openai.com/api/docs/pricing
+cache-rule	gpt-6.1-terra	0.05	1.00	1.00	Published cached-input rate; verified 2026-12-22 https://developers.openai.com/api/docs/pricing
+cache-rule	gpt-6-astra	0.10	1.00	1.00	Published cached-input rate; verified 2026-12-22 https://developers.openai.com/api/docs/pricing
+cache-rule	gpt-6-sol	0.10	1.00	1.00	Published cached-input rate; verified 2026-12-22 https://developers.openai.com/api/docs/pricing
+cache-rule	gpt-6-luna	0.10	1.00	1.00	Published cached-input rate; verified 2026-12-22 https://developers.openai.com/api/docs/pricing
+cache-rule	gpt-5.6-sol	0.10	1.00	1.00	Published cached-input rate; verified 2026-12-22 https://developers.openai.com/api/docs/pricing
+cache-rule	gpt-5.6-terra	0.10	1.00	1.00	Published cached-input rate; verified 2026-12-22 https://developers.openai.com/api/docs/pricing
+cache-rule	gpt-5.6-luna	0.10	1.00	1.00	Published cached-input rate; verified 2026-12-22 https://developers.openai.com/api/docs/pricing
+cache-rule	gpt-5.5	0.10	1.00	1.00	Published cached-input rate; verified 2026-12-22 https://developers.openai.com/api/docs/pricing
+cache-rule	gpt-5.4	0.10	1.00	1.00	Published cached-input rate; verified 2026-12-22 https://developers.openai.com/api/docs/pricing
+cache-rule	gpt-5.4-mini	0.10	1.00	1.00	Published cached-input rate; verified 2026-12-22 https://developers.openai.com/api/docs/pricing
+cache-rule	gpt-5.3-codex	0.10	1.00	1.00	Published cached-input rate; verified 2026-12-22 https://developers.openai.com/api/docs/pricing
 cache-rule	codex	0.50	1.00	1.00	OpenAI/Codex cached input (0.5x read, no write premium, reasoning at output rate)
 cache-rule	openai	0.50	1.00	1.00	OpenAI API cached input (0.5x read, reasoning at output rate)
 cache-rule	gemini	0.25	1.00	1.00	Google Gemini context caching (0.25x read, reasoning at output rate)

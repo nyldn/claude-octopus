@@ -253,7 +253,7 @@ validate_model_name_for_provider() {
             validate_agy_model_name "$model"
             ;;
         anthropic-api)
-            case "$model" in claude-sonnet-5-5|claude-opus-5-5) return 0 ;; *) return 1 ;; esac
+            case "$model" in claude-sonnet-5-6|claude-sonnet-5-5|claude-opus-5-6|claude-opus-5-5) return 0 ;; *) return 1 ;; esac
             ;;
         atlascloud)
             octo_atlascloud_model "$model" >/dev/null
