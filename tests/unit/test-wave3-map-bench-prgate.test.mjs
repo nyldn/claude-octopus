@@ -592,6 +592,45 @@ test('map.mjs lists the checked-out files of a large sparse checkout', t => {
     }
 });
 
+test('map.mjs lists remaining files after a large unstaged deletion', t => {
+    const repo = makeTmp(t, 'octo-map-deletion-');
+    fixtureGit(repo, ['init', '-q']);
+    writeFile(path.join(repo, 'z-selected', 'app.mjs'), 'export function app() {}\n');
+    fixtureGit(repo, ['add', '.']);
+    const oid = fixtureGit(repo, ['rev-parse', ':z-selected/app.mjs']).stdout.trim();
+    fixtureGit(repo, ['update-index', '-z', '--index-info'], Array.from({length: 51000}, (_, i) =>
+        `100644 ${oid}\ta-large/${'x'.repeat(170)}-${i}.mjs\0`).join(''));
+    for (const trackedOnly of [false, true]) {
+        const map = generateRepoMap({root: repo, trackedOnly});
+        assert.deepEqual(map.entries.map(entry => entry.path), ['z-selected/app.mjs']);
+        assert.equal(map.scan_truncated, false);
+    }
+});
+
+test('map.mjs scans tracked files before untracked generated files', t => {
+    const repo = makeTmp(t, 'octo-map-generated-');
+    fixtureGit(repo, ['init', '-q']);
+    const component = path.join(repo, 'component');
+    fs.mkdirSync(component);
+    fixtureGit(component, ['init', '-q']);
+    writeFile(path.join(component, 'part.mjs'), 'export function part() {}\n');
+    fixtureGit(component, ['add', '.']);
+    writeFile(path.join(repo, 'app.mjs'), 'export function app() {}\n');
+    fixtureGit(repo, ['add', 'app.mjs']);
+    fixtureGit(repo, ['update-index', '--add', '--cacheinfo', `160000,${'1'.repeat(40)},component`]);
+    for (let i = 0; i < 20; i += 1) writeFile(path.join(repo, 'a-generated', `${i}.mjs`), 'export function made() {}\n');
+    const map = generateRepoMap({root: repo, maxFiles: 2});
+    assert.deepEqual(map.entries.map(entry => entry.path).sort(), ['app.mjs', 'component/part.mjs']);
+});
+
+test('map.mjs maps loose files beside a bare repository', t => {
+    const repo = makeTmp(t, 'octo-map-bare-');
+    fixtureGit(repo, ['init', '-q', '--bare', '.bare']);
+    writeFile(path.join(repo, '.git'), 'gitdir: ./.bare\n');
+    writeFile(path.join(repo, 'app.mjs'), 'export function app() {}\n');
+    assert.deepEqual(generateRepoMap({root: repo}).entries.map(entry => entry.path), ['app.mjs']);
+});
+
 test('map.mjs keeps changed files when a staged diff exceeds the listing cap', t => {
     const repo = makeTmp(t, 'octo-map-large-diff-');
     fixtureGit(repo, ['init', '-q']);

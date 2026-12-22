@@ -27,7 +27,7 @@ const MAX_SCAN_ENTRIES = 50000;
 const MAX_SCAN_MS = 5000;
 const MAX_GIT_OUTPUT_BYTES = 8 * 1024 * 1024;
 const MAX_GIT_DIFF_BYTES = 4 * MAX_GIT_OUTPUT_BYTES;
-const MAX_GIT_SPARSE_BYTES = 16 * MAX_GIT_OUTPUT_BYTES;
+const MAX_GIT_RETRY_BYTES = 16 * MAX_GIT_OUTPUT_BYTES;
 const SENSITIVE_NAME = /^(?:id_.+|.*(?:credentials|secret).*|.*\.(?:key|pem|p12|pfx|kdbx)|.*\.tfstate.*)$/i;
 
 const SKIP_DIRS = new Set([
@@ -430,18 +430,19 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
         return null;
     }
 
+    /** @type {Set<string>} */
+    const untrackedPaths = new Set();
     /** @type {Map<string, boolean>} */
-    const sparseDirectories = new Map();
-    /** Whether a sparse checkout leaves this file out of the worktree. @param {string} entry @param {string} file */
-    function isOutsideSparse(entry, file) {
-        if (!entry.startsWith('S ')) return false;
+    const directories = new Map();
+    /** @param {string} file */
+    function hasDirectory(file) {
         const directory = path.posix.dirname(file);
-        let present = sparseDirectories.get(directory);
+        let present = directories.get(directory);
         if (present === undefined) {
             present = fs.existsSync(path.join(root, directory));
-            sparseDirectories.set(directory, present);
+            directories.set(directory, present);
         }
-        return !present || !fs.existsSync(path.join(root, file));
+        return present;
     }
 
     /** @param {string[]} focus */
@@ -481,15 +482,13 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
             let res = runMapGit(directory, args, timeout, undefined, undefined, gitEnv);
             let error = /** @type {NodeJS.ErrnoException | undefined} */ (res.error);
             if (error?.code === 'ENOBUFS') {
-                // A sparse checkout can list far more files than it has, so read past the absent ones.
-                const sparse = runMapGit(directory, ['config', '--type=bool', 'core.sparseCheckout'], Math.max(1, deadline - Date.now()), undefined, undefined, gitEnv);
-                if (sparse.stdout?.toString('utf8').trim() === 'true') {
-                    res = runMapGit(directory, args, Math.max(1, deadline - Date.now()), undefined, MAX_GIT_SPARSE_BYTES, gitEnv);
-                    error = /** @type {NodeJS.ErrnoException | undefined} */ (res.error);
-                }
+                // Files missing from the worktree and untracked files can crowd out the rest, so
+                // read further. The files kept below still count against the smaller limit.
+                res = runMapGit(directory, args, Math.max(1, deadline - Date.now()), undefined, MAX_GIT_RETRY_BYTES, gitEnv);
+                error = /** @type {NodeJS.ErrnoException | undefined} */ (res.error);
             }
             const unavailable = error?.code === 'ENOENT' ||
-                (res.status === 128 && res.stderr?.toString('utf8').includes('not a git repository'));
+                (res.status === 128 && /not a git repository|must be run in a work tree/.test(res.stderr?.toString('utf8') ?? ''));
             if (unavailable && !trackedOnly && !prefix && !gitEnv && !focus.length) return null;
             if ((prefix || gitEnv) && res.status === 128) {
                 // A moved or incomplete submodule can leave a stale .git pointer.
@@ -505,13 +504,18 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
             }
             truncated ||= outputTruncated;
             const seenChildren = new Set();
-            for (const entry of decodeGitPaths(res.stdout)) {
+            // Git lists untracked files first. Take tracked files first, so generated files cannot crowd them out.
+            const entries = [...decodeGitPaths(res.stdout)];
+            const isUntracked = (/** @type {string} */ entry) => entry.startsWith('? ');
+            for (const entry of [...entries.filter(name => !isUntracked(name)), ...entries.filter(isUntracked)]) {
                 const listedFile = prefix + entry.slice(trackedOnly || entry.startsWith('? ') ? 2 : entry.indexOf('\t') + 1);
-                if (isOutsideSparse(entry, listedFile)) {
+                const present = hasDirectory(listedFile);
+                if (entry.startsWith('S ') && !(present && fs.existsSync(path.join(root, listedFile)))) {
+                    // A sparse checkout leaves this file out of the worktree.
                     if (!prefix) rootTracked = true;
                     continue;
                 }
-                remainingBytes -= Buffer.byteLength(entry) + 1;
+                if (present) remainingBytes -= Buffer.byteLength(entry) + 1;
                 if (remainingBytes < 0) {
                     truncated = true;
                     break;
@@ -520,7 +524,7 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
                     paths.add(listedFile);
                     continue;
                 }
-                const untracked = entry.startsWith('? ');
+                const untracked = isUntracked(entry);
                 const tab = entry.indexOf('\t');
                 if (!untracked && tab < 0) continue;
                 const file = listedFile;
@@ -530,6 +534,7 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
                     // A listed file is already checked or queued, so a retry must not queue it again.
                     const listed = paths.has(file);
                     paths.add(file);
+                    if (untracked) untrackedPaths.add(file);
                     if (prefix && untracked && !owner.gitEnv) childUntracked.add(file);
                     if (owner.prefix !== prefix && !listed) {
                         const group = embeddedFiles.get(owner.prefix) ?? {directory: owner.directory, files: new Set(), gitEnv: owner.gitEnv};
@@ -660,6 +665,10 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
     }
     removeIgnored();
     const focusPaths = focusSpellings.map(spellings => spellings.find(name => paths.has(name)) ?? spellings[0]);
+    // Keep tracked files first across submodules too.
+    for (const file of untrackedPaths) {
+        if (paths.delete(file)) paths.add(file);
+    }
     return { paths, truncated, focusPaths, childUntracked };
 }
 
