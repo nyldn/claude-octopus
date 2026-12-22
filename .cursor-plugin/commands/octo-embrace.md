@@ -263,8 +263,10 @@ Verify the gate logged `Debate gate completed:` with an `embrace-gate-develop-de
 Run the deliver phase via orchestrate.sh:
 
 ```bash
-bash "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/orchestrate.sh" ink <user's prompt>
+bash "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/orchestrate.sh" ink "<user's prompt>" "<tangle-validation file>"
 ```
+
+Pass the same file that Develop logged as `Validation complete:`. If it logged no such line, leave the file out.
 
 This runs multi-provider validation. Results saved to `delivery-*.md` in the session results directory.
 

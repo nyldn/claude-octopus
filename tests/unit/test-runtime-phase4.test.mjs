@@ -1654,6 +1654,7 @@ test('runProcess checks pre-aborted AbortSignal before spawning and preserves po
   assert.equal(preRes.timeoutReason, 'abort');
   assert.equal(preRes.exitCode, null);
   assert.equal(preRes.signal, null);
+  assert.equal(preRes.cleanupIncomplete, false);
   assert.equal(fs.existsSync(marker), false);
 
   // Abort after startup terminates the running child with a numeric PID.
@@ -1668,6 +1669,7 @@ test('runProcess checks pre-aborted AbortSignal before spawning and preserves po
   assert.equal(typeof postRes.pid, 'number');
   assert.equal(postRes.timedOut, true);
   assert.equal(postRes.timeoutReason, 'abort');
+  assert.equal(postRes.cleanupIncomplete, false);
 });
 
 test('runProcess cleanup deadline reports only observed exit code/signal without fabricating SIGKILL (Thread #28)', {skip: IS_WIN}, async () => {
@@ -1687,6 +1689,7 @@ test('runProcess cleanup deadline reports only observed exit code/signal without
   assert.equal(cleanExitRes.timeoutReason, 'wall');
   assert.equal(cleanExitRes.exitCode, 0);
   assert.equal(cleanExitRes.signal, null);
+  assert.equal(cleanExitRes.cleanupIncomplete, true);
 
   // Case 2: child ignores SIGTERM and has not exited before cleanupDeadlineMs fires -> both exitCode and signal stay null.
   const noExitRes = await runProcess(
@@ -1698,6 +1701,7 @@ test('runProcess cleanup deadline reports only observed exit code/signal without
   assert.equal(noExitRes.timeoutReason, 'wall');
   assert.equal(noExitRes.exitCode, null);
   assert.equal(noExitRes.signal, null);
+  assert.equal(noExitRes.cleanupIncomplete, true);
 });
 
 test('Windows process cleanup does not taskkill a PID after the child has exited', async t => {
@@ -1745,6 +1749,7 @@ test('Windows process cleanup does not taskkill a PID after the child has exited
   assert.equal(result.exitCode, 0);
   assert.equal(taskkill.mock.callCount(), 0);
   assert.equal(child.kill.mock.callCount(), 0);
+  assert.equal(result.cleanupIncomplete, true);
   assert.ok(child.stdout.destroyed);
   assert.ok(child.stderr.destroyed);
 });

@@ -373,10 +373,14 @@ export function terminateProcessTree(pid, options = {}) {
  *   durationMs: number,
  *   pid: number | undefined,
  *   truncated: boolean,
+ *   cleanupIncomplete: boolean,
  * }} ProcessResult
  */
 
 /**
+ * `cleanupIncomplete` means that something still held the output pipes at the cleanup
+ * deadline. A descendant may still be running, so a retry could overlap it.
+ *
  * Execute a subprocess with zero-dep cross-platform stdin delivery, wall-clock
  * and stall timeouts, abort handling, bounded post-timeout cleanup, process-group/tree
  * termination, and credential isolation. Never uses `shell: true`.
@@ -437,6 +441,7 @@ export function runProcess(command, args = [], options = {}) {
         durationMs: Date.now() - startedAt,
         pid: undefined,
         truncated: false,
+        cleanupIncomplete: false,
       });
       return;
     }
@@ -474,6 +479,7 @@ export function runProcess(command, args = [], options = {}) {
     let settled = false;
     let timedOut = false;
     let childExited = false;
+    let cleanupIncomplete = false;
     /** @type {'wall' | 'stall' | 'abort' | null} */
     let timeoutReason = null;
     /** @type {number | null} */
@@ -512,6 +518,7 @@ export function runProcess(command, args = [], options = {}) {
         durationMs: Date.now() - startedAt,
         pid: child.pid,
         truncated,
+        cleanupIncomplete,
       });
     };
 
@@ -548,6 +555,7 @@ export function runProcess(command, args = [], options = {}) {
       // taskkill fails or a descendant keeps stdout/stderr pipes open.
       cleanupTimer = setTimeout(() => {
         if (settled) return;
+        cleanupIncomplete = true;
         forceFallbackKill();
         try { child.stdin?.destroy(); } catch {}
         try { child.stdout?.destroy(); } catch {}
