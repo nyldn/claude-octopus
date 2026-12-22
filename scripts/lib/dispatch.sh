@@ -121,8 +121,10 @@ _octopus_apply_nonexact_fable_input_gate() {
             fi
             local provider=claude
             [[ "$agent_type" != claude-sdk* ]] || provider=claude-sdk
+            # The configured fallback is the user's choice; only a substitute needs the check.
+            local requested_fallback="$fallback_model"
             fallback_model="$(_octopus_allowed_model_or_fallback "$provider" "$fallback_model")" || return 1
-            if ! _octopus_allowlist_fallback_ok "$fallback_model" "$provider"; then
+            if [[ "$fallback_model" != "$requested_fallback" ]] && ! _octopus_allowlist_fallback_ok "$fallback_model" "$provider"; then
                 log "ERROR" "Prompt is too large for Fable 5, and the $provider allowlist has no model that can replace it"
                 return 1
             fi

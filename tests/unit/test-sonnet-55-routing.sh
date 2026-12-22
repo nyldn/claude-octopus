@@ -216,7 +216,8 @@ EOF
              [[ "$(get_agent_command claude 2>/dev/null)" == *fable*"--effort high"* &&
                 "$(get_agent_command claude review security-auditor 2>/dev/null)" == *"--model claude-opus-5 "* &&
                 "$(OCTOPUS_FABLE5_FALLBACK_MODEL=fable get_agent_command claude review security-auditor 2>/dev/null)" == *"--model claude-opus-5 "* &&
-                "$(OCTOPUS_FABLE5_FALLBACK_MODEL=sonnet OCTOPUS_FABLE5_MAX_INPUT_BYTES=10 get_agent_command claude "" "" 11 2>/dev/null)" == *"--model sonnet "* ]] || exit 1
+                "$(OCTOPUS_FABLE5_FALLBACK_MODEL=sonnet OCTOPUS_FABLE5_MAX_INPUT_BYTES=10 get_agent_command claude "" "" 11 2>/dev/null)" == *"--model sonnet "* &&
+                "$(OCTOPUS_FABLE5_FALLBACK_MODEL=claude-opus-4.8-fast OCTOPUS_CLAUDE_ALLOWED_MODELS=$OCTOPUS_OPUS_MODEL,claude-opus-4.8-fast,claude-sonnet-5-5 OCTOPUS_FABLE5_MAX_INPUT_BYTES=10 get_agent_command claude "" "" 11 2>/dev/null)" == *"--model claude-opus-4-8-fast "* ]] || exit 1
          done
          get_agent_model claude review security-auditor >/dev/null 2>&1
          [[ "$(OCTOPUS_FABLE5_FALLBACK_MODEL=claude-opus-5-5 get_agent_model claude review security-auditor 2>/dev/null)" == claude-opus-5-5 &&
