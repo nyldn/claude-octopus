@@ -854,7 +854,7 @@ resolve_octopus_model() {
                     resolved_model="$(_octo_tier_target_model "$canonical_provider" "$resolved_model" 2>/dev/null || true)"
                 fi
                 local opus_pin=""
-                if [[ "$canonical_provider:$resolved_model" == claude:opus ]]; then
+                if [[ "$canonical_provider:$resolved_model" == claude:opus || "$canonical_provider:$resolved_model" == claude:opus_model ]]; then
                     opus_pin="${OCTOPUS_OPUS_MODEL:-}"
                     resolved_model="$(opus_default_model)"
                 elif [[ -n "$resolved_model" && "$resolved_model" =~ ^[a-z_]+$ ]]; then

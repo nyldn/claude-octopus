@@ -130,6 +130,7 @@ EOF
          [[ "$(jq -c '.providers.claude | [.opus, .opus_model]' "$config")" == '["claude-opus-5-5",null]' ]] &&
          run_dispatch claude-opus && grep -Fxq claude-opus-5-5 "$OCTOPUS_TEST_CAPTURE" &&
          [[ "$(get_agent_model claude-opus)" == claude-opus-5-5 ]] &&
+         [[ "$(save '.tiers.premium.claude = "opus_model"'; OCTOPUS_COST_MODE=premium get_agent_model claude)" == claude-opus-5-5 ]] &&
          [[ "$(OCTOPUS_CLAUDE_MODEL=claude-sonnet-5-5 OCTOPUS_OPUS_MODEL=claude-opus-4.8 get_agent_model claude-opus)" == claude-opus-4.8 ]] ); then
         test_pass
     else
@@ -147,6 +148,7 @@ EOF
     printf '%s\n' '{"env":{"CLAUDE_CODE_USE_BEDROCK":' '"1"}}' > "$TEST_TMP_DIR/bedrock-settings/settings.json"
     if [[ "$(WORKER_VERSION=2.1.353 OCTOPUS_CLAUDE_BIN="$TEST_TMP_DIR/worker" detected_sonnet 2.1.354 "" false)" == claude-sonnet-5-5 &&
           "$(WORKER_VERSION=2.1.354 OCTOPUS_CLAUDE_BIN="$TEST_TMP_DIR/worker" detected_sonnet 2.1.353 "" false)" == claude-sonnet-5-6 &&
+          "$(OCTOPUS_CLAUDE_BIN="claude --strict-mcp-config" detected_sonnet 2.1.354)" == claude-sonnet-5-6 &&
           "$(WORKER_VERSION=none OCTOPUS_CLAUDE_BIN="$TEST_TMP_DIR/worker" detected_sonnet 2.1.354 "" false)" == claude-sonnet-5-5 &&
           "$(WORKER_VERSION=2.1.250 OCTOPUS_CLAUDE_BIN="$TEST_TMP_DIR/worker" detected_sonnet 2.1.354 opus_default_model false)" == claude-opus-5 &&
           "$(CLAUDE_CONFIG_DIR="$TEST_TMP_DIR/bedrock-settings" detected_sonnet 2.1.354)" == claude-sonnet-5-5 &&

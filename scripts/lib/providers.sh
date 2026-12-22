@@ -697,8 +697,8 @@ detect_claude_code_version() {
     if version_compare "$CLAUDE_CODE_VERSION" "2.1.354" ">="; then
         SUPPORTS_CLAUDE_5_6=true
     fi
-    # A configured worker receives the model, so its version decides which models work.
-    if [[ "$_cc_effort_cacheable" != true ]]; then
+    # A separate worker receives the model, so its version decides which models work.
+    if [[ "$_cc_effort_cacheable" != true && "$_cc_effort_bin" != "$(command -v claude 2>/dev/null)" ]]; then
         local _claude_worker_version _claude_model_floor
         _claude_worker_version="$(unset MISTRAL_API_KEY
             ! _octo_skip_discovery_probes &&

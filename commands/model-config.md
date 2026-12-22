@@ -198,7 +198,7 @@ only with `--tool-policy none`. It supports `none` reasoning, unlike GPT-6.1 Sol
 
 `claude-opus-5-6` and `claude-sonnet-5-6` are the defaults for unpinned Claude
 CLI seats on Claude Code v2.1.354 and newer, at the same prices as their 5.5
-versions.
+versions. Amazon Bedrock keeps the 5.5 models.
 Opus 5.6 requires 30-day provider retention unless the organization is eligible
 for zero data retention, and Enterprise administrators must enable both models.
 To stay on 5.5, set `OCTOPUS_OPUS_MODEL=claude-opus-5-5` and
