@@ -1580,25 +1580,40 @@ test('Windows command lookup uses the child directory and saved working director
   assert.equal(spec.args.at(-1), '""C:\\saved\\tool.cmd" sample"');
 });
 
-test('version probe environment keeps only valid saved drive directories on Windows', () => {
-  const env = {Path: 'C:bin', '=c:': 'C:\\saved', '=D:': 'E:\\other', '=E:': 'sample-value', '=ExitCode': '1'};
-  assert.deepEqual(buildMinimalProbeEnv(env, 'win32'), {Path: 'C:bin', '=C:': 'C:\\saved'});
-  assert.deepEqual(buildMinimalProbeEnv({PATH: '/bin', '=C:': 'C:\\saved'}, 'linux'), {PATH: '/bin'});
+test('version probes launch the executable found with the full Windows environment', async t => {
+  const files = new Set(['C:\\saved\\bin\\tool.exe', 'C:\\bin\\tool.exe', 'C:\\bin\\missing.exe',
+    'C:\\bash-home\\.local\\bin\\homed.exe', 'C:\\profile\\.local\\bin\\homed.exe']);
+  t.mock.method(fs, 'statSync', file => ({isFile: () => files.has(String(file))}));
+  t.mock.method(fs, 'accessSync', () => {});
+  const calls = [];
+  const env = {Path: 'C:bin', PATHEXT: '.EXE', OCTOPUS_BASH_HOME: 'C:\\bash-home', USERPROFILE: 'C:\\profile'};
+  // Windows hides saved drive directories from process.env enumeration.
+  Object.defineProperty(env, '=C:', {value: 'C:\\saved', enumerable: false});
+  const options = {
+    platform: 'win32',
+    cwd: 'D:\\other',
+    env,
+    processRunner: async (_command, _args, runOptions) => {
+      calls.push(runOptions);
+      return {exitCode: 0, signal: null, timedOut: false, stdout: 'tool 1.2.3', stderr: ''};
+    },
+  };
+  for (const name of ['tool', 'missing', 'homed']) await probeVersionAsync(name, options);
+  assert.deepEqual(calls.map(call => call.spawnSpec.file),
+    ['C:\\saved\\bin\\tool.exe', 'missing', 'C:\\bash-home\\.local\\bin\\homed.exe']);
+  assert.ok(calls.every(call => !('=C:' in call.env) && !('OCTOPUS_BASH_HOME' in call.env)));
 });
 
-test('version probes find the same executable as full lookup with a saved drive directory', async t => {
-  const executable = 'C:\\saved\\bin\\tool.exe';
-  t.mock.method(fs, 'statSync', file => ({isFile: () => [executable, 'C:\\bin\\missing.exe'].includes(String(file))}));
-  t.mock.method(fs, 'accessSync', () => {});
-  const found = [];
-  const options = {platform: 'win32', cwd: 'D:\\other', env: {Path: 'C:bin', PATHEXT: '.EXE', '=C:': 'C:\\saved'}};
-  const processRunner = async (command, _args, runOptions) => {
-    found.push(resolveExecutable(command, {...options, env: runOptions.env}));
-    return {exitCode: 0, signal: null, timedOut: false, stdout: 'tool 1.2.3', stderr: ''};
-  };
-  await probeVersionAsync('tool', {...options, processRunner});
-  await probeVersionAsync('missing', {...options, processRunner});
-  assert.deepEqual(found, [executable, '']);
+test('synchronous version probe and runProcess launch the executable found with saved drive directories', {skip: process.platform === 'win32'}, async t => {
+  const dir = makeTmpDir(t);
+  const saved = path.join(dir, 'saved.exe');
+  fs.writeFileSync(saved, '#!/bin/sh\necho 9.8.7\n', {mode: 0o755});
+  t.mock.method(path.win32, 'join', (...parts) => parts.join('\\') === 'C:\\saved\\bin\\tool.exe' ? saved : parts.join('\\'));
+  const env = {Path: 'C:bin', PATHEXT: '.EXE'};
+  Object.defineProperty(env, '=C:', {value: 'C:\\saved', enumerable: false});
+  const options = {platform: 'win32', cwd: dir, env, timeoutMs: 15000};
+  assert.equal(probeVersion('tool', options).version, '9.8.7');
+  assert.equal((await runProcess('tool', [], options)).stdout.trim(), '9.8.7');
 });
 
 test('version probes start a real executable when a drive directory is saved', async () => {

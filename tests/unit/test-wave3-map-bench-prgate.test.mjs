@@ -387,12 +387,33 @@ test('map.mjs bounds a large Git inventory and reserves focus outside the retain
     const directory = generateRepoMap({root: repo, focus: 'z-nested'});
     assert.equal(directory.entries[0]?.path, 'z-nested/app.mjs');
 
+    // An oversized directory must not hide an exact file inside it.
+    writeFile(path.join(child, 'z.mjs'), 'export function last() {}\n');
+    fixtureGit(child, ['add', '.']);
+    fixtureGit(child, ['update-index', '-z', '--index-info'], entries);
+    const combined = generateRepoMap({root: repo, focus: ['z-nested', 'z-nested/z.mjs']});
+    assert.equal(combined.entries[0]?.path, 'z-nested/z.mjs');
+
     const deep = path.join(repo, 'z-parent', 'nested');
     fs.mkdirSync(deep, {recursive: true});
     fixtureGit(deep, ['init', '-q']);
     writeFile(path.join(deep, 'deep.mjs'), 'export function deepApp() {}\n');
     const parent = generateRepoMap({root: repo, focus: 'z-parent'});
     assert.equal(parent.entries[0]?.path, 'z-parent/nested/deep.mjs');
+});
+
+test('map.mjs lists nested repository changes only for files in the map', t => {
+    const repo = makeTmp(t, 'octo-map-nested-diff-');
+    fixtureGit(repo, ['init', '-q']);
+    writeFile(path.join(repo, 'a.mjs'), 'export function a() {}\n');
+    fs.mkdirSync(path.join(repo, 'nested'));
+    fixtureGit(path.join(repo, 'nested'), ['init', '-q']);
+    for (let i = 0; i < 100; i++) writeFile(path.join(repo, 'nested', `file-${i}.mjs`), 'export function f() {}\n');
+    const map = generateRepoMap({root: repo, diff: true, budget: 64});
+    const included = map.entries.map(entry => entry.path);
+    assert.ok(map.truncated);
+    assert.ok(map.diff_files.includes('a.mjs'));
+    assert.ok(map.diff_files.filter(file => file.startsWith('nested/file-')).every(file => included.includes(file)));
 });
 
 test('map.mjs skips a submodule whose .git pointer is stale', t => {

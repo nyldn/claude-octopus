@@ -449,7 +449,9 @@ function getGitFiles(root, trackedOnly, focusList) {
     const truncated = listFiles([]);
     if (truncated === null) return null;
     /** @type {Set<string>} */
-    const missingFocus = new Set();
+    const missingFiles = new Set();
+    /** @type {Set<string>} */
+    const missingDirectories = new Set();
     const focusSpellings = focusList.map(focus => {
         if (paths.has(focus)) return [focus];
         const resolved = resolveSafePriorityFile(root, focus, true);
@@ -464,14 +466,16 @@ function getGitFiles(root, trackedOnly, focusList) {
             spellings.push(composed);
         }
         if (truncated) {
-            for (const spelling of spellings) missingFocus.add(spelling);
+            const missing = fs.lstatSync(resolved).isDirectory() ? missingDirectories : missingFiles;
+            for (const spelling of spellings) missing.add(spelling);
         }
         return spellings;
     });
-    if (missingFocus.size) {
-        // Confirm explicit focus files independently when their index entries
-        // may lie beyond the retained prefix. Use literal Git pathspecs.
-        listFiles([...missingFocus]);
+    // Confirm explicit focus paths independently when their index entries may lie
+    // beyond the retained prefix. Query files apart from directories, so a large
+    // directory cannot exhaust the output limit before an exact file is found.
+    for (const missing of [missingFiles, missingDirectories]) {
+        if (missing.size) listFiles([...missing]);
     }
     const focusPaths = focusSpellings.map(spellings => spellings.find(name => paths.has(name)) ?? spellings[0]);
     return { paths, truncated, focusPaths, childUntracked };
@@ -916,6 +920,7 @@ export function generateRepoMap(options = {}) {
         truncated = true;
     }
 
+    const includedPaths = new Set(includedEntries.map(entry => entry.path));
     const bodyText = bodyLines.length > 0 ? bodyLines.join('\n') + '\n' : '';
     const text = prefix + bodyText + REPO_MAP_END;
 
@@ -930,7 +935,8 @@ export function generateRepoMap(options = {}) {
         truncated,
         scan_truncated: scanTruncated,
         focus: focusList,
-        diff_files: [...diffSet].sort(),
+        // Nested repositories can add many files, so list only those in the map.
+        diff_files: [...diffSet].filter(file => !gitInventory?.childUntracked.has(file) || includedPaths.has(file)).sort(),
         entries: includedEntries,
         text,
     };

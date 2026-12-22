@@ -10,7 +10,7 @@ import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {installedRoot} from './host-runtime.mjs';
 import {isWindows} from './platform.mjs';
-import {resolveExecutable} from './provider-detect.mjs';
+import {resolveExecutable, savedDriveDirectories} from './provider-detect.mjs';
 
 const DEFAULT_ALLOWLIST_PATH = path.join(installedRoot, 'config', 'provider-env-allowlist.json');
 const WINDOWS_SHELL_META_RE = /[\x00-\x1f\x7f"&|<>^%]/;
@@ -401,6 +401,7 @@ export function terminateProcessTree(pid, options = {}) {
  *   platform?: string,
  *   runTaskkill?: (args: string[]) => unknown,
  *   spawnTaskkill?: typeof spawn,
+ *   spawnSpec?: ReturnType<typeof prepareSpawnSpec>,
  * }} [options]
  * @returns {Promise<ProcessResult>}
  */
@@ -442,7 +443,8 @@ export function runProcess(command, args = [], options = {}) {
 
     let spec;
     try {
-      spec = prepareSpawnSpec(command, args, {env, platform, cwd: options.cwd});
+      const lookupEnv = win ? {...env, ...savedDriveDirectories(baseEnv)} : env;
+      spec = options.spawnSpec || prepareSpawnSpec(command, args, {env: lookupEnv, platform, cwd: options.cwd});
     } catch (error) {
       reject(error);
       return;

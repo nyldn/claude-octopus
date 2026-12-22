@@ -77,15 +77,6 @@ export function buildMinimalProbeEnv(env = process.env, platform = process.platf
     if (!win && key !== upper && !['SystemRoot', 'ComSpec'].includes(key)) continue;
     minimal[key] = value;
   }
-  if (win) {
-    // Drive-relative PATH entries need these. Windows omits them from process.env
-    // enumeration, so read each one by name.
-    for (const letter of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') {
-      const key = `=${letter}:`;
-      const saved = readEnvCaseInsensitive(env, key);
-      if (saved && /^[a-z]:[\\/]/i.test(saved) && saved[0].toUpperCase() === letter) minimal[key] = saved;
-    }
-  }
   return minimal;
 }
 
@@ -174,6 +165,21 @@ export function searchDirectories(env = process.env, platform = process.platform
     }
   }
   return dirs;
+}
+
+/**
+ * Collect the saved directory of each Windows drive (`=C:`). Windows omits these
+ * from process.env enumeration, so object copies lose them; read each by name.
+ * @param {NodeJS.ProcessEnv} env
+ */
+export function savedDriveDirectories(env) {
+  /** @type {NodeJS.ProcessEnv} */
+  const saved = {};
+  for (const letter of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') {
+    const directory = readEnvCaseInsensitive(env, `=${letter}:`);
+    if (directory) saved[`=${letter}:`] = directory;
+  }
+  return saved;
 }
 
 /** @param {string} target @param {string} base @param {NodeJS.ProcessEnv} env */
@@ -376,6 +382,7 @@ const PROBE_WORKER_SOURCE = `
  *     env?: NodeJS.ProcessEnv,
  *     platform?: string,
  *     cwd?: string,
+ *     spawnSpec?: ReturnType<typeof prepareSpawnSpec>,
  *   },
  * }>} requests
  * @returns {VersionProbeResult[]}
@@ -403,6 +410,7 @@ function runProbeBatchSync(requests) {
         env: buildMinimalProbeEnv(req.options.env || process.env, platform),
         platform,
         cwd: req.options.cwd,
+        spawnSpec: req.options.spawnSpec,
       },
     };
   });
@@ -485,6 +493,7 @@ function runProbeBatchSync(requests) {
  *   platform?: string,
  *   cwd?: string,
  *   processRunner?: typeof runProcess,
+ *   spawnSpec?: ReturnType<typeof prepareSpawnSpec>,
  * }} [options]
  * @returns {Promise<VersionProbeResult>}
  */
@@ -499,7 +508,10 @@ export async function probeVersionAsync(executable, options = {}) {
     options.cleanupDeadlineMs,
   );
 
-  const validated = validateProbeInputs(executable, args, env, platform, options.cwd);
+  // Resolve with the full environment; the child receives only the minimal one.
+  const validated = options.spawnSpec
+    ? {spec: options.spawnSpec}
+    : validateProbeInputs(executable, args, env, platform, options.cwd);
   if ('errorResult' in validated) return validated.errorResult;
 
   const probeEnv = buildMinimalProbeEnv(env, platform);
@@ -508,6 +520,7 @@ export async function probeVersionAsync(executable, options = {}) {
       cwd: options.cwd,
       env: probeEnv,
       isolateEnv: false,
+      spawnSpec: validated.spec,
       platform,
       timeoutMs,
       killGraceMs,
@@ -624,6 +637,7 @@ export function probeVersion(executable, options = {}) {
       env,
       platform,
       cwd: options.cwd,
+      spawnSpec: validated.spec,
     },
   }])[0];
 }
