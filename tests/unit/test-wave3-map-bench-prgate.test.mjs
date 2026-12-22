@@ -511,6 +511,31 @@ exec '${git}' "$@"
     const map = generateRepoMap({root: repo, diff: true});
     assert.ok(Date.now() - started < 10000);
     assert.deepEqual(map.entries.map(entry => entry.path).sort(), ['a.mjs', 'nested/app.mjs']);
+    assert.equal(map.scan_truncated, true);
+});
+
+test('map.mjs keeps checked nested files when a changed-file retry runs out of time', {skip: process.platform === 'win32'}, t => {
+    const repo = makeTmp(t, 'octo-map-retry-');
+    fixtureGit(repo, ['init', '-q']);
+    // A stale submodule marks the listing truncated, which triggers the retry.
+    writeFile(path.join(repo, 'stale', '.git'), 'gitdir: missing\n');
+    fixtureGit(repo, ['update-index', '--add', '--cacheinfo', `160000,${'1'.repeat(40)},stale`]);
+    fs.mkdirSync(path.join(repo, 'nested'));
+    fixtureGit(path.join(repo, 'nested'), ['init', '-q']);
+    writeFile(path.join(repo, 'nested', 'app.mjs'), 'export function app() {}\n');
+    const bin = makeTmp(t, 'octo-map-retry-git-');
+    const previous = process.env.PATH;
+    const git = previous.split(path.delimiter).map(dir => path.join(dir, 'git')).find(file => fs.existsSync(file));
+    // Only the second ignore check is slow.
+    fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh
+case " $* " in *" check-ignore "*) [ ! -e '${bin}/checked' ] || exec sleep 20; : > '${bin}/checked';; esac
+exec '${git}' "$@"
+`, {mode: 0o755});
+    process.env.PATH = `${bin}${path.delimiter}${previous}`;
+    t.after(() => { process.env.PATH = previous; });
+    const map = generateRepoMap({root: repo, diff: true});
+    assert.equal(map.scan_truncated, true);
+    assert.deepEqual(map.entries.map(entry => entry.path), ['nested/app.mjs']);
 });
 
 test('map.mjs does not spend the Git output limit on skipped directories', t => {

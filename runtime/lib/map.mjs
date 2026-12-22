@@ -441,9 +441,11 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline) {
                 const file = prefix + (untracked ? entry.slice(2) : entry.slice(tab + 1));
                 const childRepository = untracked ? file.endsWith('/') : entry.slice(2, 9) === '160000 ';
                 if (!childRepository) {
+                    // A listed file is already checked or queued, so a retry must not queue it again.
+                    const listed = paths.has(file);
                     paths.add(file);
                     if (prefix && untracked) childUntracked.add(file);
-                    if (owner.prefix !== prefix) {
+                    if (owner.prefix !== prefix && !listed) {
                         const group = embeddedFiles.get(owner.prefix) ?? {directory: owner.directory, files: new Set()};
                         group.files.add(file.slice(owner.prefix.length));
                         embeddedFiles.set(owner.prefix, group);
@@ -839,8 +841,10 @@ export function generateRepoMap(options = {}) {
     const gitDeadline = Date.now() + MAX_SCAN_MS;
     /** @type {Set<string>} */
     let diffSet = new Set();
+    let diffTruncated = false;
     const gitInventory = getGitFiles(canonicalRoot, options.trackedOnly ?? false, focusList, () => {
         if (options.diff) diffSet = getGitDiffFiles(canonicalRoot, !options.trackedOnly, gitDeadline);
+        diffTruncated = options.diff === true && Date.now() >= gitDeadline;
         return diffSet;
     }, gitDeadline);
     const gitFiles = gitInventory?.paths ?? null;
@@ -861,7 +865,7 @@ export function generateRepoMap(options = {}) {
         focusPaths,
         gitFiles,
     });
-    const scanTruncated = walkTruncated || (gitInventory?.truncated ?? false);
+    const scanTruncated = walkTruncated || diffTruncated || (gitInventory?.truncated ?? false);
 
     // Collect priority directories from focus + diff for proximity scoring.
     /** @type {Set<string>} */
