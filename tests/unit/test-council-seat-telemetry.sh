@@ -666,7 +666,7 @@ council_seat_usage_cases() {
         unset OCTOPUS_CODEX_CACHED_INPUT_RATIO
         OCTOPUS_MODEL_PRICING_FILE="$WORK/malformed.tsv"
         _OCTOPUS_SEAT_USAGE_FILE="$ledger" _OCTOPUS_SEAT_USAGE_LABEL="critique|x"
-        octo_seat_usage_record codex "$out" gpt-test codex ""
+        octo_seat_usage_record codex "$out" gpt-test codex
     ) && jq -e '.cost_usd == 0.0212' "$ledger" >/dev/null; then test_pass; else test_fail "$(cat "$ledger" 2>/dev/null)"; fi
 
     test_case "codex seats use the model's own cached and cache-write rates"
@@ -680,12 +680,45 @@ council_seat_usage_cases() {
         _OCTOPUS_SEAT_USAGE_FILE="$ledger" _OCTOPUS_SEAT_USAGE_LABEL="critique|x"
         for model in gpt-6.2-sol gpt-5.2-codex; do
             printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":12000,"cached_input_tokens":4000,"cache_write_input_tokens":7000,"output_tokens":100}}' > "$out"
-            octo_seat_usage_record codex "$out" "$model" codex ""
+            octo_seat_usage_record codex "$out" "$model" codex
         done
     ) &&
        # gpt-6.2-sol: fresh 1000 * 2 + read 4000 * 0.10 + write 7000 * 2.50 + output 100 * 10 per MTok
        # gpt-5.2-codex has no rates of its own: 1000 * 1.75 + 4000 * 0.175 + 7000 * 1.75 + 100 * 14
        jq -se 'map(.cost_usd) == [0.0209, 0.0161] and all(.[]; .input_tokens == 1000)' "$ledger" >/dev/null; then
+        test_pass
+    else
+        test_fail "$(cat "$ledger" 2>/dev/null)"
+    fi
+
+    test_case "codex requests above the long-input threshold use the long rates"
+    out="$WORK/codex-long.out"; ledger="$WORK/codex-long.jsonl"
+    sessions="$WORK/codex-home/sessions/2026/12/22"
+    mkdir -p "$sessions"
+    # Three requests; the second is repeated by a rate-limit update and only the third is long.
+    session_event() { printf '{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":%s},"last_token_usage":{"input_tokens":%s,"cached_input_tokens":%s,"output_tokens":100}}}}\n' "$@"; }
+    { session_event 100000 100000 0; session_event 300000 200000 100000; session_event 300000 200000 100000
+      session_event 600000 300000 200000; } > "$sessions/rollout-2026-12-22T10-00-00-long-1.jsonl"
+    if (
+        WORKSPACE_DIR="$WORK"
+        source "$PROJECT_ROOT/scripts/lib/models.sh"
+        source "$PROJECT_ROOT/scripts/lib/cost.sh"
+        source "$PROJECT_ROOT/scripts/lib/agent-sync.sh"
+        unset OCTOPUS_CODEX_CACHED_INPUT_RATIO
+        export CODEX_HOME="$WORK/codex-home"
+        _OCTOPUS_SEAT_USAGE_FILE="$ledger" _OCTOPUS_SEAT_USAGE_LABEL="critique|x"
+        # The second total does not match the session; the third thread has no session file.
+        for run in "long-1 300 gpt-6.2-sol" "long-1 301 gpt-6.2-sol" "gone 300 gpt-6.2-sol" "gone 300 gpt-5.2-codex"; do
+            read -r thread output model <<< "$run"
+            printf '{"type":"thread.started","thread_id":"%s"}\n{"type":"turn.completed","usage":{"input_tokens":600000,"cached_input_tokens":300000,"output_tokens":%s}}\n' "$thread" "$output" > "$out"
+            octo_seat_usage_record codex "$out" "$model" codex
+        done
+    ) &&
+       # Base: 300000 * 2 + 300000 * 0.10 + 300 * 10 = 0.633 per MTok.
+       # The long request adds (100000 * 2 + 200000 * 0.10) * 1 + 100 * 10 * 0.5 = 0.2205.
+       jq -se 'map([.cost_usd, .cost_source]) == [[0.8535, "estimated-list-price"],
+          [0.63301, "estimated-list-price-minimum"], [0.633, "estimated-list-price-minimum"],
+          [0.5817, "estimated-list-price"]]' "$ledger" >/dev/null; then
         test_pass
     else
         test_fail "$(cat "$ledger" 2>/dev/null)"
@@ -904,7 +937,14 @@ EOF
         printf '%s\n' '{"phase":"chair-synthesis","persona":"strategy-analyst","provider":"claude","input_tokens":1,"cache_read_tokens":0,"cache_write_tokens":0,"output_tokens":9,"cost_usd":0.01}'
     } > "$COUNCIL_RUN_DIR/usage.jsonl"
     u="$(council_usage_summary_json)"
-    if jq -e '.total.dispatches == 3 and .total.output_tokens == 809 and .total.cache_read_tokens == 13000
+    minimum="$(jq -c '.cost_source = "estimated-list-price-minimum"' "$WORK/codex.jsonl")"
+    printf '%s\n' "$minimum" > "$WORK/run/minimum.jsonl"
+    mv "$COUNCIL_RUN_DIR/usage.jsonl" "$WORK/usage-full.jsonl"
+    mv "$WORK/run/minimum.jsonl" "$COUNCIL_RUN_DIR/usage.jsonl"
+    minimum="$(council_usage_summary_json)"
+    mv "$WORK/usage-full.jsonl" "$COUNCIL_RUN_DIR/usage.jsonl"
+    if jq -e '.total.cost_complete == false' <<< "$minimum" >/dev/null &&
+       jq -e '.total.dispatches == 3 and .total.output_tokens == 809 and .total.cache_read_tokens == 13000
           and .total.cost_usd == 0.0733 and .total.cost_complete == true
           and .by_phase["chair-synthesis"].dispatches == 1 and .by_phase.critique.cost_usd == 0.0212
           and .by_persona["strategy-analyst"].cost_usd == 0.0521' <<< "$u" >/dev/null; then

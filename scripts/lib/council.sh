@@ -6398,7 +6398,7 @@ council_create_run_dir() {
 # Totals of the seat usage ledger (usage.jsonl), or null when no seat reported.
 # Each line is one claude or codex dispatch; token fields are disjoint, so
 # input_tokens excludes cache reads and writes. cost_complete is false when a
-# dispatch reported tokens without a cost (or no tokens at all), and agy seats
+# dispatch reported tokens without a full cost (or no tokens at all), and agy seats
 # do not report usage, so a round total is a floor, not the whole bill.
 council_usage_summary_json() {
     local ledger="${COUNCIL_RUN_DIR:-}/usage.jsonl"
@@ -6412,7 +6412,7 @@ council_usage_summary_json() {
             output_tokens: (map(.output_tokens // 0) | add // 0),
             reasoning_tokens: (map(.reasoning_tokens // 0) | add // 0),
             cost_usd: ((map(.cost_usd // 0) | add // 0) * 1000000 | round / 1000000),
-            cost_complete: all(.[]; .cost_usd != null)
+            cost_complete: all(.[]; .cost_usd != null and .cost_source != "estimated-list-price-minimum")
         };
         if length == 0 then null else {
             total: total,

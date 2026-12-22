@@ -299,6 +299,12 @@ dispatch to `usage.jsonl` in the run directory.
 - `usage.dispatches`: each recorded dispatch.
 - `seats[].usage`: the totals for that seat's persona across all phases.
 
+Some models charge more for a request above an input limit. Codex reports only
+a total for the turn, so the council reads the size of each request from the
+session file in `CODEX_HOME`. If that file is missing or does not match the
+total, the turn is priced at the lower rate, its `cost_source` is
+`estimated-list-price-minimum`, and `cost_complete` is `false`.
+
 `input_tokens` excludes cache reads and writes. For Codex, `reasoning_tokens`
 is included in `output_tokens`.
 Claude reports its own `total_cost_usd`. Codex cost is estimated from list
