@@ -436,7 +436,7 @@ Creating `~/.claude-octopus/scheduler/switches/KILL_ALL` immediately terminates 
 
 | Provider | Cost per Query | Notes |
 |----------|---------------|-------|
-| Codex CLI | ~$0.01-0.15 | Depends on model (GPT-5.3-Codex, Spark, Mini) |
+| Codex CLI | ~$0.01-0.15 | Depends on model (GPT-5.3-Codex, GPT-5.6 Luna, Mini) |
 | Antigravity CLI | Included with access/subscription | Antigravity |
 | Antigravity CLI (`agy`) | Included with access/subscription | Depends on selected Antigravity backend model |
 | Claude (Sonnet 5) | Included where covered | Part of the user's Claude Code plan when available |

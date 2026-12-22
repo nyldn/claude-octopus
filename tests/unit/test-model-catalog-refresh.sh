@@ -466,6 +466,22 @@ else
     test_fail "OpenAI pricing lost the threshold or whole-request multiplier"
 fi
 
+test_case "retired Codex Spark leaves the picker but keeps its metadata and price"
+if [[ "$(get_model_catalog gpt-5.3-codex-spark)" == "128|yes|no|no|codex|standard|legacy" ]] &&
+   ! grep -Fqx 'gpt-5.3-codex-spark' < <(octo_model_ids) &&
+   grep -Eq $'^model\tgpt-5\\.3-codex-spark\t1\\.75\t14\\.00\t' "$PROJECT_ROOT/config/model-pricing.tsv"; then
+    test_pass
+else
+    test_fail "Codex Spark is still offered or its historical metadata was lost"
+fi
+
+test_case "no shipped default names retired Codex Spark"
+if ! grep -Fq 'gpt-5.3-codex-spark' "$PROJECT_ROOT/agents/config.yaml" "$PROJECT_ROOT/scripts/lib/council.sh"; then
+    test_pass
+else
+    test_fail "a shipped default still names Codex Spark"
+fi
+
 test_case "Haiku 5.5 can be saved as a budget pin"
 pin_home="$TEST_TMP_DIR/haiku-pin-home"
 if env "HOME=$pin_home" OCTO_ALLOWED_PROVIDERS=claude bash "$PROJECT_ROOT/scripts/helpers/octo-model-config.sh" set claude.budget claude-haiku-5-5 >/dev/null 2>&1 &&

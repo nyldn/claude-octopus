@@ -1059,7 +1059,7 @@ EOF
                 replacement="gpt-6.2-sol" ;;
             gpt-5.5|gpt-5.5-pro|gpt-5.4|gpt-5.4-pro|gpt-5.3-codex|gpt-5.2-codex|gpt-5.1-codex-max)
                 replacement="gpt-6.2-sol" ;;  # gpt-5.x line predates GPT-5.6 (#798). Exact names, not wildcards —
-                                               # gpt-5.4-mini/gpt-5.3-codex-spark are distinct current tiers, not stale
+                                               # gpt-5.4-mini is a distinct current tier; the resolver reads Spark as Luna
             gpt-5.6|gpt-5.6-sol)
                 replacement="gpt-6.2-sol" ;;   # Codex retires GPT-5.6 Sol and Terra on 2026-12-23
             gpt-5.6-terra)

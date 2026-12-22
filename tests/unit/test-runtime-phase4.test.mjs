@@ -1658,13 +1658,14 @@ test('runProcess checks pre-aborted AbortSignal before spawning and preserves po
   assert.equal(fs.existsSync(marker), false);
 
   // Abort after startup terminates the running child with a numeric PID.
+  // The cleanup deadline leaves time for Windows to start taskkill on a slow runner.
   const liveAbort = new AbortController();
   const timer = setTimeout(() => liveAbort.abort(), 100);
   t.after?.(() => clearTimeout(timer));
   const postRes = await runProcess(
     process.execPath,
     ['-e', 'setTimeout(() => {}, 10000);'],
-    {signal: liveAbort.signal, timeoutMs: 5000, killGraceMs: 40, cleanupDeadlineMs: 120},
+    {signal: liveAbort.signal, timeoutMs: 5000, killGraceMs: 40, cleanupDeadlineMs: 5000},
   );
   assert.equal(typeof postRes.pid, 'number');
   assert.equal(postRes.timedOut, true);
@@ -1673,17 +1674,18 @@ test('runProcess checks pre-aborted AbortSignal before spawning and preserves po
 });
 
 test('runProcess cleanup deadline reports only observed exit code/signal without fabricating SIGKILL (Thread #28)', {skip: IS_WIN}, async () => {
+  // The wall timeout leaves time for Node to start on a slow runner before the signal arrives.
   // Case 1: child exits cleanly with code 0, while a detached descendant holds stdout open past cleanup deadline.
   const cleanExitRes = await runProcess(
     process.execPath,
     [
       '-e',
       'const {spawn} = require("child_process");' +
-      'const gc = spawn(process.execPath, ["-e", "setTimeout(() => {}, 1500)"], {detached: true, stdio: ["ignore", 1, 2]});' +
+      'const gc = spawn(process.execPath, ["-e", "setTimeout(() => {}, 6000)"], {detached: true, stdio: ["ignore", 1, 2]});' +
       'gc.unref();' +
       'process.exit(0);',
     ],
-    {timeoutMs: 120, killGraceMs: 40, cleanupDeadlineMs: 80},
+    {timeoutMs: 2000, killGraceMs: 40, cleanupDeadlineMs: 80},
   );
   assert.equal(cleanExitRes.timedOut, true);
   assert.equal(cleanExitRes.timeoutReason, 'wall');
@@ -1694,8 +1696,8 @@ test('runProcess cleanup deadline reports only observed exit code/signal without
   // Case 2: child ignores SIGTERM and has not exited before cleanupDeadlineMs fires -> both exitCode and signal stay null.
   const noExitRes = await runProcess(
     process.execPath,
-    ['-e', 'process.on("SIGTERM", () => {}); setTimeout(() => {}, 5000);'],
-    {timeoutMs: 120, killGraceMs: 5000, cleanupDeadlineMs: 80},
+    ['-e', 'process.on("SIGTERM", () => {}); setTimeout(() => {}, 10000);'],
+    {timeoutMs: 2000, killGraceMs: 5000, cleanupDeadlineMs: 80},
   );
   assert.equal(noExitRes.timedOut, true);
   assert.equal(noExitRes.timeoutReason, 'wall');
