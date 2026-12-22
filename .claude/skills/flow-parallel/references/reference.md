@@ -372,7 +372,8 @@ fail() {
         "$REGISTRY" update "$WP_ID" --status failed --error "${1}" 2>/dev/null || true
     fi
     if printf '%s\n' "${2:-1}" > "$SCRIPT_DIR/exit-code"; then
-        : > "$SCRIPT_DIR/.done" || true
+        python3 -c 'import sys; open(sys.argv[1], "x").close()' \
+            "$SCRIPT_DIR/.done" 2>/dev/null || true
     fi
     exit "${2:-1}"
 }
@@ -466,12 +467,12 @@ cd "$PROJECT_ROOT" || fail "ERROR: cannot return to the project; retained $WORKT
 
 # Stage completion evidence before cleanup. The summary checks .done even
 # after a timeout, so publish that marker only after cleanup succeeds.
+[[ ! -e "$SCRIPT_DIR/.done" && ! -L "$SCRIPT_DIR/.done" ]] ||
+    fail "ERROR: cannot write .done; retained $WORKTREE_DIR"
 printf '%s\n' "$COMMITS" > "$SCRIPT_DIR/commit-count" ||
     fail "ERROR: cannot write commit-count; retained $WORKTREE_DIR"
 printf '%s\n' "$EXIT_CODE" > "$SCRIPT_DIR/exit-code" ||
     fail "ERROR: cannot write exit-code; retained $WORKTREE_DIR"
-[[ ! -e "$SCRIPT_DIR/.done" && ! -L "$SCRIPT_DIR/.done" ]] ||
-    fail "ERROR: cannot write .done; retained $WORKTREE_DIR"
 PENDING_DONE="$(mktemp "$SCRIPT_DIR/.done.XXXXXX")" ||
     fail "ERROR: cannot stage .done; retained $WORKTREE_DIR"
 trap 'rm -f -- "$PENDING_DONE"' EXIT
@@ -495,7 +496,7 @@ fi
 if ! python3 -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' \
     "$PENDING_DONE" "$SCRIPT_DIR/.done"; then
     if [[ "$WORKTREE_REMOVED" == 1 ]]; then
-        git worktree add "$WORKTREE_DIR" "$WP_BRANCH" >> "$SCRIPT_DIR/agent.log" 2>&1 ||
+        git worktree add "$WORKTREE_DIR" "$WP_BRANCH" >&2 ||
             fail "ERROR: cannot publish .done or recreate the worktree; recover commits from $WP_BRANCH"
     fi
     fail "ERROR: cannot publish .done; retained $WORKTREE_DIR"

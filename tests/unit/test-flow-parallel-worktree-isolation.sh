@@ -616,21 +616,28 @@ REGISTRY_STUB
 chmod +x "$PLUGIN_DIR/scripts/agent-registry.sh"
 for skill in "${SKILL_FILES[@]}" "$PROJECT_ROOT/portable-skills/flow-parallel/SKILL.md" \
     "$PROJECT_ROOT/adapters/factory/skills/flow-parallel/SKILL.md"; do
-    for blocked_file in commit-count exit-code .done; do
+    for blocked_file in commit-count exit-code .done existing-marker; do
         test_case "${skill#"$PROJECT_ROOT"/} keeps committed work when $blocked_file cannot be written"
         dir=$(mktemp -d "$TEST_TMP_DIR/completion.XXXXXX")
         wp="WP-${dir##*.}"
         printf 'do the thing\n' > "$dir/instructions.md"
         render_launch "$skill" "$FIXTURE" "$wp" "octo/$wp" main "$dir/launch.sh"
-        make_stub "printf 'committed\\n' > wp.txt && git add wp.txt && git commit --quiet -m 'worker commit' && mkdir -- '$dir/$blocked_file'"
+        expected_path="$dir/$blocked_file"
+        obstruct="mkdir -- '$expected_path'"
+        if [[ "$blocked_file" == existing-marker ]]; then
+            expected_path="$dir/.done"
+            obstruct="printf 'preserve me\\n' > '$expected_path'"
+        fi
+        make_stub "printf 'committed\\n' > wp.txt && git add wp.txt && git commit --quiet -m 'worker commit' && $obstruct"
         rc=0
         PATH="$STUB_BIN:$PATH" HOME="$TEST_TMP_DIR/home" OCTO_ROOT="$PLUGIN_DIR" \
             REGISTRY_LOG="$dir/registry.log" \
             bash "$dir/launch.sh" > "$dir/stdout" 2> "$dir/stderr" || rc=$?
         retained="$TEST_TMP_DIR/.octo-worktree-repo-$wp"
-        if [[ "$rc" == 1 && -f "$retained/wp.txt" && -d "$dir/$blocked_file" ]] &&
+        if [[ "$rc" == 1 && -f "$retained/wp.txt" ]] &&
+            { [[ -d "$expected_path" ]] || [[ "$(cat "$expected_path")" == 'preserve me' ]]; } &&
             [[ "$(git -C "$retained" rev-list --count main..HEAD)" == 1 ]] &&
-            grep -Fq "cannot write $blocked_file" "$dir/stderr" &&
+            grep -Fq "cannot write ${expected_path##*/}" "$dir/stderr" &&
             grep -Fq "update $wp --status failed" "$dir/registry.log" &&
             ! grep -Fq -- '--status done' "$dir/registry.log"; then
             test_pass
@@ -650,7 +657,9 @@ if [[ "$*" == "worktree remove "* ]]; then
     bash "$AGGREGATION" > "$AGGREGATION.during"
     if [[ "$CLEANUP_RESULT" == fail ]]; then exit 77; fi
     if [[ "$CLEANUP_RESULT" == block-publication ]]; then
-        "$TEST_REAL_GIT" "$@" && mkdir -- .octo/parallel/WP-1/.done
+        "$TEST_REAL_GIT" "$@" &&
+            rm -- .octo/parallel/WP-1/agent.log &&
+            mkdir -- .octo/parallel/WP-1/.done .octo/parallel/WP-1/agent.log
         exit $?
     fi
 fi
@@ -694,6 +703,7 @@ for skill in "${SKILL_FILES[@]}" "$PROJECT_ROOT/portable-skills/flow-parallel/SK
             "$TEST_REAL_GIT" -C "$FIXTURE" worktree remove "$retained"
         fi
         if [[ -d "$dir/.done" ]]; then rmdir -- "$dir/.done"; fi
+        if [[ -d "$dir/agent.log" ]]; then rmdir -- "$dir/agent.log"; fi
     done
 done
 rm "$STUB_BIN/git"
