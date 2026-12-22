@@ -4913,6 +4913,16 @@ tangle_next_run_id() {
     printf '%s-%s\n' "$(date +%s)" "${unique_suffix:-${BASHPID:-$$}${RANDOM}}"
 }
 
+# Print a validation report's gate status. The task above it can contain the
+# same heading, so skip the task by its recorded length. A report without that
+# length fails if any gate line does.
+tangle_report_gate() {
+    LC_ALL=C awk '
+        NR <= 3 && /^<!-- octopus-task-bytes: [0-9]+ -->$/ { framed = 1; skip = $3 + length("## Task: ") + 1; next }
+        skip > 0 { skip -= length($0) + 1; next }
+        /^### Quality Gate: / && (framed || $4 == "FAILED") { print $4; exit }' "$1" 2>/dev/null
+}
+
 tangle_extract_plan_file_ref() {
     local prompt="$1"
     local token token_lower candidate_ref candidate_basename candidate_basename_lower raw_file_ref
@@ -5323,7 +5333,7 @@ tangle_develop() {
 _tangle_develop_in_workspace() {
     local prompt="$1"
     local grasp_file="${2:-}"
-    local task_group="${3:-$(tangle_next_run_id)}"
+    local task_group="${3:-}"
     local pre_resolved_plan_file="${4:-}"
     local grasp_results_root="${5:-}"
 
@@ -5338,6 +5348,7 @@ _tangle_develop_in_workspace() {
         log INFO "[DRY-RUN] Would decompose into subtasks and execute in parallel"
         return 0
     fi
+    [[ -n "$task_group" ]] || task_group=$(tangle_next_run_id) || return 1
 
     if [[ -n "${FEATURE_TASK_CONTRACT:-}" && "${OCTOPUS_FEATURE_WAVE_ACTIVE:-false}" != true ]]; then
         feature_tasks_tangle_execute "$prompt" "$grasp_file" "$task_group" "$pre_resolved_plan_file" "$grasp_results_root"
@@ -6525,7 +6536,7 @@ build_ink_delivery_context() {
     # Portable task waves of one run differ only in the number after "-wave-".
     local own_run="${tangle_results##*/}"
     own_run="${own_run%.md}"
-    [[ ! "$own_run" =~ -wave-[0-9]+$ ]] || own_run="${own_run%-wave-*}"
+    [[ "$own_run" =~ -wave-[0-9]+$ ]] && own_run="${own_run%-wave-*}" || own_run=""
     local candidate_run
     for candidate in \
         "${tangle_results:-$(ls -t "$RESULTS_DIR"/tangle-validation-*.md 2>/dev/null | head -1)}" \
@@ -6544,7 +6555,7 @@ build_ink_delivery_context() {
         if [[ -n "$tangle_results" && "${candidate##*/}" == tangle-validation-* ]]; then
             candidate_run="${candidate##*/}"
             candidate_run="${candidate_run%.md}"
-            [[ "$candidate_run" =~ -wave-[0-9]+$ && "${candidate_run%-wave-*}" == "$own_run" ]] || continue
+            [[ -n "$own_run" && "$candidate_run" =~ -wave-[0-9]+$ && "${candidate_run%-wave-*}" == "$own_run" ]] || continue
         fi
         [[ "$seen" == *"|$candidate|"* ]] && continue
         files+=("$candidate")
@@ -6657,7 +6668,7 @@ ink_deliver() {
 
     # Check 2: No critical failures from tangle phase
     if [[ "$audit_mode" != --committed-audit && -n "$tangle_results" && -f "$tangle_results" ]]; then
-        if grep -q "^### Quality Gate: FAILED" "$tangle_results" 2>/dev/null; then
+        if [[ "$(tangle_report_gate "$tangle_results")" == FAILED ]]; then
             log WARN "Development phase has failed quality gate. Proceeding with caution."
             checks_passed=false
 
@@ -7608,7 +7619,7 @@ ${obs_ctx}"
 
         # Check quality gate status for autonomy
         local tangle_status="completed"
-        if grep -q "^### Quality Gate: FAILED" "$tangle_validation" 2>/dev/null; then
+        if [[ "$(tangle_report_gate "$tangle_validation")" == FAILED ]]; then
             tangle_status="warning"
         fi
         # v8.14.0: Capture phase context in persistent state

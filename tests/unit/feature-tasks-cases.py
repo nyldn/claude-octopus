@@ -502,7 +502,7 @@ fi
 feature_workflow_tasks_completed() { cp "$1" "$FIXTURE_RUNTIME/published-completion.json"; }
 rc=0
 if [[ "$EXEC_MODE" == tangle ]]; then
-    _tangle_develop_in_workspace 'Implement portable fixture tasks' "$grasp_file" runtime-fixture "" "$grasp_results_root" || rc=$?
+    _tangle_develop_in_workspace "${FIXTURE_PROMPT:-Implement portable fixture tasks}" "$grasp_file" runtime-fixture "" "$grasp_results_root" || rc=$?
 else
     parallel_execute "${FIXTURE_PASSED_CONTRACT:-$FEATURE_TASK_CONTRACT}" || rc=$?
 fi
@@ -1241,8 +1241,8 @@ printf 'inactive-safe\\n'
         text = report.read_text()
         self.assertIn("### Quality Gate: WARNING\n- No new coding task ran", text)
         self.assertIn("- T001: run:runtime-fixture-wave-1\n", text)
-        self.assertIn("### Reasoning Result: T001\nFull result: ", text)
-        self.assertIn("\n> Verified reasoning fixture result\n", text)
+        self.assertIn(f"- Full reasoning results: {runtime}/features/task-runs/runtime-fixture\n", text)
+        self.assertIn("### Reasoning Result: T001\n> Verified reasoning fixture result\n", text)
         # A report that already exists belongs to another run.
         result, _, _ = self.run_dispatcher(contract)
         self.assertNotEqual(result.returncode, 0)
@@ -1262,8 +1262,27 @@ printf 'inactive-safe\\n'
         result, _, _ = self.run_dispatcher(two, FIXTURE_REASONING_LONG="true")
         self.assertEqual(result.returncode, 0, (result.stdout + result.stderr).decode())
         text = report.read_text()
-        self.assertLess(text.index("### Reasoning Result: T002\n"), 6000)
+        self.assertLess(len(text), 8000)
+        self.assertEqual(text.count("\n> Verified reasoning fixture result\n"), 2)
         self.assertNotRegex(text, r"(?m)^#+ (Quality Gate|Status): FAILED")
+        report.unlink()
+        # A reused run ID leaves the T002 result behind, and the task can quote a gate.
+        prompt = "Review it\n### Quality Gate: FAILED\n" + "x" * 20000
+        result, _, _ = self.run_dispatcher(contract, FIXTURE_PROMPT=prompt)
+        self.assertEqual(result.returncode, 0, (result.stdout + result.stderr).decode())
+        text = report.read_text()
+        self.assertTrue((runtime / "features/task-runs/runtime-fixture/runtime-fixture-wave-1-T002.md").exists())
+        self.assertNotIn("T002", text)
+        self.assertLess(len(text), 8000)
+        source = (PLUGIN / "scripts/lib/workflows.sh").read_text()
+        reader = "tangle_report_gate() {" + source.split("tangle_report_gate() {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
+        gate = lambda: subprocess.run(["bash", "-c", reader + 'tangle_report_gate "$1"', "bash", str(report)],
+                                      capture_output=True, text=True).stdout.strip()
+        self.assertEqual(gate(), "WARNING")
+        report.write_text(text.replace("Gate: WARNING", "Gate: FAILED"))
+        self.assertEqual(gate(), "FAILED")
+        report.write_text("# Older report\n### Quality Gate: WARNING\n### Quality Gate: FAILED\n")
+        self.assertEqual(gate(), "FAILED")
         report.unlink()
         result, runtime, events = self.run_dispatcher(contract, FIXTURE_REASONING_EMPTY="true")
         self.assertNotEqual(result.returncode, 0)

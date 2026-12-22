@@ -122,6 +122,8 @@ Use Reads only as read-only context; return the reasoning result without editing
             "${OCTOPUS_FEATURE_REASONING_TIMEOUT:-120}" researcher tangle > "$output" || \
             [[ -z "$(tr -d '[:space:]' < "$output")" ]]; then
             rc=1
+        else
+            reasoning_outputs+=("$output")
         fi
     done < <(jq -c '.selected[]' "$wave_file")
     return "$rc"
@@ -178,35 +180,47 @@ _feature_tasks_parallel_wave() {
 
 # Reasoning and resumed tasks skip the coding validation that writes the run's
 # report. Embrace, Deliver and the workflow result check all need one.
+# Uses reasoning_outputs from _feature_tasks_execute: the results of this run.
 _feature_tasks_write_report() {
-    local task_group="$1" prompt="$2" waves="$3" report bytes generated limit wave output label
-    local -a outputs=()
+    local task_group="$1" task="$2" report tmp bytes generated limit output label
     report="${RESULTS_DIR:-${HOME}/.claude-octopus/results}/tangle-validation-${task_group}.md"
-    [[ ! -e "$report" && ! -L "$report" ]] || { log ERROR "Validation report already exists: $report"; return 1; }
-    bytes=$(LC_ALL=C printf '%s' "$prompt" | wc -c | tr -d '[:space:]') || return 1
+    # Deliver reads only the first 12,000 bytes by default. Keep the task and the
+    # results inside them.
+    # shortcut: more than about 85 results do not fit, raise OCTOPUS_INK_FILE_CONTEXT_CHARS then.
+    [[ ${#task} -le 1000 ]] || task="${task:0:1000}..."
+    limit=$(( 7000 / (${#reasoning_outputs[@]} + 1) - 40 ))
+    (( limit >= 40 )) || limit=40
+    bytes=$(LC_ALL=C printf '%s' "$task" | wc -c | tr -d '[:space:]') || return 1
     generated=$(date) && [[ -n "$generated" ]] || return 1
-    for (( wave=1; wave<=waves; wave++ )); do
-        for output in "${FEATURE_TASK_SCHEDULER_DIR}/${task_group}-wave-${wave}-"*.md; do
-            [[ ! -f "$output" ]] || outputs+=("$output")
-        done
-    done
-    # Deliver reads a bounded prefix of this file, so share it between the results.
-    limit=$(( 8000 / (${#outputs[@]} + 1) ))
     mkdir -p "${report%/*}" || return 1
-    {
+    tmp=$(mktemp "${report}.XXXXXX") || return 1
+    if ! {
         printf '# TANGLE Phase Validation Report\n<!-- octopus-workflow-invocation: %s -->\n' "${OCTOPUS_WORKFLOW_INVOCATION_ID:-}" &&
-        printf '<!-- octopus-task-bytes: %s -->\n## Task: %s\n## Generated: %s\n\n' "$bytes" "$prompt" "$generated" &&
-        printf '### Quality Gate: WARNING\n- No new coding task ran, so this run validated no new code changes.\n\n### Completed Tasks\n' &&
-        jq -r '.completed[] | "- \(.id): \(.evidence)"' "$FEATURE_TASK_REPORT" || return 1
-        for output in ${outputs[@]+"${outputs[@]}"}; do
+        printf '<!-- octopus-task-bytes: %s -->\n## Task: %s\n## Generated: %s\n\n' "$bytes" "$task" "$generated" &&
+        printf '### Quality Gate: WARNING\n- No new coding task ran, so this run validated no new code changes.\n' &&
+        printf -- '- Full reasoning results: %s\n' "$FEATURE_TASK_SCHEDULER_DIR" &&
+        for output in ${reasoning_outputs[@]+"${reasoning_outputs[@]}"}; do
             label="${output##*-}" # Task IDs are "T" and digits.
-            printf '\n### Reasoning Result: %s\nFull result: %s\n\n' "${label%.md}" "$output" || return 1
+            printf '\n### Reasoning Result: %s\n' "${label%.md}" &&
             # Quote it so that its text cannot pass for a status line of this report.
-            head -c "$limit" "$output" | LC_ALL=C sed 's/^/> /' || return 1
-            printf '\n' || return 1
-        done
-    } > "${report}.tmp" || return 1
-    mv -f "${report}.tmp" "$report" || return 1
+            LC_ALL=C awk -v left="$limit" '
+                { line = "> " $0 }
+                length(line) >= left { print substr(line, 1, left - 1); exit }
+                { print line; left -= length(line) + 1 }' "$output" || break
+        done &&
+        printf '\n### Completed Tasks\n' &&
+        jq -r '.completed[] | "- \(.id): \(.evidence)"' "$FEATURE_TASK_REPORT"
+    } > "$tmp"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    # Reserve the name first, so that a report from another run is never replaced.
+    if ! ( set -C; : > "$report" ) 2>/dev/null; then
+        rm -f "$tmp"
+        log ERROR "Validation report already exists or cannot be written: $report"
+        return 1
+    fi
+    mv -f "$tmp" "$report" || return 1
     TANGLE_VALIDATION_FILE="$report"
     log INFO "Validation complete: $report"
 }
@@ -215,6 +229,7 @@ _feature_tasks_execute() {
     local mode="$1" prompt="$2" grasp_file="$3" task_group="$4" plan_file="$5" source_tasks="${6:-}"
     local grasp_results_root="${7:-}"
     local coding_ran=false total wave_number=0 wave_file wave_seal gate_subset task tid wave_rc=0 remaining selected_count
+    local -a reasoning_outputs=()
     local FEATURE_TASK_SCHEDULER_DIR FEATURE_TASK_WAVE_LIMIT FEATURE_TASK_COMPLETION FEATURE_TASK_REPORT FEATURE_TASK_CONTRACT_SEAL
     FEATURE_TASK_SCHEDULER_DIR="${FEATURE_RUNTIME_DIR:-${WORKSPACE_DIR:-${HOME}/.claude-octopus}/features}/task-runs/${task_group}"
     mkdir -p "$FEATURE_TASK_SCHEDULER_DIR" || return 1
@@ -305,7 +320,7 @@ Original feature intent: $prompt"
     FEATURE_LAST_TASK_COMPLETION="$FEATURE_TASK_COMPLETION"
     export FEATURE_LAST_TASK_REPORT FEATURE_LAST_TASK_COMPLETION
     [[ "$remaining" -eq 0 ]] || return 1
-    [[ "$mode" != tangle || "$coding_ran" == true ]] || _feature_tasks_write_report "$task_group" "$prompt" "$wave_number"
+    [[ "$mode" != tangle || "$coding_ran" == true ]] || _feature_tasks_write_report "$task_group" "$prompt"
 }
 
 feature_tasks_tangle_execute() {
