@@ -273,11 +273,10 @@ import tempfile
 import unittest
 
 root = Path(sys.argv[1])
-entries = [root / '.claude/skills/skill-quick/SKILL.md',
-           root / 'skills/octopus-quick/SKILL.md']
-codex = root / 'codex-skills/octopus-quick/SKILL.md'
-if codex.exists():
-    entries.append(codex)
+entries = [root / '.claude/skills/skill-quick/SKILL.md'] + [
+    root / tree / 'octopus-quick/SKILL.md'
+    for tree in ('skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills')
+]
 
 
 class QuickCommit(unittest.TestCase):
@@ -352,7 +351,8 @@ class QuickCommit(unittest.TestCase):
                 '### Step 5: Generate Summary', 1)
             recipe = re.search(r'```bash\n(.*?)\n```', summary, re.S)[1]
             state_recipe = re.search(r'```bash\n(.*?)\n```', state, re.S)[1]
-            for scenario in ('root commit', 'head advanced', 'missing commit',
+            for scenario in ('root commit', 'head advanced', 'same-second summaries',
+                             'failed summary write', 'missing commit',
                              'failed decision write', 'failed metric write'):
                 with self.subTest(entry=str(entry), scenario=scenario):
                     self.check_summary(recipe, state_recipe, request, scenario)
@@ -418,12 +418,32 @@ class QuickCommit(unittest.TestCase):
                 commit = '0' * 40
             recipe = recipe.replace('"<quick-commit-sha>"', shlex.quote(commit))
             recipe = recipe.replace('"user task description"', shlex.quote(request))
+            if scenario == 'same-second summaries':
+                fixed_clock = "date() { printf '%s\\n' 20261222-101700; }\n"
+                first = subprocess.run(['bash', '-c', fixed_clock + recipe], cwd=repo, env=env,
+                                       capture_output=True, text=True, timeout=10)
+                self.assertEqual(first.returncode, 0, first.stderr)
+                git('commit', '-qm', 'quick: second task', '--allow-empty')
+                other_commit = git('rev-parse', 'HEAD')
+                result = subprocess.run(['bash', '-c', fixed_clock + recipe.replace(commit, other_commit)],
+                                        cwd=repo, env=env, capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                summaries = list(repo.glob('.claude-octopus/quick/*-summary.md'))
+                self.assertEqual(len(summaries), 2)
+                content = [path.read_text() for path in summaries]
+                for expected in (commit, other_commit):
+                    self.assertEqual(sum(f'## Commit\n{expected}\n' in text for text in content), 1)
+                return
+
+            if scenario == 'failed summary write':
+                recipe = "cat() { printf '%s\\n' 'partial output'; return 1; }\n" + recipe
             result = subprocess.run(['bash', '-c', recipe], cwd=repo, env=env,
                                     capture_output=True, text=True, timeout=10)
             summaries = list(repo.glob('.claude-octopus/quick/*-summary.md'))
-            if scenario == 'missing commit':
+            if scenario in ('missing commit', 'failed summary write'):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(summaries)
+                self.assertFalse(list(repo.glob('.claude-octopus/quick/.summary.*')))
                 self.assertNotIn('Summary saved', result.stdout)
                 return
             self.assertEqual(result.returncode, 0, result.stderr)
