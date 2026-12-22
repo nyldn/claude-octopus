@@ -264,7 +264,7 @@ fable5_escalation_candidate() {
     local model="${1:-}" role="${2:-}" agent_type="${3:-}" phase="${4:-}"
     local premium_frontier=false
     case "$model" in
-        claude-opus-5-5|claude-opus-5|claude-opus.5) ;;
+        claude-opus-5-6|claude-opus-5-5|claude-opus-5|claude-opus.5) ;;
         *) return 1 ;;
     esac
     [[ -z "${OCTOPUS_OPUS_MODEL:-}" && -z "${OCTOPUS_CLAUDE_MODEL:-}" &&
