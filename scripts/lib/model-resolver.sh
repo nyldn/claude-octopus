@@ -919,14 +919,13 @@ resolve_octopus_model() {
 
     # Codex retired Spark on 2026-09-14. A saved setting that still selects it gets the
     # model behind codex:spark. Environment pins returned earlier and stay as written.
-    case "$canonical_provider/$resolved_model" in
-        codex/gpt-5.3-codex-spark|codex/codex:gpt-5.3-codex-spark|codex/openai:gpt-5.3-codex-spark)
-            ! declare -f log >/dev/null 2>&1 ||
-                log WARN "Codex retired gpt-5.3-codex-spark. The saved setting that names it uses gpt-5.6-luna."
-            [[ "$tier_model" != "$resolved_model" ]] || tier_model="gpt-5.6-luna"
-            resolved_model="gpt-5.6-luna"
-            ;;
-    esac
+    if [[ "$canonical_provider" == codex && "$resolved_model" == *gpt-5.3-codex-spark* &&
+          "$(octo_model_canonical_id "$resolved_model")" == gpt-5.3-codex-spark ]]; then
+        ! declare -f log >/dev/null 2>&1 ||
+            log WARN "Codex retired gpt-5.3-codex-spark. The saved setting that names it uses gpt-5.6-luna. If OCTOPUS_CODEX_ALLOWED_MODELS is set, add gpt-5.6-luna to it."
+        [[ "$tier_model" != "$resolved_model" ]] || tier_model="gpt-5.6-luna"
+        resolved_model="gpt-5.6-luna"
+    fi
 
     # v9.51: Fable 5 security reroute — security dispatches never run on
     # either Fable 5 generation (safety classifiers can refuse adversarial phrasing).

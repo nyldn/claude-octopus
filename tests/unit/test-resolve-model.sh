@@ -1441,6 +1441,7 @@ default~.providers.codex.default = "SPARK"~~
 override~.overrides.codex = "SPARK"~~
 escaped override~.overrides.codex = "SPARK"~~
 qualified override~.overrides.codex = "openai:SPARK"~~
+namespaced default~.providers.codex.default = "openai/SPARK"~~
 string route to the default~.routing.phases.review = "codex:SPARK" | .providers.codex.default = "gpt-5.6-luna" | .providers.codex["5.6-luna"] = "gpt-5.3-codex"~review~
 role whose name contains the model~.routing.roles["review-SPARK"] = "gpt-5.6-luna"~review~review-gpt-5.3-codex-spark
 provider role~.providers.codex.roles.reviewer = "SPARK"~review~reviewer
