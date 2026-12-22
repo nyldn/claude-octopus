@@ -1792,6 +1792,16 @@ validate_model_allowed() {
     if [[ -n "$model" && ",$allowlist," == *",$model,"* ]]; then
         return 0
     fi
+    # claude-opus-4-8 and claude-opus-4.8 are the same model.
+    if [[ "$model" == claude-* ]]; then
+        local allowed model_id
+        local -a allowed_models=()
+        model_id="$(octo_claude_catalog_id "$model")"
+        IFS=, read -r -a allowed_models <<< "$allowlist"
+        for allowed in "${allowed_models[@]}"; do
+            [[ "$(octo_claude_catalog_id "$allowed")" != "$model_id" ]] || return 0
+        done
+    fi
 
     log WARN "Model '$model' blocked by $allowlist_var (allowed: $allowlist)"
     # v8.49.0: Use capability-aware fallback instead of naive first-in-list

@@ -16,6 +16,12 @@ group_sonnet_55_routing() {
     source "$PROJECT_ROOT/scripts/lib/model-resolver.sh"
     source "$PROJECT_ROOT/scripts/lib/agents.sh"
     source "$PROJECT_ROOT/scripts/lib/dispatch.sh"
+    # Managed settings on this machine must not decide the results.
+    sed -e "s#/etc/claude-code/#$TEST_TMP_DIR/managed/#g" \
+        -e "s#/Library/Application Support/ClaudeCode/#$TEST_TMP_DIR/managed-mac/#g" \
+        -e "s#\${BASH_SOURCE\[0\]%/\*}#$PROJECT_ROOT/scripts/lib#g" \
+        "$PROJECT_ROOT/scripts/lib/providers.sh" > "$TEST_TMP_DIR/providers.sh"
+    eval "$(sed -n '/^_octo_claude_worker_models() {/,/^}/p; /^detect_claude_code_version() {/,/^}/p' "$TEST_TMP_DIR/providers.sh")"
     export TMPDIR="$TEST_TMP_DIR" CLAUDE_CODE_SESSION="sonnet55-$$"
     export OCTOPUS_PROVIDERS_CONFIG="$TEST_TMP_DIR/providers.json"
     printf '%s\n' '{"version":"3.0","providers":{}}' >"$OCTOPUS_PROVIDERS_CONFIG"
@@ -27,6 +33,7 @@ group_sonnet_55_routing() {
     cat >"$fake_bin/claude" <<'EOF'
 #!/usr/bin/env bash
 if [[ "${1:-}" == "--version" ]]; then
+    [[ -z "${LAUNCHER_FAILS:-}" ]] || exit 1
     printf '%s (Claude Code)\n' "${OCTOPUS_TEST_VERSION:-2.1.286}"
 else
     printf '%s\n' "$@" > "$OCTOPUS_TEST_CAPTURE"
@@ -41,7 +48,7 @@ EOF
             set +u
             export SUPPORTS_CLAUDE_5_6=false SUPPORTS_OPUS_5_5=false SUPPORTS_SONNET_5_5=false SUPPORTS_SONNET_5=false OCTOPUS_HOST=claude CLAUDE_CODE_VERSION=""
             export OCTOPUS_TEST_VERSION="$1" OCTOPUS_SKIP_PROVIDER_PROBES="${3:-true}"
-            detect_claude_code_version >/dev/null 2>&1
+            detect_claude_code_version >/dev/null 2>&1 || true
             "${2:-sonnet_default_model}"
         )
     }
@@ -120,6 +127,9 @@ EOF
          [[ "$(get_agent_model claude-opus)" == claude-opus-4.7 ]] &&
          save '.providers.claude.opus = "claude-opus-4-8"' &&
          [[ "$(get_agent_model claude-opus) $(OCTOPUS_COST_MODE=premium get_agent_model claude)" == "claude-opus-4.8 claude-opus-4.8" ]] &&
+         ( export OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-sonnet-5-5,claude-opus-4-8
+           [[ "$(get_agent_command claude-opus 2>/dev/null)" == *"--model claude-opus-4"[.-]"8 "* ]] &&
+           [[ "$(OCTOPUS_COST_MODE=premium get_agent_model claude 2>/dev/null)" == claude-opus-4.8 ]] ) &&
          save '.providers.claude.opus = "claude-opus-5"' &&
          OCTOPUS_COST_MODE=standard &&
          save '.providers.claude.reasoning_effort = "high" | .tiers.standard.claude = {capability: "default", reasoning: "low"}' &&
@@ -174,6 +184,9 @@ EOF
     if [[ "$(PROJECT_ROOT="$TEST_TMP_DIR/repo with space/src" detected_sonnet 2.1.354)" == claude-sonnet-5-5 &&
           "$(WORKER_VERSION=2.1.353 OCTOPUS_CLAUDE_BIN="$TEST_TMP_DIR/worker" detected_sonnet 2.1.354 "" false)" == claude-sonnet-5-5 &&
           "$(WORKER_VERSION=2.1.354 OCTOPUS_CLAUDE_BIN="$TEST_TMP_DIR/worker" detected_sonnet 2.1.353 "" false)" == claude-sonnet-5-6 &&
+          "$(LAUNCHER_FAILS=1 WORKER_VERSION=2.1.354 OCTOPUS_CLAUDE_BIN="$TEST_TMP_DIR/worker" detected_sonnet 2.1.354 "" false)" == claude-sonnet-5-6 &&
+          "$(LAUNCHER_FAILS=1 WORKER_VERSION=2.1.353 OCTOPUS_CLAUDE_BIN="$TEST_TMP_DIR/worker" detected_sonnet 2.1.354 "" false)" == claude-sonnet-5-5 &&
+          "$(LAUNCHER_FAILS=1 detected_sonnet 2.1.354 "" false)" == claude-sonnet-4.6 &&
           "$(OCTOPUS_CLAUDE_BIN="claude --strict-mcp-config" detected_sonnet 2.1.354)" == claude-sonnet-5-6 &&
           "$(OCTOPUS_CLAUDE_BIN="\"$fake_bin/claude\" --strict-mcp-config" detected_sonnet 2.1.354)" == claude-sonnet-5-6 &&
           "$(OCTOPUS_CLAUDE_BIN="$TEST_TMP_DIR/linked/claude" detected_sonnet 2.1.354)" == claude-sonnet-5-6 &&
@@ -197,6 +210,22 @@ EOF
         test_fail "Claude 5.6 support did not come from the worker that receives the model"
     fi
 
+    test_case "Bedrock in managed settings keeps the 5.5 default"
+    managed_ok=true
+    for managed_file in managed/managed-settings.json managed/managed-settings.d/10.json \
+        managed-mac/managed-settings.json managed-mac/managed-settings.d/10.json; do
+        mkdir -p "$TEST_TMP_DIR/${managed_file%/*}"
+        cp "$TEST_TMP_DIR/bedrock-settings/settings.json" "$TEST_TMP_DIR/$managed_file"
+        [[ "$(detected_sonnet 2.1.354)" == claude-sonnet-5-5 ]] || managed_ok=false
+        rm "$TEST_TMP_DIR/$managed_file"
+        [[ "$(detected_sonnet 2.1.354)" == claude-sonnet-5-6 ]] || managed_ok=false
+    done
+    if [[ "$managed_ok" == true ]]; then
+        test_pass
+    else
+        test_fail "a managed Bedrock switch was missed or leaked into other cases"
+    fi
+
     test_case "a Claude command that can change by folder keeps the 5.5 default"
     mkdir -p "$TEST_TMP_DIR/manager/shims" "$TEST_TMP_DIR/manager/.volta/bin" "$TEST_TMP_DIR/manager/direct"
     for dir in shims .volta/bin direct; do
@@ -206,6 +235,22 @@ EOF
     mkdir "$TEST_TMP_DIR/manager/linked"
     ln -s ../shims/claude "$TEST_TMP_DIR/manager/linked/claude"
     ln -s shims "$TEST_TMP_DIR/manager/linked-folder"
+    chain=shims/claude
+    for hop in 1 2 3 4 5 6 7 8; do # The shim is the eighth hop's target.
+        mkdir "$TEST_TMP_DIR/manager/hop$hop"
+        ln -s "../$chain" "$TEST_TMP_DIR/manager/hop$hop/claude"
+        chain="hop$hop/claude"
+    done
+    mkdir -p "$TEST_TMP_DIR/manager/volta/bin" "$TEST_TMP_DIR/manager/other-volta" "$TEST_TMP_DIR/manager/deep/shims" "$TEST_TMP_DIR/manager/deep/x"
+    cp "$TEST_TMP_DIR/manager/direct/claude" "$TEST_TMP_DIR/manager/volta/bin/claude"
+    cp "$TEST_TMP_DIR/manager/direct/claude" "$TEST_TMP_DIR/manager/other-volta/volta-shim"
+    ln -s volta-shim "$TEST_TMP_DIR/manager/other-volta/claude"
+    # Logically up/../bin is manager/bin, but the kernel reads it as manager/deep/bin.
+    mkdir "$TEST_TMP_DIR/manager/bin"
+    cp "$TEST_TMP_DIR/manager/direct/claude" "$TEST_TMP_DIR/manager/bin/claude"
+    cp "$TEST_TMP_DIR/manager/direct/claude" "$TEST_TMP_DIR/manager/deep/shims/claude"
+    ln -s deep/x "$TEST_TMP_DIR/manager/up"
+    ln -s shims "$TEST_TMP_DIR/manager/deep/bin"
     managed_sonnet() { ( cd "$TEST_TMP_DIR/manager" && PATH="$1:$PATH" detected_sonnet 2.1.354 "" false ); }
     if [[ "$(managed_sonnet "$TEST_TMP_DIR/manager/direct")" == claude-sonnet-5-6 &&
           "$(managed_sonnet "$TEST_TMP_DIR/manager/shims")" == claude-sonnet-5-5 &&
@@ -215,10 +260,16 @@ EOF
           "$(managed_sonnet "./node_modules/.bin:$TEST_TMP_DIR/manager/direct")" == claude-sonnet-5-5 &&
           "$(managed_sonnet "$TEST_TMP_DIR/manager/linked")" == claude-sonnet-5-5 &&
           "$(managed_sonnet "$TEST_TMP_DIR/manager/linked-folder")" == claude-sonnet-5-5 &&
+          "$(VOLTA_HOME="$TEST_TMP_DIR/manager/volta" managed_sonnet "$TEST_TMP_DIR/manager/volta/bin")" == claude-sonnet-5-5 &&
+          "$(managed_sonnet "$TEST_TMP_DIR/manager/other-volta")" == claude-sonnet-5-5 &&
+          "$(managed_sonnet "$TEST_TMP_DIR/manager/up/../bin")" == claude-sonnet-5-5 &&
+          "$(managed_sonnet "$TEST_TMP_DIR/manager/hop8")" == claude-sonnet-5-5 &&
           "$(managed_sonnet "~+/bin:$TEST_TMP_DIR/manager/direct")" == claude-sonnet-5-5 &&
           "$(managed_sonnet "$TEST_TMP_DIR/manager/direct/:/usr/bin:/bin:./later")" == claude-sonnet-5-6 &&
           "$(managed_sonnet ":$TEST_TMP_DIR/manager/direct")" == claude-sonnet-5-5 &&
-          "$(managed_sonnet "$TEST_TMP_DIR/manager/empty:~/bin:$TEST_TMP_DIR/manager/direct:./later")" == claude-sonnet-5-6 &&
+          "$(managed_sonnet "$TEST_TMP_DIR/manager/empty:~/bin:$TEST_TMP_DIR/manager/direct")" == claude-sonnet-5-5 &&
+          "$(managed_sonnet "~octo_no_such_user/bin:$TEST_TMP_DIR/manager/direct")" == claude-sonnet-5-5 &&
+          "$(OCTOPUS_CLAUDE_BIN="env A=1 claude" managed_sonnet "$TEST_TMP_DIR/manager/empty:~/bin:$TEST_TMP_DIR/manager/direct")" == claude-sonnet-5-5 &&
           "$(OCTOPUS_CLAUDE_BIN="$TEST_TMP_DIR/manager/direct/claude" managed_sonnet "./node_modules/.bin")" == claude-sonnet-5-6 &&
           "$(OCTOPUS_CLAUDE_BIN=./direct/claude managed_sonnet "$TEST_TMP_DIR/manager/direct")" == claude-sonnet-5-5 &&
           "$(OCTOPUS_CLAUDE_BIN="env PATH=bin:$TEST_TMP_DIR/manager/direct:/usr/bin:/bin claude" managed_sonnet "$TEST_TMP_DIR/manager/direct")" == claude-sonnet-5-5 &&
