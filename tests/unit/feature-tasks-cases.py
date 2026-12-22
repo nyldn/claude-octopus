@@ -1295,17 +1295,18 @@ printf 'inactive-safe\\n'
 
     def test_reasoning_report_fits_every_result_and_publishes_whole_or_not_at_all(self):
         root = Path(self.temp.name) / "report"
-        (root / "runs").mkdir(parents=True)
+        runs = root.joinpath(*["d" * 200] * 15, "runs")
+        runs.mkdir(parents=True)
         (root / "summary.json").write_text(json.dumps(
             {"completed": [{"id": f"T{i:03}", "evidence": "run:r"} for i in range(1, 257)]}))
         for i in range(1, 257):
-            (root / f"runs/r-wave-{(i + 5) // 6}-T{i:03}.md").write_text("long result " * 500)
+            (runs / f"r-wave-{(i + 5) // 6}-T{i:03}.md").write_text("long result " * 500)
         script = '''source "$1/scripts/lib/feature-scheduler.sh"; log() { :; }
-            reasoning_outputs=("$2"/runs/r-*.md); [[ -z "${3:-}" ]] || reasoning_outputs+=("$3")
-            RESULTS_DIR="$2/results" FEATURE_TASK_SCHEDULER_DIR="$2/runs" FEATURE_TASK_REPORT="$2/summary.json"
-            _feature_tasks_write_report r "$(printf 'é%.0s' {1..5000})"'''
+            reasoning_outputs=("$3"/r-*.md); [[ -z "${4:-}" ]] || reasoning_outputs+=("$4")
+            RESULTS_DIR="$2/results" FEATURE_TASK_SCHEDULER_DIR="$3" FEATURE_TASK_REPORT="$2/summary.json"
+            _feature_tasks_write_report r "$(printf '🐙%.0s' {1..5000})"'''
         def write(*extra):
-            return subprocess.run(["bash", "-c", script, "bash", str(PLUGIN), str(root), *extra], capture_output=True).returncode
+            return subprocess.run(["bash", "-c", script, "bash", str(PLUGIN), str(root), str(runs), *extra], capture_output=True).returncode
         results, report = root / "results", root / "results/tangle-validation-r.md"
         self.assertNotEqual(write(str(root / "missing.md")), 0)
         self.assertEqual(list(results.iterdir()), [])

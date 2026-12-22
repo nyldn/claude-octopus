@@ -5302,6 +5302,7 @@ tangle_develop() {
             log ERROR "Invalid OCTOPUS_TANGLE_RUN_ID: $task_group"
             return 1
         fi
+        [[ -z "${FEATURE_TASK_CONTRACT:-}" ]] || _feature_tasks_require_new_run "$task_group" || return 1
     else
         task_group=$(tangle_next_run_id) || return 1
     fi

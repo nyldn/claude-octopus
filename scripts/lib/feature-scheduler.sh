@@ -184,10 +184,7 @@ _feature_tasks_parallel_wave() {
 _feature_tasks_write_report() {
     local task_group="$1" task="$2" report tmp bytes generated share output label
     report="${RESULTS_DIR:-${HOME}/.claude-octopus/results}/tangle-validation-${task_group}.md"
-    # Deliver reads only the first 12,000 bytes by default. A short task and 9,000
-    # bytes of results, headings included, stay inside them.
     [[ ${#task} -le 300 ]] || task="${task:0:300}..."
-    share=$(( 9000 / (${#reasoning_outputs[@]} > 0 ? ${#reasoning_outputs[@]} : 1) ))
     bytes=$(LC_ALL=C printf '%s' "$task" | wc -c | tr -d '[:space:]') || return 1
     generated=$(date) && [[ -n "$generated" ]] || return 1
     mkdir -p "${report%/*}" || return 1
@@ -198,6 +195,8 @@ _feature_tasks_write_report() {
         printf '### Quality Gate: WARNING\n- No new coding task ran, so this run validated no new code changes.\n' || exit 1
         [[ ${#reasoning_outputs[@]} -eq 0 ]] ||
             printf '\n### Reasoning Results\nFull text: %s/%s-<heading>.md\n' "$FEATURE_TASK_SCHEDULER_DIR" "$task_group" || exit 1
+        # Deliver reads only the first 12,000 bytes by default. Share what is left.
+        share=$(( (11900 - $(wc -c < "$tmp")) / (${#reasoning_outputs[@]} + 1) ))
         for output in ${reasoning_outputs[@]+"${reasoning_outputs[@]}"}; do
             label="${output##*/"$task_group"-}"
             label="${label%.md}"
@@ -225,6 +224,12 @@ _feature_tasks_write_report() {
     log INFO "Validation complete: $report"
 }
 
+_feature_tasks_require_new_run() {
+    [[ -e "${RESULTS_DIR:-${HOME}/.claude-octopus/results}/tangle-validation-$1.md" ]] || return 0
+    log ERROR "Run ID $1 already has a validation report; use another OCTOPUS_TANGLE_RUN_ID"
+    return 1
+}
+
 _feature_tasks_execute() {
     local mode="$1" prompt="$2" grasp_file="$3" task_group="$4" plan_file="$5" source_tasks="${6:-}"
     local grasp_results_root="${7:-}"
@@ -232,10 +237,7 @@ _feature_tasks_execute() {
     local -a reasoning_outputs=()
     local FEATURE_TASK_SCHEDULER_DIR FEATURE_TASK_WAVE_LIMIT FEATURE_TASK_COMPLETION FEATURE_TASK_REPORT FEATURE_TASK_CONTRACT_SEAL
     # Stop before a reused run ID overwrites the results that report refers to.
-    if [[ "$mode" == tangle && -e "${RESULTS_DIR:-${HOME}/.claude-octopus/results}/tangle-validation-${task_group}.md" ]]; then
-        log ERROR "Run ID $task_group already has a validation report; use another OCTOPUS_TANGLE_RUN_ID"
-        return 1
-    fi
+    [[ "$mode" != tangle ]] || _feature_tasks_require_new_run "$task_group" || return 1
     FEATURE_TASK_SCHEDULER_DIR="${FEATURE_RUNTIME_DIR:-${WORKSPACE_DIR:-${HOME}/.claude-octopus}/features}/task-runs/${task_group}"
     mkdir -p "$FEATURE_TASK_SCHEDULER_DIR" || return 1
     FEATURE_TASK_WAVE_LIMIT="${MAX_PARALLEL:-6}"
