@@ -598,10 +598,19 @@ function inspectCandidateFile(canonicalRoot, fullPath) {
     }
 
     let buf;
+    /** @type {number | undefined} */
+    let fd;
     try {
-        buf = fs.readFileSync(fullPath);
+        // Read only the file checked above, not one swapped in since.
+        const flags = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | (fs.constants.O_NOFOLLOW ?? 0);
+        fd = fs.openSync(fullPath, flags);
+        const opened = fs.fstatSync(fd);
+        if (!opened.isFile() || opened.dev !== stat.dev || opened.ino !== stat.ino || opened.size > MAX_FILE_BYTES) return null;
+        buf = fs.readFileSync(fd);
     } catch {
         return null;
+    } finally {
+        if (fd !== undefined) fs.closeSync(fd);
     }
     if (isBinaryBuffer(buf)) return null;
 

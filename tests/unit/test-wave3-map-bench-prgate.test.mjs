@@ -765,6 +765,30 @@ test('map.mjs tracked-only rejects Git metadata roots and accepts empty worktree
     assert.deepEqual(mapped.entries.map(entry => entry.path), ['app.mjs']);
 });
 
+test('map.mjs does not read a file swapped in after the containment check', {skip: process.platform === 'win32'}, t => {
+    const outside = path.join(makeTmp(t, 'octo-map-outside-'), 'app.mjs');
+    writeFile(outside, 'export function outsideSecret() {}\n');
+    for (const swap of ['symlink', 'directory']) {
+        const repo = fs.realpathSync(makeTmp(t, 'octo-map-swap-'));
+        const target = path.join(repo, 'src', 'app.mjs');
+        writeFile(target, 'export function inside() {}\n');
+        const realpath = fs.realpathSync;
+        const mocked = t.mock.method(fs, 'realpathSync', (/** @type {string} */ file) => {
+            const resolved = realpath(file);
+            if (file === target) {
+                const swapped = swap === 'symlink' ? target : path.dirname(target);
+                fs.renameSync(swapped, `${swapped}.old`);
+                fs.symlinkSync(swap === 'symlink' ? outside : path.dirname(outside), swapped);
+            }
+            return resolved;
+        });
+        const mapped = generateRepoMap({root: repo});
+        mocked.mock.restore();
+        assert.ok(fs.lstatSync(swap === 'symlink' ? target : path.dirname(target)).isSymbolicLink());
+        assert.ok(!mapped.text.includes('outsideSecret'));
+    }
+});
+
 test('map.mjs resists ReDoS on pathological Markdown and Rust lines and skips >1000-char lines', () => {
     const mdAttack = `# a${' '.repeat(20000)}x\n# Safe Heading ## \n## Sub Heading   ###\n`;
     const t0 = performance.now();
