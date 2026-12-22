@@ -13,6 +13,7 @@ if python3 - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_FALLBACK'
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 
@@ -82,6 +83,7 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
     env.pop('OCTOPUS_RUN_ID', None)
     env.pop('OCTOPUS_REQUIRE_ALL', None)
     env.pop('DISCOVER_REQUIRE_ALL', None)
+    env.pop('DISCOVER_STATUS_DIR', None)
     run = subprocess.run(['bash', '-uc', summary], env=dict(env, OCTOPUS_REQUIRE_ALL='true'),
                          capture_output=True, text=True)
     assert (run.returncode, run.stdout) == (0, env['RUN_ID']), (tree, run)
@@ -108,7 +110,7 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
             run = subprocess.run(['bash', '-uc', 'DISCOVER_TASK_IDS=(first)\n' + check],
                                  env=check_env, capture_output=True, text=True)
             if strict == 'true':
-                assert run.returncode == 78 and 'Restore the private Discover input directory' in run.stderr, (tree, run)
+                assert run.returncode == 78 and 'Restore the private Discover seat receipt directory' in run.stderr, (tree, run)
             else:
                 # The prompt files were cleaned up after a rejected ledger. Recheck
                 # the original invocation without running a provider or restoring them.
@@ -118,9 +120,18 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
                         env=dict(check_env, SUMMARY_STATUS=ledger_status), capture_output=True, text=True)
                     expected = env['RUN_ID'] + ('continued' if ledger_status == '0' else '')
                     assert (retried.returncode, retried.stdout) == (int(ledger_status), expected), (tree, retried)
-    first, second = (seats / name for name in ('first.status', 'second.status'))
+    setup = dispatch.split('Set up strict seat receipts before dispatch:', 1)[1]
+    setup = setup.split('```bash\n', 1)[1].split('```', 1)[0]
+    setup_run = subprocess.run(['bash', '-uc', 'DISCOVER_TASK_IDS=(first second)\n' + setup],
+                               env=dict(env, TMPDIR=sys.argv[2]), capture_output=True, text=True, check=True)
+    receipt_path = Path(shlex.split(setup_run.stdout)[0].split('=', 1)[1])
+    roster_path = receipt_path / 'roster'
+    assert roster_path.read_text() == 'fixture\n2\nfirst\nsecond\n', (tree, setup_run)
+    first, second = (receipt_path / name for name in ('first.status', 'second.status'))
+    env['DISCOVER_STATUS_DIR'] = str(receipt_path)
     for status in (0, 1, 124):
-        run = subprocess.run(['bash', '-c', child], env=dict(env, PROBE_STATUS=str(status)),
+        run = subprocess.run(['bash', '-c', child],
+                             env=dict(env, PROBE_STATUS=str(status), DISCOVER_REQUIRE_ALL='true'),
                              capture_output=True, text=True)
         assert run.returncode == status, (tree, status, run)
         assert first.read_text() == f'{status}\n', (tree, status)
@@ -130,6 +141,8 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
         ('true', ('0', '124'), 'first second', 78),
         ('true', ('0', None), 'first second', 78),
         ('true', ('0', '0'), '', 78),
+        ('true', ('0', '0'), 'first', 78),
+        ('true', ('0', '0'), 'first first', 78),
         ('false', ('0', None), 'first second', 0),
         (None, ('0', '0'), 'first second', 78),
     ):
@@ -137,17 +150,35 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
             path.unlink(missing_ok=True)
             if status is not None:
                 path.write_text(status + '\n')
-        (seats / 'earlier.status').write_text('1\n')
+        (receipt_path / 'earlier.status').write_text('1\n')
         literals = ''
+        run_id = env['RUN_ID']
         if strict is not None:
             run = subprocess.run(['bash', '-uc', bootstrap], env=dict(env, OCTOPUS_REQUIRE_ALL=strict),
                                  capture_output=True, text=True, check=True)
             literals = run.stdout
             assert f'DISCOVER_REQUIRE_ALL={strict}\n' in literals, (tree, literals)
-        recipe = literals + f'DISCOVER_TASK_IDS=({roster})\n' + check + 'printf continued'
+            run_id = re.search(r'^RUN_ID=(.+)$', literals, re.M)[1]
+        roster_path.write_text(f'{run_id}\n2\n' + ''.join(task + '\n' for task in roster.split()))
+        recipe = literals + check + 'printf continued'
         run = subprocess.run(['bash', '-uc', recipe], env=env, capture_output=True, text=True)
         assert run.returncode == expected, (tree, strict, outcomes, roster, run)
         assert run.stdout == ('continued' if expected == 0 else ''), (tree, run)
+    # A rejected ledger must not destroy the successful strict exits needed for retry.
+    first.write_text('0\n')
+    second.write_text('0\n')
+    roster_path.write_text('fixture\n2\nfirst\nsecond\n')
+    strict_env = dict(env, DISCOVER_REQUIRE_ALL='true')
+    recipe = check + summary + '\nprintf continued'
+    refused = subprocess.run(['bash', '-uc', recipe], env=dict(strict_env, SUMMARY_STATUS='78'),
+                             capture_output=True, text=True)
+    assert (refused.returncode, refused.stdout) == (78, env['RUN_ID']), (tree, refused)
+    strict_env.pop('DISCOVER_INPUT_DIR')
+    retried = subprocess.run(['bash', '-uc', recipe], env=strict_env, capture_output=True, text=True)
+    assert (retried.returncode, retried.stdout) == (0, env['RUN_ID'] + 'continued'), (tree, retried)
+    unrelated = subprocess.run(['bash', '-uc', recipe], env=dict(strict_env, RUN_ID='different-run'),
+                               capture_output=True, text=True)
+    assert unrelated.returncode == 78 and 'a different invocation' in unrelated.stderr, (tree, unrelated)
 PY_FALLBACK
 then
     test_pass
@@ -341,7 +372,7 @@ original_file = fixture / "original question.txt"
 status_path = fixture / 'fixture-task.status'
 env = dict(os.environ, OCTO_RESEARCH_ROOT=str(root), RUN_ID='fixture-run',
            AGENT_TYPE='codex', TASK_ID='fixture-task', PERSPECTIVE_FILE=str(perspective_file),
-           DISCOVER_INPUT_DIR=str(fixture), ORIGINAL_PROMPT_FILE=str(original_file),
+           DISCOVER_REQUIRE_ALL='true', DISCOVER_STATUS_DIR=str(fixture), ORIGINAL_PROMPT_FILE=str(original_file),
            WORKFLOWS=str(project / 'scripts/lib/workflows.sh'))
 
 for tree in ('skills', 'codex-skills'):

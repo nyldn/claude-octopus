@@ -21,16 +21,23 @@ shell that uses it. Use the host's file-writing tool to write the full original
 question to one UTF-8 file and each perspective to its own UTF-8 file. Keep the
 directory through the Step 5 result check. Stop dispatch for a seat if its input
 files could not be written.
-Keep the complete planned task ID roster from `FLEET_OUTPUT`, including seats
-that could not launch, as the Bash array `DISCOVER_TASK_IDS` for Step 5.
+In strict mode, set `DISCOVER_TASK_IDS` to the complete planned task ID roster
+from `FLEET_OUTPUT`, including seats that could not launch. Run the seat receipt
+setup below before launching any workers. The roster and exit receipts live
+outside the disposable prompt directory.
 
 Give each agent the resolved `OCTO_RESEARCH_ROOT`, the original `RUN_ID`,
-`OCTOPUS_RESEARCH_EVIDENCE`, its
-`AGENT_TYPE` and `TASK_ID`, and the absolute `DISCOVER_INPUT_DIR`,
-`PERSPECTIVE_FILE` and `ORIGINAL_PROMPT_FILE` paths. Restore these as shell-escaped literal assignments
-before running this command. Pass the question and perspective through the files.
+the recorded `DISCOVER_REQUIRE_ALL` and `OCTOPUS_RESEARCH_EVIDENCE`, its
+`AGENT_TYPE` and `TASK_ID`, and the absolute `PERSPECTIVE_FILE` and
+`ORIGINAL_PROMPT_FILE` paths. Strict seats also need `DISCOVER_STATUS_DIR`.
+Restore these as shell-escaped literal assignments. Pass the question and
+perspective through the files.
 
 ```bash
+if [[ "${DISCOVER_REQUIRE_ALL:-false}" == true && ! -d "${DISCOVER_STATUS_DIR:-}" ]]; then
+  printf '%s\n' 'Restore the private Discover seat receipt directory before dispatch.' >&2
+  exit 78
+fi
 probe_rc=0
 OCTOPUS_RUN_ID="${RUN_ID:?}" \
 OCTOPUS_RESEARCH_EVIDENCE="${OCTOPUS_RESEARCH_EVIDENCE:-true}" \
@@ -38,9 +45,25 @@ OCTOPUS_RESEARCH_EVIDENCE="${OCTOPUS_RESEARCH_EVIDENCE:-true}" \
   --research-run "${RUN_ID:?}" probe-single "${AGENT_TYPE:?}" \
   --perspective-file "${PERSPECTIVE_FILE:?}" "${TASK_ID:?}" \
   --original-prompt-file "${ORIGINAL_PROMPT_FILE:?}" || probe_rc=$?
-printf '%s\n' "$probe_rc" > "${DISCOVER_INPUT_DIR:?}/${TASK_ID:?}.status" || exit 1
+if [[ "${DISCOVER_REQUIRE_ALL:-false}" == true ]]; then
+  printf '%s\n' "$probe_rc" > "${DISCOVER_STATUS_DIR:?}/${TASK_ID:?}.status" || exit 1
+fi
 exit "$probe_rc"
 ```
+
+Set up strict seat receipts before dispatch:
+
+```bash
+if [[ -z "${DISCOVER_TASK_IDS[0]:-}" ]]; then
+  printf '%s\n' 'Record the planned Discover seat roster before dispatch.' >&2
+  exit 78
+fi
+DISCOVER_STATUS_DIR=$(mktemp -d "${TMPDIR:-/tmp}/octo-discover-status.XXXXXX") || exit 78
+printf '%s\n' "${RUN_ID:?}" "${#DISCOVER_TASK_IDS[@]}" "${DISCOVER_TASK_IDS[@]}" > "$DISCOVER_STATUS_DIR/roster" || exit 78
+printf 'DISCOVER_STATUS_DIR=%q\n' "$DISCOVER_STATUS_DIR"
+```
+
+Save that literal assignment with the original run ID and policy.
 
 Each agent returns the complete stdout and reads the result file printed on
 success. Reuse the same installation for evidence verification.
@@ -59,8 +82,8 @@ success. Reuse the same installation for evidence verification.
 **Wait for all background agents to complete.** You will be automatically notified as each finishes.
 
 Collect each completed agent’s output. Restore the recorded `DISCOVER_REQUIRE_ALL`
-and original `RUN_ID`. In strict mode, also restore `DISCOVER_INPUT_DIR` and the
-planned `DISCOVER_TASK_IDS` array from Step 4.
+and original `RUN_ID`. In strict mode, also restore `DISCOVER_STATUS_DIR` from
+Step 4. The directory holds the original planned roster.
 If the recorded strict policy is enabled,
 stop before synthesis if any planned seat failed, timed out, was cancelled, or
 has no recorded successful exit. A seat that fails before recording provider
@@ -74,21 +97,44 @@ if [[ "${DISCOVER_REQUIRE_ALL:-}" != true && "${DISCOVER_REQUIRE_ALL:-}" != fals
   exit 78
 fi
 if [[ "$DISCOVER_REQUIRE_ALL" == true ]]; then
-  if [[ ! -d "${DISCOVER_INPUT_DIR:-}" || ! -x "$DISCOVER_INPUT_DIR" ]]; then
-    printf '%s\n' 'Restore the private Discover input directory from Step 4 before synthesis.' >&2
+  if [[ -z "${DISCOVER_STATUS_DIR:-}" ]]; then
+    printf '%s\n' 'Restore the private Discover seat receipt directory before synthesis.' >&2
     exit 78
   fi
-  if [[ -z "${DISCOVER_TASK_IDS[0]:-}" ]]; then
-    printf '%s\n' 'Cannot verify strict Discover results without the planned seat roster.' >&2
+  roster="$DISCOVER_STATUS_DIR/roster"
+  if [[ ! -f "$roster" || ! -r "$roster" ]]; then
+    printf '%s\n' 'Cannot read the planned Discover seat roster.' >&2
     exit 78
   fi
-  for task_id in "${DISCOVER_TASK_IDS[@]}"; do
-    status_file="$DISCOVER_INPUT_DIR/${task_id}.status"
-    if [[ ! -f "$status_file" ]] || ! IFS= read -r probe_rc < "$status_file" || [[ "$probe_rc" != 0 ]]; then
-      printf 'Strict Discover policy could not verify a successful exit for %s.\n' "$task_id" >&2
+  {
+    if ! IFS= read -r receipt_run_id || [[ "$receipt_run_id" != "${RUN_ID:?}" ]]; then
+      printf '%s\n' 'The planned Discover seat roster belongs to a different invocation.' >&2
       exit 78
     fi
-  done
+    if ! IFS= read -r planned_seats || [[ ! "$planned_seats" =~ ^[1-9][0-9]*$ ]]; then
+      printf '%s\n' 'Cannot verify strict Discover results without the planned seat count.' >&2
+      exit 78
+    fi
+    checked_seats=0
+    seen_tasks=' '
+    while IFS= read -r task_id; do
+      if [[ ! "$task_id" =~ ^[[:alnum:]_-]+$ || "$seen_tasks" == *" $task_id "* ]]; then
+        printf '%s\n' 'The planned Discover seat roster contains an invalid or duplicate task ID.' >&2
+        exit 78
+      fi
+      seen_tasks+="$task_id "
+      status_file="$DISCOVER_STATUS_DIR/${task_id}.status"
+      if [[ ! -f "$status_file" ]] || ! IFS= read -r probe_rc < "$status_file" || [[ "$probe_rc" != 0 ]]; then
+        printf 'Strict Discover policy could not verify a successful exit for %s.\n' "$task_id" >&2
+        exit 78
+      fi
+      checked_seats=$((checked_seats + 1))
+    done
+    if [[ "$checked_seats" != "$planned_seats" ]]; then
+      printf '%s\n' 'The planned Discover seat roster is incomplete.' >&2
+      exit 78
+    fi
+  } < "$roster"
 fi
 ```
 
@@ -107,10 +153,13 @@ After the checks finish, remove this invocation's private `DISCOVER_INPUT_DIR`
 and its contents. Perform this cleanup even when either check exits nonzero.
 On a nonzero exit, stop before synthesis and show the relevant logs, even if the
 summary printed some results. Keep the probe results and logs for diagnosis.
-In optional-seat mode, once the original ledger is readable and valid again,
-repeat the checks with the original run ID and recorded policy. Reuse that
-invocation’s probe results without relaunching providers or restoring the
-deleted prompt inputs. Apply the same usable-results rule before synthesis.
+If the ledger check fails, retain the strict seat receipt directory for that
+invocation alongside the probe evidence. Once the original ledger is readable
+and valid again, repeat both checks with the original run ID, recorded policy
+and strict receipt directory, if used. Reuse that invocation’s probe results
+without relaunching providers or restoring deleted prompts. Remove the strict
+receipt directory after both checks succeed or when abandoning the run. Apply
+the same usable-results rule before synthesis.
 
 Base the synthesis decision on this invocation's recorded exits and usable outputs.
 
