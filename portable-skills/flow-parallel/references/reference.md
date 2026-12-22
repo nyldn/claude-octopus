@@ -387,12 +387,6 @@ if ! { exec 9>>"$SCRIPT_DIR/.launch.lock"; } ||
     echo "ERROR: cannot lock $WP_ID for launch or cleanup; retained its worktree" >&2
     exit 1
 fi
-if [[ "$MODE" == --cleanup ]]; then
-    # A completed retry can leave HEAD unchanged, too. Require the matching
-    # invocation's marker before using the checkout.
-    IFS= read -r completion 2>/dev/null < "$SCRIPT_DIR/.done" || exit 0
-    [[ -n "${3:-}" && "$completion" == "cleanup $2 $3" ]] || exit 0
-fi
 
 # A retry must not inherit the previous run's completion status.
 if [[ "$MODE" != --cleanup ]]; then
@@ -432,6 +426,19 @@ else
         fail "ERROR: failed to create worktree at $WORKTREE_DIR (see worktree.log)"
 fi
 
+if [[ "$MODE" == --cleanup ]]; then
+    # A retry may leave HEAD unchanged. Require completion for this invocation
+    # before touching an existing worktree.
+    if ! IFS=' ' read -r action commit owner extra 2>/dev/null < "$SCRIPT_DIR/.done" ||
+       [[ "$action" != cleanup || ! "$commit" =~ ^[a-f0-9]{40,64}$ ||
+          "$owner" != run-results.* || -n "$extra" ]]; then
+        fail "Deferred cleanup skipped: cannot confirm ownership of $WORKTREE_DIR"
+    fi
+    [[ "$owner" == "${3:?missing cleanup owner}" ]] || exit 0
+    [[ "$commit" == "${2:?missing cleanup commit}" ]] ||
+        fail "Deferred cleanup skipped: completion references a different commit"
+fi
+
 # Reject stale directories from another project, branch, or non-worktree path.
 cd "$WORKTREE_DIR" || fail "ERROR: cannot enter $WORKTREE_DIR"
 WORKTREE_DIR="$(pwd -P)"
@@ -448,6 +455,12 @@ validate_worktree() {
 }
 validate_worktree
 
+EVIDENCE_DIR="$SCRIPT_DIR"
+if [[ "$MODE" == --defer-cleanup ]]; then
+    EVIDENCE_DIR="$PROJECT_ROOT/.octo/parallel/${2:?missing Parallel invocation}/.pending-$WP_ID"
+    [[ -d "$EVIDENCE_DIR" ]] || fail "ERROR: cannot access invocation evidence for $WP_ID"
+fi
+
 if [[ "$MODE" != --cleanup ]]; then
     if [[ -x "$REGISTRY" ]]; then
         "$REGISTRY" register "$WP_ID" "$WP_BRANCH" "$WORKTREE_DIR" 2>/dev/null || true
@@ -458,7 +471,7 @@ if [[ "$MODE" != --cleanup ]]; then
     # v8.32.0: Credential isolation — work packages don't need provider keys
     unset OPENAI_API_KEY AGY_AUTH_TOKEN ANTIGRAVITY_API_KEY OPENROUTER_API_KEY PERPLEXITY_API_KEY
     # Record a nonzero provider exit before reporting completion.
-    claude -p --plugin-dir "$RESOLVED_PLUGIN_ROOT" < "$SCRIPT_DIR/instructions.md" > "$SCRIPT_DIR/output.md" 2>"$SCRIPT_DIR/agent.log"
+    claude -p --plugin-dir "$RESOLVED_PLUGIN_ROOT" < "$SCRIPT_DIR/instructions.md" > "$EVIDENCE_DIR/output.md" 2>"$EVIDENCE_DIR/agent.log"
     EXIT_CODE=$?
     # Revalidate after the worker can change the repository or branch.
     validate_worktree
@@ -487,10 +500,10 @@ WORKTREE_HEAD="$(git -C "$WORKTREE_DIR" rev-parse --verify HEAD)" ||
 cd "$PROJECT_ROOT" || fail "ERROR: cannot return to the project; retained $WORKTREE_DIR"
 
 if [[ "$MODE" == --cleanup ]]; then
-    if [[ "$WORKTREE_HEAD" == "${2:-}" && "$HIDDEN_INDEX" == 0 && -z "$LOCAL_FILES" && "$COMMITS" -gt 0 ]]; then
-        git worktree remove "$WORKTREE_DIR" 2>/dev/null ||
-            fail "ERROR: cannot remove worktree; retained $WORKTREE_DIR"
-    fi
+    [[ "$WORKTREE_HEAD" == "${2:-}" && "$HIDDEN_INDEX" == 0 && -z "$LOCAL_FILES" && "$COMMITS" -gt 0 ]] ||
+        fail "Deferred cleanup skipped: $WORKTREE_DIR changed or contains local work"
+    git worktree remove "$WORKTREE_DIR" 2>/dev/null ||
+        fail "ERROR: cannot remove worktree; retained $WORKTREE_DIR"
     exit 0
 fi
 
@@ -509,7 +522,7 @@ trap 'rm -f -- "$PENDING_DONE"' EXIT
 WORKTREE_REMOVED=0
 if [[ "$HIDDEN_INDEX" == 1 ]]; then
     echo "KEPT $WORKTREE_DIR: index flags may hide uncommitted work on $WP_BRANCH" \
-        >> "$SCRIPT_DIR/agent.log"
+        >> "$EVIDENCE_DIR/agent.log"
 elif [[ -z "$LOCAL_FILES" && "$COMMITS" -gt 0 ]]; then
     if [[ "$MODE" == --defer-cleanup ]]; then
         if [[ "$EXIT_CODE" == 0 ]]; then
@@ -523,10 +536,10 @@ elif [[ -z "$LOCAL_FILES" && "$COMMITS" -gt 0 ]]; then
     fi
 elif [[ -n "$LOCAL_FILES" ]]; then
     echo "KEPT $WORKTREE_DIR: uncommitted changes or ignored files present on $WP_BRANCH" \
-        >> "$SCRIPT_DIR/agent.log"
+        >> "$EVIDENCE_DIR/agent.log"
 else
     echo "KEPT $WORKTREE_DIR: no commits beyond $BASE_REF on $WP_BRANCH" \
-        >> "$SCRIPT_DIR/agent.log"
+        >> "$EVIDENCE_DIR/agent.log"
 fi
 
 if ! python3 -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' \
@@ -536,6 +549,11 @@ if ! python3 -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' \
             fail "ERROR: cannot publish .done or recreate the worktree; recover commits from $WP_BRANCH"
     fi
     fail "ERROR: cannot publish .done; retained $WORKTREE_DIR"
+fi
+
+if [[ "$MODE" == --defer-cleanup ]]; then
+    printf '%s\n' "$EXIT_CODE" > "$EVIDENCE_DIR/worker-exit-code" ||
+        fail "ERROR: cannot record the invocation exit code; retained $WORKTREE_DIR"
 fi
 
 if [[ -x "$REGISTRY" ]]; then
@@ -729,25 +747,15 @@ fi
 printf 'PARALLEL_RESULTS_DIR=%q\n' "$PARALLEL_RESULTS_DIR" || exit 1
 
 publish_observed_result() {
-  local package_id="$1" status="$2" cleanup_commit="$3" staging evidence
-  staging=$(mktemp -d "$PARALLEL_RESULTS_DIR/.$package_id.XXXXXX") || return 1
-  if (
-    printf '%s\n' "$status" > "$staging/exit-code" || exit 1
-    if [[ -n "$cleanup_commit" ]]; then
-      printf '%s %s\n' "$cleanup_commit" "${PARALLEL_RESULTS_DIR##*/}" > "$staging/cleanup-request" || exit 1
-    fi
-    for evidence in output.md agent.log; do
-      if [[ -f ".octo/parallel/$package_id/$evidence" ]]; then
-        cp -- ".octo/parallel/$package_id/$evidence" "$staging/$evidence" || exit 1
-      fi
-    done
-    python3 -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' \
-      "$staging" "$PARALLEL_RESULTS_DIR/$package_id"
-  ); then
-    return 0
+  local package_id="$1" status="$2" cleanup_commit="$3"
+  local staging="$PARALLEL_RESULTS_DIR/.pending-$package_id"
+  printf '%s\n' "$status" > "$staging/exit-code" || return 1
+  rm -f -- "$staging/worker-exit-code" || return 1
+  if [[ -n "$cleanup_commit" ]]; then
+    printf '%s %s\n' "$cleanup_commit" "${PARALLEL_RESULTS_DIR##*/}" > "$staging/cleanup-request" || return 1
   fi
-  rm -rf -- "$staging"
-  return 1
+  python3 -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' \
+    "$staging" "$PARALLEL_RESULTS_DIR/$package_id"
 }
 
 stop_failed_wave() {
@@ -835,7 +843,9 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
     WP_NUM="${WP_ID#WP-}"
     echo "Launching $WP_ID at $(date '+%H:%M:%S')..."
     # Clear before background launch, so the monitor cannot see a stale result.
-    if ! rm -f ".octo/parallel/$WP_ID/.done" ".octo/parallel/$WP_ID/exit-code"; then
+    # Capture only evidence written by this launch, including on early failure.
+    if ! mkdir -- "$PARALLEL_RESULTS_DIR/.pending-$WP_ID" ||
+       ! rm -f ".octo/parallel/$WP_ID/.done" ".octo/parallel/$WP_ID/exit-code"; then
       stop_failed_wave "${WAVE_PIDS[@]}"
       exit 1
     fi
@@ -875,9 +885,8 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
       marker_observed=false
       if [[ "$launcher_status" == 0 ]]; then
         result_status=''
-        if [[ -f ".octo/parallel/$WP_ID/.done" ]]; then
+        if result_status=$(cat "$PARALLEL_RESULTS_DIR/.pending-$WP_ID/worker-exit-code" 2>/dev/null); then
           marker_observed=true
-          result_status=$(cat ".octo/parallel/$WP_ID/exit-code" 2>/dev/null) || result_status=''
         fi
       fi
       cleanup_commit=''
@@ -888,7 +897,7 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
       fi
       # Keep pending cleanup with the observed evidence so retries can finish it.
       if ! publish_observed_result "$WP_ID" "$result_status" "$cleanup_commit"; then
-        echo "Wave $WAVE failed: cannot record the observed result for $WP_ID." >&2
+        echo "Wave $WAVE failed: cannot record the observed result for $WP_ID. Unconfirmed evidence remains at $PARALLEL_RESULTS_DIR/.pending-$WP_ID." >&2
         stop_failed_wave "${WAVE_PIDS[@]}"
         exit 1
       fi
@@ -1006,10 +1015,11 @@ echo "Total: $((SUCCEEDED + FAILED + INCOMPLETE)) | Succeeded: $SUCCEEDED | Fail
 ```
 
 **Then read the captured `output.md` and `agent.log` files** in the package's
-subdirectory of `PARALLEL_RESULTS_DIR` and **review quality before declaring success:**
+subdirectory of `PARALLEL_RESULTS_DIR`. An early launcher failure may have
+no provider output or log. **Review quality before declaring success:**
 
 1. Read all `output.md` files from completed WPs
-2. Flag any failed WPs (non-zero exit code) with their `agent.log` content
+2. Flag failed WPs with their exit code and any captured `agent.log` content
 3. **Quality spot-check each succeeded WP** — scan output for:
    - Suppression markers (`@ts-ignore`, `type: ignore`, `noqa`, `eslint-disable`)
    - Placeholder code (`TODO`, `FIXME`, `not implemented`, stub functions)
@@ -1024,12 +1034,12 @@ subdirectory of `PARALLEL_RESULTS_DIR` and **review quality before declaring suc
 === TEAM OF TEAMS - RESULTS ===
 
 Compound Task: <original task>
-Work Packages: N total | N succeeded | N failed
+Work Packages: N total | N succeeded | N failed | N incomplete
 
-WP-1: <name> - [SUCCESS/FAILED]
+WP-1: <name> - [SUCCESS/FAILED/INCOMPLETE]
   <summary of what was accomplished>
 
-WP-2: <name> - [SUCCESS/FAILED]
+WP-2: <name> - [SUCCESS/FAILED/INCOMPLETE]
   <summary of what was accomplished>
 
 ...
@@ -1070,8 +1080,8 @@ Created and managed by this skill:
   WP-1/
     instructions.md     # Task instructions for this WP
     launch.sh           # Launch script (runs claude -p)
-    output.md           # Agent output (created by claude -p)
-    agent.log           # Agent stderr log (created by launch.sh)
+    output.md           # Agent output for a direct (unmonitored) launch
+    agent.log           # Agent stderr for a direct (unmonitored) launch
     exit-code           # Process exit code (created by launch.sh)
     pid                 # Process ID (created by orchestrator)
     .done               # Completion marker (created by launch.sh)
