@@ -119,23 +119,12 @@ _octopus_apply_nonexact_fable_input_gate() {
                 log "ERROR" "Invalid Fable 5 fallback model"
                 return 1
             fi
-            local provider=claude allowlist_var allowed
-            local -a allowed_models=()
+            local provider=claude
             [[ "$agent_type" != claude-sdk* ]] || provider=claude-sdk
             fallback_model="$(_octopus_allowed_model_or_fallback "$provider" "$fallback_model")" || return 1
-            if fable5_is_model "$fallback_model"; then
-                # Fable can be the first allowed model, so take the first other one.
-                allowlist_var="$(octo_provider_model_allowlist_var "$provider")" || return 1
-                IFS=, read -r -a allowed_models <<< "${!allowlist_var:-}"
-                for allowed in ${allowed_models[@]+"${allowed_models[@]}"}; do
-                    validate_model_name "$allowed" >/dev/null 2>&1 && ! fable5_is_model "$allowed" || continue
-                    fallback_model="$allowed"
-                    break
-                done
-                if fable5_is_model "$fallback_model"; then
-                    log "ERROR" "Prompt is too large for Fable 5, and $allowlist_var permits no other model"
-                    return 1
-                fi
+            if ! octo_model_automatic_target_allowed "$fallback_model" "$provider"; then
+                log "ERROR" "Prompt is too large for Fable 5, and the $provider allowlist has no model that can replace it"
+                return 1
             fi
             log "WARN" "Fable 5 input gate: ${prompt_bytes} bytes exceeds ${OCTOPUS_FABLE5_MAX_INPUT_BYTES:-524288}; using ${fallback_model} before dispatch"
             printf '%s\n' "$fallback_model"
@@ -472,6 +461,9 @@ get_agent_command() {
             _octopus_validate_exact_claude_dispatch_model "$model" "$role" "$agent_type" "$phase" "$prompt_bytes" || return 1
             model="$(_octopus_apply_nonexact_fable_input_gate "$model" "$agent_type" "$prompt_bytes")" || return 1
             reasoning_level="$(octopus_resolve_reasoning_level claude "$phase" "$role" "$agent_type" "$model")" || return 1
+            if declare -f fable5_clamp_effort_for_model >/dev/null 2>&1; then
+                reasoning_level="$(fable5_clamp_effort_for_model "$reasoning_level" "$model")" || return 1
+            fi
             reasoning_policy="$(octopus_resolve_reasoning_policy claude "$phase" "$role")" || return 1
             reasoning_fragment="$(_octopus_claude_reasoning_fragment "$reasoning_level" "$reasoning_policy")" || return 1
             [[ "$agent_type" == *:* ]] || model="${model//./-}"
@@ -542,7 +534,12 @@ get_agent_command() {
                         ;;
                 esac
             fi
+            local opus_requested="$opus_model_flag"
             opus_model_flag="$(_octopus_allowed_model_or_fallback "claude" "$opus_model_flag")" || return 1
+            if [[ "$opus_model_flag" != "$opus_requested" ]] && ! octo_model_automatic_target_allowed "$opus_model_flag" claude; then
+                log "ERROR" "Restriction fallback '$opus_model_flag' requires an explicit model selection"
+                return 1
+            fi
             if ! validate_model_name "$opus_model_flag"; then
                 log "ERROR" "Invalid resolved Claude Opus model: '${opus_model_flag}'"
                 return 1
@@ -1796,9 +1793,20 @@ validate_model_allowed() {
             log WARN "Capability-aware fallback: $fallback (matches blocked model's capabilities)"
         fi
     fi
-    # Final fallback: first allowed model if capability match not found
+    # Final fallback: the first allowed model that may be selected automatically,
+    # else the first one, which callers refuse.
     if [[ -z "$fallback" ]]; then
-        fallback=$(echo "$allowlist" | cut -d',' -f1)
+        local candidate
+        local -a candidates=()
+        IFS=, read -r -a candidates <<< "$allowlist"
+        for candidate in "${candidates[@]}"; do
+            if declare -f octo_model_automatic_target_allowed >/dev/null 2>&1 &&
+               octo_model_automatic_target_allowed "$candidate" "$provider"; then
+                fallback="$candidate"
+                break
+            fi
+        done
+        fallback="${fallback:-${allowlist%%,*}}"
         log WARN "Falling back to first allowed: $fallback"
     fi
     echo "$fallback"
