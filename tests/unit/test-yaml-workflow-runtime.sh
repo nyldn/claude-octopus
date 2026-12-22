@@ -1366,6 +1366,39 @@ else
     test_fail "resume did not pass the original results root to Tangle"
 fi
 
+test_case "resume refuses a Develop phase that wrote no report of its own"
+if (
+    source "$PROJECT_ROOT/scripts/lib/session.sh"
+    SESSION_FILE="$TEST_TMP_DIR/embrace-no-report.json"
+    init_session() { printf '%s\n' '{"status":"in_progress","phases":{}}' > "$SESSION_FILE"; }
+    check_resume_session() { return 0; }
+    memory_available() { printf '%s\n' false; }
+    FEATURE_POLICY_SNAPSHOT="$TEST_TMP_DIR/policy.json"
+    RESULTS_DIR="$TEST_TMP_DIR/no report"
+    mkdir -p "$RESULTS_DIR"
+    OCTOPUS_EMBRACE_DEBATE_GATES=both
+    CASE_NAME=no_own_validation
+    PHASE_CALLS=""
+    embrace_full_workflow "Implement the requested feature" >/dev/null 2>&1 && exit 1
+    [[ "$PHASE_CALLS" == "probe grasp tangle " ]] || exit 1
+    RESUME_SESSION=true
+    # The second resume checks that a refused resume does not record a usable file.
+    for attempt in 1 2 old-checkpoint; do
+        if [[ "$attempt" == old-checkpoint ]]; then
+            jq --arg output "$RESULTS_DIR/grasp-consensus-test.md" '.phases.tangle.output = $output' \
+                "$SESSION_FILE" > "$SESSION_FILE.new" && mv "$SESSION_FILE.new" "$SESSION_FILE" || exit 1
+        fi
+        PHASE_CALLS=""
+        embrace_full_workflow "Resume the requested feature" >/dev/null 2>&1 && exit 1
+        [[ -z "$PHASE_CALLS" ]] || exit 1
+    done
+    ! ls "$RESULTS_DIR"/embrace-gate-develop-deliver-*.md >/dev/null 2>&1
+); then
+    test_pass
+else
+    test_fail "resume went on to the gate or Deliver without a validation report"
+fi
+
 test_case "debate gate without a context file reads only the session results directory"
 CASE_NAME="context_free_gate"
 EMBRACE_DEBATE_GATE_OUTPUT=""

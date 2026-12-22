@@ -6521,6 +6521,10 @@ build_ink_delivery_context() {
     local candidate
 
     # A caller that names its validation report must not get another run's report too.
+    # Portable task waves of one run share the name before "-wave-".
+    local own_run="${tangle_results##*/}"
+    own_run="${own_run%.md}"
+    own_run="${own_run%-wave-*}"
     for candidate in \
         "${tangle_results:-$(ls -t "$RESULTS_DIR"/tangle-validation-*.md 2>/dev/null | head -1)}" \
         "$(ls -t "$RESULTS_DIR"/grasp-consensus-*.md 2>/dev/null | head -1)" \
@@ -6534,8 +6538,9 @@ build_ink_delivery_context() {
 
     for candidate in "$RESULTS_DIR"/*.md; do
         [[ -f "$candidate" ]] || continue
-        [[ "$candidate" == *aggregate* || "$candidate" == *delivery* ]] && continue
-        [[ -n "$tangle_results" && "${candidate##*/}" == tangle-validation-* ]] && continue
+        [[ "${candidate##*/}" == *aggregate* || "${candidate##*/}" == *delivery* ]] && continue
+        [[ -n "$tangle_results" && "${candidate##*/}" == tangle-validation-* && \
+           "${candidate##*/}" != "$own_run"-wave-* ]] && continue
         [[ "$seen" == *"|$candidate|"* ]] && continue
         files+=("$candidate")
         seen="${seen}${candidate}|"
@@ -7466,7 +7471,6 @@ ${obs_ctx}"
     # HARDCODED PHASE LOGIC (fallback when YAML runtime not available)
     # ═══════════════════════════════════════════════════════════════════════════
     local probe_synthesis grasp_consensus="" tangle_validation
-    # The validation file known to belong to this workflow, or empty.
     local grasp_results_root="$RESULTS_DIR"
     local define_gate_output="" develop_gate_output=""
 
@@ -7587,7 +7591,8 @@ ${obs_ctx}"
         # Never substitute the newest report: it can belong to another run.
         tangle_validation="$TANGLE_VALIDATION_FILE"
         if [[ ! -f "$tangle_validation" ]]; then
-            _abort_embrace_phase "tangle" "Develop wrote no validation report for this run" "$grasp_consensus"
+            # Record no output: resume would hand it to the gate and to Deliver.
+            _abort_embrace_phase "tangle" "Develop wrote no validation report for this run"
             return 1
         fi
 
@@ -7611,8 +7616,9 @@ ${obs_ctx}"
         sleep 1
     else
         tangle_validation=$(get_phase_output "tangle")
-        if [[ -z "$tangle_validation" || ! -f "$tangle_validation" ]]; then
-            _abort_embrace_phase "tangle" "resume requested but tangle validation artifact is missing" "$grasp_consensus"
+        # Older checkpoints of a failed Develop phase can name the Grasp consensus here.
+        if [[ "${tangle_validation##*/}" != tangle-validation-*.md || ! -f "$tangle_validation" ]]; then
+            _abort_embrace_phase "tangle" "resume requested but tangle validation artifact is missing"
             return 1
         fi
         log INFO "Skipping tangle phase (resuming)"
