@@ -495,6 +495,9 @@ test('map.mjs lists files before slow change discovery and stops at the deadline
     fixtureGit(repo, ['init', '-q']);
     writeFile(path.join(repo, 'a.mjs'), 'export function a() {}\n');
     fixtureGit(repo, ['add', '.']);
+    fs.mkdirSync(path.join(repo, 'nested'));
+    fixtureGit(path.join(repo, 'nested'), ['init', '-q']);
+    writeFile(path.join(repo, 'nested', 'app.mjs'), 'export function app() {}\n');
     const bin = makeTmp(t, 'octo-map-slow-diff-git-');
     const previous = process.env.PATH;
     const git = previous.split(path.delimiter).map(dir => path.join(dir, 'git')).find(file => fs.existsSync(file));
@@ -505,9 +508,9 @@ exec '${git}' "$@"
     process.env.PATH = `${bin}${path.delimiter}${previous}`;
     t.after(() => { process.env.PATH = previous; });
     const started = Date.now();
-    const map = generateRepoMap({root: repo, diff: true, trackedOnly: true});
+    const map = generateRepoMap({root: repo, diff: true});
     assert.ok(Date.now() - started < 10000);
-    assert.deepEqual(map.entries.map(entry => entry.path), ['a.mjs']);
+    assert.deepEqual(map.entries.map(entry => entry.path).sort(), ['a.mjs', 'nested/app.mjs']);
 });
 
 test('map.mjs does not spend the Git output limit on skipped directories', t => {
@@ -515,7 +518,6 @@ test('map.mjs does not spend the Git output limit on skipped directories', t => 
     fixtureGit(repo, ['init', '-q']);
     writeFile(path.join(repo, 'z-app.mjs'), 'export function app() {}\n');
     writeFile(path.join(repo, 'build'), 'a file, not a directory\n');
-    writeFile(path.join(repo, 'packages', 'keep.txt'), 'fixture\n');
     fixtureGit(repo, ['add', '.']);
     const oid = fixtureGit(repo, ['rev-parse', ':z-app.mjs']).stdout.trim();
     fixtureGit(repo, ['update-index', '-z', '--index-info'], ['vendor', 'packages/a/node_modules'].flatMap(directory =>
@@ -525,8 +527,16 @@ test('map.mjs does not spend the Git output limit on skipped directories', t => 
         assert.deepEqual(map.entries.map(entry => entry.path), ['z-app.mjs']);
         assert.equal(map.scan_truncated, false);
     }
-    const nested = generateRepoMap({root: path.join(repo, 'packages'), trackedOnly: true});
-    assert.equal(nested.entries.length, 0);
+
+    // A focused directory past the cap must not spend its own limit on them either.
+    writeFile(path.join(repo, 'z-feature', 'z-focus.mjs'), 'export function focus() {}\n');
+    fixtureGit(repo, ['add', '.']);
+    fixtureGit(repo, ['update-index', '-z', '--index-info'], ['b', 'z-feature/vendor'].flatMap(directory =>
+        Array.from({length: 38000}, (_, i) => `100644 ${oid}\t${directory}/${'x'.repeat(220)}-${i}.mjs\0`)).join(''));
+    for (const trackedOnly of [false, true]) {
+        const focused = generateRepoMap({root: repo, trackedOnly, focus: 'z-feature'});
+        assert.equal(focused.entries[0]?.path, 'z-feature/z-focus.mjs');
+    }
 });
 
 test('map.mjs keeps changed files when a staged diff exceeds the listing cap', t => {

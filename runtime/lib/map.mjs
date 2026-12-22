@@ -48,7 +48,7 @@ const SKIP_DIRS = new Set([
     '.vscode',
 ]);
 // Skip these directories in Git too, so they cannot use up the output limit.
-const GIT_SKIP_PATHSPECS = ['.', ...[...SKIP_DIRS].map(name => `:(exclude,glob)**/${name}/**`)];
+const GIT_SKIP_PATHSPECS = [...SKIP_DIRS].map(name => `:(exclude,glob)**/${name}/**`);
 
 const BINARY_EXTENSIONS = new Set([
     '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.bmp', '.tiff',
@@ -325,7 +325,7 @@ function getGitDiffFiles(root, includeUntracked, deadline) {
     for (const gitArgs of commands) {
         const timeout = deadline - Date.now();
         if (timeout <= 0) break;
-        const res = runMapGit(root, [...gitArgs, '--', ...GIT_SKIP_PATHSPECS], timeout, undefined, MAX_GIT_DIFF_BYTES);
+        const res = runMapGit(root, [...gitArgs, '--', '.', ...GIT_SKIP_PATHSPECS], timeout, undefined, MAX_GIT_DIFF_BYTES);
         const error = /** @type {NodeJS.ErrnoException | undefined} */ (res.error);
         if ((res.status !== 0 && error?.code !== 'ENOBUFS' && error?.code !== 'ETIMEDOUT') || !res.stdout) continue;
         for (const rawEntry of decodeGitPaths(res.stdout)) {
@@ -404,10 +404,12 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline) {
                         }
                     }
                 }
-                args.unshift('--literal-pathspecs');
-                args.push('--', ...pathspecs);
+                // Git cuts the directory shared by the wanted paths off the exclusions too, which
+                // breaks them. `.git` never matches a file, and it keeps that shared part empty.
+                pathspecs.add('.git');
+                args.push('--', ...[...pathspecs].map(name => `:(literal)${name}`), ...GIT_SKIP_PATHSPECS);
             } else {
-                args.push('--', ...GIT_SKIP_PATHSPECS);
+                args.push('--', '.', ...GIT_SKIP_PATHSPECS);
             }
             const res = runMapGit(directory, args, timeout);
             const error = /** @type {NodeJS.ErrnoException | undefined} */ (res.error);
@@ -469,6 +471,32 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline) {
         }
         return truncated;
     }
+    /** Drop files that an enclosing repository ignores. */
+    function removeIgnored() {
+        // The owner's index never lists these files; matching against it is quadratic.
+        for (const [ownerPrefix, {directory, files}] of embeddedFiles) {
+            const timeout = deadline - Date.now();
+            const ignored = timeout > 0
+                ? runMapGit(directory, ['check-ignore', '--no-index', '-z', '--stdin'], timeout, [...files].join('\0') + '\0')
+                : null;
+            const error = /** @type {NodeJS.ErrnoException | undefined} */ (ignored?.error);
+            if (!ignored || error?.code === 'ETIMEDOUT') {
+                // Out of time: leave out files whose ignore rules were not checked.
+                truncated = true;
+                for (const file of files) {
+                    paths.delete(ownerPrefix + file);
+                    childUntracked.delete(ownerPrefix + file);
+                }
+                continue;
+            }
+            if (ignored.status !== 0) continue;
+            for (const file of decodeGitPaths(ignored.stdout)) {
+                paths.delete(ownerPrefix + file);
+                childUntracked.delete(ownerPrefix + file);
+            }
+        }
+        embeddedFiles.clear();
+    }
     let truncated = listFiles([]);
     if (truncated === null) return null;
     /** @type {Set<string>} */
@@ -500,7 +528,8 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline) {
     for (const missing of [missingFiles, missingDirectories]) {
         if (missing.size) listFiles([...missing]);
     }
-    // List files first, so slow change discovery cannot use up their time.
+    // Finish the listing first, so slow change discovery cannot use up its time.
+    removeIgnored();
     const changedFiles = findChangedFiles();
     if (truncated) {
         // Changed files may also lie beyond the retained prefix. Query them in
@@ -522,28 +551,7 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline) {
         }
         if (batch.length) listFiles(batch);
     }
-    // The owner's index never lists these files; matching against it is quadratic.
-    for (const [ownerPrefix, {directory, files}] of embeddedFiles) {
-        const timeout = deadline - Date.now();
-        const ignored = timeout > 0
-            ? runMapGit(directory, ['check-ignore', '--no-index', '-z', '--stdin'], timeout, [...files].join('\0') + '\0')
-            : null;
-        const error = /** @type {NodeJS.ErrnoException | undefined} */ (ignored?.error);
-        if (!ignored || error?.code === 'ETIMEDOUT') {
-            // Out of time: leave out files whose ignore rules were not checked.
-            truncated = true;
-            for (const file of files) {
-                paths.delete(ownerPrefix + file);
-                childUntracked.delete(ownerPrefix + file);
-            }
-            continue;
-        }
-        if (ignored.status !== 0) continue;
-        for (const file of decodeGitPaths(ignored.stdout)) {
-            paths.delete(ownerPrefix + file);
-            childUntracked.delete(ownerPrefix + file);
-        }
-    }
+    removeIgnored();
     const focusPaths = focusSpellings.map(spellings => spellings.find(name => paths.has(name)) ?? spellings[0]);
     return { paths, truncated, focusPaths, childUntracked };
 }
