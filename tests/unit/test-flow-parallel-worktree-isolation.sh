@@ -952,7 +952,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
     summary = re.search(r'```bash\n(.*?)\n```', text.split('### STEP 7: Aggregate & Present', 1)[1], re.S)[1]
     launcher = re.search(r"<< 'LAUNCHEOF'\n(.*?)\nLAUNCHEOF", text, re.S)[1]
     for scenario in ('write failure', 'success', 'concurrent retry', 'retry pending cleanup',
-                     'stale diagnostics', 'dirty deferred cleanup', 'unreadable cleanup marker'):
+                     'stale diagnostics', 'dirty deferred cleanup', 'unreadable cleanup marker',
+                     'failed reused copy'):
         write_fails = scenario == 'write failure'
         concurrent = scenario == 'concurrent retry'
         pending = scenario == 'retry pending cleanup'
@@ -1075,6 +1076,36 @@ git commit -qm worker --allow-empty
                                     f'{result.stdout}{result.stderr}')
                 continue
             branch_commit = subprocess.check_output(['git', 'rev-parse', 'octo/wp-1'], cwd=project, env=env, text=True).strip()
+            if scenario == 'failed reused copy':
+                checks += 1
+                interrupted_copy = '''cp() {
+  if [[ "$1" == -R && "$3" == */WP-1 ]]; then
+    mkdir -- "$4" || return 74
+    printf '0\\n' > "$4/exit-code"
+    printf 'partial output\\n' > "$4/output.md"
+    return 74
+  fi
+  command cp "$@"
+}
+''' + recipe
+                retry_env = dict(env, PARALLEL_RETRY_FROM=str(run_dir))
+                failed_retry = subprocess.run(['bash', '-c', interrupted_copy], cwd=project,
+                                              env=retry_env, capture_output=True, text=True, timeout=15)
+                failed_dir = next(path for path in worker.parent.glob('run-results.*') if path != run_dir)
+                failed_summary = subprocess.run(['bash', '-c', summary], cwd=project,
+                                                env=dict(env, PARALLEL_RESULTS_DIR=str(failed_dir)),
+                                                capture_output=True, text=True, timeout=15)
+                retry = subprocess.run(['bash', '-c', recipe], cwd=project, env=retry_env,
+                                       capture_output=True, text=True, timeout=15)
+                recovered_dir = next(path for path in worker.parent.glob('run-results.*')
+                                     if path not in (run_dir, failed_dir))
+                if (result.returncode or not failed_retry.returncode or (failed_dir / 'WP-1').exists()
+                        or 'INCOMPLETE' not in failed_summary.stdout
+                        or retry.returncode or not (recovered_dir / 'WP-1/.reused').is_file()
+                        or (recovered_dir / 'WP-1/output.md').read_bytes() != (run_dir / 'WP-1/output.md').read_bytes()):
+                    failures.append(f'{tree}: a failed copy published incomplete reused evidence or prevented retry\n'
+                                    f'{failed_retry.stdout}{failed_retry.stderr}{retry.stdout}{retry.stderr}')
+                continue
             if scenario in ('dirty deferred cleanup', 'unreadable cleanup marker'):
                 checks += 1
                 request = run_dir / 'WP-1/cleanup-request'

@@ -738,8 +738,15 @@ if [[ -n "${PARALLEL_RETRY_FROM:-}" ]]; then
     [[ -n "$previous_id" ]] || continue
     previous_result="$PARALLEL_RETRY_FROM/$previous_id"
     if IFS= read -r code 2>/dev/null < "$previous_result/exit-code" && [[ "$code" == 0 ]]; then
-      cp -R -- "$previous_result" "$PARALLEL_RESULTS_DIR/$previous_id" || exit 1
-      touch "$PARALLEL_RESULTS_DIR/$previous_id/.reused" || exit 1
+      reused_stage="$PARALLEL_RESULTS_DIR/.pending-$previous_id"
+      if ! cp -R -- "$previous_result" "$reused_stage" ||
+         ! touch "$reused_stage/.reused" ||
+         ! python3 -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' \
+           "$reused_stage" "$PARALLEL_RESULTS_DIR/$previous_id"; then
+        printf 'Could not carry forward %s. Retry from the original results directory %s.\n' \
+          "$previous_id" "$PARALLEL_RETRY_FROM" >&2
+        exit 1
+      fi
       reconcile_cleanup "$previous_id"
     fi
   done <<< "$WAVE_PLAN"
