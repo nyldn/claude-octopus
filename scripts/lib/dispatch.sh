@@ -1820,8 +1820,10 @@ validate_model_allowed() {
         while [[ -n "$rest" ]]; do
             candidate="${rest%%,*}"
             rest="${rest#*,}"
-            [[ "$candidate" != *$'\n'* ]] || continue # A broken entry is not a model.
-            if _octopus_allowlist_fallback_ok "$candidate" "$provider"; then
+            # Callers refuse a malformed name, so it must not hide a usable entry.
+            # The agy check runs its CLI, so it stays with dispatch.
+            if validate_model_name "$candidate" && _octopus_allowlist_fallback_ok "$candidate" "$provider" &&
+                { [[ "$provider" == agy ]] || validate_model_name_for_provider "$provider" "$candidate"; }; then
                 fallback="$candidate"
                 break
             fi

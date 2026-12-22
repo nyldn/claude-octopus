@@ -156,7 +156,8 @@ EOF
          [[ "$(OCTOPUS_CLAUDE_SDK_ALLOWED_MODELS=default get_agent_command claude-sdk 2>/dev/null)" == *"OCTOPUS_CLAUDE_SDK_MODEL=default "* ]] &&
          [[ "$(OCTOPUS_CLAUDE_ALLOWED_MODELS=tenant-fable-team-sonnet get_agent_command claude-opus 2>/dev/null)" == *"--model tenant-fable-team-sonnet "* ]] &&
          [[ "$(octo_dispatch_command_model "$(OCTOPUS_CLAUDE_SDK_MODEL=claude-fable-5.1 get_agent_command claude-sdk "" "" 11 2>/dev/null)" claude-fable-5.1)" == claude-opus-5 ]] &&
-         [[ "$(SUPPORTS_CLAUDE_5_6=true OCTOPUS_COST_MODE=standard OCTOPUS_CLAUDE_ALLOWED_MODELS=$'claude-sonnet-5-5\nclaude-sonnet-5,claude-opus-5-5' get_agent_command claude-sonnet 2>/dev/null)" == *"--model claude-opus-5-5 "* ]] &&
+         fallback_command="$(SUPPORTS_CLAUDE_5_6=true OCTOPUS_COST_MODE=standard OCTOPUS_CLAUDE_ALLOWED_MODELS=$'claude-sonnet-5-5\nclaude-sonnet-5,claude-opus-5-5' get_agent_command claude-sonnet 2>/dev/null)" &&
+         [[ "$fallback_command" == *"--model claude-opus-5-5 "* ]] &&
          vertex="$(SUPPORTS_CLAUDE_5_6=true OCTOPUS_COST_MODE=standard OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-haiku-4-5@20251001 get_agent_command claude-sonnet review code-reviewer 2>/dev/null)" &&
          [[ "$vertex" == *"--model claude-haiku-4-5@20251001 "* ]] && validate_agent_command "$vertex" >/dev/null 2>&1 &&
          [[ "$(OCTOPUS_OPUS_MODEL=claude-opus-5.6 OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-sonnet-5-5,claude-opus-5-5 get_agent_command claude-opus 2>/dev/null)" == *"--model claude-opus-5-5 "* ]] &&
@@ -412,12 +413,15 @@ EOF
         test_fail "a usable Claude allowlist was refused, or Fable was admitted"
     fi
 
-    test_case "an allowlist entry holding a line break is never dispatched"
+    test_case "a malformed allowlist entry is never dispatched and hides no usable one"
     if ! OCTOPUS_CLAUDE_ALLOWED_MODELS=$'claude-sonnet-5-5\n' get_agent_command claude-sonnet develop synthesizer >/dev/null 2>&1 &&
        ! OCTOPUS_CLAUDE_ALLOWED_MODELS=$'claude-opus-5-5\n' get_agent_command claude-opus develop implementer >/dev/null 2>&1 &&
        ! OPENAI_COMPAT_MODEL=gpt-6.2-sol OPENAI_COMPAT_ALLOWED_MODELS=$'gpt-5.6-terra\n' get_agent_model openai-compatible >/dev/null 2>&1 &&
        [[ "$(OPENAI_COMPAT_MODEL=gpt-6.2-sol OPENAI_COMPAT_ALLOWED_MODELS=gpt-5.6-terra get_agent_model openai-compatible 2>/dev/null)" == gpt-5.6-terra ]] &&
-       [[ "$(OCTOPUS_CLAUDE_ALLOWED_MODELS=$'claude-opus-5-5\n,claude-sonnet-5-5' get_agent_command claude-sonnet develop synthesizer 2>/dev/null)" == *"--model claude-sonnet-5-5 "* ]]; then
+       [[ "$(OCTOPUS_CLAUDE_ALLOWED_MODELS=$'claude-opus-5-5\n,claude-sonnet-5-5' get_agent_command claude-sonnet develop synthesizer 2>/dev/null)" == *"--model claude-sonnet-5-5 "* ]] &&
+       [[ "$(OCTOPUS_CLAUDE_ALLOWED_MODELS=$'sonnet\r,claude-haiku-4-5' get_agent_command claude-sonnet develop synthesizer 2>/dev/null)" == *"--model claude-haiku-4-5 "* ]] &&
+       [[ "$(OCTOPUS_ANTHROPIC_API_ALLOWED_MODELS=claude-opus-4.8,claude-opus-5-5 validate_model_allowed anthropic-api claude-sonnet-5-5 2>/dev/null)" == claude-opus-5-5 ]] &&
+       [[ "$(OCTOPUS_CLAUDE_ALLOWED_MODELS=' sonnet,,bad;name,claude-haiku-4-5' get_agent_command claude-opus develop implementer 2>/dev/null)" == *"--model claude-haiku-4-5 "* ]]; then
         test_pass
     else
         test_fail "a malformed allowlist entry was dispatched, or a valid one was refused"
