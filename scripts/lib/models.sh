@@ -212,7 +212,7 @@ get_model_policy() {
         claude-fable-5)   echo "explicit|no|0|0|general" ;;
         gpt-6.3-astra|gpt-6.2-astra) echo "explicit|no|0|0|general" ;;
         # Retired/shut-down models; existing pins stay explicit, never automatic.
-        claude-opus-4.8-fast|claude-opus-4.6-fast|o3|o3-pro|o3-mini|gpt-5.3-codex-spark|gpt-5.2-codex|gpt-5.1-codex-max) echo "explicit|no|0|0|general" ;;
+        claude-opus-4.8-fast|claude-opus-4.6-fast|o3|o3-pro|o3-mini|gpt-5.2-codex|gpt-5.1-codex-max) echo "explicit|no|0|0|general" ;;
         gpt-6-astra)      echo "explicit|no|0|1|limited" ;;
         *)
             if [[ "$(get_model_catalog "$model")" == *"|unknown" ]]; then

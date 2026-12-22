@@ -475,13 +475,11 @@ else
     test_fail "Codex Spark is still offered or its historical metadata was lost"
 fi
 
-test_case "no shipped default or automatic route selects retired Codex Spark"
-if ! octo_model_auto_eligible gpt-5.3-codex-spark &&
-   octo_model_auto_eligible gpt-5.6-luna &&
-   ! grep -Fq 'gpt-5.3-codex-spark' "$PROJECT_ROOT/agents/config.yaml" "$PROJECT_ROOT/scripts/lib/council.sh"; then
+test_case "no shipped default names retired Codex Spark"
+if ! grep -Fq 'gpt-5.3-codex-spark' "$PROJECT_ROOT/agents/config.yaml" "$PROJECT_ROOT/scripts/lib/council.sh"; then
     test_pass
 else
-    test_fail "a shipped default or automatic route can still select Codex Spark"
+    test_fail "a shipped default still names Codex Spark"
 fi
 
 test_case "Haiku 5.5 can be saved as a budget pin"

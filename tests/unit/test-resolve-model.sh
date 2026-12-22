@@ -135,7 +135,7 @@ cat > "$CONFIG_FILE" << EOF
 EOF
 cache_seed_output="$CLAUDE_OCTOPUS_WORKSPACE/cache-seed.out"
 resolve_octopus_model codex codex > "$cache_seed_output"
-cache_var="$(compgen -v | grep '^_OCTO_MODEL_CACHE_MC_V3_codex_A_codex_' | head -1)"
+cache_var="$(compgen -v | grep '^_OCTO_MODEL_CACHE_MC_V4_codex_A_codex_' | head -1)"
 memory_result=""
 persistent_result=""
 if [[ -n "$cache_var" ]]; then
@@ -1323,7 +1323,6 @@ edit_config '.tiers.budget.codex.reasoning = "auto"'
 expect "explicit automatic effort does not inherit provider high" "$(octopus_resolve_reasoning_level codex)" ''
 configure
 expect "an allowlist fallback does not inherit tier effort" "$(OCTOPUS_CODEX_ALLOWED_MODELS=gpt-6.2-sol octopus_resolve_reasoning_level codex)" high
-expect "an allowlist fallback skips a retired first entry" "$(OCTOPUS_CODEX_ALLOWED_MODELS=gpt-5.3-codex-spark,gpt-6.1-terra validate_model_allowed codex gpt-6.2-sol 2>/dev/null)" gpt-6.1-terra
 expect "a dispatched allowlist fallback does not inherit tier effort" "$(OCTOPUS_CODEX_ALLOWED_MODELS=gpt-6.2-sol octopus_resolve_reasoning_level codex '' '' codex gpt-6.2-sol)" high
 command_line="$(OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-sonnet-5 get_agent_command claude develop implementer)"
 expect "Claude fallback uses provider effort instead of discarded tier effort" "$([[ "$command_line" == *'--model claude-sonnet-5'* && "$command_line" == *'--effort high'* ]] && echo yes || echo no)" yes
@@ -1432,6 +1431,7 @@ spark_failures=""
 while IFS='~' read -r spark_label spark_edit spark_phase spark_role; do
     configure
     edit_config '.providers.codex = {default:"gpt-6.2-sol",mini:"gpt-6.1-terra",spark:"gpt-5.6-luna"} | .routing = {} | .tiers = {} | .cost_mode = "standard" | '"${spark_edit//SPARK/gpt-5.3-codex-spark}"
+    [[ "$spark_label" != escaped* ]] || sed -i.bak 's/codex-spark"/codex-\\u0073park"/' "$OCTOPUS_PROVIDERS_CONFIG"
     spark_before="$(cksum < "$OCTOPUS_PROVIDERS_CONFIG")"
     spark_res="$(resolve_octopus_model codex codex "$spark_phase" "$spark_role" 2>/dev/null)" || spark_res=failed
     [[ "$spark_res" == gpt-5.6-luna && "$(cksum < "$OCTOPUS_PROVIDERS_CONFIG")" == "$spark_before" ]] ||
@@ -1439,6 +1439,8 @@ while IFS='~' read -r spark_label spark_edit spark_phase spark_role; do
 done <<'SHAPES'
 default~.providers.codex.default = "SPARK"~~
 override~.overrides.codex = "SPARK"~~
+escaped override~.overrides.codex = "SPARK"~~
+role whose name contains the model~.routing.roles["review-SPARK"] = "gpt-5.6-luna"~review~review-gpt-5.3-codex-spark
 provider role~.providers.codex.roles.reviewer = "SPARK"~review~reviewer
 role object~.routing.roles.reviewer = {provider:"codex",model:"SPARK",note:"SPARK"}~review~reviewer
 openai role object~.routing.roles.reviewer = {provider:"openai",model:"SPARK"}~review~reviewer

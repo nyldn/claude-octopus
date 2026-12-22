@@ -489,8 +489,8 @@ resolve_octopus_model() {
     # Config checksums cannot invalidate an old no-config default after an upgrade.
     local cache_revision=MC_V2
     [[ "$canonical_provider" == qwen ]] && cache_revision=MC_V4
-    # V3: the release default moved off GPT-5.6 Sol, and legacy IDs pass the cache gate.
-    [[ "$canonical_provider" == codex ]] && cache_revision=MC_V3
+    # V4: V3 entries predate reading saved Spark settings as Luna.
+    [[ "$canonical_provider" == codex ]] && cache_revision=MC_V4
     cache_key="${cache_revision}_${safe_p}_A_${safe_a}_P_${safe_ph}_R_${safe_r}_M_${safe_cm}_RP_${safe_rp}_TC_${safe_tc}_C_${safe_cfg}"
     local cached_val
     eval "cached_val=\"\${_OCTO_MODEL_CACHE_${cache_key}:-}\""
@@ -551,12 +551,16 @@ resolve_octopus_model() {
         local config_data
         config_data=$(<"$config_file")
         # Codex retired Spark on 2026-09-14. Read saved Spark names as the model behind
-        # codex:spark, so a budget setting does not fall through to a costlier default.
-        # The user's file does not change.
-        if [[ "$canonical_provider" == codex && "$config_data" == *'gpt-5.3-codex-spark"'* ]]; then
-            config_data="${config_data//gpt-5.3-codex-spark\"/gpt-5.6-luna\"}"
-            if declare -F log >/dev/null 2>&1; then
-                log WARN "Codex retired gpt-5.3-codex-spark. Saved settings that name it use gpt-5.6-luna."
+        # codex:spark, because Codex may reject the old name. The user's file does not change.
+        if [[ "$canonical_provider" == codex ]]; then
+            local current_config
+            current_config=$(jq -c '. as $saved | (.. | strings | select(test("^((codex|openai):)?gpt-5\\.3-codex-spark$"))) |=
+                sub("gpt-5\\.3-codex-spark$"; "gpt-5.6-luna") | select(. != $saved)' <<< "$config_data" 2>/dev/null) || current_config=""
+            if [[ -n "$current_config" ]]; then
+                config_data="$current_config"
+                if declare -F log >/dev/null 2>&1; then
+                    log WARN "Codex retired gpt-5.3-codex-spark. Saved settings that name it use gpt-5.6-luna."
+                fi
             fi
         fi
 
