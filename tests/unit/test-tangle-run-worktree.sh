@@ -80,10 +80,12 @@ tangle_develop "invalid run id" || status=$?
 OCTOPUS_TANGLE_RUN_ID="run-wave-2" tangle_develop "reserved run id" && status=0
 # A finished feature run keeps its report and Git context when its ID is reused.
 source "$SCRIPT_DIR/../../scripts/lib/feature-scheduler.sh"
-: > "$RESULTS_DIR/tangle-validation-reused.md"
-FEATURE_TASK_CONTRACT=x OCTOPUS_TANGLE_RUN_ID=reused tangle_develop "reused run id" && status=0
-[[ ! -e "$RESULTS_DIR/.tangle-reused-git.json" ]] || status=0
-rm -f "$RESULTS_DIR/tangle-validation-reused.md"
+for report in reused reused-wave-1; do
+    : > "$RESULTS_DIR/tangle-validation-$report.md"
+    FEATURE_TASK_CONTRACT=x OCTOPUS_TANGLE_RUN_ID=reused tangle_develop "reused run id" && status=0
+    [[ ! -e "$RESULTS_DIR/.tangle-reused-git.json" ]] || status=0
+    rm -f "$RESULTS_DIR/tangle-validation-$report.md"
+done
 log() { :; }
 if [[ "$status" -ne 0 \
     && -z "$SEEN_PROJECT_ROOT" \

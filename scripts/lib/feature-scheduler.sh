@@ -213,6 +213,7 @@ _feature_tasks_write_report() {
             printf '\n#### %s\n' "$label" || exit 1
             # Quote it so that its text cannot pass for a status line of this report.
             LC_ALL=C awk -v left="$((share - ${#label} - 7))" '
+                left < 1 { exit }
                 { line = "> " $0 }
                 length(line) >= left { print substr(line, 1, left - 1); exit }
                 { print line; left -= length(line) + 1 }' "$output" || exit 1
@@ -229,9 +230,12 @@ _feature_tasks_write_report() {
 }
 
 _feature_tasks_require_new_run() {
-    [[ -e "${RESULTS_DIR:-${HOME}/.claude-octopus/results}/tangle-validation-$1.md" ]] || return 0
-    log ERROR "Run ID $1 already has a validation report; use another OCTOPUS_TANGLE_RUN_ID"
-    return 1
+    local report results="${RESULTS_DIR:-${HOME}/.claude-octopus/results}"
+    for report in "$results/tangle-validation-$1.md" "$results/tangle-validation-$1"-wave-*.md; do
+        [[ -e "$report" ]] || continue
+        log ERROR "Run ID $1 already has a validation report; use another OCTOPUS_TANGLE_RUN_ID"
+        return 1
+    done
 }
 
 _feature_tasks_execute() {
