@@ -228,6 +228,7 @@ research_run_event() {
 research_manifest_write() {
     local run_dir="$1" run_id="$2" task_group="$3" prompt="$4"
     local intensity="$5" stage="$6" status="$7"
+    local synthesis_name="${8:-}" synthesis_sha256="${9:-}"
     local manifest="$run_dir/manifest.json" tmp="$run_dir/.manifest.$$" lock="$run_dir/.manifest.lock"
     local created_at updated_at fetch_max provider_results_dir
     provider_results_dir="${RESEARCH_PROVIDER_RESULTS_DIR:-${RESULTS_DIR:-}}"
@@ -254,6 +255,10 @@ research_manifest_write() {
             printf '  "intensity": %s,\n' "$(research_json_string "$intensity")"
             printf '  "stage": %s,\n' "$(research_json_string "$stage")"
             printf '  "status": %s,\n' "$(research_json_string "$status")"
+            if [[ -n "$synthesis_name" ]]; then
+                printf '  "synthesis_name": %s,\n' "$(research_json_string "$synthesis_name")"
+                printf '  "synthesis_sha256": %s,\n' "$(research_json_string "$synthesis_sha256")"
+            fi
             printf '  "created_at": %s,\n' "$(research_json_string "$created_at")"
             printf '  "updated_at": %s,\n' "$(research_json_string "$updated_at")"
             printf '  "provider_results_dir": %s,\n' "$(research_json_string "$provider_results_dir")"
@@ -349,7 +354,7 @@ research_run_update() {
     [[ -n "${RESEARCH_RUN_DIR:-}" ]] || return 0
     research_manifest_write "$RESEARCH_RUN_DIR" "$RESEARCH_RUN_ID" \
         "$RESEARCH_TASK_GROUP" "$RESEARCH_PROMPT" "$RESEARCH_INTENSITY" \
-        "$stage" "$status" || return 1
+        "$stage" "$status" "${4:-}" "${5:-}" || return 1
     research_run_event "$RESEARCH_RUN_DIR" "run.$stage" "$detail" || true
 }
 
@@ -406,16 +411,17 @@ research_synthesis_prepare() {
 }
 
 research_synthesis_already_complete() {
-    [[ "$(research_manifest_value "$RESEARCH_RUN_DIR/manifest.json" status)" == completed ]] || return 1
-    local completed_file
-    for completed_file in "$RESULTS_DIR/probe-synthesis-$RESEARCH_RUN_ID.md" \
-        "$RESULTS_DIR/probe-synthesis-$1.md"; do
-        if [[ -f "$completed_file" && -s "$completed_file" ]]; then
-            log INFO "✓ Research run already complete: $completed_file"
-            return 0
-        fi
-    done
-    return 1
+    local manifest="$RESEARCH_RUN_DIR/manifest.json" name expected_sha completed_file actual_sha
+    [[ "$(research_manifest_value "$manifest" status)" == completed ]] || return 1
+    name=$(research_manifest_value "$manifest" synthesis_name) || return 1
+    expected_sha=$(research_manifest_value "$manifest" synthesis_sha256) || return 1
+    [[ "$name" != */* && "$expected_sha" =~ ^[0-9a-f]{64}$ ]] || return 1
+    [[ "$name" == "probe-synthesis-$RESEARCH_RUN_ID.md" || "$name" == "probe-synthesis-$1.md" ]] || return 1
+    completed_file="$RESULTS_DIR/$name"
+    [[ -f "$completed_file" && -s "$completed_file" && ! -L "$completed_file" ]] || return 1
+    actual_sha=$(research_sha256 "$completed_file") || return 1
+    [[ "$actual_sha" == "$expected_sha" ]] || return 1
+    log INFO "✓ Research run already complete: $completed_file"
 }
 
 # The caller holds the run's publication lock across collection, drafting,
@@ -468,7 +474,7 @@ research_synthesis_select_draft() {
 research_synthesis_publish() (
     local draft_file="$1" synthesis_file="$2"
     [[ -n "${RESEARCH_RUN_DIR:-}" ]] || return 0
-    local destination_dir staging_dir staged
+    local destination_dir staging_dir staged synthesis_sha256
     destination_dir=$(dirname -- "$synthesis_file") || return 2
     if ! staging_dir=$(mktemp -d "$destination_dir/.synthesis.XXXXXX"); then
         printf 'Could not stage research synthesis: %s\n' "$synthesis_file" >&2
@@ -504,13 +510,19 @@ research_synthesis_publish() (
     fi
     # Passing the parent to mv makes it rename the staged basename directly.
     # A directory at the final path causes the rename to fail on GNU and BSD mv.
+    if ! synthesis_sha256=$(research_sha256 "$staged") ||
+        [[ ! "$synthesis_sha256" =~ ^[0-9a-f]{64}$ ]]; then
+        printf 'Could not hash verified research synthesis: %s\n' "$synthesis_file" >&2
+        return 2
+    fi
     if ! mv -f -- "$staged" "$destination_dir/"; then
         printf 'Could not publish research synthesis: %s\n' "$synthesis_file" >&2
         return 2
     fi
     rmdir -- "$staging_dir" || return 2
     trap - EXIT
-    if ! research_run_update "complete" "completed" "synthesis=$synthesis_file"; then
+    if ! research_run_update "complete" "completed" "synthesis=$synthesis_file" \
+        "${synthesis_file##*/}" "$synthesis_sha256"; then
         printf 'Could not record research completion for: %s\n' "$synthesis_file" >&2
         return 2
     fi

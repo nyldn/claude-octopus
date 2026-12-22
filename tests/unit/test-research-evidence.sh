@@ -1057,6 +1057,38 @@ for research_command in research-resume research-verify; do
     done
 done
 
+test_case "completed recovery requires the published path and the verified bytes"
+if (
+    log() { printf '%s\n' "$2" >&2; }
+    fixture="$tmp_root/completion-identity"
+    WORKSPACE_DIR="$fixture/workspace"
+    RESULTS_DIR="$fixture/results"
+    mkdir -p "$RESULTS_DIR" || exit 1
+    OCTOPUS_RESEARCH_RUN_ID=1700000002
+    OCTOPUS_RESEARCH_RESUME=false
+    research_run_begin 1700000001 'Bind verified publication' quick || exit 1
+    draft="$fixture/draft.md"
+    native="$RESULTS_DIR/probe-synthesis-1700000001.md"
+    unrelated="$RESULTS_DIR/probe-synthesis-1700000002.md"
+    printf '%s\n' '# Verified synthesis' > "$draft" || exit 1
+    printf '%s\n' '# Unrelated synthesis' > "$unrelated" || exit 1
+    research_synthesis_publish "$draft" "$native" || exit 1
+    recovery=$(research_synthesis_already_complete 1700000001 2>&1) || exit 1
+    if [[ "$recovery" != *"$native"* || "$recovery" == *"$unrelated"* ]]; then
+        printf '%s\n' "$recovery" >&2
+        exit 1
+    fi
+    printf '%s\n' '# Later synthesis' > "$native" || exit 1
+    if research_synthesis_already_complete 1700000001; then exit 1; fi
+    rm -- "$native" || exit 1
+    ! research_synthesis_already_complete 1700000001
+) > "$tmp_root/completion-identity.log" 2>&1; then
+    test_pass
+else
+    cat "$tmp_root/completion-identity.log"
+    test_fail "recovery accepted a different or missing publication"
+fi
+
 test_case "source extraction drops JSON-escaped whitespace from URLs"
 WORKSPACE_DIR="$tmp_root/escaped-workspace"
 RESULTS_DIR="$tmp_root/escaped-results"
