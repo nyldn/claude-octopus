@@ -2,6 +2,53 @@
 
 ## [Unreleased]
 
+## [12.1.2] - 2026-12-22
+
+### Added
+
+- Claude Opus 5.6 and Sonnet 5.6 in the model picker, with pricing.
+  ([#1770](https://github.com/nyldn/claude-octopus/pull/1770))
+  - The built-in defaults stay on Opus 5.5 and Sonnet 5.5.
+  - They also work through the `claude-sdk` and `anthropic-api` seats.
+  - Wherever the Claude CLI runs them, it must be version 2.1.354 or later.
+  - Enterprise admins must enable both models first.
+  - Opus 5.6 requires 30-day data retention unless your organization is eligible for zero data retention.
+
+### Changed
+
+- GPT-5.3-Codex-Spark is no longer in the model picker because Codex has retired it.
+  ([#1772](https://github.com/nyldn/claude-octopus/pull/1772))
+  - Saved Codex settings that select it now run GPT-5.6 Luna and show a warning. The settings file is not changed.
+  - Explicit pins such as `OCTOPUS_CODEX_MODEL` are not moved to Luna, so replace Spark there yourself.
+  - `OCTOPUS_CODEX_ALLOWED_MODELS` still applies to both. If you set it, add `gpt-5.6-luna`.
+- Add published cached-input rates for 22 Claude and OpenAI models to cost estimates.
+  ([#1770](https://github.com/nyldn/claude-octopus/pull/1770))
+- Update OpenRouter prices for GLM-5 and Kimi K2.5.
+  ([#1770](https://github.com/nyldn/claude-octopus/pull/1770))
+- `octopus map` requires Git, follows Git ignore rules, and leaves out files with sensitive names.
+  ([#1755](https://github.com/nyldn/claude-octopus/pull/1755))
+- Embrace debate-gate prompts leave out the repository map unless you set `OCTOPUS_EMBRACE_REPO_MAP=1`.
+  ([#1755](https://github.com/nyldn/claude-octopus/pull/1755))
+- Embrace gives Deliver only validation reports from the current Develop run, and stops if that run did not write one.
+  ([#1755](https://github.com/nyldn/claude-octopus/pull/1755))
+
+### Fixed
+
+- Windows finds provider commands from the project folder, and says when a timed-out process may still be running.
+  ([#1755](https://github.com/nyldn/claude-octopus/pull/1755))
+- Discover keeps the previous verified result when a new draft fails verification.
+  ([#1761](https://github.com/nyldn/claude-octopus/pull/1761))
+- Parallel keeps the saved plan if it cannot write the wave assignments.
+  ([#1763](https://github.com/nyldn/claude-octopus/pull/1763))
+- Resume starts work only after confirming that the task is in progress and has no blockers.
+  ([#1767](https://github.com/nyldn/claude-octopus/pull/1767))
+- Council cost estimates count Codex cache writes once.
+  ([#1770](https://github.com/nyldn/claude-octopus/pull/1770))
+- The status band passes plugin validation in Claude Code 2.1.355 again.
+  ([#1776](https://github.com/nyldn/claude-octopus/pull/1776))
+- Octopus gives Python two seconds to respond, so a busy computer is less likely to see "a capable Python interpreter outside the project is required".
+  ([#1774](https://github.com/nyldn/claude-octopus/pull/1774))
+
 ## [12.1.1] - 2026-12-21
 
 ### Fixed

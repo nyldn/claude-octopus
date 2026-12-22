@@ -224,6 +224,11 @@ change saved role, phase or tier routes, environment pins such as
 `OCTOPUS_CODEX_MODEL`, per-seat pins, or a file selected with
 `OCTOPUS_PROVIDERS_CONFIG`; update any of those that name `gpt-5.6`,
 `gpt-5.6-sol` or `gpt-5.6-terra` yourself.
+Codex retired `gpt-5.3-codex-spark` on September 14, 2026. Any saved Codex
+setting that selects it now runs `gpt-5.6-luna` with a warning; Octopus does not
+rewrite the saved setting. Explicit pins such as `OCTOPUS_CODEX_MODEL` skip this
+change, so replace Spark there yourself. `OCTOPUS_CODEX_ALLOWED_MODELS` still
+applies, so add `gpt-5.6-luna` to it if you set one.
 OpenAI shut down `o3` and `o3-pro` on December 11, 2026, and earlier shut
 down `o3-mini`, `gpt-5.2-codex` and `gpt-5.1-codex-max`. Octopus does not
 migrate pins to `o3`, `o3-pro` or `o3-mini`. These IDs are no longer offered in
