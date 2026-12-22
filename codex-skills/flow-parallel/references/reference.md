@@ -41,7 +41,11 @@ WBSEOF
 **You MUST write actual WBS content** based on your analysis of the compound task. The JSON above is a template — populate it with real decomposition. Template or placeholder WBS produces vague instructions that agents interpret differently, causing duplicate work or missed scope.
 
 If publication fails, stop before validation and keep any previously saved
-plan available for retry.
+plan available for retry. Initial publication and wave assignment share a
+publication lock. Wait for other editors to finish before saving because
+editors outside this workflow do not take that lock. A hard interruption can
+leave a private `.wbs.*` staging directory. Later runs use the saved plan and
+ignore staging directories.
 
 **Validation gate `wbs_generated`** checks that `.octo/parallel/wbs.json` has a nonempty list of uniquely identified work packages. When a package declares dependencies, they must be a list of `WP-N` IDs.
 

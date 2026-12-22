@@ -206,6 +206,79 @@ done
 
 export OCTO_ROOT="$PROJECT_ROOT"
 
+test_case "WBS publication serializes writers and publishes fresh plans with a single link"
+if python3 -I - "$PROJECT_ROOT/scripts/helpers/publish-parallel-wbs.py" "$TEST_TMP_DIR" <<'PY_WBS_PUBLICATION'
+import os
+from pathlib import Path
+from runpy import run_path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+publish = run_path(sys.argv[1])['publish_wbs']
+fixture_root = sys.argv[2]
+sys.argv = sys.argv[:1]
+
+
+class PublicationTests(unittest.TestCase):
+    def setUp(self):
+        fixture = tempfile.TemporaryDirectory(dir=fixture_root)
+        self.addCleanup(fixture.cleanup)
+        self.root = Path(fixture.name)
+        self.plan = self.root / 'wbs.json'
+
+    def test_overlapping_publication(self):
+        self.plan.write_text('original')
+        original = self.plan.stat()
+        replace = os.replace
+
+        def publish_with_competitor(staged, destination):
+            if staged.read_text() == 'first update':
+                with self.assertRaises(BlockingIOError):
+                    publish(self.plan, original, lambda path: path.write_text('second update'))
+            replace(staged, destination)
+
+        with patch.object(os, 'replace', publish_with_competitor):
+            publish(self.plan, original, lambda path: path.write_text('first update'))
+        self.assertEqual(self.plan.read_text(), 'first update')
+        with self.assertRaisesRegex(OSError, 'saved WBS changed'):
+            publish(self.plan, original, lambda path: path.write_text('stale update'))
+        publish(self.plan, self.plan.stat(), lambda path: path.write_text('retried update'))
+        self.assertEqual(self.plan.read_text(), 'retried update')
+
+    def test_first_publication_before_cleanup(self):
+        plan = self.plan
+
+        class InspectPublication(tempfile.TemporaryDirectory):
+            def __exit__(self, *exc):
+                try:
+                    if plan.exists():
+                        self.link_count = plan.stat().st_nlink
+                finally:
+                    super().__exit__(*exc)
+
+        staging = InspectPublication(dir=self.root)
+        with patch.object(tempfile, 'TemporaryDirectory', return_value=staging):
+            publish(plan, None, lambda path: path.write_text('first plan'))
+        self.assertEqual(staging.link_count, 1)
+        self.assertEqual(plan.read_text(), 'first plan')
+
+    def test_stale_first_publication(self):
+        self.plan.write_text('other plan')
+        with self.assertRaises(FileExistsError):
+            publish(self.plan, None, lambda path: path.write_text('stale plan'))
+        self.assertEqual(self.plan.read_text(), 'other plan')
+
+
+unittest.main()
+PY_WBS_PUBLICATION
+then
+    test_pass
+else
+    test_fail "WBS publisher did not preserve its publication guarantees"
+fi
+
 # Run the shipped wave assignment with a serializer that writes part of the
 # plan before the output fails, independently of platform file-limit signals.
 for skill in "${SKILL_FILES[@]}" "$PROJECT_ROOT/portable-skills/flow-parallel/SKILL.md" \

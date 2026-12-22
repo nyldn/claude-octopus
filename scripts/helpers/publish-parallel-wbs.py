@@ -2,6 +2,7 @@
 """Publish a Parallel work breakdown without truncating its saved plan."""
 
 import errno
+import fcntl
 import os
 from pathlib import Path
 import shutil
@@ -32,11 +33,7 @@ def publish_wbs(wbs_path, original, write):
                 # The host's cp preserves access ACLs, including on macOS.
                 subprocess.run(['cp', '-p', wbs_path, staged], check=True)
             write(staged)
-            if original is None:
-                # Publish only if another writer has not already created the plan.
-                os.link(staged, wbs_path)
-            else:
-                preserve_metadata_and_replace(wbs_path, staged, original)
+            publish_staged_wbs(wbs_path, staged, original)
             published = True
     except (OSError, subprocess.CalledProcessError) as exc:
         if not published:
@@ -44,7 +41,25 @@ def publish_wbs(wbs_path, original, write):
         print(f"WARNING: saved WBS but could not clean up staging: {exc}", file=sys.stderr)
 
 
-def preserve_metadata_and_replace(wbs_path, staged, original):
+def publish_staged_wbs(wbs_path, staged, original):
+    # Lock the stable plan directory so replacing the WBS does not replace the lock.
+    directory = os.open(wbs_path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        try:
+            fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise BlockingIOError('another WBS publication is in progress; retry with the current plan') from exc
+        if original is None:
+            if os.path.lexists(wbs_path):
+                raise FileExistsError('a WBS was saved during publication; retry with the current plan')
+        else:
+            preserve_metadata(wbs_path, staged, original)
+        os.replace(staged, wbs_path)
+    finally:
+        os.close(directory)
+
+
+def preserve_metadata(wbs_path, staged, original):
     if hasattr(os, 'listxattr'):
         # Linux cp -p preserves ACLs but may omit other extended attributes.
         source_attrs = extended_attributes(wbs_path)
@@ -70,7 +85,6 @@ def preserve_metadata_and_replace(wbs_path, staged, original):
         original.st_mtime_ns, original.st_ctime_ns,
     ):
         raise OSError('saved WBS changed during publication; retry with the current plan')
-    os.replace(staged, wbs_path)
 
 
 def main():
