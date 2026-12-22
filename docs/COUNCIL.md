@@ -300,10 +300,12 @@ dispatch to `usage.jsonl` in the run directory.
 - `seats[].usage`: the totals for that seat's persona across all phases.
 
 Some models charge more for a request above an input limit. Codex reports only
-a total for the turn. When that total, including cached input, is above the
-limit, the council reads the size of each request from the session file in
-`CODEX_HOME` (`~/.codex` by default). If the seat ran more than one turn, or the
-file is missing, takes over 5 seconds to read or does not match the total, the turns are priced at the lower rate, `cost_source` is `estimated-list-price-minimum`, and `cost_complete` is `false`.
+a total for each turn. When a total, including cached input, is above the
+limit, the seat is first recorded at the lower rate. The council's summary then
+reads the size of each request from the session file in `CODEX_HOME` (`~/.codex`
+by default). The lower rate stays if the seat ran more than one turn, or if the
+file is missing, takes over 5 seconds to read or does not match the total. In that
+case `cost_source` is `estimated-list-price-minimum` and `cost_complete` is `false`.
 
 `input_tokens` excludes cache reads and writes. For Codex, `reasoning_tokens`
 is included in `output_tokens`.

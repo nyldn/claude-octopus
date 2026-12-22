@@ -722,11 +722,14 @@ council_seat_usage_cases() {
             octo_seat_usage_record codex "$out" "$model" codex
         done
     ) &&
+       # The seat records the base price; only settling reads the session.
+       jq -se 'all(.[:3][]; .cost_source == "estimated-list-price-minimum") and .[0].cost_usd == 0.633' "$ledger" >/dev/null &&
        # Base: 300000 * 2 + 300000 * 0.10 + 300 * 10 = 0.633 per MTok.
        # The long request adds (100000 * 2 + 200000 * 0.10) * 1 + 100 * 10 * 0.5 = 0.2205.
+       CODEX_HOME="$WORK/codex-home" python3 -I "$HELPER" settle "$ledger" |
        jq -se 'map([.cost_usd, .cost_source]) == [[0.8535, "estimated-list-price"],
           [0.63301, "estimated-list-price-minimum"], [0.633, "estimated-list-price-minimum"],
-          [0.5817, "estimated-list-price"]]' "$ledger" >/dev/null; then
+          [0.5817, "estimated-list-price"]]' >/dev/null; then
         test_pass
     else
         test_fail "$(cat "$ledger" 2>/dev/null)"
@@ -772,34 +775,33 @@ council_seat_usage_cases() {
             seat swap-1 "$real" 100000,0,100 300000,0,100 && seat negative-1 "$real" 300000,0,100 &&
             seat false-1 "$real" 300000,0,100 && seat total-1 "$real" 400000,0,200 && seat deep-1 "$real" 300000,0,100 &&
             seat one-1 "$WORK/padded.tsv" 300000,0,100 && seat gone "$WORK/override.tsv" 300000,0,100
-    ) && jq -se 'map([.cost_usd, .cost_source]) == [[0.242, "estimated-list-price-minimum"],
+    ) && CODEX_HOME="$WORK/codex-home" python3 -I "$HELPER" settle "$ledger" | jq -se 'map([.cost_usd, .cost_source]) == [[0.242, "estimated-list-price-minimum"],
           [0.601, "estimated-list-price-minimum"], [0.802, "estimated-list-price-minimum"],
           [0.601, "estimated-list-price-minimum"], [0.601, "estimated-list-price-minimum"],
           [0.802, "estimated-list-price-minimum"], [0.601, "estimated-list-price-minimum"],
-          [1.2015, "estimated-list-price"], [0, "estimated-list-price"]]' "$ledger" >/dev/null; then
+          [1.2015, "estimated-list-price"], [0, "estimated-list-price"]]' >/dev/null; then
         test_pass
     else
         test_fail "$(cat "$ledger" 2>/dev/null)"
     fi
 
-    test_case "a stalled session lookup still publishes the answer"
-    out="$WORK/codex-stall.out"; ledger="$WORK/codex-stall.jsonl"
-    printf '%s\n' '{"type":"thread.started","thread_id":"stall-1"}' '{"type":"item.completed","item":{"type":"agent_message","text":"kept"}}' \
-        '{"type":"turn.completed","usage":{"input_tokens":300000,"output_tokens":100}}' > "$out"
-    if python3 - "$HELPER" "$out" "$ledger" <<'PY' &&
-import importlib.util, sys, time
+    test_case "a stalled session lookup is abandoned"
+    if python3 - "$HELPER" "$ledger" "$WORK/stalled-python" <<'PY'
+import importlib.util, os, sys, time
 spec = importlib.util.spec_from_file_location("seat_usage", sys.argv[1])
 helper = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(helper)
-helper.glob.glob = lambda pattern: time.sleep(120)
+with open(sys.argv[3], "w") as handle:
+    handle.write("#!/bin/sh\nexec sleep 120\n")
+os.chmod(sys.argv[3], 0o755)
+helper.sys.executable = sys.argv[3]
 started = time.monotonic()
-code = helper.main(["", "codex", *sys.argv[2:], "x|y", "m", "2", "10", "0.1", "1", "272000", "4", "15"])
-sys.exit(code or time.monotonic() - started > 60)
+sys.exit(helper.main(["", "settle", sys.argv[2]]) != 1 or time.monotonic() - started > 60)
 PY
-       [[ "$(cat "$out")" == kept ]] && jq -e '.cost_usd == 0.601 and .cost_source == "estimated-list-price-minimum"' "$ledger" >/dev/null; then
+    then
         test_pass
     else
-        test_fail "$(cat "$out" "$ledger" 2>/dev/null)"
+        test_fail "settling waited for the stalled reader"
     fi
 
     test_case "plain text output is left untouched and records nothing"
@@ -1026,6 +1028,16 @@ EOF
           and .total.cost_usd == 0.0733 and .total.cost_complete == true
           and .by_phase["chair-synthesis"].dispatches == 1 and .by_phase.critique.cost_usd == 0.0212
           and .by_persona["strategy-analyst"].cost_usd == 0.0521' <<< "$u" >/dev/null; then
+        test_pass
+    else
+        test_fail "usage=$u"
+    fi
+
+    test_case "the summary settles a long codex turn from its session"
+    COUNCIL_RUN_DIR="$WORK/settle-run"; mkdir -p "$COUNCIL_RUN_DIR"
+    head -1 "$WORK/codex-long.jsonl" > "$COUNCIL_RUN_DIR/usage.jsonl"
+    u="$(CODEX_HOME="$WORK/codex-home"; council_usage_summary_json)"
+    if jq -e '.total.cost_usd == 0.8535 and .total.cost_complete and (.dispatches[0] | has("session") | not)' <<< "$u" >/dev/null; then
         test_pass
     else
         test_fail "usage=$u"

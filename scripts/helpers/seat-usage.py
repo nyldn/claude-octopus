@@ -13,9 +13,15 @@ accounting. LABEL is "phase|persona". Prices are USD per million tokens and
 price codex usage; claude reports its own total_cost_usd. The cache ratios
 multiply the input price and default to 0.1 and 1.
 A codex request with more than LONG_INPUT input tokens costs the LONG prices.
-Codex reports one total per turn, so request sizes come from its session file.
-Without that file, a turn above LONG_INPUT is priced at the base rate and its
-cost_source is "estimated-list-price-minimum".
+Codex reports one total per turn, so a turn above LONG_INPUT is recorded at the
+base rate, with cost_source "estimated-list-price-minimum".
+
+Usage: seat-usage.py settle LEDGER
+
+Print the ledger, with exact costs where the Codex session file has the size of
+every request in the turn. Exits nonzero, printing nothing, if that takes over
+five seconds. The council runs this once the seats have answered.
+
 Stdout reports "provider-error" for a Claude result marked as failed.
 
 Input tokens exclude cache reads and writes. Reasoning tokens are part of
@@ -27,8 +33,8 @@ import math
 import os
 import re
 import stat
+import subprocess
 import sys
-import threading
 import time
 
 
@@ -99,19 +105,6 @@ def add(rows):
 
 
 def codex_requests(thread_id):
-    """Return the usage of each model request, or none if storage is too slow.
-
-    The seat's answer waits for this. A thread, unlike a signal, also gives up on
-    a stalled network mount.
-    """
-    found = []
-    reader = threading.Thread(target=lambda: found.extend(read_codex_requests(thread_id)), daemon=True)
-    reader.start()
-    reader.join(5)
-    return list(found)
-
-
-def read_codex_requests(thread_id):
     """Return the usage of each model request in a Codex session file."""
     if not isinstance(thread_id, str) or not re.fullmatch(r"[0-9A-Za-z-]+", thread_id):
         return []
@@ -121,7 +114,7 @@ def read_codex_requests(thread_id):
         return []
     requests, previous = [], counts({})
     try:
-        # Never wait on a pipe here: the seat's answer is not published yet.
+        # Never wait on a pipe.
         descriptor = os.open(paths[0], os.O_RDONLY | os.O_NONBLOCK)
         with os.fdopen(descriptor, encoding="utf-8", errors="replace") as handle:
             if not stat.S_ISREG(os.fstat(descriptor).st_mode):
@@ -144,6 +137,55 @@ def read_codex_requests(thread_id):
     except Exception:  # Accounting must never cost the seat its answer.
         return []
     return requests
+
+
+def charge(used, input_price, output_price, read_ratio, write_ratio):
+    """Price one request or turn. Reasoning tokens are already in the output count."""
+    fresh = max(used["input"] - used["read"] - used["write"], 0)
+    return ((fresh + used["read"] * read_ratio + used["write"] * write_ratio) * input_price
+            + used["output"] * output_price) / 1_000_000
+
+
+def settle_row(row):
+    """Add the long-request surcharge to a record whose session explains its turn."""
+    session = row.pop("session")
+    requests = codex_requests(session["thread_id"])
+    if not requests or add(requests) != session["usage"]:
+        return
+    ratios = session["ratios"]
+    long_usage = add([request for request in requests if request["input"] > session["long_input"]])
+    row["cost_usd"] = round(row["cost_usd"] + charge(long_usage, *session["long_prices"], *ratios)
+                            - charge(long_usage, *session["prices"], *ratios), 6)
+    row["cost_source"] = "estimated-list-price"
+
+
+def settle_worker(ledger):
+    with open(ledger, encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            try:
+                row = json.loads(line)
+                if isinstance(row, dict) and "session" in row:
+                    settle_row(row)
+                    line = json.dumps(row, sort_keys=True) + "\n"
+            except (ValueError, KeyError, TypeError, RecursionError):
+                pass
+            sys.stdout.write(line)
+    return 0
+
+
+def settle(ledger):
+    """Print the ledger with settled costs, or fail within seconds on stalled storage."""
+    # A process stuck in storage cannot be reaped, so leave it behind.
+    worker = subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "settle-worker", ledger],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        output, _ = worker.communicate(timeout=5)
+    except subprocess.TimeoutExpired:
+        worker.kill()
+        return 1
+    if worker.returncode == 0:
+        sys.stdout.buffer.write(output)
+    return worker.returncode
 
 
 def parse_codex(raw, input_price, output_price, cache_read_ratio, cache_write_ratio, long_rates=None):
@@ -193,28 +235,15 @@ def parse_codex(raw, input_price, output_price, cache_read_ratio, cache_write_ra
     else:
         text = messages[-1] if messages else "\n".join(errors)
     if turns and input_price is not None and output_price is not None:
-        source = "estimated-list-price"
-        long_requests = []
+        prices, ratios = [input_price, output_price], [cache_read_ratio, cache_write_ratio]
+        tokens["cost_usd"] = round(sum(charge(turn, *prices, *ratios) for turn in turn_usage), 6)
+        tokens["cost_source"] = "estimated-list-price"
         if long_rates and any(turn["input"] > long_rates[0] for turn in turn_usage):
-            # A session does not mark its turns here, so only a lone turn can be matched.
-            requests = codex_requests(thread_id) if turns == 1 else []
-            if requests and add(requests) == turn_usage[0]:
-                long_requests = [request for request in requests if request["input"] > long_rates[0]]
-            else:
-                source = "estimated-list-price-minimum"
-
-        # Reasoning tokens are billed as output and already counted in output_tokens.
-        def charge(used, in_price, out_price):
-            fresh = max(used["input"] - used["read"] - used["write"], 0)
-            return ((fresh + used["read"] * cache_read_ratio + used["write"] * cache_write_ratio) * in_price
-                    + used["output"] * out_price) / 1_000_000
-
-        cost = sum(charge(turn, input_price, output_price) for turn in turn_usage)
-        if long_requests:
-            long_usage = add(long_requests)
-            cost += charge(long_usage, *long_rates[1:]) - charge(long_usage, input_price, output_price)
-        tokens["cost_usd"] = round(cost, 6)
-        tokens["cost_source"] = source
+            tokens["cost_source"] = "estimated-list-price-minimum"
+            if turns == 1 and isinstance(thread_id, str):
+                # Settled later: nothing here may delay the seat's answer.
+                tokens["session"] = {"thread_id": thread_id, "usage": turn_usage[0], "prices": prices, "ratios": ratios,
+                                     "long_input": long_rates[0], "long_prices": long_rates[1:]}
     else:
         tokens["cost_usd"] = None
         tokens["cost_source"] = None
@@ -232,6 +261,8 @@ def price(value):
 
 
 def main(argv):
+    if len(argv) == 3 and argv[1] in ("settle", "settle-worker"):
+        return (settle if argv[1] == "settle" else settle_worker)(argv[2])
     if len(argv) not in (8, 10, 13):
         print(__doc__, file=sys.stderr)
         return 2

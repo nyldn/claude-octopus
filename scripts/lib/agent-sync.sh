@@ -1495,7 +1495,7 @@ octo_seat_usage_record() {
                 long_in_price="${pricing%%:*}" long_out_price="${pricing##*:}"
         fi
     fi
-    CODEX_HOME="${CODEX_HOME:-}" python3 -I "${_agent_sync_lib_dir}/../helpers/seat-usage.py" "$kind" "$out_file" \
+    python3 -I "${_agent_sync_lib_dir}/../helpers/seat-usage.py" "$kind" "$out_file" \
         "$_OCTOPUS_SEAT_USAGE_FILE" "${_OCTOPUS_SEAT_USAGE_LABEL:-}" "$model" "$in_price" "$out_price" "$cache_read" "$cache_write" \
         "$long_input" "$long_in_price" "$long_out_price" \
         2>/dev/null || log DEBUG "seat usage: could not finish recording $kind output" >&2
