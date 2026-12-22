@@ -1310,6 +1310,16 @@ printf 'inactive-safe\\n'
         results, report = root / "results", root / "results/tangle-validation-r.md"
         self.assertNotEqual(write(str(root / "missing.md")), 0)
         self.assertEqual(list(results.iterdir()), [])
+        # An interrupted report leaves nothing behind.
+        stubs = root / "stubs"
+        stubs.mkdir()
+        (stubs / "jq").write_text("#!/bin/bash\nkill -TERM $PPID\n")
+        (stubs / "jq").chmod(0o755)
+        path, os.environ["PATH"] = os.environ["PATH"], f"{stubs}:{os.environ['PATH']}"
+        self.addCleanup(os.environ.__setitem__, "PATH", path)
+        self.assertNotEqual(write(), 0)
+        os.environ["PATH"] = path
+        self.assertEqual(list(results.iterdir()), [])
         report.symlink_to("/dev/null")
         self.assertNotEqual(write(), 0)
         self.assertEqual(list(results.iterdir()), [report])
