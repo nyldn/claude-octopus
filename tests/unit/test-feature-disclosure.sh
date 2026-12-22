@@ -799,13 +799,17 @@ printf '%s\n' "$INTENT_TEST_PLAN_DIR"
 STUB
 chmod +x "$TEST_TMP_DIR/plugin/scripts/plan-storage.sh"
 export CLAUDE_PLUGIN_ROOT="$TEST_TMP_DIR/plugin"
+export OCTO_ROOT="$CLAUDE_PLUGIN_ROOT"
 export INTENT_TEST_PLAN_DIR="$TEST_TMP_DIR/plan"
 export TASK_RISK=intermediate TASK_INITIATIVE=human TASK_CONTROL=human
 export TASK_DECISION_RIGHTS=human TASK_AI_ROLE=none
 export TASK_EXECUTION_DISPOSITION=human-only TASK_ESCALATION_DECISION='User chose human-only handling'
 export TASK_ALLOCATION_MODE=not-applicable
 
-for intent_skill in "${INTENT_SKILLS[@]}" "$PROJECT_ROOT/codex-skills/skill-intent-contract/SKILL.md"; do
+for intent_skill in "${INTENT_SKILLS[@]}" \
+        "$PROJECT_ROOT/codex-skills/skill-intent-contract/SKILL.md" \
+        "$PROJECT_ROOT/portable-skills/skill-intent-contract/SKILL.md" \
+        "$PROJECT_ROOT/adapters/factory/skills/skill-intent-contract/SKILL.md"; do
     test_case "${intent_skill#"$PROJECT_ROOT/"} writes the recorded human-only allocation"
     sed -n '/^### Step 2: Write Intent Contract File/,/^### Step 3:/p' "$intent_skill" |
         awk '/^\140\140\140bash$/ { active = 1; next } /^\140\140\140$/ { active = 0 } active' \
@@ -839,6 +843,20 @@ EXPECTED
         test_pass
     else
         test_fail "a missing allocation mode must stop before rewriting the contract"
+    fi
+
+    test_case "${intent_skill#"$PROJECT_ROOT/"} preserves the contract after a partial write"
+    oversized_goal=$(printf '%4096s' 'replacement')
+    if ! (
+            ulimit -f 1
+            trap '' XFSZ
+            USER_GOAL="$oversized_goal" bash -e "$TEST_TMP_DIR/write-intent.sh"
+        ) 2> "$TEST_TMP_DIR/write-error" &&
+        cmp -s "$INTENT_TEST_PLAN_DIR/session-intent.md" "$TEST_TMP_DIR/previous-intent.md" &&
+        [[ -z "$(find "$INTENT_TEST_PLAN_DIR" -name '.session-intent.md.tmp.*' -print)" ]]; then
+        test_pass
+    else
+        test_fail "an interrupted replacement must leave the previous contract intact"
     fi
 
     test_case "${intent_skill#"$PROJECT_ROOT/"} never replaces captured intent with a pending allocation"

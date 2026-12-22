@@ -251,6 +251,7 @@ After capturing intent in Step 1, populate the `TASK_*` values from Step 0 and
 save them in the current plan run's `session-intent.md`. For allocation-only
 updates, edit the Task Allocation section. `TASK_ALLOCATION_MODE` records the
 decision in the contract.
+The writer replaces the saved contract only after the complete draft is written.
 Pass a mode to the workflow engine only after validating an AI-assisted allocation.
 
 ```bash
@@ -264,7 +265,10 @@ if [[ "$TASK_EXECUTION_DISPOSITION" == pending-user-decision ]]; then
 fi
 PLAN_STORAGE="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/plan-storage.sh"
 OCTO_PLAN_DIR="$("$PLAN_STORAGE" current "$PWD" 2>/dev/null || "$PLAN_STORAGE" create "$PWD")" || exit 1
-cat > "${OCTO_PLAN_DIR}/session-intent.md" <<EOF
+(
+    contract_tmp=$(mktemp "${OCTO_PLAN_DIR}/.session-intent.md.tmp.XXXXXX") || exit 1
+    trap 'rm -f -- "$contract_tmp"' EXIT
+    cat > "$contract_tmp" <<EOF || exit 1
 # Intent Contract
 
 **Created**: $(date -u +"%Y-%m-%dT%H:%M:%SZ")
@@ -309,6 +313,9 @@ ${THREE_QUESTION_ANSWERS}
 - [ ] Respects all boundaries
 - [ ] Works for all stakeholders
 EOF
+    python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' \
+        "$contract_tmp" "${OCTO_PLAN_DIR}/session-intent.md"
+) || exit 1
 ```
 
 ### Step 3: Reference During Execution
