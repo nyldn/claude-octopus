@@ -151,12 +151,14 @@ _octo_claude_worker_models() {
         printf '%s' "${1:-}")"
     _claude_worker_bin="$(command -v -- "$_claude_command" 2>/dev/null)" || _claude_worker_bin=""
     [[ "$_claude_worker_bin" == /* ]] || SUPPORTS_CLAUDE_5_6=false
-    local _claude_link="$_claude_worker_bin" _claude_link_target _claude_link_count
+    local _claude_link="$_claude_worker_bin" _claude_link_target _claude_link_count _claude_volta_bin
+    # Volta's home can be anywhere.
+    _claude_volta_bin="$(cd -P "${VOLTA_HOME:-$HOME/.volta}/bin" 2>/dev/null && pwd -P)" || _claude_volta_bin=none
     for _claude_link_count in 1 2 3 4 5 6 7 8 last; do
         [[ "$_claude_link_count" != last ]] || SUPPORTS_CLAUDE_5_6=false
-        # The folder can be a link to the shims as well. Volta's home can be anywhere.
+        # The folder can be a link to the shims as well.
         case "$_claude_link:$(cd -P "${_claude_link%/*}/" 2>/dev/null && pwd -P)/" in
-            */shims/*|*/.volta/bin/*|*/volta-shim:*|"${VOLTA_HOME:-$HOME/.volta}/bin/"*) SUPPORTS_CLAUDE_5_6=false ;;
+            */shims/*|*/.volta/bin/*|*/volta-shim:*|*":$_claude_volta_bin/") SUPPORTS_CLAUDE_5_6=false ;;
         esac
         _claude_link_target="$(readlink "$_claude_link" 2>/dev/null)" || break
         [[ "$_claude_link_target" == /* ]] || _claude_link_target="${_claude_link%/*}/$_claude_link_target"
@@ -261,6 +263,7 @@ detect_claude_code_version() {
             log "INFO" "Claude Code CLI found at $_claude_path (added to PATH)"
         else
             log "WARN" "Claude Code CLI not found, using fallback mode"
+            _octo_claude_worker_models
             return 1
         fi
     fi

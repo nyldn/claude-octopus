@@ -156,6 +156,7 @@ EOF
          [[ "$(OCTOPUS_OPUS_MODEL=claude-fable-5-1 OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-fable-5-1,claude-sonnet-5-5 get_agent_command claude-opus "" "" 11 2>/dev/null)" == *"--model claude-sonnet-5-5 "* ]] &&
          ! OCTOPUS_OPUS_MODEL=claude-fable-5-1 OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-fable-5-1 get_agent_command claude-opus "" "" 11 >/dev/null 2>&1 &&
          unset OCTOPUS_FABLE5_MAX_INPUT_BYTES &&
+         [[ "$(OCTOPUS_OPUS_MODEL=claude-fable-5.1 OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-fable-5-1 get_agent_command claude-opus develop architect 100 2>/dev/null)" == *"--model claude-fable-5-1 "* ]] &&
          [[ "$(OCTOPUS_CLAUDE_MODEL=claude-fable-5-1 OCTOPUS_CLAUDE_REASONING=max get_agent_command claude-sonnet 2>/dev/null)" == *"claude-fable-5-1"*"--effort high"* ]] &&
          ! OCTOPUS_OPUS_MODEL=claude-fable-5-1 OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-fable-5-1 get_agent_command claude-opus review security-auditor >/dev/null 2>&1 &&
          [[ "$(OCTOPUS_COST_MODE=premium OCTOPUS_OPUS_MODEL=claude-fable-5-1 OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-fable-5-1,claude-sonnet-5-5 get_agent_command claude review security-auditor 2>/dev/null)" == *"--model claude-sonnet-5-5 "* ]] &&
@@ -210,6 +211,20 @@ EOF
         test_fail "Claude 5.6 support did not come from the worker that receives the model"
     fi
 
+    test_case "a configured worker counts when no claude is installed"
+    no_claude_path=""
+    IFS=: read -r -a path_dirs <<< "$PATH"
+    for dir in "${path_dirs[@]}"; do
+        [[ -x "$dir/claude" ]] || no_claude_path+="${no_claude_path:+:}$dir"
+    done
+    if [[ -x /usr/local/bin/claude ]]; then
+        test_skip "Claude is installed in /usr/local/bin"
+    elif [[ "$(HOME="$TEST_TMP_DIR" PATH="$no_claude_path" WORKER_VERSION=2.1.354 OCTOPUS_CLAUDE_BIN="$TEST_TMP_DIR/worker" detected_sonnet 2.1.354 "" false)" == claude-sonnet-5-6 ]]; then
+        test_pass
+    else
+        test_fail "the worker's version was ignored without a claude on PATH"
+    fi
+
     test_case "Bedrock in managed settings keeps the 5.5 default"
     managed_ok=true
     for managed_file in managed/managed-settings.json managed/managed-settings.d/10.json \
@@ -245,6 +260,7 @@ EOF
     cp "$TEST_TMP_DIR/manager/direct/claude" "$TEST_TMP_DIR/manager/volta/bin/claude"
     cp "$TEST_TMP_DIR/manager/direct/claude" "$TEST_TMP_DIR/manager/other-volta/volta-shim"
     ln -s volta-shim "$TEST_TMP_DIR/manager/other-volta/claude"
+    ln -s volta/bin "$TEST_TMP_DIR/manager/volta-link"
     # Logically up/../bin is manager/bin, but the kernel reads it as manager/deep/bin.
     mkdir "$TEST_TMP_DIR/manager/bin"
     cp "$TEST_TMP_DIR/manager/direct/claude" "$TEST_TMP_DIR/manager/bin/claude"
@@ -261,6 +277,7 @@ EOF
           "$(managed_sonnet "$TEST_TMP_DIR/manager/linked")" == claude-sonnet-5-5 &&
           "$(managed_sonnet "$TEST_TMP_DIR/manager/linked-folder")" == claude-sonnet-5-5 &&
           "$(VOLTA_HOME="$TEST_TMP_DIR/manager/volta" managed_sonnet "$TEST_TMP_DIR/manager/volta/bin")" == claude-sonnet-5-5 &&
+          "$(VOLTA_HOME="$TEST_TMP_DIR/manager/volta" managed_sonnet "$TEST_TMP_DIR/manager/volta-link")" == claude-sonnet-5-5 &&
           "$(managed_sonnet "$TEST_TMP_DIR/manager/other-volta")" == claude-sonnet-5-5 &&
           "$(managed_sonnet "$TEST_TMP_DIR/manager/up/../bin")" == claude-sonnet-5-5 &&
           "$(managed_sonnet "$TEST_TMP_DIR/manager/hop8")" == claude-sonnet-5-5 &&

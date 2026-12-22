@@ -1793,21 +1793,15 @@ validate_model_allowed() {
         return 0
     fi
     # claude-opus-4-8 and claude-opus-4.8 are the same model.
-    if [[ "$model" == claude-* ]]; then
-        local allowed model_id
-        local -a allowed_models=()
-        model_id="$(octo_claude_catalog_id "$model")"
-        IFS=, read -r -a allowed_models <<< "$allowlist"
-        for allowed in "${allowed_models[@]}"; do
-            [[ "$(octo_claude_catalog_id "$allowed")" != "$model_id" ]] || return 0
-        done
+    if [[ "$model" == claude-* && ",${allowlist//./-}," == *",${model//./-},"* ]]; then
+        return 0
     fi
 
     log WARN "Model '$model' blocked by $allowlist_var (allowed: $allowlist)"
     # v8.49.0: Use capability-aware fallback instead of naive first-in-list
     local fallback=""
     # An allowlist written for 5.5 keeps the same family when the default is 5.6.
-    if [[ "$provider" == claude && "$model" == claude-*-5-6 && ",$allowlist," == *",${model%-6}-5,"* ]]; then
+    if [[ "$provider" == claude && "$model" == claude-*-5-6 && ",${allowlist//./-}," == *",${model%-6}-5,"* ]]; then
         fallback="${model%-6}-5"
     elif command -v find_capable_fallback &>/dev/null 2>&1; then
         # Try to find a model with matching capabilities that IS in the allowlist

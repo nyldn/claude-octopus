@@ -304,7 +304,7 @@ else
 fi
 
 test_case "oversized Fable prompt is absent from the generated provider command"
-command="$(env OCTOPUS_FABLE5_ROUTING=escalate SUPPORTS_SDK_MODEL_CAPS=false \
+command="$(env -u OCTOPUS_PROVIDERS_CONFIG HOME="$TEST_TMP_DIR/no-config" OCTOPUS_FABLE5_ROUTING=escalate SUPPORTS_SDK_MODEL_CAPS=false \
   SUPPORTS_OPUS_5=true SUPPORTS_OPUS_4_8=true SUPPORTS_OPUS_4_7=true \
   SUPPORTS_EFFORT_COMMAND=false SUPPORTS_XHIGH_EFFORT=false \
   PLUGIN_DIR="$PROJECT_ROOT" bash -c '

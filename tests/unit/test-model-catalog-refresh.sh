@@ -407,7 +407,8 @@ test_case "Claude 5.6 models are the defaults only where the CLI supports them"
 if (
     source "$PROJECT_ROOT/scripts/lib/model-resolver.sh"
     source "$PROJECT_ROOT/scripts/metrics-tracker.sh" >/dev/null
-    unset OCTOPUS_OPUS_MODEL
+    unset OCTOPUS_OPUS_MODEL OCTOPUS_PROVIDERS_CONFIG
+    export HOME="$TEST_TMP_DIR/no-config"
     export SUPPORTS_OPUS_5_5=true SUPPORTS_SONNET_5_5=true
     [[ "$(get_model_catalog claude-opus-5-6)" == "1000|yes|yes|yes|claude|premium|active" &&
        "$(get_model_catalog claude-sonnet-5-6)" == "1000|yes|yes|yes|claude|standard|active" &&

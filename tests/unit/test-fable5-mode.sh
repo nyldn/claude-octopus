@@ -328,6 +328,19 @@ STUB
         test_fail "shim retried outside the allowlist: $(cat "$CALL_LOG")"
     fi
 
+    test_case "shim retries when the allowlist spells the fallback differently"
+    : >"$CALL_LOG"
+    printf 'test prompt' | env PATH="$STUB_DIR:/usr/bin:/bin" \
+        CLAUDE_SDK_API_KEY=test-key OCTOPUS_CLAUDE_SDK_MODEL=claude-fable-5-1 \
+        OCTOPUS_FABLE5_FALLBACK_MODEL=claude-opus-4-8 \
+        OCTOPUS_CLAUDE_SDK_ALLOWED_MODELS=claude-fable-5-1,claude-opus-4.8 \
+        bash "$PROJECT_ROOT/scripts/helpers/claude-sdk-exec.sh" >/dev/null 2>&1 || true
+    if [[ "$(grep -c '' "$CALL_LOG")" == 2 ]] && grep -q -- "claude-opus-4-8" "$CALL_LOG"; then
+        test_pass
+    else
+        test_fail "an allowlisted fallback was skipped: $(cat "$CALL_LOG")"
+    fi
+
     test_case "shim does not retry when Fable 5 output is non-empty"
     : >"$CALL_LOG"
     cat >"$STUB_DIR/claude" <<STUB

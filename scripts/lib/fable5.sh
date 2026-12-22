@@ -276,7 +276,7 @@ fable5_escalation_candidate() {
     ! declare -f opus_saved_model >/dev/null 2>&1 || [[ -z "$(opus_saved_model)" ]] || return 1
     # The allowlist would replace Fable at dispatch and waste the run's one claim.
     [[ -z "${OCTOPUS_CLAUDE_ALLOWED_MODELS:-}" ||
-       ",$OCTOPUS_CLAUDE_ALLOWED_MODELS," == *",$FABLE5_MODEL_ID,"* ]] || return 1
+       ",${OCTOPUS_CLAUDE_ALLOWED_MODELS//./-}," == *",$FABLE5_MODEL_ID,"* ]] || return 1
     if declare -f octo_frontier_policy_enabled >/dev/null 2>&1 &&
        octo_frontier_policy_enabled claude "$FABLE5_MODEL_ID"; then
         premium_frontier=true
