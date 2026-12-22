@@ -283,6 +283,32 @@ for (const scenario of ['temporary denial', 'persistent denial', 'successor']) {
   });
 }
 
+for (const lasting of [false, true]) {
+  test('Windows replacement of a busy JSON file ' + (lasting ? 'gives up cleanly' : 'retries'), {skip: !test.mock?.method}, t => {
+    const file = path.join(fixture(t),'store.json');
+    updateJson(file,() => 1);
+    const rename = fs.renameSync;
+    const platform = Object.getOwnPropertyDescriptor(process,'platform');
+    const denied = Object.assign(Error('Windows file is in use'),{code:'EPERM'});
+    let attempts = 0;
+    t.mock.method(fs,'renameSync',(source,destination) => {
+      if (destination === file && (++attempts === 1 || lasting)) throw denied;
+      return rename(source,destination);
+    });
+    t.mock.method(Atomics,'wait',() => 'timed-out');
+    Object.defineProperty(process,'platform',{...platform,value:'win32'});
+    try {
+      if (lasting) assert.throws(() => updateJson(file,() => 2),error => error === denied);
+      else updateJson(file,() => 2);
+    } finally {
+      Object.defineProperty(process,'platform',platform);
+    }
+    assert.ok(attempts > 1 && attempts < 100);
+    assert.equal(readJson(file),lasting ? 1 : 2);
+    assert.deepEqual(fs.readdirSync(path.dirname(file)),['store.json']);
+  });
+}
+
 test('a Windows claim retries when the winning writer retires before inspection', {skip: !test.mock?.method}, t => {
   const dir = fixture(t);
   const file = path.join(dir,'store.json');

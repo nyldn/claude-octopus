@@ -501,10 +501,10 @@ test_entry_format() {
     local content
     content=$(cat "$TEST_WORKSPACE/.octo/providers/codex-history.md")
 
-    if echo "$content" | grep -q "^### tangle |" && \
-       echo "$content" | grep -q "^\*\*Task:\*\*" && \
-       echo "$content" | grep -q "^\*\*Learned:\*\*" && \
-       echo "$content" | grep -q "^---$"; then
+    if grep -q "^### tangle |" <<< "$content" && \
+       grep -q "^\*\*Task:\*\*" <<< "$content" && \
+       grep -q "^\*\*Learned:\*\*" <<< "$content" && \
+       grep -q "^---$" <<< "$content"; then
         test_pass
     else
         test_fail "Format mismatch: $content"
@@ -540,7 +540,7 @@ test_read_provider_history() {
     local result
     result=$(read_provider_history "gemini")
 
-    if [[ -n "$result" ]] && echo "$result" | grep -q "REST is simple"; then
+    if [[ -n "$result" ]] && grep -q "REST is simple" <<< "$result"; then
         test_pass
     else
         test_fail "History not readable: $result"
@@ -571,8 +571,8 @@ test_build_provider_context() {
     local ctx
     ctx=$(build_provider_context "codex")
 
-    if echo "$ctx" | grep -q "## Provider History (codex)" && \
-       echo "$ctx" | grep -q "JWT works well"; then
+    if grep -q "## Provider History (codex)" <<< "$ctx" && \
+       grep -q "JWT works well" <<< "$ctx"; then
         test_pass
     else
         test_fail "Context format wrong: $ctx"
@@ -588,7 +588,7 @@ test_build_context_strips_variant() {
     local ctx
     ctx=$(build_provider_context "codex-fast")
 
-    if echo "$ctx" | grep -q "## Provider History (codex)"; then
+    if grep -q "## Provider History (codex)" <<< "$ctx"; then
         test_pass
     else
         test_fail "Variant stripping failed: $ctx"
