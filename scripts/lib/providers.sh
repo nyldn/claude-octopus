@@ -719,12 +719,17 @@ detect_claude_code_version() {
     # Bedrock keeps the 5.5 defaults because 5.6 is not in every region. Claude Code uses
     # it only when a switch is on, in the environment or in a settings file. AWS variables
     # alone do not turn it on.
+    local _claude_settings_file
     local -a _claude_settings=("${CLAUDE_CONFIG_DIR:-${HOME}/.claude}/settings.json"
         "${PROJECT_ROOT:-$PWD}/.claude/settings.json" "${PROJECT_ROOT:-$PWD}/.claude/settings.local.json"
-        /etc/claude-code/managed-settings.json "/Library/Application Support/ClaudeCode/managed-settings.json")
-    if [[ " ${CLAUDE_CODE_USE_BEDROCK:-} ${CLAUDE_CODE_USE_MANTLE:-} " =~ \ (1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn])\  ]] ||
+        /etc/claude-code/managed-settings.json /etc/claude-code/managed-settings.d/*.json
+        "/Library/Application Support/ClaudeCode/managed-settings.json"
+        "/Library/Application Support/ClaudeCode/managed-settings.d"/*.json)
+    if [[ "$SUPPORTS_CLAUDE_5_6" != true || " ${CLAUDE_CODE_USE_BEDROCK:-} ${CLAUDE_CODE_USE_MANTLE:-} " =~ \ (1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn])\  ]] ||
        grep -qiE '"CLAUDE_CODE_USE_(BEDROCK|MANTLE)":"?(1|true|yes|on)[",}]' \
-           <<< "$(cat "${_claude_settings[@]}" 2>/dev/null | tr -d '[:space:]')"; then
+           <<< "$(for _claude_settings_file in "${_claude_settings[@]}"; do
+               [[ ! -f "$_claude_settings_file" ]] || head -c 1000000 "$_claude_settings_file" 2>/dev/null
+           done | tr -d '[:space:]')"; then
         SUPPORTS_CLAUDE_5_6=false
     fi
 
