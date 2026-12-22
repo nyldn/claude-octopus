@@ -5,9 +5,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
-import {spawn, spawnSync} from 'node:child_process';
+import childProcess, {spawn, spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {EventEmitter} from 'node:events';
+import {syncBuiltinESMExports} from 'node:module';
+import {PassThrough} from 'node:stream';
 import {
   WINDOWS_ROUTED_COMMAND_FILES,
   getHostRuntimeDiagnostic,
@@ -1553,6 +1555,88 @@ test('process-runner resolves relative Windows command paths and PATH entries ag
   }
 });
 
+test('Windows command lookup uses the child directory and saved working directory for each drive', t => {
+  const files = new Set([
+    'C:\\parent\\work\\tool.cmd',
+    'C:\\work\\tool.cmd',
+    'C:\\saved\\tool.cmd',
+    'D:\\other\\bin\\tool.cmd',
+  ]);
+  t.mock.method(process, 'cwd', () => 'C:\\parent');
+  t.mock.method(fs, 'statSync', file => ({isFile: () => files.has(String(file))}));
+  t.mock.method(fs, 'accessSync', () => {});
+  const options = {
+    platform: 'win32',
+    env: {Path: 'D:bin', PATHEXT: '.CMD', ComSpec: 'C:\\Windows\\System32\\cmd.exe', '=C:': undefined, '=c:': 'C:\\saved'},
+  };
+
+  assert.equal(resolveExecutable('C:.\\tool.cmd', {...options, cwd: 'work'}), 'C:\\parent\\work\\tool.cmd');
+  assert.equal(resolveExecutable('c:.\\tool.cmd', {...options, cwd: '\\work'}), 'C:\\work\\tool.cmd');
+  assert.equal(resolveExecutable('c:tool.cmd', {...options, cwd: 'D:\\other'}), 'C:\\saved\\tool.cmd');
+  assert.equal(resolveExecutable('tool', {...options, cwd: 'D:\\other'}), 'D:\\other\\bin\\tool.cmd');
+
+  const spec = prepareSpawnSpec('c:tool.cmd', ['sample'], {...options, cwd: 'D:\\other'});
+  assert.equal(spec.file, options.env.ComSpec);
+  assert.equal(spec.args.at(-1), '""C:\\saved\\tool.cmd" sample"');
+});
+
+test('version probes launch the executable found with the full Windows environment', async t => {
+  const files = new Set(['C:\\saved\\bin\\tool.exe', 'C:\\bin\\tool.exe', 'C:\\bin\\missing.exe',
+    'C:\\bash-home\\.local\\bin\\homed.exe', 'C:\\profile\\.local\\bin\\homed.exe']);
+  t.mock.method(fs, 'statSync', file => ({isFile: () => files.has(String(file))}));
+  t.mock.method(fs, 'accessSync', () => {});
+  const calls = [];
+  const env = {Path: 'C:bin', PATHEXT: '.EXE', OCTOPUS_BASH_HOME: 'C:\\bash-home', USERPROFILE: 'C:\\profile'};
+  // Windows hides saved drive directories from process.env enumeration.
+  Object.defineProperty(env, '=C:', {value: 'C:\\saved', enumerable: false});
+  const options = {
+    platform: 'win32',
+    cwd: 'D:\\other',
+    env,
+    processRunner: async (_command, _args, runOptions) => {
+      calls.push(runOptions);
+      return {exitCode: 0, signal: null, timedOut: false, stdout: 'tool 1.2.3', stderr: ''};
+    },
+  };
+  for (const name of ['tool', 'missing', 'homed']) await probeVersionAsync(name, options);
+  assert.deepEqual(calls.map(call => call.spawnSpec.file),
+    ['C:\\saved\\bin\\tool.exe', 'missing', 'C:\\bash-home\\.local\\bin\\homed.exe']);
+  assert.ok(calls.every(call => !('=C:' in call.env) && !('OCTOPUS_BASH_HOME' in call.env)));
+});
+
+test('synchronous version probe and runProcess launch the executable found with saved drive directories', {skip: process.platform === 'win32'}, async t => {
+  const dir = makeTmpDir(t);
+  const saved = path.join(dir, 'saved.exe');
+  fs.writeFileSync(saved, '#!/bin/sh\necho 9.8.7\n', {mode: 0o755});
+  t.mock.method(path.win32, 'join', (...parts) => parts.join('\\') === 'C:\\saved\\bin\\tool.exe' ? saved : parts.join('\\'));
+  const env = {Path: 'C:bin', PATHEXT: '.EXE'};
+  Object.defineProperty(env, '=C:', {value: 'C:\\saved', enumerable: false, configurable: true});
+  const options = {platform: 'win32', cwd: dir, env, timeoutMs: 15000};
+  assert.equal(probeVersion('tool', options).version, '9.8.7');
+  assert.equal((await runProcess('tool', [], options)).stdout.trim(), '9.8.7');
+  // A drive directory supplied in extraEnv replaces the one saved in the base environment.
+  Object.defineProperty(env, '=C:', {value: 'C:\\stale', enumerable: false});
+  for (const isolateEnv of [true, false]) {
+    const result = await runProcess('tool', [], {...options, isolateEnv, extraEnv: {'=c:': 'C:\\saved'}});
+    assert.equal(result.stdout.trim(), '9.8.7');
+  }
+  // An empty or unset override clears the saved directory, leaving the drive root.
+  Object.defineProperty(env, '=C:', {value: 'C:\\saved', enumerable: false});
+  for (const cleared of ['', undefined]) {
+    await assert.rejects(runProcess('tool', [], {...options, extraEnv: {'=c:': cleared}}), /ENOENT/);
+  }
+  const listed = {Path: 'C:bin', PATHEXT: '.EXE', '=C:': 'C:\\stale'};
+  const result = await runProcess('tool', [], {...options, env: listed, isolateEnv: false, extraEnv: {'=c:': 'C:\\saved'}});
+  assert.equal(result.stdout.trim(), '9.8.7');
+});
+
+test('version probes start a real executable when a drive directory is saved', async () => {
+  const cwd = process.cwd();
+  const options = {env: {...process.env, [`=${cwd.slice(0, 2)}`]: cwd}, timeoutMs: 15000};
+  assert.equal(probeVersion(process.execPath, options).version, process.versions.node);
+  assert.equal((await probeVersionAsync(process.execPath, options)).version, process.versions.node);
+});
+
 test('runProcess checks pre-aborted AbortSignal before spawning and preserves post-start abort (Thread #17)', async t => {
   const dir = makeTmpDir(t);
   const marker = path.join(dir, 'should-not-exist.txt');
@@ -1570,6 +1654,7 @@ test('runProcess checks pre-aborted AbortSignal before spawning and preserves po
   assert.equal(preRes.timeoutReason, 'abort');
   assert.equal(preRes.exitCode, null);
   assert.equal(preRes.signal, null);
+  assert.equal(preRes.cleanupIncomplete, false);
   assert.equal(fs.existsSync(marker), false);
 
   // Abort after startup terminates the running child with a numeric PID.
@@ -1584,6 +1669,7 @@ test('runProcess checks pre-aborted AbortSignal before spawning and preserves po
   assert.equal(typeof postRes.pid, 'number');
   assert.equal(postRes.timedOut, true);
   assert.equal(postRes.timeoutReason, 'abort');
+  assert.equal(postRes.cleanupIncomplete, false);
 });
 
 test('runProcess cleanup deadline reports only observed exit code/signal without fabricating SIGKILL (Thread #28)', {skip: IS_WIN}, async () => {
@@ -1603,6 +1689,7 @@ test('runProcess cleanup deadline reports only observed exit code/signal without
   assert.equal(cleanExitRes.timeoutReason, 'wall');
   assert.equal(cleanExitRes.exitCode, 0);
   assert.equal(cleanExitRes.signal, null);
+  assert.equal(cleanExitRes.cleanupIncomplete, true);
 
   // Case 2: child ignores SIGTERM and has not exited before cleanupDeadlineMs fires -> both exitCode and signal stay null.
   const noExitRes = await runProcess(
@@ -1614,6 +1701,148 @@ test('runProcess cleanup deadline reports only observed exit code/signal without
   assert.equal(noExitRes.timeoutReason, 'wall');
   assert.equal(noExitRes.exitCode, null);
   assert.equal(noExitRes.signal, null);
+  assert.equal(noExitRes.cleanupIncomplete, true);
+});
+
+test('runProcess waits for a worker with its own stdio before it reports cleanup', {skip: IS_WIN}, async t => {
+  const dir = makeTmpDir(t);
+  const start = (/** @type {string} */ log) => [
+    '-e',
+    'const {spawn} = require("child_process");' +
+    'const worker = \'process.on("SIGTERM", () => {}); setInterval(() => require("fs").appendFileSync(process.argv[1], "x"), 20)\';' +
+    'spawn(process.execPath, ["-e", worker, process.argv[1]], {stdio: "ignore"});' +
+    'setInterval(() => {}, 1000);',
+    log,
+  ];
+  const size = (/** @type {string} */ log) => (fs.existsSync(log) ? fs.statSync(log).size : 0);
+
+  for (const reason of ['wall', 'abort']) {
+    const log = path.join(dir, `${reason}.log`);
+    const controller = new AbortController();
+    if (reason === 'abort') setTimeout(() => controller.abort(), 700);
+    const res = await runProcess(process.execPath, start(log), {
+      signal: controller.signal,
+      timeoutMs: reason === 'wall' ? 700 : 10000,
+      killGraceMs: 300,
+      cleanupDeadlineMs: 5000,
+    });
+    const atReturn = size(log);
+    assert.equal(res.timeoutReason, reason);
+    assert.equal(res.cleanupIncomplete, false);
+    assert.ok(atReturn > 0, 'the worker never started');
+    await new Promise(resolve => setTimeout(resolve, 120));
+    assert.equal(size(log), atReturn, 'the worker outlived a clean result');
+  }
+
+  // The deadline comes before SIGKILL: the result must say that cleanup was not confirmed.
+  const late = await runProcess(process.execPath, start(path.join(dir, 'late.log')), {
+    timeoutMs: 700,
+    killGraceMs: 5000,
+    cleanupDeadlineMs: 100,
+  });
+  assert.equal(late.cleanupIncomplete, true);
+});
+
+test('runProcess reports whether Windows taskkill ended the tree', async () => {
+  for (const [status, incomplete] of /** @type {Array<[number, boolean]>} */ ([[0, false], [1, true]])) {
+    const res = await runProcess(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'], {
+      platform: 'win32',
+      spawnSpec: {file: process.execPath, args: ['-e', 'setTimeout(() => {}, 10000)'], windowsVerbatimArguments: false},
+      timeoutMs: 100,
+      cleanupDeadlineMs: 5000,
+      runTaskkill: args => {
+        process.kill(Number(args[1]), 'SIGKILL');
+        return status;
+      },
+    });
+    assert.equal(res.timeoutReason, 'wall');
+    assert.equal(res.cleanupIncomplete, incomplete);
+  }
+});
+
+test('runProcess settles at the deadline when taskkill never reports', {skip: IS_WIN}, async t => {
+  const script = path.join(makeTmpDir(t), 'caller.mjs');
+  // A separate process, because the test runner itself would keep the event loop alive.
+  fs.writeFileSync(script, `
+    import {EventEmitter} from 'node:events';
+    import {runProcess} from ${JSON.stringify(new URL('../../runtime/process-runner.mjs', import.meta.url).href)};
+    const args = ['-e', 'setTimeout(() => {}, 10000)'];
+    const res = await runProcess(process.execPath, args, {
+      platform: 'win32',
+      spawnSpec: {file: process.execPath, args, windowsVerbatimArguments: false},
+      timeoutMs: 100,
+      cleanupDeadlineMs: 200,
+      spawnTaskkill: (_file, killArgs) => {
+        process.kill(Number(killArgs[1]), 'SIGKILL');
+        return new EventEmitter();
+      },
+    });
+    console.log(res.timeoutReason, res.cleanupIncomplete);
+  `);
+  const res = childProcess.spawnSync(process.execPath, [script], {encoding: 'utf8', timeout: 20000});
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(res.stdout.trim(), 'wall true');
+});
+
+test('probeVersionAsync says when a timed-out probe may still be running', async () => {
+  const result = await probeVersionAsync(process.execPath, {
+    processRunner: async () => ({
+      exitCode: null, signal: null, stdout: '', stderr: '', timedOut: true, timeoutReason: 'wall',
+      durationMs: 1, pid: 1, truncated: false, cleanupIncomplete: true,
+    }),
+  });
+  assert.equal(result.exitCode, 124);
+  assert.match(result.error, /may still be running/);
+});
+
+test('Windows process cleanup does not taskkill a PID after the child has exited', async t => {
+  const child = Object.assign(new EventEmitter(), {
+    pid: 12345,
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    kill: t.mock.fn(),
+  });
+  const taskkill = t.mock.fn();
+  const spawnMock = t.mock.method(childProcess, 'spawn', () => child);
+  /** @type {Array<() => void>} */
+  const callbacks = [];
+  const setTimer = t.mock.method(globalThis, 'setTimeout', (/** @type {() => void} */ callback) => {
+    callbacks.push(callback);
+    return {unref() {}};
+  });
+  const clearTimer = t.mock.method(globalThis, 'clearTimeout', () => {});
+  syncBuiltinESMExports();
+  let pending;
+  try {
+    pending = runProcess(process.execPath, [], {
+      platform: 'win32',
+      timeoutMs: 50,
+      cleanupDeadlineMs: 25,
+      runTaskkill: taskkill,
+    });
+    // Keep the pipes open after the child exits, then deliver the wall and cleanup deadlines.
+    child.emit('exit', 0, null);
+    assert.equal(callbacks.length, 1);
+    callbacks.shift()?.();
+    assert.equal(callbacks.length, 1);
+    callbacks.shift()?.();
+  } finally {
+    setTimer.mock.restore();
+    clearTimer.mock.restore();
+    spawnMock.mock.restore();
+    syncBuiltinESMExports();
+  }
+
+  const result = await pending;
+  assert.equal(result.timedOut, true);
+  assert.equal(result.timeoutReason, 'wall');
+  assert.equal(result.exitCode, 0);
+  assert.equal(taskkill.mock.callCount(), 0);
+  assert.equal(child.kill.mock.callCount(), 0);
+  assert.equal(result.cleanupIncomplete, true);
+  assert.ok(child.stdout.destroyed);
+  assert.ok(child.stderr.destroyed);
 });
 
 test('provider-detect preserves explicit relative executable paths as absolute paths (Thread #29)', {skip: IS_WIN}, t => {

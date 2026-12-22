@@ -59,6 +59,25 @@ function writeFile(filePath, content) {
     fs.writeFileSync(filePath, typeof content === 'string' ? content : JSON.stringify(content, null, 2));
 }
 
+/**
+ * Treat the long padding names in an index as files on disk. Missing files do
+ * not count toward the listing limit, and creating thousands would be slow.
+ * @param {import('node:test').TestContext} t
+ */
+function padWithExistingFiles(t) {
+    const exists = fs.existsSync;
+    t.mock.method(fs, 'existsSync', (/** @type {string} */ file) => /x{200}/.test(String(file)) || exists(file));
+}
+
+function fixtureGit(cwd, args, input) {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')));
+    const result = spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=' + os.devNull, ...args], {
+        cwd, env, encoding: 'utf8', input,
+    });
+    assert.equal(result.status, 0, `git ${args.join(' ')}: ${result.error ?? result.stderr}`);
+    return result;
+}
+
 // ── 1. runtime/lib/map.mjs ──────────────────────────────────────────────────
 
 test('map.mjs extracts symbols with line numbers across JS/TS, Python, Bash, Go, Rust, Markdown', () => {
@@ -123,11 +142,11 @@ test('map.mjs ranks focus and git-diff files first, skips ignored/binary/symlink
     }
 
     // Initialize git repo and modify lib/changed.py so --diff picks it up.
-    spawnSync('git', ['init'], { cwd: repo, encoding: 'utf8' });
-    spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo, encoding: 'utf8' });
-    spawnSync('git', ['config', 'user.name', 'Test'], { cwd: repo, encoding: 'utf8' });
-    spawnSync('git', ['add', '.'], { cwd: repo, encoding: 'utf8' });
-    spawnSync('git', ['commit', '-m', 'init'], { cwd: repo, encoding: 'utf8' });
+    fixtureGit(repo, ['init']);
+    fixtureGit(repo, ['config', 'user.email', 'test@example.com']);
+    fixtureGit(repo, ['config', 'user.name', 'Test']);
+    fixtureGit(repo, ['add', '.']);
+    fixtureGit(repo, ['commit', '-m', 'init']);
     writeFile(path.join(repo, 'lib', 'changed.py'), 'def diff_handler():\n    return 2\ndef newly_added():\n    return 3\n');
 
     const mapped = generateRepoMap({
@@ -154,6 +173,1010 @@ test('map.mjs ranks focus and git-diff files first, skips ignored/binary/symlink
     assert.ok(tight.char_count <= 64 * 4, `expected <= 256 chars, got ${tight.char_count}`);
     assert.equal(tight.truncated, true);
     assert.equal(tight.scan_truncated, false);
+});
+
+test('map.mjs excludes ignored and sensitive files even when focused', t => {
+    const repo = makeTmp(t, 'octo-map-filter-');
+    assert.equal(fixtureGit(repo, ['init', '-q']).status, 0);
+    writeFile(path.join(repo, '.gitignore'), 'local-notes.md\n');
+    writeFile(path.join(repo, 'local-notes.md'), '# Private notebook\n');
+    writeFile(path.join(repo, '.local-profile.sh'), 'hiddenFunction() { :; }\n');
+    writeFile(path.join(repo, 'credentials-backup', 'notes.md'), '# Credential notes\n');
+    writeFile(path.join(repo, 'app.mjs'), 'export function visibleFunction() {}\n');
+
+    const mapped = generateRepoMap({
+        root: repo,
+        focus: ['local-notes.md', '.local-profile.sh', 'credentials-backup/notes.md'],
+        budget: 400,
+    });
+    assert.deepEqual(mapped.entries.map(entry => entry.path), ['app.mjs']);
+    assert.match(mapped.text, /visibleFunction/);
+});
+
+test('map.mjs keeps changed files when a focused directory fills the limit', t => {
+    const repo = makeTmp(t, 'octo-map-focus-diff-');
+    fixtureGit(repo, ['init', '-q']);
+    for (const name of ['a', 'b', 'c']) writeFile(path.join(repo, 'packages', `${name}.mjs`), `export function ${name}() {}\n`);
+    writeFile(path.join(repo, 'z.mjs'), 'export function before() {}\n');
+    fixtureGit(repo, ['add', '.']);
+    fixtureGit(repo, ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'base']);
+    writeFile(path.join(repo, 'z.mjs'), 'export function after() {}\n');
+
+    const map = generateRepoMap({root: repo, focus: 'packages', diff: true, maxFiles: 2});
+    assert.deepEqual(map.entries.map(entry => entry.path).sort(), ['packages/a.mjs', 'z.mjs']);
+});
+
+test('map.mjs honors submodule indexes and ignore rules in ordinary maps', t => {
+    const component = makeTmp(t, 'octo-map-component-');
+    fixtureGit(component, ['init', '-q']);
+    writeFile(path.join(component, 'app.mjs'), 'export function componentApp() {}\n');
+    writeFile(path.join(component, 'credentials.mjs'), 'export function excluded() {}\n');
+    writeFile(path.join(component, '.gitignore'), 'ignored.mjs\n');
+    fixtureGit(component, ['add', '.']);
+    fixtureGit(component, ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'component']);
+
+    const repo = makeTmp(t, 'octo-map-superproject-');
+    fixtureGit(repo, ['init', '-q']);
+    fixtureGit(repo, ['-c', 'protocol.file.allow=always', 'submodule', 'add', '--', component, 'packages/component']);
+    writeFile(path.join(repo, 'a.mjs'), 'export function parentApp() {}\n');
+    writeFile(path.join(repo, 'packages', 'component', 'ignored.mjs'), 'export function ignored() {}\n');
+    writeFile(path.join(repo, 'packages', 'component', 'new.mjs'), 'export function newSource() {}\n');
+    fixtureGit(repo, ['add', 'a.mjs']);
+
+    const mapped = generateRepoMap({root: repo});
+    assert.deepEqual(mapped.entries.map(entry => entry.path).sort(), [
+        'a.mjs', 'packages/component/app.mjs', 'packages/component/new.mjs',
+    ]);
+    for (const focus of ['packages/component/app.mjs', 'packages/component/new.mjs']) {
+        const focused = generateRepoMap({root: repo, focus, maxFiles: 1});
+        assert.equal(focused.entries[0]?.path, focus);
+    }
+    const diff = generateRepoMap({root: repo, diff: true});
+    assert.ok(diff.entries.find(entry => entry.path === 'packages/component/new.mjs')?.reasons.includes('diff'));
+    const scoped = generateRepoMap({root: path.join(repo, 'packages')});
+    assert.deepEqual(scoped.entries.map(entry => entry.path).sort(), ['component/app.mjs', 'component/new.mjs']);
+    const trackedOnly = generateRepoMap({root: repo, trackedOnly: true});
+    assert.deepEqual(trackedOnly.entries.map(entry => entry.path), ['a.mjs']);
+
+    padWithExistingFiles(t);
+    // Put the gitlink beyond the retained index prefix. A literal focus probe
+    // still needs to discover the gitlink before querying its worktree.
+    const oid = fixtureGit(repo, ['rev-parse', ':a.mjs']).stdout.trim();
+    const entries = Array.from({length: 38000}, (_, i) =>
+        `100644 ${oid}\tb-${'x'.repeat(220)}-${i}.mjs\0`).join('');
+    fixtureGit(repo, ['update-index', '-z', '--index-info'], entries);
+    const focus = 'packages/component/new.mjs';
+    const truncated = generateRepoMap({root: repo, focus, maxFiles: 1});
+    assert.equal(truncated.scan_truncated, true);
+    assert.equal(truncated.entries[0]?.path, focus);
+
+    // The same applies to a submodule without Git data, for a file or directory focus.
+    fs.rmSync(path.join(repo, 'packages', 'component', '.git'));
+    for (const name of [focus, 'packages/component']) {
+        const exported = generateRepoMap({root: repo, focus: name, maxFiles: 1});
+        assert.equal(exported.scan_truncated, true);
+        assert.ok(exported.entries[0]?.path.startsWith('packages/component/'));
+    }
+});
+
+test('map.mjs scans non-ignored nested repositories only in ordinary maps', t => {
+    const repo = makeTmp(t, 'octo-map-nested-');
+    fixtureGit(repo, ['init', '-q']);
+    writeFile(path.join(repo, '.gitignore'), 'excluded/\n');
+    writeFile(path.join(repo, 'a.mjs'), 'export function parentApp() {}\n');
+    fixtureGit(repo, ['add', '.']);
+    for (const dirname of ['nested', 'excluded']) {
+        const child = path.join(repo, dirname);
+        fs.mkdirSync(child);
+        fixtureGit(child, ['init', '-q']);
+        writeFile(path.join(child, '.gitignore'), 'ignored.mjs\n');
+        writeFile(path.join(child, 'app.mjs'), 'export function childApp() {}\n');
+        writeFile(path.join(child, 'new.mjs'), 'export function newSource() {}\n');
+        writeFile(path.join(child, 'credentials-fixture.md'), '# Excluded name\n');
+        writeFile(path.join(child, 'ignored.mjs'), 'export function ignored() {}\n');
+        fixtureGit(child, ['add', 'app.mjs']);
+    }
+
+    const map = generateRepoMap({root: repo, diff: true});
+    assert.deepEqual(map.entries.map(entry => entry.path).sort(), ['a.mjs', 'nested/app.mjs', 'nested/new.mjs']);
+    assert.ok(map.entries.find(entry => entry.path === 'nested/new.mjs')?.reasons.includes('diff'));
+    assert.ok(map.diff_files.includes('nested/new.mjs'));
+    assert.ok(!map.diff_files.some(file => file.includes('credentials')));
+    const focused = generateRepoMap({root: repo, focus: 'nested/new.mjs', maxFiles: 1});
+    assert.equal(focused.entries[0]?.path, 'nested/new.mjs');
+    const trackedOnly = generateRepoMap({root: repo, trackedOnly: true});
+    assert.deepEqual(trackedOnly.entries.map(entry => entry.path), ['a.mjs']);
+});
+
+test('map.mjs includes the UTF-8 envelope in the output budget', t => {
+    const repo = makeTmp(t, 'octo-map-utf8-');
+    for (let i = 0; i < 6; i++) {
+        writeFile(path.join(repo, 'notes' + i + '.md'), '# ' + '가나다라마바사'.repeat(8) + '\n');
+    }
+    const mapped = generateRepoMap({root: repo, budget: 64});
+    assert.ok(Buffer.byteLength(mapped.text + '\n', 'utf8') <= 256);
+    assert.equal(mapped.estimated_tokens, Math.ceil(Buffer.byteLength(mapped.text, 'utf8') / 4));
+    assert.equal(mapped.truncated, true);
+    assert.ok(mapped.text.endsWith('\n' + REPO_MAP_END));
+});
+
+test('map.mjs reserves later focus headers before packing symbols', t => {
+    const repo = makeTmp(t, 'octo-map-focus-budget-');
+    const later = 'z-' + 'later'.repeat(8) + '.mjs';
+    writeFile(path.join(repo, 'a.mjs'), 'export function ' + 'a'.repeat(75) + '() {}\n');
+    writeFile(path.join(repo, later), 'export function later() {}\n');
+    for (const file of ['a.mjs', later]) {
+        fs.utimesSync(path.join(repo, file), 1700000000, 1700000000);
+    }
+    const mapped = generateRepoMap({root: repo, focus: ['a.mjs', later], budget: 64});
+    assert.deepEqual(mapped.entries.map(entry => entry.path), ['a.mjs', later]);
+    assert.ok(mapped.entries.every(entry => entry.reasons.includes('focus')));
+    assert.equal(mapped.entries[0].symbols.length, 0);
+    assert.equal(mapped.truncated, true);
+    assert.ok(Buffer.byteLength(mapped.text + '\n') <= 256);
+});
+
+test('map.mjs retains symbols for directory and substring focus under a tight budget', t => {
+    const repo = makeTmp(t, 'octo-map-partial-focus-');
+    fixtureGit(repo, ['init', '-q']);
+    for (let i = 0; i < 12; i += 1) {
+        writeFile(path.join(repo, 'src', `module${i}.mjs`), 'export function initializeModule() {}\n');
+    }
+    fixtureGit(repo, ['add', '.']);
+
+    for (const focus of ['src', 'module']) {
+        const mapped = generateRepoMap({root: repo, trackedOnly: true, focus, budget: 64});
+        assert.ok(mapped.entries[0].reasons.includes('focus-match'));
+        assert.ok(mapped.symbols_included > 0, `No symbols emitted for focus ${focus}`);
+        assert.equal(mapped.truncated, true);
+        assert.ok(Buffer.byteLength(mapped.text + '\n') <= 256);
+    }
+});
+
+test('map.mjs keeps distinct filenames and associates focus and diff with the original paths', t => {
+    const repo = makeTmp(t, 'octo-map-identity-');
+    assert.equal(fixtureGit(repo, ['init', '-q']).status, 0);
+    // The two names have the same NFKC form but differ under case folding.
+    writeFile(path.join(repo, 'file1.mjs'), 'export function first() {}\n');
+    writeFile(path.join(repo, 'file\u2460.mjs'), 'export function second() {}\n');
+    assert.equal(fixtureGit(repo, ['add', '.']).status, 0);
+
+    const mapped = generateRepoMap({root: repo, focus: ['file\u2460.mjs'], diff: true});
+    assert.equal(mapped.files_scanned, 2);
+    assert.deepEqual(mapped.entries.map(entry => entry.path), ['file\u2460.mjs', 'file1.mjs']);
+    assert.ok(mapped.entries[0].reasons.includes('focus'));
+    assert.ok(mapped.entries[0].reasons.includes('diff'));
+    assert.ok(!mapped.entries[1].reasons.includes('focus'));
+
+    // JSON keeps the exact names. Only the prompt text cleans them.
+    writeFile(path.join(repo, 'a b.mjs'), 'export function single() {}\n');
+    writeFile(path.join(repo, 'a  b.mjs'), 'export function double() {}\n');
+    const spaced = generateRepoMap({root: repo, diff: true});
+    assert.deepEqual(spaced.entries.map(entry => entry.path).sort(), spaced.diff_files);
+    assert.equal(spaced.entries.find(entry => entry.path === 'a  b.mjs')?.symbols[0]?.name, 'double');
+    assert.ok(!spaced.text.includes('a  b.mjs'));
+});
+
+test('map.mjs omits Git path entries that cannot round-trip as UTF-8', {skip: process.platform !== 'linux'}, t => {
+    const repo = makeTmp(t, 'octo-map-path-encoding-');
+    fixtureGit(repo, ['init', '-q']);
+    const rawPath = Buffer.concat([Buffer.from(repo + '/raw-'), Buffer.from([255]), Buffer.from('.mjs')]);
+    fs.writeFileSync(rawPath, 'export function rawName() {}\n');
+    writeFile(path.join(repo, 'valid-\ufffd.mjs'), 'export function validName() {}\n');
+    fixtureGit(repo, ['add', '.']);
+    const mapped = generateRepoMap({root: repo, trackedOnly: true, diff: true});
+    assert.deepEqual(mapped.diff_files, ['valid-\ufffd.mjs']);
+    assert.deepEqual(mapped.entries.map(entry => entry.path), ['valid-\ufffd.mjs']);
+});
+
+test('map.mjs reports a broken Git inventory and requires Git for a tracked-only map', t => {
+    const repo = makeTmp(t, 'octo-map-index-');
+    writeFile(path.join(repo, 'app.mjs'), 'export function outline() {}\n');
+    assert.throws(() => generateRepoMap({root: repo, trackedOnly: true}), /Git worktree is required/);
+    assert.equal(fixtureGit(repo, ['init', '-q']).status, 0);
+    assert.equal(fixtureGit(repo, ['add', 'app.mjs']).status, 0);
+    writeFile(path.join(repo, 'note.md'), '# Untracked note\n');
+    const tracked = generateRepoMap({root: repo, trackedOnly: true, diff: true, focus: ['note.md']});
+    assert.deepEqual(tracked.entries.map(entry => entry.path), ['app.mjs']);
+    assert.deepEqual(tracked.diff_files, ['app.mjs']);
+
+    writeFile(path.join(repo, '.git', 'index'), 'invalid index\n');
+    let out = '';
+    let err = '';
+    assert.equal(runMapCli(['--root', repo, '--json'], {}, {
+        stdout: value => { out += value; },
+        stderr: value => { err += value; },
+    }), 1);
+    assert.equal(out, '');
+    assert.match(err, /Unable to enumerate repository files with Git/);
+});
+
+test('map.mjs bounds a large Git inventory and reserves focus outside the retained prefix', t => {
+    padWithExistingFiles(t);
+    const repo = makeTmp(t, 'octo-map-large-index-');
+    fixtureGit(repo, ['init', '-q']);
+    writeFile(path.join(repo, 'a.mjs'), 'export function first() {}\n');
+    writeFile(path.join(repo, 'z[focus].mjs'), 'export function focused() {}\n');
+    fixtureGit(repo, ['add', '.']);
+    const oid = fixtureGit(repo, ['rev-parse', ':a.mjs']).stdout.trim();
+    const entries = Array.from({length: 38000}, (_, i) =>
+        `100644 ${oid}\tm-${'x'.repeat(220)}-${i}.mjs\0`).join('');
+    fixtureGit(repo, ['update-index', '-z', '--index-info'], entries);
+
+    for (const trackedOnly of [false, true]) {
+        const prefix = generateRepoMap({root: repo, trackedOnly, maxFiles: 2, maxMs: 30000});
+        assert.deepEqual(prefix.entries.map(entry => entry.path), ['a.mjs']);
+        assert.equal(prefix.scan_truncated, true);
+
+        const focused = generateRepoMap({
+            root: repo, trackedOnly, maxFiles: 1, focus: ['z[focus].mjs', '../outside.mjs'],
+        });
+        assert.deepEqual(focused.entries.map(entry => entry.path), ['z[focus].mjs']);
+        assert.ok(focused.entries[0].reasons.includes('focus'));
+        assert.equal(focused.scan_truncated, true);
+        assert.match(focused.text, /scan truncated/);
+    }
+
+    // Changed files past the retained prefix are confirmed too.
+    const absent = entries.split('\0').map(entry => entry.split('\t')[1]).filter(Boolean).join('\0') + '\0';
+    fixtureGit(repo, ['update-index', '--skip-worktree', '-z', '--stdin'], absent);
+    fixtureGit(repo, ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 'fixture']);
+    writeFile(path.join(repo, 'z[focus].mjs'), 'export function changed() {}\n');
+    writeFile(path.join(repo, 'zz-new.mjs'), 'export function added() {}\n');
+    for (const [trackedOnly, expected] of [[false, ['z[focus].mjs', 'zz-new.mjs']], [true, ['z[focus].mjs']]]) {
+        const changed = generateRepoMap({root: repo, diff: true, trackedOnly});
+        const marked = changed.entries.filter(entry => entry.reasons.includes('diff')).map(entry => entry.path);
+        for (const file of expected) assert.ok(marked.includes(file), `${file} missing from ${marked}`);
+        assert.equal(marked.includes('zz-new.mjs'), !trackedOnly);
+    }
+    fs.rmSync(path.join(repo, 'zz-new.mjs'));
+
+    // Git lists an untracked nested repository only for a pathspec ending in a slash.
+    const child = path.join(repo, 'z-nested');
+    fs.mkdirSync(child);
+    fixtureGit(child, ['init', '-q']);
+    writeFile(path.join(child, 'app.mjs'), 'export function childApp() {}\n');
+    const nested = generateRepoMap({root: repo, maxFiles: 1, focus: 'z-nested/app.mjs'});
+    assert.equal(nested.scan_truncated, true);
+    assert.deepEqual(nested.entries.map(entry => entry.path), ['z-nested/app.mjs']);
+    const directory = generateRepoMap({root: repo, focus: 'z-nested'});
+    assert.equal(directory.entries[0]?.path, 'z-nested/app.mjs');
+
+    // Files that fill the scan must not displace a focused directory.
+    for (let i = 0; i < 5; i++) writeFile(path.join(repo, 'b-fill', `f${i}.mjs`), 'export function fill() {}\n');
+    const filled = generateRepoMap({root: repo, maxFiles: 3, focus: 'z-nested'});
+    assert.equal(filled.entries[0]?.path, 'z-nested/app.mjs');
+
+    // An oversized directory must not hide an exact file inside it.
+    writeFile(path.join(child, 'z.mjs'), 'export function last() {}\n');
+    fixtureGit(child, ['add', '.']);
+    fixtureGit(child, ['update-index', '-z', '--index-info'], entries);
+    const combined = generateRepoMap({root: repo, focus: ['z-nested', 'z-nested/z.mjs']});
+    assert.equal(combined.entries[0]?.path, 'z-nested/z.mjs');
+
+    const deep = path.join(repo, 'z-parent', 'nested');
+    fs.mkdirSync(deep, {recursive: true});
+    fixtureGit(deep, ['init', '-q']);
+    writeFile(path.join(deep, 'deep.mjs'), 'export function deepApp() {}\n');
+    const parent = generateRepoMap({root: repo, focus: 'z-parent'});
+    assert.equal(parent.entries[0]?.path, 'z-parent/nested/deep.mjs');
+});
+
+test('map.mjs lists nested repository changes only for files in the map', t => {
+    const repo = makeTmp(t, 'octo-map-nested-diff-');
+    fixtureGit(repo, ['init', '-q']);
+    writeFile(path.join(repo, 'a.mjs'), 'export function a() {}\n');
+    fs.mkdirSync(path.join(repo, 'nested'));
+    fixtureGit(path.join(repo, 'nested'), ['init', '-q']);
+    for (let i = 0; i < 100; i++) writeFile(path.join(repo, 'nested', `file-${i}.mjs`), 'export function f() {}\n');
+    const map = generateRepoMap({root: repo, diff: true, budget: 64});
+    const included = map.entries.map(entry => entry.path);
+    assert.ok(map.truncated);
+    assert.ok(map.diff_files.includes('a.mjs'));
+    assert.ok(map.diff_files.filter(file => file.startsWith('nested/file-')).every(file => included.includes(file)));
+});
+
+test('map.mjs applies parent ignore rules inside untracked nested repositories', t => {
+    const repo = makeTmp(t, 'octo-map-nested-ignore-');
+    fixtureGit(repo, ['init', '-q']);
+    writeFile(path.join(repo, '.gitignore'), '/nested/local-notes.md\n/nested/deep/hidden.mjs\n');
+    for (const directory of ['nested', 'nested/deep']) {
+        fs.mkdirSync(path.join(repo, directory));
+        fixtureGit(path.join(repo, directory), ['init', '-q']);
+    }
+    writeFile(path.join(repo, 'nested', 'local-notes.md'), '# Local only\n');
+    writeFile(path.join(repo, 'nested', 'app.mjs'), 'export function app() {}\n');
+    writeFile(path.join(repo, 'nested', 'deep', 'hidden.mjs'), 'export function hidden() {}\n');
+    writeFile(path.join(repo, 'nested', 'deep', 'shown.mjs'), 'export function shown() {}\n');
+    const map = generateRepoMap({root: repo, diff: true});
+    assert.deepEqual(map.entries.map(entry => entry.path).sort(), ['nested/app.mjs', 'nested/deep/shown.mjs']);
+    assert.ok(!map.diff_files.some(file => /local-notes|hidden/.test(file)));
+});
+
+test('map.mjs applies submodule ignore rules inside its untracked nested repositories', t => {
+    const repo = makeTmp(t, 'octo-map-submodule-ignore-');
+    const component = path.join(repo, 'component');
+    const scratch = path.join(component, 'scratch');
+    fs.mkdirSync(scratch, {recursive: true});
+    for (const directory of [repo, component, scratch]) fixtureGit(directory, ['init', '-q']);
+    fixtureGit(repo, ['update-index', '--add', '--cacheinfo', `160000,${'1'.repeat(40)},component`]);
+    writeFile(path.join(component, '.gitignore'), '/scratch/local.md\n');
+    writeFile(path.join(scratch, 'local.md'), '# Local only\n');
+    writeFile(path.join(scratch, 'shown.md'), '# Shown\n');
+    const map = generateRepoMap({root: repo, diff: true});
+    assert.deepEqual(map.entries.map(entry => entry.path), ['component/scratch/shown.md']);
+    assert.ok(!map.diff_files.includes('component/scratch/local.md'));
+});
+
+test('map.mjs limits all Git work to one deadline and omits unchecked nested files', {skip: process.platform === 'win32'}, t => {
+    const repo = makeTmp(t, 'octo-map-deadline-');
+    fixtureGit(repo, ['init', '-q']);
+    writeFile(path.join(repo, 'a.mjs'), 'export function a() {}\n');
+    fs.mkdirSync(path.join(repo, 'nested'));
+    fixtureGit(path.join(repo, 'nested'), ['init', '-q']);
+    writeFile(path.join(repo, 'nested', 'app.mjs'), 'export function app() {}\n');
+    const bin = makeTmp(t, 'octo-map-slow-git-');
+    const previous = process.env.PATH;
+    const git = previous.split(path.delimiter).map(dir => path.join(dir, 'git')).find(file => fs.existsSync(file));
+    fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh
+case " $* " in *" check-ignore "*) exec sleep 20;; esac
+exec '${git}' "$@"
+`, {mode: 0o755});
+    process.env.PATH = `${bin}${path.delimiter}${previous}`;
+    t.after(() => { process.env.PATH = previous; });
+    const started = Date.now();
+    const map = generateRepoMap({root: repo});
+    assert.ok(Date.now() - started < 10000);
+    assert.deepEqual(map.entries.map(entry => entry.path), ['a.mjs']);
+    assert.equal(map.scan_truncated, true);
+});
+
+test('map.mjs lists files before slow change discovery and stops at the deadline', {skip: process.platform === 'win32'}, t => {
+    const repo = makeTmp(t, 'octo-map-slow-diff-');
+    fixtureGit(repo, ['init', '-q']);
+    writeFile(path.join(repo, 'a.mjs'), 'export function a() {}\n');
+    fixtureGit(repo, ['add', '.']);
+    fs.mkdirSync(path.join(repo, 'nested'));
+    fixtureGit(path.join(repo, 'nested'), ['init', '-q']);
+    writeFile(path.join(repo, 'nested', 'app.mjs'), 'export function app() {}\n');
+    const bin = makeTmp(t, 'octo-map-slow-diff-git-');
+    const previous = process.env.PATH;
+    const git = previous.split(path.delimiter).map(dir => path.join(dir, 'git')).find(file => fs.existsSync(file));
+    fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh
+case " $* " in *" diff "*) exec sleep 20;; esac
+exec '${git}' "$@"
+`, {mode: 0o755});
+    process.env.PATH = `${bin}${path.delimiter}${previous}`;
+    t.after(() => { process.env.PATH = previous; });
+    const started = Date.now();
+    const map = generateRepoMap({root: repo, diff: true});
+    assert.ok(Date.now() - started < 10000);
+    assert.deepEqual(map.entries.map(entry => entry.path).sort(), ['a.mjs', 'nested/app.mjs']);
+    assert.equal(map.scan_truncated, true);
+});
+
+test('map.mjs keeps checked nested files when a changed-file retry runs out of time', {skip: process.platform === 'win32'}, t => {
+    const repo = makeTmp(t, 'octo-map-retry-');
+    fixtureGit(repo, ['init', '-q']);
+    // A stale submodule marks the listing truncated, which triggers the retry.
+    writeFile(path.join(repo, 'stale', '.git'), 'gitdir: missing\n');
+    fixtureGit(repo, ['update-index', '--add', '--cacheinfo', `160000,${'1'.repeat(40)},stale`]);
+    fs.mkdirSync(path.join(repo, 'nested'));
+    fixtureGit(path.join(repo, 'nested'), ['init', '-q']);
+    writeFile(path.join(repo, 'nested', 'app.mjs'), 'export function app() {}\n');
+    const bin = makeTmp(t, 'octo-map-retry-git-');
+    const previous = process.env.PATH;
+    const git = previous.split(path.delimiter).map(dir => path.join(dir, 'git')).find(file => fs.existsSync(file));
+    // Only the second ignore check is slow.
+    fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh
+case " $* " in *" check-ignore "*) [ ! -e '${bin}/checked' ] || exec sleep 20; : > '${bin}/checked';; esac
+exec '${git}' "$@"
+`, {mode: 0o755});
+    process.env.PATH = `${bin}${path.delimiter}${previous}`;
+    t.after(() => { process.env.PATH = previous; });
+    const map = generateRepoMap({root: repo, diff: true});
+    assert.equal(map.scan_truncated, true);
+    assert.deepEqual(map.entries.map(entry => entry.path), ['nested/app.mjs']);
+});
+
+test('map.mjs does not spend the Git output limit on skipped directories', t => {
+    padWithExistingFiles(t);
+    const repo = makeTmp(t, 'octo-map-large-vendor-');
+    fixtureGit(repo, ['init', '-q']);
+    writeFile(path.join(repo, 'z-app.mjs'), 'export function app() {}\n');
+    writeFile(path.join(repo, 'build'), 'a file, not a directory\n');
+    fixtureGit(repo, ['add', '.']);
+    const oid = fixtureGit(repo, ['rev-parse', ':z-app.mjs']).stdout.trim();
+    fixtureGit(repo, ['update-index', '-z', '--index-info'], ['vendor', 'packages/a/node_modules'].flatMap(directory =>
+        Array.from({length: 19000}, (_, i) => `100644 ${oid}\t${directory}/${'x'.repeat(220)}-${i}.mjs\0`)).join(''));
+    for (const trackedOnly of [false, true]) {
+        const map = generateRepoMap({root: repo, trackedOnly, diff: true});
+        assert.deepEqual(map.entries.map(entry => entry.path), ['z-app.mjs']);
+        assert.equal(map.scan_truncated, false);
+    }
+
+    // A focused directory past the cap must not spend its own limit on them either.
+    writeFile(path.join(repo, 'z-feature', 'z-focus.mjs'), 'export function focus() {}\n');
+    fixtureGit(repo, ['add', '.']);
+    fixtureGit(repo, ['update-index', '-z', '--index-info'], ['b', 'z-feature/vendor'].flatMap(directory =>
+        Array.from({length: 38000}, (_, i) => `100644 ${oid}\t${directory}/${'x'.repeat(220)}-${i}.mjs\0`)).join(''));
+    for (const trackedOnly of [false, true]) {
+        const focused = generateRepoMap({root: repo, trackedOnly, focus: 'z-feature'});
+        assert.equal(focused.entries[0]?.path, 'z-feature/z-focus.mjs');
+    }
+});
+
+test('map.mjs lists the checked-out files of a large sparse checkout', t => {
+    const repo = makeTmp(t, 'octo-map-sparse-');
+    fixtureGit(repo, ['init', '-q']);
+    writeFile(path.join(repo, 'z-selected', 'app.mjs'), 'export function app() {}\n');
+    writeFile(path.join(repo, 'z-selected', 'kept.mjs'), 'export function kept() {}\n');
+    fixtureGit(repo, ['add', '.']);
+    const oid = fixtureGit(repo, ['rev-parse', ':z-selected/app.mjs']).stdout.trim();
+    // Enough names to pass both the 50,000-file limit and the 8 MiB listing limit.
+    const absent = Array.from({length: 51000}, (_, i) => `a-large/${'x'.repeat(170)}-${i}.mjs\0`);
+    fixtureGit(repo, ['update-index', '-z', '--index-info'], absent.map(name => `100644 ${oid}\t${name}`).join(''));
+    // A skipped file that is still on disk stays in the map.
+    fixtureGit(repo, ['update-index', '--skip-worktree', '-z', '--stdin'], absent.join('') + 'z-selected/kept.mjs\0');
+    fixtureGit(repo, ['config', 'core.sparseCheckout', 'true']);
+    for (const trackedOnly of [false, true]) {
+        const map = generateRepoMap({root: repo, trackedOnly});
+        assert.deepEqual(map.entries.map(entry => entry.path).sort(), ['z-selected/app.mjs', 'z-selected/kept.mjs']);
+        assert.equal(map.scan_truncated, false);
+    }
+});
+
+test('map.mjs lists remaining files after a large unstaged deletion', t => {
+    const repo = makeTmp(t, 'octo-map-deletion-');
+    fixtureGit(repo, ['init', '-q']);
+    writeFile(path.join(repo, 'z-selected', 'app.mjs'), 'export function app() {}\n');
+    fixtureGit(repo, ['add', '.']);
+    const oid = fixtureGit(repo, ['rev-parse', ':z-selected/app.mjs']).stdout.trim();
+    fixtureGit(repo, ['update-index', '-z', '--index-info'], Array.from({length: 51000}, (_, i) =>
+        `100644 ${oid}\ta-large/${'x'.repeat(170)}-${i}.mjs\0`).join(''));
+    for (const trackedOnly of [false, true]) {
+        const map = generateRepoMap({root: repo, trackedOnly});
+        assert.deepEqual(map.entries.map(entry => entry.path), ['z-selected/app.mjs']);
+        assert.equal(map.scan_truncated, false);
+    }
+
+    // The same applies when another file keeps the directory in place.
+    writeFile(path.join(repo, 'a-large', 'stable.mjs'), 'export function stable() {}\n');
+    fixtureGit(repo, ['add', 'a-large/stable.mjs']);
+    for (const trackedOnly of [false, true]) {
+        const map = generateRepoMap({root: repo, trackedOnly, diff: true});
+        assert.deepEqual(map.entries.map(entry => entry.path).sort(), ['a-large/stable.mjs', 'z-selected/app.mjs']);
+        assert.equal(map.scan_truncated, false);
+        assert.ok(map.diff_files.length > 51000);
+    }
+});
+
+test('map.mjs scans tracked files before untracked generated files', t => {
+    const repo = makeTmp(t, 'octo-map-generated-');
+    fixtureGit(repo, ['init', '-q']);
+    const component = path.join(repo, 'component');
+    fs.mkdirSync(component);
+    fixtureGit(component, ['init', '-q']);
+    writeFile(path.join(component, 'part.mjs'), 'export function part() {}\n');
+    fixtureGit(component, ['add', '.']);
+    writeFile(path.join(repo, 'app.mjs'), 'export function app() {}\n');
+    fixtureGit(repo, ['add', 'app.mjs']);
+    fixtureGit(repo, ['update-index', '--add', '--cacheinfo', `160000,${'1'.repeat(40)},component`]);
+    for (let i = 0; i < 20; i += 1) writeFile(path.join(repo, 'a-generated', `${i}.mjs`), 'export function made() {}\n');
+    const map = generateRepoMap({root: repo, maxFiles: 2});
+    assert.deepEqual(map.entries.map(entry => entry.path).sort(), ['app.mjs', 'component/part.mjs']);
+
+    // A listing past the limit must not stop the scan before the submodule.
+    for (let i = 0; i < 37000; i += 1) fs.writeFileSync(path.join(repo, 'a-generated', `${'x'.repeat(230)}-${i}.tmp`), '');
+    const large = generateRepoMap({root: repo, maxFiles: 2});
+    assert.deepEqual(large.entries.map(entry => entry.path).sort(), ['app.mjs', 'component/part.mjs']);
+});
+
+test('map.mjs --diff reports staged deletions and changes since a base commit', t => {
+    const repo = makeTmp(t, 'octo-map-diff-base-');
+    const commit = ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 'fixture'];
+    fixtureGit(repo, ['init', '-q']);
+    for (const name of ['committed.mjs', 'deleted.mjs', 'kept.mjs', 'untracked.mjs']) writeFile(path.join(repo, name), 'export function f() {}\n');
+    fixtureGit(repo, ['add', '.']);
+    fixtureGit(repo, commit);
+    const base = fixtureGit(repo, ['rev-parse', 'HEAD']).stdout.trim();
+    writeFile(path.join(repo, 'committed.mjs'), 'export function changed() {}\n');
+    fixtureGit(repo, [...commit, '-a']);
+    fs.rmSync(path.join(repo, 'deleted.mjs'));
+    fixtureGit(repo, ['add', '-u']);
+    fixtureGit(repo, ['rm', '-q', '--cached', 'untracked.mjs']);
+    assert.deepEqual(generateRepoMap({root: repo, trackedOnly: true, diff: true}).diff_files, ['deleted.mjs']);
+    let output = '';
+    const args = ['--root', repo, '--tracked-only', '--json', '--diff-base'];
+    assert.equal(runMapCli([...args, base], {}, {stdout: text => { output += text; }}), 0);
+    const map = JSON.parse(output);
+    assert.deepEqual(map.diff_files, ['committed.mjs', 'deleted.mjs']);
+    assert.match(map.text, /committed\.mjs \[diff\][^]*\ndeleted\.mjs \[deleted\]\nkept\.mjs/);
+    assert.throws(() => generateRepoMap({root: repo, diffBase: '1'.repeat(40), diff: true}), /Unable to compare/);
+    assert.equal(runMapCli([...args, 'HEAD'], {}, {stderr: () => {}}), 2);
+});
+
+test('map.mjs requires Git to apply ignore rules', {skip: process.platform === 'win32'}, t => {
+    const root = makeTmp(t, 'octo-map-no-git-');
+    writeFile(path.join(root, '.gitignore'), 'generated.mjs\n');
+    writeFile(path.join(root, 'generated.mjs'), 'export function f() {}\n');
+    const previous = process.env.PATH;
+    t.after(() => { process.env.PATH = previous; });
+    process.env.PATH = path.join(root, 'empty');
+    let error = '';
+    assert.notEqual(runMapCli(['--root', root], {}, {stderr: text => { error += text; }}), 0);
+    assert.match(error, /Git is required/);
+});
+
+test('map.mjs --diff omits files that Git now ignores', t => {
+    const repo = makeTmp(t, 'octo-map-untracked-ignored-');
+    fixtureGit(repo, ['init', '-q']);
+    for (const name of ['generated.mjs', 'removed.mjs']) writeFile(path.join(repo, name), 'export function f() {}\n');
+    fixtureGit(repo, ['add', '.']);
+    fixtureGit(repo, ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 'fixture']);
+    fixtureGit(repo, ['rm', '-q', '--cached', 'generated.mjs', 'removed.mjs']);
+    fs.rmSync(path.join(repo, 'removed.mjs'));
+    writeFile(path.join(repo, '.gitignore'), 'generated.mjs\nremoved.mjs\n');
+    assert.deepEqual(generateRepoMap({root: repo, diff: true}).diff_files.filter(file => file.endsWith('.mjs')), ['removed.mjs']);
+});
+
+test('map.mjs labels only files that Git reports as deleted', t => {
+    const repo = makeTmp(t, 'octo-map-sparse-diff-');
+    const commit = ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qam', 'fixture'];
+    fixtureGit(repo, ['init', '-q']);
+    for (const name of ['src/app.mjs', 'docs/api.mjs']) writeFile(path.join(repo, name), 'export function v1() {}\n');
+    fixtureGit(repo, ['add', '.']);
+    fixtureGit(repo, commit);
+    const base = fixtureGit(repo, ['rev-parse', 'HEAD']).stdout.trim();
+    writeFile(path.join(repo, 'docs', 'api.mjs'), 'export function v2() {}\n');
+    fixtureGit(repo, commit);
+    fixtureGit(repo, ['sparse-checkout', 'set', 'src']);
+    const map = generateRepoMap({root: repo, diff: true, diffBase: base});
+    assert.ok(!fs.existsSync(path.join(repo, 'docs', 'api.mjs')));
+    assert.deepEqual(map.diff_files, ['docs/api.mjs']);
+    assert.doesNotMatch(map.text, /deleted/);
+});
+
+test('map.mjs keeps the map within budget after a very large deletion', t => {
+    const repo = makeTmp(t, 'octo-map-mass-deletion-');
+    fixtureGit(repo, ['init', '-q']);
+    writeFile(path.join(repo, 'app.mjs'), 'export function app() {}\n');
+    fixtureGit(repo, ['add', '.']);
+    const oid = fixtureGit(repo, ['rev-parse', ':app.mjs']).stdout.trim();
+    fixtureGit(repo, ['update-index', '-z', '--index-info'], Array.from({length: 150000}, (_, i) => `100644 ${oid}\tsrc/f${i}.mjs\0`).join(''));
+    fixtureGit(repo, ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 'fixture']);
+    fixtureGit(repo, ['read-tree', '--empty']);
+    const map = generateRepoMap({root: repo, trackedOnly: true, diff: true, budget: 1200, maxMs: 30000});
+    assert.match(map.text, /src\/f0\.mjs \[deleted\]/);
+    assert.ok(Buffer.byteLength(map.text) <= 1200 * 4);
+    assert.equal(map.truncated, true);
+});
+
+test('map.mjs applies ignore rules to a project without a repository', t => {
+    const root = makeTmp(t, 'octo-map-archive-');
+    writeFile(path.join(root, '.gitignore'), 'generated.mjs\n');
+    for (const name of ['app.mjs', 'generated.mjs', 'src/generated.mjs']) writeFile(path.join(root, name), 'export function f() {}\n');
+    const map = generateRepoMap({root, diff: true, focus: 'generated.mjs'});
+    assert.deepEqual(map.entries.map(entry => entry.path), ['app.mjs']);
+    assert.deepEqual(map.diff_files, []);
+    assert.equal(map.scan_truncated, false);
+});
+
+test('map.mjs maps loose files beside a bare repository', t => {
+    const repo = makeTmp(t, 'octo-map-bare-');
+    fixtureGit(repo, ['init', '-q', '--bare', '.bare']);
+    writeFile(path.join(repo, '.git'), 'gitdir: ./.bare\n');
+    writeFile(path.join(repo, 'app.mjs'), 'export function app() {}\n');
+    assert.deepEqual(generateRepoMap({root: repo}).entries.map(entry => entry.path), ['app.mjs']);
+});
+
+test('map.mjs keeps changed files when a staged diff exceeds the listing cap', t => {
+    const repo = makeTmp(t, 'octo-map-large-diff-');
+    fixtureGit(repo, ['init', '-q']);
+    writeFile(path.join(repo, 'z-feature.mjs'), 'export function feature() {}\n');
+    fixtureGit(repo, ['add', '.']);
+    const oid = fixtureGit(repo, ['rev-parse', ':z-feature.mjs']).stdout.trim();
+    fixtureGit(repo, ['update-index', '-z', '--index-info'], Array.from({length: 38000}, (_, i) =>
+        `100644 ${oid}\tm-${'x'.repeat(220)}-${i}.mjs\0`).join(''));
+    const map = generateRepoMap({root: repo, diff: true, maxMs: 30000});
+    assert.equal(map.entries[0]?.path, 'z-feature.mjs');
+    assert.ok(map.entries[0].reasons.includes('diff'));
+});
+
+test('map.mjs applies ignore rules from Git settings in the environment but not Git routing', t => {
+    const repo = makeTmp(t, 'octo-map-env-config-');
+    const other = makeTmp(t, 'octo-map-env-other-');
+    const settings = makeTmp(t, 'octo-map-env-settings-');
+    for (const directory of [repo, other]) fixtureGit(directory, ['init', '-q']);
+    for (const name of ['app.mjs', 'generated.mjs']) writeFile(path.join(repo, name), 'export function f() {}\n');
+    const excludes = path.join(settings, 'excludes').replaceAll('\\', '/');
+    writeFile(path.join(settings, 'excludes'), 'generated.mjs\n');
+    writeFile(path.join(settings, 'gitconfig'), `[core]\n\texcludesFile = "${excludes}"\n`);
+    const variants = [
+        {GIT_CONFIG_GLOBAL: path.join(settings, 'gitconfig')},
+        {GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.excludesFile', GIT_CONFIG_VALUE_0: excludes},
+    ];
+    for (const variant of variants) {
+        const changed = {...variant, GIT_DIR: path.join(other, '.git'), GIT_WORK_TREE: other};
+        const previous = Object.keys(changed).map(key => [key, process.env[key]]);
+        try {
+            Object.assign(process.env, changed);
+            const map = generateRepoMap({root: repo, diff: true});
+            assert.deepEqual(map.entries.map(entry => entry.path), ['app.mjs']);
+            assert.deepEqual(map.diff_files, ['app.mjs']);
+        } finally {
+            for (const [key, value] of previous) {
+                if (value === undefined) delete process.env[key];
+                else process.env[key] = value;
+            }
+        }
+    }
+});
+
+test('map.mjs applies every enclosing ignore rule inside nested repositories', t => {
+    const top = makeTmp(t, 'octo-map-enclosing-');
+    const example = path.join(top, 'example');
+    const demo = path.join(example, 'modules', 'demo');
+    const inner = path.join(example, 'inner');
+    for (const repo of [demo, inner, example, top]) {
+        fs.mkdirSync(repo, {recursive: true});
+        fixtureGit(repo, ['init', '-q']);
+    }
+    writeFile(path.join(top, '.gitignore'), '**/generated.mjs\n');
+    fs.appendFileSync(path.join(example, '.git', 'info', 'exclude'), '**/build.mjs\n');
+    for (const repo of [demo, inner]) {
+        for (const name of ['app.mjs', 'generated.mjs', 'build.mjs']) writeFile(path.join(repo, name), 'export function f() {}\n');
+    }
+    fixtureGit(demo, ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'fixture']);
+    fixtureGit(example, ['update-index', '--add', '--cacheinfo', `160000,${'1'.repeat(40)},modules/demo`]);
+    // The repository that records a submodule does not apply its local excludes there.
+    const expected = ['example/inner/app.mjs', 'example/modules/demo/app.mjs', 'example/modules/demo/build.mjs'];
+    const map = generateRepoMap({root: top, diff: true});
+    assert.deepEqual(map.entries.map(entry => entry.path).sort(), expected);
+    assert.deepEqual(map.diff_files.filter(file => file.endsWith('.mjs')), expected);
+    assert.equal(map.scan_truncated, false);
+});
+
+test('map.mjs checks ignore rules despite a directory replaced by a symlink', {skip: process.platform === 'win32'}, t => {
+    const repo = makeTmp(t, 'octo-map-ignore-symlink-');
+    const nested = path.join(repo, 'nested');
+    writeFile(path.join(nested, 'assets', 'source.mjs'), 'export function f() {}\n');
+    for (const directory of [nested, repo]) fixtureGit(directory, ['init', '-q']);
+    fixtureGit(nested, ['add', '.']);
+    fs.renameSync(path.join(nested, 'assets'), path.join(nested, 'old-assets'));
+    fs.symlinkSync('old-assets', path.join(nested, 'assets'));
+    writeFile(path.join(repo, '.gitignore'), 'nested/generated.mjs\n');
+    writeFile(path.join(nested, 'generated.mjs'), 'export function f() {}\n');
+    const map = generateRepoMap({root: repo, diff: true});
+    assert.deepEqual(map.entries.map(entry => entry.path), ['nested/old-assets/source.mjs']);
+    assert.ok(!map.diff_files.includes('nested/generated.mjs'));
+    assert.equal(map.scan_truncated, false);
+});
+
+test('map.mjs omits nested files when Git cannot check ignore rules', {skip: process.platform === 'win32'}, t => {
+    const repo = makeTmp(t, 'octo-map-ignore-failure-');
+    fixtureGit(repo, ['init', '-q']);
+    fs.mkdirSync(path.join(repo, 'nested'));
+    fixtureGit(path.join(repo, 'nested'), ['init', '-q']);
+    writeFile(path.join(repo, 'nested', 'app.mjs'), 'export function app() {}\n');
+    const bin = makeTmp(t, 'octo-map-git-double-');
+    const previous = process.env.PATH;
+    const git = previous.split(path.delimiter).map(dir => path.join(dir, 'git')).find(file => fs.existsSync(file));
+    fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh
+case " $* " in *" check-ignore "*) printf 'nested/app.mjs\\0'; exit 2;; esac
+exec '${git}' "$@"
+`, {mode: 0o755});
+    process.env.PATH = `${bin}${path.delimiter}${previous}`;
+    t.after(() => { process.env.PATH = previous; });
+    const map = generateRepoMap({root: repo});
+    assert.deepEqual(map.entries, []);
+    assert.equal(map.scan_truncated, true);
+});
+
+test('map.mjs matches nested changes by exact name', {skip: process.platform === 'win32'}, t => {
+    const repo = makeTmp(t, 'octo-map-nested-names-');
+    fixtureGit(repo, ['init', '-q']);
+    fs.mkdirSync(path.join(repo, 'nested'));
+    fixtureGit(path.join(repo, 'nested'), ['init', '-q']);
+    writeFile(path.join(repo, 'nested', 'a b.mjs'), 'export function one() {}\n');
+    writeFile(path.join(repo, 'nested', 'a  b.mjs'), 'export function two() {}\n');
+    const map = generateRepoMap({root: repo, diff: true, maxFiles: 1, focus: 'nested/a  b.mjs'});
+    assert.ok(map.diff_files.includes('nested/a  b.mjs'));
+    assert.ok(!map.diff_files.includes('nested/a b.mjs'));
+});
+
+test('map.mjs lists submodule source that has no Git data', t => {
+    const repo = makeTmp(t, 'octo-map-exported-');
+    fixtureGit(repo, ['init', '-q']);
+    writeFile(path.join(repo, 'app.mjs'), 'export function parent() {}\n');
+    writeFile(path.join(repo, 'component', '.gitignore'), 'ignored.mjs\n');
+    for (const name of ['app.mjs', 'ignored.mjs']) writeFile(path.join(repo, 'component', name), 'export function child() {}\n');
+    fs.mkdirSync(path.join(repo, 'empty'));
+    for (const link of ['component', 'empty']) {
+        fixtureGit(repo, ['update-index', '--add', '--cacheinfo', `160000,${'1'.repeat(40)},${link}`]);
+    }
+    fixtureGit(repo, ['add', 'app.mjs']);
+    const map = generateRepoMap({root: repo, focus: 'component/app.mjs', diff: true});
+    assert.deepEqual(map.entries.map(entry => entry.path), ['component/app.mjs', 'app.mjs']);
+    assert.equal(map.scan_truncated, false);
+    assert.ok(!map.diff_files.includes('component/app.mjs'));
+    assert.deepEqual(generateRepoMap({root: repo, trackedOnly: true}).entries.map(entry => entry.path), ['app.mjs']);
+
+    // The parent's local excludes do not apply inside the submodule.
+    fs.appendFileSync(path.join(repo, '.git', 'info', 'exclude'), 'app.mjs\n');
+    assert.deepEqual(generateRepoMap({root: repo}).entries.map(entry => entry.path).sort(), ['app.mjs', 'component/app.mjs']);
+    const inside = generateRepoMap({root: path.join(repo, 'component')});
+    assert.deepEqual(inside.entries.map(entry => entry.path), ['app.mjs']);
+    writeFile(path.join(repo, 'component', 'src', 'app.mjs'), 'export function deep() {}\n');
+    writeFile(path.join(repo, 'component', 'src', 'ignored.mjs'), 'export function deep() {}\n');
+    const below = generateRepoMap({root: path.join(repo, 'component', 'src'), diff: true});
+    assert.deepEqual(below.entries.map(entry => entry.path), ['app.mjs']);
+    assert.deepEqual(below.diff_files, []);
+
+    // Without a temporary directory, the ignore rules cannot be checked.
+    const tmpdir = t.mock.method(os, 'tmpdir', () => path.join(repo, 'missing'));
+    for (const [root, expected] of [[repo, ['app.mjs']], [path.join(repo, 'component'), []]]) {
+        const partial = generateRepoMap({root: /** @type {string} */ (root)});
+        assert.deepEqual(partial.entries.map(entry => entry.path), expected);
+        assert.equal(partial.scan_truncated, true);
+    }
+    tmpdir.mock.restore();
+    fs.rmSync(path.join(repo, 'component', 'src'), {recursive: true});
+
+    // Its own rules also cover repositories nested inside it.
+    const nested = path.join(repo, 'component', 'nested');
+    fs.mkdirSync(nested);
+    fixtureGit(nested, ['init', '-q']);
+    for (const name of ['new.mjs', 'ignored.mjs']) writeFile(path.join(nested, name), 'export function nested() {}\n');
+    const deep = generateRepoMap({root: repo, diff: true});
+    assert.deepEqual(deep.entries.map(entry => entry.path).sort(), ['app.mjs', 'component/app.mjs', 'component/nested/new.mjs']);
+    assert.ok(!deep.diff_files.includes('component/nested/new.mjs'));
+});
+
+test('map.mjs tells a submodule without Git data from a replaced file', t => {
+    const repo = makeTmp(t, 'octo-map-replaced-');
+    fixtureGit(repo, ['init', '-q']);
+    writeFile(path.join(repo, '.gitignore'), '/replace/ignored.mjs\n');
+    writeFile(path.join(repo, 'replace'), 'a file\n');
+    fixtureGit(repo, ['add', '.']);
+    fs.rmSync(path.join(repo, 'replace'));
+    for (const name of ['ignored.mjs', 'visible.mjs']) writeFile(path.join(repo, 'replace', name), 'export function f() {}\n');
+    const replaced = generateRepoMap({root: path.join(repo, 'replace'), diff: true});
+    assert.deepEqual(replaced.entries.map(entry => entry.path), ['visible.mjs']);
+    assert.deepEqual(replaced.diff_files, ['visible.mjs']);
+
+    // A conflicted submodule has no stage 0 entry. Case matching follows the repository setting.
+    writeFile(path.join(repo, 'component', '.gitignore'), '/src/Build.mjs\n');
+    writeFile(path.join(repo, 'component', 'src', 'build.mjs'), 'export function build() {}\n');
+    fixtureGit(repo, ['update-index', '-z', '--index-info'], [1, 2, 3].map(stage => `${stage === 1 ? '100644' : '160000'} ${String(stage).repeat(40)} ${stage}\tcomponent\0`).join(''));
+    fs.appendFileSync(path.join(repo, '.git', 'info', 'exclude'), 'build.mjs\n');
+    for (const [ignoreCase, expected] of [['false', ['build.mjs']], ['true', []]]) {
+        fixtureGit(repo, ['config', 'core.ignorecase', /** @type {string} */ (ignoreCase)]);
+        const map = generateRepoMap({root: path.join(repo, 'component', 'src'), diff: true});
+        assert.deepEqual(map.entries.map(entry => entry.path), expected);
+        assert.deepEqual(map.diff_files, []);
+    }
+});
+
+test('map.mjs checks ignore rules for a nested repository with an unusual name', {skip: process.platform === 'win32'}, t => {
+    const repo = makeTmp(t, 'octo-map-magic-');
+    fixtureGit(repo, ['init', '-q']);
+    writeFile(path.join(repo, '.gitignore'), 'ignored.mjs\n');
+    const nested = path.join(repo, ':(bad)nested');
+    fs.mkdirSync(nested);
+    fixtureGit(nested, ['init', '-q']);
+    for (const name of ['app.mjs', 'ignored.mjs']) writeFile(path.join(nested, name), 'export function f() {}\n');
+    assert.deepEqual(generateRepoMap({root: repo}).entries.map(entry => entry.path), [':(bad)nested/app.mjs']);
+});
+
+test('map.mjs continues when a focused file is deleted during the scan', t => {
+    for (const replaceParent of [false, true]) {
+        const repo = fs.realpathSync(makeTmp(t, 'octo-map-deleted-'));
+        fixtureGit(repo, ['init', '-q']);
+        // A stale submodule marks the listing truncated, which triggers the focus retry.
+        writeFile(path.join(repo, 'stale', '.git'), 'gitdir: missing\n');
+        writeFile(path.join(repo, 'a.mjs'), 'export function kept() {}\n');
+        fixtureGit(repo, ['add', 'a.mjs']);
+        fixtureGit(repo, ['update-index', '--add', '--cacheinfo', `160000,${'1'.repeat(40)},stale`]);
+        const gone = path.join(repo, 'stale', 'gone.mjs');
+        writeFile(gone, 'export function gone() {}\n');
+        const lstat = fs.lstatSync;
+        let lookups = 0;
+        const mocked = t.mock.method(fs, 'lstatSync', (/** @type {string} */ file, /** @type {any} */ options) => {
+            if (file === gone && ++lookups === 2) {
+                fs.rmSync(replaceParent ? path.dirname(gone) : gone, {recursive: true});
+                if (replaceParent) fs.writeFileSync(path.dirname(gone), '');
+            }
+            return lstat(file, options);
+        });
+        const map = generateRepoMap({root: repo, focus: 'stale/gone.mjs'});
+        mocked.mock.restore();
+        assert.ok(lookups >= 2);
+        assert.deepEqual(map.entries.map(entry => entry.path), ['a.mjs']);
+    }
+});
+
+test('map.mjs skips an oversized header and still lists files that fit', t => {
+    const repo = makeTmp(t, 'octo-map-long-name-');
+    const long = `a-${'\u00e9'.repeat(72)}.mjs`;
+    for (const name of [long, 'small.mjs']) writeFile(path.join(repo, name), 'export function f() {}\n');
+    const map = generateRepoMap({root: repo, focus: long, budget: 64});
+    assert.deepEqual(map.entries.map(entry => entry.path), ['small.mjs']);
+    assert.equal(map.truncated, true);
+});
+
+test('map.mjs skips a submodule whose .git pointer is stale', t => {
+    const repo = makeTmp(t, 'octo-map-stale-gitlink-');
+    fixtureGit(repo, ['init', '-q']);
+    writeFile(path.join(repo, 'anchor.mjs'), 'export function anchor() {}\n');
+    fixtureGit(repo, ['add', '.']);
+    fixtureGit(repo, ['update-index', '--add', '--cacheinfo', `160000,${'1'.repeat(40)},component`]);
+    writeFile(path.join(repo, 'component', '.git'), 'gitdir: ../missing/modules/component\n');
+    const map = generateRepoMap({root: repo});
+    assert.deepEqual(map.entries.map(entry => entry.path), ['anchor.mjs']);
+    assert.equal(map.scan_truncated, true);
+
+    // An unreadable child index must not stop the parent map either.
+    fs.rmSync(path.join(repo, 'component', '.git'));
+    fixtureGit(path.join(repo, 'component'), ['init', '-q']);
+    writeFile(path.join(repo, 'component', '.git', 'index'), 'invalid index\n');
+    const damaged = generateRepoMap({root: repo});
+    assert.deepEqual(damaged.entries.map(entry => entry.path), ['anchor.mjs']);
+    assert.equal(damaged.scan_truncated, true);
+});
+
+test('map.mjs ignores mixed-case Git routing variables on Windows', {skip: process.platform !== 'win32'}, t => {
+    const repo = makeTmp(t, 'octo-map-git-routing-');
+    const other = makeTmp(t, 'octo-map-other-index-');
+    fixtureGit(repo, ['init', '-q']);
+    fixtureGit(other, ['init', '-q']);
+    writeFile(path.join(repo, 'local.mjs'), 'export function local() {}\n');
+    writeFile(path.join(other, 'other.mjs'), 'export function other() {}\n');
+    fixtureGit(repo, ['add', '.']);
+    fixtureGit(other, ['add', '.']);
+
+    const previous = process.env.git_dir;
+    t.after(() => {
+        if (previous === undefined) delete process.env.git_dir;
+        else process.env.git_dir = previous;
+    });
+    // Reinsert the variable so the child receives the lowercase spelling.
+    delete process.env.git_dir;
+    process.env.git_dir = path.join(other, '.git');
+    const mapped = generateRepoMap({root: repo, trackedOnly: true});
+    assert.deepEqual(mapped.entries.map(entry => entry.path), ['local.mjs']);
+});
+
+test('map.mjs reserves focus using the Git spelling on a case-insensitive worktree', t => {
+    const repo = makeTmp(t, 'octo-map-case-');
+    fixtureGit(repo, ['init', '-q']);
+    writeFile(path.join(repo, 'a.mjs'), 'export function first() {}\n');
+    writeFile(path.join(repo, 'src', 'app.mjs'), 'export function focused() {}\n');
+    fixtureGit(repo, ['add', '.']);
+
+    const focus = 'SRC/APP.MJS';
+    if (!fs.existsSync(path.join(repo, focus))) {
+        const lstat = fs.lstatSync;
+        const aliases = new Map([
+            [path.join(repo, 'SRC'), path.join(repo, 'src')],
+            [path.join(repo, 'src', 'APP.MJS'), path.join(repo, 'src', 'app.mjs')],
+        ]);
+        t.mock.method(fs, 'lstatSync', (target, options) => lstat(aliases.get(target) ?? target, options));
+    }
+    const mapped = generateRepoMap({root: repo, trackedOnly: true, focus, maxFiles: 1});
+    assert.deepEqual(mapped.entries.map(entry => entry.path), ['src/app.mjs']);
+    assert.ok(mapped.entries[0].reasons.includes('focus'));
+    assert.deepEqual(mapped.focus, [focus]);
+});
+
+test('map.mjs preserves focus when Git precomposes a decomposed directory entry', t => {
+    const repo = makeTmp(t, 'octo-map-precompose-');
+    const composed = 'z-caf\u00e9.mjs';
+    const decomposed = composed.normalize('NFD');
+    const target = path.join(repo, composed);
+    const alias = path.join(repo, decomposed);
+    fixtureGit(repo, ['init', '-q']);
+    fixtureGit(repo, ['config', 'core.precomposeunicode', 'true']);
+    writeFile(path.join(repo, 'a.mjs'), 'export function first() {}\n');
+    writeFile(target, 'export function focused() {}\n');
+    fixtureGit(repo, ['add', '.']);
+    assert.ok(fixtureGit(repo, ['ls-files', '-z']).stdout.split('\0').includes(composed));
+
+    if (!fs.existsSync(alias)) {
+        const lstat = fs.lstatSync;
+        t.mock.method(fs, 'lstatSync', (file, options) => lstat(file === alias ? target : file, options));
+    }
+    // A normalization-insensitive worktree may list the decomposed name
+    // even though Git uses the composed spelling.
+    const readdir = fs.readdirSync;
+    t.mock.method(fs, 'readdirSync', (dir, options) => {
+        const names = readdir(dir, options);
+        return dir === repo && options === undefined
+            ? names.map(name => name === composed ? decomposed : name)
+            : names;
+    });
+
+    const mapped = generateRepoMap({root: repo, trackedOnly: true, focus: decomposed, maxFiles: 1});
+    assert.deepEqual(mapped.entries.map(entry => entry.path), [composed]);
+    assert.ok(mapped.entries[0].reasons.includes('focus'));
+    assert.deepEqual(mapped.focus, [decomposed]);
+});
+
+test('map.mjs does not substitute a different tracked file for a distinct Unicode focus path', t => {
+    const repo = makeTmp(t, 'octo-map-distinct-unicode-');
+    const composed = 'z-caf\u00e9.mjs';
+    const decomposed = composed.normalize('NFD');
+    writeFile(path.join(repo, composed), 'export function trackedName() {}\n');
+    if (fs.existsSync(path.join(repo, decomposed))) {
+        t.skip('requires a normalization-sensitive filesystem');
+        return;
+    }
+    writeFile(path.join(repo, decomposed), 'export function untrackedName() {}\n');
+    writeFile(path.join(repo, 'a.mjs'), 'export function first() {}\n');
+    fixtureGit(repo, ['init', '-q']);
+    fixtureGit(repo, ['add', 'a.mjs', composed]);
+
+    const mapped = generateRepoMap({root: repo, trackedOnly: true, focus: decomposed, maxFiles: 1});
+    assert.deepEqual(mapped.entries.map(entry => entry.path), ['a.mjs']);
+});
+
+test('map.mjs skips excluded Git subtrees before applying the entry cap', t => {
+    const repo = makeTmp(t, 'octo-map-excluded-budget-');
+    fixtureGit(repo, ['init', '-q']);
+    for (let i = 0; i < 6; i += 1) {
+        writeFile(path.join(repo, 'dist', `generated${i}.mjs`), 'export function generated() {}\n');
+    }
+    writeFile(path.join(repo, 'src', 'app.mjs'), 'export function app() {}\n');
+    fixtureGit(repo, ['add', '-f', '.']);
+
+    for (const trackedOnly of [false, true]) {
+        const mapped = generateRepoMap({root: repo, trackedOnly, maxEntries: 5});
+        assert.deepEqual(mapped.entries.map(entry => entry.path), ['src/app.mjs']);
+        assert.equal(mapped.scan_truncated, false);
+    }
+});
+
+test('map.mjs tracked-only rejects Git metadata roots and accepts empty worktree subdirectories', t => {
+    const bare = makeTmp(t, 'octo-map-bare-');
+    assert.equal(fixtureGit(bare, ['init', '--bare', '-q']).status, 0);
+    const repo = makeTmp(t, 'octo-map-worktree-');
+    assert.equal(fixtureGit(repo, ['init', '-q']).status, 0);
+
+    for (const root of [bare, path.join(repo, '.git')]) {
+        assert.throws(() => generateRepoMap({root, trackedOnly: true}), /Git worktree is required/);
+    }
+
+    const subdir = path.join(repo, 'src');
+    writeFile(path.join(subdir, 'app.mjs'), 'export function outline() {}\n');
+    writeFile(path.join(repo, 'outside.mjs'), 'export function outside() {}\n');
+    assert.deepEqual(generateRepoMap({root: subdir, trackedOnly: true}).entries, []);
+    assert.equal(fixtureGit(repo, ['add', '.']).status, 0);
+    const mapped = generateRepoMap({root: subdir, trackedOnly: true});
+    assert.deepEqual(mapped.entries.map(entry => entry.path), ['app.mjs']);
+});
+
+test('map.mjs does not read a file swapped in after the containment check', {skip: process.platform === 'win32'}, t => {
+    const outside = path.join(makeTmp(t, 'octo-map-outside-'), 'app.mjs');
+    writeFile(outside, 'export function outsideSecret() {}\n');
+    for (const swap of ['symlink', 'directory']) {
+        const repo = fs.realpathSync(makeTmp(t, 'octo-map-swap-'));
+        const target = path.join(repo, 'src', 'app.mjs');
+        writeFile(target, 'export function inside() {}\n');
+        const realpath = fs.realpathSync;
+        const mocked = t.mock.method(fs, 'realpathSync', (/** @type {string} */ file) => {
+            const resolved = realpath(file);
+            if (file === target) {
+                const swapped = swap === 'symlink' ? target : path.dirname(target);
+                fs.renameSync(swapped, `${swapped}.old`);
+                fs.symlinkSync(swap === 'symlink' ? outside : path.dirname(outside), swapped);
+            }
+            return resolved;
+        });
+        const mapped = generateRepoMap({root: repo});
+        mocked.mock.restore();
+        assert.ok(fs.lstatSync(swap === 'symlink' ? target : path.dirname(target)).isSymbolicLink());
+        assert.ok(!mapped.text.includes('outsideSecret'));
+    }
 });
 
 test('map.mjs resists ReDoS on pathological Markdown and Rust lines and skips >1000-char lines', () => {
@@ -240,11 +1263,11 @@ test('map.mjs --diff matches subdirectory --root and non-ASCII filenames via -z 
     writeFile(path.join(subDir, 'caf\u00e9.js'), 'export function cafeFn() {}\n');
     writeFile(path.join(subDir, 'unchanged.js'), 'export function stableFn() {}\n');
 
-    spawnSync('git', ['init'], { cwd: repo, encoding: 'utf8' });
-    spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo, encoding: 'utf8' });
-    spawnSync('git', ['config', 'user.name', 'Test'], { cwd: repo, encoding: 'utf8' });
-    spawnSync('git', ['add', '.'], { cwd: repo, encoding: 'utf8' });
-    spawnSync('git', ['commit', '-m', 'init'], { cwd: repo, encoding: 'utf8' });
+    fixtureGit(repo, ['init']);
+    fixtureGit(repo, ['config', 'user.email', 'test@example.com']);
+    fixtureGit(repo, ['config', 'user.name', 'Test']);
+    fixtureGit(repo, ['add', '.']);
+    fixtureGit(repo, ['commit', '-m', 'init']);
 
     writeFile(path.join(subDir, 'caf\u00e9.js'), 'export function cafeFn() { return 2; }\n');
     writeFile(path.join(subDir, 'untracked.js'), 'export function freshFn() {}\n');
@@ -406,6 +1429,11 @@ test('OctoBench --rescore enforces strict schema/hash/task completeness, detects
     badConsensus.tasks[0].consensus.agreeing = 5;
     badConsensus.tasks[0].consensus.total = 3;
     assert.throws(() => rescoreResults(badConsensus), /agreeing must be an integer in 0\.\.total/);
+
+    const changedStub = structuredClone(stubData);
+    changedStub.tasks[0].single_model.criteria.c1 = 0;
+    assert.notEqual(changedStub.tasks[0].single_model.criteria.c1, stubData.tasks[0].single_model.criteria.c1);
+    assert.equal(rescoreResults(changedStub).provenance.reproducible, false);
 
     // 2. Drift detection across confirmed_count, single_model_score, multi_model_score, delta, and category metrics/membership.
     for (const field of ['confirmed_count', 'single_model_score', 'multi_model_score', 'delta']) {
