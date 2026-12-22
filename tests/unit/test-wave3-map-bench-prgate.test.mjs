@@ -236,6 +236,14 @@ test('map.mjs honors submodule indexes and ignore rules in ordinary maps', t => 
     const truncated = generateRepoMap({root: repo, focus, maxFiles: 1});
     assert.equal(truncated.scan_truncated, true);
     assert.equal(truncated.entries[0]?.path, focus);
+
+    // The same applies to a submodule without Git data, for a file or directory focus.
+    fs.rmSync(path.join(repo, 'packages', 'component', '.git'));
+    for (const name of [focus, 'packages/component']) {
+        const exported = generateRepoMap({root: repo, focus: name, maxFiles: 1});
+        assert.equal(exported.scan_truncated, true);
+        assert.ok(exported.entries[0]?.path.startsWith('packages/component/'));
+    }
 });
 
 test('map.mjs scans non-ignored nested repositories only in ordinary maps', t => {
@@ -660,7 +668,6 @@ test('map.mjs maps loose files beside a bare repository', t => {
 });
 
 test('map.mjs keeps changed files when a staged diff exceeds the listing cap', t => {
-    padWithExistingFiles(t);
     const repo = makeTmp(t, 'octo-map-large-diff-');
     fixtureGit(repo, ['init', '-q']);
     writeFile(path.join(repo, 'z-feature.mjs'), 'export function feature() {}\n');

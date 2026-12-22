@@ -413,18 +413,28 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
         return gitDir ? {GIT_DIR: gitDir, GIT_WORK_TREE: worktree} : undefined;
     }
 
+    /** Whether the index records a submodule at this path from the top of the repository. @param {string} name */
+    function isSubmodule(name) {
+        const listed = runMapGit(root, ['ls-files', '-z', '--stage', '--full-name', '--', `:(top,literal)${name}`],
+            Math.max(1, deadline - Date.now()), undefined, 64 * 1024);
+        // During a merge conflict, one path can have several entries.
+        for (const entry of decodeGitPaths(listed.stdout)) {
+            if (entry.startsWith('160000 ') && entry.slice(entry.indexOf('\t') + 1).replace(/\/$/, '') === name) return true;
+        }
+        return false;
+    }
+
+    /** The root's path from the top of its repository, or null outside one. */
+    function rootPrefix() {
+        const prefix = runMapGit(root, ['rev-parse', '--show-prefix'], Math.max(1, deadline - Date.now()));
+        return prefix.status === 0 ? prefix.stdout.toString('utf8').replace(/\n$/, '') : null;
+    }
+
     /** Find the submodule without Git data that contains the root. */
     function findExportedRoot() {
-        const prefix = runMapGit(root, ['rev-parse', '--show-prefix'], Math.max(1, deadline - Date.now()));
-        if (prefix.status !== 0) return null;
-        let name = prefix.stdout.toString('utf8').replace(/\/?\n$/, '');
+        let name = rootPrefix()?.replace(/\/$/, '');
         for (let directory = root; name && name !== '.'; name = path.posix.dirname(name)) {
-            const listed = runMapGit(root, ['ls-files', '-z', '--stage', '--full-name', '--', `:(top,literal)${name}`],
-                Math.max(1, deadline - Date.now()), undefined, 64 * 1024);
-            // During a merge conflict, one path can have several entries.
-            for (const entry of decodeGitPaths(listed.stdout)) {
-                if (entry.startsWith('160000 ') && entry.slice(entry.indexOf('\t') + 1).replace(/\/$/, '') === name) return directory;
-            }
+            if (isSubmodule(name)) return directory;
             directory = path.dirname(directory);
         }
         return null;
@@ -448,6 +458,10 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
         return present && fs.existsSync(path.join(root, file));
     }
     const isUntracked = (/** @type {string} */ entry) => entry.startsWith('? ');
+
+    // Submodules without Git data that contain a focused path.
+    /** @type {Set<string>} */
+    const exportedFocus = new Set();
 
     /** @param {string[]} focus */
     function listFiles(focus) {
@@ -473,7 +487,7 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
                     for (const file of localFocus) {
                         for (let parent = file; parent !== '.'; parent = path.posix.dirname(parent)) {
                             const candidate = resolveSafePriorityFile(directory, parent);
-                            if (candidate && fs.existsSync(path.join(candidate, '.git'))) pathspecs.add(`${parent}/`);
+                            if (candidate && (exportedFocus.has(parent) || fs.existsSync(path.join(candidate, '.git')))) pathspecs.add(`${parent}/`);
                         }
                     }
                 }
@@ -667,6 +681,16 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
     // Confirm explicit focus paths independently when their index entries may lie
     // beyond the retained prefix. Query files apart from directories, so a large
     // directory cannot exhaust the output limit before an exact file is found.
+    if (!trackedOnly && !rootEnv && missingFiles.size + missingDirectories.size) {
+        const prefix = rootPrefix() ?? '';
+        const checked = new Set(['.']);
+        for (const focus of [...missingFiles, ...missingDirectories]) {
+            for (let parent = focus; !checked.has(parent); parent = path.posix.dirname(parent)) {
+                checked.add(parent);
+                if (isSubmodule(prefix + parent)) exportedFocus.add(parent);
+            }
+        }
+    }
     for (const missing of [missingFiles, missingDirectories]) {
         if (missing.size) listFiles([...missing]);
     }
