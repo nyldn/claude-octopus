@@ -20,6 +20,7 @@ root = int(sys.argv[1])
 tag = os.fsencode("OCTO_C3B_GROUP_TAG=" + sys.argv[2])
 supervisor = int(sys.argv[3])
 uid = os.geteuid()
+eio_retries = 20  # Shared by the whole cleanup, so retries add at most about 0.2 seconds.
 
 
 def linux_processes():
@@ -70,6 +71,7 @@ def darwin_environment(pid):
 
 
 def darwin_processes():
+    global eio_retries
     output = subprocess.check_output(
         ["/bin/ps", "-axo", "pid=,ppid=,uid=,state=,lstart="], env=dict(os.environ, LC_ALL="C")
     )
@@ -78,12 +80,13 @@ def darwin_processes():
         pid = int(pid)
         tagged = False
         if int(owner) == uid and not state.startswith(b"Z"):
-            for retries in range(20, -1, -1):
+            while True:
                 try:
                     tagged = tag in darwin_environment(pid)
                 except OSError as error:
                     # EIO means the memory went away mid-read. Read again to learn whether the process did too.
-                    if error.errno == errno.EIO and retries:
+                    if error.errno == errno.EIO and eio_retries:
+                        eio_retries -= 1
                         time.sleep(0.01)
                         continue
                     # macOS also returns EINVAL for processes that exit during the query.
