@@ -30,6 +30,8 @@
   ([#1763](https://github.com/nyldn/claude-octopus/pull/1763))
 - Resume starts work only after confirming that the task is in progress and has no blockers.
   ([#1767](https://github.com/nyldn/claude-octopus/pull/1767))
+- The status band passes plugin validation in Claude Code 2.1.355 again.
+  ([#1776](https://github.com/nyldn/claude-octopus/pull/1776))
 - Octopus gives Python two seconds to respond, so a busy computer is less likely to see "a capable Python interpreter outside the project is required".
   ([#1774](https://github.com/nyldn/claude-octopus/pull/1774))
 
