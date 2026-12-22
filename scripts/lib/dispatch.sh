@@ -1815,10 +1815,11 @@ validate_model_allowed() {
     # Final fallback: the first allowed model that may be selected automatically,
     # else the first one, which callers refuse.
     if [[ -z "$fallback" ]]; then
-        local candidate
-        local -a candidates=()
-        IFS=, read -r -a candidates <<< "$allowlist"
-        for candidate in "${candidates[@]}"; do
+        local candidate rest="$allowlist,"
+        while [[ -n "$rest" ]]; do
+            candidate="${rest%%,*}"
+            rest="${rest#*,}"
+            [[ "$candidate" != *$'\n'* ]] || continue # A broken entry is not a model.
             if _octopus_allowlist_fallback_ok "$candidate" "$provider"; then
                 fallback="$candidate"
                 break

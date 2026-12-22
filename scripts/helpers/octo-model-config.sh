@@ -452,7 +452,7 @@ cmd_cost_mode() {
     fi
 
     local tmp_file="${CONFIG_FILE}.tmp.$$"
-    if ! jq --arg mode "$mode" '.cost_mode = $mode' "$CONFIG_FILE" > "$tmp_file" ||
+    if ! jq -e --arg mode "$mode" '.cost_mode = $mode' "$CONFIG_FILE" > "$tmp_file" ||
        ! mv "$tmp_file" "$CONFIG_FILE"; then
         rm -f "$tmp_file"
         log_error "Failed to persist cost mode"
@@ -503,7 +503,7 @@ cmd_tier() {
 
         ensure_config
         local frontier_tmp="${CONFIG_FILE}.tmp.$$"
-        if ! jq --arg provider "$provider" --arg target "$target" \
+        if ! jq -e --arg provider "$provider" --arg target "$target" \
             '.routing.frontier[$provider] = {model: $target, mode: "bounded"}' \
             "$CONFIG_FILE" >"$frontier_tmp" || ! mv "$frontier_tmp" "$CONFIG_FILE"; then
             rm -f "$frontier_tmp"
@@ -517,7 +517,7 @@ cmd_tier() {
 
     ensure_config
     local tmp_file="${CONFIG_FILE}.tmp.$$"
-    if ! jq --arg mode "$mode" --arg provider "$provider" --arg target "$target" \
+    if ! jq -e --arg mode "$mode" --arg provider "$provider" --arg target "$target" \
         '.tiers[$mode][$provider] = $target |
          if $mode == "premium" then del(.routing.frontier[$provider]) else . end' \
         "$CONFIG_FILE" > "$tmp_file" ||
@@ -897,7 +897,7 @@ cmd_reset() {
     else
         ensure_config
         local reset_tmp="${CONFIG_FILE}.tmp.$$"
-        if ! jq --arg p "$provider" '
+        if ! jq -e --arg p "$provider" '
             del(.providers[$p])
             | del(.overrides[$p])
             | del(.routing.frontier[$p])

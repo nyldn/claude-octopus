@@ -440,7 +440,7 @@ fake_bin="$TEST_TMP_DIR/failing-jq-bin"
 mkdir -p "$fake_bin"
 cat > "$fake_bin/jq" <<'EOF'
 #!/usr/bin/env bash
-if [[ "${1:-}" == "--arg" && "${2:-}" == "p" ]]; then
+if [[ " $* " == *" --arg p "* ]]; then
     exit 42
 fi
 exec "$OCTOPUS_TEST_REAL_JQ" "$@"

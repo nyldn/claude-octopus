@@ -156,6 +156,7 @@ EOF
          [[ "$(OCTOPUS_CLAUDE_SDK_ALLOWED_MODELS=default get_agent_command claude-sdk 2>/dev/null)" == *"OCTOPUS_CLAUDE_SDK_MODEL=default "* ]] &&
          [[ "$(OCTOPUS_CLAUDE_ALLOWED_MODELS=tenant-fable-team-sonnet get_agent_command claude-opus 2>/dev/null)" == *"--model tenant-fable-team-sonnet "* ]] &&
          [[ "$(octo_dispatch_command_model "$(OCTOPUS_CLAUDE_SDK_MODEL=claude-fable-5.1 get_agent_command claude-sdk "" "" 11 2>/dev/null)" claude-fable-5.1)" == claude-opus-5 ]] &&
+         [[ "$(SUPPORTS_CLAUDE_5_6=true OCTOPUS_COST_MODE=standard OCTOPUS_CLAUDE_ALLOWED_MODELS=$'claude-sonnet-5-5\nclaude-sonnet-5,claude-opus-5-5' get_agent_command claude-sonnet 2>/dev/null)" != *"--model claude-sonnet-5"* ]] &&
          vertex="$(SUPPORTS_CLAUDE_5_6=true OCTOPUS_COST_MODE=standard OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-haiku-4-5@20251001 get_agent_command claude-sonnet review code-reviewer 2>/dev/null)" &&
          [[ "$vertex" == *"--model claude-haiku-4-5@20251001 "* ]] && validate_agent_command "$vertex" >/dev/null 2>&1 &&
          [[ "$(OCTOPUS_OPUS_MODEL=claude-opus-5.6 OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-sonnet-5-5,claude-opus-5-5 get_agent_command claude-opus 2>/dev/null)" == *"--model claude-opus-5-5 "* ]] &&
@@ -195,7 +196,7 @@ EOF
     done
     # An empty file gives jq nothing to write.
     : > "$TEST_TMP_DIR/save-home/.claude-octopus/config/providers.json"
-    for args in "set claude.opus claude-opus-5-5" "route develop claude-sonnet-5-5"; do
+    for args in "set claude.opus claude-opus-5-5" "route develop claude-sonnet-5-5" "tier premium claude claude:opus" "reset claude" "mode premium"; do
         # shellcheck disable=SC2086
         ! output="$(unset OCTOPUS_PROVIDERS_CONFIG
             HOME="$TEST_TMP_DIR/save-home" bash "$PROJECT_ROOT/scripts/helpers/octo-model-config.sh" $args 2>&1)" ||
