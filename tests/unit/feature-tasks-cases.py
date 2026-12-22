@@ -1105,9 +1105,11 @@ printf 'inactive-safe\\n'
         self.assertEqual(json.loads(result.stdout)["error"], "invalid-task-metadata")
         self.assertNotIn(b"DO-NOT-ECHO", result.stdout + result.stderr)
 
-    def run_dispatcher(self, contract, mode="tangle", **changes):
+    def run_dispatcher(self, contract, mode="tangle", keep_run=False, **changes):
         runtime = Path(self.temp.name) / ("runtime-" + mode)
         runtime.mkdir(exist_ok=True)
+        if not keep_run:  # A finished run ID cannot be used again.
+            (runtime / "features/task-runs/runtime-fixture/summary.json").unlink(missing_ok=True)
         (runtime / "contract.json").write_text(json.dumps(contract))
         (runtime / "worker.py").write_text(WORKER)
         environment = {**os.environ, "PLUGIN": str(PLUGIN), "EXEC_ROOT": str(self.root),
@@ -1250,6 +1252,14 @@ printf 'inactive-safe\\n'
         evidence = runtime / "features/task-runs/runtime-fixture/runtime-fixture-wave-1-T001.md"
         self.assertEqual(evidence.read_text(), "Verified reasoning fixture result\n")
         report.unlink()
+        # Another session has no such report, but shares the results it refers to.
+        result, _, _ = self.run_dispatcher(contract, FIXTURE_REASONING_LONG="true")
+        self.assertEqual(result.returncode, 0, (result.stdout + result.stderr).decode())
+        report.unlink()
+        text = evidence.read_text()
+        result, _, _ = self.run_dispatcher(contract, keep_run=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(evidence.read_text(), text)
         checker = PLUGIN / "scripts/helpers/workflow-result.sh"
         reader = checker.read_text().split("<<'PYTHON'\n", 1)[1].split("\nPYTHON\n", 1)[0]
         marker = Path(self.temp.name) / "invocation-fixture"

@@ -229,9 +229,19 @@ _feature_tasks_write_report() {
     log INFO "Validation complete: $report"
 }
 
+_feature_tasks_run_dir() {
+    printf '%s/task-runs/%s\n' "${FEATURE_RUNTIME_DIR:-${WORKSPACE_DIR:-${HOME}/.claude-octopus}/features}" "$1"
+}
+
 _feature_tasks_require_new_run() {
     local report results="${RESULTS_DIR:-${HOME}/.claude-octopus/results}"
-    for report in "$results/tangle-validation-$1.md" "$results/tangle-validation-$1"-wave-*.md; do
+    # Another session keeps its reports elsewhere, but shares this directory of results.
+    if [[ -e "$(_feature_tasks_run_dir "$1")/summary.json" ]]; then
+        log ERROR "Run ID $1 already has task results; use another OCTOPUS_TANGLE_RUN_ID"
+        return 1
+    fi
+    # The explicit "-wave-1" also finds "-WAVE-1" where file names ignore case.
+    for report in "$results/tangle-validation-$1.md" "$results/tangle-validation-$1-wave-1.md" "$results/tangle-validation-$1"-wave-*.md; do
         [[ -e "$report" && "${report#"$results/tangle-validation-$1"}" =~ ^(-wave-[0-9]+)?\.md$ ]] || continue
         log ERROR "Run ID $1 already has a validation report; use another OCTOPUS_TANGLE_RUN_ID"
         return 1
@@ -246,7 +256,7 @@ _feature_tasks_execute() {
     local FEATURE_TASK_SCHEDULER_DIR FEATURE_TASK_WAVE_LIMIT FEATURE_TASK_COMPLETION FEATURE_TASK_REPORT FEATURE_TASK_CONTRACT_SEAL
     # Stop before a reused run ID overwrites the results that report refers to.
     [[ "$mode" != tangle ]] || _feature_tasks_require_new_run "$task_group" || return 1
-    FEATURE_TASK_SCHEDULER_DIR="${FEATURE_RUNTIME_DIR:-${WORKSPACE_DIR:-${HOME}/.claude-octopus}/features}/task-runs/${task_group}"
+    FEATURE_TASK_SCHEDULER_DIR="$(_feature_tasks_run_dir "$task_group")"
     mkdir -p "$FEATURE_TASK_SCHEDULER_DIR" || return 1
     FEATURE_TASK_WAVE_LIMIT="${MAX_PARALLEL:-6}"
     [[ "$FEATURE_TASK_WAVE_LIMIT" =~ ^[1-9][0-9]*$ ]] || return 1
