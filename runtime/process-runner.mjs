@@ -443,7 +443,11 @@ export function runProcess(command, args = [], options = {}) {
 
     let spec;
     try {
-      const lookupEnv = win ? {...env, ...savedDriveDirectories(baseEnv), ...savedDriveDirectories(options.extraEnv || {})} : env;
+      const lookupEnv = win ? {...env, ...savedDriveDirectories(baseEnv)} : env;
+      for (const [key, value] of Object.entries(options.extraEnv || {})) {
+        // An empty override clears the saved directory.
+        if (win && /^=[a-z]:$/i.test(key)) lookupEnv[key.toUpperCase()] = value || '';
+      }
       spec = options.spawnSpec || prepareSpawnSpec(command, args, {env: lookupEnv, platform, cwd: options.cwd});
     } catch (error) {
       reject(error);

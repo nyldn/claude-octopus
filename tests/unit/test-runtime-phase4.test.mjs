@@ -1620,6 +1620,11 @@ test('synchronous version probe and runProcess launch the executable found with 
     const result = await runProcess('tool', [], {...options, isolateEnv, extraEnv: {'=c:': 'C:\\saved'}});
     assert.equal(result.stdout.trim(), '9.8.7');
   }
+  // An empty or unset override clears the saved directory, leaving the drive root.
+  Object.defineProperty(env, '=C:', {value: 'C:\\saved', enumerable: false});
+  for (const cleared of ['', undefined]) {
+    await assert.rejects(runProcess('tool', [], {...options, extraEnv: {'=c:': cleared}}), /ENOENT/);
+  }
   const listed = {Path: 'C:bin', PATHEXT: '.EXE', '=C:': 'C:\\stale'};
   const result = await runProcess('tool', [], {...options, env: listed, isolateEnv: false, extraEnv: {'=c:': 'C:\\saved'}});
   assert.equal(result.stdout.trim(), '9.8.7');

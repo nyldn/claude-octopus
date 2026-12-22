@@ -467,6 +467,42 @@ test('map.mjs applies submodule ignore rules inside its untracked nested reposit
     assert.ok(!map.diff_files.includes('component/scratch/local.md'));
 });
 
+test('map.mjs limits all Git work to one deadline and omits unchecked nested files', {skip: process.platform === 'win32'}, t => {
+    const repo = makeTmp(t, 'octo-map-deadline-');
+    fixtureGit(repo, ['init', '-q']);
+    writeFile(path.join(repo, 'a.mjs'), 'export function a() {}\n');
+    fs.mkdirSync(path.join(repo, 'nested'));
+    fixtureGit(path.join(repo, 'nested'), ['init', '-q']);
+    writeFile(path.join(repo, 'nested', 'app.mjs'), 'export function app() {}\n');
+    const bin = makeTmp(t, 'octo-map-slow-git-');
+    const previous = process.env.PATH;
+    const git = previous.split(path.delimiter).map(dir => path.join(dir, 'git')).find(file => fs.existsSync(file));
+    fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh
+case " $* " in *" check-ignore "*) exec sleep 20;; esac
+exec '${git}' "$@"
+`, {mode: 0o755});
+    process.env.PATH = `${bin}${path.delimiter}${previous}`;
+    t.after(() => { process.env.PATH = previous; });
+    const started = Date.now();
+    const map = generateRepoMap({root: repo});
+    assert.ok(Date.now() - started < 10000);
+    assert.deepEqual(map.entries.map(entry => entry.path), ['a.mjs']);
+    assert.equal(map.scan_truncated, true);
+});
+
+test('map.mjs keeps changed files when a staged diff exceeds the listing cap', t => {
+    const repo = makeTmp(t, 'octo-map-large-diff-');
+    fixtureGit(repo, ['init', '-q']);
+    writeFile(path.join(repo, 'z-feature.mjs'), 'export function feature() {}\n');
+    fixtureGit(repo, ['add', '.']);
+    const oid = fixtureGit(repo, ['rev-parse', ':z-feature.mjs']).stdout.trim();
+    fixtureGit(repo, ['update-index', '-z', '--index-info'], Array.from({length: 38000}, (_, i) =>
+        `100644 ${oid}\tm-${'x'.repeat(220)}-${i}.mjs\0`).join(''));
+    const map = generateRepoMap({root: repo, diff: true, maxMs: 30000});
+    assert.equal(map.entries[0]?.path, 'z-feature.mjs');
+    assert.ok(map.entries[0].reasons.includes('diff'));
+});
+
 test('map.mjs keeps nested files when Git cannot check ignore rules', {skip: process.platform === 'win32'}, t => {
     const repo = makeTmp(t, 'octo-map-ignore-failure-');
     fixtureGit(repo, ['init', '-q']);

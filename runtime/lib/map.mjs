@@ -25,6 +25,7 @@ const MAX_SCAN_FILES = 4000;
 const MAX_SCAN_ENTRIES = 50000;
 const MAX_SCAN_MS = 5000;
 const MAX_GIT_OUTPUT_BYTES = 8 * 1024 * 1024;
+const MAX_GIT_DIFF_BYTES = 4 * MAX_GIT_OUTPUT_BYTES;
 const SENSITIVE_NAME = /^(?:id_.+|.*(?:credentials|secret).*|.*\.(?:key|pem|p12|pfx|kdbx)|.*\.tfstate.*)$/i;
 
 const SKIP_DIRS = new Set([
@@ -307,10 +308,11 @@ export function extractSymbols(content, language) {
  * invocations and non-ASCII filenames match scanned relative paths identically.
  * Fails gracefully with an empty set outside a git repository.
  * @param {string} root
- * @param {boolean} [includeUntracked]
+ * @param {boolean} includeUntracked
+ * @param {number} deadline
  * @returns {Set<string>}
  */
-function getGitDiffFiles(root, includeUntracked = true) {
+function getGitDiffFiles(root, includeUntracked, deadline) {
     /** @type {Set<string>} */
     const files = new Set();
     const commands = [
@@ -319,8 +321,11 @@ function getGitDiffFiles(root, includeUntracked = true) {
     ];
     if (includeUntracked) commands.push(['ls-files', '--others', '--exclude-standard', '-z']);
     for (const gitArgs of commands) {
-        const res = runMapGit(root, gitArgs);
-        if (res.status !== 0 || !res.stdout) continue;
+        const timeout = deadline - Date.now();
+        if (timeout <= 0) break;
+        const res = runMapGit(root, gitArgs, timeout, undefined, MAX_GIT_DIFF_BYTES);
+        const error = /** @type {NodeJS.ErrnoException | undefined} */ (res.error);
+        if ((res.status !== 0 && error?.code !== 'ENOBUFS') || !res.stdout) continue;
         for (const rawEntry of decodeGitPaths(res.stdout)) {
             const norm = toPosix(rawEntry);
             if (norm) files.add(norm);
@@ -329,15 +334,15 @@ function getGitDiffFiles(root, includeUntracked = true) {
     return files;
 }
 
-/** @param {string} root @param {string[]} args @param {number} [timeout] @param {string} [input] */
-function runMapGit(root, args, timeout = MAX_SCAN_MS, input) {
+/** @param {string} root @param {string[]} args @param {number} [timeout] @param {string} [input] @param {number} [maxBuffer] */
+function runMapGit(root, args, timeout = MAX_SCAN_MS, input, maxBuffer = MAX_GIT_OUTPUT_BYTES) {
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')));
     return spawnSync('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-C', root, ...args], {
         env: {...env, LC_ALL: 'C'},
         shell: false,
         input,
         timeout,
-        maxBuffer: MAX_GIT_OUTPUT_BYTES,
+        maxBuffer,
     });
 }
 
@@ -353,8 +358,8 @@ function* decodeGitPaths(output) {
     }
 }
 
-/** @param {string} root @param {boolean} trackedOnly @param {string[]} focusList @param {Iterable<string>} changedFiles */
-function getGitFiles(root, trackedOnly, focusList, changedFiles) {
+/** @param {string} root @param {boolean} trackedOnly @param {string[]} focusList @param {Iterable<string>} changedFiles @param {number} deadline */
+function getGitFiles(root, trackedOnly, focusList, changedFiles, deadline) {
     if (trackedOnly) {
         const worktree = runMapGit(root, ['rev-parse', '--is-inside-work-tree']);
         if (worktree.status !== 0 || worktree.stdout.toString('utf8').trim() !== 'true') {
@@ -370,7 +375,6 @@ function getGitFiles(root, trackedOnly, focusList, changedFiles) {
     // repository whose ignore rules apply to them.
     /** @type {Map<string, {directory: string, files: Set<string>}>} */
     const embeddedFiles = new Map();
-    const deadline = Date.now() + MAX_SCAN_MS;
 
     /** @param {string[]} focus */
     function listFiles(focus) {
@@ -461,7 +465,7 @@ function getGitFiles(root, trackedOnly, focusList, changedFiles) {
         }
         return truncated;
     }
-    const truncated = listFiles([]);
+    let truncated = listFiles([]);
     if (truncated === null) return null;
     /** @type {Set<string>} */
     const missingFiles = new Set();
@@ -499,7 +503,7 @@ function getGitFiles(root, trackedOnly, focusList, changedFiles) {
         let batch = [];
         let batchBytes = 0;
         for (const changed of changedFiles) {
-            if (paths.has(changed)) continue;
+            if (paths.has(changed) || !fs.existsSync(path.join(root, changed))) continue;
             const size = Buffer.byteLength(changed) + 1;
             if (batch.length && batchBytes + size > 16000) {
                 listFiles(batch);
@@ -511,9 +515,22 @@ function getGitFiles(root, trackedOnly, focusList, changedFiles) {
         }
         if (batch.length) listFiles(batch);
     }
+    // The owner's index never lists these files; matching against it is quadratic.
     for (const [ownerPrefix, {directory, files}] of embeddedFiles) {
-        const timeout = Math.max(deadline - Date.now(), 1000);
-        const ignored = runMapGit(directory, ['check-ignore', '-z', '--stdin'], timeout, [...files].join('\0') + '\0');
+        const timeout = deadline - Date.now();
+        const ignored = timeout > 0
+            ? runMapGit(directory, ['check-ignore', '--no-index', '-z', '--stdin'], timeout, [...files].join('\0') + '\0')
+            : null;
+        const error = /** @type {NodeJS.ErrnoException | undefined} */ (ignored?.error);
+        if (!ignored || error?.code === 'ETIMEDOUT') {
+            // Out of time: leave out files whose ignore rules were not checked.
+            truncated = true;
+            for (const file of files) {
+                paths.delete(ownerPrefix + file);
+                childUntracked.delete(ownerPrefix + file);
+            }
+            continue;
+        }
         if (ignored.status !== 0) continue;
         for (const file of decodeGitPaths(ignored.stdout)) {
             paths.delete(ownerPrefix + file);
@@ -804,8 +821,9 @@ export function generateRepoMap(options = {}) {
         ? /** @type {number} */ (options.maxMs)
         : MAX_SCAN_MS;
     const focusList = normalizeFocusList(options.focus);
-    const diffSet = options.diff ? getGitDiffFiles(canonicalRoot, !options.trackedOnly) : new Set();
-    const gitInventory = getGitFiles(canonicalRoot, options.trackedOnly ?? false, focusList, diffSet);
+    const gitDeadline = Date.now() + MAX_SCAN_MS;
+    const diffSet = options.diff ? getGitDiffFiles(canonicalRoot, !options.trackedOnly, gitDeadline) : new Set();
+    const gitInventory = getGitFiles(canonicalRoot, options.trackedOnly ?? false, focusList, diffSet, gitDeadline);
     const gitFiles = gitInventory?.paths ?? null;
     const focusPaths = gitInventory?.focusPaths ?? focusList;
     if (options.diff && gitInventory) {
