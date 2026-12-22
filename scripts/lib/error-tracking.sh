@@ -649,24 +649,7 @@ render_agent_summary() {
     local dir jsonl
     dir=$(octo_run_dir)
     jsonl="$dir/agents.jsonl"
-    if [[ "$ledger_option" == --require-readable && ( ! -f "$jsonl" || ! -r "$jsonl" ) ]]; then
-        # Shell file tests cannot distinguish a missing entry from a directory
-        # we cannot search. Only a confirmed missing ledger is optional.
-        if command -v python3 >/dev/null 2>&1 && python3 -I - "$jsonl" <<'PY_MISSING_LEDGER'
-import os
-import sys
-
-try:
-    os.lstat(sys.argv[1])
-except FileNotFoundError:
-    sys.exit(0)
-except OSError:
-    pass
-sys.exit(1)
-PY_MISSING_LEDGER
-        then
-            return 0
-        fi
+    if [[ "$ledger_option" == --require-readable && ( ! -f "$jsonl" || ! -r "$jsonl" || ! -s "$jsonl" ) ]]; then
         printf 'Warning: cannot read agent status ledger: %s\n' "$jsonl"
         return 78
     fi
@@ -687,18 +670,21 @@ import sys
 def reject_constant(value):
     raise ValueError(value)
 
+seen = False
 try:
     with open(sys.argv[1], encoding="utf-8") as ledger:
         for line in ledger:
             if not line.strip():
                 continue
             row = json.loads(line, parse_constant=reject_constant)
+            seen = True
             if not isinstance(row, dict) or not all(
                 isinstance(row.get(key), str) and row[key] for key in ("agent", "status")
             ):
                 sys.exit(1)
 except (OSError, ValueError, RecursionError):
     sys.exit(1)
+sys.exit(0 if seen else 1)
 PY_AGENT_LEDGER
             then
                 printf 'Warning: cannot read agent status ledger: %s\n' "$jsonl"
@@ -712,8 +698,14 @@ PY_AGENT_LEDGER
     local rows ok degraded failed timeout cancelled total selected_rows
     # Process substitutions hide jq's exit status from the loop. Parse first
     # so a damaged ledger cannot turn a required failed seat into an empty table.
-    if ! selected_rows=$(jq -rs --arg filter "$filter" --slurpfile task_scope /dev/stdin "${_OCTO_AGENT_STATUS_LATEST_PER_SEAT}"'
-        (if ($task_scope | length) == 1 then $task_scope[0] else error("invalid task scope") end) as $task_scope |
+    if ! selected_rows=$(jq -rs --arg filter "$filter" --arg ledger_option "$ledger_option" \
+        --slurpfile task_scope /dev/stdin "${_OCTO_AGENT_STATUS_LATEST_PER_SEAT}"'
+        if $ledger_option == "--require-readable" and
+           (length == 0 or any(.[]; type != "object" or
+             (.agent | type != "string" or length == 0) or
+             (.status | type != "string" or length == 0)))
+        then error("invalid agent status rows") else . end
+        | (if ($task_scope | length) == 1 then $task_scope[0] else error("invalid task scope") end) as $task_scope |
         latest_per_seat
         | .[]
         | select(in_scope($filter; $task_scope))

@@ -107,7 +107,17 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
                 check_env['DISCOVER_INPUT_DIR'] = str(directory)
             run = subprocess.run(['bash', '-uc', 'DISCOVER_TASK_IDS=(first)\n' + check],
                                  env=check_env, capture_output=True, text=True)
-            assert run.returncode == 78 and 'Restore the private Discover input directory' in run.stderr, (tree, run)
+            if strict == 'true':
+                assert run.returncode == 78 and 'Restore the private Discover input directory' in run.stderr, (tree, run)
+            else:
+                # The prompt files were cleaned up after a rejected ledger. Recheck
+                # the original invocation without running a provider or restoring them.
+                for ledger_status in ('78', '0'):
+                    retried = subprocess.run(
+                        ['bash', '-uc', check + summary + '\nprintf continued'],
+                        env=dict(check_env, SUMMARY_STATUS=ledger_status), capture_output=True, text=True)
+                    expected = env['RUN_ID'] + ('continued' if ledger_status == '0' else '')
+                    assert (retried.returncode, retried.stdout) == (int(ledger_status), expected), (tree, retried)
     first, second = (seats / name for name in ('first.status', 'second.status'))
     for status in (0, 1, 124):
         run = subprocess.run(['bash', '-c', child], env=dict(env, PROBE_STATUS=str(status)),

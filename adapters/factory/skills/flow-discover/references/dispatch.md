@@ -58,8 +58,9 @@ success. Reuse the same installation for evidence verification.
 
 **Wait for all background agents to complete.** You will be automatically notified as each finishes.
 
-Collect each completed agent’s output. Restore the recorded `DISCOVER_REQUIRE_ALL`,
-`DISCOVER_INPUT_DIR` and the original `DISCOVER_TASK_IDS` array from Step 4.
+Collect each completed agent’s output. Restore the recorded `DISCOVER_REQUIRE_ALL`
+and original `RUN_ID`. In strict mode, also restore `DISCOVER_INPUT_DIR` and the
+planned `DISCOVER_TASK_IDS` array from Step 4.
 If the recorded strict policy is enabled,
 stop before synthesis if any planned seat failed, timed out, was cancelled, or
 has no recorded successful exit. A seat that fails before recording provider
@@ -72,11 +73,11 @@ if [[ "${DISCOVER_REQUIRE_ALL:-}" != true && "${DISCOVER_REQUIRE_ALL:-}" != fals
   printf '%s\n' 'Restore the Discover policy recorded by the bootstrap before synthesis.' >&2
   exit 78
 fi
-if [[ ! -d "${DISCOVER_INPUT_DIR:-}" || ! -x "$DISCOVER_INPUT_DIR" ]]; then
-  printf '%s\n' 'Restore the private Discover input directory from Step 4 before synthesis.' >&2
-  exit 78
-fi
 if [[ "$DISCOVER_REQUIRE_ALL" == true ]]; then
+  if [[ ! -d "${DISCOVER_INPUT_DIR:-}" || ! -x "$DISCOVER_INPUT_DIR" ]]; then
+    printf '%s\n' 'Restore the private Discover input directory from Step 4 before synthesis.' >&2
+    exit 78
+  fi
   if [[ -z "${DISCOVER_TASK_IDS[0]:-}" ]]; then
     printf '%s\n' 'Cannot verify strict Discover results without the planned seat roster.' >&2
     exit 78
@@ -106,6 +107,10 @@ After the checks finish, remove this invocation's private `DISCOVER_INPUT_DIR`
 and its contents. Perform this cleanup even when either check exits nonzero.
 On a nonzero exit, stop before synthesis and show the relevant logs, even if the
 summary printed some results. Keep the probe results and logs for diagnosis.
+In optional-seat mode, once the original ledger is readable and valid again,
+repeat the checks with the original run ID and recorded policy. Reuse that
+invocation’s probe results without relaunching providers or restoring the
+deleted prompt inputs. Apply the same usable-results rule before synthesis.
 
 Base the synthesis decision on this invocation's recorded exits and usable outputs.
 

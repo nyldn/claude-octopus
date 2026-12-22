@@ -459,7 +459,15 @@ EOF
         write_agent_status codex failed 1 0 'Provider failed' 0 '' researcher spawn-damaged
         summary="$(bash "$PROJECT_ROOT/scripts/orchestrate.sh" agent-summary --require-readable)" || exit 1
         [[ "$summary" == *'1 of 1 agents failed'* ]] || exit 1
-        printf '{"agent":' >> "$WORKSPACE_DIR/runs/$OCTOPUS_RUN_ID/agents.jsonl"
+        ledger="$WORKSPACE_DIR/runs/$OCTOPUS_RUN_ID/agents.jsonl"
+        healthy=$(cat "$ledger")
+        for row in '{"agent":"codex"}' '{"agent":"","status":"failed"}' '{"agent":"codex","status":9}'; do
+            printf '%s\n%s\n' "$healthy" "$row" > "$ledger"
+            summary_rc=0
+            summary="$(bash "$PROJECT_ROOT/scripts/orchestrate.sh" agent-summary --require-readable)" || summary_rc=$?
+            [[ "$summary_rc" == 78 && "$summary" == *'cannot read agent status ledger'* ]] || exit 1
+        done
+        printf '%s\n{"agent":' "$healthy" > "$ledger"
         summary_rc=0
         summary="$(bash "$PROJECT_ROOT/scripts/orchestrate.sh" agent-summary --require-readable)" || summary_rc=$?
         [[ "$summary_rc" == 78 && "$summary" == *'cannot read agent status ledger'* ]] || exit 1
@@ -478,21 +486,26 @@ EOF
         [[ "$summary_rc" == 78 && "$summary" == *'cannot read agent status ledger'* ]]
     ); then test_pass; else test_fail "summary CLI conflated failed seats with a damaged ledger"; fi
 
-    test_case "required ledger readability distinguishes absent and inaccessible data"
+    test_case "required ledger readability rejects absent, empty and inaccessible data"
     if (
         export OCTOPUS_RUN_ID=discover-ledger-path OCTOPUS_REQUIRE_ALL=false
         dir="$WORKSPACE_DIR/runs/$OCTOPUS_RUN_ID"
         ledger="$dir/agents.jsonl"
-        render_agent_summary "" null ledger --require-readable || exit 1
-        mkdir -p "$dir"
-        render_agent_summary "" null ledger --require-readable || exit 1
-        : > "$ledger"
-        render_agent_summary "" null ledger --require-readable || exit 1
         failed_path_returns_78() {
             summary_rc=0
             summary="$(render_agent_summary "" null ledger --require-readable)" || summary_rc=$?
             [[ "$summary_rc" == 78 && "$summary" == *'cannot read agent status ledger'* ]]
         }
+        render_agent_summary || exit 1
+        failed_path_returns_78 || exit 1
+        mkdir -p "$dir"
+        failed_path_returns_78 || exit 1
+        : > "$ledger"
+        failed_path_returns_78 || exit 1
+        printf ' \n' > "$ledger"
+        failed_path_returns_78 || exit 1
+        printf '{"agent":"codex","status":"failed"}\n' > "$ledger"
+        render_agent_summary "" null ledger --require-readable || exit 1
         chmod 000 "$dir"
         if [[ ! -x "$dir" ]]; then
             rc=0
