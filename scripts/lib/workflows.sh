@@ -5297,8 +5297,8 @@ tangle_develop() {
 
     task_group="${OCTOPUS_TANGLE_RUN_ID:-}"
     if [[ -n "$task_group" ]]; then
-        # "-wave-<n>" names the waves of a run, so a run cannot use it itself.
-        if [[ ! "$task_group" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ || "$task_group" == *..* || "$task_group" =~ -wave-[0-9]+$ ]]; then
+        # "-wave-<n>" names the waves of a run, so a run cannot use it itself (macOS ignores case).
+        if [[ ! "$task_group" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ || "$task_group" == *..* || "$task_group" =~ -[Ww][Aa][Vv][Ee]-[0-9]+$ ]]; then
             log ERROR "Invalid OCTOPUS_TANGLE_RUN_ID: $task_group"
             return 1
         fi
