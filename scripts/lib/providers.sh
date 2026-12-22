@@ -719,11 +719,14 @@ detect_claude_code_version() {
     # Bedrock keeps the 5.5 defaults because 5.6 is not in every region. These are the
     # signs detect_enterprise_backend uses, plus Claude Code's own switches, which can
     # also be set in its settings files.
+    local _claude_settings=("${CLAUDE_CONFIG_DIR:-${HOME}/.claude}/settings.json"
+        "${PROJECT_ROOT:-$PWD}/.claude/settings.json" "${PROJECT_ROOT:-$PWD}/.claude/settings.local.json"
+        /etc/claude-code/managed-settings.json "/Library/Application Support/ClaudeCode/managed-settings.json")
+    [[ ! "${OCTOPUS_CLAUDE_BIN:-}" =~ --settings[=\ ]+([^\ ]+) ]] || _claude_settings+=("${BASH_REMATCH[1]}")
     if [[ " ${CLAUDE_CODE_USE_BEDROCK:-} ${CLAUDE_CODE_USE_MANTLE:-} " =~ \ (1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn])\  || -n "${AWS_BEDROCK_REGION:-}" ||
           ( -n "${AWS_REGION:-}" && -n "${AWS_ACCESS_KEY_ID:-}" ) ]] ||
-       grep -qsiE '"CLAUDE_CODE_USE_(BEDROCK|MANTLE)"[[:space:]]*:[[:space:]]*"?(1|true|yes|on)([^a-z0-9]|$)' \
-           "${CLAUDE_CONFIG_DIR:-${HOME}/.claude}/settings.json" "${PROJECT_ROOT:-$PWD}/.claude/settings.json" \
-           "${PROJECT_ROOT:-$PWD}/.claude/settings.local.json"; then
+       grep -qiE '"CLAUDE_CODE_USE_(BEDROCK|MANTLE)":"?(1|true|yes|on)[",}]' \
+           <<< "$(cat "${_claude_settings[@]}" 2>/dev/null | tr -d '[:space:]')"; then
         SUPPORTS_CLAUDE_5_6=false
     fi
 

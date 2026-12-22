@@ -546,6 +546,19 @@ group_fable5_escalation() {
         test_fail "Opus 5.5 should remain eligible for the opted-in escalation, got '$got'"
     fi
 
+    test_case "a saved Opus pin is not escalated"
+    echo '{"providers":{"claude":{"opus":"claude-opus-5-5"}}}' >"$TEST_TMP_DIR/saved-opus.json"
+    got=$(env OCTOPUS_STATE_DIR="$OCTOPUS_STATE_DIR" WORKSPACE_DIR="$WORKSPACE_DIR" \
+        OCTOPUS_PROVIDERS_CONFIG="$TEST_TMP_DIR/saved-opus.json" bash -c "
+    source '$FEATURES_LIB'; source '$PROJECT_ROOT/scripts/lib/quota-watcher.sh'
+    source '$PROJECT_ROOT/scripts/lib/model-resolver.sh'; source '$FABLE_LIB'
+    fable5_maybe_escalate 'claude-opus-5-5' 'architect' 'claude-opus' 'grasp'")
+    if [[ "$got" == "claude-opus-5-5" ]]; then
+        test_pass
+    else
+        test_fail "a saved Opus pin must stay in use, got '$got'"
+    fi
+
     test_case "strategist escalates to Fable 5"
     got=$(escalate strategist)
     if [[ "$got" == "claude-fable-5-1" ]]; then

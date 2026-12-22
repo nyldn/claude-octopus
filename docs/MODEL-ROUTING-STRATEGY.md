@@ -49,7 +49,7 @@ Both Claude defaults need Claude Code v2.1.354 or newer in the CLI that runs the
 seat. Older clients, and clients configured for Amazon Bedrock, use the newest
 earlier Opus and Sonnet that the client supports. Octopus checks the CLI version,
 not whether the account can use a model. It sees Bedrock from the environment and
-Claude Code's settings files; if a wrapper script turns it on, pin the 5.5 models.
+Claude Code's settings files; if a wrapper script or another source turns it on, pin the 5.5 models.
 A Codex host does not check the Claude version and uses older defaults.
 Fable 5.1 and GPT-6 Astra are cataloged but remain explicit capability
 escalations. Neither is an automatic default, premium-tier target, or generic

@@ -593,8 +593,9 @@ cmd_list() {
                     ;;
                 claude)
                     if [[ -n "${OCTOPUS_OPUS_MODEL:-}" || -n "${OCTOPUS_CLAUDE_MODEL:-}" ||
-                          -n "${CLAUDE_MODEL:-}" ]]; then
-                        echo "    WARN: Claude provider-wide pin disables bounded escalation."
+                          -n "${CLAUDE_MODEL:-}" ]] ||
+                       jq -e '.providers.claude | (.opus // "claude-opus-5") != "claude-opus-5" or .opus_model' "$CONFIG_FILE" >/dev/null 2>&1; then
+                        echo "    WARN: Claude or Opus pin disables bounded escalation."
                     fi
                     ;;
             esac
@@ -710,6 +711,7 @@ cmd_set() {
         capability="${provider_arg#*.}"
     fi
     provider="$(canonical_provider "$provider")"
+    [[ "$provider" != claude ]] || model="${model#claude:}"
 
     for arg in "${@:3}"; do
         [[ "$arg" == "--session" ]] && session=true

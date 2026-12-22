@@ -76,23 +76,26 @@ fi
 # Claude Fable 5.1 (Mythos-class, $10/$50 MTok, 1M ctx) remains opt-in only:
 # pin OCTOPUS_OPUS_MODEL=claude-fable-5-1. Never auto-selected — $10/$50 per MTok,
 # and Anthropic retains prompts/outputs up to 30 days for safety classifiers.
-opus_default_model() {
-    if [[ -n "${OCTOPUS_OPUS_MODEL:-}" ]]; then
-        echo "$OCTOPUS_OPUS_MODEL"
-        return 0
-    fi
+opus_saved_model() {
     local config_file="${OCTOPUS_PROVIDERS_CONFIG:-${HOME}/.claude-octopus/config/providers.json}" saved=""
     if [[ -f "$config_file" ]] && command -v jq >/dev/null 2>&1; then
         # Setup used to write "opus": "claude-opus-5" to every config, so it is not a choice.
         saved="$(jq -r '.providers.claude | [(.opus | strings | select(. != "claude-opus-5")), (.opus_model | strings)] | first // empty' "$config_file" 2>/dev/null)" || saved=""
+        saved="${saved#claude:}"
     fi
     if [[ -n "$saved" ]] &&
        validate_model_name_for_provider claude "$saved" >/dev/null 2>&1 &&
        _octo_automatic_model_allowed "$saved" claude; then
         echo "$saved"
-        return 0
     fi
-    if [[ "${SUPPORTS_CLAUDE_5_6:-false}" == "true" ]]; then
+}
+
+opus_default_model() {
+    local saved
+    saved="${OCTOPUS_OPUS_MODEL:-$(opus_saved_model)}"
+    if [[ -n "$saved" ]]; then
+        echo "$saved"
+    elif [[ "${SUPPORTS_CLAUDE_5_6:-false}" == "true" ]]; then
         echo "claude-opus-5-6"
     elif [[ "${SUPPORTS_OPUS_5_5:-false}" == "true" ]]; then
         echo "claude-opus-5-5"
@@ -850,7 +853,9 @@ resolve_octopus_model() {
                 if [[ -n "$resolved_model" && "$resolved_model" == *:* ]]; then
                     resolved_model="$(_octo_tier_target_model "$canonical_provider" "$resolved_model" 2>/dev/null || true)"
                 fi
+                local opus_pin=""
                 if [[ "$canonical_provider:$resolved_model" == claude:opus ]]; then
+                    opus_pin="${OCTOPUS_OPUS_MODEL:-}"
                     resolved_model="$(opus_default_model)"
                 elif [[ -n "$resolved_model" && "$resolved_model" =~ ^[a-z_]+$ ]]; then
                     # Capability ref in tier map
@@ -863,7 +868,7 @@ resolve_octopus_model() {
                         [[ -n "$resolved_model" ]] || resolved_model="$(sonnet_default_model)"
                     fi
                 fi
-                if [[ -n "$resolved_model" && "$resolved_model" != "null" ]] && ! _octo_automatic_model_allowed "$resolved_model" "$canonical_provider"; then
+                if [[ -n "$resolved_model" && "$resolved_model" != "null" && "$resolved_model" != "$opus_pin" ]] && ! _octo_automatic_model_allowed "$resolved_model" "$canonical_provider"; then
                     [[ -n "$_trace" ]] && echo "[model-trace] Tier 5 (cost mode ${cost_mode}): REJECTED explicit-only model $resolved_model" >&2
                     resolved_model=""
                     tier_reasoning=""
