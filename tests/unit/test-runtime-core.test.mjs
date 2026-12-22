@@ -234,7 +234,7 @@ test('stale owner reclamation and concurrent JSON updates', async t => {
   assert.equal(fs.existsSync(lock),false);
 });
 
-for (const scenario of ['temporary denial', 'persistent denial', 'lost ownership', 'other error']) {
+for (const scenario of ['temporary denial', 'persistent denial', 'lost ownership', 'other error', 'unreadable destination']) {
   test('Windows JSON replacement handles ' + scenario, {skip: !test.mock?.method}, t => {
     const dir = fixture(t);
     const file = path.join(dir,'store.json');
@@ -244,9 +244,16 @@ for (const scenario of ['temporary denial', 'persistent denial', 'lost ownership
     const denied = Object.assign(Error('JSON destination is in use'), {
       code: scenario === 'other error' ? 'EISDIR' : 'EPERM'
     });
+    const unreadable = Object.assign(Error('Cannot stat JSON destination'), {code:'EIO'});
     let attempts = 0, writes = 0;
+    let destinationUnreadable = false;
+    const lstat = fs.lstatSync;
+    t.mock.method(fs,'lstatSync',(target,options) => {
+      if (target === file && destinationUnreadable) throw unreadable;
+      return lstat(target,options);
+    });
     t.mock.method(fs,'renameSync',(source,destination) => {
-      if (destination === file && (++attempts === 1 || scenario !== 'temporary denial')) throw denied;
+      if (destination === file && (++attempts === 1 || scenario === 'persistent denial')) throw denied;
       return rename(source,destination);
     });
     const wait = t.mock.method(Atomics,'wait',() => {
@@ -255,6 +262,7 @@ for (const scenario of ['temporary denial', 'persistent denial', 'lost ownership
         rename(lock,path.join(dir,'previous-lock'));
         fs.mkdirSync(path.join(lock,'successor'),{recursive:true});
       }
+      destinationUnreadable = scenario === 'unreadable destination';
       return 'timed-out';
     });
     const platform = Object.getOwnPropertyDescriptor(process,'platform');
@@ -262,8 +270,9 @@ for (const scenario of ['temporary denial', 'persistent denial', 'lost ownership
     try {
       const write = () => updateJson(file,value => { writes++; return value + 1; });
       if (scenario === 'temporary denial') write();
-      else assert.throws(write,error => error === denied);
+      else assert.throws(write,error => error === (scenario === 'unreadable destination' ? unreadable : denied));
     } finally {
+      destinationUnreadable = false;
       Object.defineProperty(process,'platform',platform);
     }
     assert.equal(writes,1);

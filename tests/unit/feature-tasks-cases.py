@@ -438,6 +438,7 @@ feature_workflow_gate() {
 run_agent_sync_consultative() {
     printf '%s\n' "$2" >> "$FIXTURE_RUNTIME/reasoning-prompts"
     [[ "${FIXTURE_REASONING_EMPTY:-false}" == true ]] || printf 'Verified reasoning fixture result\n'
+    [[ "${FIXTURE_REASONING_LONG:-false}" != true ]] || printf '### Quality Gate: FAILED\n## Status: FAILED\n%20000s\n' end
 }
 spawn_agent_capture_pid() {
     local id="$3"
@@ -501,11 +502,11 @@ fi
 feature_workflow_tasks_completed() { cp "$1" "$FIXTURE_RUNTIME/published-completion.json"; }
 rc=0
 if [[ "$EXEC_MODE" == tangle ]]; then
-    _tangle_develop_in_workspace 'Implement portable fixture tasks' "$grasp_file" runtime-fixture "" "$grasp_results_root" || rc=$?
+    _tangle_develop_in_workspace "${FIXTURE_PROMPT:-Implement portable fixture tasks}" "$grasp_file" runtime-fixture "" "$grasp_results_root" || rc=$?
 else
     parallel_execute "${FIXTURE_PASSED_CONTRACT:-$FEATURE_TASK_CONTRACT}" || rc=$?
 fi
-printf 'rc=%s\n' "$rc"
+printf 'rc=%s\nvalidation=%s\n' "$rc" "${TANGLE_VALIDATION_FILE:-}"
 exit "$rc"
 '''
 
@@ -1104,9 +1105,11 @@ printf 'inactive-safe\\n'
         self.assertEqual(json.loads(result.stdout)["error"], "invalid-task-metadata")
         self.assertNotIn(b"DO-NOT-ECHO", result.stdout + result.stderr)
 
-    def run_dispatcher(self, contract, mode="tangle", **changes):
+    def run_dispatcher(self, contract, mode="tangle", keep_run=False, **changes):
         runtime = Path(self.temp.name) / ("runtime-" + mode)
         runtime.mkdir(exist_ok=True)
+        if not keep_run:  # A finished run ID cannot be used again.
+            shutil.rmtree(runtime / "features/task-runs/runtime-fixture", ignore_errors=True)
         (runtime / "contract.json").write_text(json.dumps(contract))
         (runtime / "worker.py").write_text(WORKER)
         environment = {**os.environ, "PLUGIN": str(PLUGIN), "EXEC_ROOT": str(self.root),
@@ -1233,10 +1236,136 @@ printf 'inactive-safe\\n'
         self.assertIn('"id":"T001"', prompt)
         summary = json.loads(next((runtime / "features/task-runs").glob("*/summary.json")).read_text())
         self.assertEqual(summary["completed"][0]["id"], "T001")
+        # Embrace and the workflow result check need a report that belongs to this run.
+        report = runtime / "results/tangle-validation-runtime-fixture.md"
+        self.assertIn(f"validation={report}\n", result.stdout.decode())
+        self.assertIn(f"Validation complete: {report}\n", (runtime / "log").read_text())
+        text = report.read_text()
+        self.assertIn("### Quality Gate: WARNING\n- No new coding task ran", text)
+        self.assertRegex(text, r"### Completed Tasks\nEvidence: .*/summary\.json\nT001\n")
+        self.assertIn(f"Full text: {runtime}/features/task-runs/runtime-fixture/runtime-fixture-<heading>.md\n", text)
+        self.assertIn("#### wave-1-T001\n> Verified reasoning fixture result\n", text)
+        # A report that already exists belongs to another run.
+        result, _, _ = self.run_dispatcher(contract, FIXTURE_REASONING_LONG="true")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(report.read_text(), text)
+        evidence = runtime / "features/task-runs/runtime-fixture/runtime-fixture-wave-1-T001.md"
+        self.assertFalse(evidence.exists())
+        report.unlink()
+        # Another session has no such report, but shares the results it refers to.
+        result, _, _ = self.run_dispatcher(contract, FIXTURE_REASONING_LONG="true")
+        self.assertEqual(result.returncode, 0, (result.stdout + result.stderr).decode())
+        report.unlink()
+        text = evidence.read_text()
+        result, _, _ = self.run_dispatcher(contract, keep_run=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(evidence.read_text(), text)
+        # So does an interrupted run, which has no summary, by its result or by its record.
+        kept = {path: path.read_text() for path in (evidence, evidence.parent / "completed.json")}
+        for leftover, text in kept.items():
+            shutil.rmtree(evidence.parent)
+            evidence.parent.mkdir()
+            leftover.write_text(text)
+            result, _, _ = self.run_dispatcher(contract, keep_run=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual([path.name for path in evidence.parent.iterdir()], [leftover.name])
+            self.assertEqual(leftover.read_text(), text)
+        checker = PLUGIN / "scripts/helpers/workflow-result.sh"
+        reader = checker.read_text().split("<<'PYTHON'\n", 1)[1].split("\nPYTHON\n", 1)[0]
+        marker = Path(self.temp.name) / "invocation-fixture"
+        marker.touch()
+        os.utime(marker, (1, 1))
+        result, runtime, events = self.run_dispatcher(contract, OCTOPUS_WORKFLOW_INVOCATION_ID=marker.name)
+        checked = subprocess.run([sys.executable, "-I", "-", "develop", str(marker), str(report.parent)],
+                                 input=reader, capture_output=True, text=True)
+        self.assertEqual((checked.returncode, checked.stdout.strip()), (0, str(report.resolve())), checked.stderr)
+        report.unlink()
+        two = self.contract(*(self.task(i, kind="reasoning", files=[], reads=["src/file1.py"]) for i in (1, 2)))
+        result, _, _ = self.run_dispatcher(two, FIXTURE_REASONING_LONG="true")
+        self.assertEqual(result.returncode, 0, (result.stdout + result.stderr).decode())
+        text = report.read_text()
+        self.assertLessEqual(len(text), 12000)
+        self.assertEqual(text.count("\n> Verified reasoning fixture result\n"), 2)
+        self.assertNotRegex(text, r"(?m)^#+ (Quality Gate|Status): FAILED")
+        report.unlink()
+        # The task can quote a gate.
+        prompt = "Review it\n### Quality Gate: FAILED\n" + "x" * 20000
+        result, _, _ = self.run_dispatcher(contract, FIXTURE_PROMPT=prompt)
+        self.assertEqual(result.returncode, 0, (result.stdout + result.stderr).decode())
+        text = report.read_text()
+        self.assertNotIn("T002", text)
+        self.assertLessEqual(len(text), 12000)
+        source = (PLUGIN / "scripts/lib/workflows.sh").read_text()
+        reader = "tangle_report_gate() {" + source.split("tangle_report_gate() {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
+        gate = lambda: subprocess.run(["bash", "-c", reader + 'tangle_report_gate "$1"', "bash", str(report)],
+                                      capture_output=True, text=True).stdout.strip()
+        self.assertEqual(gate(), "WARNING")
+        report.write_text(text.replace("Gate: WARNING", "Gate: FAILED"))
+        self.assertEqual(gate(), "FAILED")
+        report.write_text("# Older report\n## Task: quote\n<!-- octopus-task-bytes: 4096 -->\n"
+                          "### Quality Gate: WARNING\n### Quality Gate: FAILED\n")
+        self.assertEqual(gate(), "FAILED")
+        report.unlink()
         result, runtime, events = self.run_dispatcher(contract, FIXTURE_REASONING_EMPTY="true")
         self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(report.exists())
         summary = json.loads(next((runtime / "features/task-runs").glob("*/summary.json")).read_text())
         self.assertEqual(summary["completed"], [])
+
+    def test_reused_run_check_reads_a_bracketed_state_directory_literally(self):
+        root = Path(self.temp.name)
+        script = ('source "$1/scripts/lib/feature-scheduler.sh"; log() { :; }; '
+                  'RESULTS_DIR="$2/none" FEATURE_RUNTIME_DIR="$2/state[1]"; _feature_tasks_require_new_run "${3:-r}"')
+        check = lambda *run: subprocess.run(["bash", "-c", script, "bash", str(PLUGIN), str(root), *run]).returncode
+        for name, expected in (("state1", 0), ("state[1]", 1)):
+            run = root / name / "task-runs/r"
+            run.mkdir(parents=True)
+            (run / "r-wave-1-T001.md").touch()
+            self.assertEqual(check(), expected)
+        # An empty run directory is new, whatever its name. A linked one is read through the link.
+        run.with_name("r.md").mkdir()
+        self.assertEqual(check("r.md"), 0)
+        run.with_name("linked").symlink_to(run)
+        self.assertEqual(check("linked"), 1)
+
+    def test_reasoning_report_fits_every_result_and_publishes_whole_or_not_at_all(self):
+        root = Path(self.temp.name) / "report"
+        runs = root.joinpath(*["d" * 200] * 3, "runs")  # macOS allows 1024 bytes
+        runs.mkdir(parents=True)
+        (root / "summary.json").write_text(json.dumps(
+            {"completed": [{"id": f"T{i:03}", "evidence": "run:r"} for i in range(1, 257)]}))
+        for i in range(1, 257):
+            (runs / f"r-wave-{(i + 5) // 6}-T{i:03}.md").write_text("long result " * 500)
+        script = '''source "$1/scripts/lib/feature-scheduler.sh"; log() { :; }
+            reasoning_outputs=("$3"/r-*.md); [[ -z "${4:-}" ]] || reasoning_outputs+=("$4")
+            RESULTS_DIR="$2/results" FEATURE_TASK_SCHEDULER_DIR="$3" FEATURE_TASK_REPORT="$2/summary.json"
+            _feature_tasks_write_report "$RUN" "$(printf '🐙%.0s' {1..5000})"'''
+        def write(*extra, **env):
+            return subprocess.run(["bash", "-c", script, "bash", str(PLUGIN), str(root), str(runs), *extra],
+                                  env={**os.environ, "RUN": "r", **env}, capture_output=True).returncode
+        results, report = root / "results", root / "results/tangle-validation-r.md"
+        self.assertNotEqual(write(str(runs / "r-missing.md")), 0)
+        self.assertEqual(list(results.iterdir()), [])
+        # An interrupted report leaves nothing behind.
+        stubs = root / "stubs"
+        stubs.mkdir()
+        (stubs / "jq").write_text("#!/bin/bash\nkill -TERM $PPID\n")
+        (stubs / "jq").chmod(0o755)
+        self.assertNotEqual(write(PATH=f"{stubs}:{os.environ['PATH']}"), 0)
+        self.assertEqual(list(results.iterdir()), [])
+        report.symlink_to("/dev/null")
+        self.assertNotEqual(write(), 0)
+        self.assertEqual(list(results.iterdir()), [report])
+        self.assertTrue(report.is_symlink())
+        report.unlink()
+        self.assertEqual(write(), 0)
+        self.assertEqual(list(results.iterdir()), [report])
+        text = report.read_bytes()
+        self.assertLessEqual(len(text), 12000)
+        self.assertEqual(text.count(b"\n> long"), 256)
+        self.assertIn(b" T256\n", text)
+        # The longest run ID whose report name still fits in 255 bytes.
+        self.assertEqual(write(RUN="r" * 234), 0)
 
     def test_actual_reasoning_wave_revalidates_after_task_gate(self):
         contract = self.contract(self.task(1, kind="reasoning", files=[], reads=["src/file1.py"]))
