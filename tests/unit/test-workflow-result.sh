@@ -552,7 +552,8 @@ else
 fi
 EOF
     chmod 755 "$root/codex" "$root/claude"
-    printf '%s\n' '# Develop summary' 'All slices implemented.' > "$root/context.md"
+    local context="$root/context.md"
+    printf '%s\n' '# Develop summary' 'All slices implemented.' > "$context"
 
     source "$PROJECT_ROOT/scripts/lib/agent-sync.sh"
     source "$PROJECT_ROOT/scripts/lib/secure.sh"
@@ -568,6 +569,21 @@ EOF
         if [[ "$scenario" != map-no-git ]]; then
             git -C "$PROJECT_ROOT" init -q || return 1
             git -C "$PROJECT_ROOT" add build.mjs || return 1
+        fi
+        if [[ "$scenario" == map-run-* ]]; then
+            local run_worktree="$root/run"
+            context="$root/tangle-validation-7.md"
+            mv "$root/context.md" "$context"
+            git -C "$PROJECT_ROOT" -c user.name=Test -c user.email=test@example.invalid \
+                -c core.hooksPath=/dev/null commit -qm fixture || return 1
+            git -C "$PROJECT_ROOT" worktree add -q --detach "$run_worktree" || return 1
+            printf '%s\n' 'export function changedInRun() {}' > "$run_worktree/build.mjs"
+            [[ "$scenario" != map-run-foreign ]] || {
+                run_worktree="$OCTOPUS_PROJECT_DIR"
+                git -C "$run_worktree" init -q || return 1
+                git -C "$run_worktree" add . || return 1
+            }
+            jq -n --arg worktree "$run_worktree" '{runWorktree:$worktree}' > "$root/.tangle-7-git.json"
         fi
     fi
 
@@ -606,7 +622,7 @@ EOF
 
     set +e
     OCTOPUS_PERSISTENCE_AVAILABLE=true CODEX_SUBAGENT_PREAMBLE="" \
-        embrace_debate_gate develop-deliver 'Review delivery readiness' "$root/context.md" >"$root/gate.out" 2>&1
+        embrace_debate_gate develop-deliver 'Review delivery readiness' "$context" >"$root/gate.out" 2>&1
 )
 
 test_case "Embrace sends only the selected project's tracked map when enabled"
@@ -625,6 +641,18 @@ if OCTOPUS_REPO_MAP=1 OCTOPUS_EMBRACE_REPO_MAP=1 run_gate map-enabled other &&
     test_pass
 else
     test_fail "unexpected repository map in the Embrace prompts"
+fi
+
+test_case "Embrace maps the Tangle run's own worktree and never another repository"
+if OCTOPUS_REPO_MAP=1 OCTOPUS_EMBRACE_REPO_MAP=1 run_gate map-run-isolated other &&
+   grep -Fq 'changedInRun' "$TEST_TMP_DIR/map-run-isolated/review-prompt" &&
+   ! grep -Fq 'buildFixture' "$TEST_TMP_DIR/map-run-isolated/review-prompt" &&
+   OCTOPUS_REPO_MAP=1 OCTOPUS_EMBRACE_REPO_MAP=1 run_gate map-run-foreign other &&
+   [[ -s "$TEST_TMP_DIR/map-run-foreign/review-prompt" ]] &&
+   ! grep -Fq '<<<OCTO_REPO_MAP_UNTRUSTED_DATA>>>' "$TEST_TMP_DIR/map-run-foreign/review-prompt"; then
+    test_pass
+else
+    test_fail "the gate did not map the selected run's worktree"
 fi
 
 test_case "a codex usage-limit failure is named in the gate artifact and the synthesis prompt"

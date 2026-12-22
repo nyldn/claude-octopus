@@ -59,6 +59,16 @@ function writeFile(filePath, content) {
     fs.writeFileSync(filePath, typeof content === 'string' ? content : JSON.stringify(content, null, 2));
 }
 
+/**
+ * Treat the long padding names in an index as files on disk. Missing files do
+ * not count toward the listing limit, and creating thousands would be slow.
+ * @param {import('node:test').TestContext} t
+ */
+function padWithExistingFiles(t) {
+    const exists = fs.existsSync;
+    t.mock.method(fs, 'existsSync', (/** @type {string} */ file) => /x{200}/.test(String(file)) || exists(file));
+}
+
 function fixtureGit(cwd, args, input) {
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')));
     const result = spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=' + os.devNull, ...args], {
@@ -215,6 +225,7 @@ test('map.mjs honors submodule indexes and ignore rules in ordinary maps', t => 
     const trackedOnly = generateRepoMap({root: repo, trackedOnly: true});
     assert.deepEqual(trackedOnly.entries.map(entry => entry.path), ['a.mjs']);
 
+    padWithExistingFiles(t);
     // Put the gitlink beyond the retained index prefix. A literal focus probe
     // still needs to discover the gitlink before querying its worktree.
     const oid = fixtureGit(repo, ['rev-parse', ':a.mjs']).stdout.trim();
@@ -360,6 +371,7 @@ test('map.mjs reports a broken Git inventory and requires Git for a tracked-only
 });
 
 test('map.mjs bounds a large Git inventory and reserves focus outside the retained prefix', t => {
+    padWithExistingFiles(t);
     const repo = makeTmp(t, 'octo-map-large-index-');
     fixtureGit(repo, ['init', '-q']);
     writeFile(path.join(repo, 'a.mjs'), 'export function first() {}\n');
@@ -547,6 +559,7 @@ exec '${git}' "$@"
 });
 
 test('map.mjs does not spend the Git output limit on skipped directories', t => {
+    padWithExistingFiles(t);
     const repo = makeTmp(t, 'octo-map-large-vendor-');
     fixtureGit(repo, ['init', '-q']);
     writeFile(path.join(repo, 'z-app.mjs'), 'export function app() {}\n');
@@ -605,6 +618,16 @@ test('map.mjs lists remaining files after a large unstaged deletion', t => {
         assert.deepEqual(map.entries.map(entry => entry.path), ['z-selected/app.mjs']);
         assert.equal(map.scan_truncated, false);
     }
+
+    // The same applies when another file keeps the directory in place.
+    writeFile(path.join(repo, 'a-large', 'stable.mjs'), 'export function stable() {}\n');
+    fixtureGit(repo, ['add', 'a-large/stable.mjs']);
+    for (const trackedOnly of [false, true]) {
+        const map = generateRepoMap({root: repo, trackedOnly, diff: true});
+        assert.deepEqual(map.entries.map(entry => entry.path).sort(), ['a-large/stable.mjs', 'z-selected/app.mjs']);
+        assert.equal(map.scan_truncated, false);
+        assert.ok(map.diff_files.length > 51000);
+    }
 });
 
 test('map.mjs scans tracked files before untracked generated files', t => {
@@ -621,6 +644,11 @@ test('map.mjs scans tracked files before untracked generated files', t => {
     for (let i = 0; i < 20; i += 1) writeFile(path.join(repo, 'a-generated', `${i}.mjs`), 'export function made() {}\n');
     const map = generateRepoMap({root: repo, maxFiles: 2});
     assert.deepEqual(map.entries.map(entry => entry.path).sort(), ['app.mjs', 'component/part.mjs']);
+
+    // A listing past the limit must not stop the scan before the submodule.
+    for (let i = 0; i < 37000; i += 1) fs.writeFileSync(path.join(repo, 'a-generated', `${'x'.repeat(230)}-${i}.tmp`), '');
+    const large = generateRepoMap({root: repo, maxFiles: 2});
+    assert.deepEqual(large.entries.map(entry => entry.path).sort(), ['app.mjs', 'component/part.mjs']);
 });
 
 test('map.mjs maps loose files beside a bare repository', t => {
@@ -632,6 +660,7 @@ test('map.mjs maps loose files beside a bare repository', t => {
 });
 
 test('map.mjs keeps changed files when a staged diff exceeds the listing cap', t => {
+    padWithExistingFiles(t);
     const repo = makeTmp(t, 'octo-map-large-diff-');
     fixtureGit(repo, ['init', '-q']);
     writeFile(path.join(repo, 'z-feature.mjs'), 'export function feature() {}\n');

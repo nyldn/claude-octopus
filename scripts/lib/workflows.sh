@@ -6943,6 +6943,26 @@ embrace_gate_failure_reason() {
     sed -n '1s/^== [^ ]* [^ ]* exited [^:]*: //p' "$capture" 2>/dev/null | cut -c1-240
 }
 
+# Print the worktree of the Tangle run that produced a validation artifact, or
+# the project itself when the run was not isolated. Fails if the recorded
+# worktree is gone or belongs to another repository.
+embrace_gate_map_root() {
+    local context_file="$1" project_root="$2" name metadata worktree prefix project_git worktree_git
+    name=$(basename "$context_file" .md)
+    metadata="$(dirname "$context_file")/.tangle-${name#tangle-validation-}-git.json"
+    if [[ "$name" != tangle-validation-* || ! -f "$metadata" ]]; then
+        printf '%s\n' "$project_root"
+        return 0
+    fi
+    worktree=$(jq -r '.runWorktree // empty' "$metadata" 2>/dev/null) || return 1
+    [[ -n "$worktree" && -d "$worktree" ]] || return 1
+    project_git=$(git -C "$project_root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
+    worktree_git=$(git -C "$worktree" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
+    [[ "$project_git" == "$worktree_git" ]] || return 1
+    prefix=$(git -C "$project_root" rev-parse --show-prefix 2>/dev/null) || return 1
+    printf '%s\n' "$worktree${prefix:+/${prefix%/}}"
+}
+
 embrace_debate_gate() {
     local gate="$1"
     local prompt="$2"
@@ -7018,9 +7038,12 @@ Return a concise gate review with:
 
     if [[ "${OCTOPUS_EMBRACE_REPO_MAP:-0}" == "1" ]] &&
        declare -F octo_repo_map_context_for_prompt >/dev/null 2>&1; then
-        local repo_root repo_map
+        local repo_root repo_map=""
         repo_root="${PROJECT_ROOT:-${OCTOPUS_PROJECT_DIR:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}}"
-        repo_map=$(octo_repo_map_context_for_prompt "$repo_root" "${OCTOPUS_REPO_MAP_BUDGET:-1200}" "" 1 1) || repo_map=""
+        # Tangle leaves its changes in the run's own worktree, so map that one.
+        if repo_root=$(embrace_gate_map_root "$context_file" "$repo_root"); then
+            repo_map=$(octo_repo_map_context_for_prompt "$repo_root" "${OCTOPUS_REPO_MAP_BUDGET:-1200}" "" 1 1) || repo_map=""
+        fi
         if [[ -n "$repo_map" ]]; then
             gate_prompt+=$'\n\n'"$repo_map"
         fi

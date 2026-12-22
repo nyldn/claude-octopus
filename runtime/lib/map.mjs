@@ -432,31 +432,36 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
 
     /** @type {Set<string>} */
     const untrackedPaths = new Set();
+    // Tracked files known to be missing from the worktree.
+    /** @type {Set<string>} */
+    const absentPaths = new Set();
     /** @type {Map<string, boolean>} */
     const directories = new Map();
     /** @param {string} file */
-    function hasDirectory(file) {
+    function isPresent(file) {
         const directory = path.posix.dirname(file);
         let present = directories.get(directory);
         if (present === undefined) {
             present = fs.existsSync(path.join(root, directory));
             directories.set(directory, present);
         }
-        return present;
+        return present && fs.existsSync(path.join(root, file));
     }
+    const isUntracked = (/** @type {string} */ entry) => entry.startsWith('? ');
 
     /** @param {string[]} focus */
     function listFiles(focus) {
         let remainingBytes = MAX_GIT_OUTPUT_BYTES;
-        /** @type {{directory: string, prefix: string, focus: string[], owner: {directory: string, prefix: string, gitEnv?: NodeJS.ProcessEnv}, gitEnv?: NodeJS.ProcessEnv}[]} */
+        /** @type {{directory: string, prefix: string, focus: string[], owner: {directory: string, prefix: string, gitEnv?: NodeJS.ProcessEnv}, gitEnv?: NodeJS.ProcessEnv, entries?: string[]}[]} */
         const pending = [{directory: root, prefix: '', focus, owner: {directory: root, prefix: '', gitEnv: rootEnv}, gitEnv: rootEnv}];
-        let next = 0;
+        /** @type {typeof pending} */
+        const later = [];
         let truncated = false;
-        while (next < pending.length) {
-            const {directory, prefix, focus: localFocus, owner, gitEnv} = pending[next++];
-            const timeout = deadline - Date.now();
-            if (timeout <= 0 || remainingBytes <= 0) return true;
 
+        /** @param {typeof pending[number]} repository */
+        function readEntries(repository) {
+            const {directory, prefix, focus: localFocus, gitEnv} = repository;
+            const timeout = Math.max(1, deadline - Date.now());
             const args = ['ls-files', '-z', '-t', '--cached'];
             if (!trackedOnly) args.push('--stage', '--abbrev=4', '--others', '--exclude-standard');
             if (localFocus.length) {
@@ -481,7 +486,8 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
             }
             let res = runMapGit(directory, args, timeout, undefined, undefined, gitEnv);
             let error = /** @type {NodeJS.ErrnoException | undefined} */ (res.error);
-            if (error?.code === 'ENOBUFS') {
+            const large = error?.code === 'ENOBUFS';
+            if (large) {
                 // Files missing from the worktree and untracked files can crowd out the rest, so
                 // read further. The files kept below still count against the smaller limit.
                 res = runMapGit(directory, args, Math.max(1, deadline - Date.now()), undefined, MAX_GIT_RETRY_BYTES, gitEnv);
@@ -494,7 +500,7 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
                 // A moved or incomplete submodule can leave a stale .git pointer.
                 // Git words this error differently across platforms.
                 truncated = true;
-                continue;
+                return [];
             }
             const outputTruncated = error?.code === 'ETIMEDOUT' ||
                 (error?.code === 'ENOBUFS' && res.stdout.length >= MAX_GIT_OUTPUT_BYTES);
@@ -503,19 +509,44 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
                 throw new Error('Unable to enumerate repository files with Git (ls-files: ' + reason + ')');
             }
             truncated ||= outputTruncated;
-            const seenChildren = new Set();
-            // Git lists untracked files first. Take tracked files first, so generated files cannot crowd them out.
-            const entries = [...decodeGitPaths(res.stdout)];
-            const isUntracked = (/** @type {string} */ entry) => entry.startsWith('? ');
-            for (const entry of [...entries.filter(name => !isUntracked(name)), ...entries.filter(isUntracked)]) {
-                const listedFile = prefix + entry.slice(trackedOnly || entry.startsWith('? ') ? 2 : entry.indexOf('\t') + 1);
-                const present = hasDirectory(listedFile);
-                if (entry.startsWith('S ') && !(present && fs.existsSync(path.join(root, listedFile)))) {
-                    // A sparse checkout leaves this file out of the worktree.
-                    if (!prefix) rootTracked = true;
+            const tracked = [];
+            const untracked = [];
+            for (const entry of decodeGitPaths(res.stdout)) {
+                if (isUntracked(entry)) {
+                    untracked.push(entry);
                     continue;
                 }
-                if (present) remainingBytes -= Buffer.byteLength(entry) + 1;
+                // Checking every file is slow, so only do it when a listing exceeds the limit.
+                if (large || entry.startsWith('S ')) {
+                    if (Date.now() >= deadline) {
+                        truncated = true;
+                        break;
+                    }
+                    const file = prefix + entry.slice(trackedOnly ? 2 : entry.indexOf('\t') + 1);
+                    if (!isPresent(file)) {
+                        if (!prefix) rootTracked = true;
+                        absentPaths.add(file);
+                        continue;
+                    }
+                }
+                tracked.push(entry);
+            }
+            // Take tracked files first, including those in submodules, so that
+            // generated files cannot crowd them out.
+            if (untracked.length) later.push({...repository, entries: untracked});
+            return tracked;
+        }
+
+        for (let next = 0; next < pending.length || later.length;) {
+            const repository = next < pending.length ? pending[next++] : /** @type {typeof pending[number]} */ (later.shift());
+            if (deadline <= Date.now() || remainingBytes <= 0) return true;
+            const {prefix, owner} = repository;
+            const entries = repository.entries ?? readEntries(repository);
+            if (entries === null) return null;
+            const seenChildren = new Set();
+            for (const entry of entries) {
+                const listedFile = prefix + entry.slice(trackedOnly || isUntracked(entry) ? 2 : entry.indexOf('\t') + 1);
+                remainingBytes -= Buffer.byteLength(entry) + 1;
                 if (remainingBytes < 0) {
                     truncated = true;
                     break;
@@ -608,7 +639,7 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
         embeddedFiles.clear();
         rootEnv = exportedEnv(exportedRoot);
         truncated = rootEnv ? listFiles([]) ?? true : true;
-        if (!rootEnv) return { paths, truncated, focusPaths: focusList, childUntracked };
+        if (!rootEnv) return { paths, truncated, focusPaths: focusList, childUntracked, absentPaths };
     }
     /** @type {Set<string>} */
     const missingFiles = new Set();
@@ -669,7 +700,7 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
     for (const file of untrackedPaths) {
         if (paths.delete(file)) paths.add(file);
     }
-    return { paths, truncated, focusPaths, childUntracked };
+    return { paths, truncated, focusPaths, childUntracked, absentPaths };
 }
 
 /** @param {string} name */
@@ -999,7 +1030,7 @@ export function generateRepoMap(options = {}) {
     }
     for (const file of diffSet) {
         const excluded = file.split('/').some(skipPathName);
-        if (excluded || (options.trackedOnly && gitFiles && !gitFiles.has(file))) diffSet.delete(file);
+        if (excluded || (options.trackedOnly && gitFiles && !gitFiles.has(file) && !gitInventory?.absentPaths.has(file))) diffSet.delete(file);
     }
 
     const { files: scanned, scanTruncated: walkTruncated } = scanRepository(canonicalRoot, {
