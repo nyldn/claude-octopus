@@ -494,8 +494,12 @@ export async function probeVersionAsync(executable, options = {}) {
   if ('errorResult' in validated) return validated.errorResult;
 
   const probeEnv = buildMinimalProbeEnv(env, platform);
+  // The minimal environment drops the saved per-drive directories (`=C:`).
+  const command = isWindows(platform)
+    ? resolveExecutable(executable, {env, platform, cwd: options.cwd}) || executable
+    : executable;
   try {
-    const res = await runner(executable, args, {
+    const res = await runner(command, args, {
       cwd: options.cwd,
       env: probeEnv,
       isolateEnv: false,

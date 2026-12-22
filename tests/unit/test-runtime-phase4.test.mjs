@@ -1580,6 +1580,27 @@ test('Windows command lookup uses the child directory and saved working director
   assert.equal(spec.args.at(-1), '""C:\\saved\\tool.cmd" sample"');
 });
 
+test('version probe runs the executable found with the saved drive directory', async t => {
+  const executable = 'C:\\saved\\bin\\tool.exe';
+  t.mock.method(fs, 'statSync', file => ({isFile: () => String(file) === executable}));
+  t.mock.method(fs, 'accessSync', () => {});
+  const calls = [];
+  const options = {
+    platform: 'win32',
+    cwd: 'D:\\other',
+    env: {Path: 'C:bin', PATHEXT: '.EXE', '=C:': 'C:\\saved'},
+    processRunner: async (command, _args, runOptions) => {
+      calls.push({command, env: runOptions.env});
+      return {exitCode: 0, signal: null, timedOut: false, stdout: 'tool 1.2.3', stderr: ''};
+    },
+  };
+  assert.equal((await probeVersionAsync('tool', options)).ok, true);
+  await probeVersionAsync('missing', options);
+  await probeVersionAsync('tool', {...options, platform: 'linux'});
+  assert.deepEqual(calls.map(call => call.command), [executable, 'missing', 'tool']);
+  assert.ok(calls.every(call => !('=C:' in call.env)));
+});
+
 test('runProcess checks pre-aborted AbortSignal before spawning and preserves post-start abort (Thread #17)', async t => {
   const dir = makeTmpDir(t);
   const marker = path.join(dir, 'should-not-exist.txt');

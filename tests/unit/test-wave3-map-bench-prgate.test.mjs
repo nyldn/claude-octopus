@@ -372,6 +372,15 @@ test('map.mjs bounds a large Git inventory and reserves focus outside the retain
         assert.equal(focused.scan_truncated, true);
         assert.match(focused.text, /scan truncated/);
     }
+
+    // Git lists an untracked nested repository only for a pathspec ending in a slash.
+    const child = path.join(repo, 'z-nested');
+    fs.mkdirSync(child);
+    fixtureGit(child, ['init', '-q']);
+    writeFile(path.join(child, 'app.mjs'), 'export function childApp() {}\n');
+    const nested = generateRepoMap({root: repo, maxFiles: 1, focus: 'z-nested/app.mjs'});
+    assert.equal(nested.scan_truncated, true);
+    assert.deepEqual(nested.entries.map(entry => entry.path), ['z-nested/app.mjs']);
 });
 
 test('map.mjs ignores mixed-case Git routing variables on Windows', {skip: process.platform !== 'win32'}, t => {

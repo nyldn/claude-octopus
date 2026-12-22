@@ -381,12 +381,13 @@ function getGitFiles(root, trackedOnly, focusList) {
             if (!trackedOnly) args.push('-t', '--stage', '--abbrev=4', '--others', '--exclude-standard');
             if (localFocus.length) {
                 // A pathspec inside a gitlink does not select the link itself.
+                // Untracked repositories also need the trailing slash.
                 const pathspecs = new Set(localFocus);
                 if (!trackedOnly) {
                     for (const file of localFocus) {
                         for (let parent = path.posix.dirname(file); parent !== '.'; parent = path.posix.dirname(parent)) {
                             const candidate = resolveSafePriorityFile(directory, parent);
-                            if (candidate && fs.existsSync(path.join(candidate, '.git'))) pathspecs.add(parent);
+                            if (candidate && fs.existsSync(path.join(candidate, '.git'))) pathspecs.add(`${parent}/`);
                         }
                     }
                 }
