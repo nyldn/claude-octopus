@@ -770,6 +770,36 @@ test('map.mjs keeps changed files when a staged diff exceeds the listing cap', t
     assert.ok(map.entries[0].reasons.includes('diff'));
 });
 
+test('map.mjs applies ignore rules from Git settings in the environment but not Git routing', t => {
+    const repo = makeTmp(t, 'octo-map-env-config-');
+    const other = makeTmp(t, 'octo-map-env-other-');
+    const settings = makeTmp(t, 'octo-map-env-settings-');
+    for (const directory of [repo, other]) fixtureGit(directory, ['init', '-q']);
+    for (const name of ['app.mjs', 'generated.mjs']) writeFile(path.join(repo, name), 'export function f() {}\n');
+    const excludes = path.join(settings, 'excludes').replaceAll('\\', '/');
+    writeFile(path.join(settings, 'excludes'), 'generated.mjs\n');
+    writeFile(path.join(settings, 'gitconfig'), `[core]\n\texcludesFile = "${excludes}"\n`);
+    const variants = [
+        {GIT_CONFIG_GLOBAL: path.join(settings, 'gitconfig')},
+        {GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.excludesFile', GIT_CONFIG_VALUE_0: excludes},
+    ];
+    for (const variant of variants) {
+        const changed = {...variant, GIT_DIR: path.join(other, '.git'), GIT_WORK_TREE: other};
+        const previous = Object.keys(changed).map(key => [key, process.env[key]]);
+        try {
+            Object.assign(process.env, changed);
+            const map = generateRepoMap({root: repo, diff: true});
+            assert.deepEqual(map.entries.map(entry => entry.path), ['app.mjs']);
+            assert.deepEqual(map.diff_files, ['app.mjs']);
+        } finally {
+            for (const [key, value] of previous) {
+                if (value === undefined) delete process.env[key];
+                else process.env[key] = value;
+            }
+        }
+    }
+});
+
 test('map.mjs applies every enclosing ignore rule inside nested repositories', t => {
     const top = makeTmp(t, 'octo-map-enclosing-');
     const example = path.join(top, 'example');

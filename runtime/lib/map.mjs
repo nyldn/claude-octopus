@@ -364,7 +364,8 @@ function getGitDiffFiles(root, includeUntracked, deadline, base) {
 
 /** @param {string} root @param {string[]} args @param {number} [timeout] @param {string} [input] @param {number} [maxBuffer] @param {NodeJS.ProcessEnv} [gitEnv] */
 function runMapGit(root, args, timeout = MAX_SCAN_MS, input, maxBuffer = MAX_GIT_OUTPUT_BYTES, gitEnv = {}) {
-    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')));
+    // Drop variables that point Git elsewhere, but keep the user's settings, which can add ignore rules.
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_(?!CONFIG_)/i.test(key)));
     return spawnSync('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-C', root, ...args], {
         env: {...env, ...gitEnv, LC_ALL: 'C'},
         shell: false,
