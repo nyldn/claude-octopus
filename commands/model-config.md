@@ -196,6 +196,12 @@ specifications and sources are in `docs/MODEL-ROUTING-STRATEGY.md`.
 GPT-6.1 Terra tools require Responses; the Chat Completions adapter accepts it
 only with `--tool-policy none`. It supports `none` reasoning, unlike GPT-6.1 Sol.
 
+`claude-opus-5-6` and `claude-sonnet-5-6` can be pinned at the same prices as
+their 5.5 versions. They need Claude Code v2.1.354 or newer on the CLI path.
+Opus 5.6 requires 30-day provider retention unless the organization is eligible
+for zero data retention, and Enterprise administrators must enable both models.
+Unpinned Claude seats therefore stay on Opus 5.5 and Sonnet 5.5.
+
 `claude-fable-5-2` is available through an explicit model-qualified Claude or
 Claude SDK seat, or a session environment pin. It costs USD 8 per million input
 tokens and USD 40 per million output tokens, needs Claude Code v2.1.321 or newer
@@ -247,8 +253,8 @@ AskUserQuestion({
     header: "OpenRouter Models",
     multiSelect: true,
     options: [
-      {label: "z-ai/glm-5", description: "GLM-5 - 204K context, 1.00/3.20 USD per MTok input/output, code review specialist"},
-      {label: "moonshotai/kimi-k2.5", description: "Kimi K2.5 - 262K context, 0.50/2.50 USD per MTok input/output, research & multimodal"},
+      {label: "z-ai/glm-5", description: "GLM-5 - 204K context, 0.60/1.92 USD per MTok input/output, code review specialist"},
+      {label: "moonshotai/kimi-k2.5", description: "Kimi K2.5 - 262K context, 0.60/3.00 USD per MTok input/output, research & multimodal"},
       {label: "deepseek/deepseek-v4-pro", description: "DeepSeek V4 Pro - 1M context, 0.888188/1.5082 USD estimated per MTok input/output, reasoning"},
       {label: "Custom", description: "Enter a custom model ID"}
     ]
@@ -622,4 +628,6 @@ with `between_tools` thinking. At `xhigh` or `max`, automatic thinking uses
 `adaptive`. Set `OCTOPUS_ANTHROPIC_API_THINKING=adaptive` to keep up-front
 thinking at lower effort, or `between_tools` to require the API mode. An
 incompatible explicit setting fails before a request. Claude Code and the
-Agent SDK seat currently keep adaptive thinking on Sonnet 5.5.
+Agent SDK seat currently keep adaptive thinking on Sonnet 5.5. The seat also
+accepts `claude-opus-5-5`, `claude-opus-5-6` and `claude-sonnet-5-6`, which
+support adaptive thinking only.

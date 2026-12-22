@@ -484,6 +484,10 @@ research_synthesis_publish() (
     fi
     # Verify the private copy that will be published. The draft may be replaced
     # while verification is running or as a later attempt rewrites the draft.
+    if [[ ! -s "$staged" ]]; then
+        printf 'Cannot publish an empty research synthesis: %s\n' "$synthesis_file" >&2
+        return 2
+    fi
     # Only 1 authorizes a repair using findings written by this verification.
     local verification_status=0
     research_verify_synthesis "$staged" || verification_status=$?

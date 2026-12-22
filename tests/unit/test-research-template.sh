@@ -213,7 +213,7 @@ assert "[inference]" in step6, "synthesize.md must preserve lowercase [inference
 assert re.search(r"subsections inside `## Themes`", step6, re.IGNORECASE), (
     "synthesize.md must state that alternate formats render as subsections inside ## Themes"
 )
-assert "probe-synthesis-${RUN_ID}.md" in text, "synthesize.md must preserve probe-synthesis run path"
+assert "probe-synthesis-${RUN_ID:?}.md" in text, "synthesize.md must require the current run ID in its result path"
 assert "research-verify" in text, "synthesize.md must preserve research-verify gate"
 assert "Perplexity" in text, "synthesize.md must preserve Perplexity attribution indicator"
 assert "Key Takeaways" in text and "Key Findings" in text, "synthesize.md STEP 7 must extract Key Takeaways alongside legacy Key Findings"

@@ -843,7 +843,7 @@ get_agent_command() {
             api_effort="$(octopus_resolve_reasoning_level anthropic-api "$phase" "$role" "$agent_type" "$model" anthropic-api high)" || return 1
             api_effort="${api_effort:-auto}"
             api_thinking="${OCTOPUS_ANTHROPIC_API_THINKING:-auto}"
-            case "$model" in claude-sonnet-5-5|claude-opus-5-5) ;; *) log ERROR "anthropic-api requires Sonnet 5.5 or Opus 5.5"; return 1 ;; esac
+            case "$model" in claude-sonnet-5-6|claude-sonnet-5-5|claude-opus-5-6|claude-opus-5-5) ;; *) log ERROR "anthropic-api requires Sonnet 5.6, Sonnet 5.5, Opus 5.6, or Opus 5.5"; return 1 ;; esac
             case "$api_effort" in auto|low|medium|high|xhigh|max) ;; *) log ERROR "anthropic-api requires auto, low, medium, high, xhigh, or max effort"; return 1 ;; esac
             case "$api_thinking" in auto|adaptive|between_tools) ;; *) log ERROR "Invalid anthropic-api thinking mode"; return 1 ;; esac
             if [[ "$api_thinking" == between_tools && ( "$model" != claude-sonnet-5-5 || "$api_effort" == auto || "$api_effort" == xhigh || "$api_effort" == max ) ]]; then

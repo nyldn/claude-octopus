@@ -1476,15 +1476,19 @@ octo_seat_usage_kind() {
 
 octo_seat_usage_record() {
     local kind="$1" out_file="$2" model="$3" agent_type="$4" prompt="$5"
-    local pricing="" in_price="" out_price=""
+    local pricing="" in_price="" out_price="" pricing_id="$model" cache_read="" cache_write=""
     if [[ "$kind" == codex ]] && declare -f get_model_pricing >/dev/null 2>&1; then
         local prompt_tokens=0
         declare -f estimate_tokens >/dev/null 2>&1 && prompt_tokens="$(estimate_tokens "$prompt" 2>/dev/null || echo 0)"
         pricing="$(get_model_pricing "$model" "$agent_type" "$prompt_tokens" 2>/dev/null || true)"
         [[ "$pricing" == *:* ]] && in_price="${pricing%%:*}" out_price="${pricing##*:}"
+        declare -f octo_model_pricing_id >/dev/null 2>&1 && pricing_id="$(octo_model_pricing_id "$model" 2>/dev/null || printf '%s' "$model")"
+        # Only a model's own rates apply; the helper has defaults for the rest.
+        IFS=$'\t' read -r cache_read cache_write < <(awk -F'\t' -v id="$pricing_id" \
+            '$1 == "cache-rule" && $2 == id && $3 ~ /^[0-9]+([.][0-9]+)?$/ && $4 ~ /^[0-9]+([.][0-9]+)?$/ {print $3 "\t" $4; exit}' "${OCTOPUS_MODEL_PRICING_FILE:-/dev/null}" 2>/dev/null) || true
     fi
     python3 -I "${_agent_sync_lib_dir}/../helpers/seat-usage.py" "$kind" "$out_file" \
-        "$_OCTOPUS_SEAT_USAGE_FILE" "${_OCTOPUS_SEAT_USAGE_LABEL:-}" "$model" "$in_price" "$out_price" \
+        "$_OCTOPUS_SEAT_USAGE_FILE" "${_OCTOPUS_SEAT_USAGE_LABEL:-}" "$model" "$in_price" "$out_price" "$cache_read" "$cache_write" \
         2>/dev/null || log DEBUG "seat usage: could not finish recording $kind output" >&2
 }
 
