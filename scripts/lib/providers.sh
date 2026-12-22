@@ -155,9 +155,6 @@ detect_claude_code_version() {
         fi
     fi
 
-    # Workers start in the project, where a version manager can choose another Claude.
-    local _claude_project
-    _claude_project="$(cd "${PROJECT_ROOT:-$PWD}" >/dev/null 2>&1 && pwd)" || _claude_project="$PWD"
     local _cc_cache_enabled=false _cc_cache_file="" _cc_cache_hit=false _cc_cache_dirty=false
     local _cc_bin_path="" _cc_bin_stat="" _cc_now="" _cc_ttl="${OCTOPUS_VERSION_CACHE_TTL:-3600}"
     local _cc_cached_effort_bin="" _cc_cached_effort_stat="" _cc_cached_effort_mode=""
@@ -171,7 +168,8 @@ detect_claude_code_version() {
        command -v claude &>/dev/null; then
         _cc_bin_path="$(command -v claude 2>/dev/null || true)"
         _cc_bin_stat="$(_octo_cc_bin_stat "$_cc_bin_path" 2>/dev/null || true)"
-        [[ -z "$_cc_bin_stat" ]] || _cc_bin_stat+=":$_claude_project"
+        # A version manager's shim stays the same file when its Claude version changes.
+        case "$_cc_bin_path" in */shims/*|*/.volta/bin/*) _cc_bin_stat="" ;; esac
         if [[ -n "$_cc_bin_path" && -n "$_cc_bin_stat" && "$_cc_bin_path" != *"|"* && "$_cc_bin_stat" != *"|"* ]]; then
             _cc_cache_enabled=true
             _cc_cache_file="${TMPDIR:-/tmp}/octo-cc-ver-${UID:-$(id -u)}.cache"
@@ -199,7 +197,7 @@ detect_claude_code_version() {
     if [[ "$_cc_cache_hit" != "true" ]] && command -v claude &>/dev/null; then
         # Get version from Claude CLI
         _octo_host_version_probe_attempted=true
-        _host_version_output="$(cd "$_claude_project" && _octo_host_version_output claude 2>/dev/null)" || return $?
+        _host_version_output="$(_octo_host_version_output claude 2>/dev/null)" || return $?
         CLAUDE_CODE_VERSION=$(grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+' <<< "$_host_version_output") || CLAUDE_CODE_VERSION=""
         _cc_cache_dirty=true
     fi
@@ -703,35 +701,52 @@ detect_claude_code_version() {
     fi
     # A separate worker receives the model, so its version decides which models work.
     # A shim manager links every tool to one file, so the name must match as well.
-    local _claude_host_bin _claude_worker_bin
+    # Some seats start here and others in the project, where a relative path or a version
+    # manager can give another Claude. The lowest version decides.
+    local _claude_host_bin _claude_worker_bin _claude_project _claude_dir
+    local _claude_worker_version _claude_lowest_version="$CLAUDE_CODE_VERSION" _claude_model_floor
+    local -a _claude_probe_dirs=()
+    _claude_project="$(cd "${PROJECT_ROOT:-$PWD}" >/dev/null 2>&1 && pwd)" || _claude_project="$PWD"
     _claude_host_bin="$(command -v claude 2>/dev/null)" || _claude_host_bin=""
     _claude_worker_bin="$(source "${BASH_SOURCE[0]%/*}/command-argv.sh" &&
-        cd "$_claude_project" &&
         octo_dispatch_command_to_argv "${OCTOPUS_CLAUDE_BIN:-claude}" &&
         command -v "${OCTO_COMMAND_ARGV[0]:-}" 2>/dev/null)" || _claude_worker_bin=""
-    # Workers start in the project, so a relative path means the file there.
-    if [[ "$_claude_worker_bin" == */* && "$_claude_worker_bin" != /* ]]; then
-        _claude_worker_bin="$_claude_project/$_claude_worker_bin"
-    fi
     if [[ "$_cc_effort_cacheable" != true && "$_claude_worker_bin" != "$_claude_host_bin" ]] &&
        ! [[ "${_claude_worker_bin##*/}" == claude && "$_claude_worker_bin" -ef "$_claude_host_bin" ]]; then
-        local _claude_worker_version _claude_model_floor
-        _claude_worker_version="$(unset MISTRAL_API_KEY
-            ! _octo_skip_discovery_probes &&
-                source "$(cd "${BASH_SOURCE[0]%/*}" && pwd)/provider-versions.sh" &&
-                cd "$_claude_project" && octo_claude_installed_version)" ||
-            _claude_worker_version=unknown
-        SUPPORTS_CLAUDE_5_6=false
-        if [[ "$_claude_worker_version" =~ ^[0-9] ]]; then
+        _claude_lowest_version=""
+        _claude_probe_dirs=("$PWD")
+    fi
+    if [[ -n "$_claude_lowest_version" ]] && _octo_skip_discovery_probes; then
+        : # No probes: keep the detected version.
+    elif ! [[ "$_claude_project" -ef "$PWD" ]]; then
+        _claude_probe_dirs+=("$_claude_project")
+    fi
+    if [[ "${#_claude_probe_dirs[@]}" -gt 0 ]]; then
+        for _claude_dir in "${_claude_probe_dirs[@]}"; do
+            _claude_worker_version="$(unset MISTRAL_API_KEY
+                ! _octo_skip_discovery_probes &&
+                    source "$(cd "${BASH_SOURCE[0]%/*}" && pwd)/provider-versions.sh" &&
+                    cd "$_claude_dir" && octo_claude_installed_version)" ||
+                _claude_worker_version=unknown
+            if [[ ! "$_claude_worker_version" =~ ^[0-9] ]]; then
+                SUPPORTS_CLAUDE_5_6=unknown
+            elif [[ -z "$_claude_lowest_version" ]] ||
+                 ! version_compare "$_claude_worker_version" "$_claude_lowest_version" ">="; then
+                _claude_lowest_version="$_claude_worker_version"
+            fi
+        done
+        if [[ -n "$_claude_lowest_version" ]]; then
             for _claude_model_floor in OPUS_4_7:2.1.111 OPUS_4_8:2.1.154 SONNET_5:2.1.197 OPUS_5:2.1.219 \
                 OPUS_5_5:2.1.280 SONNET_5_5:2.1.284 CLAUDE_5_6:2.1.354; do
-                if version_compare "$_claude_worker_version" "${_claude_model_floor#*:}" ">="; then
+                [[ "$_claude_model_floor:$SUPPORTS_CLAUDE_5_6" != CLAUDE_5_6:*:unknown ]] || continue
+                if version_compare "$_claude_lowest_version" "${_claude_model_floor#*:}" ">="; then
                     printf -v "SUPPORTS_${_claude_model_floor%%:*}" true
                 else
                     printf -v "SUPPORTS_${_claude_model_floor%%:*}" false
                 fi
             done
         fi
+        [[ "$SUPPORTS_CLAUDE_5_6" == true ]] || SUPPORTS_CLAUDE_5_6=false
     fi
     # Bedrock keeps the 5.5 defaults because 5.6 is not in every region. Claude Code uses
     # it only when a switch is on, in the environment or in a settings file. AWS variables

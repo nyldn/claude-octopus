@@ -194,35 +194,32 @@ EOF
         test_fail "Claude 5.6 support did not come from the worker that receives the model"
     fi
 
-    test_case "a relative worker path is checked in the project that runs it"
-    mkdir -p "$TEST_TMP_DIR/launcher/bin" "$TEST_TMP_DIR/project/bin"
-    for dir in launcher:2.1.354 project:2.1.353; do
-        printf '#!/usr/bin/env bash\necho "%s (Claude Code)"\n' "${dir#*:}" > "$TEST_TMP_DIR/${dir%%:*}/bin/claude"
-        chmod +x "$TEST_TMP_DIR/${dir%%:*}/bin/claude"
-    done
-    if [[ "$(cd "$TEST_TMP_DIR/launcher" && PROJECT_ROOT="$TEST_TMP_DIR/project" OCTOPUS_CLAUDE_BIN=./bin/claude detected_sonnet 2.1.354 "" false)" == claude-sonnet-5-5 &&
-          "$(cd "$TEST_TMP_DIR/project" && PROJECT_ROOT="$TEST_TMP_DIR/launcher" OCTOPUS_CLAUDE_BIN=./bin/claude detected_sonnet 2.1.353 "" false)" == claude-sonnet-5-6 ]]; then
-        test_pass
-    else
-        test_fail "the launcher directory decided the worker version"
-    fi
-
-    test_case "a version manager's choice for the project decides the model, cached or not"
-    mkdir -p "$TEST_TMP_DIR/shim" "$TEST_TMP_DIR/shim-cache"
-    printf '#!/usr/bin/env bash\nread -r version < version\necho "$version (Claude Code)"\n' > "$TEST_TMP_DIR/shim/claude"
-    chmod +x "$TEST_TMP_DIR/shim/claude"
-    echo 2.1.354 > "$TEST_TMP_DIR/launcher/version"
-    echo 2.1.353 > "$TEST_TMP_DIR/project/version"
-    shim_sonnet() {
-        ( cd "$TEST_TMP_DIR/launcher" && export PATH="$TEST_TMP_DIR/shim:$PATH" TMPDIR="$TEST_TMP_DIR/shim-cache" PROJECT_ROOT="$TEST_TMP_DIR/$1"
+    test_case "the lowest Claude version in the launcher and project folders decides the model"
+    mkdir -p "$TEST_TMP_DIR/new/bin" "$TEST_TMP_DIR/old/bin" "$TEST_TMP_DIR/new2" "$TEST_TMP_DIR/broken" "$TEST_TMP_DIR/shims" "$TEST_TMP_DIR/shim-cache"
+    printf '#!/usr/bin/env bash\nread -r version < version || exit 19\necho "$version (Claude Code)"\n' 2>/dev/null > "$TEST_TMP_DIR/shims/claude"
+    chmod +x "$TEST_TMP_DIR/shims/claude"
+    for dir in new:2.1.354 new2:2.1.354 old:2.1.353; do echo "${dir#*:}" > "$TEST_TMP_DIR/${dir%%:*}/version"; done
+    cp "$TEST_TMP_DIR/shims/claude" "$TEST_TMP_DIR/new/bin/claude"
+    cp "$TEST_TMP_DIR/shims/claude" "$TEST_TMP_DIR/old/bin/claude"
+    shim_sonnet() { # launcher project [path entry]
+        ( cd "$TEST_TMP_DIR/$1" && export PATH="${3:-$TEST_TMP_DIR/shims}:$PATH" TMPDIR="$TEST_TMP_DIR/shim-cache" PROJECT_ROOT="$TEST_TMP_DIR/$2"
           detected_sonnet "" "" false )
     }
-    if [[ "$(shim_sonnet launcher) $(shim_sonnet project) $(shim_sonnet launcher)" == "claude-sonnet-5-6 claude-sonnet-5-5 claude-sonnet-5-6" &&
-          "$(cd "$TEST_TMP_DIR/launcher" && PATH="bin:$PATH" TMPDIR="$TEST_TMP_DIR/shim-cache" PROJECT_ROOT="$TEST_TMP_DIR/project" detected_sonnet "" "" false)" == claude-sonnet-5-5 ]]; then
+    if [[ "$(shim_sonnet new new2)" == claude-sonnet-5-6 && "$(shim_sonnet new old)" == claude-sonnet-5-5 &&
+          "$(shim_sonnet old new)" == claude-sonnet-5-5 && "$(shim_sonnet new old bin)" == claude-sonnet-5-5 &&
+          "$(shim_sonnet new broken)" == claude-sonnet-5-5 &&
+          "$(OCTOPUS_CLAUDE_BIN=./bin/claude shim_sonnet new old)" == claude-sonnet-5-5 &&
+          "$(OCTOPUS_CLAUDE_BIN=./bin/claude shim_sonnet new new)" == claude-sonnet-5-6 &&
+          "$(WORKER_VERSION=2.1.354 OCTOPUS_CLAUDE_BIN="$TEST_TMP_DIR/worker" shim_sonnet new broken)" == claude-sonnet-5-6 ]]; then
         test_pass
     else
-        test_fail "the launcher's Claude version decided the project's model"
+        test_fail "a seat could receive a model its Claude version does not support"
     fi
+
+    test_case "a version manager's downgrade in the same project is seen at once"
+    [[ "$(shim_sonnet new new)" == claude-sonnet-5-6 ]] || test_fail "the new version was not detected"
+    echo 2.1.353 > "$TEST_TMP_DIR/new/version"
+    if [[ "$(shim_sonnet new new)" == claude-sonnet-5-5 ]]; then test_pass; else test_fail "a cached version kept the 5.6 default"; fi
 
     test_case "every Fable spelling meets the premium-seat guards, and a changed guard is not cached"
     if ( export OCTOPUS_COST_MODE=premium OCTOPUS_CLAUDE_REASONING=max
