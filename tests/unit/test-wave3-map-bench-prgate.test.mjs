@@ -631,27 +631,48 @@ test('map.mjs lists submodule source that has no Git data', t => {
     assert.equal(map.scan_truncated, false);
     assert.ok(!map.diff_files.includes('component/app.mjs'));
     assert.deepEqual(generateRepoMap({root: repo, trackedOnly: true}).entries.map(entry => entry.path), ['app.mjs']);
+
+    // The parent's local excludes do not apply inside the submodule.
+    fs.appendFileSync(path.join(repo, '.git', 'info', 'exclude'), 'app.mjs\n');
+    assert.deepEqual(generateRepoMap({root: repo}).entries.map(entry => entry.path).sort(), ['app.mjs', 'component/app.mjs']);
+    const inside = generateRepoMap({root: path.join(repo, 'component')});
+    assert.deepEqual(inside.entries.map(entry => entry.path), ['app.mjs']);
+
+    // Its own rules also cover repositories nested inside it.
+    const nested = path.join(repo, 'component', 'nested');
+    fs.mkdirSync(nested);
+    fixtureGit(nested, ['init', '-q']);
+    for (const name of ['new.mjs', 'ignored.mjs']) writeFile(path.join(nested, name), 'export function nested() {}\n');
+    const deep = generateRepoMap({root: repo, diff: true});
+    assert.deepEqual(deep.entries.map(entry => entry.path).sort(), ['app.mjs', 'component/app.mjs', 'component/nested/new.mjs']);
+    assert.ok(!deep.diff_files.includes('component/nested/new.mjs'));
 });
 
 test('map.mjs continues when a focused file is deleted during the scan', t => {
-    const repo = fs.realpathSync(makeTmp(t, 'octo-map-deleted-'));
-    fixtureGit(repo, ['init', '-q']);
-    // A stale submodule marks the listing truncated, which triggers the focus retry.
-    writeFile(path.join(repo, 'stale', '.git'), 'gitdir: missing\n');
-    writeFile(path.join(repo, 'a.mjs'), 'export function kept() {}\n');
-    fixtureGit(repo, ['add', 'a.mjs']);
-    fixtureGit(repo, ['update-index', '--add', '--cacheinfo', `160000,${'1'.repeat(40)},stale`]);
-    const gone = path.join(repo, 'stale', 'gone.mjs');
-    writeFile(gone, 'export function gone() {}\n');
-    const lstat = fs.lstatSync;
-    let lookups = 0;
-    t.mock.method(fs, 'lstatSync', (/** @type {string} */ file, /** @type {any} */ options) => {
-        if (file === gone && ++lookups === 2) fs.rmSync(gone);
-        return lstat(file, options);
-    });
-    const map = generateRepoMap({root: repo, focus: 'stale/gone.mjs'});
-    assert.ok(lookups >= 2);
-    assert.deepEqual(map.entries.map(entry => entry.path), ['a.mjs']);
+    for (const replaceParent of [false, true]) {
+        const repo = fs.realpathSync(makeTmp(t, 'octo-map-deleted-'));
+        fixtureGit(repo, ['init', '-q']);
+        // A stale submodule marks the listing truncated, which triggers the focus retry.
+        writeFile(path.join(repo, 'stale', '.git'), 'gitdir: missing\n');
+        writeFile(path.join(repo, 'a.mjs'), 'export function kept() {}\n');
+        fixtureGit(repo, ['add', 'a.mjs']);
+        fixtureGit(repo, ['update-index', '--add', '--cacheinfo', `160000,${'1'.repeat(40)},stale`]);
+        const gone = path.join(repo, 'stale', 'gone.mjs');
+        writeFile(gone, 'export function gone() {}\n');
+        const lstat = fs.lstatSync;
+        let lookups = 0;
+        const mocked = t.mock.method(fs, 'lstatSync', (/** @type {string} */ file, /** @type {any} */ options) => {
+            if (file === gone && ++lookups === 2) {
+                fs.rmSync(replaceParent ? path.dirname(gone) : gone, {recursive: true});
+                if (replaceParent) fs.writeFileSync(path.dirname(gone), '');
+            }
+            return lstat(file, options);
+        });
+        const map = generateRepoMap({root: repo, focus: 'stale/gone.mjs'});
+        mocked.mock.restore();
+        assert.ok(lookups >= 2);
+        assert.deepEqual(map.entries.map(entry => entry.path), ['a.mjs']);
+    }
 });
 
 test('map.mjs skips an oversized header and still lists files that fit', t => {

@@ -8,6 +8,7 @@
  */
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -348,6 +349,15 @@ function runMapGit(root, args, timeout = MAX_SCAN_MS, input, maxBuffer = MAX_GIT
     });
 }
 
+/** @param {string} file */
+function isDirectory(file) {
+    try {
+        return fs.lstatSync(file).isDirectory();
+    } catch {
+        return false;
+    }
+}
+
 /** @param {string} directory */
 function hasFiles(directory) {
     try {
@@ -369,8 +379,8 @@ function* decodeGitPaths(output) {
     }
 }
 
-/** @param {string} root @param {boolean} trackedOnly @param {string[]} focusList @param {() => Iterable<string>} findChangedFiles @param {number} deadline */
-function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline) {
+/** @param {string} root @param {boolean} trackedOnly @param {string[]} focusList @param {() => Iterable<string>} findChangedFiles @param {number} deadline @param {() => string} emptyGitDir */
+function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, emptyGitDir) {
     if (trackedOnly) {
         const worktree = runMapGit(root, ['rev-parse', '--is-inside-work-tree'], deadline - Date.now());
         if (worktree.status !== 0 || worktree.stdout.toString('utf8').trim() !== 'true') {
@@ -384,13 +394,13 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline) {
     const childUntracked = new Set();
     // Files in untracked nested repositories, grouped by the enclosing
     // repository whose ignore rules apply to them.
-    /** @type {Map<string, {directory: string, files: Set<string>}>} */
+    /** @type {Map<string, {directory: string, files: Set<string>, gitEnv?: NodeJS.ProcessEnv}>} */
     const embeddedFiles = new Map();
 
     /** @param {string[]} focus */
     function listFiles(focus) {
         let remainingBytes = MAX_GIT_OUTPUT_BYTES;
-        /** @type {{directory: string, prefix: string, focus: string[], owner: {directory: string, prefix: string}, gitEnv?: NodeJS.ProcessEnv}[]} */
+        /** @type {{directory: string, prefix: string, focus: string[], owner: {directory: string, prefix: string, gitEnv?: NodeJS.ProcessEnv}, gitEnv?: NodeJS.ProcessEnv}[]} */
         const pending = [{directory: root, prefix: '', focus, owner: {directory: root, prefix: ''}}];
         let next = 0;
         let truncated = false;
@@ -454,9 +464,9 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline) {
                     // A listed file is already checked or queued, so a retry must not queue it again.
                     const listed = paths.has(file);
                     paths.add(file);
-                    if (prefix && untracked && !gitEnv) childUntracked.add(file);
+                    if (prefix && untracked && !owner.gitEnv) childUntracked.add(file);
                     if (owner.prefix !== prefix && !listed) {
-                        const group = embeddedFiles.get(owner.prefix) ?? {directory: owner.directory, files: new Set()};
+                        const group = embeddedFiles.get(owner.prefix) ?? {directory: owner.directory, files: new Set(), gitEnv: owner.gitEnv};
                         group.files.add(file.slice(owner.prefix.length));
                         embeddedFiles.set(owner.prefix, group);
                     }
@@ -465,33 +475,24 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline) {
                 const childPath = file.replace(/\/$/, '');
                 if (seenChildren.has(childPath)) continue;
                 seenChildren.add(childPath);
-                const child = resolveSafePriorityFile(root, childPath);
+                // Git lists a root that is itself a submodule without Git data as `./`.
+                const child = childPath === '.' ? root : resolveSafePriorityFile(root, childPath);
                 if (!child) continue;
                 const exported = !fs.existsSync(path.join(child, '.git'));
                 if (exported && (untracked || !hasFiles(child))) continue;
-                const childPrefix = `${childPath}/`;
+                const childPrefix = childPath === '.' ? '' : `${childPath}/`;
                 // Focus on this repository or a parent directory selects all of it.
                 const wholeChild = focus.some(name => childPrefix.startsWith(`${name}/`));
                 const childFocus = wholeChild ? [] : focus.filter(name => name.startsWith(childPrefix))
                     .map(name => name.slice(childPrefix.length));
                 if (focus.length && !wholeChild && !childFocus.length) continue;
-                /** @type {NodeJS.ProcessEnv | undefined} */
-                let childEnv;
-                if (exported) {
-                    // Source without its own Git data: list it through the parent's
-                    // repository with an empty index, so ignore rules still apply.
-                    const gitDir = runMapGit(directory, ['rev-parse', '--absolute-git-dir'], Math.max(1, deadline - Date.now()), undefined, undefined, gitEnv);
-                    if (gitDir.status !== 0) {
-                        truncated = true;
-                        continue;
-                    }
-                    const parentGit = gitDir.stdout.toString('utf8').replace(/\r?\n$/, '');
-                    childEnv = {GIT_DIR: parentGit, GIT_WORK_TREE: child, GIT_INDEX_FILE: path.join(parentGit, 'octopus-empty-index')};
-                }
+                // Source without its own Git data: list it through an empty repository, so
+                // its ignore rules apply and those of the parent do not.
+                const childEnv = exported ? {GIT_DIR: emptyGitDir(), GIT_WORK_TREE: child} : undefined;
                 pending.push({
                     directory: child, prefix: childPrefix, focus: childFocus, gitEnv: childEnv,
                     // A submodule has its own rules; an untracked repository also follows its owner's.
-                    owner: untracked ? owner : {directory: child, prefix: childPrefix},
+                    owner: untracked ? owner : {directory: child, prefix: childPrefix, gitEnv: childEnv},
                 });
             }
             remainingBytes -= res.stdout.length;
@@ -501,10 +502,10 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline) {
     /** Drop files that an enclosing repository ignores. */
     function removeIgnored() {
         // The owner's index never lists these files; matching against it is quadratic.
-        for (const [ownerPrefix, {directory, files}] of embeddedFiles) {
+        for (const [ownerPrefix, {directory, files, gitEnv}] of embeddedFiles) {
             const timeout = deadline - Date.now();
             const ignored = timeout > 0
-                ? runMapGit(directory, ['check-ignore', '--no-index', '-z', '--stdin'], timeout, [...files].join('\0') + '\0')
+                ? runMapGit(directory, ['check-ignore', '--no-index', '-z', '--stdin'], timeout, [...files].join('\0') + '\0', undefined, gitEnv)
                 : null;
             const error = /** @type {NodeJS.ErrnoException | undefined} */ (ignored?.error);
             if (!ignored || error?.code === 'ETIMEDOUT') {
@@ -544,7 +545,7 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline) {
             spellings.push(composed);
         }
         if (truncated) {
-            const missing = fs.lstatSync(resolved, {throwIfNoEntry: false})?.isDirectory() ? missingDirectories : missingFiles;
+            const missing = isDirectory(resolved) ? missingDirectories : missingFiles;
             for (const spelling of spellings) missing.add(spelling);
         }
         return spellings;
@@ -876,11 +877,23 @@ export function generateRepoMap(options = {}) {
     /** @type {Set<string>} */
     let diffSet = new Set();
     let diffTruncated = false;
-    const gitInventory = getGitFiles(canonicalRoot, options.trackedOnly ?? false, focusList, () => {
-        if (options.diff) diffSet = getGitDiffFiles(canonicalRoot, !options.trackedOnly, gitDeadline);
-        diffTruncated = options.diff === true && Date.now() >= gitDeadline;
-        return diffSet;
-    }, gitDeadline);
+    let emptyGit = '';
+    let gitInventory;
+    try {
+        gitInventory = getGitFiles(canonicalRoot, options.trackedOnly ?? false, focusList, () => {
+            if (options.diff) diffSet = getGitDiffFiles(canonicalRoot, !options.trackedOnly, gitDeadline);
+            diffTruncated = options.diff === true && Date.now() >= gitDeadline;
+            return diffSet;
+        }, gitDeadline, () => {
+            if (!emptyGit) {
+                emptyGit = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-map-git-'));
+                runMapGit(emptyGit, ['init', '-q', '--bare', '--template='], Math.max(1, gitDeadline - Date.now()));
+            }
+            return emptyGit;
+        });
+    } finally {
+        if (emptyGit) fs.rmSync(emptyGit, { recursive: true, force: true });
+    }
     const gitFiles = gitInventory?.paths ?? null;
     const focusPaths = gitInventory?.focusPaths ?? focusList;
     if (options.diff && gitInventory) {
