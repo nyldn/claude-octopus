@@ -207,6 +207,22 @@ EOF
         test_fail "the launcher directory decided the worker version"
     fi
 
+    test_case "a version manager's choice for the project decides the model, cached or not"
+    mkdir -p "$TEST_TMP_DIR/shim" "$TEST_TMP_DIR/shim-cache"
+    printf '#!/usr/bin/env bash\nread -r version < version\necho "$version (Claude Code)"\n' > "$TEST_TMP_DIR/shim/claude"
+    chmod +x "$TEST_TMP_DIR/shim/claude"
+    echo 2.1.354 > "$TEST_TMP_DIR/launcher/version"
+    echo 2.1.353 > "$TEST_TMP_DIR/project/version"
+    shim_sonnet() {
+        ( cd "$TEST_TMP_DIR/launcher" && export PATH="$TEST_TMP_DIR/shim:$PATH" TMPDIR="$TEST_TMP_DIR/shim-cache" PROJECT_ROOT="$TEST_TMP_DIR/$1"
+          detected_sonnet "" "" false )
+    }
+    if [[ "$(shim_sonnet launcher) $(shim_sonnet project) $(shim_sonnet launcher)" == "claude-sonnet-5-6 claude-sonnet-5-5 claude-sonnet-5-6" ]]; then
+        test_pass
+    else
+        test_fail "the launcher's Claude version decided the project's model"
+    fi
+
     test_case "every Fable spelling meets the premium-seat guards, and a changed guard is not cached"
     if ( export OCTOPUS_COST_MODE=premium OCTOPUS_CLAUDE_REASONING=max
          printf '%s\n' '{"version":"3.0","providers":{},"tiers":{"premium":{"claude":"opus"}}}' > "$TEST_TMP_DIR/premium.json"

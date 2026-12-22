@@ -155,6 +155,9 @@ detect_claude_code_version() {
         fi
     fi
 
+    # Workers start in the project, where a version manager can choose another Claude.
+    local _claude_project
+    _claude_project="$(cd "${PROJECT_ROOT:-$PWD}" >/dev/null 2>&1 && pwd)" || _claude_project="$PWD"
     local _cc_cache_enabled=false _cc_cache_file="" _cc_cache_hit=false _cc_cache_dirty=false
     local _cc_bin_path="" _cc_bin_stat="" _cc_now="" _cc_ttl="${OCTOPUS_VERSION_CACHE_TTL:-3600}"
     local _cc_cached_effort_bin="" _cc_cached_effort_stat="" _cc_cached_effort_mode=""
@@ -168,6 +171,7 @@ detect_claude_code_version() {
        command -v claude &>/dev/null; then
         _cc_bin_path="$(command -v claude 2>/dev/null || true)"
         _cc_bin_stat="$(_octo_cc_bin_stat "$_cc_bin_path" 2>/dev/null || true)"
+        [[ -z "$_cc_bin_stat" ]] || _cc_bin_stat+=":$_claude_project"
         if [[ -n "$_cc_bin_path" && -n "$_cc_bin_stat" && "$_cc_bin_path" != *"|"* && "$_cc_bin_stat" != *"|"* ]]; then
             _cc_cache_enabled=true
             _cc_cache_file="${TMPDIR:-/tmp}/octo-cc-ver-${UID:-$(id -u)}.cache"
@@ -195,7 +199,7 @@ detect_claude_code_version() {
     if [[ "$_cc_cache_hit" != "true" ]] && command -v claude &>/dev/null; then
         # Get version from Claude CLI
         _octo_host_version_probe_attempted=true
-        _host_version_output="$(_octo_host_version_output claude 2>/dev/null)" || return $?
+        _host_version_output="$(cd "$_claude_project" && _octo_host_version_output claude 2>/dev/null)" || return $?
         CLAUDE_CODE_VERSION=$(grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+' <<< "$_host_version_output") || CLAUDE_CODE_VERSION=""
         _cc_cache_dirty=true
     fi
@@ -699,8 +703,7 @@ detect_claude_code_version() {
     fi
     # A separate worker receives the model, so its version decides which models work.
     # A shim manager links every tool to one file, so the name must match as well.
-    local _claude_host_bin _claude_worker_bin _claude_project
-    _claude_project="$(cd "${PROJECT_ROOT:-$PWD}" >/dev/null 2>&1 && pwd)" || _claude_project="$PWD"
+    local _claude_host_bin _claude_worker_bin
     _claude_host_bin="$(command -v claude 2>/dev/null)" || _claude_host_bin=""
     _claude_worker_bin="$(source "${BASH_SOURCE[0]%/*}/command-argv.sh" &&
         cd "$_claude_project" &&
