@@ -648,6 +648,28 @@ council_seat_usage_cases() {
     # fresh 2000 * 4 + cached 8000 * 2 + output 500 * 20 per MTok
     if jq -e '.cost_usd == 0.034' "$ledger" >/dev/null; then test_pass; else test_fail "$(cat "$ledger")"; fi
 
+    test_case "codex seats use the model's own cached and cache-write rates"
+    out="$WORK/codex-rates.out"; ledger="$WORK/codex-rates.jsonl"
+    if (
+        WORKSPACE_DIR="$WORK"
+        source "$PROJECT_ROOT/scripts/lib/models.sh"
+        source "$PROJECT_ROOT/scripts/lib/cost.sh"
+        source "$PROJECT_ROOT/scripts/lib/agent-sync.sh"
+        unset OCTOPUS_CODEX_CACHED_INPUT_RATIO
+        _OCTOPUS_SEAT_USAGE_FILE="$ledger" _OCTOPUS_SEAT_USAGE_LABEL="critique|x"
+        for model in gpt-6.2-sol gpt-5.2-codex; do
+            printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":10000,"cached_input_tokens":10000,"cache_write_input_tokens":10000,"output_tokens":100}}' > "$out"
+            octo_seat_usage_record codex "$out" "$model" codex ""
+        done
+    ) &&
+       # gpt-6.2-sol: 10000 * 0.10 + 10000 * 2.50 + 100 * 10 per MTok
+       # gpt-5.2-codex has no rates of its own: 10000 * 0.175 + 10000 * 1.75 + 100 * 14
+       jq -se 'map(.cost_usd) == [0.027, 0.02065]' "$ledger" >/dev/null; then
+        test_pass
+    else
+        test_fail "$(cat "$ledger" 2>/dev/null)"
+    fi
+
     test_case "plain text output is left untouched and records nothing"
     out="$WORK/plain.out"; ledger="$WORK/plain.jsonl"
     printf 'Plain answer.\nVERDICT: REVISE\n' > "$out"

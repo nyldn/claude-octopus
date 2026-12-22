@@ -428,8 +428,11 @@ fi
 test_case "cached input uses each model's published rate and keeps provider fallbacks"
 if [[ "$(octo_get_cache_tariff claude-opus-5-6 claude)" == "0.05:1.25:1.00" &&
       "$(octo_get_cache_tariff claude-fable-5-2 claude)" == "0.025:1.25:1.00" &&
-      "$(octo_get_cache_tariff gpt-6.2-sol codex)" == "0.05:1.00:1.00" &&
-      "$(octo_get_cache_tariff gpt-6-luna codex)" == "0.10:1.00:1.00" &&
+      "$(octo_get_cache_tariff gpt-6.2-sol codex)" == "0.05:1.25:1.00" &&
+      "$(octo_get_cache_tariff gpt-6-luna codex)" == "0.10:1.25:1.00" &&
+      "$(octo_get_cache_tariff gpt-5.6 codex)" == "$(octo_get_cache_tariff gpt-5.6-sol codex)" &&
+      "$(octo_get_cache_tariff gpt-5.6 codex)" == "0.10:1.25:1.00" &&
+      "$(octo_get_cache_tariff gpt-5.5 codex)" == "0.10:1.00:1.00" &&
       "$(octo_get_cache_tariff claude-opus-5 claude)" == "0.10:1.25:1.00" &&
       "$(octo_get_cache_tariff gpt-unlisted codex)" == "0.50:1.00:1.00" ]]; then
     test_pass
