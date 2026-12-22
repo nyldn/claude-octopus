@@ -1440,6 +1440,8 @@ done <<'SHAPES'
 default~.providers.codex.default = "SPARK"~~
 override~.overrides.codex = "SPARK"~~
 escaped override~.overrides.codex = "SPARK"~~
+qualified override~.overrides.codex = "openai:SPARK"~~
+string route to the default~.routing.phases.review = "codex:SPARK" | .providers.codex.default = "gpt-5.6-luna" | .providers.codex["5.6-luna"] = "gpt-5.3-codex"~review~
 role whose name contains the model~.routing.roles["review-SPARK"] = "gpt-5.6-luna"~review~review-gpt-5.3-codex-spark
 provider role~.providers.codex.roles.reviewer = "SPARK"~review~reviewer
 role object~.routing.roles.reviewer = {provider:"codex",model:"SPARK",note:"SPARK"}~review~reviewer
@@ -1450,6 +1452,10 @@ bare tier~.cost_mode = "budget" | .tiers.budget.codex = "SPARK"~~
 qualified tier~.cost_mode = "budget" | .tiers.budget.codex = "openai:SPARK"~~
 object tier~.cost_mode = "budget" | .tiers.budget.codex = {capability:"codex:SPARK",reasoning:"low"}~~
 SHAPES
+configure
+edit_config '.cost_mode = "budget" | .tiers.budget.codex = {capability:"codex:gpt-5.3-codex-spark",reasoning:"low"}'
+spark_res="$(resolve_octopus_model codex codex '' '' tier-reasoning 2>/dev/null)" || spark_res=failed
+[[ "$spark_res" == low ]] || spark_failures+="tier effort=[$spark_res] "
 [[ -z "$spark_failures" ]] && test_pass || test_fail "saved Spark settings did not resolve to Luna: $spark_failures"
 test_summary
 ;;

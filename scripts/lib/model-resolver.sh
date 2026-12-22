@@ -550,19 +550,6 @@ resolve_octopus_model() {
         # Load config once for this resolution tree
         local config_data
         config_data=$(<"$config_file")
-        # Codex retired Spark on 2026-09-14. Read saved Spark names as the model behind
-        # codex:spark, because Codex may reject the old name. The user's file does not change.
-        if [[ "$canonical_provider" == codex ]]; then
-            local current_config
-            current_config=$(jq -c '. as $saved | (.. | strings | select(test("^((codex|openai):)?gpt-5\\.3-codex-spark$"))) |=
-                sub("gpt-5\\.3-codex-spark$"; "gpt-5.6-luna") | select(. != $saved)' <<< "$config_data" 2>/dev/null) || current_config=""
-            if [[ -n "$current_config" ]]; then
-                config_data="$current_config"
-                if declare -F log >/dev/null 2>&1; then
-                    log WARN "Codex retired gpt-5.3-codex-spark. Saved settings that name it use gpt-5.6-luna."
-                fi
-            fi
-        fi
 
         # Priority 1b: Session-only config overrides
         resolved_model=$(echo "$config_data" | jq -r --arg p "$canonical_provider" '.overrides[$p] // empty' 2>/dev/null)
@@ -929,6 +916,17 @@ resolve_octopus_model() {
         esac
         [[ -n "$_trace" ]] && echo "[model-trace] Tier 7 (hardcoded fallback): $resolved_model ← SELECTED" >&2
     fi
+
+    # Codex retired Spark on 2026-09-14. A saved setting that still selects it gets the
+    # model behind codex:spark. Environment pins returned earlier and stay as written.
+    case "$canonical_provider/$resolved_model" in
+        codex/gpt-5.3-codex-spark|codex/codex:gpt-5.3-codex-spark|codex/openai:gpt-5.3-codex-spark)
+            ! declare -f log >/dev/null 2>&1 ||
+                log WARN "Codex retired gpt-5.3-codex-spark. The saved setting that names it uses gpt-5.6-luna."
+            [[ "$tier_model" != "$resolved_model" ]] || tier_model="gpt-5.6-luna"
+            resolved_model="gpt-5.6-luna"
+            ;;
+    esac
 
     # v9.51: Fable 5 security reroute — security dispatches never run on
     # either Fable 5 generation (safety classifiers can refuse adversarial phrasing).
