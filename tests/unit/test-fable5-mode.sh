@@ -571,6 +571,14 @@ group_fable5_escalation() {
         test_fail "a saved Opus pin must stay in use, got '$got'"
     fi
 
+    test_case "an allowlist without Fable stops the escalation before it is claimed"
+    if [[ "$(escalate architect OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-opus-5)" == claude-opus-5 &&
+          "$(escalate architect OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-opus-5,claude-fable-5-1)" == claude-fable-5-1 ]]; then
+        test_pass
+    else
+        test_fail "the Claude allowlist did not decide whether Fable is claimed"
+    fi
+
     test_case "strategist escalates to Fable 5"
     got=$(escalate strategist)
     if [[ "$got" == "claude-fable-5-1" ]]; then
