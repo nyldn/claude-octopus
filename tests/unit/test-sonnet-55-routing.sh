@@ -212,9 +212,11 @@ EOF
           "$(managed_sonnet "$TEST_TMP_DIR/manager/linked")" == claude-sonnet-5-5 &&
           "$(managed_sonnet "$TEST_TMP_DIR/manager/direct/:/usr/bin:/bin:./later")" == claude-sonnet-5-6 &&
           "$(managed_sonnet ":$TEST_TMP_DIR/manager/direct")" == claude-sonnet-5-5 &&
-          "$(managed_sonnet "/usr/bin:~/bin:$TEST_TMP_DIR/manager/direct:./later")" == claude-sonnet-5-6 &&
+          "$(managed_sonnet "$TEST_TMP_DIR/manager/empty:~/bin:$TEST_TMP_DIR/manager/direct:./later")" == claude-sonnet-5-6 &&
           "$(OCTOPUS_CLAUDE_BIN="$TEST_TMP_DIR/manager/direct/claude" managed_sonnet "./node_modules/.bin")" == claude-sonnet-5-6 &&
           "$(OCTOPUS_CLAUDE_BIN=./direct/claude managed_sonnet "$TEST_TMP_DIR/manager/direct")" == claude-sonnet-5-5 &&
+          "$(OCTOPUS_CLAUDE_BIN="env PATH=bin:$TEST_TMP_DIR/manager/direct:/usr/bin:/bin claude" managed_sonnet "$TEST_TMP_DIR/manager/direct")" == claude-sonnet-5-5 &&
+          "$(OCTOPUS_CLAUDE_BIN="env PATH=bin:/usr/bin:/bin $TEST_TMP_DIR/manager/direct/claude" managed_sonnet "$TEST_TMP_DIR/manager/direct")" == claude-sonnet-5-6 &&
           "$(OCTOPUS_CLAUDE_BIN="env A=1 ./direct/claude" managed_sonnet "$TEST_TMP_DIR/manager/direct")" == claude-sonnet-5-5 &&
           "$(OCTOPUS_CLAUDE_BIN="env A=1 $TEST_TMP_DIR/manager/direct/claude" managed_sonnet "./node_modules/.bin")" == claude-sonnet-5-6 &&
           "$(OCTOPUS_CLAUDE_BIN="env A=1 claude" managed_sonnet "$TEST_TMP_DIR/manager/shims")" == claude-sonnet-5-5 &&

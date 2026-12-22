@@ -731,7 +731,11 @@ detect_claude_code_version() {
         set -- "${OCTO_COMMAND_ARGV[@]}"
         if [[ "${1##*/}" == env ]]; then
             shift
-            while [[ "${1:-}" == *=* ]]; do shift; done
+            while [[ "${1:-}" == *=* ]]; do
+                [[ "$1" != PATH=* ]] || _claude_env_path=changed # Not the PATH searched below.
+                shift
+            done
+            [[ "${_claude_env_path:-}" != changed || "${1:-}" == /* ]] || exit 0
         fi
         printf '%s' "${1:-}")"
     _claude_worker_bin="$(command -v -- "$_claude_command" 2>/dev/null)" || _claude_worker_bin=""
