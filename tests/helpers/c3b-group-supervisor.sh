@@ -78,13 +78,19 @@ def darwin_processes():
         pid = int(pid)
         tagged = False
         if int(owner) == uid and not state.startswith(b"Z"):
-            try:
-                tagged = tag in darwin_environment(pid)
-            except OSError as error:
-                # macOS also returns EINVAL or EIO for processes that exit during the query.
-                if error.errno not in (errno.ESRCH, errno.ENOENT, errno.EINVAL, errno.EIO):
-                    if error.errno not in (errno.EPERM, errno.EACCES) or pid == root:
-                        raise
+            for retries in range(20, -1, -1):
+                try:
+                    tagged = tag in darwin_environment(pid)
+                except OSError as error:
+                    # EIO means the memory went away mid-read. Read again to learn whether the process did too.
+                    if error.errno == errno.EIO and retries:
+                        time.sleep(0.01)
+                        continue
+                    # macOS also returns EINVAL for processes that exit during the query.
+                    if error.errno not in (errno.ESRCH, errno.ENOENT, errno.EINVAL):
+                        if error.errno not in (errno.EPERM, errno.EACCES) or pid == root:
+                            raise
+                break
         yield pid, int(parent), started, state.startswith(b"Z"), tagged
 
 
