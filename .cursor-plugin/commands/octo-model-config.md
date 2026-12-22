@@ -198,8 +198,8 @@ for zero data retention, and Enterprise administrators must enable both models.
 To stay on 5.5, set `OCTOPUS_OPUS_MODEL=claude-opus-5-5` and
 `OCTOPUS_CLAUDE_MODEL=claude-sonnet-5-5`, or save `providers.claude.opus` and
 `providers.claude.default`. Setup used to save `claude-opus-5` and
-`claude-sonnet-5` there. Opus seats ignore that saved Opus 5 value; pin it with
-`OCTOPUS_OPUS_MODEL=claude-opus-5`. A saved Sonnet 5 stays in use until you
+`claude-sonnet-5` there. Opus seats ignore that saved Opus 5 value; pin Opus 5 with
+`/octo:model-config set claude.opus claude-opus-5` or `OCTOPUS_OPUS_MODEL=claude-opus-5`. A saved Sonnet 5 stays in use until you
 remove `providers.claude.default`.
 
 `claude-fable-5-2` is available through an explicit model-qualified Claude or

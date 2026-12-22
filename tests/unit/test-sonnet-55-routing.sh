@@ -120,7 +120,11 @@ EOF
          OCTOPUS_COST_MODE=standard &&
          save '.providers.claude.reasoning_effort = "high" | .tiers.standard.claude = {capability: "default", reasoning: "low"}' &&
          run_dispatch claude-sonnet && grep -Fxq claude-sonnet-5-6 "$OCTOPUS_TEST_CAPTURE" && grep -Fxq low "$OCTOPUS_TEST_CAPTURE" &&
-         save '.providers.claude.opus = "claude-opus-5-5"' &&
+         bash "$PROJECT_ROOT/scripts/helpers/octo-model-config.sh" set claude.opus claude-opus-5 >/dev/null 2>&1 &&
+         run_dispatch claude-opus && grep -Fxq claude-opus-5 "$OCTOPUS_TEST_CAPTURE" &&
+         [[ "$(OCTOPUS_COST_MODE=premium get_agent_model claude)" == claude-opus-5 ]] &&
+         [[ "$(save '.providers.claude.default = "default"'; get_agent_model claude)" == default ]] &&
+         save 'del(.providers.claude.default) | .providers.claude.opus = "claude-opus-5-5"' &&
          run_dispatch claude-opus && grep -Fxq claude-opus-5-5 "$OCTOPUS_TEST_CAPTURE" &&
          [[ "$(get_agent_model claude-opus)" == claude-opus-5-5 ]] &&
          [[ "$(OCTOPUS_CLAUDE_MODEL=claude-sonnet-5-5 OCTOPUS_OPUS_MODEL=claude-opus-4.8 get_agent_model claude-opus)" == claude-opus-4.8 ]] ); then
@@ -144,6 +148,7 @@ EOF
           "$(WORKER_VERSION=2.1.250 OCTOPUS_CLAUDE_BIN="$TEST_TMP_DIR/worker" detected_sonnet 2.1.354 opus_default_model false)" == claude-opus-5 &&
           "$(CLAUDE_CONFIG_DIR="$TEST_TMP_DIR/bedrock-settings" detected_sonnet 2.1.354)" == claude-sonnet-5-5 &&
           "$(AWS_BEDROCK_REGION=us-east-1 detected_sonnet 2.1.354)" == claude-sonnet-5-5 &&
+          "$(CLAUDE_CODE_USE_BEDROCK=false CLAUDE_CODE_USE_MANTLE=0 detected_sonnet 2.1.354)" == claude-sonnet-5-6 &&
           "$(CLAUDE_CODE_USE_BEDROCK=1 detected_sonnet 2.1.354)" == claude-sonnet-5-5 &&
           "$(CLAUDE_CODE_USE_MANTLE=1 detected_sonnet 2.1.354 opus_default_model)" == claude-opus-5-5 ]]; then
         test_pass

@@ -750,8 +750,12 @@ cmd_set() {
 
     # v8.49.0: Use jq --arg for injection safety
     if [[ -n "$capability" ]]; then
+        # Setup used to write "opus": "claude-opus-5", which Opus seats ignore. Save a chosen
+        # Opus 5 as opus_model, so it cannot be mistaken for that.
         jq --arg p "$provider" --arg c "$capability" --arg m "$model" \
-            '.providers[$p][$c] = $m' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp.$$" && mv "${CONFIG_FILE}.tmp.$$" "$CONFIG_FILE"
+            'if "\($p).\($c)=\($m)" == "claude.opus=claude-opus-5"
+             then del(.providers.claude.opus) | .providers.claude.opus_model = $m
+             else .providers[$p][$c] = $m end' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp.$$" && mv "${CONFIG_FILE}.tmp.$$" "$CONFIG_FILE"
         log_info "Set capability model: ${provider}.${capability} → $model"
     elif [[ "$session" == "true" ]]; then
         jq --arg p "$provider" --arg m "$model" '.overrides[$p] = $m' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp.$$" && mv "${CONFIG_FILE}.tmp.$$" "$CONFIG_FILE"

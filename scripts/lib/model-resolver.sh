@@ -858,7 +858,7 @@ resolve_octopus_model() {
                     tier_mapped_model=$(echo "$config_data" | jq -r --arg p "$canonical_provider" --arg model "$resolved_model" '.providers[$p][$model] // .providers[$p][($model + "_model")] // empty' 2>/dev/null)
                     [[ -n "$tier_mapped_model" && "$tier_mapped_model" != "null" ]] && resolved_model="$tier_mapped_model"
                     # Fresh configs leave the standard model to the installed CLI.
-                    if [[ "$canonical_provider:$resolved_model" == claude:default ]]; then
+                    if [[ -z "$tier_mapped_model" && "$canonical_provider:$resolved_model" == claude:default ]]; then
                         resolved_model="$(jq -r '.providers.claude.model // empty' <<< "$config_data" 2>/dev/null)" || resolved_model=""
                         [[ -n "$resolved_model" ]] || resolved_model="$(sonnet_default_model)"
                     fi
