@@ -211,6 +211,8 @@ EOF
           "$(managed_sonnet "/usr/bin:~/bin:$TEST_TMP_DIR/manager/direct:./later")" == claude-sonnet-5-6 &&
           "$(OCTOPUS_CLAUDE_BIN="$TEST_TMP_DIR/manager/direct/claude" managed_sonnet "./node_modules/.bin")" == claude-sonnet-5-6 &&
           "$(OCTOPUS_CLAUDE_BIN=./direct/claude managed_sonnet "$TEST_TMP_DIR/manager/direct")" == claude-sonnet-5-5 &&
+          "$(OCTOPUS_CLAUDE_BIN="env A=1 ./direct/claude" managed_sonnet "$TEST_TMP_DIR/manager/direct")" == claude-sonnet-5-5 &&
+          "$(OCTOPUS_CLAUDE_BIN="env A=1 $TEST_TMP_DIR/manager/direct/claude" managed_sonnet "./node_modules/.bin")" == claude-sonnet-5-6 &&
           "$(OCTOPUS_CLAUDE_BIN="env A=1 claude" managed_sonnet "$TEST_TMP_DIR/manager/shims")" == claude-sonnet-5-5 &&
           "$(OCTOPUS_CLAUDE_BIN="$TEST_TMP_DIR/manager/direct/claude" managed_sonnet "$TEST_TMP_DIR/manager/shims")" == claude-sonnet-5-6 &&
           "$(OCTOPUS_OPUS_MODEL=claude-opus-5-6 PATH="$TEST_TMP_DIR/manager/shims:$PATH" detected_sonnet 2.1.354 opus_default_model false)" == claude-opus-5-6 ]]; then

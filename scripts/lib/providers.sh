@@ -725,7 +725,16 @@ detect_claude_code_version() {
     fi
     # Seats run in several folders. A relative path or a version manager's shim can start
     # another Claude in each, so one version check cannot turn on the 5.6 defaults.
-    [[ "${_claude_worker_bin##*/}" != env ]] || _claude_worker_bin="$_claude_host_bin"
+    local _claude_command
+    _claude_command="$(source "${BASH_SOURCE[0]%/*}/command-argv.sh" &&
+        octo_dispatch_command_to_argv "${OCTOPUS_CLAUDE_BIN:-claude}" || exit 0
+        set -- "${OCTO_COMMAND_ARGV[@]}"
+        if [[ "${1##*/}" == env ]]; then
+            shift
+            while [[ "${1:-}" == *=* ]]; do shift; done
+        fi
+        printf '%s' "${1:-}")"
+    _claude_worker_bin="$(command -v -- "$_claude_command" 2>/dev/null)" || _claude_worker_bin=""
     case "$_claude_worker_bin" in
         /*/shims/*|/*/.volta/bin/*) SUPPORTS_CLAUDE_5_6=false ;;
         /*) ;;
@@ -734,7 +743,7 @@ detect_claude_code_version() {
     # An earlier relative PATH entry can also hide this Claude in another folder.
     local _claude_path_before=":$PATH:"
     _claude_path_before="${_claude_path_before%%":${_claude_worker_bin%/*}:"*}:"
-    if [[ "$_claude_path_before" == *:[!/~]* && "${OCTOPUS_CLAUDE_BIN:-claude}" != /* && "${OCTOPUS_CLAUDE_BIN:-}" != \"/* ]]; then
+    if [[ "$_claude_path_before" == *:[!/~]* && "$_claude_command" != /* ]]; then
         SUPPORTS_CLAUDE_5_6=false
     fi
     # Bedrock keeps the 5.5 defaults because 5.6 is not in every region. Claude Code uses
