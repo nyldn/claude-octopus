@@ -315,6 +315,14 @@ test('map.mjs keeps distinct filenames and associates focus and diff with the or
     assert.ok(mapped.entries[0].reasons.includes('focus'));
     assert.ok(mapped.entries[0].reasons.includes('diff'));
     assert.ok(!mapped.entries[1].reasons.includes('focus'));
+
+    // JSON keeps the exact names. Only the prompt text cleans them.
+    writeFile(path.join(repo, 'a b.mjs'), 'export function single() {}\n');
+    writeFile(path.join(repo, 'a  b.mjs'), 'export function double() {}\n');
+    const spaced = generateRepoMap({root: repo, diff: true});
+    assert.deepEqual(spaced.entries.map(entry => entry.path).sort(), spaced.diff_files);
+    assert.equal(spaced.entries.find(entry => entry.path === 'a  b.mjs')?.symbols[0]?.name, 'double');
+    assert.ok(!spaced.text.includes('a  b.mjs'));
 });
 
 test('map.mjs omits Git path entries that cannot round-trip as UTF-8', {skip: process.platform !== 'linux'}, t => {

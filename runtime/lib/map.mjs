@@ -957,7 +957,7 @@ export function generateRepoMap(options = {}) {
         if (!displayPath) return [];
         const tag = entry.reasons.length ? ` [${entry.reasons.join(',')}]` : '';
         const fileLine = `${displayPath}${tag}`;
-        return [{ entry, displayPath, fileLine, fileLineCost: Buffer.byteLength(fileLine) + 1 }];
+        return [{ entry, fileLine, fileLineCost: Buffer.byteLength(fileLine) + 1 }];
     });
 
     // Reserve headers for explicitly focused files. Broad focus hints affect
@@ -974,7 +974,7 @@ export function generateRepoMap(options = {}) {
     }
 
     for (const header of fileHeaders) {
-        const { entry, displayPath, fileLine, fileLineCost } = header;
+        const { entry, fileLine, fileLineCost } = header;
         if (focusHeaders.has(header)) reservedBytes -= fileLineCost;
         if (bodyBytes + fileLineCost + reservedBytes > bodyByteLimit) {
             truncated = true;
@@ -1002,7 +1002,7 @@ export function generateRepoMap(options = {}) {
 
         includedPaths.add(entry.path);
         includedEntries.push({
-            path: displayPath,
+            path: entry.path,
             language: entry.language,
             score: entry.score,
             reasons: entry.reasons,
