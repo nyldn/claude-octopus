@@ -48,7 +48,7 @@ _octo_get_model_catalog_raw() {
         gpt-5.4)                echo "1050|yes|yes|yes|codex|premium|active" ;;
         gpt-5.4-pro)            echo "1050|yes|yes|yes|codex|premium|active" ;;
         gpt-5.3-codex)          echo "400|yes|yes|no|codex|standard|active" ;;
-        gpt-5.3-codex-spark)    echo "128|yes|no|no|codex|standard|active" ;;
+        gpt-5.3-codex-spark)    echo "128|yes|no|no|codex|standard|legacy" ;; # Codex retired 2026-09-14
         gpt-5.2-codex)          echo "400|yes|yes|no|codex|standard|legacy" ;; # API shutdown 2026-07-23
         gpt-5.4-mini)           echo "400|yes|yes|yes|codex|budget|active" ;;
         gpt-5.1-codex-max)      echo "400|yes|yes|no|codex|standard|legacy" ;; # API shutdown 2026-07-23
@@ -346,7 +346,6 @@ gpt-5.5-pro
 gpt-5.4
 gpt-5.4-pro
 gpt-5.3-codex
-gpt-5.3-codex-spark
 gpt-5.4-mini
 agy/default
 auto
