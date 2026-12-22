@@ -507,6 +507,26 @@ for tree in skills .claude/skills codex-skills; do
         test_fail "the touched historical design replaced its current revision"
     fi
 
+    test_case "$tree stops branch lookup when the newest revision has unreadable metadata"
+    if (
+        export HOME="$fixture/$tree-unreadable-revision-home"
+        scoped_dir=$(design_store "$fixture/project" "$HOME") || exit 1
+        mkdir -p "$scoped_dir" || exit 1
+        cp -p "$designs_dir/$older" "$designs_dir/$current" "$scoped_dir/" || exit 1
+        printf '%s\n' '---' 'branch: feature/auth' 'branch: feature/auth' '---' > "$scoped_dir/$current" || exit 1
+        cd "$fixture/project" || exit 1
+        if chosen=$(bash -c "$lookup"$'\nprintf "%s" "$SUPERSEDES"' 2>"$HOME/lookup-error"); then
+            exit 1
+        fi
+        [[ -z "$chosen" ]] &&
+            grep -Fq "cannot read design metadata for '$current'" "$HOME/lookup-error" &&
+            grep -Fq 'Revision chain selection incomplete' "$HOME/lookup-error"
+    ); then
+        test_pass
+    else
+        test_fail "incomplete metadata must prevent selecting an older design"
+    fi
+
     history_dir="$fixture/$tree-history"
     mkdir -p "$history_dir"
     history_head=reviewer-feature-auth-design-20260103-010101.md

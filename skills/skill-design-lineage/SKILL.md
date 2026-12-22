@@ -266,6 +266,8 @@ If a prior design exists for the same branch, use its current revision as
 independent chains, use the most recently updated chain head. Compare the
 original branch in the frontmatter because different branch names can share a
 filename slug. Existing designs keep their original filenames.
+If a design file's metadata cannot be read, fix it before choosing a
+predecessor. That file could be the current revision.
 
 ```bash
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"

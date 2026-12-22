@@ -29,8 +29,8 @@ def read_metadata(design):
     raise ValueError("unclosed frontmatter")
 
 
-def read_chains(root):
-    """Read and validate revision links before selecting or publishing designs."""
+def read_designs(root):
+    """Read the whole design store before selecting any revision."""
     designs, predecessors, branches = [], {}, {}
     try:
         candidates = sorted(path for path in root.iterdir() if path.match("*-design-*.md"))
@@ -51,6 +51,12 @@ def read_chains(root):
     if incomplete:
         sys.exit("Revision chain selection incomplete; no designs compared.")
 
+    return designs, predecessors, branches
+
+
+def read_chains(root):
+    """Read and validate revision links before selecting or publishing designs."""
+    designs, predecessors, branches = read_designs(root)
     validate_links(predecessors, branches)
     return designs, predecessors
 
@@ -93,27 +99,22 @@ def print_heads(root):
 
 def print_branch_designs(root, branch):
     """Print the current branch revision first, followed by recent branch history."""
-    metadata = {}
-    for design in root.glob("*-design-*.md"):
-        try:
-            metadata[design.name] = read_metadata(design)
-        except (OSError, ValueError):
-            continue
-    matches = sorted(((mtime, name) for name, (_, owner, mtime) in metadata.items()
-                      if owner == branch), reverse=True)
+    designs, predecessors, branches = read_designs(root)
+    matches = sorted(((mtime, name) for mtime, name in designs if branches[name] == branch),
+                     reverse=True)
     superseded = set()
     for _, name in matches:
         # Follow legacy links without branch metadata until the next named revision.
-        predecessor = metadata[name][0]
+        predecessor = predecessors[name]
         visited = set()
-        while predecessor in metadata and predecessor not in visited:
+        while predecessor in predecessors and predecessor not in visited:
             visited.add(predecessor)
-            older, owner, _ = metadata[predecessor]
+            owner = branches[predecessor]
             if owner:
                 if owner == branch:
                     superseded.add(predecessor)
                 break
-            predecessor = older
+            predecessor = predecessors[predecessor]
     current = next((name for _, name in matches if name not in superseded), None)
     if current is None:
         if matches:
