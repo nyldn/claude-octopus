@@ -1193,10 +1193,14 @@ tangle_develop() {
         return 7
     fi
     printf '%s\n' "### Quality Gate: PASSED" > "$RESULTS_DIR/tangle-validation-test.md"
+    printf '%s\n' "# unrelated validation" > "$RESULTS_DIR/tangle-validation-other.md"
+    touch -t 209912310000 "$RESULTS_DIR/tangle-validation-other.md"
+    TANGLE_VALIDATION_FILE="$RESULTS_DIR/tangle-validation-test.md"
 }
 
 ink_deliver() {
     PHASE_CALLS+="ink "
+    INK_INPUT="${2:-}"
     [[ "$CASE_NAME" == "missing_ink_output" ]] && return 0
     printf '%s\n' "# delivery" > "$RESULTS_DIR/delivery-test.md"
 }
@@ -1235,6 +1239,9 @@ if [[ "$EMBRACE_STATUS" -eq 0 ]] && \
    [[ "$PHASE_CALLS" == "probe grasp tangle ink " ]] && \
    [[ "$CHECKPOINTS" == *"debate-define-develop:completed:"* ]] && \
    [[ "$CHECKPOINTS" == *"debate-develop-deliver:completed:"* ]] && \
+   [[ "$CHECKPOINTS" == *"tangle:completed:$RESULTS_DIR/tangle-validation-test.md"* ]] && \
+   [[ "$INK_INPUT" == "$RESULTS_DIR/tangle-validation-test.md" ]] && \
+   grep -Fq "tangle-validation-test.md" "$RESULTS_DIR"/embrace-gate-develop-deliver-*.md && \
    ls "$RESULTS_DIR"/embrace-gate-define-develop-*.md >/dev/null 2>&1 && \
    ls "$RESULTS_DIR"/embrace-gate-develop-deliver-*.md >/dev/null 2>&1; then
     test_pass

@@ -250,10 +250,10 @@ This dispatches implementation with quality gates. Results saved to `tangle-vali
 
 ### Second Debate Gate (if "both gates" selected)
 
-If `DEBATE_GATES=both`, run this before Phase 4. Pass no context file: the gate reads the newest `tangle-validation-*.md` from the session results directory the Develop phase wrote to.
+If `DEBATE_GATES=both`, run this before Phase 4. Pass the file that the Develop phase logged as `Validation complete:`, so the gate reviews this run and not a newer one.
 
 ```bash
-bash "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/orchestrate.sh" embrace-gate develop-deliver "<user's prompt>"
+bash "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/orchestrate.sh" embrace-gate develop-deliver "<user's prompt>" "<tangle-validation file>"
 ```
 
 Verify the gate logged `Debate gate completed:` with an `embrace-gate-develop-deliver-*.md` file that exists, before Phase 4. If the command fails or no artifact exists, STOP. In autonomous mode, continue only after the gate artifact exists; do not silently skip this gate.

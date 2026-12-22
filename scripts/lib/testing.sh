@@ -689,6 +689,8 @@ validate_tangle_results() {
     local worktree_before_state_file="${5:-}"
     local expected_task_ids="${6:-}"
     local validation_file="${RESULTS_DIR}/tangle-validation-${task_group}.md"
+    # Tell the caller which file this run wrote; another run may write a newer one.
+    TANGLE_VALIDATION_FILE="$validation_file"
     local quality_retry_count=0
     local correction_file="${OCTOPUS_TANGLE_VALIDATION_CORRECTION_FILE:-}"
     local correction_round="${OCTOPUS_TANGLE_VALIDATION_CORRECTION_ROUND:-}"

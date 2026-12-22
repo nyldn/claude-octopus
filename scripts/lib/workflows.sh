@@ -6946,16 +6946,22 @@ embrace_gate_failure_reason() {
 # Print the directory to map for a gate, after a line with the commit its changes
 # started from. An isolated Tangle run has its own worktree and start commit;
 # otherwise print an empty line and the project. Fails if the recorded worktree
-# is gone, belongs to another repository, or leads outside the selected directory.
+# is gone, belongs to another repository, or leads outside the selected directory,
+# or if the caller did not name the file, which may then come from another run.
+# Call it in a command substitution, because it unsets Git routing variables.
 embrace_gate_map_source() {
-    local context_file="$1" project_root="$2"
+    local context_file="$1" project_root="$2" named="$3"
     local name metadata worktree commit prefix project_git worktree_git selected
     name=$(basename "$context_file" .md)
     metadata="$(dirname "$context_file")/.tangle-${name#tangle-validation-}-git.json"
+    # Portable task waves add a suffix to the run's name.
+    [[ -f "$metadata" || "$name" != *-wave-* ]] || metadata="${metadata%-wave-*}-git.json"
     if [[ "$name" != tangle-validation-* || ! -f "$metadata" ]]; then
         printf '\n%s\n' "$project_root"
         return 0
     fi
+    [[ -n "$named" ]] || return 1
+    unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
     worktree=$(jq -r '.runWorktree // empty' "$metadata" 2>/dev/null) || return 1
     commit=$(jq -r '.sourceCommit // empty' "$metadata" 2>/dev/null) || return 1
     [[ -n "$worktree" && "$commit" =~ ^[0-9a-f]+$ ]] || return 1
@@ -7048,7 +7054,7 @@ Return a concise gate review with:
         local repo_root map_source tracked_only=1 repo_map=""
         repo_root="${PROJECT_ROOT:-${OCTOPUS_PROJECT_DIR:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}}"
         # Tangle leaves its changes in the run's own worktree, so map that one.
-        if map_source=$(embrace_gate_map_source "$context_file" "$repo_root"); then
+        if map_source=$(embrace_gate_map_source "$context_file" "$repo_root" "${3:-}"); then
             # New files in the run's worktree are its own work. The project may hold private ones.
             [[ -z "${map_source%%$'\n'*}" ]] || tracked_only=0
             repo_map=$(octo_repo_map_context_for_prompt "${map_source#*$'\n'}" "${OCTOPUS_REPO_MAP_BUDGET:-1200}" \
@@ -7457,6 +7463,8 @@ ${obs_ctx}"
     # HARDCODED PHASE LOGIC (fallback when YAML runtime not available)
     # ═══════════════════════════════════════════════════════════════════════════
     local probe_synthesis grasp_consensus="" tangle_validation
+    # The validation file known to belong to this workflow, or empty.
+    local own_tangle_validation=""
     local grasp_results_root="$RESULTS_DIR"
     local define_gate_output="" develop_gate_output=""
 
@@ -7569,12 +7577,13 @@ ${obs_ctx}"
         echo ""
         echo -e "${CYAN}[3/4] Starting TANGLE phase (Develop)...${NC}"
         echo ""
+        TANGLE_VALIDATION_FILE=""
         if ! tangle_develop "$prompt" "$grasp_consensus" "$grasp_results_root"; then
-            tangle_validation=$(_latest_embrace_output "$RESULTS_DIR"/tangle-validation-*.md)
-            _abort_embrace_phase "tangle" "tangle_develop returned non-zero" "$tangle_validation"
+            _abort_embrace_phase "tangle" "tangle_develop returned non-zero" "$TANGLE_VALIDATION_FILE"
             return 1
         fi
-        tangle_validation=$(_latest_embrace_output "$RESULTS_DIR"/tangle-validation-*.md)
+        [[ ! -f "$TANGLE_VALIDATION_FILE" ]] || own_tangle_validation="$TANGLE_VALIDATION_FILE"
+        tangle_validation="${own_tangle_validation:-$(_latest_embrace_output "$RESULTS_DIR"/tangle-validation-*.md)}"
         if [[ -z "$tangle_validation" ]]; then
             _abort_embrace_phase "tangle" "missing tangle validation artifact (expected tangle-validation-*.md)" "$grasp_consensus"
             return 1
@@ -7595,11 +7604,12 @@ ${obs_ctx}"
 
         OCTOPUS_COMPLETED_PHASES=3
         _write_embrace_session_state "tangle" "$tangle_status"
-        save_session_checkpoint "tangle" "$tangle_status" "$tangle_validation"
+        save_session_checkpoint "tangle" "$tangle_status" "$own_tangle_validation"
         handle_autonomy_checkpoint "tangle" "$tangle_status"
         sleep 1
     else
         tangle_validation=$(get_phase_output "tangle")
+        own_tangle_validation="$tangle_validation"
         [[ -z "$tangle_validation" ]] && tangle_validation=$(_latest_embrace_output "$RESULTS_DIR"/tangle-validation-*.md)
         if [[ -z "$tangle_validation" || ! -f "$tangle_validation" ]]; then
             _abort_embrace_phase "tangle" "resume requested but tangle validation artifact is missing" "$grasp_consensus"
@@ -7612,7 +7622,7 @@ ${obs_ctx}"
     if embrace_debate_gate_requested "develop-deliver"; then
         export OCTOPUS_WORKFLOW_PHASE="debate-develop-deliver"
         _write_embrace_session_state "debate-develop-deliver" "running"
-        if ! embrace_debate_gate "develop-deliver" "$prompt" "$tangle_validation"; then
+        if ! embrace_debate_gate "develop-deliver" "$prompt" "$own_tangle_validation"; then
             _abort_embrace_phase "debate-develop-deliver" "requested debate gate failed" "$tangle_validation"
             return 1
         fi

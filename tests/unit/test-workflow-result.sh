@@ -574,6 +574,7 @@ EOF
             local run_worktree="$root/run" start
             local -a fixture_commit=(-c user.name=Test -c user.email=test@example.invalid -c core.hooksPath=/dev/null commit -qm fixture)
             context="$root/tangle-validation-7.md"
+            [[ "$scenario" != map-run-isolated ]] || context="$root/tangle-validation-7-wave-2.md"
             mv "$root/context.md" "$context"
             mkdir -p "$PROJECT_ROOT/pkg" "$PROJECT_ROOT/sibling"
             printf '%s\n' 'export function packageCode() {}' > "$PROJECT_ROOT/pkg/a.mjs"
@@ -594,11 +595,17 @@ EOF
                     ln -s sibling "$run_worktree/pkg"
                     PROJECT_ROOT="$PROJECT_ROOT/pkg" ;;
                 map-run-foreign)
-                    run_worktree="$OCTOPUS_PROJECT_DIR"
-                    git -C "$run_worktree" init -q || return 1
-                    git -C "$run_worktree" add . || return 1 ;;
+                    # A clone shares the start commit. Inherited routing must not make it look like this repository.
+                    run_worktree="$root/clone"
+                    git clone -q "$PROJECT_ROOT" "$run_worktree" || return 1
+                    export GIT_DIR="$PROJECT_ROOT/.git" GIT_WORK_TREE="$PROJECT_ROOT" ;;
             esac
             jq -n --arg worktree "$run_worktree" --arg start "$start" '{runWorktree:$worktree,sourceCommit:$start}' > "$root/.tangle-7-git.json"
+            if [[ "$scenario" == map-run-newest ]]; then
+                # Without a named file, the newest one may belong to another run.
+                mv "$context" "$root/.tangle-7-git.json" "$RESULTS_DIR/" || return 1
+                context=""
+            fi
         fi
     fi
 
@@ -661,7 +668,7 @@ fi
 test_case "Embrace maps the Tangle run's committed changes within the selected directory"
 export OCTOPUS_REPO_MAP=1 OCTOPUS_EMBRACE_REPO_MAP=1
 if run_gate map-run-isolated other && run_gate map-run-package other &&
-   run_gate map-run-link other && run_gate map-run-foreign other &&
+   run_gate map-run-link other && run_gate map-run-foreign other && run_gate map-run-newest other &&
    grep -Eq '^build\.mjs \[diff\]' "$TEST_TMP_DIR/map-run-isolated/review-prompt" &&
    grep -Fq 'addedInRun' "$TEST_TMP_DIR/map-run-isolated/review-prompt" &&
    grep -Fq 'pkg/a.mjs [deleted]' "$TEST_TMP_DIR/map-run-isolated/review-prompt" &&
@@ -669,7 +676,8 @@ if run_gate map-run-isolated other && run_gate map-run-package other &&
    grep -Fq 'packageCode' "$TEST_TMP_DIR/map-run-package/review-prompt" &&
    ! grep -Fq 'siblingCode' "$TEST_TMP_DIR/map-run-package/review-prompt" &&
    [[ -s "$TEST_TMP_DIR/map-run-link/review-prompt" && -s "$TEST_TMP_DIR/map-run-foreign/review-prompt" ]] &&
-   ! grep -Fq '<<<OCTO_REPO_MAP_UNTRUSTED_DATA>>>' "$TEST_TMP_DIR"/map-run-{link,foreign}/review-prompt; then
+   grep -Fq 'All slices implemented.' "$TEST_TMP_DIR/map-run-newest/review-prompt" &&
+   ! grep -Fq '<<<OCTO_REPO_MAP_UNTRUSTED_DATA>>>' "$TEST_TMP_DIR"/map-run-{link,foreign,newest}/review-prompt; then
     test_pass
 else
     test_fail "the gate did not map the selected part of the run's worktree"
