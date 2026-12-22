@@ -6033,6 +6033,8 @@ tangle_validate_results_with_scope_contract() {
     local worktree_before_state_file="${7:-}"
     local expected_task_ids="${8:-}"
     local validation_file="${RESULTS_DIR:-${HOME}/.claude-octopus/results}/tangle-validation-${task_group}.md"
+    # Tell the caller which file this run wrote; another run may write a newer one.
+    TANGLE_VALIDATION_FILE="$validation_file"
     local authorized read_only violations="" adaptive_scope_evidence="" integrity_violations="" current_manifest_digest base_rc=0
     authorized=$(tangle_authorized_write_scopes "$subtasks")
     read_only=$(tangle_authorized_read_scopes "$subtasks")

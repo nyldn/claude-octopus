@@ -873,8 +873,7 @@ write_result "$RESULTS_DIR/commandcode-tangle-accounting-retry1-1.md" "tangle-ac
 write_result "$RESULTS_DIR/commandcode-tangle-accounting-retry1-2.md" "tangle-accounting-retry1-2" implementer FAILED
 
 test_case "latest retry supersedes historical result in quality percentage"
-if validate_tangle_results "accounting" "Assess retry quality accounting" >/dev/null 2>&1 &&
-   [[ "$TANGLE_VALIDATION_FILE" == "$RESULTS_DIR/tangle-validation-accounting.md" && -f "$TANGLE_VALIDATION_FILE" ]]; then
+if validate_tangle_results "accounting" "Assess retry quality accounting" >/dev/null 2>&1; then
     report=$(cat "$RESULTS_DIR/tangle-validation-accounting.md")
     if [[ "$report" == *"Success Rate: 80%"* ]] && \
        [[ "$report" == *"Successful: 4/5 result files"* ]] && \

@@ -1190,6 +1190,7 @@ tangle_develop() {
         return 9
     fi
     if [[ "$CASE_NAME" == "tangle_fails" ]]; then
+        TANGLE_VALIDATION_FILE="$RESULTS_DIR/tangle-validation-test.md"
         return 7
     fi
     printf '%s\n' "### Quality Gate: PASSED" > "$RESULTS_DIR/tangle-validation-test.md"
@@ -1273,7 +1274,7 @@ test_case "tangle failure stops before ink"
 run_embrace_case "tangle_fails" || true
 if [[ "$EMBRACE_STATUS" -ne 0 ]] && \
    [[ "$PHASE_CALLS" == "probe grasp tangle " ]] && \
-   [[ "$CHECKPOINTS" == *"tangle:failed:"* ]]; then
+   [[ "$CHECKPOINTS" == *"tangle:failed:$RESULTS_DIR/tangle-validation-test.md"* ]]; then
     test_pass
 else
     test_fail "embrace did not stop cleanly when tangle returned non-zero"
