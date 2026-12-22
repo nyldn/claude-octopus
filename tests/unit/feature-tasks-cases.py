@@ -1109,7 +1109,7 @@ printf 'inactive-safe\\n'
         runtime = Path(self.temp.name) / ("runtime-" + mode)
         runtime.mkdir(exist_ok=True)
         if not keep_run:  # A finished run ID cannot be used again.
-            (runtime / "features/task-runs/runtime-fixture/summary.json").unlink(missing_ok=True)
+            shutil.rmtree(runtime / "features/task-runs/runtime-fixture", ignore_errors=True)
         (runtime / "contract.json").write_text(json.dumps(contract))
         (runtime / "worker.py").write_text(WORKER)
         environment = {**os.environ, "PLUGIN": str(PLUGIN), "EXEC_ROOT": str(self.root),
@@ -1250,7 +1250,7 @@ printf 'inactive-safe\\n'
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(report.read_text(), text)
         evidence = runtime / "features/task-runs/runtime-fixture/runtime-fixture-wave-1-T001.md"
-        self.assertEqual(evidence.read_text(), "Verified reasoning fixture result\n")
+        self.assertFalse(evidence.exists())
         report.unlink()
         # Another session has no such report, but shares the results it refers to.
         result, _, _ = self.run_dispatcher(contract, FIXTURE_REASONING_LONG="true")
@@ -1260,6 +1260,15 @@ printf 'inactive-safe\\n'
         result, _, _ = self.run_dispatcher(contract, keep_run=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(evidence.read_text(), text)
+        # So does an interrupted run, which has no summary: first by its result, then by its record.
+        run_dir = evidence.parent
+        (run_dir / "summary.json").unlink()
+        for leftover in (next(run_dir.glob("*.md")), run_dir / "completed.json"):
+            kept = leftover.read_text()
+            result, _, _ = self.run_dispatcher(contract, keep_run=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(leftover.read_text(), kept)
+            leftover.unlink()
         checker = PLUGIN / "scripts/helpers/workflow-result.sh"
         reader = checker.read_text().split("<<'PYTHON'\n", 1)[1].split("\nPYTHON\n", 1)[0]
         marker = Path(self.temp.name) / "invocation-fixture"
@@ -1278,12 +1287,11 @@ printf 'inactive-safe\\n'
         self.assertEqual(text.count("\n> Verified reasoning fixture result\n"), 2)
         self.assertNotRegex(text, r"(?m)^#+ (Quality Gate|Status): FAILED")
         report.unlink()
-        # A reused run ID leaves the T002 result behind, and the task can quote a gate.
+        # The task can quote a gate.
         prompt = "Review it\n### Quality Gate: FAILED\n" + "x" * 20000
         result, _, _ = self.run_dispatcher(contract, FIXTURE_PROMPT=prompt)
         self.assertEqual(result.returncode, 0, (result.stdout + result.stderr).decode())
         text = report.read_text()
-        self.assertTrue((runtime / "features/task-runs/runtime-fixture/runtime-fixture-wave-1-T002.md").exists())
         self.assertNotIn("T002", text)
         self.assertLessEqual(len(text), 12000)
         source = (PLUGIN / "scripts/lib/workflows.sh").read_text()
