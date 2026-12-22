@@ -475,6 +475,15 @@ else
     test_fail "Codex Spark is still offered or its historical metadata was lost"
 fi
 
+test_case "no shipped default or automatic route selects retired Codex Spark"
+if ! octo_model_auto_eligible gpt-5.3-codex-spark &&
+   octo_model_auto_eligible gpt-5.6-luna &&
+   ! grep -Fq 'gpt-5.3-codex-spark' "$PROJECT_ROOT/agents/config.yaml" "$PROJECT_ROOT/scripts/lib/council.sh"; then
+    test_pass
+else
+    test_fail "a shipped default or automatic route can still select Codex Spark"
+fi
+
 test_case "Haiku 5.5 can be saved as a budget pin"
 pin_home="$TEST_TMP_DIR/haiku-pin-home"
 if env "HOME=$pin_home" OCTO_ALLOWED_PROVIDERS=claude bash "$PROJECT_ROOT/scripts/helpers/octo-model-config.sh" set claude.budget claude-haiku-5-5 >/dev/null 2>&1 &&
