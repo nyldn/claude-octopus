@@ -9,7 +9,7 @@ import urllib.error
 import urllib.request
 
 ENDPOINT = "https://api.anthropic.com/v1/messages"
-MODELS = {"claude-sonnet-5-5", "claude-opus-5-5"}
+MODELS = {"claude-sonnet-5-6", "claude-sonnet-5-5", "claude-opus-5-6", "claude-opus-5-5"}
 EFFORTS = {"auto", "low", "medium", "high", "xhigh", "max"}
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 
@@ -25,7 +25,7 @@ def urlopen(request, timeout):
 
 def thinking_config(model, effort, thinking):
     if model not in MODELS:
-        raise ValueError("anthropic-api supports claude-sonnet-5-5 and claude-opus-5-5; use the CLI seat for other models")
+        raise ValueError("anthropic-api supports claude-sonnet-5-6, claude-sonnet-5-5, claude-opus-5-6, and claude-opus-5-5; use the CLI seat for other models")
     if effort not in EFFORTS:
         raise ValueError("effort must be auto, low, medium, high, xhigh, or max")
     if thinking not in {"auto", "adaptive", "between_tools"}:

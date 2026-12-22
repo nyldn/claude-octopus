@@ -302,8 +302,9 @@ dispatch to `usage.jsonl` in the run directory.
 `input_tokens` excludes cache reads and writes. For Codex, `reasoning_tokens`
 is included in `output_tokens`.
 Claude reports its own `total_cost_usd`. Codex cost is estimated from list
-prices, with cached input at a tenth of the input price
-(`OCTOPUS_CODEX_CACHED_INPUT_RATIO`). Antigravity seats do not report usage, so
+prices, using each model's listed cached-input rate, or a tenth of the input
+price when none is listed. Set `OCTOPUS_CODEX_CACHED_INPUT_RATIO` to use a fixed
+share of the input price instead. Antigravity seats do not report usage, so
 the round total does not include them. Set `OCTOPUS_COUNCIL_SEAT_USAGE=0` to run
 seats with plain text output.
 

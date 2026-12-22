@@ -128,6 +128,36 @@ Sources checked on 2026-11-10: [GPT-6.1 Terra](https://developers.openai.com/api
 [Fable migration constraints](https://platform.claude.com/docs/en/models/fable-5-2/migration-guide),
 and [Claude Code v2.1.321](https://github.com/anthropics/claude-code/releases/tag/v2.1.321).
 
+## Catalog refresh, 2026-12-22
+
+| Model ID | API context limit | Standard USD per MTok, input/output |
+|---|---:|---:|
+| `claude-opus-5-6` | 1,000,000 | $4 / $20 |
+| `claude-sonnet-5-6` | 1,000,000 | $2 / $10 |
+
+Both models are available as pins through the Claude CLI, `claude-sdk` and
+`anthropic-api` seats. The CLI needs Claude Code v2.1.354 or newer. They always
+use adaptive thinking and reject `between_tools`.
+
+Built-in defaults stay on Opus 5.5 and Sonnet 5.5. Opus 5.6 requires 30-day data
+retention unless the organization is eligible for zero data retention, and both
+models are off on Enterprise plans until an administrator enables them. Set
+`OCTOPUS_OPUS_MODEL=claude-opus-5-6` to move the premium seat, or
+`OCTOPUS_CLAUDE_MODEL=claude-sonnet-5-6` to move the standard seat.
+
+This refresh also corrects OpenRouter's GLM-5 and Kimi K2.5 prices and adds the
+published cached-input rates for 22 Claude and OpenAI models. Earlier estimates
+used one rate per provider and overstated cached-input cost for some of them.
+
+Sources checked on 2026-12-22:
+[Claude models](https://platform.claude.com/docs/en/about-claude/models/overview),
+[Claude pricing](https://platform.claude.com/docs/en/about-claude/pricing),
+[Opus 5.6](https://platform.claude.com/docs/en/models/opus-5-6/overview),
+[Sonnet 5.6](https://platform.claude.com/docs/en/models/sonnet-5-6/overview),
+[Claude Code changelog](https://code.claude.com/docs/en/changelog),
+[OpenAI pricing](https://developers.openai.com/api/docs/pricing),
+and [OpenRouter models](https://openrouter.ai/api/v1/models).
+
 ## Catalog refresh, 2026-09-30
 
 The catalog includes these additional models. This refresh changes available
@@ -177,7 +207,7 @@ The explicit `anthropic-api` text seat uses the Messages API at
 `https://api.anthropic.com/v1/messages`. Its Sonnet 5.5 default is high effort
 and `thinking: {"type": "between_tools"}`. It has no tools, so this mode
 returns text without up-front thinking. Automatic mode uses adaptive thinking
-for `xhigh` and `max`, and for Opus 5.5. An explicit `between_tools` setting
+for `xhigh` and `max`, and for every other supported model. An explicit `between_tools` setting
 with either effort or a different model fails before HTTP. Existing Claude
 CLI and `claude-sdk` seats keep their execution behavior and credentials.
 
@@ -187,8 +217,8 @@ implementation, debugger, verifier, release, and unspecified roles. It cannot
 inspect a checkout, browse, execute tests, or run coding tools. Requests are
 single-turn; there is no tool loop or stored conversation to rewrite.
 
-`OCTOPUS_ANTHROPIC_API_MODEL` or `providers.json` can select Sonnet 5.5 or Opus
-5.5. Effort uses the existing role, phase, and provider reasoning precedence,
+`OCTOPUS_ANTHROPIC_API_MODEL` or `providers.json` can select Sonnet 5.6, Sonnet
+5.5, Opus 5.6, or Opus 5.5. Effort uses the existing role, phase, and provider reasoning precedence,
 including `OCTOPUS_ANTHROPIC_API_REASONING`. Thinking accepts `auto`,
 `adaptive`, or `between_tools` through `OCTOPUS_ANTHROPIC_API_THINKING`.
 The request has no sampling overrides, beta headers, or forced tool choice.

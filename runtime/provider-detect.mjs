@@ -85,7 +85,7 @@ function readEnvCaseInsensitive(env, key) {
   if (env[key] !== undefined) return env[key];
   const lower = key.toLowerCase();
   for (const [k, v] of Object.entries(env)) {
-    if (k.toLowerCase() === lower) return v;
+    if (v !== undefined && k.toLowerCase() === lower) return v;
   }
   return undefined;
 }
@@ -168,6 +168,34 @@ export function searchDirectories(env = process.env, platform = process.platform
 }
 
 /**
+ * Collect the saved directory of each Windows drive (`=C:`). Windows omits these
+ * from process.env enumeration, so object copies lose them; read each by name.
+ * @param {NodeJS.ProcessEnv} env
+ */
+export function savedDriveDirectories(env) {
+  /** @type {NodeJS.ProcessEnv} */
+  const saved = {};
+  for (const letter of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') {
+    const directory = readEnvCaseInsensitive(env, `=${letter}:`);
+    if (directory) saved[`=${letter}:`] = directory;
+  }
+  return saved;
+}
+
+/** @param {string} target @param {string} base @param {NodeJS.ProcessEnv} env */
+function resolveWindowsPath(target, base, env) {
+  const drive = /^([a-z]:)(?![\\/])/i.exec(target)?.[1];
+  if (!drive) return path.win32.resolve(base, target);
+
+  const sameDrive = base.slice(0, 2).toLowerCase() === drive.toLowerCase();
+  const saved = readEnvCaseInsensitive(env, '=' + drive.toUpperCase());
+  const savedOnDrive = saved && path.win32.isAbsolute(saved) &&
+    saved.slice(0, 2).toLowerCase() === drive.toLowerCase();
+  const directory = sameDrive ? base : savedOnDrive ? saved : drive + '\\';
+  return path.win32.resolve(directory, target.slice(2));
+}
+
+/**
  * Resolve a CLI binary across POSIX PATH or Windows PATH + PATHEXT + AppData.
  * On `win32`, only files whose extension is in `WINDOWS_RUNNABLE_EXTS`
  * (`.exe`, `.cmd`, `.bat`, `.com`) intersecting `PATHEXT` are resolved.
@@ -187,35 +215,27 @@ export function resolveExecutable(name, options = {}) {
   if (!name || typeof name !== 'string' || UNSAFE_NAME_RE.test(name)) return '';
 
   const win = isWindows(platform);
-  const pathMod = win ? path.win32 : path.posix;
-  const hasSep = name.includes('/') || name.includes('\\');
+  const hasWindowsDevice = (/** @type {string} */ target) => /^(?:[a-z]:|\\\\)/i.test(target);
+  const hasSep = name.includes('/') || name.includes('\\') || (win && hasWindowsDevice(name));
   const exts = parsePathExt(env, platform);
   const hasExt = win && exts.some(ext => name.toLowerCase().endsWith(ext.toLowerCase()));
-  const baseCwd = options.cwd ? path.resolve(options.cwd) : process.cwd();
-
-  /** @param {string} target */
-  const isAbsPath = target =>
-    win
-      ? (process.platform !== 'win32'
-          ? (path.isAbsolute(target) || path.win32.isAbsolute(target))
-          : path.win32.isAbsolute(target))
-      : path.posix.isAbsolute(target);
-
-  /** @param {string} rel */
-  const resolveAgainstCwd = rel =>
-    win && process.platform !== 'win32'
-      ? path.resolve(baseCwd, rel.replaceAll('\\', '/'))
-      : pathMod.resolve(baseCwd, rel);
+  // POSIX fixture paths also support simulated win32 lookups in tests.
+  const useWindowsPath = (/** @type {string} */ target, /** @type {string} */ base) =>
+    win && (process.platform === 'win32' || hasWindowsDevice(target) || hasWindowsDevice(base));
+  const resolveAgainst = (/** @type {string} */ target, /** @type {string} */ base) =>
+    useWindowsPath(target, base)
+      ? resolveWindowsPath(target, base, env)
+      : path.posix.resolve(base, win ? target.replaceAll('\\', '/') : target);
+  const requestedCwd = options.cwd || '';
+  const cwdPath = useWindowsPath(requestedCwd, '') ? path.win32 : path.posix;
+  const absoluteCwd = cwdPath.isAbsolute(requestedCwd) &&
+    (cwdPath === path.posix || hasWindowsDevice(requestedCwd));
+  const baseCwd = absoluteCwd ? cwdPath.normalize(requestedCwd) : resolveAgainst(requestedCwd, process.cwd());
 
   /** @param {string} dir @param {string} base */
   const probeInDir = (dir, base) => {
-    const absDir = isAbsPath(dir) ? dir : resolveAgainstCwd(dir);
-    const join = (/** @type {string} */ candidate) =>
-      win && process.platform !== 'win32'
-        ? (path.win32.isAbsolute(absDir) && !path.isAbsolute(absDir)
-            ? path.win32.join(absDir, candidate)
-            : path.join(absDir, candidate))
-        : pathMod.join(absDir, candidate);
+    const pathMod = useWindowsPath(dir, '') ? path.win32 : path.posix;
+    const join = (/** @type {string} */ candidate) => pathMod.join(dir, candidate);
 
     if (!win) {
       const full = join(base);
@@ -237,18 +257,13 @@ export function resolveExecutable(name, options = {}) {
   };
 
   if (hasSep) {
-    if (isAbsPath(name)) {
-      const useWinPath = win && (process.platform === 'win32' || name.includes('\\') || /^[A-Za-z]:/.test(name));
-      const sepMod = useWinPath ? path.win32 : path.posix;
-      return probeInDir(sepMod.dirname(name), sepMod.basename(name));
-    }
-    const resolvedTarget = resolveAgainstCwd(name);
-    const sepMod = win && process.platform === 'win32' ? path.win32 : path.posix;
+    const resolvedTarget = resolveAgainst(name, baseCwd);
+    const sepMod = useWindowsPath(resolvedTarget, '') ? path.win32 : path.posix;
     return probeInDir(sepMod.dirname(resolvedTarget), sepMod.basename(resolvedTarget));
   }
 
   for (const dir of searchDirectories(env, platform, includeWellKnown)) {
-    const found = probeInDir(dir, name);
+    const found = probeInDir(resolveAgainst(dir, baseCwd), name);
     if (found) return found;
   }
   return '';
@@ -367,6 +382,7 @@ const PROBE_WORKER_SOURCE = `
  *     env?: NodeJS.ProcessEnv,
  *     platform?: string,
  *     cwd?: string,
+ *     spawnSpec?: ReturnType<typeof prepareSpawnSpec>,
  *   },
  * }>} requests
  * @returns {VersionProbeResult[]}
@@ -394,6 +410,7 @@ function runProbeBatchSync(requests) {
         env: buildMinimalProbeEnv(req.options.env || process.env, platform),
         platform,
         cwd: req.options.cwd,
+        spawnSpec: req.options.spawnSpec,
       },
     };
   });
@@ -476,6 +493,7 @@ function runProbeBatchSync(requests) {
  *   platform?: string,
  *   cwd?: string,
  *   processRunner?: typeof runProcess,
+ *   spawnSpec?: ReturnType<typeof prepareSpawnSpec>,
  * }} [options]
  * @returns {Promise<VersionProbeResult>}
  */
@@ -490,7 +508,10 @@ export async function probeVersionAsync(executable, options = {}) {
     options.cleanupDeadlineMs,
   );
 
-  const validated = validateProbeInputs(executable, args, env, platform, options.cwd);
+  // Resolve with the full environment; the child receives only the minimal one.
+  const validated = options.spawnSpec
+    ? {spec: options.spawnSpec}
+    : validateProbeInputs(executable, args, env, platform, options.cwd);
   if ('errorResult' in validated) return validated.errorResult;
 
   const probeEnv = buildMinimalProbeEnv(env, platform);
@@ -499,6 +520,7 @@ export async function probeVersionAsync(executable, options = {}) {
       cwd: options.cwd,
       env: probeEnv,
       isolateEnv: false,
+      spawnSpec: validated.spec,
       platform,
       timeoutMs,
       killGraceMs,
@@ -513,7 +535,7 @@ export async function probeVersionAsync(executable, options = {}) {
         raw: rawOut,
         exitCode: 124,
         timedOut: true,
-        error: `Version probe timed out after ${timeoutMs}ms`,
+        error: `Version probe timed out after ${timeoutMs}ms${res.cleanupIncomplete ? '; a process it started may still be running' : ''}`,
       };
     }
     if (res.exitCode !== 0 || res.signal) {
@@ -615,6 +637,7 @@ export function probeVersion(executable, options = {}) {
       env,
       platform,
       cwd: options.cwd,
+      spawnSpec: validated.spec,
     },
   }])[0];
 }

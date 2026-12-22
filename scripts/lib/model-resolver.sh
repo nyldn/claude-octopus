@@ -253,7 +253,7 @@ validate_model_name_for_provider() {
             validate_agy_model_name "$model"
             ;;
         anthropic-api)
-            case "$model" in claude-sonnet-5-5|claude-opus-5-5) return 0 ;; *) return 1 ;; esac
+            case "$model" in claude-sonnet-5-6|claude-sonnet-5-5|claude-opus-5-6|claude-opus-5-5) return 0 ;; *) return 1 ;; esac
             ;;
         atlascloud)
             octo_atlascloud_model "$model" >/dev/null
@@ -489,8 +489,8 @@ resolve_octopus_model() {
     # Config checksums cannot invalidate an old no-config default after an upgrade.
     local cache_revision=MC_V2
     [[ "$canonical_provider" == qwen ]] && cache_revision=MC_V4
-    # V3: the release default moved off GPT-5.6 Sol, and legacy IDs pass the cache gate.
-    [[ "$canonical_provider" == codex ]] && cache_revision=MC_V3
+    # V4: V3 entries predate reading saved Spark settings as Luna.
+    [[ "$canonical_provider" == codex ]] && cache_revision=MC_V4
     cache_key="${cache_revision}_${safe_p}_A_${safe_a}_P_${safe_ph}_R_${safe_r}_M_${safe_cm}_RP_${safe_rp}_TC_${safe_tc}_C_${safe_cfg}"
     local cached_val
     eval "cached_val=\"\${_OCTO_MODEL_CACHE_${cache_key}:-}\""
@@ -915,6 +915,17 @@ resolve_octopus_model() {
             *)              resolved_model="$(codex_default_model)" ;; # Safest universal fallback
         esac
         [[ -n "$_trace" ]] && echo "[model-trace] Tier 7 (hardcoded fallback): $resolved_model ← SELECTED" >&2
+    fi
+
+    # Codex retired Spark on 2026-09-14. A saved setting that still selects it gets the
+    # model behind codex:spark. Environment pins returned earlier and stay as written.
+    if [[ "$canonical_provider" == codex && "$resolved_model" == *gpt-5.3-codex-spark* ]] &&
+       validate_model_name_for_provider codex "$resolved_model" &&
+       [[ "$(octo_model_canonical_id "$resolved_model")" == gpt-5.3-codex-spark ]]; then
+        ! declare -f log >/dev/null 2>&1 ||
+            log WARN "Codex retired gpt-5.3-codex-spark. The saved setting that names it uses gpt-5.6-luna. If OCTOPUS_CODEX_ALLOWED_MODELS is set, add gpt-5.6-luna to it."
+        [[ "$tier_model" != "$resolved_model" ]] || tier_model="gpt-5.6-luna"
+        resolved_model="gpt-5.6-luna"
     fi
 
     # v9.51: Fable 5 security reroute — security dispatches never run on

@@ -48,7 +48,7 @@ _octo_get_model_catalog_raw() {
         gpt-5.4)                echo "1050|yes|yes|yes|codex|premium|active" ;;
         gpt-5.4-pro)            echo "1050|yes|yes|yes|codex|premium|active" ;;
         gpt-5.3-codex)          echo "400|yes|yes|no|codex|standard|active" ;;
-        gpt-5.3-codex-spark)    echo "128|yes|no|no|codex|standard|active" ;;
+        gpt-5.3-codex-spark)    echo "128|yes|no|no|codex|standard|legacy" ;; # Codex retired 2026-09-14
         gpt-5.2-codex)          echo "400|yes|yes|no|codex|standard|legacy" ;; # API shutdown 2026-07-23
         gpt-5.4-mini)           echo "400|yes|yes|yes|codex|budget|active" ;;
         gpt-5.1-codex-max)      echo "400|yes|yes|no|codex|standard|legacy" ;; # API shutdown 2026-07-23
@@ -65,12 +65,14 @@ _octo_get_model_catalog_raw() {
         # Claude
         claude-haiku-5-5)      echo "1000|yes|yes|yes|claude|budget|active" ;;
         claude-haiku-4.5)      echo "200|yes|yes|yes|claude|budget|active" ;;
+        claude-sonnet-5-6)     echo "1000|yes|yes|yes|claude|standard|active" ;;
         claude-sonnet-5-5)     echo "1000|yes|yes|yes|claude|standard|active" ;;
         claude-sonnet-5)       echo "1000|yes|yes|yes|claude|standard|active" ;;
         claude-sonnet-4.6)      echo "1000|yes|yes|yes|claude|standard|active" ;;
         claude-fable-5-2)       echo "1000|yes|yes|yes|claude|premium|active" ;;
         claude-fable-5-1)       echo "1000|yes|yes|yes|claude|premium|active" ;;
         claude-fable-5)         echo "1000|yes|yes|yes|claude|premium|active" ;;  # v9.44: Mythos-class, opt-in via OCTOPUS_OPUS_MODEL
+        claude-opus-5-6)        echo "1000|yes|yes|yes|claude|premium|active" ;;
         claude-opus-5-5)        echo "1000|yes|yes|yes|claude|premium|active" ;;
         claude-opus-5)          echo "1000|yes|yes|yes|claude|premium|active" ;;
         claude-opus-5-fast)     echo "1000|yes|yes|yes|claude|premium|active" ;;
@@ -344,18 +346,19 @@ gpt-5.5-pro
 gpt-5.4
 gpt-5.4-pro
 gpt-5.3-codex
-gpt-5.3-codex-spark
 gpt-5.4-mini
 agy/default
 auto
 claude-haiku-5-5
 claude-haiku-4.5
+claude-sonnet-5-6
 claude-sonnet-5-5
 claude-sonnet-5
 claude-sonnet-4.6
 claude-fable-5-2
 claude-fable-5-1
 claude-fable-5
+claude-opus-5-6
 claude-opus-5-5
 claude-opus-5
 claude-opus-5-fast

@@ -7,7 +7,7 @@
 
 <p align="center">
   <a href="https://github.com/nyldn/claude-octopus/actions/workflows/test.yml"><img src="https://github.com/nyldn/claude-octopus/actions/workflows/test.yml/badge.svg" alt="Tests"></a>
-  <img src="https://img.shields.io/badge/Version-12.1.1-blue" alt="Version 12.1.1">
+  <img src="https://img.shields.io/badge/Version-12.1.2-blue" alt="Version 12.1.2">
   <img src="https://img.shields.io/badge/Claude_Code-v2.1.346+_required-blueviolet" alt="Requires Claude Code v2.1.346+">
   <img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License">
 </p>
@@ -88,7 +88,7 @@ Convene a structured 3/5/7-seat panel across independent model families with goa
 ```
 
 ### 3. `/octo:embrace` & `octopus map` — Consensus-Gated Delivery
-Run the full Double Diamond lifecycle (Discover → Define → Develop → Deliver) with 75% consensus gates between phases, grounded by **`octopus map`** structural codebase mapping so every participating model shares an accurate repository map.
+Run the full Double Diamond lifecycle (Discover → Define → Develop → Deliver) with 75% consensus gates between phases. Set `OCTOPUS_EMBRACE_REPO_MAP=1` to include `octopus map` structural metadata from Git-tracked files in the selected project's debate review prompts. After an isolated develop run, the delivery map covers that run's worktree, including new files that Git does not ignore. `OCTOPUS_REPO_MAP=0` also disables maps for Embrace.
 
 ```bash
 octopus map --budget 4000                   # Compact structural codebase map for multi-model context
@@ -175,7 +175,7 @@ Octopus aligns with the **Agent Plugins v1.0.0** open `plugin.json` specificatio
 <summary>Release roster, model defaults, pricing assumptions, and comparison</summary>
 
 <!-- BEGIN CURRENT RELEASE -->
-> 🆕 **v12.1.1 — Honor runtime work mode, ignore stale research snapshots, and stop Parallel on instruction errors.**
+> 🆕 **v12.1.2 — Add Claude Opus 5.6 and Sonnet 5.6, retire Codex Spark, and make Windows and Parallel more reliable.**
 >
 > **Default roster:** Claude Opus 5.5 leads architecture, planning, security reasoning, and final judgment; GPT-6.2 Sol is the independent implementation/review peer; Claude Sonnet 5.5 is the standard Claude seat; Fable 5.1 remains an opt-in judgment escalation. Existing model pins and provider configuration still win, except for the saved Codex model migration that `/octo:model-config` describes; it also lists the settings and files you must update yourself. See [the routing strategy](docs/MODEL-ROUTING-STRATEGY.md).
 <!-- END CURRENT RELEASE -->
@@ -186,7 +186,7 @@ Octopus aligns with the **Agent Plugins v1.0.0** open `plugin.json` specificatio
 
 | Version | Best Features |
 |---------|--------------|
-| **v12.1.1** (new) | Honor runtime work mode, ignore stale research snapshots, and stop Parallel on instruction errors. |
+| **v12.1.2** (new) | Add Claude Opus 5.6 and Sonnet 5.6, retire Codex Spark, and make Windows and Parallel more reliable. |
 | **v9** | Up to 10 external provider integrations (Codex, Antigravity CLI, Copilot, Qwen, Ollama, Perplexity, OpenRouter, OrcaRouter, OpenCode, and Grok) — expanded to 12 in v11. See [What's New](docs/WHATS-NEW.md). |
 
 | | Claude Code alone | [Superpowers](https://github.com/obra/superpowers) | Claude Octopus |

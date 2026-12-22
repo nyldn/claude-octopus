@@ -76,8 +76,10 @@ class AnthropicAPI(unittest.TestCase):
             expected = "between_tools" if effort in ("low", "medium", "high") else "adaptive"
             self.assertEqual(payload["thinking"], {"type": expected})
             self.assertEqual(payload["output_config"]["effort"], effort)
-        _, requests = self.invoke(model="claude-opus-5-5")
-        self.assertEqual(json.loads(requests[0][0].data)["thinking"], {"type": "adaptive"})
+        for model in sorted(api.MODELS - {"claude-sonnet-5-5"}):
+            with self.subTest(model=model):
+                _, requests = self.invoke(model=model)
+                self.assertEqual(json.loads(requests[0][0].data)["thinking"], {"type": "adaptive"})
 
     def test_automatic_effort_leaves_the_api_parameter_unset(self):
         for model in api.MODELS:
@@ -94,7 +96,7 @@ class AnthropicAPI(unittest.TestCase):
             transport.assert_not_called()
 
     def test_invalid_configuration_never_contacts_transport(self):
-        for config in ({"effort": "max", "thinking": "between_tools"}, {"effort": "xhigh", "thinking": "between_tools"}, {"model": "claude-opus-5-5", "thinking": "between_tools"}, {"thinking": "disabled"}, {"model": "claude-sonnet-5"}, {"effort": "bogus"}):
+        for config in ({"effort": "max", "thinking": "between_tools"}, {"effort": "xhigh", "thinking": "between_tools"}, {"model": "claude-opus-5-5", "thinking": "between_tools"}, {"model": "claude-opus-5-6", "thinking": "between_tools"}, {"model": "claude-sonnet-5-6", "thinking": "between_tools"}, {"thinking": "disabled"}, {"model": "claude-sonnet-5"}, {"effort": "bogus"}):
             with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "inert-fixture"}, clear=True), patch.object(api, "urlopen") as transport:
                 with self.assertRaises(ValueError):
                     api.execute("prompt", **config)

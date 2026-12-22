@@ -3,7 +3,7 @@
 #
 # CLI Options: codex (gpt-5.3-codex), codex-max, codex-mini, codex-spark, codex-reasoning,
 #              codex-large-context, codex-review, agy, agy-research, claude-opus
-# Models (v8.9.0): gpt-5.3-codex (flagship), gpt-5.3-codex-spark (ultra-fast),
+# Models (v8.9.0): gpt-5.3-codex (flagship), gpt-5.6-luna (fast, budget),
 #                  gpt-5.2-codex, gpt-5.1-codex-mini (budget), o3 (reasoning),
 #                  gpt-4.1 (1M context), gpt-4.1-mini (1M context, budget)
 # Phases: probe (discover), grasp (define), tangle (develop), ink (deliver)
@@ -42,11 +42,11 @@ phase_defaults:
 phase_model_routing:
   probe:   gpt-5.3-codex           # Deep research needs max reasoning
   grasp:   gpt-5.3-codex           # Requirements analysis needs precision
-  tangle:  gpt-5.3-codex           # Complex implementation (override to spark for iteration)
-  ink:     gpt-5.3-codex-spark     # Fast review feedback loops (15x faster)
-  quick:   gpt-5.3-codex-spark     # Speed over depth
+  tangle:  gpt-5.3-codex           # Complex implementation (override to codex:spark for iteration)
+  ink:     gpt-5.6-luna            # Fast review feedback loops
+  quick:   gpt-5.6-luna            # Speed over depth
   debate:  gpt-5.3-codex           # Deep reasoning for arguments
-  review:  gpt-5.3-codex-spark     # Rapid PR reviews
+  review:  gpt-5.6-luna            # Rapid PR reviews
   security: gpt-5.3-codex          # Thorough security analysis
 
 # Individual agent configurations
@@ -207,13 +207,13 @@ agents:
 
   # ═══════════════════════════════════════════════════════════════════════════
   # INK PHASE AGENTS (Delivery/Review)
-  # v8.9.0: Review agents use codex-spark for fast feedback (15x faster)
+  # v8.9.0: Review agents use codex-spark for fast feedback (resolves to gpt-5.6-luna)
   # Security agents stay on full codex for thorough analysis
   # ═══════════════════════════════════════════════════════════════════════════
   code-reviewer:
     file: personas/code-reviewer.md
     cli: codex-spark              # reliable OpenAI seat; agy (backend-architect) supplies the cross-lab vote
-    model: gpt-5.3-codex-spark
+    model: gpt-5.6-luna
     fallback_cli: codex-review
     phases: [ink]
     tier: premium
@@ -250,8 +250,8 @@ agents:
 
   performance-engineer:
     file: personas/performance-engineer.md
-    cli: codex-spark              # v8.9.0: Fast perf analysis via Spark
-    model: gpt-5.3-codex-spark
+    cli: codex-spark              # v8.9.0: Fast perf analysis
+    model: gpt-5.6-luna
     fallback_cli: codex
     phases: [ink]
     tier: premium

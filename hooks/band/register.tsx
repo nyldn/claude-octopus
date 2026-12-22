@@ -105,12 +105,13 @@ type RefreshTracker = {
   inFlight: boolean
   pending: boolean
   timer: ClockTimer | null
-  latestShell?: EngineInterface | null
+  // Claude Code rejects a module that stores `$` itself, so keep a call that uses the newest one.
+  refreshLatest: (() => Promise<void>) | null
 }
 
 async function refreshBand($: EngineInterface, tracker?: RefreshTracker, force = false): Promise<void> {
   if (tracker) {
-    tracker.latestShell = $
+    tracker.refreshLatest = () => refreshBand($, tracker, true)
     if (tracker.inFlight) {
       tracker.pending = true
       return
@@ -124,10 +125,7 @@ async function refreshBand($: EngineInterface, tracker?: RefreshTracker, force =
           tracker.timer = null
           if (!tracker.pending || tracker.inFlight) return
           tracker.pending = false
-          const latestShell = tracker.latestShell
-          if (latestShell) {
-            void refreshBand(latestShell, tracker, true)
-          }
+          void tracker.refreshLatest?.()
         })
       }
       return
@@ -158,10 +156,7 @@ async function refreshBand($: EngineInterface, tracker?: RefreshTracker, force =
       }
     }
   }
-  if (runTrailing) {
-    const latestShell = tracker?.latestShell ?? $
-    await refreshBand(latestShell, tracker, true)
-  }
+  if (runTrailing) await tracker?.refreshLatest?.()
 }
 
 function money(value: number): string {
@@ -230,7 +225,7 @@ export const register: Register = (on, options) => {
   // Disabled: register nothing, so no band and no child process.
   if (!bandEnabled(options)) return
   const shown = providerFilter(options)
-  const tracker: RefreshTracker = { lastAt: 0, inFlight: false, pending: false, timer: null, latestShell: null }
+  const tracker: RefreshTracker = { lastAt: 0, inFlight: false, pending: false, timer: null, refreshLatest: null }
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)

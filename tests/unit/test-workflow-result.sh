@@ -547,15 +547,67 @@ if [[ "\$prompt" == *"Synthesize this Embrace"* ]]; then
     printf '%s' "\$prompt" > "\$FIXTURE_ROOT/synthesis-prompt"
     printf '%s\n' 'Gate verdict: PROCEED_WITH_RISKS. Codex did not participate.'
 else
+    printf '%s' "\$prompt" > "\$FIXTURE_ROOT/review-prompt"
     printf '%s\n' 'Verdict: PROCEED_WITH_RISKS' 'Blocking issues: none found in the context artifact.'
 fi
 EOF
     chmod 755 "$root/codex" "$root/claude"
-    printf '%s\n' '# Develop summary' 'All slices implemented.' > "$root/context.md"
+    local context="$root/context.md"
+    printf '%s\n' '# Develop summary' 'All slices implemented.' > "$context"
 
     source "$PROJECT_ROOT/scripts/lib/agent-sync.sh"
     source "$PROJECT_ROOT/scripts/lib/secure.sh"
     source "$PROJECT_ROOT/scripts/lib/workflows.sh"
+
+    if [[ "$scenario" == map-* ]]; then
+        export OCTOPUS_PROJECT_DIR="$root/other-project"
+        PROJECT_ROOT="$root/selected-project"
+        mkdir -p "$PROJECT_ROOT" "$OCTOPUS_PROJECT_DIR"
+        printf '%s\n' 'export function buildFixture() {}' > "$PROJECT_ROOT/build.mjs"
+        printf '%s\n' 'export function unpublishedOutline() {}' > "$PROJECT_ROOT/draft.mjs"
+        printf '%s\n' 'export function otherProject() {}' > "$OCTOPUS_PROJECT_DIR/other.mjs"
+        if [[ "$scenario" != map-no-git ]]; then
+            git -C "$PROJECT_ROOT" init -q || return 1
+            git -C "$PROJECT_ROOT" add build.mjs || return 1
+        fi
+        if [[ "$scenario" == map-run-* ]]; then
+            local run_worktree="$root/run" start
+            local -a fixture_commit=(-c user.name=Test -c user.email=test@example.invalid -c core.hooksPath=/dev/null commit -qm fixture)
+            context="$root/tangle-validation-7.md"
+            [[ "$scenario" != map-run-isolated ]] || context="$root/tangle-validation-7-wave-2.md"
+            mv "$root/context.md" "$context"
+            mkdir -p "$PROJECT_ROOT/pkg" "$PROJECT_ROOT/sibling"
+            printf '%s\n' 'export function packageCode() {}' > "$PROJECT_ROOT/pkg/a.mjs"
+            printf '%s\n' 'export function siblingCode() {}' > "$PROJECT_ROOT/sibling/a.mjs"
+            git -C "$PROJECT_ROOT" add pkg sibling || return 1
+            git -C "$PROJECT_ROOT" "${fixture_commit[@]}" || return 1
+            start=$(git -C "$PROJECT_ROOT" rev-parse HEAD) || return 1
+            git -C "$PROJECT_ROOT" worktree add -q --detach "$run_worktree" || return 1
+            case "$scenario" in
+                map-run-isolated)
+                    printf '%s\n' 'export function changedInRun() {}' > "$run_worktree/build.mjs"
+                    git -C "$run_worktree" "${fixture_commit[@]}" -a || return 1
+                    printf '%s\n' 'export function addedInRun() {}' > "$run_worktree/added.mjs"
+                    rm "$run_worktree/pkg/a.mjs" ;;
+                map-run-package) PROJECT_ROOT="$PROJECT_ROOT/pkg" ;;
+                map-run-link)
+                    rm -r "$run_worktree/pkg"
+                    ln -s sibling "$run_worktree/pkg"
+                    PROJECT_ROOT="$PROJECT_ROOT/pkg" ;;
+                map-run-foreign)
+                    # A clone shares the start commit. Inherited routing must not make it look like this repository.
+                    run_worktree="$root/clone"
+                    git clone -q "$PROJECT_ROOT" "$run_worktree" || return 1
+                    export GIT_DIR="$PROJECT_ROOT/.git" GIT_WORK_TREE="$PROJECT_ROOT" ;;
+            esac
+            jq -n --arg worktree "$run_worktree" --arg start "$start" '{runWorktree:$worktree,sourceCommit:$start}' > "$root/.tangle-7-git.json"
+            if [[ "$scenario" == map-run-newest ]]; then
+                # Without a named file, the newest one may belong to another run.
+                mv "$context" "$root/.tangle-7-git.json" "$RESULTS_DIR/" || return 1
+                context=""
+            fi
+        fi
+    fi
 
     log() { :; }
     classify_task() { printf 'standard\n'; }
@@ -592,8 +644,45 @@ EOF
 
     set +e
     OCTOPUS_PERSISTENCE_AVAILABLE=true CODEX_SUBAGENT_PREAMBLE="" \
-        embrace_debate_gate develop-deliver 'Review delivery readiness' "$root/context.md" >"$root/gate.out" 2>&1
+        embrace_debate_gate develop-deliver 'Review delivery readiness' "$context" >"$root/gate.out" 2>&1
 )
+
+test_case "Embrace sends only the selected project's tracked map when enabled"
+if OCTOPUS_REPO_MAP=1 OCTOPUS_EMBRACE_REPO_MAP=1 run_gate map-enabled other &&
+   grep -Fq 'buildFixture' "$TEST_TMP_DIR/map-enabled/review-prompt" &&
+   grep -Fq '<<<OCTO_REPO_MAP_UNTRUSTED_DATA>>>' "$TEST_TMP_DIR/map-enabled/review-prompt" &&
+   ! grep -Eq 'otherProject|unpublishedOutline' "$TEST_TMP_DIR/map-enabled/review-prompt" &&
+   ! grep -Fq '<<<OCTO_REPO_MAP_UNTRUSTED_DATA>>>' "$TEST_TMP_DIR/map-enabled/synthesis-prompt" &&
+   OCTOPUS_REPO_MAP=1 OCTOPUS_EMBRACE_REPO_MAP='' run_gate map-default other &&
+   OCTOPUS_REPO_MAP=0 OCTOPUS_EMBRACE_REPO_MAP=1 run_gate map-disabled other &&
+   OCTOPUS_REPO_MAP=1 OCTOPUS_EMBRACE_REPO_MAP=1 run_gate map-no-git other &&
+   [[ -s "$TEST_TMP_DIR/map-default/review-prompt" && -s "$TEST_TMP_DIR/map-disabled/review-prompt" &&
+      -s "$TEST_TMP_DIR/map-no-git/review-prompt" ]] &&
+   ! grep -Fq '<<<OCTO_REPO_MAP_UNTRUSTED_DATA>>>' \
+       "$TEST_TMP_DIR"/map-{default,disabled,no-git}/review-prompt; then
+    test_pass
+else
+    test_fail "unexpected repository map in the Embrace prompts"
+fi
+
+test_case "Embrace maps the Tangle run's committed changes within the selected directory"
+export OCTOPUS_REPO_MAP=1 OCTOPUS_EMBRACE_REPO_MAP=1
+if run_gate map-run-isolated other && run_gate map-run-package other &&
+   run_gate map-run-link other && run_gate map-run-foreign other && run_gate map-run-newest other &&
+   grep -Eq '^build\.mjs \[diff\]' "$TEST_TMP_DIR/map-run-isolated/review-prompt" &&
+   grep -Fq 'addedInRun' "$TEST_TMP_DIR/map-run-isolated/review-prompt" &&
+   grep -Fq 'pkg/a.mjs [deleted]' "$TEST_TMP_DIR/map-run-isolated/review-prompt" &&
+   grep -Fq 'changedInRun' "$TEST_TMP_DIR/map-run-isolated/review-prompt" &&
+   grep -Fq 'packageCode' "$TEST_TMP_DIR/map-run-package/review-prompt" &&
+   ! grep -Fq 'siblingCode' "$TEST_TMP_DIR/map-run-package/review-prompt" &&
+   [[ -s "$TEST_TMP_DIR/map-run-link/review-prompt" && -s "$TEST_TMP_DIR/map-run-foreign/review-prompt" ]] &&
+   grep -Fq 'All slices implemented.' "$TEST_TMP_DIR/map-run-newest/review-prompt" &&
+   ! grep -Fq '<<<OCTO_REPO_MAP_UNTRUSTED_DATA>>>' "$TEST_TMP_DIR"/map-run-{link,foreign,newest}/review-prompt; then
+    test_pass
+else
+    test_fail "the gate did not map the selected part of the run's worktree"
+fi
+unset OCTOPUS_REPO_MAP OCTOPUS_EMBRACE_REPO_MAP
 
 test_case "a codex usage-limit failure is named in the gate artifact and the synthesis prompt"
 run_gate usage-limit usage-limit && rc=0 || rc=$?
