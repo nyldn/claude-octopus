@@ -250,7 +250,7 @@ This dispatches implementation with quality gates. Results saved to `tangle-vali
 
 ### Second Debate Gate (if "both gates" selected)
 
-If `DEBATE_GATES=both`, run this before Phase 4. Pass the file that the Develop phase logged as `Validation complete:`, so the gate reviews this run and not a newer one. If it logged no such line, leave the file out.
+If `DEBATE_GATES=both`, run this before Phase 4. Pass the file that the Develop phase last logged as `Validation complete:`, so the gate reviews this run and not a newer one. If it logged no such line, STOP: Develop did not finish its validation.
 
 ```bash
 bash "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/orchestrate.sh" embrace-gate develop-deliver "<user's prompt>" "<tangle-validation file>"
@@ -266,7 +266,7 @@ Run the deliver phase via orchestrate.sh:
 bash "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/orchestrate.sh" ink "<user's prompt>" "<tangle-validation file>"
 ```
 
-Pass the same file that Develop logged as `Validation complete:`. If it logged no such line, leave the file out.
+Pass the file that Develop last logged as `Validation complete:`. If it logged no such line, STOP: Develop did not finish its validation.
 
 This runs multi-provider validation. Results saved to `delivery-*.md` in the session results directory.
 

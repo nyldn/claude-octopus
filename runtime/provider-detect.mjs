@@ -535,7 +535,7 @@ export async function probeVersionAsync(executable, options = {}) {
         raw: rawOut,
         exitCode: 124,
         timedOut: true,
-        error: `Version probe timed out after ${timeoutMs}ms`,
+        error: `Version probe timed out after ${timeoutMs}ms${res.cleanupIncomplete ? '; a process it started may still be running' : ''}`,
       };
     }
     if (res.exitCode !== 0 || res.signal) {

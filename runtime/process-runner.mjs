@@ -293,6 +293,7 @@ export function prepareSpawnSpec(command, args = [], options = {}) {
  *   fallbackKill?: () => void,
  *   runTaskkill?: (args: string[]) => unknown,
  *   spawnTaskkill?: typeof spawn,
+ *   onTaskkillDone?: (treeKilled: boolean) => void,
  * }} [options]
  */
 export function terminateProcessTree(pid, options = {}) {
@@ -312,28 +313,36 @@ export function terminateProcessTree(pid, options = {}) {
   };
 
   if (isWindows(platform)) {
+    let reported = false;
+    /** @param {boolean} treeKilled */
+    const taskkillDone = treeKilled => {
+      if (reported) return;
+      reported = true;
+      if (!treeKilled) runFallback();
+      options.onTaskkillDone?.(treeKilled);
+    };
     const args = ['/PID', String(pid), '/T', '/F'];
     if (options.runTaskkill) {
       try {
         const res = options.runTaskkill(args);
         if (res === false || (typeof res === 'number' && res !== 0) ||
             (res && typeof res === 'object' && 'status' in res && /** @type {{ status?: number | null }} */ (res).status !== 0)) {
-          runFallback();
+          taskkillDone(false);
+        } else {
+          taskkillDone(true);
         }
       } catch {
-        runFallback();
+        taskkillDone(false);
       }
       return;
     }
     const spawner = options.spawnTaskkill || spawn;
     try {
       const killer = spawner('taskkill', args, {stdio: 'ignore', windowsHide: true, shell: false});
-      killer.on('error', () => runFallback());
-      killer.on('close', code => {
-        if (code !== 0) runFallback();
-      });
+      killer.on('error', () => taskkillDone(false));
+      killer.on('close', code => taskkillDone(code === 0));
     } catch {
-      runFallback();
+      taskkillDone(false);
     }
     return;
   }
@@ -377,9 +386,22 @@ export function terminateProcessTree(pid, options = {}) {
  * }} ProcessResult
  */
 
+/** @param {number | undefined} pgid */
+function processGroupExists(pgid) {
+  if (!pgid) return false;
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch (error) {
+    return /** @type {NodeJS.ErrnoException} */ (error).code !== 'ESRCH';
+  }
+}
+
 /**
- * `cleanupIncomplete` means that something still held the output pipes at the cleanup
- * deadline. A descendant may still be running, so a retry could overlap it.
+ * `cleanupIncomplete` means that, after a timeout or abort, the process tree was not
+ * confirmed gone by the cleanup deadline. A descendant may still be running, so a retry
+ * could overlap it. A descendant that left the process group and closed the output pipes
+ * cannot be seen.
  *
  * Execute a subprocess with zero-dep cross-platform stdin delivery, wall-clock
  * and stall timeouts, abort handling, bounded post-timeout cleanup, process-group/tree
@@ -480,6 +502,10 @@ export function runProcess(command, args = [], options = {}) {
     let timedOut = false;
     let childExited = false;
     let cleanupIncomplete = false;
+    /** Windows only: null until taskkill reports whether it ended the tree. @type {boolean | null} */
+    let treeKilled = null;
+    /** @type {(() => void) | null} */
+    let finishClosed = null;
     /** @type {'wall' | 'stall' | 'abort' | null} */
     let timeoutReason = null;
     /** @type {number | null} */
@@ -493,8 +519,11 @@ export function runProcess(command, args = [], options = {}) {
     let stallTimer = null;
     /** @type {ReturnType<typeof setTimeout> | null} */
     let cleanupTimer = null;
+    /** @type {ReturnType<typeof setTimeout> | null} */
+    let groupPollTimer = null;
 
     const clearTimers = () => {
+      if (groupPollTimer) { clearTimeout(groupPollTimer); groupPollTimer = null; }
       if (wallTimer) { clearTimeout(wallTimer); wallTimer = null; }
       if (stallTimer) { clearTimeout(stallTimer); stallTimer = null; }
       if (cleanupTimer) { clearTimeout(cleanupTimer); cleanupTimer = null; }
@@ -547,8 +576,13 @@ export function runProcess(command, args = [], options = {}) {
           fallbackKill: forceFallbackKill,
           runTaskkill: options.runTaskkill,
           spawnTaskkill: options.spawnTaskkill,
+          onTaskkillDone: killed => {
+            treeKilled = killed;
+            finishClosed?.();
+          },
         });
       } else {
+        treeKilled = false;
         forceFallbackKill();
       }
       // Bounded final cleanup deadline: guarantee runProcess never hangs if
@@ -633,7 +667,20 @@ export function runProcess(command, args = [], options = {}) {
     });
 
     child.once('close', (exitCode, signal) => {
-      settleResult(exitCode, signal);
+      // Closed pipes do not prove that the tree is gone: a descendant may have its own stdio.
+      // After a timeout, wait for the tree too. cleanupTimer bounds the wait.
+      finishClosed = () => {
+        if (settled) return;
+        if (timedOut && win) {
+          if (treeKilled === null) return;
+          cleanupIncomplete = !treeKilled;
+        } else if (timedOut && processGroupExists(child.pid)) {
+          groupPollTimer = setTimeout(() => finishClosed?.(), 10);
+          return;
+        }
+        settleResult(exitCode, signal);
+      };
+      finishClosed();
     });
   });
 }

@@ -1704,6 +1704,73 @@ test('runProcess cleanup deadline reports only observed exit code/signal without
   assert.equal(noExitRes.cleanupIncomplete, true);
 });
 
+test('runProcess waits for a worker with its own stdio before it reports cleanup', {skip: IS_WIN}, async t => {
+  const dir = makeTmpDir(t);
+  const start = (/** @type {string} */ log) => [
+    '-e',
+    'const {spawn} = require("child_process");' +
+    'const worker = \'process.on("SIGTERM", () => {}); setInterval(() => require("fs").appendFileSync(process.argv[1], "x"), 20)\';' +
+    'spawn(process.execPath, ["-e", worker, process.argv[1]], {stdio: "ignore"});' +
+    'setInterval(() => {}, 1000);',
+    log,
+  ];
+  const size = (/** @type {string} */ log) => (fs.existsSync(log) ? fs.statSync(log).size : 0);
+
+  for (const reason of ['wall', 'abort']) {
+    const log = path.join(dir, `${reason}.log`);
+    const controller = new AbortController();
+    if (reason === 'abort') setTimeout(() => controller.abort(), 700);
+    const res = await runProcess(process.execPath, start(log), {
+      signal: controller.signal,
+      timeoutMs: reason === 'wall' ? 700 : 10000,
+      killGraceMs: 300,
+      cleanupDeadlineMs: 5000,
+    });
+    const atReturn = size(log);
+    assert.equal(res.timeoutReason, reason);
+    assert.equal(res.cleanupIncomplete, false);
+    assert.ok(atReturn > 0, 'the worker never started');
+    await new Promise(resolve => setTimeout(resolve, 120));
+    assert.equal(size(log), atReturn, 'the worker outlived a clean result');
+  }
+
+  // The deadline comes before SIGKILL: the result must say that cleanup was not confirmed.
+  const late = await runProcess(process.execPath, start(path.join(dir, 'late.log')), {
+    timeoutMs: 700,
+    killGraceMs: 5000,
+    cleanupDeadlineMs: 100,
+  });
+  assert.equal(late.cleanupIncomplete, true);
+});
+
+test('runProcess reports whether Windows taskkill ended the tree', async () => {
+  for (const [status, incomplete] of /** @type {Array<[number, boolean]>} */ ([[0, false], [1, true]])) {
+    const res = await runProcess(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'], {
+      platform: 'win32',
+      spawnSpec: {file: process.execPath, args: ['-e', 'setTimeout(() => {}, 10000)'], windowsVerbatimArguments: false},
+      timeoutMs: 100,
+      cleanupDeadlineMs: 5000,
+      runTaskkill: args => {
+        process.kill(Number(args[1]), 'SIGKILL');
+        return status;
+      },
+    });
+    assert.equal(res.timeoutReason, 'wall');
+    assert.equal(res.cleanupIncomplete, incomplete);
+  }
+});
+
+test('probeVersionAsync says when a timed-out probe may still be running', async () => {
+  const result = await probeVersionAsync(process.execPath, {
+    processRunner: async () => ({
+      exitCode: null, signal: null, stdout: '', stderr: '', timedOut: true, timeoutReason: 'wall',
+      durationMs: 1, pid: 1, truncated: false, cleanupIncomplete: true,
+    }),
+  });
+  assert.equal(result.exitCode, 124);
+  assert.match(result.error, /may still be running/);
+});
+
 test('Windows process cleanup does not taskkill a PID after the child has exited', async t => {
   const child = Object.assign(new EventEmitter(), {
     pid: 12345,

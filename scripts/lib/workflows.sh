@@ -6520,9 +6520,9 @@ build_ink_delivery_context() {
     local seen="|"
     local candidate
 
+    # A caller that names its validation report must not get another run's report too.
     for candidate in \
-        "$tangle_results" \
-        "$(ls -t "$RESULTS_DIR"/tangle-validation-*.md 2>/dev/null | head -1)" \
+        "${tangle_results:-$(ls -t "$RESULTS_DIR"/tangle-validation-*.md 2>/dev/null | head -1)}" \
         "$(ls -t "$RESULTS_DIR"/grasp-consensus-*.md 2>/dev/null | head -1)" \
         "$(ls -t "$RESULTS_DIR"/probe-synthesis-*.md 2>/dev/null | head -1)"; do
         [[ -n "$candidate" && -f "$candidate" ]] || continue
@@ -6535,6 +6535,7 @@ build_ink_delivery_context() {
     for candidate in "$RESULTS_DIR"/*.md; do
         [[ -f "$candidate" ]] || continue
         [[ "$candidate" == *aggregate* || "$candidate" == *delivery* ]] && continue
+        [[ -n "$tangle_results" && "${candidate##*/}" == tangle-validation-* ]] && continue
         [[ "$seen" == *"|$candidate|"* ]] && continue
         files+=("$candidate")
         seen="${seen}${candidate}|"

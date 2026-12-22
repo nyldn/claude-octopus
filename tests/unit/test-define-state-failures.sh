@@ -948,6 +948,20 @@ else
     test_fail "compact delivery context did not stay bounded/sanitized"
 fi
 
+test_case "delivery context leaves out other runs' validation reports when one is named"
+other_tangle="$RESULTS_DIR/tangle-validation-zz-other.md"
+printf '%s\n' "# Tangle" "OTHER_RUN_REPORT" > "$other_tangle"
+touch -t 203001010000 "$other_tangle"
+named_context="$(OCTOPUS_INK_CONTEXT_CHARS=60000 build_ink_delivery_context "$tangle_file")"
+unnamed_context="$(OCTOPUS_INK_CONTEXT_CHARS=60000 build_ink_delivery_context "")"
+rm -f "$other_tangle"
+if [[ "$named_context" == *"TANGLE_RAW"* && "$named_context" != *"OTHER_RUN_REPORT"* && \
+      "$named_context" == *"## Source: Grasp Consensus"* && "$unnamed_context" == *"OTHER_RUN_REPORT"* ]]; then
+    test_pass
+else
+    test_fail "delivery context mixed validation reports from different runs"
+fi
+
 CYAN=""
 GREEN=""
 MAGENTA=""

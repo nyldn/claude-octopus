@@ -250,7 +250,7 @@ This dispatches implementation with quality gates. Results saved to `tangle-vali
 
 ### Second Debate Gate (if "both gates" selected)
 
-If `DEBATE_GATES=both`, run this before Phase 4. Pass the file that the Develop phase logged as `Validation complete:`, so the gate reviews this run and not a newer one. If it logged no such line, leave the file out.
+If `DEBATE_GATES=both`, run this before Phase 4. Pass the file that the Develop phase last logged as `Validation complete:`, so the gate reviews this run and not a newer one. If it logged no such line, STOP: Develop did not finish its validation.
 
 ```bash
 bash "$(for _c in "${OCTOPUS_PLUGIN_ROOT:-}" "${OCTO_ROOT:-}" "$(_o=$(octopus root 2>/dev/null) && printf %s "$_o")" "${HOME}/.claude-octopus/plugin"; do if [ -f "$_c/scripts/orchestrate.sh" ] && [ -x "$_c/scripts/orchestrate.sh" ]; then printf %s "$_c"; exit 0; fi; done; _c=$(find "${HOME}/.claude/plugins/cache" "${HOME}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME}/.local/share}/Claude" -maxdepth 8 -path "*/nyldn-plugins/octo/*/scripts/orchestrate.sh" -type f 2>/dev/null | while IFS= read -r _f; do if [ -x "$_f" ]; then printf %s "${_f%/scripts/orchestrate.sh}"; break; fi; done); printf %s "${_c:-${HOME}/.claude-octopus/plugin}")/scripts/orchestrate.sh" embrace-gate develop-deliver "<user's prompt>" "<tangle-validation file>"
@@ -266,7 +266,7 @@ Run the deliver phase via orchestrate.sh:
 bash "$(for _c in "${OCTOPUS_PLUGIN_ROOT:-}" "${OCTO_ROOT:-}" "$(_o=$(octopus root 2>/dev/null) && printf %s "$_o")" "${HOME}/.claude-octopus/plugin"; do if [ -f "$_c/scripts/orchestrate.sh" ] && [ -x "$_c/scripts/orchestrate.sh" ]; then printf %s "$_c"; exit 0; fi; done; _c=$(find "${HOME}/.claude/plugins/cache" "${HOME}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME}/.local/share}/Claude" -maxdepth 8 -path "*/nyldn-plugins/octo/*/scripts/orchestrate.sh" -type f 2>/dev/null | while IFS= read -r _f; do if [ -x "$_f" ]; then printf %s "${_f%/scripts/orchestrate.sh}"; break; fi; done); printf %s "${_c:-${HOME}/.claude-octopus/plugin}")/scripts/orchestrate.sh" ink "<user's prompt>" "<tangle-validation file>"
 ```
 
-Pass the same file that Develop logged as `Validation complete:`. If it logged no such line, leave the file out.
+Pass the file that Develop last logged as `Validation complete:`. If it logged no such line, STOP: Develop did not finish its validation.
 
 This runs multi-provider validation. Results saved to `delivery-*.md` in the session results directory.
 
