@@ -119,10 +119,23 @@ _octopus_apply_nonexact_fable_input_gate() {
                 log "ERROR" "Invalid Fable 5 fallback model"
                 return 1
             fi
-            fallback_model="$(_octopus_allowed_model_or_fallback claude "$fallback_model")" || return 1
+            local provider=claude allowlist_var allowed
+            local -a allowed_models=()
+            [[ "$agent_type" != claude-sdk* ]] || provider=claude-sdk
+            fallback_model="$(_octopus_allowed_model_or_fallback "$provider" "$fallback_model")" || return 1
             if fable5_is_model "$fallback_model"; then
-                log "ERROR" "Prompt is too large for Fable 5, and OCTOPUS_CLAUDE_ALLOWED_MODELS permits no other model"
-                return 1
+                # Fable can be the first allowed model, so take the first other one.
+                allowlist_var="$(octo_provider_model_allowlist_var "$provider")" || return 1
+                IFS=, read -r -a allowed_models <<< "${!allowlist_var:-}"
+                for allowed in ${allowed_models[@]+"${allowed_models[@]}"}; do
+                    validate_model_name "$allowed" >/dev/null 2>&1 && ! fable5_is_model "$allowed" || continue
+                    fallback_model="$allowed"
+                    break
+                done
+                if fable5_is_model "$fallback_model"; then
+                    log "ERROR" "Prompt is too large for Fable 5, and $allowlist_var permits no other model"
+                    return 1
+                fi
             fi
             log "WARN" "Fable 5 input gate: ${prompt_bytes} bytes exceeds ${OCTOPUS_FABLE5_MAX_INPUT_BYTES:-524288}; using ${fallback_model} before dispatch"
             printf '%s\n' "$fallback_model"
