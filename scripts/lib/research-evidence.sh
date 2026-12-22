@@ -97,16 +97,17 @@ research_hold_publication_lock() {
 }
 
 research_sha256() {
-    local file="$1"
+    local file="$1" digest
     if command -v shasum >/dev/null 2>&1; then
-        shasum -a 256 "$file" | awk '{print $1}'
+        digest=$(shasum -a 256 < "$file") || return 1
     elif command -v sha256sum >/dev/null 2>&1; then
-        sha256sum "$file" | awk '{print $1}'
+        digest=$(sha256sum < "$file") || return 1
     elif command -v openssl >/dev/null 2>&1; then
-        openssl dgst -sha256 "$file" | awk '{print $NF}'
+        digest=$(openssl dgst -sha256 -r < "$file") || return 1
     else
         return 1
     fi
+    printf '%s\n' "${digest%% *}"
 }
 
 research_json_string() {
@@ -244,6 +245,11 @@ research_manifest_write() {
     [[ "$fetch_max" =~ ^[0-9]+$ ]] || fetch_max=0
     local lock_token
     lock_token=$(research_lock_acquire "$lock") || return 1
+    if [[ -z "$synthesis_name" ]]; then
+        # A failed attempt must not erase the last verified publication.
+        synthesis_name=$(research_manifest_value "$manifest" synthesis_name 2>/dev/null || true)
+        synthesis_sha256=$(research_manifest_value "$manifest" synthesis_sha256 2>/dev/null || true)
+    fi
     if ! (
         umask 077
         {
@@ -411,12 +417,28 @@ research_synthesis_prepare() {
 }
 
 research_synthesis_already_complete() {
-    local manifest="$RESEARCH_RUN_DIR/manifest.json" name expected_sha completed_file actual_sha
-    [[ "$(research_manifest_value "$manifest" status)" == completed ]] || return 1
+    local task_group="$1" keep_previous="${2:-false}"
+    local manifest="$RESEARCH_RUN_DIR/manifest.json" status name expected_sha completed_file actual_sha
+    status=$(research_manifest_value "$manifest" status) || return 1
+    [[ "$status" == completed || "$keep_previous" == true ]] || return 1
     name=$(research_manifest_value "$manifest" synthesis_name) || return 1
     expected_sha=$(research_manifest_value "$manifest" synthesis_sha256) || return 1
+    if [[ -z "$name" && -z "$expected_sha" && "$status" == completed ]]; then
+        # The earlier writer recorded the path in the completion event. Match
+        # the last event and the saved draft before trusting a legacy result.
+        completed_file="$RESULTS_DIR/probe-synthesis-$task_group.md"
+        local last_completion expected_event
+        last_completion=$(grep -F '"event":"run.complete","detail":' "$RESEARCH_RUN_DIR/events.jsonl" | tail -n 1) || return 1
+        expected_event='"event":"run.complete","detail":'$(research_json_string "synthesis=$completed_file")'}'
+        [[ "$last_completion" == *"$expected_event" && -f "$completed_file" &&
+            -s "$completed_file" && ! -L "$completed_file" &&
+            -f "$RESEARCH_RUN_DIR/synthesis-draft.md" ]] || return 1
+        cmp -s "$completed_file" "$RESEARCH_RUN_DIR/synthesis-draft.md" || return 1
+        log INFO "✓ Research run already complete: $completed_file"
+        return
+    fi
     [[ "$name" != */* && "$expected_sha" =~ ^[0-9a-f]{64}$ ]] || return 1
-    [[ "$name" == "probe-synthesis-$RESEARCH_RUN_ID.md" || "$name" == "probe-synthesis-$1.md" ]] || return 1
+    [[ "$name" == "probe-synthesis-$RESEARCH_RUN_ID.md" || "$name" == "probe-synthesis-$task_group.md" ]] || return 1
     completed_file="$RESULTS_DIR/$name"
     [[ -f "$completed_file" && -s "$completed_file" && ! -L "$completed_file" ]] || return 1
     actual_sha=$(research_sha256 "$completed_file") || return 1
@@ -438,7 +460,7 @@ research_synthesize_probe() {
             ;;
         collect) collect_sources=true ;;
         recover)
-            if research_synthesis_already_complete "$task_group"; then return 0; fi
+            if research_synthesis_already_complete "$task_group" true; then return 0; fi
             case "$(research_manifest_value "$RESEARCH_RUN_DIR/manifest.json" stage)" in
                 initialized|providers_complete)
                     # Collection publishes the ledger before advancing the manifest.

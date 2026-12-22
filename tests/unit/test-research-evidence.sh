@@ -1062,7 +1062,11 @@ if (
     log() { printf '%s\n' "$2" >&2; }
     fixture="$tmp_root/completion-identity"
     WORKSPACE_DIR="$fixture/workspace"
-    RESULTS_DIR="$fixture/results"
+    RESULTS_DIR="$fixture/results\\historical"
+    command() {
+        if [[ "$*" == '-v shasum' ]]; then return 1; fi
+        builtin command "$@"
+    }
     mkdir -p "$RESULTS_DIR" || exit 1
     OCTOPUS_RESEARCH_RUN_ID=1700000002
     OCTOPUS_RESEARCH_RESUME=false
@@ -1078,6 +1082,15 @@ if (
         printf '%s\n' "$recovery" >&2
         exit 1
     fi
+    research_run_update verification_failed blocked 'New attempt failed' || exit 1
+    if research_synthesis_already_complete 1700000001; then exit 1; fi
+    research_synthesis_already_complete 1700000001 true || exit 1
+    # Simulate a pre-upgrade manifest while retaining the real completion event.
+    manifest="$RESEARCH_RUN_DIR/manifest.json"
+    jq 'del(.synthesis_name,.synthesis_sha256) | .status="completed" | .stage="complete"' "$manifest" > "$fixture/legacy.json" || exit 1
+    mv "$fixture/legacy.json" "$manifest" || exit 1
+    cp "$draft" "$RESEARCH_RUN_DIR/synthesis-draft.md" || exit 1
+    research_synthesis_already_complete 1700000001 || exit 1
     printf '%s\n' '# Later synthesis' > "$native" || exit 1
     if research_synthesis_already_complete 1700000001; then exit 1; fi
     rm -- "$native" || exit 1
