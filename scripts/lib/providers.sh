@@ -726,8 +726,12 @@ detect_claude_code_version() {
     # Bedrock keeps the 5.5 defaults because 5.6 is not in every region. Claude Code uses
     # it only when a switch is on, in the environment or in a settings file. AWS variables
     # alone do not turn it on.
-    local _claude_settings_file
-    local -a _claude_settings=("${CLAUDE_CONFIG_DIR:-${HOME}/.claude}/settings.json"
+    # Claude Code keeps the local settings file at the root of the main checkout.
+    local _claude_settings_file _claude_main_checkout
+    _claude_main_checkout="$(git -C "${PROJECT_ROOT:-$PWD}" worktree list --porcelain 2>/dev/null |
+        awk 'NR == 1 && sub(/^worktree /, "")')" || _claude_main_checkout=""
+    local -a _claude_settings=("${_claude_main_checkout:-${PROJECT_ROOT:-$PWD}}/.claude/settings.local.json"
+        "${CLAUDE_CONFIG_DIR:-${HOME}/.claude}/settings.json"
         "${PROJECT_ROOT:-$PWD}/.claude/settings.json" "${PROJECT_ROOT:-$PWD}/.claude/settings.local.json"
         /etc/claude-code/managed-settings.json /etc/claude-code/managed-settings.d/*.json
         "/Library/Application Support/ClaudeCode/managed-settings.json"

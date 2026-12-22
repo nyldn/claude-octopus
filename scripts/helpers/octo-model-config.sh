@@ -756,7 +756,7 @@ cmd_set() {
         # Opus 5 as opus_model, so it cannot be mistaken for that.
         jq --arg p "$provider" --arg c "$capability" --arg m "$model" \
             'if "\($p).\($c)" == "claude.opus"
-             then del(.providers.claude.opus, .providers.claude.opus_model) |
+             then del(.providers.claude.opus) |
                   .providers.claude[if $m == "claude-opus-5" then "opus_model" else "opus" end] = $m
              else .providers[$p][$c] = $m end' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp.$$" && mv "${CONFIG_FILE}.tmp.$$" "$CONFIG_FILE"
         log_info "Set capability model: ${provider}.${capability} → $model"

@@ -438,6 +438,10 @@ get_agent_command() {
             _octopus_validate_exact_claude_dispatch_model "$model" "$role" "$agent_type" "$phase" "$prompt_bytes" || return 1
             model="$(_octopus_apply_nonexact_fable_input_gate "$model" "$agent_type" "$prompt_bytes")" || return 1
             reasoning_level="$(octopus_resolve_reasoning_level claude "$phase" "$role" "$agent_type" "$model")" || return 1
+            # An Opus pin to Fable reaches this seat through the premium tier.
+            if declare -f fable5_clamp_effort_for_model >/dev/null 2>&1; then
+                reasoning_level="$(fable5_clamp_effort_for_model "$reasoning_level" "$model")" || return 1
+            fi
             reasoning_policy="$(octopus_resolve_reasoning_policy claude "$phase" "$role")" || return 1
             reasoning_fragment="$(_octopus_claude_reasoning_fragment "$reasoning_level" "$reasoning_policy")" || return 1
             [[ "$agent_type" == *:* ]] || model="${model//./-}"

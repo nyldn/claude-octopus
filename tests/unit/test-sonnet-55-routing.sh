@@ -127,13 +127,16 @@ EOF
          [[ "$(save '.providers.claude.default = "default"'; get_agent_model claude)" == default ]] &&
          save 'del(.providers.claude.default)' &&
          bash "$PROJECT_ROOT/scripts/helpers/octo-model-config.sh" set claude.opus claude:claude-opus-5-5 >/dev/null 2>&1 &&
-         [[ "$(jq -c '.providers.claude | [.opus, .opus_model]' "$config")" == '["claude-opus-5-5",null]' ]] &&
+         [[ "$(jq -c '.providers.claude | [.opus, .opus_model]' "$config")" == '["claude-opus-5-5","claude-opus-5"]' ]] &&
          run_dispatch claude-opus && grep -Fxq claude-opus-5-5 "$OCTOPUS_TEST_CAPTURE" &&
          [[ "$(get_agent_model claude-opus)" == claude-opus-5-5 ]] &&
-         [[ "$(save '.tiers.premium.claude = "opus_model"'; OCTOPUS_COST_MODE=premium get_agent_model claude)" == claude-opus-5-5 ]] &&
-         save '.tiers.premium.claude = "opus_model" | .providers.claude.opus_model = "claude-opus-5"' &&
+         save '.tiers.premium.claude = "opus_model"' &&
          [[ "$(OCTOPUS_COST_MODE=premium get_agent_model claude)" == claude-opus-5 ]] &&
          [[ "$(OCTOPUS_COST_MODE=premium OCTOPUS_OPUS_MODEL=claude-opus-4.8 get_agent_model claude)" == claude-opus-4.8 ]] &&
+         [[ "$(save '.providers.claude.opus = "claude-fable-5-1" | .tiers.premium.claude = "opus"'; OCTOPUS_COST_MODE=premium get_agent_model claude)" == claude-opus-5 ]] &&
+         [[ "$(OCTOPUS_COST_MODE=premium OCTOPUS_OPUS_MODEL=claude-fable-5-1 OCTOPUS_CLAUDE_REASONING=max get_agent_command claude 2>/dev/null)" == *"claude-fable-5-1"*"--effort high"* ]] &&
+         save '.providers.claude.opus = "claude-opus-5-5" | .tiers.premium.claude = "opus_model" | del(.providers.claude.opus_model)' &&
+         [[ "$(OCTOPUS_COST_MODE=premium get_agent_model claude)" == claude-opus-5-5 ]] &&
          [[ "$(OCTOPUS_CLAUDE_MODEL=claude-sonnet-5-5 OCTOPUS_OPUS_MODEL=claude-opus-4.8 get_agent_model claude-opus)" == claude-opus-4.8 ]] ); then
         test_pass
     else
@@ -151,7 +154,11 @@ EOF
     ln -s "$fake_bin/claude" "$TEST_TMP_DIR/linked/claude"
     ln -s "$fake_bin/claude" "$TEST_TMP_DIR/linked/other"
     printf '%s\n' '{"env":{"CLAUDE_CODE_USE_BEDROCK":' '"1"}}' > "$TEST_TMP_DIR/bedrock-settings/settings.json"
-    if [[ "$(WORKER_VERSION=2.1.353 OCTOPUS_CLAUDE_BIN="$TEST_TMP_DIR/worker" detected_sonnet 2.1.354 "" false)" == claude-sonnet-5-5 &&
+    git init -q "$TEST_TMP_DIR/repo with space"
+    mkdir -p "$TEST_TMP_DIR/repo with space/src" "$TEST_TMP_DIR/repo with space/.claude"
+    cp "$TEST_TMP_DIR/bedrock-settings/settings.json" "$TEST_TMP_DIR/repo with space/.claude/settings.local.json"
+    if [[ "$(PROJECT_ROOT="$TEST_TMP_DIR/repo with space/src" detected_sonnet 2.1.354)" == claude-sonnet-5-5 &&
+          "$(WORKER_VERSION=2.1.353 OCTOPUS_CLAUDE_BIN="$TEST_TMP_DIR/worker" detected_sonnet 2.1.354 "" false)" == claude-sonnet-5-5 &&
           "$(WORKER_VERSION=2.1.354 OCTOPUS_CLAUDE_BIN="$TEST_TMP_DIR/worker" detected_sonnet 2.1.353 "" false)" == claude-sonnet-5-6 &&
           "$(OCTOPUS_CLAUDE_BIN="claude --strict-mcp-config" detected_sonnet 2.1.354)" == claude-sonnet-5-6 &&
           "$(OCTOPUS_CLAUDE_BIN="\"$fake_bin/claude\" --strict-mcp-config" detected_sonnet 2.1.354)" == claude-sonnet-5-6 &&

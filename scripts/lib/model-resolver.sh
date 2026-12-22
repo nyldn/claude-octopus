@@ -78,17 +78,18 @@ fi
 # and Anthropic retains prompts/outputs up to 30 days for safety classifiers.
 # Pass opus_model when a tier names that field, so it is read before .opus.
 opus_saved_model() {
-    local config_file="${OCTOPUS_PROVIDERS_CONFIG:-${HOME}/.claude-octopus/config/providers.json}" saved=""
-    if [[ -f "$config_file" ]] && command -v jq >/dev/null 2>&1; then
-        # Setup used to write "opus": "claude-opus-5" to every config, so it is not a choice.
-        saved="$(jq -r --arg field "${1:-}" '.providers.claude | [(select($field == "opus_model") | .opus_model | strings), (.opus | strings | select(. != "claude-opus-5")), (.opus_model | strings)] | first // empty' "$config_file" 2>/dev/null)" || saved=""
+    local config_file="${OCTOPUS_PROVIDERS_CONFIG:-${HOME}/.claude-octopus/config/providers.json}" saved
+    [[ -f "$config_file" ]] && command -v jq >/dev/null 2>&1 || return 0
+    while IFS= read -r saved; do
         saved="${saved#claude:}"
-    fi
-    if [[ -n "$saved" ]] &&
-       validate_model_name_for_provider claude "$saved" >/dev/null 2>&1 &&
-       _octo_automatic_model_allowed "$saved" claude; then
-        echo "$saved"
-    fi
+        if [[ -n "$saved" ]] &&
+           validate_model_name_for_provider claude "$saved" >/dev/null 2>&1 &&
+           _octo_automatic_model_allowed "$saved" claude; then
+            echo "$saved"
+            return 0
+        fi
+        # Setup used to write "opus": "claude-opus-5" to every config, so it is not a choice.
+    done < <(jq -r --arg field "${1:-}" '.providers.claude | (select($field == "opus_model") | .opus_model | strings), (.opus | strings | select(. != "claude-opus-5")), (.opus_model | strings)' "$config_file" 2>/dev/null)
 }
 
 opus_default_model() {
