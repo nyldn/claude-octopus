@@ -361,6 +361,7 @@ PROJECT_ROOT="<absolute-project-root-path>"
 WP_ID="WP-N"
 WP_BRANCH="<wp-branch-name>"
 BASE_REF="<base-ref>"
+MODE="${1:-}"
 PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
 REGISTRY=""
 
@@ -368,6 +369,7 @@ REGISTRY=""
 # diagnosed from the retained evidence.
 fail() {
     echo "${1}" >&2
+    [[ "$MODE" != --cleanup ]] || exit "${2:-1}"
     if [[ -x "$REGISTRY" ]]; then
         "$REGISTRY" update "$WP_ID" --status failed --error "${1}" 2>/dev/null || true
     fi
@@ -379,7 +381,9 @@ fail() {
 }
 
 # A retry must not inherit the previous run's completion status.
-rm -f "$SCRIPT_DIR/.done" "$SCRIPT_DIR/exit-code" || fail "ERROR: cannot clear completion markers"
+if [[ "$MODE" != --cleanup ]]; then
+    rm -f "$SCRIPT_DIR/.done" "$SCRIPT_DIR/exit-code" || fail "ERROR: cannot clear completion markers"
+fi
 # Resolve plugin inputs before creating the package worktree.
 RESOLVED_PLUGIN_ROOT="$(cd -- "$PLUGIN_ROOT" 2>/dev/null && pwd -P)" ||
     fail "ERROR: cannot resolve the Octopus plugin directory"
@@ -404,6 +408,8 @@ git worktree prune 2>/dev/null || true
 if [[ -d "$WORKTREE_DIR" ]]; then
     # Retry: reuse the existing worktree instead of discarding the work in it.
     cd "$WORKTREE_DIR" || fail "ERROR: cannot enter $WORKTREE_DIR"
+elif [[ "$MODE" == --cleanup ]]; then
+    exit 0
 else
     git worktree add -b "$WP_BRANCH" "$WORKTREE_DIR" "$BASE_REF" \
         > "$SCRIPT_DIR/worktree.log" 2>&1 ||
@@ -428,22 +434,21 @@ validate_worktree() {
 }
 validate_worktree
 
-# Register agent in registry
-if [[ -x "$REGISTRY" ]]; then
-    "$REGISTRY" register "$WP_ID" "$WP_BRANCH" "$WORKTREE_DIR" 2>/dev/null || true
-fi
+if [[ "$MODE" != --cleanup ]]; then
+    if [[ -x "$REGISTRY" ]]; then
+        "$REGISTRY" register "$WP_ID" "$WP_BRANCH" "$WORKTREE_DIR" 2>/dev/null || true
+    fi
 
-cd "$WORKTREE_DIR" || fail "ERROR: cannot enter $WORKTREE_DIR"
-unset CLAUDECODE
-# v8.32.0: Credential isolation — work packages don't need provider keys
-unset OPENAI_API_KEY AGY_AUTH_TOKEN ANTIGRAVITY_API_KEY OPENROUTER_API_KEY PERPLEXITY_API_KEY
-# No `set -e` around this call: a non-zero claude -p must still record its exit
-# code and .done rather than abort the script before either is written.
-claude -p --plugin-dir "$RESOLVED_PLUGIN_ROOT" < "$SCRIPT_DIR/instructions.md" > "$SCRIPT_DIR/output.md" 2>"$SCRIPT_DIR/agent.log"
-EXIT_CODE=$?
-# The worker can change branches, detach HEAD or replace the repository. Admit
-# the resulting worktree again before reporting completion or removing it.
-validate_worktree
+    cd "$WORKTREE_DIR" || fail "ERROR: cannot enter $WORKTREE_DIR"
+    unset CLAUDECODE
+    # v8.32.0: Credential isolation — work packages don't need provider keys
+    unset OPENAI_API_KEY AGY_AUTH_TOKEN ANTIGRAVITY_API_KEY OPENROUTER_API_KEY PERPLEXITY_API_KEY
+    # Record a nonzero provider exit before reporting completion.
+    claude -p --plugin-dir "$RESOLVED_PLUGIN_ROOT" < "$SCRIPT_DIR/instructions.md" > "$SCRIPT_DIR/output.md" 2>"$SCRIPT_DIR/agent.log"
+    EXIT_CODE=$?
+    # Revalidate after the worker can change the repository or branch.
+    validate_worktree
+fi
 
 # Remove only clean worktrees with commits on the package branch. Git can
 # remove a worktree containing ignored files even without a force flag.
@@ -463,10 +468,20 @@ PY
 )" || fail "ERROR: cannot inspect worktree index flags; retained $WORKTREE_DIR"
 COMMITS="$(git -C "$WORKTREE_DIR" rev-list --count "$BASE_REF..HEAD" 2>/dev/null)" ||
     fail "ERROR: cannot inspect worktree commits; retained $WORKTREE_DIR"
+WORKTREE_HEAD="$(git -C "$WORKTREE_DIR" rev-parse --verify HEAD)" ||
+    fail "ERROR: cannot resolve the worktree commit; retained $WORKTREE_DIR"
 cd "$PROJECT_ROOT" || fail "ERROR: cannot return to the project; retained $WORKTREE_DIR"
 
-# Stage completion evidence before cleanup. The summary checks .done even
-# after a timeout, so publish that marker only after cleanup succeeds.
+if [[ "$MODE" == --cleanup ]]; then
+    if [[ "$WORKTREE_HEAD" == "${2:-}" && "$HIDDEN_INDEX" == 0 && -z "$LOCAL_FILES" && "$COMMITS" -gt 0 ]]; then
+        git worktree remove "$WORKTREE_DIR" 2>/dev/null ||
+            fail "ERROR: cannot remove worktree; retained $WORKTREE_DIR"
+    fi
+    exit 0
+fi
+
+# Stage completion evidence before cleanup. For a monitored launch, the
+# monitor must also publish its observed result before removing the worktree.
 [[ ! -e "$SCRIPT_DIR/.done" && ! -L "$SCRIPT_DIR/.done" ]] ||
     fail "ERROR: cannot write .done; retained $WORKTREE_DIR"
 printf '%s\n' "$COMMITS" > "$SCRIPT_DIR/commit-count" ||
@@ -482,9 +497,16 @@ if [[ "$HIDDEN_INDEX" == 1 ]]; then
     echo "KEPT $WORKTREE_DIR: index flags may hide uncommitted work on $WP_BRANCH" \
         >> "$SCRIPT_DIR/agent.log"
 elif [[ -z "$LOCAL_FILES" && "$COMMITS" -gt 0 ]]; then
-    git worktree remove "$WORKTREE_DIR" 2>/dev/null ||
-        fail "ERROR: cannot remove worktree; retained $WORKTREE_DIR"
-    WORKTREE_REMOVED=1
+    if [[ "$MODE" == --defer-cleanup ]]; then
+        if [[ "$EXIT_CODE" == 0 ]]; then
+            printf 'cleanup %s\n' "$WORKTREE_HEAD" > "$PENDING_DONE" ||
+                fail "ERROR: cannot write cleanup request; retained $WORKTREE_DIR"
+        fi
+    else
+        git worktree remove "$WORKTREE_DIR" 2>/dev/null ||
+            fail "ERROR: cannot remove worktree; retained $WORKTREE_DIR"
+        WORKTREE_REMOVED=1
+    fi
 elif [[ -n "$LOCAL_FILES" ]]; then
     echo "KEPT $WORKTREE_DIR: uncommitted changes or ignored files present on $WP_BRANCH" \
         >> "$SCRIPT_DIR/agent.log"
@@ -526,8 +548,11 @@ reason is appended to `agent.log`.
 Worktrees with skip-worktree or assume-unchanged index flags are also retained,
 because Git status can hide local edits or deletions under those flags.
 If a completion write fails before removal, the wave stops with the worktree
-still available for inspection. If the final marker fails after removal, the
-launcher attempts to reattach the worktree. If Git cannot reattach it, recover
+still available for inspection. The wave monitor removes a clean worktree only
+after recording a successful result for that package. It rechecks the commit
+and worktree before removal and reports any cleanup error separately. When
+running a launcher directly, if the final marker fails after removal, the
+launcher attempts to reattach the checkout. If Git cannot reattach it, recover
 the committed work from the package branch named in the error.
 
 **Validation gate: `instructions_written`** — Verify all instruction files exist:
@@ -785,7 +810,7 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
       stop_failed_wave "${WAVE_PIDS[@]}"
       exit 1
     fi
-    bash ".octo/parallel/$WP_ID/launch.sh" &
+    bash ".octo/parallel/$WP_ID/launch.sh" --defer-cleanup &
     WP_PID=$!
     WAVE_IDS+=("$WP_ID")
     WAVE_PIDS+=("$WP_PID")
@@ -844,6 +869,12 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
         echo "Wave $WAVE failed: $WP_ID has no successful exit status. Inspect its retained evidence before retrying." >&2
         stop_failed_wave "${WAVE_PIDS[@]}"
         exit 1
+      fi
+      if read -r cleanup_action cleanup_commit < ".octo/parallel/$WP_ID/.done" &&
+         [[ "$cleanup_action" == cleanup && -n "$cleanup_commit" ]]; then
+        if ! bash ".octo/parallel/$WP_ID/launch.sh" --cleanup "$cleanup_commit"; then
+          printf 'Wave %s: %s completed, but its worktree cleanup failed.\n' "$WAVE" "$WP_ID" >&2
+        fi
       fi
       unset 'WAVE_PIDS[WP_INDEX]'
       COMPLETED=$((COMPLETED + 1))

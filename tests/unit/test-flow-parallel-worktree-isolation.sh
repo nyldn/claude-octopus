@@ -950,6 +950,57 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
     section = text.split('**Wave-based launch sequence:**', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
     summary = re.search(r'```bash\n(.*?)\n```', text.split('### STEP 7: Aggregate & Present', 1)[1], re.S)[1]
+    launcher = re.search(r"<< 'LAUNCHEOF'\n(.*?)\nLAUNCHEOF", text, re.S)[1]
+    for write_fails in (True, False):
+        with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
+            project = Path(temporary) / 'repo'
+            project.mkdir()
+            for args in (('init', '-q'), ('config', 'user.name', 'Fixture'),
+                         ('config', 'user.email', 'fixture@example.invalid'),
+                         ('commit', '-qm', 'base', '--allow-empty')):
+                subprocess.run(['git', *args], cwd=project, check=True)
+            base = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=project, text=True).strip()
+            worker = project / '.octo/parallel/WP-1'
+            worker.mkdir(parents=True)
+            (worker.parent / 'wbs.json').write_text(json.dumps({'work_packages': [{'id': 'WP-1'}]}))
+            (worker / 'instructions.md').touch()
+            (worker / 'launch.sh').write_text(launcher.replace('<absolute-project-root-path>', str(project))
+                                            .replace('WP-N', 'WP-1').replace('<wp-branch-name>', 'octo/wp-1')
+                                            .replace('<base-ref>', base))
+            binary = Path(temporary) / 'bin'
+            binary.mkdir()
+            provider = '#!/bin/bash\ngit commit -qm worker --allow-empty\n'
+            for cli in ('claude', 'codex', 'droid'):
+                path = binary / cli
+                path.write_text(provider)
+                path.chmod(0o755)
+            sleep = binary / 'sleep'
+            sleep.write_text('#!/bin/bash\nexec /bin/sleep 0.05\n')
+            sleep.chmod(0o755)
+            plugin = Path(temporary) / 'plugin'
+            manifest = plugin / '.claude-plugin/plugin.json'
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text('{"name":"octo"}')
+            env = dict(os.environ, PATH=str(binary) + ':' + os.environ['PATH'],
+                       CLAUDE_PLUGIN_ROOT=str(plugin), CODEX_PLUGIN_ROOT=str(plugin), OCTO_ROOT=str(plugin))
+            wave_recipe = recipe
+            if write_fails:
+                wave_recipe = '''cp() {
+  if [[ "$*" == *WP-1/output.md* ]]; then return 1; fi
+  command cp "$@"
+}
+''' + recipe
+            result = subprocess.run(['bash', '-c', wave_recipe], cwd=project, env=env,
+                                    capture_output=True, text=True, timeout=15)
+            worktree = project.parent / '.octo-worktree-repo-WP-1'
+            run_dir = next(worker.parent.glob('run-results.*'))
+            branch_commit = subprocess.check_output(['git', 'rev-parse', 'octo/wp-1'], cwd=project, text=True).strip()
+            checks += 1
+            if (branch_commit == base or worktree.exists() != write_fails
+                    or (run_dir / 'WP-1/exit-code').exists() == write_fails
+                    or (result.returncode == 0) == write_fails):
+                failures.append(f'{tree}: monitor evidence write failure={write_fails}: '
+                                f'worktree={worktree.exists()}\n{result.stdout}{result.stderr}')
     for scenario in ('success', 'failed', 'missing status', 'invalid status',
                      'timeout', 'missing dependency', 'failed dependency', 'instruction write failure',
                      'unclearable stale evidence', 'partial result write',
