@@ -28,6 +28,7 @@ import os
 import re
 import stat
 import sys
+import threading
 import time
 
 
@@ -82,9 +83,6 @@ COUNTS = {"input": "input_tokens", "read": "cached_input_tokens",
           "write": "cache_write_input_tokens", "output": "output_tokens"}
 
 
-SESSION_LIMIT = 256 * 1024 * 1024  # Reading this much takes under a second.
-
-
 def counts(usage):
     return {name: num(usage.get(key)) for name, key in COUNTS.items()}
 
@@ -101,6 +99,19 @@ def add(rows):
 
 
 def codex_requests(thread_id):
+    """Return the usage of each model request, or none if storage is too slow.
+
+    The seat's answer waits for this. A thread, unlike a signal, also gives up on
+    a stalled network mount.
+    """
+    found = []
+    reader = threading.Thread(target=lambda: found.extend(read_codex_requests(thread_id)), daemon=True)
+    reader.start()
+    reader.join(5)
+    return list(found)
+
+
+def read_codex_requests(thread_id):
     """Return the usage of each model request in a Codex session file."""
     if not isinstance(thread_id, str) or not re.fullmatch(r"[0-9A-Za-z-]+", thread_id):
         return []
@@ -113,8 +124,7 @@ def codex_requests(thread_id):
         # Never wait on a pipe here: the seat's answer is not published yet.
         descriptor = os.open(paths[0], os.O_RDONLY | os.O_NONBLOCK)
         with os.fdopen(descriptor, encoding="utf-8", errors="replace") as handle:
-            info = os.fstat(descriptor)
-            if not stat.S_ISREG(info.st_mode) or info.st_size > SESSION_LIMIT:
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
                 return []
             for line in handle:
                 if '"token_count"' not in line:

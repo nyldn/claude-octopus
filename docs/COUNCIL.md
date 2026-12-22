@@ -302,8 +302,8 @@ dispatch to `usage.jsonl` in the run directory.
 Some models charge more for a request above an input limit. Codex reports only
 a total for the turn. When that total, including cached input, is above the
 limit, the council reads the size of each request from the session file in
-`CODEX_HOME`. If the seat ran more than one turn, or the file is missing or does
-not match the total, the turns are priced at the lower rate, `cost_source` is `estimated-list-price-minimum`, and `cost_complete` is `false`.
+`CODEX_HOME` (`~/.codex` by default). If the seat ran more than one turn, or the
+file is missing, takes over 5 seconds to read or does not match the total, the turns are priced at the lower rate, `cost_source` is `estimated-list-price-minimum`, and `cost_complete` is `false`.
 
 `input_tokens` excludes cache reads and writes. For Codex, `reasoning_tokens`
 is included in `output_tokens`.

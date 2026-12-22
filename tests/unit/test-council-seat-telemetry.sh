@@ -782,6 +782,26 @@ council_seat_usage_cases() {
         test_fail "$(cat "$ledger" 2>/dev/null)"
     fi
 
+    test_case "a stalled session lookup still publishes the answer"
+    out="$WORK/codex-stall.out"; ledger="$WORK/codex-stall.jsonl"
+    printf '%s\n' '{"type":"thread.started","thread_id":"stall-1"}' '{"type":"item.completed","item":{"type":"agent_message","text":"kept"}}' \
+        '{"type":"turn.completed","usage":{"input_tokens":300000,"output_tokens":100}}' > "$out"
+    if python3 - "$HELPER" "$out" "$ledger" <<'PY' &&
+import importlib.util, sys, time
+spec = importlib.util.spec_from_file_location("seat_usage", sys.argv[1])
+helper = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(helper)
+helper.glob.glob = lambda pattern: time.sleep(120)
+started = time.monotonic()
+code = helper.main(["", "codex", *sys.argv[2:], "x|y", "m", "2", "10", "0.1", "1", "272000", "4", "15"])
+sys.exit(code or time.monotonic() - started > 60)
+PY
+       [[ "$(cat "$out")" == kept ]] && jq -e '.cost_usd == 0.601 and .cost_source == "estimated-list-price-minimum"' "$ledger" >/dev/null; then
+        test_pass
+    else
+        test_fail "$(cat "$out" "$ledger" 2>/dev/null)"
+    fi
+
     test_case "plain text output is left untouched and records nothing"
     out="$WORK/plain.out"; ledger="$WORK/plain.jsonl"
     printf 'Plain answer.\nVERDICT: REVISE\n' > "$out"
