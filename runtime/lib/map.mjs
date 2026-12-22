@@ -400,8 +400,9 @@ function getGitFiles(root, trackedOnly, focusList) {
             const unavailable = error?.code === 'ENOENT' ||
                 (res.status === 128 && res.stderr?.toString('utf8').includes('not a git repository'));
             if (unavailable && !trackedOnly && !prefix && !focus.length) return null;
-            if (unavailable && prefix) {
+            if (prefix && res.status === 128) {
                 // A moved or incomplete submodule can leave a stale .git pointer.
+                // Git words this error differently across platforms.
                 truncated = true;
                 continue;
             }

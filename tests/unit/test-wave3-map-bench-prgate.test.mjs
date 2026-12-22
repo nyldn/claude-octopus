@@ -405,6 +405,14 @@ test('map.mjs skips a submodule whose .git pointer is stale', t => {
     const map = generateRepoMap({root: repo});
     assert.deepEqual(map.entries.map(entry => entry.path), ['anchor.mjs']);
     assert.equal(map.scan_truncated, true);
+
+    // An unreadable child index must not stop the parent map either.
+    fs.rmSync(path.join(repo, 'component', '.git'));
+    fixtureGit(path.join(repo, 'component'), ['init', '-q']);
+    writeFile(path.join(repo, 'component', '.git', 'index'), 'invalid index\n');
+    const damaged = generateRepoMap({root: repo});
+    assert.deepEqual(damaged.entries.map(entry => entry.path), ['anchor.mjs']);
+    assert.equal(damaged.scan_truncated, true);
 });
 
 test('map.mjs ignores mixed-case Git routing variables on Windows', {skip: process.platform !== 'win32'}, t => {
