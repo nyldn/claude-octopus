@@ -824,6 +824,16 @@ exit 23
 STUB
 chmod +x "$TEST_TMP_DIR/intent-no-date/date"
 
+mkdir -p "$TEST_TMP_DIR/intent-no-publish"
+cat > "$TEST_TMP_DIR/intent-no-publish/mv" <<'STUB'
+#!/bin/sh
+if [ "$#" -eq 4 ] && grep -Fxq 'Unpublished replacement' "$3"; then
+    printf '%s\n' 'Injected intent contract publication failure' >&2
+fi
+exit 23
+STUB
+chmod +x "$TEST_TMP_DIR/intent-no-publish/mv"
+
 for intent_skill in "${INTENT_SKILLS[@]}" \
         "$PROJECT_ROOT/codex-skills/skill-intent-contract/SKILL.md" \
         "$PROJECT_ROOT/portable-skills/skill-intent-contract/SKILL.md" \
@@ -888,6 +898,18 @@ EXPECTED
         test_pass
     else
         test_fail "a contract below the limit must publish with the shell tools alone"
+    fi
+
+    test_case "${intent_skill#"$PROJECT_ROOT/"} preserves the contract when publication fails"
+    cp "$INTENT_TEST_PLAN_DIR/session-intent.md" "$TEST_TMP_DIR/previous-intent.md"
+    if ! PATH="$TEST_TMP_DIR/intent-no-publish:$PATH" USER_GOAL='Unpublished replacement' \
+        bash -e "$TEST_TMP_DIR/write-intent.sh" 2> "$TEST_TMP_DIR/write-error" &&
+        grep -Fq 'Injected intent contract publication failure' "$TEST_TMP_DIR/write-error" &&
+        cmp -s "$INTENT_TEST_PLAN_DIR/session-intent.md" "$TEST_TMP_DIR/previous-intent.md" &&
+        [[ -z "$(find "$INTENT_TEST_PLAN_DIR" -name '.session-intent.md.tmp.*' -print)" ]]; then
+        test_pass
+    else
+        test_fail "a failed publication must return failure, remove the draft, and preserve the previous contract"
     fi
 
     test_case "${intent_skill#"$PROJECT_ROOT/"} preserves the contract if its timestamp cannot be generated"
