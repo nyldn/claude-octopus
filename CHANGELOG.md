@@ -6,14 +6,24 @@
 
 ### Added
 
-- Claude Opus 5.6 and Sonnet 5.6 in the model picker, with pricing. They also work through the `claude-sdk` and `anthropic-api` seats. Wherever the Claude CLI runs them, it must be version 2.1.354 or later. Enterprise admins must enable both models first. Opus 5.6 requires 30-day data retention unless your organization is eligible for zero data retention. The built-in defaults stay on Opus 5.5 and Sonnet 5.5.
+- Claude Opus 5.6 and Sonnet 5.6 in the model picker, with pricing.
   ([#1770](https://github.com/nyldn/claude-octopus/pull/1770))
+  - The built-in defaults stay on Opus 5.5 and Sonnet 5.5.
+  - They also work through the `claude-sdk` and `anthropic-api` seats.
+  - Wherever the Claude CLI runs them, it must be version 2.1.354 or later.
+  - Enterprise admins must enable both models first.
+  - Opus 5.6 requires 30-day data retention unless your organization is eligible for zero data retention.
 
 ### Changed
 
-- GPT-5.3-Codex-Spark is no longer in the model picker because Codex has retired it. Saved Codex settings that select it now run GPT-5.6 Luna and show a warning; the settings file is not changed. Models you name yourself, such as in `OCTOPUS_CODEX_MODEL`, are used as written, so replace Spark there. If you set `OCTOPUS_CODEX_ALLOWED_MODELS`, add `gpt-5.6-luna` to it.
+- GPT-5.3-Codex-Spark is no longer in the model picker because Codex has retired it.
   ([#1772](https://github.com/nyldn/claude-octopus/pull/1772))
-- Cost estimates use a model's published cached-input rate where the catalog has one, and the provider's rate otherwise. OpenRouter prices for GLM-5 and Kimi K2.5 are updated.
+  - Saved Codex settings that select it now run GPT-5.6 Luna and show a warning. The settings file is not changed.
+  - Explicit pins such as `OCTOPUS_CODEX_MODEL` are used as written, so replace Spark there yourself.
+  - If you set `OCTOPUS_CODEX_ALLOWED_MODELS`, add `gpt-5.6-luna` to it.
+- Cost estimates use a model's published cached-input rate where the catalog has one, and a fallback rate otherwise.
+  ([#1770](https://github.com/nyldn/claude-octopus/pull/1770))
+- OpenRouter prices for GLM-5 and Kimi K2.5 are updated.
   ([#1770](https://github.com/nyldn/claude-octopus/pull/1770))
 - `octopus map` requires Git, follows Git ignore rules, and leaves out files with sensitive names. Set `OCTOPUS_EMBRACE_REPO_MAP=1` to include the map in Embrace review prompts.
   ([#1755](https://github.com/nyldn/claude-octopus/pull/1755))
