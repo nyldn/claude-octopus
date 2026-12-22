@@ -796,7 +796,7 @@ with open(sys.argv[3], "w") as handle:
 os.chmod(sys.argv[3], 0o755)
 helper.sys.executable = sys.argv[3]
 started = time.monotonic()
-sys.exit(helper.main(["", "settle", sys.argv[2]]) != 1 or time.monotonic() - started > 60)
+sys.exit(helper.main(["", "settle", sys.argv[2]]) != 1 or time.monotonic() - started > 20)
 PY
     then
         test_pass
