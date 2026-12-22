@@ -817,6 +817,13 @@ kill -TERM "$PPID"
 STUB
 chmod +x "$TEST_TMP_DIR/intent-interrupt/cat"
 
+mkdir -p "$TEST_TMP_DIR/intent-no-date"
+cat > "$TEST_TMP_DIR/intent-no-date/date" <<'STUB'
+#!/bin/sh
+exit 23
+STUB
+chmod +x "$TEST_TMP_DIR/intent-no-date/date"
+
 for intent_skill in "${INTENT_SKILLS[@]}" \
         "$PROJECT_ROOT/codex-skills/skill-intent-contract/SKILL.md" \
         "$PROJECT_ROOT/portable-skills/skill-intent-contract/SKILL.md" \
@@ -881,6 +888,18 @@ EXPECTED
         test_pass
     else
         test_fail "a contract below the limit must publish with the shell tools alone"
+    fi
+
+    test_case "${intent_skill#"$PROJECT_ROOT/"} preserves the contract if its timestamp cannot be generated"
+    cp "$INTENT_TEST_PLAN_DIR/session-intent.md" "$TEST_TMP_DIR/previous-intent.md"
+    if ! PATH="$TEST_TMP_DIR/intent-no-date:$PATH" USER_GOAL='Replacement missing a timestamp' \
+        bash -e "$TEST_TMP_DIR/write-intent.sh" 2> "$TEST_TMP_DIR/write-error" &&
+        grep -Fq 'Could not generate the intent contract timestamp' "$TEST_TMP_DIR/write-error" &&
+        cmp -s "$INTENT_TEST_PLAN_DIR/session-intent.md" "$TEST_TMP_DIR/previous-intent.md" &&
+        [[ -z "$(find "$INTENT_TEST_PLAN_DIR" -name '.session-intent.md.tmp.*' -print)" ]]; then
+        test_pass
+    else
+        test_fail "timestamp failure must stop before replacing the saved contract"
     fi
 
     test_case "${intent_skill#"$PROJECT_ROOT/"} removes the staged contract on termination"

@@ -263,6 +263,10 @@ if [[ "$TASK_EXECUTION_DISPOSITION" == pending-user-decision ]]; then
     printf '%s\n' 'Update only the Task Allocation section while the decision is pending.' >&2
     exit 1
 fi
+if ! contract_created_at=$(date -u +"%Y-%m-%dT%H:%M:%SZ") || [[ -z "$contract_created_at" ]]; then
+    printf '%s\n' 'Could not generate the intent contract timestamp.' >&2
+    exit 1
+fi
 PLAN_STORAGE="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/plan-storage.sh"
 OCTO_PLAN_DIR="$("$PLAN_STORAGE" current "$PWD" 2>/dev/null || "$PLAN_STORAGE" create "$PWD")" || exit 1
 (
@@ -280,7 +284,7 @@ OCTO_PLAN_DIR="$("$PLAN_STORAGE" current "$PWD" 2>/dev/null || "$PLAN_STORAGE" c
     cat > "$contract_tmp" <<EOF || exit 1
 # Intent Contract
 
-**Created**: $(date -u +"%Y-%m-%dT%H:%M:%SZ")
+**Created**: ${contract_created_at}
 **Workflow**: ${WORKFLOW_NAME}
 **Status**: active
 
