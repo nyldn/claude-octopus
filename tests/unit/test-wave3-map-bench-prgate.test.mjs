@@ -770,7 +770,47 @@ test('map.mjs keeps changed files when a staged diff exceeds the listing cap', t
     assert.ok(map.entries[0].reasons.includes('diff'));
 });
 
-test('map.mjs keeps nested files when Git cannot check ignore rules', {skip: process.platform === 'win32'}, t => {
+test('map.mjs applies every enclosing ignore rule inside nested repositories', t => {
+    const top = makeTmp(t, 'octo-map-enclosing-');
+    const example = path.join(top, 'example');
+    const demo = path.join(example, 'modules', 'demo');
+    const inner = path.join(example, 'inner');
+    for (const repo of [demo, inner, example, top]) {
+        fs.mkdirSync(repo, {recursive: true});
+        fixtureGit(repo, ['init', '-q']);
+    }
+    writeFile(path.join(top, '.gitignore'), '**/generated.mjs\n');
+    fs.appendFileSync(path.join(example, '.git', 'info', 'exclude'), '**/build.mjs\n');
+    for (const repo of [demo, inner]) {
+        for (const name of ['app.mjs', 'generated.mjs', 'build.mjs']) writeFile(path.join(repo, name), 'export function f() {}\n');
+    }
+    fixtureGit(demo, ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'fixture']);
+    fixtureGit(example, ['update-index', '--add', '--cacheinfo', `160000,${'1'.repeat(40)},modules/demo`]);
+    // The repository that records a submodule does not apply its local excludes there.
+    const expected = ['example/inner/app.mjs', 'example/modules/demo/app.mjs', 'example/modules/demo/build.mjs'];
+    const map = generateRepoMap({root: top, diff: true});
+    assert.deepEqual(map.entries.map(entry => entry.path).sort(), expected);
+    assert.deepEqual(map.diff_files.filter(file => file.endsWith('.mjs')), expected);
+    assert.equal(map.scan_truncated, false);
+});
+
+test('map.mjs checks ignore rules despite a directory replaced by a symlink', {skip: process.platform === 'win32'}, t => {
+    const repo = makeTmp(t, 'octo-map-ignore-symlink-');
+    const nested = path.join(repo, 'nested');
+    writeFile(path.join(nested, 'assets', 'source.mjs'), 'export function f() {}\n');
+    for (const directory of [nested, repo]) fixtureGit(directory, ['init', '-q']);
+    fixtureGit(nested, ['add', '.']);
+    fs.renameSync(path.join(nested, 'assets'), path.join(nested, 'old-assets'));
+    fs.symlinkSync('old-assets', path.join(nested, 'assets'));
+    writeFile(path.join(repo, '.gitignore'), 'nested/generated.mjs\n');
+    writeFile(path.join(nested, 'generated.mjs'), 'export function f() {}\n');
+    const map = generateRepoMap({root: repo, diff: true});
+    assert.deepEqual(map.entries.map(entry => entry.path), ['nested/old-assets/source.mjs']);
+    assert.ok(!map.diff_files.includes('nested/generated.mjs'));
+    assert.equal(map.scan_truncated, false);
+});
+
+test('map.mjs omits nested files when Git cannot check ignore rules', {skip: process.platform === 'win32'}, t => {
     const repo = makeTmp(t, 'octo-map-ignore-failure-');
     fixtureGit(repo, ['init', '-q']);
     fs.mkdirSync(path.join(repo, 'nested'));
@@ -785,7 +825,9 @@ exec '${git}' "$@"
 `, {mode: 0o755});
     process.env.PATH = `${bin}${path.delimiter}${previous}`;
     t.after(() => { process.env.PATH = previous; });
-    assert.deepEqual(generateRepoMap({root: repo}).entries.map(entry => entry.path), ['nested/app.mjs']);
+    const map = generateRepoMap({root: repo});
+    assert.deepEqual(map.entries, []);
+    assert.equal(map.scan_truncated, true);
 });
 
 test('map.mjs matches nested changes by exact name', {skip: process.platform === 'win32'}, t => {

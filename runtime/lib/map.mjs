@@ -498,8 +498,11 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
     /** @param {string[]} focus */
     function listFiles(focus) {
         let remainingBytes = MAX_GIT_OUTPUT_BYTES;
-        /** @type {{directory: string, prefix: string, focus: string[], owner: {directory: string, prefix: string, gitEnv?: NodeJS.ProcessEnv}, gitEnv?: NodeJS.ProcessEnv, entries?: string[]}[]} */
-        const pending = [{directory: root, prefix: '', focus, owner: {directory: root, prefix: '', gitEnv: rootEnv}, gitEnv: rootEnv}];
+        // `enclosing` lists the repositories whose ignore rules also apply here. No repository
+        // records changes to `unrecorded` files.
+        /** @typedef {{directory: string, prefix: string, gitEnv?: NodeJS.ProcessEnv}} Enclosing */
+        /** @type {{directory: string, prefix: string, focus: string[], enclosing: Enclosing[], unrecorded: boolean, gitEnv?: NodeJS.ProcessEnv, entries?: string[]}[]} */
+        const pending = [{directory: root, prefix: '', focus, enclosing: [], unrecorded: Boolean(rootEnv), gitEnv: rootEnv}];
         /** @type {typeof pending} */
         const later = [];
         let truncated = false;
@@ -588,7 +591,7 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
         for (let next = 0; next < pending.length || later.length;) {
             const repository = next < pending.length ? pending[next++] : /** @type {typeof pending[number]} */ (later.shift());
             if (deadline <= Date.now() || remainingBytes <= 0) return true;
-            const {prefix, owner} = repository;
+            const {directory, prefix, gitEnv, enclosing, unrecorded} = repository;
             const entries = repository.entries ?? readEntries(repository);
             if (entries === null) return null;
             const seenChildren = new Set();
@@ -614,8 +617,9 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
                     const listed = paths.has(file);
                     paths.add(file);
                     if (untracked) untrackedPaths.add(file);
-                    if (prefix && untracked && !owner.gitEnv) childUntracked.add(file);
-                    if (owner.prefix !== prefix && !listed) {
+                    if (prefix && untracked && !unrecorded) childUntracked.add(file);
+                    if (listed) continue;
+                    for (const owner of enclosing) {
                         const group = embeddedFiles.get(owner.prefix) ?? {directory: owner.directory, files: new Set(), gitEnv: owner.gitEnv};
                         group.files.add(file.slice(owner.prefix.length));
                         embeddedFiles.set(owner.prefix, group);
@@ -642,8 +646,9 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
                 }
                 pending.push({
                     directory: child, prefix: childPrefix, focus: childFocus, gitEnv: childEnv,
-                    // A submodule has its own rules; an untracked repository also follows its owner's.
-                    owner: untracked ? owner : {directory: child, prefix: childPrefix, gitEnv: childEnv},
+                    // Git does not apply a repository's rules to its submodules, only to untracked repositories.
+                    enclosing: untracked ? [...enclosing, {directory, prefix, gitEnv}] : enclosing,
+                    unrecorded: untracked ? unrecorded : exported,
                 });
             }
         }
@@ -653,26 +658,38 @@ function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline, e
     function removeIgnored() {
         // The owner's index never lists these files; matching against it is quadratic.
         for (const [ownerPrefix, {directory, files, gitEnv}] of embeddedFiles) {
-            const timeout = deadline - Date.now();
-            const ignored = timeout > 0
-                ? runMapGit(directory, ['check-ignore', '--no-index', '-z', '--stdin'], timeout, [...files].map(file => `./${file}\0`).join(''), undefined, gitEnv)
-                : null;
-            const error = /** @type {NodeJS.ErrnoException | undefined} */ (ignored?.error);
-            if (!ignored || error?.code === 'ETIMEDOUT') {
-                // Out of time: leave out files whose ignore rules were not checked.
-                truncated = true;
-                for (const file of files) {
-                    paths.delete(ownerPrefix + file);
-                    childUntracked.delete(ownerPrefix + file);
-                }
-                continue;
-            }
-            if (ignored.status !== 0) continue;
-            // Git repeats each name as given. The `./` stops it from reading a leading `:` as pathspec syntax.
-            for (const name of decodeGitPaths(ignored.stdout)) {
-                const file = name.slice(2);
+            const check = () => {
+                const timeout = deadline - Date.now();
+                if (timeout <= 0) return null;
+                const result = runMapGit(directory, ['check-ignore', '--no-index', '-z', '--stdin'], timeout,
+                    [...files].map(file => `./${file}\0`).join(''), undefined, gitEnv);
+                // Status 1 means that no file is ignored.
+                return !result.error && (result.status === 0 || result.status === 1) ? result : null;
+            };
+            const drop = (/** @type {string} */ file) => {
                 paths.delete(ownerPrefix + file);
                 childUntracked.delete(ownerPrefix + file);
+            };
+            let ignored = check();
+            if (!ignored) {
+                // Git rejects the whole list over one path beyond a symlink. The scan cannot read such a path either.
+                for (const file of files) {
+                    if (Date.now() >= deadline) break;
+                    if (resolveSafePriorityFile(root, ownerPrefix + file)) continue;
+                    files.delete(file);
+                    drop(file);
+                }
+                ignored = check();
+            }
+            if (!ignored) {
+                // Leave out files whose ignore rules were not checked.
+                truncated = true;
+                files.forEach(drop);
+                continue;
+            }
+            // Git repeats each name as given. The `./` stops it from reading a leading `:` as pathspec syntax.
+            for (const name of decodeGitPaths(ignored.stdout)) {
+                drop(name.slice(2));
             }
         }
         embeddedFiles.clear();
