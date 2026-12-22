@@ -1610,10 +1610,16 @@ test('synchronous version probe and runProcess launch the executable found with 
   fs.writeFileSync(saved, '#!/bin/sh\necho 9.8.7\n', {mode: 0o755});
   t.mock.method(path.win32, 'join', (...parts) => parts.join('\\') === 'C:\\saved\\bin\\tool.exe' ? saved : parts.join('\\'));
   const env = {Path: 'C:bin', PATHEXT: '.EXE'};
-  Object.defineProperty(env, '=C:', {value: 'C:\\saved', enumerable: false});
+  Object.defineProperty(env, '=C:', {value: 'C:\\saved', enumerable: false, configurable: true});
   const options = {platform: 'win32', cwd: dir, env, timeoutMs: 15000};
   assert.equal(probeVersion('tool', options).version, '9.8.7');
   assert.equal((await runProcess('tool', [], options)).stdout.trim(), '9.8.7');
+  // A drive directory supplied in extraEnv replaces the one saved in the base environment.
+  Object.defineProperty(env, '=C:', {value: 'C:\\stale', enumerable: false});
+  for (const isolateEnv of [true, false]) {
+    const result = await runProcess('tool', [], {...options, isolateEnv, extraEnv: {'=c:': 'C:\\saved'}});
+    assert.equal(result.stdout.trim(), '9.8.7');
+  }
 });
 
 test('version probes start a real executable when a drive directory is saved', async () => {

@@ -328,12 +328,13 @@ function getGitDiffFiles(root, includeUntracked = true) {
     return files;
 }
 
-/** @param {string} root @param {string[]} args @param {number} [timeout] */
-function runMapGit(root, args, timeout = MAX_SCAN_MS) {
+/** @param {string} root @param {string[]} args @param {number} [timeout] @param {string} [input] */
+function runMapGit(root, args, timeout = MAX_SCAN_MS, input) {
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')));
     return spawnSync('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-C', root, ...args], {
         env: {...env, LC_ALL: 'C'},
         shell: false,
+        input,
         timeout,
         maxBuffer: MAX_GIT_OUTPUT_BYTES,
     });
@@ -364,16 +365,19 @@ function getGitFiles(root, trackedOnly, focusList) {
     const paths = new Set();
     /** @type {Set<string>} */
     const childUntracked = new Set();
+    // Files in untracked nested repositories, where the root ignore rules apply.
+    /** @type {Set<string>} */
+    const embeddedFiles = new Set();
 
     /** @param {string[]} focus */
     function listFiles(focus) {
         const deadline = Date.now() + MAX_SCAN_MS;
         let remainingBytes = MAX_GIT_OUTPUT_BYTES;
-        const pending = [{directory: root, prefix: '', focus}];
+        const pending = [{directory: root, prefix: '', focus, embedded: false}];
         let next = 0;
         let truncated = false;
         while (next < pending.length) {
-            const {directory, prefix, focus: localFocus} = pending[next++];
+            const {directory, prefix, focus: localFocus, embedded} = pending[next++];
             const timeout = deadline - Date.now();
             if (timeout <= 0 || remainingBytes <= 0) return true;
 
@@ -427,6 +431,7 @@ function getGitFiles(root, trackedOnly, focusList) {
                 if (!childRepository) {
                     paths.add(file);
                     if (prefix && untracked) childUntracked.add(file);
+                    if (embedded) embeddedFiles.add(file);
                     continue;
                 }
                 const childPath = file.replace(/\/$/, '');
@@ -440,7 +445,10 @@ function getGitFiles(root, trackedOnly, focusList) {
                 const childFocus = wholeChild ? [] : focus.filter(name => name.startsWith(childPrefix))
                     .map(name => name.slice(childPrefix.length));
                 if (focus.length && !wholeChild && !childFocus.length) continue;
-                pending.push({directory: child, prefix: childPrefix, focus: childFocus});
+                pending.push({
+                    directory: child, prefix: childPrefix, focus: childFocus,
+                    embedded: untracked && (embedded || !prefix),
+                });
             }
             remainingBytes -= res.stdout.length;
         }
@@ -476,6 +484,13 @@ function getGitFiles(root, trackedOnly, focusList) {
     // directory cannot exhaust the output limit before an exact file is found.
     for (const missing of [missingFiles, missingDirectories]) {
         if (missing.size) listFiles([...missing]);
+    }
+    if (embeddedFiles.size) {
+        const ignored = runMapGit(root, ['check-ignore', '-z', '--stdin'], MAX_SCAN_MS, [...embeddedFiles].join('\0') + '\0');
+        for (const file of decodeGitPaths(ignored.stdout)) {
+            paths.delete(file);
+            childUntracked.delete(file);
+        }
     }
     const focusPaths = focusSpellings.map(spellings => spellings.find(name => paths.has(name)) ?? spellings[0]);
     return { paths, truncated, focusPaths, childUntracked };
@@ -596,12 +611,13 @@ function resolveSafePriorityFile(canonicalRoot, relPath, matchSpelling = false) 
  *   maxEntries: number,
  *   maxMs: number,
  *   priorityPaths?: string[],
+ *   focusPaths?: string[],
  *   gitFiles?: Set<string> | null,
  * }} limits
  * @returns {{ files: { path: string, language: string, mtimeMs: number, symbols: { line: number, kind: string, name: string }[] }[], scanTruncated: boolean }}
  */
 function scanRepository(canonicalRoot, limits) {
-    const { maxFiles, maxEntries, maxMs, priorityPaths = [], gitFiles = null } = limits;
+    const { maxFiles, maxEntries, maxMs, priorityPaths = [], focusPaths = [], gitFiles = null } = limits;
     /** @type {{ path: string, language: string, mtimeMs: number, symbols: { line: number, kind: string, name: string }[] }[]} */
     const results = [];
     /** @type {Set<string>} */
@@ -614,7 +630,12 @@ function scanRepository(canonicalRoot, limits) {
     // repositories hitting walk bounds never drop requested target files, while
     // still charging eligible candidates against maxEntries and maxMs bounds.
     const paths = gitFiles
-        ? new Set([...priorityPaths.filter(rel => gitFiles.has(rel)), ...gitFiles])
+        ? new Set([
+            ...focusPaths.filter(rel => gitFiles.has(rel)),
+            ...[...gitFiles].filter(rel => focusPaths.some(focus => rel.startsWith(`${focus}/`))),
+            ...priorityPaths.filter(rel => gitFiles.has(rel)),
+            ...gitFiles,
+        ])
         : priorityPaths;
     for (const rel of paths) {
         if (Date.now() >= deadline) {
@@ -772,6 +793,7 @@ export function generateRepoMap(options = {}) {
         maxEntries,
         maxMs,
         priorityPaths: [...new Set([...focusPaths, ...diffSet])],
+        focusPaths,
         gitFiles,
     });
     const scanTruncated = walkTruncated || (gitInventory?.truncated ?? false);
@@ -858,6 +880,8 @@ export function generateRepoMap(options = {}) {
     let symbolsIncluded = 0;
     /** @type {{ path: string, language: string, score: number, reasons: string[], symbols: { line: number, kind: string, name: string }[] }[]} */
     const includedEntries = [];
+    /** @type {Set<string>} */
+    const includedPaths = new Set();
 
     const fileHeaders = ranked.flatMap(entry => {
         const displayPath = sanitizeUntrustedText(entry.path, 260);
@@ -907,6 +931,7 @@ export function generateRepoMap(options = {}) {
             symbolsIncluded += 1;
         }
 
+        includedPaths.add(entry.path);
         includedEntries.push({
             path: displayPath,
             language: entry.language,
@@ -920,7 +945,6 @@ export function generateRepoMap(options = {}) {
         truncated = true;
     }
 
-    const includedPaths = new Set(includedEntries.map(entry => entry.path));
     const bodyText = bodyLines.length > 0 ? bodyLines.join('\n') + '\n' : '';
     const text = prefix + bodyText + REPO_MAP_END;
 

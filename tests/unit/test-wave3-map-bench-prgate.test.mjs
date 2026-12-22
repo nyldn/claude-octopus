@@ -387,6 +387,11 @@ test('map.mjs bounds a large Git inventory and reserves focus outside the retain
     const directory = generateRepoMap({root: repo, focus: 'z-nested'});
     assert.equal(directory.entries[0]?.path, 'z-nested/app.mjs');
 
+    // Files that fill the scan must not displace a focused directory.
+    for (let i = 0; i < 5; i++) writeFile(path.join(repo, 'b-fill', `f${i}.mjs`), 'export function fill() {}\n');
+    const filled = generateRepoMap({root: repo, maxFiles: 3, focus: 'z-nested'});
+    assert.equal(filled.entries[0]?.path, 'z-nested/app.mjs');
+
     // An oversized directory must not hide an exact file inside it.
     writeFile(path.join(child, 'z.mjs'), 'export function last() {}\n');
     fixtureGit(child, ['add', '.']);
@@ -414,6 +419,35 @@ test('map.mjs lists nested repository changes only for files in the map', t => {
     assert.ok(map.truncated);
     assert.ok(map.diff_files.includes('a.mjs'));
     assert.ok(map.diff_files.filter(file => file.startsWith('nested/file-')).every(file => included.includes(file)));
+});
+
+test('map.mjs applies parent ignore rules inside untracked nested repositories', t => {
+    const repo = makeTmp(t, 'octo-map-nested-ignore-');
+    fixtureGit(repo, ['init', '-q']);
+    writeFile(path.join(repo, '.gitignore'), '/nested/local-notes.md\n/nested/deep/hidden.mjs\n');
+    for (const directory of ['nested', 'nested/deep']) {
+        fs.mkdirSync(path.join(repo, directory));
+        fixtureGit(path.join(repo, directory), ['init', '-q']);
+    }
+    writeFile(path.join(repo, 'nested', 'local-notes.md'), '# Local only\n');
+    writeFile(path.join(repo, 'nested', 'app.mjs'), 'export function app() {}\n');
+    writeFile(path.join(repo, 'nested', 'deep', 'hidden.mjs'), 'export function hidden() {}\n');
+    writeFile(path.join(repo, 'nested', 'deep', 'shown.mjs'), 'export function shown() {}\n');
+    const map = generateRepoMap({root: repo, diff: true});
+    assert.deepEqual(map.entries.map(entry => entry.path).sort(), ['nested/app.mjs', 'nested/deep/shown.mjs']);
+    assert.ok(!map.diff_files.some(file => /local-notes|hidden/.test(file)));
+});
+
+test('map.mjs matches nested changes by exact name', {skip: process.platform === 'win32'}, t => {
+    const repo = makeTmp(t, 'octo-map-nested-names-');
+    fixtureGit(repo, ['init', '-q']);
+    fs.mkdirSync(path.join(repo, 'nested'));
+    fixtureGit(path.join(repo, 'nested'), ['init', '-q']);
+    writeFile(path.join(repo, 'nested', 'a b.mjs'), 'export function one() {}\n');
+    writeFile(path.join(repo, 'nested', 'a  b.mjs'), 'export function two() {}\n');
+    const map = generateRepoMap({root: repo, diff: true, maxFiles: 1, focus: 'nested/a  b.mjs'});
+    assert.ok(map.diff_files.includes('nested/a  b.mjs'));
+    assert.ok(!map.diff_files.includes('nested/a b.mjs'));
 });
 
 test('map.mjs skips a submodule whose .git pointer is stale', t => {
