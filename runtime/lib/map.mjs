@@ -316,16 +316,17 @@ export function extractSymbols(content, language) {
  * @param {boolean} includeUntracked
  * @param {number} deadline
  * @param {string} [base]
+ * @param {Set<string>} [deleted] receives the paths Git reports as deleted
  * @returns {Set<string>}
  */
-function getGitDiffFiles(root, includeUntracked, deadline, base) {
+function getGitDiffFiles(root, includeUntracked, deadline, base, deleted = new Set()) {
     /** @type {Set<string>} */
     const files = new Set();
     const commands = [
-        ['diff', '--relative', '--name-only', '-z'],
-        ['diff', '--cached', '--relative', '--name-only', '-z'],
+        ['diff', '--relative', '--name-status', '--no-renames', '-z'],
+        ['diff', '--cached', '--relative', '--name-status', '--no-renames', '-z'],
     ];
-    if (base) commands.push(['diff', '--relative', '--name-only', '-z', base]);
+    if (base) commands.push(['diff', '--relative', '--name-status', '--no-renames', '-z', base]);
     if (includeUntracked) commands.push(['ls-files', '--others', '--exclude-standard', '-z']);
     for (const gitArgs of commands) {
         const timeout = deadline - Date.now();
@@ -336,9 +337,19 @@ function getGitDiffFiles(root, includeUntracked, deadline, base) {
             if (base && gitArgs.at(-1) === base) throw new Error(`Unable to compare with commit ${base}`);
             continue;
         }
-        for (const rawEntry of decodeGitPaths(res.stdout)) {
-            const norm = toPosix(rawEntry);
-            if (norm) files.add(norm);
+        // Each path in a diff follows its one-letter status.
+        let status = '';
+        for (const entry of decodeGitPaths(res.stdout, true)) {
+            if (gitArgs[0] === 'diff' && !status) {
+                status = entry;
+                continue;
+            }
+            const norm = toPosix(entry);
+            if (norm) {
+                files.add(norm);
+                if (status === 'D') deleted.add(norm);
+            }
+            status = '';
         }
     }
     return files;
@@ -384,8 +395,8 @@ function hasFiles(directory) {
     }
 }
 
-/** @param {Buffer} output */
-function* decodeGitPaths(output) {
+/** @param {Buffer} output @param {boolean} [keepInvalid] yield an empty string for each unusable name */
+function* decodeGitPaths(output, keepInvalid = false) {
     let start = 0;
     for (let end = output.indexOf(0); end !== -1; end = output.indexOf(0, start)) {
         const bytes = output.subarray(start, end);
@@ -393,6 +404,7 @@ function* decodeGitPaths(output) {
         const name = bytes.toString('utf8');
         // A lossy decoding can name a different file from the Git entry.
         if (name && Buffer.from(name, 'utf8').equals(bytes)) yield name;
+        else if (keepInvalid) yield '';
     }
 }
 
@@ -1039,12 +1051,14 @@ export function generateRepoMap(options = {}) {
     const gitDeadline = Date.now() + MAX_SCAN_MS;
     /** @type {Set<string>} */
     let diffSet = new Set();
+    /** @type {Set<string>} */
+    const deletedFiles = new Set();
     let diffTruncated = false;
     let emptyGit = '';
     let gitInventory;
     try {
         gitInventory = getGitFiles(canonicalRoot, options.trackedOnly ?? false, focusList, () => {
-            if (options.diff) diffSet = getGitDiffFiles(canonicalRoot, !options.trackedOnly, gitDeadline, options.diffBase);
+            if (options.diff) diffSet = getGitDiffFiles(canonicalRoot, !options.trackedOnly, gitDeadline, options.diffBase, deletedFiles);
             diffTruncated = options.diff === true && Date.now() >= gitDeadline;
             return diffSet;
         }, gitDeadline, () => {
@@ -1183,14 +1197,15 @@ export function generateRepoMap(options = {}) {
 
     // Name deleted files after the other changed files. They have no source to scan.
     const firstUnchanged = fileHeaders.findIndex(({ entry }) => entry !== null && entry.score < 700);
-    fileHeaders.splice(firstUnchanged < 0 ? fileHeaders.length : firstUnchanged, 0, ...[...diffSet].sort()
-        .filter(file => isMissing(path.join(canonicalRoot, file)))
-        .flatMap(file => {
-            const displayPath = sanitizeUntrustedText(file, 260);
-            if (!displayPath) return [];
-            const fileLine = `${displayPath} [deleted]`;
-            return [{ entry: null, fileLine, fileLineCost: Buffer.byteLength(fileLine) + 1 }];
-        }));
+    const unchangedHeaders = fileHeaders.splice(firstUnchanged < 0 ? fileHeaders.length : firstUnchanged);
+    for (const file of [...deletedFiles].sort()) {
+        if (!diffSet.has(file) || !isMissing(path.join(canonicalRoot, file))) continue;
+        const displayPath = sanitizeUntrustedText(file, 260);
+        if (!displayPath) continue;
+        const fileLine = `${displayPath} [deleted]`;
+        fileHeaders.push({ entry: null, fileLine, fileLineCost: Buffer.byteLength(fileLine) + 1 });
+    }
+    for (const header of unchangedHeaders) fileHeaders.push(header);
 
     // Reserve headers for explicitly focused files. Broad focus hints affect
     // ranking without reserving space for every match.

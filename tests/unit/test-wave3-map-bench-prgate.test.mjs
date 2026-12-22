@@ -683,6 +683,38 @@ test('map.mjs --diff reports staged deletions and changes since a base commit', 
     assert.equal(runMapCli([...args, 'HEAD'], {}, {stderr: () => {}}), 2);
 });
 
+test('map.mjs labels only files that Git reports as deleted', t => {
+    const repo = makeTmp(t, 'octo-map-sparse-diff-');
+    const commit = ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qam', 'fixture'];
+    fixtureGit(repo, ['init', '-q']);
+    for (const name of ['src/app.mjs', 'docs/api.mjs']) writeFile(path.join(repo, name), 'export function v1() {}\n');
+    fixtureGit(repo, ['add', '.']);
+    fixtureGit(repo, commit);
+    const base = fixtureGit(repo, ['rev-parse', 'HEAD']).stdout.trim();
+    writeFile(path.join(repo, 'docs', 'api.mjs'), 'export function v2() {}\n');
+    fixtureGit(repo, commit);
+    fixtureGit(repo, ['sparse-checkout', 'set', 'src']);
+    const map = generateRepoMap({root: repo, diff: true, diffBase: base});
+    assert.ok(!fs.existsSync(path.join(repo, 'docs', 'api.mjs')));
+    assert.deepEqual(map.diff_files, ['docs/api.mjs']);
+    assert.doesNotMatch(map.text, /deleted/);
+});
+
+test('map.mjs keeps the map within budget after a very large deletion', t => {
+    const repo = makeTmp(t, 'octo-map-mass-deletion-');
+    fixtureGit(repo, ['init', '-q']);
+    writeFile(path.join(repo, 'app.mjs'), 'export function app() {}\n');
+    fixtureGit(repo, ['add', '.']);
+    const oid = fixtureGit(repo, ['rev-parse', ':app.mjs']).stdout.trim();
+    fixtureGit(repo, ['update-index', '-z', '--index-info'], Array.from({length: 150000}, (_, i) => `100644 ${oid}\tsrc/f${i}.mjs\0`).join(''));
+    fixtureGit(repo, ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 'fixture']);
+    fixtureGit(repo, ['read-tree', '--empty']);
+    const map = generateRepoMap({root: repo, trackedOnly: true, diff: true, budget: 1200, maxMs: 30000});
+    assert.match(map.text, /src\/f0\.mjs \[deleted\]/);
+    assert.ok(Buffer.byteLength(map.text) <= 1200 * 4);
+    assert.equal(map.truncated, true);
+});
+
 test('map.mjs applies ignore rules to a project without a repository', t => {
     const root = makeTmp(t, 'octo-map-archive-');
     writeFile(path.join(root, '.gitignore'), 'generated.mjs\n');
