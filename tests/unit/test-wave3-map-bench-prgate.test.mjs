@@ -490,6 +490,45 @@ exec '${git}' "$@"
     assert.equal(map.scan_truncated, true);
 });
 
+test('map.mjs lists files before slow change discovery and stops at the deadline', {skip: process.platform === 'win32'}, t => {
+    const repo = makeTmp(t, 'octo-map-slow-diff-');
+    fixtureGit(repo, ['init', '-q']);
+    writeFile(path.join(repo, 'a.mjs'), 'export function a() {}\n');
+    fixtureGit(repo, ['add', '.']);
+    const bin = makeTmp(t, 'octo-map-slow-diff-git-');
+    const previous = process.env.PATH;
+    const git = previous.split(path.delimiter).map(dir => path.join(dir, 'git')).find(file => fs.existsSync(file));
+    fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh
+case " $* " in *" diff "*) exec sleep 20;; esac
+exec '${git}' "$@"
+`, {mode: 0o755});
+    process.env.PATH = `${bin}${path.delimiter}${previous}`;
+    t.after(() => { process.env.PATH = previous; });
+    const started = Date.now();
+    const map = generateRepoMap({root: repo, diff: true, trackedOnly: true});
+    assert.ok(Date.now() - started < 10000);
+    assert.deepEqual(map.entries.map(entry => entry.path), ['a.mjs']);
+});
+
+test('map.mjs does not spend the Git output limit on skipped directories', t => {
+    const repo = makeTmp(t, 'octo-map-large-vendor-');
+    fixtureGit(repo, ['init', '-q']);
+    writeFile(path.join(repo, 'z-app.mjs'), 'export function app() {}\n');
+    writeFile(path.join(repo, 'build'), 'a file, not a directory\n');
+    writeFile(path.join(repo, 'packages', 'keep.txt'), 'fixture\n');
+    fixtureGit(repo, ['add', '.']);
+    const oid = fixtureGit(repo, ['rev-parse', ':z-app.mjs']).stdout.trim();
+    fixtureGit(repo, ['update-index', '-z', '--index-info'], ['vendor', 'packages/a/node_modules'].flatMap(directory =>
+        Array.from({length: 19000}, (_, i) => `100644 ${oid}\t${directory}/${'x'.repeat(220)}-${i}.mjs\0`)).join(''));
+    for (const trackedOnly of [false, true]) {
+        const map = generateRepoMap({root: repo, trackedOnly, diff: true});
+        assert.deepEqual(map.entries.map(entry => entry.path), ['z-app.mjs']);
+        assert.equal(map.scan_truncated, false);
+    }
+    const nested = generateRepoMap({root: path.join(repo, 'packages'), trackedOnly: true});
+    assert.equal(nested.entries.length, 0);
+});
+
 test('map.mjs keeps changed files when a staged diff exceeds the listing cap', t => {
     const repo = makeTmp(t, 'octo-map-large-diff-');
     fixtureGit(repo, ['init', '-q']);

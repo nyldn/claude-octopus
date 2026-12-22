@@ -47,6 +47,8 @@ const SKIP_DIRS = new Set([
     '.idea',
     '.vscode',
 ]);
+// Skip these directories in Git too, so they cannot use up the output limit.
+const GIT_SKIP_PATHSPECS = ['.', ...[...SKIP_DIRS].map(name => `:(exclude,glob)**/${name}/**`)];
 
 const BINARY_EXTENSIONS = new Set([
     '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.bmp', '.tiff',
@@ -323,9 +325,9 @@ function getGitDiffFiles(root, includeUntracked, deadline) {
     for (const gitArgs of commands) {
         const timeout = deadline - Date.now();
         if (timeout <= 0) break;
-        const res = runMapGit(root, gitArgs, timeout, undefined, MAX_GIT_DIFF_BYTES);
+        const res = runMapGit(root, [...gitArgs, '--', ...GIT_SKIP_PATHSPECS], timeout, undefined, MAX_GIT_DIFF_BYTES);
         const error = /** @type {NodeJS.ErrnoException | undefined} */ (res.error);
-        if ((res.status !== 0 && error?.code !== 'ENOBUFS') || !res.stdout) continue;
+        if ((res.status !== 0 && error?.code !== 'ENOBUFS' && error?.code !== 'ETIMEDOUT') || !res.stdout) continue;
         for (const rawEntry of decodeGitPaths(res.stdout)) {
             const norm = toPosix(rawEntry);
             if (norm) files.add(norm);
@@ -358,10 +360,10 @@ function* decodeGitPaths(output) {
     }
 }
 
-/** @param {string} root @param {boolean} trackedOnly @param {string[]} focusList @param {Iterable<string>} changedFiles @param {number} deadline */
-function getGitFiles(root, trackedOnly, focusList, changedFiles, deadline) {
+/** @param {string} root @param {boolean} trackedOnly @param {string[]} focusList @param {() => Iterable<string>} findChangedFiles @param {number} deadline */
+function getGitFiles(root, trackedOnly, focusList, findChangedFiles, deadline) {
     if (trackedOnly) {
-        const worktree = runMapGit(root, ['rev-parse', '--is-inside-work-tree']);
+        const worktree = runMapGit(root, ['rev-parse', '--is-inside-work-tree'], deadline - Date.now());
         if (worktree.status !== 0 || worktree.stdout.toString('utf8').trim() !== 'true') {
             throw new Error('A Git worktree is required for --tracked-only');
         }
@@ -404,6 +406,8 @@ function getGitFiles(root, trackedOnly, focusList, changedFiles, deadline) {
                 }
                 args.unshift('--literal-pathspecs');
                 args.push('--', ...pathspecs);
+            } else {
+                args.push('--', ...GIT_SKIP_PATHSPECS);
             }
             const res = runMapGit(directory, args, timeout);
             const error = /** @type {NodeJS.ErrnoException | undefined} */ (res.error);
@@ -416,8 +420,8 @@ function getGitFiles(root, trackedOnly, focusList, changedFiles, deadline) {
                 truncated = true;
                 continue;
             }
-            const outputTruncated = error?.code === 'ENOBUFS' && res.stdout.length >= MAX_GIT_OUTPUT_BYTES;
-            if (error?.code === 'ETIMEDOUT' && (prefix || focus.length)) return true;
+            const outputTruncated = error?.code === 'ETIMEDOUT' ||
+                (error?.code === 'ENOBUFS' && res.stdout.length >= MAX_GIT_OUTPUT_BYTES);
             if (res.status !== 0 && !outputTruncated) {
                 const reason = error?.code ?? res.signal ?? res.status;
                 throw new Error('Unable to enumerate repository files with Git (ls-files: ' + reason + ')');
@@ -496,6 +500,8 @@ function getGitFiles(root, trackedOnly, focusList, changedFiles, deadline) {
     for (const missing of [missingFiles, missingDirectories]) {
         if (missing.size) listFiles([...missing]);
     }
+    // List files first, so slow change discovery cannot use up their time.
+    const changedFiles = findChangedFiles();
     if (truncated) {
         // Changed files may also lie beyond the retained prefix. Query them in
         // batches that fit the Windows command-line limit.
@@ -503,6 +509,7 @@ function getGitFiles(root, trackedOnly, focusList, changedFiles, deadline) {
         let batch = [];
         let batchBytes = 0;
         for (const changed of changedFiles) {
+            if (Date.now() >= deadline) break;
             if (paths.has(changed) || !fs.existsSync(path.join(root, changed))) continue;
             const size = Buffer.byteLength(changed) + 1;
             if (batch.length && batchBytes + size > 16000) {
@@ -822,8 +829,12 @@ export function generateRepoMap(options = {}) {
         : MAX_SCAN_MS;
     const focusList = normalizeFocusList(options.focus);
     const gitDeadline = Date.now() + MAX_SCAN_MS;
-    const diffSet = options.diff ? getGitDiffFiles(canonicalRoot, !options.trackedOnly, gitDeadline) : new Set();
-    const gitInventory = getGitFiles(canonicalRoot, options.trackedOnly ?? false, focusList, diffSet, gitDeadline);
+    /** @type {Set<string>} */
+    let diffSet = new Set();
+    const gitInventory = getGitFiles(canonicalRoot, options.trackedOnly ?? false, focusList, () => {
+        if (options.diff) diffSet = getGitDiffFiles(canonicalRoot, !options.trackedOnly, gitDeadline);
+        return diffSet;
+    }, gitDeadline);
     const gitFiles = gitInventory?.paths ?? null;
     const focusPaths = gitInventory?.focusPaths ?? focusList;
     if (options.diff && gitInventory) {
