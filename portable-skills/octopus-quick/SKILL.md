@@ -185,8 +185,8 @@ using the same commit SHA. If the decision was saved, resume with the metric.
 
 Use the SHA recorded in Step 3 and set the task description to the user's
 request. Pass the description as a safely quoted shell string. The summary
-filename includes the commit so tasks completed in the same second keep
-separate records.
+filename identifies the commit and the individual save so tasks and retries
+completed in the same second keep separate records.
 
 ```bash
 QUICK_COMMIT="<quick-commit-sha>"
@@ -202,10 +202,10 @@ quick_files="$(git show --no-show-signature --format= --name-only "$QUICK_COMMIT
 summary_dir=.claude-octopus/quick
 summary_time=$(date +%Y%m%d-%H%M%S) || exit 1
 summary_created_at=$(date -u +%Y-%m-%dT%H:%M:%SZ) || exit 1
-summary_name="$summary_time-$QUICK_COMMIT-summary.md"
 mkdir -p "$summary_dir" || exit 1
 (
     summary_stage=''
+    summary_name=''
     trap 'if [[ -n "$summary_stage" ]]; then
         rm -f -- "$summary_stage/$summary_name"
         rmdir -- "$summary_stage"
@@ -214,6 +214,7 @@ mkdir -p "$summary_dir" || exit 1
     trap 'exit 130' INT
     trap 'exit 143' TERM
     summary_stage=$(mktemp -d "$summary_dir/.summary.XXXXXX") || exit 1
+    summary_name="$summary_time-$QUICK_COMMIT-${summary_stage##*.}-summary.md"
     cat > "$summary_stage/$summary_name" <<EOF || exit 1
 # Quick Task: $quick_subject
 
@@ -234,10 +235,13 @@ $summary_created_at
 
 *Executed in Quick Mode - minimal overhead execution*
 EOF
-    mv -f -- "$summary_stage/$summary_name" "$summary_dir/"
+    mv -n -- "$summary_stage/$summary_name" "$summary_dir/" || exit 1
+    if [[ -e "$summary_stage/$summary_name" ]]; then
+        printf '%s\n' 'A Quick Mode summary with this name already exists. Retry the save.' >&2
+        exit 1
+    fi
+    echo "📝 Summary saved to: $summary_dir/$summary_name"
 ) || exit 1
-
-echo "📝 Summary saved to: $summary_dir/$summary_name"
 ```
 
 
@@ -276,7 +280,7 @@ octopus-quick "fix typo in README - change 'recieve' to 'receive'"
 5. **Generate summary**
 
    ```text
-   Created: .claude-octopus/quick/20260129-143045-<task-commit-sha>-summary.md
+   Created: .claude-octopus/quick/20260129-143045-<task-commit-sha>-<save-id>-summary.md
    ```
 
 6. **Report to user**
@@ -284,7 +288,7 @@ octopus-quick "fix typo in README - change 'recieve' to 'receive'"
    ```
    ✅ Fixed typo in README.md
    📝 Commit: abc123f
-   📋 Summary: .claude-octopus/quick/20260129-143045-<task-commit-sha>-summary.md
+   📋 Summary: .claude-octopus/quick/20260129-143045-<task-commit-sha>-<save-id>-summary.md
    ```
 
 

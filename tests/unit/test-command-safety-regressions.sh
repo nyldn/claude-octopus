@@ -352,6 +352,7 @@ class QuickCommit(unittest.TestCase):
             recipe = re.search(r'```bash\n(.*?)\n```', summary, re.S)[1]
             state_recipe = re.search(r'```bash\n(.*?)\n```', state, re.S)[1]
             for scenario in ('root commit', 'head advanced', 'same-second summaries',
+                             'same-second summary retry',
                              'failed summary write', 'legacy Git', 'missing commit',
                              'option-like commit',
                              'failed decision write', 'failed metric write'):
@@ -422,11 +423,23 @@ class QuickCommit(unittest.TestCase):
                 commit = '--help'
             recipe = recipe.replace('"<quick-commit-sha>"', shlex.quote(commit))
             recipe = recipe.replace('"user task description"', shlex.quote(request))
-            if scenario == 'same-second summaries':
+            if scenario in ('same-second summaries', 'same-second summary retry'):
                 fixed_clock = "date() { printf '%s\\n' 20261222-101700; }\n"
                 first = subprocess.run(['bash', '-c', fixed_clock + recipe], cwd=repo, env=env,
                                        capture_output=True, text=True, timeout=10)
                 self.assertEqual(first.returncode, 0, first.stderr)
+                if scenario == 'same-second summary retry':
+                    retry_description = 'Retry the same commit with a corrected summary'
+                    retry_recipe = recipe.replace(shlex.quote(request), shlex.quote(retry_description))
+                    result = subprocess.run(['bash', '-c', fixed_clock + retry_recipe], cwd=repo, env=env,
+                                            capture_output=True, text=True, timeout=10)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    summaries = list(repo.glob('.claude-octopus/quick/*-summary.md'))
+                    self.assertEqual(len(summaries), 2)
+                    descriptions = (path.read_text().split('## Task Description\n', 1)[1].splitlines()[0]
+                                    for path in summaries)
+                    self.assertCountEqual(descriptions, (request, retry_description))
+                    return
                 git('commit', '-qm', 'quick: second task', '--allow-empty')
                 other_commit = git('rev-parse', 'HEAD')
                 result = subprocess.run(['bash', '-c', fixed_clock + recipe.replace(commit, other_commit)],
