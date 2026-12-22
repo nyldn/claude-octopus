@@ -736,10 +736,25 @@ detect_claude_code_version() {
         /etc/claude-code/managed-settings.json /etc/claude-code/managed-settings.d/*.json
         "/Library/Application Support/ClaudeCode/managed-settings.json"
         "/Library/Application Support/ClaudeCode/managed-settings.d"/*.json)
-    if [[ "$SUPPORTS_CLAUDE_5_6" != true || " ${CLAUDE_CODE_USE_BEDROCK:-} ${CLAUDE_CODE_USE_MANTLE:-} " =~ \ (1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn])\  ]] ||
+    # The worker command can carry the switch too: env CLAUDE_CODE_USE_BEDROCK=1 claude, or --settings.
+    local _claude_arg _claude_previous_arg="" _claude_switches="${CLAUDE_CODE_USE_BEDROCK:-} ${CLAUDE_CODE_USE_MANTLE:-}"
+    while IFS= read -r _claude_arg; do
+        case "$_claude_arg" in
+            CLAUDE_CODE_USE_BEDROCK=*|CLAUDE_CODE_USE_MANTLE=*) _claude_switches+=" ${_claude_arg#*=}" ;;
+            --settings=*) _claude_settings+=("${_claude_arg#*=}") ;;
+            *) [[ "$_claude_previous_arg" != --settings ]] || _claude_settings+=("$_claude_arg") ;;
+        esac
+        _claude_previous_arg="$_claude_arg"
+    done < <(source "${BASH_SOURCE[0]%/*}/command-argv.sh" &&
+        octo_dispatch_command_to_argv "${OCTOPUS_CLAUDE_BIN:-claude}" && printf '%s\n' "${OCTO_COMMAND_ARGV[@]}")
+    if [[ "$SUPPORTS_CLAUDE_5_6" != true || " $_claude_switches " =~ \ (1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn])\  ]] ||
        grep -ciE '"CLAUDE_CODE_USE_(BEDROCK|MANTLE)":"?(1|true|yes|on)[",}]' >/dev/null \
            <<< "$(for _claude_settings_file in "${_claude_settings[@]}"; do
-               [[ ! -f "$_claude_settings_file" ]] || head -c 1000000 "$_claude_settings_file" 2>/dev/null
+               if [[ -f "$_claude_settings_file" ]]; then
+                   head -c 1000000 "$_claude_settings_file" 2>/dev/null
+               elif [[ "$_claude_settings_file" == *"{"* ]]; then
+                   printf '%s\n' "$_claude_settings_file" # --settings also takes JSON.
+               fi
            done | tr -d '[:space:]')"; then
         SUPPORTS_CLAUDE_5_6=false
     fi
