@@ -179,12 +179,28 @@ octo_provider_model_allowlist_var() {
     esac
 }
 
+# The Claude CLI spells versions with a dash: claude-opus-4.8 is claude-opus-4-8.
+# Any other dot belongs to a custom ID and stays.
+octo_claude_cli_id() {
+    local model="${1:-}"
+    if [[ "$model" =~ ^(claude-((opus|sonnet|haiku|fable|mythos)(-[0-9]+)?|[0-9]+))\.([0-9].*)$ ]]; then
+        model="${BASH_REMATCH[1]}-${BASH_REMATCH[5]}"
+    fi
+    printf '%s\n' "$model"
+}
+
 octo_model_in_allowlist() {
-    local model="$1" allowlist="$2"
+    local model="$1" allowlist="$2" allowed
     [[ -n "$model" ]] || return 1
     [[ ",$allowlist," != *",$model,"* ]] || return 0
-    # claude-opus-4-8 and claude-opus-4.8 are the same model.
-    [[ "$model" == claude-* && ",${allowlist//./-}," == *",${model//./-},"* ]]
+    [[ "$model" == claude-* ]] || return 1
+    model="$(octo_claude_cli_id "$model")"
+    local -a entries=()
+    IFS=, read -r -a entries <<< "$allowlist"
+    for allowed in ${entries[@]+"${entries[@]}"}; do
+        [[ "$(octo_claude_cli_id "$allowed")" != "$model" ]] || return 0
+    done
+    return 1
 }
 
 octo_agent_spec_exact_model_allowed() {

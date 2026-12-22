@@ -436,7 +436,7 @@ _validate_claude_agent_command() {
                 ;;
             --model)
                 [[ "$saw_model" == false && $((i + 1)) -lt ${#parts[@]} ]] || return 1
-                [[ "${parts[$((i + 1))]}" =~ ^[A-Za-z0-9][A-Za-z0-9._:/-]*$ ]] || return 1
+                [[ "${parts[$((i + 1))]}" =~ ^[A-Za-z0-9][A-Za-z0-9._:/@-]*$ ]] || return 1
                 saw_model=true
                 i=$((i + 2))
                 ;;

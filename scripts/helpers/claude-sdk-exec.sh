@@ -81,11 +81,12 @@ if _is_fable "$fallback_model"; then
     ! _is_fable "$model" || echo "claude-sdk-exec: rejecting a Fable model as its own fallback; using claude-opus-5" >&2
     fallback_model="claude-opus-5"
 fi
-# A retry must stay inside the seat's allowlist. claude-opus-4.8 is claude-opus-4-8.
+# A retry must stay inside the seat's allowlist.
 sdk_allowlist="${OCTOPUS_CLAUDE_SDK_ALLOWED_MODELS:-}"
-if _is_fable "$model" && [[ "${OCTOPUS_FABLE5_NO_RETRY:-}" != "1" \
-      && ( -z "$sdk_allowlist" || ",${sdk_allowlist//./-}," == *",${fallback_model//./-},"* ) \
-      && "${OCTOPUS_FABLE5_MODE:-auto}" != "off" ]]; then
+if _is_fable "$model" && [[ "${OCTOPUS_FABLE5_NO_RETRY:-}" != "1" && "${OCTOPUS_FABLE5_MODE:-auto}" != "off" ]] &&
+   { [[ -z "$sdk_allowlist" ]] ||
+       { source "$(dirname "${BASH_SOURCE[0]}")/../lib/agent-spec.sh" &&
+           octo_model_in_allowlist "$fallback_model" "$sdk_allowlist"; }; }; then
     set +e
     output="$(_sdk_run "$model")"
     rc=$?

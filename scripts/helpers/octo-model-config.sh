@@ -697,6 +697,12 @@ cmd_verify() {
     fi
 }
 
+save_failed() {
+    rm -f "${CONFIG_FILE}.tmp.$$"
+    log_error "Could not save $CONFIG_FILE; nothing was changed"
+    exit 1
+}
+
 cmd_set() {
     local provider_arg="$1"
     local model="$2"
@@ -758,13 +764,13 @@ cmd_set() {
             'if "\($p).\($c)" == "claude.opus"
              then del(.providers.claude.opus) |
                   .providers.claude[if $m == "claude-opus-5" then "opus_model" else "opus" end] = $m
-             else .providers[$p][$c] = $m end' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp.$$" && mv "${CONFIG_FILE}.tmp.$$" "$CONFIG_FILE"
+             else .providers[$p][$c] = $m end' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp.$$" && mv "${CONFIG_FILE}.tmp.$$" "$CONFIG_FILE" || save_failed
         log_info "Set capability model: ${provider}.${capability} → $model"
     elif [[ "$session" == "true" ]]; then
-        jq --arg p "$provider" --arg m "$model" '.overrides[$p] = $m' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp.$$" && mv "${CONFIG_FILE}.tmp.$$" "$CONFIG_FILE"
+        jq --arg p "$provider" --arg m "$model" '.overrides[$p] = $m' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp.$$" && mv "${CONFIG_FILE}.tmp.$$" "$CONFIG_FILE" || save_failed
         log_info "Set session override: $provider → $model"
     else
-        jq --arg p "$provider" --arg m "$model" '.providers[$p].default = $m' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp.$$" && mv "${CONFIG_FILE}.tmp.$$" "$CONFIG_FILE"
+        jq --arg p "$provider" --arg m "$model" '.providers[$p].default = $m' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp.$$" && mv "${CONFIG_FILE}.tmp.$$" "$CONFIG_FILE" || save_failed
         log_info "Set default model: $provider → $model"
     fi
     clear_cache
@@ -794,7 +800,7 @@ cmd_route() {
 
     ensure_config
     # v8.49.0: Use jq --arg for injection safety
-    jq --arg p "$phase" --arg t "$target" '.routing.phases[$p] = $t' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp.$$" && mv "${CONFIG_FILE}.tmp.$$" "$CONFIG_FILE"
+    jq --arg p "$phase" --arg t "$target" '.routing.phases[$p] = $t' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp.$$" && mv "${CONFIG_FILE}.tmp.$$" "$CONFIG_FILE" || save_failed
     log_info "Routed phase '$phase' → '$target'"
     clear_cache
 }
@@ -822,7 +828,7 @@ cmd_route_role() {
     fi
 
     ensure_config
-    jq --arg r "$role" --arg t "$target" '.routing.roles[$r] = $t' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp.$$" && mv "${CONFIG_FILE}.tmp.$$" "$CONFIG_FILE"
+    jq --arg r "$role" --arg t "$target" '.routing.roles[$r] = $t' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp.$$" && mv "${CONFIG_FILE}.tmp.$$" "$CONFIG_FILE" || save_failed
     log_info "Routed role '$role' → '$target'"
     clear_cache
 }
@@ -839,7 +845,7 @@ cmd_unroute_role() {
     fi
 
     ensure_config
-    jq --arg r "$role" 'del(.routing.roles[$r])' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp.$$" && mv "${CONFIG_FILE}.tmp.$$" "$CONFIG_FILE"
+    jq --arg r "$role" 'del(.routing.roles[$r])' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp.$$" && mv "${CONFIG_FILE}.tmp.$$" "$CONFIG_FILE" || save_failed
     log_info "Removed role route override: $role"
     clear_cache
 }

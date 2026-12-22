@@ -125,6 +125,8 @@ test_case "a review seat matches its allowlist entry in either Claude spelling"
 if OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-fable-5.1 octo_agent_spec_exact_model_allowed claude:claude-fable-5-1 &&
    OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-opus-4-8 octo_agent_spec_exact_model_allowed claude:claude-opus-4.8 &&
    ! OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-opus-4-8 octo_agent_spec_exact_model_allowed claude:claude-opus-4.7 &&
+   ! OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-opus.production octo_agent_spec_exact_model_allowed claude:claude-opus-production &&
+   [[ "$(octo_claude_cli_id claude-3.5-haiku) $(octo_claude_cli_id claude-opus.production)" == "claude-3-5-haiku claude-opus.production" ]] &&
    ! OCTOPUS_CODEX_ALLOWED_MODELS=gpt-6-1 octo_agent_spec_exact_model_allowed codex:gpt-6.1; then
   test_pass
 else

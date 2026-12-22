@@ -38,6 +38,9 @@ _fable5_lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if ! declare -f octo_frontier_claim >/dev/null 2>&1; then
     source "${_fable5_lib_dir}/frontier-escalation.sh" 2>/dev/null || true
 fi
+if ! declare -f octo_model_in_allowlist >/dev/null 2>&1; then
+    source "${_fable5_lib_dir}/agent-spec.sh" 2>/dev/null || true
+fi
 
 # Pins may use the Claude alias, a dotted version (dispatch rewrites dots later) or a
 # Bedrock ID such as us.anthropic.claude-fable-5-2. A vendor/ID belongs to another provider.
@@ -275,8 +278,8 @@ fable5_escalation_candidate() {
        -z "${CLAUDE_MODEL:-}" ]] || return 1
     ! declare -f opus_saved_model >/dev/null 2>&1 || [[ -z "$(opus_saved_model)" ]] || return 1
     # The allowlist would replace Fable at dispatch and waste the run's one claim.
-    [[ -z "${OCTOPUS_CLAUDE_ALLOWED_MODELS:-}" ||
-       ",${OCTOPUS_CLAUDE_ALLOWED_MODELS//./-}," == *",$FABLE5_MODEL_ID,"* ]] || return 1
+    [[ -z "${OCTOPUS_CLAUDE_ALLOWED_MODELS:-}" ]] ||
+        octo_model_in_allowlist "$FABLE5_MODEL_ID" "$OCTOPUS_CLAUDE_ALLOWED_MODELS" || return 1
     if declare -f octo_frontier_policy_enabled >/dev/null 2>&1 &&
        octo_frontier_policy_enabled claude "$FABLE5_MODEL_ID"; then
         premium_frontier=true

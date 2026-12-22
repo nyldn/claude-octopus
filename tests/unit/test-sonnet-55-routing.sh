@@ -152,7 +152,13 @@ EOF
          export OCTOPUS_FABLE5_MAX_INPUT_BYTES=10 &&
          [[ "$(OCTOPUS_COST_MODE=premium OCTOPUS_OPUS_MODEL=claude-fable-5-1 OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-fable-5-1,claude-opus-4.8-fast,claude-sonnet-5-5 get_agent_command claude "" "" 11 2>/dev/null)" == *"--model claude-sonnet-5-5 "* ]] &&
          [[ "$(OCTOPUS_CLAUDE_SDK_MODEL=claude-fable-5-1 OCTOPUS_CLAUDE_SDK_ALLOWED_MODELS=claude-fable-5-1,claude-opus-5 OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-sonnet-5-5 get_agent_command claude-sdk "" "" 11 2>/dev/null)" == *"OCTOPUS_CLAUDE_SDK_MODEL=claude-opus-5 "* ]] &&
-         [[ "$(OCTOPUS_CLAUDE_SDK_MODEL=claude-fable-5-1 OCTOPUS_CLAUDE_SDK_ALLOWED_MODELS=claude-fable-5-1,default,sonnet get_agent_command claude-sdk "" "" 11 2>/dev/null)" == *"OCTOPUS_CLAUDE_SDK_MODEL=claude-opus-5 "* ]] &&
+         [[ "$(OCTOPUS_CLAUDE_SDK_MODEL=claude-fable-5-1 OCTOPUS_CLAUDE_SDK_ALLOWED_MODELS=claude-fable-5-1,default,sonnet get_agent_command claude-sdk "" "" 11 2>/dev/null)" == *"OCTOPUS_CLAUDE_SDK_MODEL=default "* ]] &&
+         vertex="$(SUPPORTS_CLAUDE_5_6=true OCTOPUS_COST_MODE=standard OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-haiku-4-5@20251001 get_agent_command claude-sonnet review code-reviewer 2>/dev/null)" &&
+         [[ "$vertex" == *"--model claude-haiku-4-5@20251001 "* ]] && validate_agent_command "$vertex" >/dev/null 2>&1 &&
+         [[ "$(OCTOPUS_OPUS_MODEL=claude-opus-5.6 OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-sonnet-5-5,claude-opus-5-5 get_agent_command claude-opus 2>/dev/null)" == *"--model claude-opus-5-5 "* ]] &&
+         [[ "$(OCTOPUS_COST_MODE=premium OCTOPUS_OPUS_MODEL=claude-opus-5-5 get_agent_model claude) $(OCTOPUS_COST_MODE=premium OCTOPUS_OPUS_MODEL=claude_opus_5_5 get_agent_model claude)" == "claude-opus-5-5 claude_opus_5_5" ]] &&
+         validate_agent_command "$(OCTOPUS_CLAUDE_SDK_MODEL=default get_agent_command claude-sdk:default 2>/dev/null)" >/dev/null 2>&1 &&
+         [[ "$(OCTOPUS_CLAUDE_SDK_MODEL=default get_agent_command claude-sdk:default 2>/dev/null)" == *"OCTOPUS_CLAUDE_SDK_MODEL=default "* ]] &&
          ! OCTOPUS_COST_MODE=premium OCTOPUS_OPUS_MODEL=claude-fable-5-1 OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-fable-5-1 get_agent_command claude "" "" 11 >/dev/null 2>&1 &&
          [[ "$(OCTOPUS_OPUS_MODEL=claude-fable-5-1 OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-fable-5-1,claude-sonnet-5-5 get_agent_command claude-opus "" "" 11 2>/dev/null)" == *"--model claude-sonnet-5-5 "* ]] &&
          ! OCTOPUS_OPUS_MODEL=claude-fable-5-1 OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-fable-5-1 get_agent_command claude-opus "" "" 11 >/dev/null 2>&1 &&
@@ -167,6 +173,27 @@ EOF
         test_pass
     else
         test_fail "fresh or saved Claude settings did not reach dispatch: $(tr '\n' ' ' < "$OCTOPUS_TEST_CAPTURE")"
+    fi
+
+    test_case "a model that could not be saved is not reported as saved"
+    mkdir -p "$TEST_TMP_DIR/save-home/bin"
+    printf '#!/usr/bin/env bash\nexit 1\n' > "$TEST_TMP_DIR/save-home/bin/mv"
+    chmod +x "$TEST_TMP_DIR/save-home/bin/mv"
+    save_ok=true
+    for args in "set claude.opus claude-opus-5" "set claude claude-sonnet-5-5" "set claude claude-sonnet-5-5 --session"; do
+        # shellcheck disable=SC2086 # Each entry is a list of plain words.
+        if output="$(unset OCTOPUS_PROVIDERS_CONFIG
+            export HOME="$TEST_TMP_DIR/save-home"
+            bash "$PROJECT_ROOT/scripts/helpers/octo-model-config.sh" list >/dev/null 2>&1
+            PATH="$HOME/bin:$PATH" bash "$PROJECT_ROOT/scripts/helpers/octo-model-config.sh" $args 2>&1)" ||
+           [[ "$output" != *"Could not save"* || "$output" == *"Set "* ]]; then
+            save_ok=false
+        fi
+    done
+    if [[ "$save_ok" == true ]]; then
+        test_pass
+    else
+        test_fail "a failed save was reported as a success: $output"
     fi
 
     test_case "Claude 5.6 follows the configured worker and stays off on Bedrock"

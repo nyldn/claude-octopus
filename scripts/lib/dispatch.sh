@@ -466,7 +466,7 @@ get_agent_command() {
             fi
             reasoning_policy="$(octopus_resolve_reasoning_policy claude "$phase" "$role")" || return 1
             reasoning_fragment="$(_octopus_claude_reasoning_fragment "$reasoning_level" "$reasoning_policy")" || return 1
-            [[ "$agent_type" == *:* || "$model" != claude-* ]] || model="${model//./-}"
+            [[ "$agent_type" == *:* ]] || model="$(octo_claude_cli_id "$model")"
             echo "${_claude_bin}${_BARE_OPT} --print --model ${model} ${reasoning_fragment} ${claude_perm}" ;;
         claude-sonnet)
             local reasoning_level reasoning_policy reasoning_fragment
@@ -481,7 +481,7 @@ get_agent_command() {
             fi
             reasoning_policy="$(octopus_resolve_reasoning_policy claude "$phase" "$role")" || return 1
             reasoning_fragment="$(_octopus_claude_reasoning_fragment "$reasoning_level" "$reasoning_policy")" || return 1
-            [[ "$agent_type" == *:* || "$model" != claude-* ]] || model="${model//./-}"
+            [[ "$agent_type" == *:* ]] || model="$(octo_claude_cli_id "$model")"
             echo "${_claude_bin}${_BARE_OPT} --print --model ${model} ${reasoning_fragment} ${claude_perm}" ;;
         claude-opus|claude-opus-fast)
             # Resolve a concrete model so current-host detection and user pins
@@ -566,7 +566,7 @@ get_agent_command() {
                     return 1
                     ;;
             esac
-            [[ "$agent_type" == *:* || "$opus_model_flag" != claude-* ]] || opus_model_flag="${opus_model_flag//./-}"
+            [[ "$agent_type" == *:* ]] || opus_model_flag="$(octo_claude_cli_id "$opus_model_flag")"
             local opus_reasoning_fragment=""
             opus_reasoning_fragment="$(_octopus_claude_reasoning_fragment "$opus_effort" best_effort)" || return 1
             echo "${_claude_bin}${_BARE_OPT} --print --model ${opus_model_flag}${opus_reasoning_fragment:+ ${opus_reasoning_fragment}} ${claude_perm}"
@@ -894,9 +894,8 @@ get_agent_command() {
             if ! model=$(get_agent_model "$agent_type" "$phase" "$role"); then return 1; fi
             _octopus_validate_exact_claude_dispatch_model "$model" "$role" "$agent_type" "$phase" "$prompt_bytes" || return 1
             model="$(_octopus_apply_nonexact_fable_input_gate "$model" "$agent_type" "$prompt_bytes")" || return 1
-            # The helper would read a blocked model from the environment again, so name its default.
-            [[ -n "$model" && "$model" != default ]] || model="${OCTOPUS_CLAUDE_SDK_MODEL:+claude-opus-5}"
-            if [[ -n "$model" ]]; then
+            # Name "default" when the environment sets a model, or the helper would use that one.
+            if [[ -n "$model" && ( "$model" != default || -n "${OCTOPUS_CLAUDE_SDK_MODEL:-}" ) ]]; then
                 if [[ "$agent_type" == *:* ]] && declare -f fable5_is_model >/dev/null 2>&1 && fable5_is_model "$model"; then
                     echo "env OCTOPUS_CLAUDE_SDK_MODEL=${model} OCTOPUS_FABLE5_NO_RETRY=1 ${PLUGIN_DIR}/scripts/helpers/claude-sdk-exec.sh"
                 else
@@ -1795,8 +1794,10 @@ validate_model_allowed() {
     # v8.49.0: Use capability-aware fallback instead of naive first-in-list
     local fallback=""
     # An allowlist written for 5.5 keeps the same family when the default is 5.6.
-    if [[ "$provider" == claude && "$model" == claude-*-5-6 && ",${allowlist//./-}," == *",${model%-6}-5,"* ]]; then
-        fallback="${model%-6}-5"
+    local same_family=""
+    [[ "$provider" != claude ]] || same_family="$(octo_claude_cli_id "$model")"
+    if [[ "$same_family" == claude-*-5-6 ]] && octo_model_in_allowlist "${same_family%-6}-5" "$allowlist"; then
+        fallback="${same_family%-6}-5"
     elif command -v find_capable_fallback &>/dev/null 2>&1; then
         # Try to find a model with matching capabilities that IS in the allowlist
         local capable

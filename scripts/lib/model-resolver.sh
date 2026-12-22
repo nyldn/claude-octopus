@@ -518,10 +518,8 @@ resolve_octopus_model() {
     [[ "$canonical_provider" == codex ]] && cache_revision=MC_V4
     # Claude defaults follow the installed CLI, which can change during a session.
     if [[ "$canonical_provider" == claude ]]; then
-        cache_revision="${OCTOPUS_OPUS_MODEL:-}/${OCTOPUS_FABLE5_MODE:-auto}/${OCTOPUS_FABLE5_FALLBACK_MODEL:-}"
-        cache_revision="${cache_revision//./_D}"
-        cache_revision="${cache_revision//\//_S}"
-        cache_revision="${cache_revision//:/_C}"
+        # A checksum, because different model IDs can look the same once cleaned for a key.
+        cache_revision="$(cksum <<< "${OCTOPUS_OPUS_MODEL:-}|${OCTOPUS_FABLE5_MODE:-auto}|${OCTOPUS_FABLE5_FALLBACK_MODEL:-}")"
         cache_revision="MC_V5_${SUPPORTS_CLAUDE_5_6:-}_${SUPPORTS_OPUS_5_5:-}_${SUPPORTS_OPUS_5:-}_${SUPPORTS_OPUS_4_8:-}_${SUPPORTS_OPUS_4_7:-}_${SUPPORTS_SONNET_5_5:-}_${SUPPORTS_SONNET_5:-}_${cache_revision}"
         cache_revision="${cache_revision//[^a-zA-Z0-9]/_}"
     fi
