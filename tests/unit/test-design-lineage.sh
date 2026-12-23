@@ -490,6 +490,64 @@ for tree in skills .claude/skills codex-skills; do
         test_fail "expected $current, got ${chosen:-<none>}"
     fi
 
+    test_case "$tree keeps the current branch revision when its predecessor is touched later"
+    if (
+        export HOME="$fixture/$tree-touched-revision-home"
+        scoped_dir=$(design_store "$fixture/project" "$HOME") || exit 1
+        mkdir -p "$scoped_dir" || exit 1
+        cp -p "$designs_dir/$older" "$designs_dir/$current" "$designs_dir/$other" "$scoped_dir/" || exit 1
+        touch -t 202605020101 "$scoped_dir/$older" || exit 1
+        cd "$fixture/project" || exit 1
+        discovered=$(bash -c "$lookup"$'\n'"$discovery"$'\nprintf "Chosen: %s\\n%s" "$SUPERSEDES" "$DESIGN_CONTEXT"') || exit 1
+        [[ "$discovered" == *"$current"*"$older"*"Chosen: $current"*'Latest matching design'* &&
+           "$discovered" != *"$other"* ]]
+    ); then
+        test_pass
+    else
+        test_fail "the touched historical design replaced its current revision"
+    fi
+
+    test_case "$tree stops branch lookup when the newest revision has unreadable metadata"
+    if (
+        export HOME="$fixture/$tree-unreadable-revision-home"
+        scoped_dir=$(design_store "$fixture/project" "$HOME") || exit 1
+        mkdir -p "$scoped_dir" || exit 1
+        cp -p "$designs_dir/$older" "$designs_dir/$current" "$scoped_dir/" || exit 1
+        printf '%s\n' '---' 'branch: feature/auth' 'branch: feature/auth' '---' > "$scoped_dir/$current" || exit 1
+        cd "$fixture/project" || exit 1
+        if chosen=$(bash -c "$lookup"$'\nprintf "%s" "$SUPERSEDES"' 2>"$HOME/lookup-error"); then
+            exit 1
+        fi
+        [[ -z "$chosen" ]] &&
+            grep -Fq "cannot read design metadata for '$current'" "$HOME/lookup-error" &&
+            grep -Fq 'Revision chain selection incomplete' "$HOME/lookup-error"
+    ); then
+        test_pass
+    else
+        test_fail "incomplete metadata must prevent selecting an older design"
+    fi
+
+    test_case "$tree rejects a cyclic branch head before selecting an older design"
+    if (
+        export HOME="$fixture/$tree-cyclic-revision-home"
+        scoped_dir=$(design_store "$fixture/project" "$HOME") || exit 1
+        mkdir -p "$scoped_dir" || exit 1
+        cp -p "$designs_dir/$older" "$scoped_dir/" || exit 1
+        legacy=reviewer-legacy-design-20260104-010101.md
+        printf '%s\n' '---' "supersedes: $current" '---' > "$scoped_dir/$legacy" || exit 1
+        printf '%s\n' '---' 'branch: feature/auth' "supersedes: $legacy" '---' > "$scoped_dir/$current" || exit 1
+        cd "$fixture/project" || exit 1
+        if chosen=$(bash -c "$lookup"$'\nprintf "%s" "$SUPERSEDES"' 2>"$HOME/lookup-error"); then
+            exit 1
+        fi
+        [[ -z "$chosen" ]] &&
+            grep -Fq 'Revision chain selection incomplete: cycle' "$HOME/lookup-error"
+    ); then
+        test_pass
+    else
+        test_fail "a cycle must prevent selecting an older design"
+    fi
+
     history_dir="$fixture/$tree-history"
     mkdir -p "$history_dir"
     history_head=reviewer-feature-auth-design-20260103-010101.md

@@ -3,7 +3,7 @@
   "schema_version": "1.0.0",
   "name": "octo",
   "package": "@nyldn/octopus",
-  "version": "12.1.2",
+  "version": "12.2.0",
   "description": "Lean hook-free Claude Octopus starter manifest exposing the 10 core multi-model workflows with zero shell hooks.",
   "author": {
     "name": "nyldn",

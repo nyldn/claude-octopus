@@ -2,6 +2,93 @@
 
 ## [Unreleased]
 
+## [12.2.0] - 2026-12-22
+
+### Changed
+
+- Claude Opus 5.6 and Sonnet 5.6 are the default Claude CLI models on Claude Code v2.1.354 or later.
+  ([#1782](https://github.com/nyldn/claude-octopus/pull/1782))
+  - Octopus checks the Claude CLI that runs the work, including one set in `OCTOPUS_CLAUDE_BIN`.
+  - Older versions use the newest Opus and Sonnet they support.
+  - Standard prices match the 5.5 versions, and existing pins still win.
+  - To stay on 5.5:
+    - Unset `OCTOPUS_OPUS_MODEL`, `OCTOPUS_CLAUDE_MODEL` and `CLAUDE_MODEL`, which override saved models.
+    - Run `/octo:model-config claude.opus claude-opus-5-5`.
+    - Run `/octo:model-config claude claude-sonnet-5-5`.
+    - Check your other saved Claude models, session pins and custom tier, phase or role routes.
+      - If one selects an Opus or Sonnet version other than 5.5, change it to 5.5 in the same family.
+      - Other saved models can be under `opus_model`, `sonnet` or `sonnet_model`.
+    - If you set `OCTOPUS_CLAUDE_ALLOWED_MODELS`, include both 5.5 models.
+    - If you use eval routing, set `OCTOPUS_ROUTING_POLICY=off`, because it can choose Sonnet 5.6.
+  - Enterprise admins must enable both models first.
+  - Check both models first if you use Google Cloud, Microsoft Foundry, Amazon Bedrock or a gateway:
+    - Check access, quota, deployment names, data sharing, data region and fast-mode price.
+    - See the [Claude Code 2.1.354 notes](https://code.claude.com/docs/en/changelog#2-1-354).
+    - For Opus 5.6 on Google Cloud, also read Anthropic's
+      [data-sharing rules](https://platform.claude.com/docs/en/build-with-claude/claude-models-on-google-cloud/google-managed#data-sharing).
+    - If you are not sure, stay on models you already use.
+  - Both models have
+    [wider safety screening](https://www.anthropic.com/claude-opus-5-6-and-sonnet-5-6#safeguards).
+    - Depending on the platform, an earlier model answers a flagged request, or the request is refused.
+  - Effort and auto-compact settings saved in Claude Code for the 5.5 models do not carry over.
+  - Sonnet 5.6 returns an error if `CLAUDE_CODE_EXTRA_BODY` sets thinking to `disabled` or `between_tools`.
+    - Remove that setting, or pin Sonnet 5.5, which accepts `between_tools`.
+  - Opus 5.6 requires 30-day data retention unless your organization is approved to use it without.
+    - An existing zero-data-retention agreement may not cover it.
+- Some setups do not get the 5.6 defaults, and use earlier Claude models unless you pin one.
+  ([#1782](https://github.com/nyldn/claude-octopus/pull/1782))
+  - Amazon Bedrock, when Octopus detects it.
+  - A `claude` that runs through a version manager's shim or a relative path.
+  - Codex hosts, which do not detect the Claude Code version.
+  - The `anthropic-api` seat, which stays on Sonnet 5.5.
+  - Octopus does not detect Bedrock that only a wrapper script, shell alias or device policy turns on.
+    - If Octopus selects 5.6 there, pin Opus and Sonnet models that your Claude CLI and Bedrock both support.
+- Opus seats and the `claude: opus` cost tier use your saved Opus model.
+  ([#1782](https://github.com/nyldn/claude-octopus/pull/1782))
+  - `OCTOPUS_OPUS_MODEL` wins over the saved model, including on that tier.
+  - A saved Opus model also stays in place when Fable escalation is on.
+  - Octopus ignores the old setup value `providers.claude.opus: claude-opus-5`, because everyone got it.
+    - A pin saved in `providers.claude.opus_model` still works.
+    - To pin Opus 5, run `/octo:model-config claude.opus claude-opus-5`.
+  - A saved `claude-sonnet-5` default still wins. Remove it to follow the new default.
+  - New configs no longer save an Opus model, and 12.1.2 then uses Sonnet for the `claude: opus` tier.
+    - Before rolling back, run `/octo:model-config claude.opus <model>`.
+- The `/octo:model-config` commands above save only to `~/.claude-octopus/config/providers.json`.
+  - If `OCTOPUS_PROVIDERS_CONFIG` selects another file, copy the Claude model keys they save into that file.
+  - If you copy `opus_model`, also remove `opus` from that file.
+- Allowlists choose a safer replacement for a blocked model.
+  ([#1782](https://github.com/nyldn/claude-octopus/pull/1782))
+  - A blocked 5.6 model on a Claude CLI seat becomes the 5.5 model of the same family if you list it.
+  - Otherwise Octopus picks one model by capability and uses it if you list it.
+  - If not, it takes the first listed model that may be selected automatically.
+  - If there is none, dispatch stops with an error.
+  - Octopus never replaces an exact `provider:model` seat.
+- The `claude-sdk` retry after a Fable refusal stays inside `OCTOPUS_CLAUDE_SDK_ALLOWED_MODELS`.
+  ([#1782](https://github.com/nyldn/claude-octopus/pull/1782))
+  - If you set that list, add the fallback model, which is `claude-opus-5` by default.
+  - Or set `OCTOPUS_FABLE5_FALLBACK_MODEL` to a listed model that is not Fable.
+- `OCTOPUS_TANGLE_RUN_ID` has two new limits. Leave it unset or use a new ID.
+  ([#1781](https://github.com/nyldn/claude-octopus/pull/1781))
+  - It can no longer end in `-wave-<number>`, in any letter case.
+  - Feature-task runs refuse an ID that already has results.
+
+### Fixed
+
+- Fable limits recognize `fable`, dotted IDs and Bedrock IDs.
+  ([#1782](https://github.com/nyldn/claude-octopus/pull/1782))
+- A session picks its model again when Octopus detects that the Claude CLI supports different models.
+  ([#1782](https://github.com/nyldn/claude-octopus/pull/1782))
+  - Octopus can miss the change if a wrapper switches CLI versions but its own file stays the same.
+    - Set `OCTOPUS_DISABLE_VERSION_CACHE=true` to check the version every time.
+- Council applies the long-input rate to long Codex requests.
+  ([#1780](https://github.com/nyldn/claude-octopus/pull/1780))
+  - The seat must have run a single turn, and its Codex session file must confirm the request sizes.
+    - Council waits up to five seconds for that check.
+  - Otherwise, a turn with an input total above the limit keeps the base rate.
+    - The seat's cost is then a minimum, marked incomplete.
+- Embrace no longer stops when Develop runs only reasoning tasks.
+  ([#1781](https://github.com/nyldn/claude-octopus/pull/1781))
+
 ## [12.1.2] - 2026-12-22
 
 ### Added

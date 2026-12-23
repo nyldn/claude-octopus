@@ -234,6 +234,65 @@ test('stale owner reclamation and concurrent JSON updates', async t => {
   assert.equal(fs.existsSync(lock),false);
 });
 
+for (const scenario of ['temporary denial', 'persistent denial', 'lost ownership', 'other error', 'unreadable destination']) {
+  test('Windows JSON replacement handles ' + scenario, {skip: !test.mock?.method}, t => {
+    const dir = fixture(t);
+    const file = path.join(dir,'store.json');
+    const lock = file + '.lock';
+    updateJson(file,() => 1);
+    const rename = fs.renameSync;
+    const denied = Object.assign(Error('JSON destination is in use'), {
+      code: scenario === 'other error' ? 'EISDIR' : 'EPERM'
+    });
+    const unreadable = Object.assign(Error('Cannot stat JSON destination'), {code:'EIO'});
+    let attempts = 0, writes = 0;
+    let destinationUnreadable = false;
+    const lstat = fs.lstatSync;
+    t.mock.method(fs,'lstatSync',(target,options) => {
+      if (target === file && destinationUnreadable) throw unreadable;
+      return lstat(target,options);
+    });
+    t.mock.method(fs,'renameSync',(source,destination) => {
+      if (destination === file && (++attempts === 1 || scenario === 'persistent denial')) throw denied;
+      return rename(source,destination);
+    });
+    const wait = t.mock.method(Atomics,'wait',() => {
+      assert.equal(readJson(file),1);
+      if (scenario === 'lost ownership') {
+        rename(lock,path.join(dir,'previous-lock'));
+        fs.mkdirSync(path.join(lock,'successor'),{recursive:true});
+      }
+      destinationUnreadable = scenario === 'unreadable destination';
+      return 'timed-out';
+    });
+    const platform = Object.getOwnPropertyDescriptor(process,'platform');
+    Object.defineProperty(process,'platform',{...platform,value:'win32'});
+    try {
+      const write = () => updateJson(file,value => { writes++; return value + 1; });
+      if (scenario === 'temporary denial') write();
+      else assert.throws(write,error => error === (scenario === 'unreadable destination' ? unreadable : denied));
+    } finally {
+      destinationUnreadable = false;
+      Object.defineProperty(process,'platform',platform);
+    }
+    assert.equal(writes,1);
+    assert.equal(readJson(file),scenario === 'temporary denial' ? 2 : 1);
+    if (scenario === 'persistent denial') {
+      assert.ok(attempts > 1 && attempts <= 21);
+    } else {
+      assert.equal(attempts,scenario === 'temporary denial' ? 2 : 1);
+    }
+    if (scenario === 'other error') assert.equal(wait.mock.callCount(),0);
+    if (scenario === 'lost ownership') {
+      assert.equal(wait.mock.callCount(),1);
+      assert.deepEqual(fs.readdirSync(lock),['successor']);
+    } else {
+      assert.equal(fs.existsSync(lock),false);
+    }
+    assert.ok(fs.readdirSync(dir).every(name => !name.startsWith('.octopus-')));
+  });
+}
+
 for (const scenario of ['temporary denial', 'persistent denial', 'successor']) {
   test('Windows receipt lock retirement handles ' + scenario, {skip: !test.mock?.method}, t => {
     const dir = fixture(t);
@@ -280,32 +339,6 @@ for (const scenario of ['temporary denial', 'persistent denial', 'successor']) {
       assert.equal(fs.existsSync(lock),scenario === 'persistent denial');
     }
     assert.ok(fs.readdirSync(dir).every(name => !name.startsWith('.octo-lock-')));
-  });
-}
-
-for (const lasting of [false, true]) {
-  test('Windows replacement of a busy JSON file ' + (lasting ? 'gives up cleanly' : 'retries'), {skip: !test.mock?.method}, t => {
-    const file = path.join(fixture(t),'store.json');
-    updateJson(file,() => 1);
-    const rename = fs.renameSync;
-    const platform = Object.getOwnPropertyDescriptor(process,'platform');
-    const denied = Object.assign(Error('Windows file is in use'),{code:'EPERM'});
-    let attempts = 0;
-    t.mock.method(fs,'renameSync',(source,destination) => {
-      if (destination === file && (++attempts === 1 || lasting)) throw denied;
-      return rename(source,destination);
-    });
-    t.mock.method(Atomics,'wait',() => 'timed-out');
-    Object.defineProperty(process,'platform',{...platform,value:'win32'});
-    try {
-      if (lasting) assert.throws(() => updateJson(file,() => 2),error => error === denied);
-      else updateJson(file,() => 2);
-    } finally {
-      Object.defineProperty(process,'platform',platform);
-    }
-    assert.ok(attempts > 1 && attempts < 100);
-    assert.equal(readJson(file),lasting ? 1 : 2);
-    assert.deepEqual(fs.readdirSync(path.dirname(file)),['store.json']);
   });
 }
 

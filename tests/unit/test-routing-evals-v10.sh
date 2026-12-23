@@ -3730,7 +3730,9 @@ helper_path, request_path, marker_path = sys.argv[1:4]
 spec=importlib.util.spec_from_file_location("preview_sigterm", helper_path)
 mod=importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
 def slow(_request, temp_root):
-    Path(marker_path).write_text(str(temp_root))
+    # Rename, so the parent never reads the marker before the path is in it.
+    Path(marker_path + ".tmp").write_text(str(temp_root))
+    Path(marker_path + ".tmp").replace(marker_path)
     while True: time.sleep(0.05)
 mod.preview_policy=slow
 sys.argv=[helper_path, "--input", request_path]

@@ -261,46 +261,21 @@ Would you like to review any of these before creating a new design?
 
 ## Step 3: Link Revision Chain
 
-If a prior design exists for the same branch, use the newest matching document
-as `SUPERSEDES` before saving the next revision. Compare the original branch in
-the frontmatter because different branch names can share a filename slug.
-Existing designs keep their original filenames.
+If a prior design exists for the same branch, use its current revision as
+`SUPERSEDES` before saving the next revision. When the branch has multiple
+independent chains, use the most recently updated chain head. Compare the
+original branch in the frontmatter because different branch names can share a
+filename slug. Existing designs keep their original filenames.
+If a design file's metadata cannot be read, fix it before choosing a
+predecessor. That file could be the current revision.
 
 ```bash
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
 DESIGNS_DIR=$(bash "$OCTO_ROOT/scripts/helpers/design-storage-path.sh") || exit 1
 BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || BRANCH=no-branch
 
-BRANCH_DESIGNS=$(python3 -I - "$DESIGNS_DIR" "$BRANCH" <<'PY_DESIGNS'
-from pathlib import Path
-import sys
-
-root = Path(sys.argv[1])
-branch_field = f"branch: {sys.argv[2]}"
-matches = []
-for design in root.glob("*-design-*.md"):
-    try:
-        if not design.is_file() or "\n" in design.name:
-            continue
-        with design.open(encoding="utf-8") as document:
-            if document.readline().rstrip("\n") != "---":
-                continue
-            branches = []
-            for line in document:
-                line = line.rstrip("\n")
-                if line == "---":
-                    if branches == [branch_field]:
-                        matches.append((design.stat().st_mtime_ns, design.name))
-                    break
-                if line.startswith("branch:"):
-                    branches.append(line)
-    except (OSError, UnicodeError):
-        continue
-
-for _, name in sorted(matches, reverse=True)[:3]:
-    print(name)
-PY_DESIGNS
-) || exit 1
+BRANCH_DESIGNS=$(python3 -I "$OCTO_ROOT/scripts/helpers/design-revisions.py" "$DESIGNS_DIR" \
+    --branch-designs="$BRANCH") || exit 1
 SUPERSEDES=${BRANCH_DESIGNS%%$'\n'*}
 ```
 
@@ -328,7 +303,8 @@ python3 -I "$OCTO_ROOT/scripts/helpers/design-revisions.py" "${DESIGNS_DIR:?}" -
 
 Downstream commands (deliver, review, develop) can auto-discover design context.
 Run the lookup block from Step 3 in the same shell before running this block.
-It returns up to three filenames for the current branch, newest first.
+It returns up to three filenames for the current branch, starting with the
+selected chain head.
 
 ```bash
 if [[ -n "$BRANCH_DESIGNS" ]]; then
