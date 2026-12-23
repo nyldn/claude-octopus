@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- The standalone `discover`, `research`, and `probe` commands stop before
+  dispatching research if workflow state cannot initialize. Dry-run previews
+  remain available. ([#1792](https://github.com/nyldn/claude-octopus/pull/1792))
+- Design Lineage returns the first ten search matches, handles empty results
+  normally, and reports when it cannot access the saved designs.
+  ([#1794](https://github.com/nyldn/claude-octopus/pull/1794))
+  Both repairs are part of [#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+
+### Tests
+
+- Removed timing races in dispatch output and cancellation cleanup tests.
+  ([#1793](https://github.com/nyldn/claude-octopus/pull/1793))
+
 ## [12.2.2] - 2026-12-23
 
 ### Fixed

@@ -585,6 +585,9 @@ Discovery phase — Multi-AI research and exploration.
 When invoked as a skill (`flow-discover`), Discover stops before research starts
 if saved workflow state cannot be loaded or recovered. If recovery succeeds, the
 skill archives the malformed state file and continues with fresh state.
+The standalone `discover`, `research`, and `probe` commands also stop before
+starting research if workflow state cannot initialize. A `--dry-run` preview
+remains available so you can inspect the planned research before fixing the state path.
 
 ---
 
