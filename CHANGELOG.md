@@ -11,9 +11,9 @@
   - The version that counts is the one that runs the work, including one set in `OCTOPUS_CLAUDE_BIN`.
   - Older versions use the newest Opus and Sonnet they support.
   - Prices match the 5.5 versions, and existing pins still win.
-  - To stay on 5.5, set these two variables:
-    - `OCTOPUS_OPUS_MODEL=claude-opus-5-5`
-    - `OCTOPUS_CLAUDE_MODEL=claude-sonnet-5-5`
+  - To stay on 5.5, run both of these commands:
+    - `/octo:model-config claude.opus claude-opus-5-5`
+    - `/octo:model-config claude claude-sonnet-5-5`
   - Enterprise admins must enable both models first.
   - Opus 5.6 requires 30-day data retention unless your organization is eligible for zero data retention.
 - Some setups do not get the 5.6 defaults, and use earlier Claude models unless you pin one.
@@ -22,13 +22,13 @@
   - A `claude` that runs through a version manager's shim or a relative path.
   - Codex hosts, which do not detect the Claude Code version.
   - The `anthropic-api` seat, which stays on Sonnet 5.5.
-  - Bedrock turned on only by a wrapper script, shell alias or device policy is not detected.
+  - Octopus does not detect Bedrock that only a wrapper script, shell alias or device policy turns on.
     If Octopus selects 5.6 there, pin Opus and Sonnet models that your Claude CLI and Bedrock both support.
 - Opus seats and the `claude: opus` cost tier use your saved Opus model.
   ([#1782](https://github.com/nyldn/claude-octopus/pull/1782))
   - `OCTOPUS_OPUS_MODEL` wins over the saved model, including on that tier.
   - A saved Opus model also stays in place when Fable escalation is on.
-  - The old setup value `providers.claude.opus: claude-opus-5` is ignored, because everyone got it.
+  - Octopus ignores the old setup value `providers.claude.opus: claude-opus-5`, because everyone got it.
     A pin saved in `providers.claude.opus_model` still works.
     To pin Opus 5, run `/octo:model-config claude.opus claude-opus-5`.
   - A saved `claude-sonnet-5` default still wins. Remove it to follow the new default.
@@ -40,7 +40,7 @@
   - Otherwise Octopus picks one model by capability and uses it if you list it.
   - If not, it takes the first listed model that may be selected automatically.
   - If there is none, dispatch stops with an error.
-  - An exact `provider:model` seat is never replaced.
+  - Octopus never replaces an exact `provider:model` seat.
 - The `claude-sdk` retry after a Fable refusal stays inside `OCTOPUS_CLAUDE_SDK_ALLOWED_MODELS`.
   ([#1782](https://github.com/nyldn/claude-octopus/pull/1782))
   - If you set that list, add the fallback model, which is `claude-opus-5` by default.

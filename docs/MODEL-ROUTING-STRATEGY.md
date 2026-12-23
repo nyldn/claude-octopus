@@ -153,9 +153,9 @@ They are the defaults for unpinned Claude CLI seats on supported clients. The
 the `claude-sdk` default does not change. Opus 5.6 requires 30-day data
 retention unless the organization is eligible for zero data retention, and both
 models are off on Enterprise plans until an administrator enables them. Octopus
-does not detect this, so enable them or pin 5.5. Set
-`OCTOPUS_OPUS_MODEL=claude-opus-5-5` to keep the premium seat on 5.5, or
-`OCTOPUS_CLAUDE_MODEL=claude-sonnet-5-5` to keep the standard seat there.
+does not detect this, so enable them or pin 5.5. Run
+`/octo:model-config claude.opus claude-opus-5-5` to keep the premium seat on 5.5,
+and `/octo:model-config claude claude-sonnet-5-5` to keep the standard seat there.
 
 This refresh also corrects OpenRouter's GLM-5 and Kimi K2.5 prices and adds the
 published cached-input rates for 22 Claude and OpenAI models. Earlier estimates
