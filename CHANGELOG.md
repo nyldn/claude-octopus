@@ -15,10 +15,10 @@
     - Unset `OCTOPUS_OPUS_MODEL`, `OCTOPUS_CLAUDE_MODEL` and `CLAUDE_MODEL`, which override saved models.
     - Run `/octo:model-config claude.opus claude-opus-5-5`.
     - Run `/octo:model-config claude claude-sonnet-5-5`.
-    - Update any other saved Opus or Sonnet model, session pin or custom route that is not version 5.5.
+    - Check your other saved Claude models, session pins and custom tier, phase or role routes.
+      - If one selects an Opus or Sonnet version other than 5.5, change it to 5.5 in the same family.
       - Other saved models can be under `opus_model`, `sonnet` or `sonnet_model`.
-      - Custom routes can be set by tier, phase or role.
-    - If you use an allowlist, include both 5.5 models.
+    - If you set `OCTOPUS_CLAUDE_ALLOWED_MODELS`, include both 5.5 models.
     - If you use eval routing, set `OCTOPUS_ROUTING_POLICY=off`, because it can choose Sonnet 5.6.
   - Enterprise admins must enable both models first.
   - Check both models first if you use Google Cloud, Microsoft Foundry, Amazon Bedrock or a gateway:
