@@ -8,7 +8,7 @@
 
 - Claude Opus 5.6 and Sonnet 5.6 are the default Claude CLI models on Claude Code v2.1.354 or later.
   ([#1782](https://github.com/nyldn/claude-octopus/pull/1782))
-  - The version that counts is the one that runs the work, including one set in `OCTOPUS_CLAUDE_BIN`.
+  - Octopus checks the Claude CLI that runs the work, including one set in `OCTOPUS_CLAUDE_BIN`.
   - Older versions use the newest Opus and Sonnet they support.
   - Prices match the 5.5 versions, and existing pins still win.
   - To stay on 5.5:
@@ -16,6 +16,7 @@
     - Run `/octo:model-config claude.opus claude-opus-5-5`.
     - Run `/octo:model-config claude claude-sonnet-5-5`.
     - Update any session pin, allowlist, or custom tier, phase or role route that selects another model.
+    - If you use eval routing, set `OCTOPUS_ROUTING_POLICY=off`, because it can choose Sonnet 5.6.
   - Enterprise admins must enable both models first.
   - Opus 5.6 requires 30-day data retention unless your organization is eligible for zero data retention.
 - Some setups do not get the 5.6 defaults, and use earlier Claude models unless you pin one.
@@ -59,8 +60,10 @@
 
 - Fable limits recognize `fable`, dotted IDs and Bedrock IDs.
   ([#1782](https://github.com/nyldn/claude-octopus/pull/1782))
-- Changing the Claude CLI version no longer leaves a session on its cached model.
+- A session picks its model again when Octopus detects that the Claude CLI supports different models.
   ([#1782](https://github.com/nyldn/claude-octopus/pull/1782))
+  - If a wrapper switches CLI versions but its own file does not change, detection can take up to an hour.
+    Set `OCTOPUS_DISABLE_VERSION_CACHE=true` to check every time.
 - Council applies the long-input rate to long Codex requests.
   ([#1780](https://github.com/nyldn/claude-octopus/pull/1780))
   - The seat must have run a single turn, and its Codex session file must confirm the request sizes.
