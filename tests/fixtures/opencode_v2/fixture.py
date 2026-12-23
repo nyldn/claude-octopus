@@ -18,7 +18,8 @@ import unittest
 ROOT = Path(os.environ.get("OCTO_TEST_ROOT", Path(__file__).resolve().parents[3]))
 STOP_EVENT = Event()
 BASH_SETPGID_NOTICE = re.compile(
-    r"^[^\n]*: child setpgid \((\d+) to \1\): Operation not permitted\n", re.M)
+    "^" + re.escape(str(ROOT / "scripts/lib/heartbeat.sh"))
+    + r": child setpgid \((\d+) to \1\): Operation not permitted\n", re.M)
 
 UTILITIES = (
     "awk", "base64", "basename", "bash", "cat", "chmod", "cmp", "cp", "cut",
