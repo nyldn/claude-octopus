@@ -10,7 +10,7 @@
   ([#1782](https://github.com/nyldn/claude-octopus/pull/1782))
   - Octopus checks the Claude CLI that runs the work, including one set in `OCTOPUS_CLAUDE_BIN`.
   - Older versions use the newest Opus and Sonnet they support.
-  - Prices match the 5.5 versions, and existing pins still win.
+  - Standard prices match the 5.5 versions, and existing pins still win.
   - To stay on 5.5:
     - Unset `OCTOPUS_OPUS_MODEL`, `OCTOPUS_CLAUDE_MODEL` and `CLAUDE_MODEL`, which override saved models.
     - Run `/octo:model-config claude.opus claude-opus-5-5`.
@@ -19,8 +19,11 @@
       Custom routes can be set by tier, phase or role.
     - If you use eval routing, set `OCTOPUS_ROUTING_POLICY=off`, because it can choose Sonnet 5.6.
   - Enterprise admins must enable both models first.
-  - Claude apps gateway admins must list both models under `models` first.
-  - On Microsoft Foundry, deploy both models first.
+  - On Google Cloud, Microsoft Foundry, Amazon Bedrock or a gateway, check these for both models first:
+    access, quota, deployment names, data sharing, data region and fast-mode price.
+    The [Claude Code 2.1.354 notes](https://code.claude.com/docs/en/changelog#2-1-354) list the changes.
+    If you are not sure, stay on models you already use.
+  - Effort and auto-compact settings saved in Claude Code for the 5.5 models do not carry over.
   - Sonnet 5.6 returns an error if `CLAUDE_CODE_EXTRA_BODY` sets thinking to `disabled` or `between_tools`.
     Remove that setting, or pin Sonnet 5.5, which accepts `between_tools`.
   - Opus 5.6 requires 30-day data retention unless your organization is eligible for zero data retention.

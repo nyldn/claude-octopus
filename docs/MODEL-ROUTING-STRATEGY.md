@@ -152,10 +152,11 @@ They are the defaults for unpinned Claude CLI seats on supported clients. The
 `anthropic-api` seat stays on Sonnet 5.5 because `between_tools` needs it, and
 the `claude-sdk` default does not change. Opus 5.6 requires 30-day data
 retention unless the organization is eligible for zero data retention, and both
-models are off on Enterprise plans until an administrator enables them. Claude
-apps gateways refuse both until an administrator lists them under `models`, and
-Microsoft Foundry needs both deployed. Octopus does not detect any of this, so make
-the models available or pin 5.5. Sonnet 5.6 returns an error if
+models are off on Enterprise plans until an administrator enables them. On
+Google Cloud, Microsoft Foundry, Amazon Bedrock or a gateway, access, quota,
+deployment names, data sharing, data region and fast-mode price can also differ; see
+the [Claude Code 2.1.354 notes](https://code.claude.com/docs/en/changelog#2-1-354).
+Octopus does not check any of this, so confirm it first or pin models you already use. Sonnet 5.6 returns an error if
 `CLAUDE_CODE_EXTRA_BODY` sets thinking to `disabled` or `between_tools`. The 12.2.0
 section of `CHANGELOG.md` lists the steps to stay on 5.5.
 
