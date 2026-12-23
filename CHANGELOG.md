@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [12.2.1] - 2026-12-23
+
 ### Fixed
 
 - Quick Mode keeps separate summaries when tasks or retries finish in the same
