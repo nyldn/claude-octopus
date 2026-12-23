@@ -15,9 +15,14 @@
     - Unset `OCTOPUS_OPUS_MODEL`, `OCTOPUS_CLAUDE_MODEL` and `CLAUDE_MODEL`, which override saved models.
     - Run `/octo:model-config claude.opus claude-opus-5-5`.
     - Run `/octo:model-config claude claude-sonnet-5-5`.
-    - Update any session pin, allowlist, or custom tier, phase or role route that selects another model.
+    - Update any saved `opus_model`, session pin, allowlist or custom route that selects another model.
+      Custom routes can be set by tier, phase or role.
     - If you use eval routing, set `OCTOPUS_ROUTING_POLICY=off`, because it can choose Sonnet 5.6.
   - Enterprise admins must enable both models first.
+  - Claude apps gateway admins must list both models under `models` first.
+  - On Microsoft Foundry, deploy both models first.
+  - Sonnet 5.6 returns an error if `CLAUDE_CODE_EXTRA_BODY` sets thinking to `disabled` or `between_tools`.
+    Remove that setting, or pin Sonnet 5.5, which accepts `between_tools`.
   - Opus 5.6 requires 30-day data retention unless your organization is eligible for zero data retention.
 - Some setups do not get the 5.6 defaults, and use earlier Claude models unless you pin one.
   ([#1782](https://github.com/nyldn/claude-octopus/pull/1782))

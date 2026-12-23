@@ -201,11 +201,17 @@ CLI seats on Claude Code v2.1.354 and newer, at the same prices as their 5.5
 versions. When Octopus detects Amazon Bedrock, it uses earlier models by default.
 Opus 5.6 requires 30-day provider retention unless the organization is eligible
 for zero data retention, and Enterprise administrators must enable both models.
+Claude apps gateway administrators must list both under `models`, and Microsoft
+Foundry needs both deployed. Sonnet 5.6 returns an error if `CLAUDE_CODE_EXTRA_BODY`
+sets thinking to `disabled` or `between_tools`; remove that setting, or pin Sonnet
+5.5, which accepts `between_tools`.
+
 To stay on 5.5, first unset `OCTOPUS_OPUS_MODEL`, `OCTOPUS_CLAUDE_MODEL` and
 `CLAUDE_MODEL`, which override saved models. Then run this command with
 `claude.opus claude-opus-5-5`, and again with `claude claude-sonnet-5-5`. These save
-`providers.claude.opus` and `providers.claude.default`. Also update any session pin,
-allowlist, or custom tier, phase or role route that selects another model. If you use
+`providers.claude.opus` and `providers.claude.default`. Also update any saved
+`providers.claude.opus_model`, session pin (`overrides.claude`), allowlist, or custom
+tier, phase or role route that selects another model. If you use
 eval routing, set `OCTOPUS_ROUTING_POLICY=off`, because it can choose Sonnet 5.6.
 
 Setup used to save `claude-opus-5` and `claude-sonnet-5` in those two settings.
