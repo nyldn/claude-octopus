@@ -807,7 +807,7 @@ export TASK_EXECUTION_DISPOSITION=human-only TASK_ESCALATION_DECISION='User chos
 export TASK_ALLOCATION_MODE=not-applicable
 
 mkdir -p "$TEST_TMP_DIR/intent-bin"
-for program in bash cat date mktemp mv rm rmdir; do
+for program in bash cat cp date mktemp mv rm rmdir; do
     ln -s "$(command -v "$program")" "$TEST_TMP_DIR/intent-bin/$program"
 done
 mkdir -p "$TEST_TMP_DIR/intent-interrupt"
@@ -898,6 +898,17 @@ EXPECTED
         test_pass
     else
         test_fail "a contract below the limit must publish with the shell tools alone"
+    fi
+
+    test_case "${intent_skill#"$PROJECT_ROOT/"} preserves permissions when replacing a writable contract"
+    contract="$INTENT_TEST_PLAN_DIR/session-intent.md"
+    chmod 640 "$contract"
+    if USER_GOAL='Shared contract replacement' bash -e "$TEST_TMP_DIR/write-intent.sh" &&
+        grep -Fxq 'Shared contract replacement' "$contract" &&
+        [[ -n "$(find "$contract" -perm 640 -print)" ]]; then
+        test_pass
+    else
+        test_fail "replacing a writable contract must keep its existing permissions"
     fi
 
     test_case "${intent_skill#"$PROJECT_ROOT/"} preserves the contract when publication fails"

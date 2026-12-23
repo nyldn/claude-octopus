@@ -241,7 +241,8 @@ After capturing intent in Step 1, populate the `TASK_*` values from Step 0 and
 save them in the current plan run's `session-intent.md`. For allocation-only
 updates, edit the Task Allocation section. `TASK_ALLOCATION_MODE` records the
 decision in the contract.
-The writer replaces the saved contract only after the complete draft is written.
+The writer preserves existing access settings and replaces the saved contract
+only after the complete draft is written.
 If the saved contract is read-only or a symbolic link, preserve it and report the failed save.
 Pass a mode to the workflow engine only after validating an AI-assisted allocation.
 
@@ -271,7 +272,27 @@ OCTO_PLAN_DIR="$("$PLAN_STORAGE" current "$PWD" 2>/dev/null || "$PLAN_STORAGE" c
     trap 'exit 143' TERM
     contract_stage=$(mktemp -d "${OCTO_PLAN_DIR}/.session-intent.md.tmp.XXXXXX") || exit 1
     contract_tmp="$contract_stage/session-intent.md"
-    (umask 077; : > "$contract_tmp") || exit 1
+    contract_path="${OCTO_PLAN_DIR}/session-intent.md"
+    check_contract_destination() {
+        if [[ -L "$contract_path" ]]; then
+            printf '%s\n' 'The saved intent contract is a symbolic link.' >&2
+            exit 1
+        fi
+        if [[ -e "$contract_path" && ! -f "$contract_path" ]]; then
+            printf '%s\n' 'The saved intent contract must be a regular file.' >&2
+            exit 1
+        fi
+        if [[ -e "$contract_path" && ! -w "$contract_path" ]]; then
+            printf '%s\n' 'The saved intent contract is read-only.' >&2
+            exit 1
+        fi
+    }
+    check_contract_destination
+    if [[ -f "$contract_path" ]]; then
+        cp -p -- "$contract_path" "$contract_tmp" || exit 1
+    else
+        (umask 077; : > "$contract_tmp") || exit 1
+    fi
     cat > "$contract_tmp" <<EOF || exit 1
 # Intent Contract
 
@@ -317,15 +338,7 @@ ${THREE_QUESTION_ANSWERS}
 - [ ] Respects all boundaries
 - [ ] Works for all stakeholders
 EOF
-    contract_path="${OCTO_PLAN_DIR}/session-intent.md"
-    if [[ -L "$contract_path" ]]; then
-        printf '%s\n' 'The saved intent contract is a symbolic link.' >&2
-        exit 1
-    fi
-    if [[ -e "$contract_path" && ! -w "$contract_path" ]]; then
-        printf '%s\n' 'The saved intent contract is read-only.' >&2
-        exit 1
-    fi
+    check_contract_destination
     mv -f -- "$contract_tmp" "${OCTO_PLAN_DIR}/"
 ) || exit 1
 ```
