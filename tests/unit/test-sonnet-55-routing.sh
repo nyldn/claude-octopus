@@ -421,7 +421,8 @@ EOF
        [[ "$(OCTOPUS_CLAUDE_ALLOWED_MODELS=$'claude-opus-5-5\n,claude-sonnet-5-5' get_agent_command claude-sonnet develop synthesizer 2>/dev/null)" == *"--model claude-sonnet-5-5 "* ]] &&
        [[ "$(OCTOPUS_CLAUDE_ALLOWED_MODELS=$'sonnet\r,claude-haiku-4-5' get_agent_command claude-sonnet develop synthesizer 2>/dev/null)" == *"--model claude-haiku-4-5 "* ]] &&
        [[ "$(OCTOPUS_ANTHROPIC_API_ALLOWED_MODELS=claude-opus-4.8,claude-opus-5-5 validate_model_allowed anthropic-api claude-sonnet-5-5 2>/dev/null)" == claude-opus-5-5 ]] &&
-       [[ "$(OCTOPUS_CLAUDE_ALLOWED_MODELS=' sonnet,,bad;name,claude-haiku-4-5' get_agent_command claude-opus develop implementer 2>/dev/null)" == *"--model claude-haiku-4-5 "* ]]; then
+       ! validate_model_name_for_provider opencode -m && validate_model_name_for_provider opencode opencode/gpt-5 &&
+       [[ "$(OCTOPUS_CLAUDE_ALLOWED_MODELS=' sonnet,,bad;name,sonnet+,claude-haiku-4-5' get_agent_command claude-opus develop implementer 2>/dev/null)" == *"--model claude-haiku-4-5 "* ]]; then
         test_pass
     else
         test_fail "a malformed allowlist entry was dispatched, or a valid one was refused"

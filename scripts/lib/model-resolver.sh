@@ -294,6 +294,14 @@ validate_model_name_for_provider() {
         kimi)
             validate_kimi_model_name "$model"
             ;;
+        claude)
+            # The launch check in utils.sh (--model) uses the same pattern.
+            [[ "$model" =~ ^[A-Za-z0-9][A-Za-z0-9._:/@-]*$ ]]
+            ;;
+        opencode)
+            # The launch check refuses a name that reads as an option.
+            [[ "$model" != -* ]] && validate_model_name "$model"
+            ;;
         *)
             validate_model_name "$model"
             ;;
