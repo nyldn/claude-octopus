@@ -15,7 +15,8 @@
     - Unset `OCTOPUS_OPUS_MODEL`, `OCTOPUS_CLAUDE_MODEL` and `CLAUDE_MODEL`, which override saved models.
     - Run `/octo:model-config claude.opus claude-opus-5-5`.
     - Run `/octo:model-config claude claude-sonnet-5-5`.
-    - Update any saved `opus_model`, session pin, allowlist or custom route that selects another model.
+    - Update any other saved Claude model, session pin, allowlist or custom route that selects 5.6.
+      Other saved models can be under `opus_model`, `sonnet` or `sonnet_model`.
       Custom routes can be set by tier, phase or role.
     - If you use eval routing, set `OCTOPUS_ROUTING_POLICY=off`, because it can choose Sonnet 5.6.
   - Enterprise admins must enable both models first.

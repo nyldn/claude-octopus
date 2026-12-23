@@ -214,10 +214,10 @@ sets thinking to `disabled` or `between_tools`; remove that setting, or pin Sonn
 To stay on 5.5, first unset `OCTOPUS_OPUS_MODEL`, `OCTOPUS_CLAUDE_MODEL` and
 `CLAUDE_MODEL`, which override saved models. Then run this command with
 `claude.opus claude-opus-5-5`, and again with `claude claude-sonnet-5-5`. These save
-`providers.claude.opus` and `providers.claude.default`. Also update any saved
-`providers.claude.opus_model`, session pin (`overrides.claude`), allowlist, or custom
-tier, phase or role route that selects another model. If you use
-eval routing, set `OCTOPUS_ROUTING_POLICY=off`, because it can choose Sonnet 5.6.
+`providers.claude.opus` and `providers.claude.default`. Also update any other model
+saved under `providers.claude` (such as `opus_model`, `sonnet` or `sonnet_model`),
+session pin (`overrides.claude`), allowlist, or custom tier, phase or role route that
+selects 5.6. If you use eval routing, set `OCTOPUS_ROUTING_POLICY=off`, because it can choose Sonnet 5.6.
 
 Setup used to save `claude-opus-5` and `claude-sonnet-5` in those two settings.
 Opus seats ignore that saved Opus 5 value; pin Opus 5 with this command's
