@@ -174,7 +174,9 @@ print(json.dumps({"argv":sys.argv[1:], "judge":os.environ["OCTOPUS_REFINEMENT_JU
 import os,signal,time
 from pathlib import Path
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
-Path(os.environ['STAGE_CAPTURE']).write_text(os.getcwd())
+capture = os.environ['STAGE_CAPTURE']
+Path(capture + '.tmp').write_text(os.getcwd())
+Path(capture + '.tmp').replace(capture)
 while True: time.sleep(1)
 ''')
     runner.chmod(0o755)
