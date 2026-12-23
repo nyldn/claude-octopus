@@ -912,6 +912,22 @@ EXPECTED
         test_fail "a failed publication must return failure, remove the draft, and preserve the previous contract"
     fi
 
+    if [[ "$EUID" != 0 ]]; then
+        test_case "${intent_skill#"$PROJECT_ROOT"/} preserves a read-only saved contract"
+        contract="$INTENT_TEST_PLAN_DIR/session-intent.md"
+        chmod 400 "$contract"
+        if ! USER_GOAL='Replacement for a read-only contract' bash -e "$TEST_TMP_DIR/write-intent.sh" 2> "$TEST_TMP_DIR/write-error" &&
+            grep -Fq 'The saved intent contract is read-only.' "$TEST_TMP_DIR/write-error" &&
+            cmp -s "$contract" "$TEST_TMP_DIR/previous-intent.md" &&
+            [[ ! -w "$contract" ]] &&
+            [[ -z "$(find "$INTENT_TEST_PLAN_DIR" -name '.session-intent.md.tmp.*' -print)" ]]; then
+            test_pass
+        else
+            test_fail "the writer must preserve a read-only contract and return failure"
+        fi
+        chmod 600 "$contract"
+    fi
+
     test_case "${intent_skill#"$PROJECT_ROOT/"} preserves the contract if its timestamp cannot be generated"
     cp "$INTENT_TEST_PLAN_DIR/session-intent.md" "$TEST_TMP_DIR/previous-intent.md"
     if ! PATH="$TEST_TMP_DIR/intent-no-date:$PATH" USER_GOAL='Replacement missing a timestamp' \

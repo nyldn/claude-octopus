@@ -252,6 +252,7 @@ save them in the current plan run's `session-intent.md`. For allocation-only
 updates, edit the Task Allocation section. `TASK_ALLOCATION_MODE` records the
 decision in the contract.
 The writer replaces the saved contract only after the complete draft is written.
+If the saved contract is read-only, keep it and report the failed save.
 Pass a mode to the workflow engine only after validating an AI-assisted allocation.
 
 ```bash
@@ -326,6 +327,11 @@ ${THREE_QUESTION_ANSWERS}
 - [ ] Respects all boundaries
 - [ ] Works for all stakeholders
 EOF
+    contract_path="${OCTO_PLAN_DIR}/session-intent.md"
+    if [[ -e "$contract_path" && ! -w "$contract_path" ]]; then
+        printf '%s\n' 'The saved intent contract is read-only.' >&2
+        exit 1
+    fi
     mv -f -- "$contract_tmp" "${OCTO_PLAN_DIR}/"
 ) || exit 1
 ```
