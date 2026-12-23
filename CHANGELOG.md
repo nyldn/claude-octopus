@@ -15,24 +15,26 @@
     - Unset `OCTOPUS_OPUS_MODEL`, `OCTOPUS_CLAUDE_MODEL` and `CLAUDE_MODEL`, which override saved models.
     - Run `/octo:model-config claude.opus claude-opus-5-5`.
     - Run `/octo:model-config claude claude-sonnet-5-5`.
-    - Update any other saved Claude model, session pin, allowlist or custom route that selects 5.6.
-      Other saved models can be under `opus_model`, `sonnet` or `sonnet_model`.
-      Custom routes can be set by tier, phase or role.
+    - Update any other saved Opus or Sonnet model, session pin or custom route that is not version 5.5.
+      - Other saved models can be under `opus_model`, `sonnet` or `sonnet_model`.
+      - Custom routes can be set by tier, phase or role.
+    - If you use an allowlist, include both 5.5 models.
     - If you use eval routing, set `OCTOPUS_ROUTING_POLICY=off`, because it can choose Sonnet 5.6.
   - Enterprise admins must enable both models first.
-  - On Google Cloud, Microsoft Foundry, Amazon Bedrock or a gateway, check these for both models first:
-    access, quota, deployment names, data sharing, data region and fast-mode price.
-    See the [Claude Code 2.1.354 notes](https://code.claude.com/docs/en/changelog#2-1-354).
-    For Opus 5.6 on Google Cloud, also read the
-    [data-sharing rules](https://platform.claude.com/docs/en/build-with-claude/claude-models-on-google-cloud/google-managed#data-sharing).
-    If you are not sure, stay on models you already use.
-  - Both models have [wider safety screening](https://www.anthropic.com/claude-opus-5-6-and-sonnet-5-6#safeguards).
-    Depending on the platform, an earlier model answers a flagged request, or the request is refused.
+  - Check both models first if you use Google Cloud, Microsoft Foundry, Amazon Bedrock or a gateway:
+    - Check access, quota, deployment names, data sharing, data region and fast-mode price.
+    - See the [Claude Code 2.1.354 notes](https://code.claude.com/docs/en/changelog#2-1-354).
+    - For Opus 5.6 on Google Cloud, also read Anthropic's
+      [data-sharing rules](https://platform.claude.com/docs/en/build-with-claude/claude-models-on-google-cloud/google-managed#data-sharing).
+    - If you are not sure, stay on models you already use.
+  - Both models have
+    [wider safety screening](https://www.anthropic.com/claude-opus-5-6-and-sonnet-5-6#safeguards).
+    - Depending on the platform, an earlier model answers a flagged request, or the request is refused.
   - Effort and auto-compact settings saved in Claude Code for the 5.5 models do not carry over.
   - Sonnet 5.6 returns an error if `CLAUDE_CODE_EXTRA_BODY` sets thinking to `disabled` or `between_tools`.
-    Remove that setting, or pin Sonnet 5.5, which accepts `between_tools`.
+    - Remove that setting, or pin Sonnet 5.5, which accepts `between_tools`.
   - Opus 5.6 requires 30-day data retention unless your organization is approved to use it without.
-    An existing zero-data-retention agreement may not cover it.
+    - An existing zero-data-retention agreement may not cover it.
 - Some setups do not get the 5.6 defaults, and use earlier Claude models unless you pin one.
   ([#1782](https://github.com/nyldn/claude-octopus/pull/1782))
   - Amazon Bedrock, when Octopus detects it.
@@ -40,17 +42,17 @@
   - Codex hosts, which do not detect the Claude Code version.
   - The `anthropic-api` seat, which stays on Sonnet 5.5.
   - Octopus does not detect Bedrock that only a wrapper script, shell alias or device policy turns on.
-    If Octopus selects 5.6 there, pin Opus and Sonnet models that your Claude CLI and Bedrock both support.
+    - If Octopus selects 5.6 there, pin Opus and Sonnet models that your Claude CLI and Bedrock both support.
 - Opus seats and the `claude: opus` cost tier use your saved Opus model.
   ([#1782](https://github.com/nyldn/claude-octopus/pull/1782))
   - `OCTOPUS_OPUS_MODEL` wins over the saved model, including on that tier.
   - A saved Opus model also stays in place when Fable escalation is on.
   - Octopus ignores the old setup value `providers.claude.opus: claude-opus-5`, because everyone got it.
-    A pin saved in `providers.claude.opus_model` still works.
-    To pin Opus 5, run `/octo:model-config claude.opus claude-opus-5`.
+    - A pin saved in `providers.claude.opus_model` still works.
+    - To pin Opus 5, run `/octo:model-config claude.opus claude-opus-5`.
   - A saved `claude-sonnet-5` default still wins. Remove it to follow the new default.
   - New configs no longer save an Opus model, and 12.1.2 then uses Sonnet for the `claude: opus` tier.
-    Before rolling back, run `/octo:model-config claude.opus <model>`.
+    - Before rolling back, run `/octo:model-config claude.opus <model>`.
 - The `/octo:model-config` commands above save only to `~/.claude-octopus/config/providers.json`.
   - If `OCTOPUS_PROVIDERS_CONFIG` selects another file, copy the Claude model keys they save into that file.
   - If you copy `opus_model`, also remove `opus` from that file.
@@ -77,13 +79,13 @@
 - A session picks its model again when Octopus detects that the Claude CLI supports different models.
   ([#1782](https://github.com/nyldn/claude-octopus/pull/1782))
   - If a wrapper switches CLI versions but its own file does not change, detection takes up to an hour by default.
-    Set `OCTOPUS_DISABLE_VERSION_CACHE=true` to check every time.
+    - Set `OCTOPUS_DISABLE_VERSION_CACHE=true` to check every time.
 - Council applies the long-input rate to long Codex requests.
   ([#1780](https://github.com/nyldn/claude-octopus/pull/1780))
   - The seat must have run a single turn, and its Codex session file must confirm the request sizes.
-    Council waits up to five seconds for that check.
+    - Council waits up to five seconds for that check.
   - Otherwise, a turn with an input total above the limit keeps the base rate.
-    The seat's cost is then a minimum, marked incomplete.
+    - The seat's cost is then a minimum, marked incomplete.
 - Embrace no longer stops when Develop runs only reasoning tasks.
   ([#1781](https://github.com/nyldn/claude-octopus/pull/1781))
 
