@@ -43,9 +43,16 @@ WBSEOF
 If validation or publication fails, stop and keep any previously saved plan
 available for retry. Initial publication and wave assignment share a
 publication lock. Wait for other editors to finish before saving because
-editors outside this workflow do not take that lock. A hard interruption can
-leave a private `.wbs.*` staging directory. Later runs use the saved plan and
-ignore staging directories.
+editors outside this workflow do not take that lock. Both writes need write
+and search access to `.octo/parallel` to stage and replace the file. If the
+runner only has permission to edit `wbs.json`, ask the plan directory owner
+or an authorized project writer to save it. For a group-writable setgid plan
+directory, a new lock inherits the directory group and grants it read and
+write access. If an earlier lock lacks that access, its owner can grant the
+intended group access on the existing file while publishers are idle.
+
+A hard interruption can leave a private `.wbs.*` staging directory. Later
+runs use the saved plan and ignore staging directories.
 
 **Validation gate `wbs_generated`** checks that `.octo/parallel/wbs.json` has a nonempty list of uniquely identified work packages. When a package declares dependencies, they must be a list of `WP-N` IDs.
 

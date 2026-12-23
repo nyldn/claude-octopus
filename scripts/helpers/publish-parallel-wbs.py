@@ -47,7 +47,13 @@ def publish_staged_wbs(wbs_path, staged, original):
     # Keep a stable sibling file so replacing the plan preserves the lock
     # and publishing only requires write and search access to its directory.
     lock_path = wbs_path.with_name(f'.publish-{wbs_path.name}.lock')
-    lock = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o660)
+    flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        lock = os.open(lock_path, flags | os.O_CREAT | os.O_EXCL, 0o600)
+        created = True
+    except FileExistsError:
+        lock = os.open(lock_path, flags)
+        created = False
     try:
         opened = os.fstat(lock)
         if not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1:
@@ -59,16 +65,27 @@ def publish_staged_wbs(wbs_path, staged, original):
         current = lock_path.lstat()
         if not os.path.samestat(opened, current) or current.st_nlink != 1:
             raise OSError('WBS publication lock changed; retry with the current plan')
+
+        mode = stat.S_IMODE(opened.st_mode)
+        if created:
+            mode = stat.S_IRUSR | stat.S_IWUSR
+            parent = wbs_path.parent.stat()
+            shared_access = stat.S_IWGRP | stat.S_IXGRP
+            if opened.st_gid == parent.st_gid and parent.st_mode & shared_access == shared_access:
+                mode |= stat.S_IRGRP | stat.S_IWGRP
+            os.fchmod(lock, mode)
+        if original is not None and opened.st_uid == os.geteuid() and opened.st_uid != original.st_uid:
+            # Hand off access before metadata checks so a rejected save can
+            # still be retried by the owner of the existing plan.
+            if not created:
+                os.fchmod(lock, mode | stat.S_IRUSR | stat.S_IWUSR)
+            os.fchown(lock, original.st_uid, -1)
+
         if original is None:
             if os.path.lexists(wbs_path):
                 raise FileExistsError('a WBS was saved during publication; retry with the current plan')
         else:
             preserve_metadata(wbs_path, staged, original)
-            if opened.st_uid == os.geteuid() and opened.st_uid != original.st_uid:
-                # A publisher preserving another user's plan must leave that
-                # user able to reopen the same lock on their next save.
-                os.fchmod(lock, stat.S_IMODE(opened.st_mode) | stat.S_IRUSR | stat.S_IWUSR)
-                os.fchown(lock, original.st_uid, -1)
         os.replace(staged, wbs_path)
     finally:
         try:

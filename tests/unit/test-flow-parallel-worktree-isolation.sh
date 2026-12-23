@@ -354,6 +354,50 @@ class PublicationTests(unittest.TestCase):
         mode = stat.S_IMODE(lock_path.stat().st_mode)
         self.assertEqual(mode, 0o640)
 
+    def test_new_lock_preserves_group_access_in_shared_directory(self):
+        self.root.chmod(0o2770)
+        lock_path = self.root / '.publish-wbs.json.lock'
+        previous_umask = os.umask(0o022)
+        try:
+            publish(self.plan, None, lambda path: path.write_text('first plan'))
+            original_lock = lock_path.stat()
+            self.assertEqual(stat.S_IMODE(original_lock.st_mode), 0o660)
+            self.assertEqual(original_lock.st_gid, self.root.stat().st_gid)
+            publish(self.plan, self.plan.stat(), lambda path: path.write_text('updated plan'))
+        finally:
+            os.umask(previous_umask)
+        self.assertTrue(os.path.samestat(original_lock, lock_path.stat()))
+        self.assertEqual(self.plan.read_text(), 'updated plan')
+
+    def test_failed_elevated_save_prepares_lock_for_plan_owner(self):
+        self.plan.write_text('original plan')
+        original = self.plan.stat()
+        lock_path = self.root / '.publish-wbs.json.lock'
+        publisher_uid = original.st_uid + 1
+        fstat = os.fstat
+
+        def elevated_lock_stat(fd):
+            info = fstat(fd)
+            if not lock_path.exists() or not os.path.samestat(info, lock_path.stat()):
+                return info
+            return SimpleNamespace(st_dev=info.st_dev, st_ino=info.st_ino,
+                                   st_uid=publisher_uid, st_gid=info.st_gid,
+                                   st_mode=info.st_mode, st_nlink=info.st_nlink)
+
+        def fail_metadata(*args):
+            raise OSError('injected metadata failure')
+
+        with patch.object(os, 'fstat', side_effect=elevated_lock_stat), \
+             patch.object(os, 'geteuid', return_value=publisher_uid), \
+             patch.object(os, 'fchown', wraps=os.fchown) as chown, \
+             patch.dict(publish.__globals__, preserve_metadata=fail_metadata):
+            with self.assertRaisesRegex(OSError, 'injected metadata failure'):
+                publish(self.plan, original, lambda path: path.write_text('unused plan'))
+        self.assertEqual(chown.call_count, 1)
+        self.assertEqual(chown.call_args.args[1:], (original.st_uid, -1))
+        self.assertEqual(self.plan.read_text(), 'original plan')
+        self.assertTrue(stat.S_IMODE(lock_path.stat().st_mode) & stat.S_IWUSR)
+
     def test_close_failure_reports_committed_plan(self):
         close = os.close
         replace = os.replace
