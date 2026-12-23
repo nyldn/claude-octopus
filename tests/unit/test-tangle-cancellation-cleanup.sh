@@ -247,14 +247,19 @@ fi
 
 test_case "cancellation reaps provider spawned before PID ledger handoff"
 preledger_write="$TEST_TMP_DIR/preledger-late-write"
+allow_preledger_write="$TEST_TMP_DIR/allow-preledger-late-write"
 bash -c '
     trap "" TERM
     (
-        sleep 1
+        # Write only after cancellation has run, even on a slow host.
+        for ((attempt = 0; attempt < 200; attempt++)); do
+            [[ -e "$2" ]] && break
+            sleep 0.05
+        done
         : > "$1"
     ) &
     wait
-' _ "$preledger_write" &
+' _ "$preledger_write" "$allow_preledger_write" &
 preledger_pid=$!
 OCTOPUS_ACTIVE_TANGLE_TASK_GROUP="900002"
 OCTOPUS_ACTIVE_TANGLE_TMUX="false"
@@ -264,8 +269,9 @@ OCTOPUS_ACTIVE_TANGLE_TASK_IDS=("tangle-900002-0")
 : > "$PID_FILE"
 
 octopus_tangle_cancel_active TERM
+: > "$allow_preledger_write"
 wait "$preledger_pid" 2>/dev/null || true
-sleep 1.1
+sleep 1
 
 if ! process_is_running "$preledger_pid" && [[ ! -e "$preledger_write" ]]; then
     test_pass

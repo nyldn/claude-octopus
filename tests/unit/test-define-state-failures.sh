@@ -332,6 +332,75 @@ sys.exit(bool(failures))
 PY_CONTROLS
 then test_pass; else test_fail "Discover continued after invalid synthesis or failed state writes"; fi
 
+test_case "Discover stops preparation when prior workflow state cannot be loaded"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_PREPARE'
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+root, scratch = map(Path, sys.argv[1:])
+trees = ('skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills')
+operations = ('init_state', 'set_current_workflow', 'get_decisions', 'read_state')
+failures = []
+checked = 0
+
+with tempfile.TemporaryDirectory(dir=scratch) as directory:
+    project = Path(directory)
+    state = project / 'state'
+    (state / 'state.json').mkdir(parents=True)
+    fixture = project / 'fixture'
+    manager = fixture / 'scripts/state-manager.sh'
+    manager.parent.mkdir(parents=True)
+    manager.write_text("""#!/usr/bin/env bash
+printf '%s\\n' "$1" >> "$STATE_CALLS"
+case "$1" in
+    get_decisions) printf '%s\\n' '[{"decision":"Keep the saved choice","phase":"define","rationale":"fixture"}]' ;;
+    read_state) printf '%s\\n' '{"context":{"define":"saved context"}}' ;;
+esac
+[[ "$1" != "$FAIL_OPERATION" ]]
+""")
+    manager.chmod(0o755)
+    calls = project / 'calls'
+    for tree in trees:
+        reference = (root / tree / 'flow-discover/references/prepare.md').read_text()
+        recipe = re.search(r'```bash\n(.*?)\n```', reference.split('### STEP 3:', 1)[1], re.S)[1]
+        for options in (('-c',), ('-euo', 'pipefail', '-c')):
+            for conditional in (False, True):
+                for failing in ('none', 'real-init', *operations):
+                    calls.write_text('')
+                    real = failing == 'real-init'
+                    env = dict(os.environ, OCTO_ROOT=str(root if real else fixture),
+                               OCTOPUS_WORKFLOW_STATE_DIR=str(state),
+                               STATE_CALLS=str(calls), FAIL_OPERATION=failing)
+                    program = recipe + '\nprintf "fleet preparation reached\\n"'
+                    if conditional:
+                        program = '(\n' + program + '\n) && exit 0; exit $?'
+                    result = subprocess.run(['bash', *options, program], env=env, cwd=project,
+                                            text=True, capture_output=True, timeout=10)
+                    success = failing == 'none'
+                    expected = () if real else (
+                        operations if success else operations[:operations.index(failing) + 1]
+                    )
+                    observed = tuple(calls.read_text().splitlines())
+                    if not ((result.returncode == 0) == success
+                            and ('fleet preparation reached' in result.stdout) == success
+                            and ('Keep the saved choice' in result.stdout) == success
+                            and observed == expected
+                            and (not real or 'not a regular file' in result.stderr)):
+                        failures.append(f'{tree}: {options=} {conditional=} {failing=} '
+                                        f'exit={result.returncode} calls={observed}')
+                    checked += 1
+    assert (state / 'state.json').is_dir(), 'initialization modified the existing directory'
+print(f'{checked - len(failures)}/{checked} Discover preparation controls passed')
+for failure in failures:
+    print(failure, file=sys.stderr)
+sys.exit(bool(failures))
+PY_PREPARE
+then test_pass; else test_fail "Discover continued without its saved workflow state"; fi
+
 test_case "Discover saves long finding lines without losing context or completion"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_LONG_FINDINGS'
 import json

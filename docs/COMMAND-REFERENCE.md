@@ -582,6 +582,10 @@ Discovery phase — Multi-AI research and exploration.
 - `octo explore Y`
 - `octo investigate Z`
 
+When invoked as a skill (`flow-discover`), Discover stops before research starts
+if saved workflow state cannot be loaded or recovered. If recovery succeeds, the
+skill archives the malformed state file and continues with fresh state.
+
 ---
 
 ### `/octo:define`
@@ -1843,10 +1847,10 @@ Pick up where you left off from a previous session.
 **Invocation:** Skill-based — triggered by: "resume", "continue", "pick up where I left off", "what was I doing", "restore session"
 
 **Behavior:**
-1. Uses the installed project-state helper to read `.octo/STATE.md` when available
-2. Loads context using adaptive tier
-3. Shows restoration summary
-4. Suggests next action
+1. Reads the first readable session handoff, including older saved copies
+2. Uses the installed project-state helper to read `.octo/STATE.md` when available
+3. Loads context using adaptive tier
+4. Shows restoration summary and suggests the next action
 
 ---
 
