@@ -6,14 +6,16 @@
 
 ### Fixed
 
-- Quick Mode keeps separate summaries when tasks or retries finish in the same
-  second, including multiple saves for the same commit. ([#1779](https://github.com/nyldn/claude-octopus/pull/1779))
-- Design Lineage restores the current revision even if an older design file
-  was edited more recently. If the revision chain cannot be read or contains
-  a cycle, Octopus stops and reports the problem. ([#1771](https://github.com/nyldn/claude-octopus/pull/1771))
-- On Windows, Octopus retries temporary access errors when saving JSON state.
-  It checks the destination and writer lock before each attempt and preserves
-  the previous state if the update cannot proceed. ([#1783](https://github.com/nyldn/claude-octopus/pull/1783))
+- Quick Mode saves separate summaries for tasks that finish in the same second.
+  ([#1779](https://github.com/nyldn/claude-octopus/pull/1779))
+  - Repeated saves for the same commit also keep separate summaries.
+- Design Lineage restores the current revision when an older file was touched more recently.
+  ([#1771](https://github.com/nyldn/claude-octopus/pull/1771))
+  - Octopus stops and reports unreadable revision metadata or a cycle.
+- Windows retries temporary `EPERM` errors when renaming JSON state files.
+  ([#1783](https://github.com/nyldn/claude-octopus/pull/1783))
+  - Each retry rechecks the destination and writer lock.
+  - If the save fails, the previous state remains available.
 
 ## [12.2.0] - 2026-12-22
 

@@ -15,7 +15,7 @@
         "source": "url",
         "url": "https://github.com/nyldn/claude-octopus.git"
       },
-      "description": "v12.2.1 - Keep Quick Mode summaries and current design revisions, and retry temporary Windows state-save errors. 31 personas, 49 commands, 64 skills. Run /octo:setup.",
+      "description": "v12.2.1 - Keep Quick Mode summaries and current design revisions, and retry Windows JSON renames after temporary EPERM errors. 31 personas, 49 commands, 64 skills. Run /octo:setup.",
       "version": "12.2.1",
       "author": {
         "name": "nyldn",
