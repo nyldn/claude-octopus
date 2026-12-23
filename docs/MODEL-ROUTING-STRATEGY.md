@@ -50,7 +50,8 @@ seat. Older clients, and clients configured for Amazon Bedrock, use the newest
 earlier Opus and Sonnet that the client supports. Octopus checks the CLI version,
 not whether the account can use a model. It sees Bedrock from the environment and
 Claude Code's settings files; if a wrapper script, a macOS or Windows device
-policy, or another source turns it on, pin the 5.5 models.
+policy, or another source turns it on, Octopus can select 5.6. If Bedrock cannot
+use it, pin an Opus and Sonnet model that your Claude CLI and Bedrock both support.
 A `claude` that runs through a version manager's shim or a relative path can change
 version between folders, so it does not get the 5.6 defaults. Pin the 5.6 models or set
 `OCTOPUS_CLAUDE_BIN` to the full path of the binary to use 5.6.

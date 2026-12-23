@@ -23,13 +23,14 @@
   - Codex hosts, which do not detect the Claude Code version.
   - The `anthropic-api` seat, which stays on Sonnet 5.5.
   - Bedrock turned on only by a wrapper script, shell alias or device policy is not detected.
-    Pin the 5.5 models there.
+    If Octopus selects 5.6 there, pin Opus and Sonnet models that your Claude CLI and Bedrock both support.
 - Opus seats and the `claude: opus` cost tier use your saved Opus model.
   ([#1782](https://github.com/nyldn/claude-octopus/pull/1782))
   - `OCTOPUS_OPUS_MODEL` wins over the saved model, including on that tier.
   - A saved Opus model also stays in place when Fable escalation is on.
-  - A saved `claude-opus-5` is ignored, because setup used to write it for everyone.
-    To pin it, run `/octo:model-config claude.opus claude-opus-5`.
+  - The old setup value `providers.claude.opus: claude-opus-5` is ignored, because everyone got it.
+    A pin saved in `providers.claude.opus_model` still works.
+    To pin Opus 5, run `/octo:model-config claude.opus claude-opus-5`.
   - A saved `claude-sonnet-5` default still wins. Remove it to follow the new default.
   - New configs no longer save an Opus model, and 12.1.2 then uses Sonnet for the `claude: opus` tier.
     Before rolling back, run `/octo:model-config claude.opus <model>`.
@@ -43,7 +44,7 @@
 - The `claude-sdk` retry after a Fable refusal stays inside `OCTOPUS_CLAUDE_SDK_ALLOWED_MODELS`.
   ([#1782](https://github.com/nyldn/claude-octopus/pull/1782))
   - If you set that list, add the fallback model, which is `claude-opus-5` by default.
-  - Or point `OCTOPUS_FABLE5_FALLBACK_MODEL` at a listed model.
+  - Or set `OCTOPUS_FABLE5_FALLBACK_MODEL` to a listed model that is not Fable.
 - `OCTOPUS_TANGLE_RUN_ID` has two new limits. Leave it unset or use a new ID.
   ([#1781](https://github.com/nyldn/claude-octopus/pull/1781))
   - It can no longer end in `-wave-<number>`.
@@ -58,6 +59,7 @@
 - Council applies the long-input rate to long Codex requests.
   ([#1780](https://github.com/nyldn/claude-octopus/pull/1780))
   - The seat must have run a single turn, and its Codex session file must confirm the request sizes.
+    Council waits up to five seconds for that check.
   - Otherwise, a turn with an input total above the limit keeps the base rate.
     The seat's cost is then a minimum, marked incomplete.
 - Embrace no longer stops when Develop runs only reasoning tasks.
