@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [12.2.0] - 2026-12-22
+
 ### Changed
 
 - Claude Opus 5.6 and Sonnet 5.6 are the default Claude CLI models on Claude Code v2.1.354 or later.
@@ -12,6 +14,7 @@
   - Opus 5.6 requires 30-day data retention unless your organization is eligible for zero data retention.
   - Amazon Bedrock, and `claude` run through a version manager's shim or a relative path, stay on 5.5. So does the `anthropic-api` seat.
   - Bedrock turned on only by a macOS or Windows device policy is not detected. Pin the 5.5 models there.
+  - Codex hosts do not detect the Claude Code version, so their Claude seats keep older defaults unless pinned.
 - Opus seats and the `claude: opus` cost tier use your saved Opus model.
   ([#1782](https://github.com/nyldn/claude-octopus/pull/1782))
   - `OCTOPUS_OPUS_MODEL` wins over the saved model, including on that tier.
