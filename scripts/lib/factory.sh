@@ -586,7 +586,19 @@ try:
                 follow_symlinks=False)
         # A failed score removal must keep the evidence that supports it.
         os.unlink(scorecard, dir_fd=directory)
-        os.unlink(holdout, dir_fd=directory)
+        try:
+            os.unlink(holdout, dir_fd=directory)
+        except OSError:
+            # Keep the scored reply protected from a later publisher if
+            # retirement failed while the original reply is still current.
+            if matches(directory, holdout, expected_reply):
+                try:
+                    os.link(archived_scorecard, scorecard, src_dir_fd=directory,
+                            dst_dir_fd=directory, follow_symlinks=False)
+                except OSError as error:
+                    print(f"Could not restore Factory scorecard; retained {archived_scorecard}: {error}",
+                          file=sys.stderr)
+            raise
     finally:
         os.close(directory)
 except OSError as error:

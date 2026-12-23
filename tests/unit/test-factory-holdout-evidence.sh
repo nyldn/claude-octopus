@@ -1772,15 +1772,16 @@ PYGENERATE
             holdout-retry-*-retirement-fails)
                 run_dirs=(.octo/factory/factory-*)
                 run_dir=${run_dirs[0]}
-                scorecard="$run_dir/satisfaction-scores.json"
-                if [[ "$production_case" == holdout-retry-reply-retirement-fails ]]; then
-                    scorecard="$run_dir/satisfaction-scores-before-retry-1.json"
-                fi
                 [[ "$rc" == 1 && -f retirement-attempted &&
                    $(wc -l < implementation-calls) -eq 1 && ! -e reported ]] &&
-                    cmp -- first-scorecard "$scorecard" &&
+                    cmp -- first-scorecard "$run_dir/satisfaction-scores.json" &&
+                    cmp -- first-scorecard "$run_dir/satisfaction-scores-before-retry-1.json" &&
                     cmp -- first-holdout-reply "$run_dir/holdout-results.md" &&
-                    cmp -- first-holdout-reply "$run_dir/holdout-results-before-retry-1.md"
+                    cmp -- first-holdout-reply "$run_dir/holdout-results-before-retry-1.md" || exit 1
+                if _factory_publish_holdout_reply "$run_dir/holdout-results.md" "new evaluation"; then
+                    exit 1
+                fi
+                cmp -- first-holdout-reply "$run_dir/holdout-results.md"
                 exit $?
                 ;;
             holdout-retry-missing|holdout-retry-blank|holdout-retry-nonfile)
