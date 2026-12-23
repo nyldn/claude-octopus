@@ -11,9 +11,12 @@
   - The version that counts is the one that runs the work, including one set in `OCTOPUS_CLAUDE_BIN`.
   - Older versions use the newest Opus and Sonnet they support.
   - Prices match the 5.5 versions, and existing pins still win.
-  - To stay on 5.5, run both of these commands:
-    - `/octo:model-config claude.opus claude-opus-5-5`
-    - `/octo:model-config claude claude-sonnet-5-5`
+  - To stay on 5.5:
+    - Unset `OCTOPUS_OPUS_MODEL`, `OCTOPUS_CLAUDE_MODEL` and `CLAUDE_MODEL`, which override saved models.
+    - Run `/octo:model-config claude.opus claude-opus-5-5`.
+    - Run `/octo:model-config claude claude-sonnet-5-5`.
+    - If you set `OCTOPUS_PROVIDERS_CONFIG`, those commands do not change that file.
+      Set its `providers.claude.opus` and `providers.claude.default` to the same models instead.
   - Enterprise admins must enable both models first.
   - Opus 5.6 requires 30-day data retention unless your organization is eligible for zero data retention.
 - Some setups do not get the 5.6 defaults, and use earlier Claude models unless you pin one.

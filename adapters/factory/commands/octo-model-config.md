@@ -195,10 +195,12 @@ CLI seats on Claude Code v2.1.354 and newer, at the same prices as their 5.5
 versions. When Octopus detects Amazon Bedrock, it uses earlier models by default.
 Opus 5.6 requires 30-day provider retention unless the organization is eligible
 for zero data retention, and Enterprise administrators must enable both models.
-To stay on 5.5, run this command with `claude.opus claude-opus-5-5`, then with
-`claude claude-sonnet-5-5`. These save `providers.claude.opus` and
-`providers.claude.default`. `OCTOPUS_CLAUDE_MODEL` is not a substitute: it also
-replaces Opus on the general Claude seat's premium tier.
+To stay on 5.5, first unset `OCTOPUS_OPUS_MODEL`, `OCTOPUS_CLAUDE_MODEL` and
+`CLAUDE_MODEL`, which override saved models. Then run this command with
+`claude.opus claude-opus-5-5`, and again with `claude claude-sonnet-5-5`. These save
+`providers.claude.opus` and `providers.claude.default` in
+`~/.claude-octopus/config/providers.json`. If `OCTOPUS_PROVIDERS_CONFIG` selects
+another file, set the same two keys in that file instead.
 Setup used to save `claude-opus-5` and `claude-sonnet-5` in those two settings. Opus seats ignore that saved Opus 5 value; pin Opus 5 with
 this command's `claude.opus claude-opus-5` arguments or `OCTOPUS_OPUS_MODEL=claude-opus-5`.
 A saved Sonnet 5 stays in use until you remove `providers.claude.default`.
