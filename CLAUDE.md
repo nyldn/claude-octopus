@@ -250,7 +250,7 @@ Always be mindful that external CLIs cost money:
   default remains Haiku 4.5. Account entitlement is separate from catalog admission.
 - 🔵 Claude (Fable 5.1, Mythos-class, opt-in via `OCTOPUS_OPUS_MODEL=claude-fable-5-1`): **$10/$50 per MTok**. 1M context, 128K output. Never auto-selected. The preserved `claude-fable-5` ID remains supported. Note: Anthropic retains prompts/outputs up to 30 days for safety classifiers. When pinned, apply the dispatch profile in `skills/blocks/fable5-prompting.md` (prompt anti-patterns, effort discipline, refusal fallback, judgment routing).
 - 🔵 Claude (Opus 5.6, default when `SUPPORTS_CLAUDE_5_6=true`, Claude Code v2.1.354+): $4/$20 per MTok input/output. 1M context. Thinking is always on.
-- 🔵 Claude (Opus 5.5, default on Claude Code v2.1.280 through v2.1.353 and on Amazon Bedrock, `SUPPORTS_OPUS_5_5=true`): $4/$20 per MTok input/output. 1M context, 128K output. Thinking is always on; the API default effort is `medium`.
+- 🔵 Claude (Opus 5.5, default on Claude Code v2.1.280 through v2.1.353 and on detected Amazon Bedrock setups, `SUPPORTS_OPUS_5_5=true`): $4/$20 per MTok input/output. 1M context, 128K output. Thinking is always on; the API default effort is `medium`.
 - 🔵 Claude (Opus 5, default when `SUPPORTS_OPUS_5=true` and Opus 5.5 is unavailable): $5/$25 per MTok input/output. 1M context, 128K output. Use `high` effort by default; raise it only for a bounded capability-sensitive step.
 - 🔵 Claude (Opus 5 Fast): $10/$50 per MTok — 2x standard cost. Use only when latency matters.
 - 🔵 Claude (Opus 4.7, legacy/current-minus-one): $5/$25 per MTok input/output. Used automatically on Claude Code versions before 2.1.154 when supported.
