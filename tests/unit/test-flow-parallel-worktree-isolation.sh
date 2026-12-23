@@ -208,6 +208,8 @@ export OCTO_ROOT="$PROJECT_ROOT"
 
 test_case "WBS publication serializes writers and publishes fresh plans with a single link"
 if python3 -I - "$PROJECT_ROOT/scripts/helpers/publish-parallel-wbs.py" "$TEST_TMP_DIR" <<'PY_WBS_PUBLICATION'
+from contextlib import redirect_stderr
+import io
 import os
 from pathlib import Path
 from runpy import run_path
@@ -269,6 +271,38 @@ class PublicationTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             publish(self.plan, None, lambda path: path.write_text('stale plan'))
         self.assertEqual(self.plan.read_text(), 'other plan')
+
+    def test_write_and_search_only_directory(self):
+        if os.geteuid() == 0:
+            self.skipTest('root bypasses directory permissions')
+        self.root.chmod(0o300)
+        try:
+            publish(self.plan, None, lambda path: path.write_text('first plan'))
+            publish(self.plan, self.plan.stat(), lambda path: path.write_text('updated plan'))
+            self.assertEqual(self.plan.read_text(), 'updated plan')
+        finally:
+            self.root.chmod(0o700)
+
+    def test_close_failure_reports_committed_plan(self):
+        close = os.close
+        replace = os.replace
+        warning = io.StringIO()
+
+        def replace_then_fail_close(staged, destination):
+            replace(staged, destination)
+            close_patch.start()
+
+        def fail_close_once(descriptor):
+            close_patch.stop()
+            close(descriptor)
+            raise OSError('injected close error')
+
+        close_patch = patch.object(os, 'close', fail_close_once)
+        self.addCleanup(close_patch.stop)
+        with patch.object(os, 'replace', replace_then_fail_close), redirect_stderr(warning):
+            publish(self.plan, None, lambda path: path.write_text('saved plan'))
+        self.assertEqual(self.plan.read_text(), 'saved plan')
+        self.assertIn('injected close error', warning.getvalue())
 
 
 unittest.main()

@@ -42,13 +42,21 @@ def publish_wbs(wbs_path, original, write):
 
 
 def publish_staged_wbs(wbs_path, staged, original):
-    # Lock the stable plan directory so replacing the WBS does not replace the lock.
-    directory = os.open(wbs_path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    # Keep a stable sibling file so replacing the plan preserves the lock
+    # and publishing only requires write and search access to its directory.
+    lock_path = wbs_path.with_name(f'.publish-{wbs_path.name}.lock')
+    lock = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o660)
     try:
+        opened = os.fstat(lock)
+        if not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1:
+            raise OSError('WBS publication lock must be a regular file with one link')
         try:
-            fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise BlockingIOError('another WBS publication is in progress; retry with the current plan') from exc
+        current = lock_path.lstat()
+        if not os.path.samestat(opened, current) or current.st_nlink != 1:
+            raise OSError('WBS publication lock changed; retry with the current plan')
         if original is None:
             if os.path.lexists(wbs_path):
                 raise FileExistsError('a WBS was saved during publication; retry with the current plan')
@@ -56,7 +64,10 @@ def publish_staged_wbs(wbs_path, staged, original):
             preserve_metadata(wbs_path, staged, original)
         os.replace(staged, wbs_path)
     finally:
-        os.close(directory)
+        try:
+            os.close(lock)
+        except OSError as exc:
+            print(f'WARNING: could not close the WBS publication lock: {exc}', file=sys.stderr)
 
 
 def preserve_metadata(wbs_path, staged, original):
