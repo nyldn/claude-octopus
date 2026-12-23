@@ -316,6 +316,56 @@ STUB
         test_fail "shim retried on Fable 5: out='$out' calls='$(cat "$CALL_LOG" 2>/dev/null)'"
     fi
 
+    test_case "shim does not retry on a model outside its allowlist"
+    : >"$CALL_LOG"
+    printf 'test prompt' | env PATH="$STUB_DIR:/usr/bin:/bin" \
+        CLAUDE_SDK_API_KEY=test-key OCTOPUS_CLAUDE_SDK_MODEL=claude-fable-5 \
+        OCTOPUS_CLAUDE_SDK_ALLOWED_MODELS=claude-fable-5,claude-sonnet-5-5 \
+        bash "$PROJECT_ROOT/scripts/helpers/claude-sdk-exec.sh" >/dev/null 2>&1 || true
+    if [[ "$(grep -c '' "$CALL_LOG")" == 1 ]] && ! grep -q -- "claude-opus-5" "$CALL_LOG"; then
+        test_pass
+    else
+        test_fail "shim retried outside the allowlist: $(cat "$CALL_LOG")"
+    fi
+
+    test_case "shim retries when the allowlist spells the fallback differently"
+    : >"$CALL_LOG"
+    printf 'test prompt' | env PATH="$STUB_DIR:/usr/bin:/bin" \
+        CLAUDE_SDK_API_KEY=test-key OCTOPUS_CLAUDE_SDK_MODEL=claude-fable-5-1 \
+        OCTOPUS_FABLE5_FALLBACK_MODEL=claude-opus-4-8 \
+        OCTOPUS_CLAUDE_SDK_ALLOWED_MODELS=claude-fable-5-1,claude-opus-4.8 \
+        bash "$PROJECT_ROOT/scripts/helpers/claude-sdk-exec.sh" >/dev/null 2>&1 || true
+    if [[ "$(grep -c '' "$CALL_LOG")" == 2 ]] && grep -q -- "claude-opus-4-8" "$CALL_LOG"; then
+        test_pass
+    else
+        test_fail "an allowlisted fallback was skipped: $(cat "$CALL_LOG")"
+    fi
+
+    test_case "the security reroute leaves another provider's aliases alone"
+    source "$PROJECT_ROOT/scripts/lib/fable5.sh"
+    if [[ "$(fable5_maybe_reroute fable security-auditor openai-compatible review)" == fable &&
+          "$(fable5_maybe_reroute claude-fable-5.1 security-auditor openai-compatible review)" == claude-fable-5.1 &&
+          "$(fable5_maybe_reroute claude-fable-5-1 security-auditor openai-compatible review 2>/dev/null)" == claude-opus-5 &&
+          "$(fable5_maybe_reroute fable security-auditor claude-opus review 2>/dev/null)" == claude-opus-5 ]]; then
+        test_pass
+    else
+        test_fail "the reroute changed a gateway alias or missed a Claude seat"
+    fi
+
+    test_case "shim and dispatch agree on which models are Fable"
+    eval "$(sed -n '/^_is_fable() {/,/^}/p' "$PROJECT_ROOT/scripts/helpers/claude-sdk-exec.sh")"
+    local id disagree=""
+    for id in fable claude-fable-5 claude-fable-5.1 claude-fable-5-2 us.anthropic.claude-fable-5-2 claude-fable-50 \
+        arn:aws:bedrock:us-east-1:000000000000:inference-profile/us.anthropic.claude-fable-5-2 \
+        vendor/x.claude-fable-5 openrouter/anthropic/claude-fable-5-1 claude-opus-5 ""; do
+        [[ "$(_is_fable "$id"; echo $?)" == "$(fable5_is_model "$id"; echo $?)" ]] || disagree+=" $id"
+    done
+    if [[ -z "$disagree" ]]; then
+        test_pass
+    else
+        test_fail "the helper would retry differently from dispatch for:$disagree"
+    fi
+
     test_case "shim does not retry when Fable 5 output is non-empty"
     : >"$CALL_LOG"
     cat >"$STUB_DIR/claude" <<STUB
@@ -375,7 +425,9 @@ STUB
     fi
 
     test_case "hook injects context with a Fable 5.1 pin"
-    out=$(OCTOPUS_OPUS_MODEL=claude-fable-5-1 bash "$PROJECT_ROOT/hooks/fable5-inject.sh" 2>/dev/null)
+    [[ "$(OCTOPUS_OPUS_MODEL=fable bash "$PROJECT_ROOT/hooks/fable5-inject.sh" 2>/dev/null)" == *"FABLE 5 MODE ACTIVE"* ]] ||
+        test_fail "the session hook ignored the fable alias"
+    out=$(OCTOPUS_OPUS_MODEL=claude-fable-5.1 bash "$PROJECT_ROOT/hooks/fable5-inject.sh" 2>/dev/null)
     if [[ "$out" == *"additionalContext"* && "$out" == *"FABLE 5 MODE ACTIVE"* ]]; then
         test_pass
     else
@@ -544,6 +596,28 @@ group_fable5_escalation() {
         test_pass
     else
         test_fail "Opus 5.5 should remain eligible for the opted-in escalation, got '$got'"
+    fi
+
+    test_case "a saved Opus pin is not escalated"
+    echo '{"providers":{"claude":{"opus":"claude-opus-5-5"}}}' >"$TEST_TMP_DIR/saved-opus.json"
+    got=$(env OCTOPUS_STATE_DIR="$OCTOPUS_STATE_DIR" WORKSPACE_DIR="$WORKSPACE_DIR" \
+        OCTOPUS_PROVIDERS_CONFIG="$TEST_TMP_DIR/saved-opus.json" bash -c "
+    source '$FEATURES_LIB'; source '$PROJECT_ROOT/scripts/lib/quota-watcher.sh'
+    source '$PROJECT_ROOT/scripts/lib/model-resolver.sh'; source '$FABLE_LIB'
+    fable5_maybe_escalate 'claude-opus-5-5' 'architect' 'claude-opus' 'grasp'")
+    if [[ "$got" == "claude-opus-5-5" ]]; then
+        test_pass
+    else
+        test_fail "a saved Opus pin must stay in use, got '$got'"
+    fi
+
+    test_case "an allowlist without Fable stops the escalation before it is claimed"
+    if [[ "$(escalate architect OCTOPUS_RUN_ID=allowlist-claim OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-opus-5)" == claude-opus-5 &&
+          "$(escalate architect OCTOPUS_RUN_ID=allowlist-claim OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-opus-5,claude-fable-5-1)" == claude-fable-5-1 &&
+          "$(escalate architect OCTOPUS_RUN_ID=allowlist-claim)" == claude-opus-5 ]]; then
+        test_pass
+    else
+        test_fail "the Claude allowlist did not decide whether Fable is claimed"
     fi
 
     test_case "strategist escalates to Fable 5"

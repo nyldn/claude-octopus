@@ -44,7 +44,7 @@ You need **zero** external providers to start — Claude is built in, and each a
 - **Visual Indicators & transparency:** Launches show a 🐙 banner and provider markers (🔴 🧭 🟣 🔵) so you always know which models ran. Flags like `--dry-run`, `--verbose`, and `--quality` keep runs auditable.
 - **Native Windows (Node 20+) & POSIX:** Linux, macOS, and native Windows (`bin/octopus.cmd`, Node 20+ `runtime/hooks/guard.mjs`) run natively — see [Using Claude Code from Windows](#using-claude-code-from-windows) for WSL setup and generated wrappers for Octopus script entry points. Verify installation health anytime with `octopus doctor`, `octopus cache-check --json`, or `octopus repair --dry-run`.
 - **Lean hook-free starter:** Need zero shell hooks for security-conscious teams or hook-free hosts? Use [`config/starter-hook-free-manifest.json`](config/starter-hook-free-manifest.json) (10 core commands, `"hooks": {}`) or run `octopus install --hook-free --apply` (preview: `npx @nyldn/octopus install --hook-free --dry-run`).
-- **Runtime compatibility:** Claude Code **v2.1.346+** is the minimum supported runtime; the current plugin tracks 185 Claude Code capability flags through **Claude Code v2.1.284**.
+- **Runtime compatibility:** Claude Code **v2.1.346+** is the minimum supported runtime; the current plugin tracks 186 Claude Code capability flags through **Claude Code v2.1.354**.
 
 <details>
 <summary>Other hosts: Codex CLI, Cursor, Factory AI Droid, OpenCode, and MCP Server</summary>
@@ -154,7 +154,7 @@ Claude Octopus coordinates twelve external provider integrations alongside the b
 
 | Provider | Primary Role | Auth / Cost Notes |
 |----------|-------------|-------------------|
-| 🔵 Claude (Opus 5.5 / Sonnet 5.5) | Architecture, security reasoning, orchestration, final synthesis | Built into Claude Code (optional `claude-sdk` 1M-context seat) |
+| 🔵 Claude (Opus 5.6 / Sonnet 5.6) | Architecture, security reasoning, orchestration, final synthesis | Built into Claude Code (optional `claude-sdk` 1M-context seat) |
 | 🔴 Codex (GPT-6.2 Sol / 6.1 Terra) | Independent implementation, edge-case hunting, adversarial review | `codex login` (ChatGPT sub) or `OPENAI_API_KEY` |
 | 🧭 Antigravity CLI (`agy`) | Google Antigravity cross-family review and research seat | Local `agy` auth (included with existing subscriptions) |
 | 🟢 Copilot · 🟪 Cursor CLI (`agent`) | Zero-extra-cost subscription review, debate, and council seats | Existing Copilot / Cursor subscriptions |
@@ -177,11 +177,11 @@ Octopus aligns with the **Agent Plugins v1.0.0** open `plugin.json` specificatio
 <!-- BEGIN CURRENT RELEASE -->
 > 🆕 **v12.1.2 — Add Claude Opus 5.6 and Sonnet 5.6, retire Codex Spark, and make Windows and Parallel more reliable.**
 >
-> **Default roster:** Claude Opus 5.5 leads architecture, planning, security reasoning, and final judgment; GPT-6.2 Sol is the independent implementation/review peer; Claude Sonnet 5.5 is the standard Claude seat; Fable 5.1 remains an opt-in judgment escalation. Existing model pins and provider configuration still win, except for the saved Codex model migration that `/octo:model-config` describes; it also lists the settings and files you must update yourself. See [the routing strategy](docs/MODEL-ROUTING-STRATEGY.md).
+> **Default roster:** Claude Opus 5.6 leads architecture, planning, security reasoning, and final judgment; GPT-6.2 Sol is the independent implementation/review peer; Claude Sonnet 5.6 is the standard Claude seat; Claude Code before v2.1.354, Amazon Bedrock and Codex hosts use earlier Claude defaults; Fable 5.1 remains an opt-in judgment escalation. Existing model pins and provider configuration still win, except for `providers.claude.opus` saved as `claude-opus-5`, which setup wrote (pin it with `OCTOPUS_OPUS_MODEL`) and the saved Codex model migration that `/octo:model-config` describes; it also lists the settings and files you must update yourself. See [the routing strategy](docs/MODEL-ROUTING-STRATEGY.md).
 <!-- END CURRENT RELEASE -->
 
 <!-- BEGIN CURRENT MODEL DEFAULTS -->
-- Current fresh configurations use **GPT-6.2 Sol** for Codex implementation/review, **Claude Opus 5.5** for premium Claude work, and **Claude Sonnet 5.5** for the standard Claude seat. Some saved Codex model settings, including GPT-5.6 Sol and Terra pins (retiring 2026-12-23), move to current models; `/octo:model-config` lists which fields migrate and which settings, files and models you must update yourself. `OCTOPUS_LEGACY_ROLES=1` restores the pre-frontier role mapping.
+- Current fresh configurations use **GPT-6.2 Sol** for Codex implementation/review, **Claude Opus 5.6** for premium Claude work, and **Claude Sonnet 5.6** for the standard Claude seat. Claude Code before v2.1.354, Amazon Bedrock and Codex hosts use earlier Claude defaults. Some saved Codex model settings, including GPT-5.6 Sol and Terra pins (retiring 2026-12-23), move to current models; `/octo:model-config` lists which fields migrate and which settings, files and models you must update yourself. `OCTOPUS_LEGACY_ROLES=1` restores the pre-frontier role mapping.
 <!-- END CURRENT MODEL DEFAULTS -->
 
 | Version | Best Features |
@@ -195,7 +195,7 @@ Octopus aligns with the **Agent Plugins v1.0.0** open `plugin.json` specificatio
 | **Providers** | Claude only | Claude only | Claude host; Codex, Antigravity CLI, Copilot, Qwen, Ollama, Perplexity, OpenRouter, OrcaRouter, OpenCode, Cursor CLI, Grok, and Kimi Code |
 | **Consensus gates** | No | No | Yes — 75% agreement threshold across model families |
 
-**Pricing & explicit-only escalations:** API rate cards checked 2026-11-26 ([GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) $2/$10, [Sonar Pro](https://docs.perplexity.ai/docs/getting-started/pricing) $3/$15 plus $6–$14/1K request fee, Opus 5.5 $4/$20 per MTok). OAuth/subscription seats (Codex via ChatGPT, Antigravity, and Copilot) bill nothing extra; Ollama is free. Long-context and provider-specific rate rules can increase costs on large runs — check `/octo:usage`. Explicit-only Fable 5.1 host pins require Claude Code v2.1.255 or newer (`CLAUDE_SDK_API_KEY` + `claude-agent` for the independent SDK seat); Exact model-qualified Fable security seats fail closed.
+**Pricing & explicit-only escalations:** API rate cards checked 2026-11-26 ([GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) $2/$10, [Sonar Pro](https://docs.perplexity.ai/docs/getting-started/pricing) $3/$15 plus $6–$14/1K request fee, Opus 5.6 $4/$20 per MTok, checked 2026-12-22). OAuth/subscription seats (Codex via ChatGPT, Antigravity, and Copilot) bill nothing extra; Ollama is free. Long-context and provider-specific rate rules can increase costs on large runs — check `/octo:usage`. Explicit-only Fable 5.1 host pins require Claude Code v2.1.255 or newer (`CLAUDE_SDK_API_KEY` + `claude-agent` for the independent SDK seat); Exact model-qualified Fable security seats fail closed.
 
 </details>
 

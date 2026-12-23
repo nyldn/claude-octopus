@@ -178,7 +178,7 @@ for flag in SUPPORTS_OPUS_4_8 SUPPORTS_DYNAMIC_WORKFLOWS \
 done
 
 # v2.1.197-219 model flags
-for flag in SUPPORTS_SONNET_5 SUPPORTS_OPUS_5 SUPPORTS_OPUS_5_5; do
+for flag in SUPPORTS_SONNET_5 SUPPORTS_OPUS_5 SUPPORTS_OPUS_5_5 SUPPORTS_CLAUDE_5_6; do
     if grep -c "${flag}=false" "$ORCH" >/dev/null 2>&1; then
         pass "Declaration: $flag"
     else

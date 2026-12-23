@@ -801,7 +801,7 @@ class RunControlTest(unittest.TestCase):
     def test_expired_assessment_cannot_claim_target_success(self):
         """Record completed judge results after expiry without reporting target success."""
         self.run = self.base/'short-run'; self.run.mkdir()
-        self.deadline = time.time()+2.5
+        self.deadline = time.time()+10  # A slow macOS runner needs more than 2.5 seconds for the pair.
         init_state = self.cli('init',self.run,self.original,self.rubric,'--deadline',self.deadline,'--claude','claude:claude-fixed','--codex','codex:codex-fixed')
         self.assertEqual((init_state['max_calls'], init_state['max_rounds'], init_state['max_stalls']), (30, 8, 3))
         self.budget = init_state['max_calls']
