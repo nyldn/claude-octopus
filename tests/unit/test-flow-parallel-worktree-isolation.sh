@@ -369,6 +369,22 @@ class PublicationTests(unittest.TestCase):
         self.assertTrue(os.path.samestat(original_lock, lock_path.stat()))
         self.assertEqual(self.plan.read_text(), 'updated plan')
 
+    def test_lock_owner_can_retry_interrupted_shared_initialization(self):
+        self.root.chmod(0o2770)
+        lock_path = self.root / '.publish-wbs.json.lock'
+        with patch.object(os, 'fchmod', side_effect=OSError('interrupted initialization')):
+            with self.assertRaisesRegex(OSError, 'interrupted initialization'):
+                publish(self.plan, None, lambda path: path.write_text('unused plan'))
+        original_lock = lock_path.stat()
+        self.assertFalse(self.plan.exists())
+
+        publish(self.plan, None, lambda path: path.write_text('retried plan'))
+
+        retried_lock = lock_path.stat()
+        self.assertTrue(os.path.samestat(original_lock, retried_lock))
+        self.assertEqual(stat.S_IMODE(retried_lock.st_mode), 0o660)
+        self.assertEqual(self.plan.read_text(), 'retried plan')
+
     def test_failed_elevated_save_prepares_lock_for_plan_owner(self):
         self.plan.write_text('original plan')
         original = self.plan.stat()

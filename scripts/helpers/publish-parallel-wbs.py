@@ -48,8 +48,9 @@ def publish_staged_wbs(wbs_path, staged, original):
     # and publishing only requires write and search access to its directory.
     lock_path = wbs_path.with_name(f'.publish-{wbs_path.name}.lock')
     flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
+    owner_mode = stat.S_IRUSR | stat.S_IWUSR
     try:
-        lock = os.open(lock_path, flags | os.O_CREAT | os.O_EXCL, 0o600)
+        lock = os.open(lock_path, flags | os.O_CREAT | os.O_EXCL, owner_mode)
         created = True
     except FileExistsError:
         lock = os.open(lock_path, flags)
@@ -66,19 +67,24 @@ def publish_staged_wbs(wbs_path, staged, original):
         if not os.path.samestat(opened, current) or current.st_nlink != 1:
             raise OSError('WBS publication lock changed; retry with the current plan')
 
+        publisher_uid = os.geteuid()
         mode = stat.S_IMODE(opened.st_mode)
-        if created:
-            mode = stat.S_IRUSR | stat.S_IWUSR
+        if created or (opened.st_uid == publisher_uid and mode == owner_mode):
+            # The owner can finish initialization if the first save stopped
+            # while the lock still had its initial owner-only mode.
             parent = wbs_path.parent.stat()
             shared_access = stat.S_IWGRP | stat.S_IXGRP
+            desired_mode = owner_mode
             if opened.st_gid == parent.st_gid and parent.st_mode & shared_access == shared_access:
-                mode |= stat.S_IRGRP | stat.S_IWGRP
-            os.fchmod(lock, mode)
-        if original is not None and opened.st_uid == os.geteuid() and opened.st_uid != original.st_uid:
+                desired_mode |= stat.S_IRGRP | stat.S_IWGRP
+            if mode != desired_mode:
+                os.fchmod(lock, desired_mode)
+                mode = desired_mode
+        if original is not None and opened.st_uid == publisher_uid and opened.st_uid != original.st_uid:
             # Hand off access before metadata checks so a rejected save can
             # still be retried by the owner of the existing plan.
             if not created:
-                os.fchmod(lock, mode | stat.S_IRUSR | stat.S_IWUSR)
+                os.fchmod(lock, mode | owner_mode)
             os.fchown(lock, original.st_uid, -1)
 
         if original is None:
