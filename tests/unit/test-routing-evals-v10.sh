@@ -126,6 +126,16 @@ else
     test_fail "Opus 5.5-capable verifier route returned: $opus55_review"
 fi
 
+test_case "evaluated premium routing prefers Opus 5.6 when the host supports it"
+opus56_decision="$(SUPPORTS_CLAUDE_5_6=true SUPPORTS_OPUS_5_5=true bash -c \
+    'source "$1"; octo_route_decision premium eval "" "" false "" ""' \
+    _ "$PROFILE_LIB")"
+if jq -e '.provider == "claude-opus" and .model == "claude-opus-5-6"' <<< "$opus56_decision" >/dev/null; then
+    test_pass
+else
+    test_fail "Opus 5.6-capable premium route returned: $opus56_decision"
+fi
+
 test_case "Fable input gate accepts the default byte ceiling exactly"
 if bash -c 'source "$1"; fable5_prompt_within_budget 524288' _ "$FABLE_LIB"; then
     test_pass
@@ -294,7 +304,7 @@ else
 fi
 
 test_case "oversized Fable prompt is absent from the generated provider command"
-command="$(env OCTOPUS_FABLE5_ROUTING=escalate SUPPORTS_SDK_MODEL_CAPS=false \
+command="$(env -u OCTOPUS_PROVIDERS_CONFIG HOME="$TEST_TMP_DIR/no-config" OCTOPUS_FABLE5_ROUTING=escalate SUPPORTS_SDK_MODEL_CAPS=false \
   SUPPORTS_OPUS_5=true SUPPORTS_OPUS_4_8=true SUPPORTS_OPUS_4_7=true \
   SUPPORTS_EFFORT_COMMAND=false SUPPORTS_XHIGH_EFFORT=false \
   PLUGIN_DIR="$PROJECT_ROOT" bash -c '
@@ -896,7 +906,7 @@ test_explicit_score_extraction() {
     func_body=$(sed -n '/^score_cross_model_review()/,/^}/p' "$ALL_SRC")
 
     # v9.5: score function uses bash regex vars (_re_sec, _re_rel, etc.)
-    if echo "$func_body" | grep -q '_re_sec.*ecurity.*10' && echo "$func_body" | grep -q '_re_rel.*eliability.*10'; then
+    if grep -q '_re_sec.*ecurity.*10' <<< "$func_body" && grep -q '_re_rel.*eliability.*10' <<< "$func_body"; then
         test_pass
     else
         test_fail "Explicit score extraction patterns not found"
@@ -909,7 +919,7 @@ test_heuristic_scoring() {
     local func_body
     func_body=$(sed -n '/^score_cross_model_review()/,/^}/p' "$ALL_SRC")
 
-    if echo "$func_body" | grep -q "vulnerab\|injection\|xss" && echo "$func_body" | grep -q "crash\|unstable"; then
+    if grep -q "vulnerab\|injection\|xss" <<< "$func_body" && grep -q "crash\|unstable" <<< "$func_body"; then
         test_pass
     else
         test_fail "Heuristic keyword patterns not found"
@@ -922,10 +932,10 @@ test_scorecard_format() {
     local func_body
     func_body=$(sed -n '/^format_review_scorecard()/,/^}/p' "$ALL_SRC")
 
-    if echo "$func_body" | grep -q "Security:" && \
-       echo "$func_body" | grep -q "Reliability:" && \
-       echo "$func_body" | grep -q "Performance:" && \
-       echo "$func_body" | grep -q "Accessibility:"; then
+    if grep -q "Security:" <<< "$func_body" && \
+       grep -q "Reliability:" <<< "$func_body" && \
+       grep -q "Performance:" <<< "$func_body" && \
+       grep -q "Accessibility:" <<< "$func_body"; then
         test_pass
     else
         test_fail "Scorecard dimensions not all present"
@@ -940,7 +950,7 @@ test_cross_model_assignment() {
 
     # Google seat is agy (Gemini CLI sunset 2026-06-18): codex author -> agy
     # reviewer, agy author -> codex reviewer.
-    if echo "$func_body" | grep -q 'codex.*agy' && echo "$func_body" | grep -q 'agy.*codex'; then
+    if grep -q 'codex.*agy' <<< "$func_body" && grep -q 'agy.*codex' <<< "$func_body"; then
         test_pass
     else
         test_fail "Cross-model assignment not correct"
@@ -1964,7 +1974,7 @@ ox_line="$(printf '%s\n' "$order" | grep -n -F 'commandcode:stealth/ox-alpha' | 
 luna_line="$(printf '%s\n' "$order" | grep -n -F 'codex:gpt-5.6-luna' | head -1 | cut -d: -f1)"
 all_present=true
 for spec in 'commandcode:stealth/ox-alpha' 'commandcode:minimaxai/minimax-m3' 'commandcode:deepseek/deepseek-v4-flash' 'codex:gpt-5.6-luna' 'codex:gpt-5.6-sol'; do
-  printf '%s\n' "$order" | grep -Fxq "$spec" || all_present=false
+  grep -Fxq "$spec" <<< "$order" || all_present=false
 done
 if [[ "$all_present" == true && -n "$ox_line" && -n "$luna_line" && "$ox_line" -lt "$luna_line" ]]; then test_pass; else test_fail "review order mismatch"; fi
 
@@ -2488,7 +2498,7 @@ design_review_run_synthesis_with_recovery 'commandcode:minimaxai/minimax-m3' 'sy
 if [[ "$synth_agent" == 'commandcode:minimaxai/minimax-m3' ]] && \
    [[ "$(wc -l < "$CALLS" | tr -d ' ')" == '2' ]] && \
    [[ "$synth_out" == *'RESOLUTION:'* ]] && \
-   find "$RESULTS_DIR/design-review-diagnostics" -type f -name 'synthesis-design-synthesizer-*.json' | grep -q .; then
+   find "$RESULTS_DIR/design-review-diagnostics" -type f -name 'synthesis-design-synthesizer-*.json' | grep . >/dev/null; then
   test_pass
 else
   test_fail "same-model synthesis retry did not recover: agent=$synth_agent calls=$(tr '\n' '|' < "$CALLS")"
@@ -2621,8 +2631,8 @@ actual_labels="$(printf '%s\n' "$fleet_output" | cut -d'|' -f2)"
 expected_count="$(printf '%s\n' "$expected_labels" | wc -l | tr -d ' ')"
 if [[ "$record_count" -eq "$expected_count" && "$line_count" -eq "$expected_count" ]] && \
    [[ "$actual_labels" == "$expected_labels" ]] && \
-   ! printf '%s\n' "$fleet_output" | grep -q '^PROJECT_DOCUMENTATION_PATH:$' && \
-   ! printf '%s' "$fleet_output" | grep -q $'\r'; then
+   ! grep -q '^PROJECT_DOCUMENTATION_PATH:$' <<< "$fleet_output" && \
+   ! grep -q $'\r' <<< "$fleet_output"; then
   test_pass
 else
   test_fail "review fleet records did not match the eight semantic seats: records=$record_count lines=$line_count labels=[$(tr '\n' ';' <<< "$actual_labels")]"
@@ -3213,7 +3223,7 @@ test_single_provider_fallback() {
     local exit_code=$?
 
     # Should still work with single provider
-    if [[ $exit_code -eq 0 ]] || ! echo "$output" | grep -qi "fatal\|error.*no providers"; then
+    if [[ $exit_code -eq 0 ]] || ! grep -qi "fatal\|error.*no providers" <<< "$output"; then
         test_pass
     else
         test_fail "Should work with single provider: $output"
@@ -3247,7 +3257,7 @@ test_help_accessibility() {
     for cmd in "${commands[@]}"; do
         local help_output=$("$PROJECT_ROOT/scripts/orchestrate.sh" "$cmd" --help 2>&1 || true)
 
-        if ! echo "$help_output" | grep -qi "usage\|help\|$cmd"; then
+        if ! grep -qi "usage\|help\|$cmd" <<< "$help_output"; then
             test_fail "No help for command: $cmd"
             return 1
         fi
@@ -3261,7 +3271,7 @@ test_invalid_command_handling() {
 
     local output=$("$PROJECT_ROOT/scripts/orchestrate.sh" invalid-nonexistent-command 2>&1 || true)
 
-    if echo "$output" | grep -qi "error\|invalid\|unknown\|usage"; then
+    if grep -qi "error\|invalid\|unknown\|usage" <<< "$output"; then
         test_pass
     else
         test_fail "Should show error for invalid command"
@@ -3720,7 +3730,9 @@ helper_path, request_path, marker_path = sys.argv[1:4]
 spec=importlib.util.spec_from_file_location("preview_sigterm", helper_path)
 mod=importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
 def slow(_request, temp_root):
-    Path(marker_path).write_text(str(temp_root))
+    # Rename, so the parent never reads the marker before the path is in it.
+    Path(marker_path + ".tmp").write_text(str(temp_root))
+    Path(marker_path + ".tmp").replace(marker_path)
     while True: time.sleep(0.05)
 mod.preview_policy=slow
 sys.argv=[helper_path, "--input", request_path]
@@ -3790,7 +3802,7 @@ test_routing_first_match_wins() {
     func_body=$(sed -n '/^match_routing_rule()/,/^}/p' "$ALL_SRC")
 
     # Should return after first match
-    if echo "$func_body" | grep -q "return 0"; then
+    if grep -q "return 0" <<< "$func_body"; then
         test_pass
     else
         test_fail "First-match-wins pattern not found"
@@ -3803,7 +3815,7 @@ test_routing_no_match_returns_1() {
     local func_body
     func_body=$(sed -n '/^match_routing_rule()/,/^}/p' "$ALL_SRC")
 
-    if echo "$func_body" | grep -q "return 1"; then
+    if grep -q "return 1" <<< "$func_body"; then
         test_pass
     else
         test_fail "No-match return 1 not found"
@@ -3816,7 +3828,7 @@ test_routing_graceful_no_file() {
     local func_body
     func_body=$(sed -n '/^load_routing_rules()/,/^}/p' "$ALL_SRC")
 
-    if echo "$func_body" | grep -q "return 1"; then
+    if grep -q "return 1" <<< "$func_body"; then
         test_pass
     else
         test_fail "Missing file not handled gracefully"

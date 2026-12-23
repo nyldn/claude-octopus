@@ -1321,7 +1321,7 @@ smart_router() {
 
     for target in "${SKILL_TARGETS[@]}"; do
       # Verify target appears in the Routes To column of the STEP 3 routing tables
-      if printf '%s\n' "$ROUTED_TARGETS" | grep -Fxq "$target"; then
+      if grep -Fxq "$target" <<< "$ROUTED_TARGETS"; then
         pass "routes to $target"
       else
         fail "routes to $target" "not found in STEP 3 routing tables Routes To column"

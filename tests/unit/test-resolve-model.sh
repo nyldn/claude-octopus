@@ -135,7 +135,7 @@ cat > "$CONFIG_FILE" << EOF
 EOF
 cache_seed_output="$CLAUDE_OCTOPUS_WORKSPACE/cache-seed.out"
 resolve_octopus_model codex codex > "$cache_seed_output"
-cache_var="$(compgen -v | grep '^_OCTO_MODEL_CACHE_MC_V3_codex_A_codex_' | head -1)"
+cache_var="$(compgen -v | grep '^_OCTO_MODEL_CACHE_MC_V4_codex_A_codex_' | head -1)"
 memory_result=""
 persistent_result=""
 if [[ -n "$cache_var" ]]; then
@@ -1426,6 +1426,41 @@ if [[ "$codex_saved_res" == "gpt-6.2-sol" ]] &&
 else
     test_fail "saved retired defaults leaked: codex=[$codex_saved_res] claude=[$claude_saved_res]"
 fi
+test_case "every saved Codex Spark shape resolves to Luna and leaves the file alone"
+spark_failures=""
+while IFS='~' read -r spark_label spark_edit spark_phase spark_role; do
+    configure
+    edit_config '.providers.codex = {default:"gpt-6.2-sol",mini:"gpt-6.1-terra",spark:"gpt-5.6-luna"} | .routing = {} | .tiers = {} | .cost_mode = "standard" | '"${spark_edit//SPARK/gpt-5.3-codex-spark}"
+    [[ "$spark_label" != escaped* ]] || sed -i.bak 's/codex-spark"/codex-\\u0073park"/' "$OCTOPUS_PROVIDERS_CONFIG"
+    spark_before="$(cksum < "$OCTOPUS_PROVIDERS_CONFIG")"
+    spark_res="$(resolve_octopus_model codex codex "$spark_phase" "$spark_role" 2>/dev/null)" || spark_res=failed
+    [[ "$spark_res" == gpt-5.6-luna && "$(cksum < "$OCTOPUS_PROVIDERS_CONFIG")" == "$spark_before" ]] ||
+        spark_failures+="$spark_label=[$spark_res] "
+done <<'SHAPES'
+default~.providers.codex.default = "SPARK"~~
+override~.overrides.codex = "SPARK"~~
+escaped override~.overrides.codex = "SPARK"~~
+qualified override~.overrides.codex = "openai:SPARK"~~
+namespaced default~.providers.codex.default = "openai/SPARK"~~
+string route to the default~.routing.phases.review = "codex:SPARK" | .providers.codex.default = "gpt-5.6-luna" | .providers.codex["5.6-luna"] = "gpt-5.3-codex"~review~
+role whose name contains the model~.routing.roles["review-SPARK"] = "gpt-5.6-luna"~review~review-gpt-5.3-codex-spark
+provider role~.providers.codex.roles.reviewer = "SPARK"~review~reviewer
+role object~.routing.roles.reviewer = {provider:"codex",model:"SPARK",note:"SPARK"}~review~reviewer
+openai role object~.routing.roles.reviewer = {provider:"openai",model:"SPARK"}~review~reviewer
+role object without provider~.routing.roles.reviewer = {model:"SPARK"}~review~reviewer
+bare phase route~.routing.phases.review = "SPARK"~review~
+bare tier~.cost_mode = "budget" | .tiers.budget.codex = "SPARK"~~
+qualified tier~.cost_mode = "budget" | .tiers.budget.codex = "openai:SPARK"~~
+object tier~.cost_mode = "budget" | .tiers.budget.codex = {capability:"codex:SPARK",reasoning:"low"}~~
+SHAPES
+configure
+edit_config '.cost_mode = "budget" | .tiers.budget.codex = {capability:"codex:gpt-5.3-codex-spark",reasoning:"low"}'
+spark_res="$(resolve_octopus_model codex codex '' '' tier-reasoning 2>/dev/null)" || spark_res=failed
+[[ "$spark_res" == low ]] || spark_failures+="tier effort=[$spark_res] "
+configure
+edit_config '.cost_mode = "standard" | .tiers = {} | .routing = {} | .providers.codex.default = "/gpt-5.3-codex-spark"'
+spark_res="$(resolve_octopus_model codex codex 2>/dev/null)" && spark_failures+="invalid path accepted=[$spark_res] "
+[[ -z "$spark_failures" ]] && test_pass || test_fail "saved Spark settings did not resolve to Luna: $spark_failures"
 test_summary
 ;;
 *) printf 'Unknown C3b group: %s\n' "$group_name" >&2; exit 2 ;;

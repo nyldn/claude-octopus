@@ -126,25 +126,21 @@ Provider Availability:
 
 ### STEP 3: Read Prior State (MANDATORY - State Management)
 
-**Before executing the workflow, read any prior context:**
+Before executing the workflow, read any prior context. If a state operation
+fails, report its error and stop before preparing the research fleet.
 
 ```bash
-# Initialize state if needed
-"${OCTO_ROOT:?}/scripts/state-manager.sh" init_state
+state_manager="${OCTO_ROOT:?}/scripts/state-manager.sh"
+"$state_manager" init_state || exit 1
+"$state_manager" set_current_workflow "flow-discover" "discover" || exit 1
 
-# Set current workflow
-"${OCTO_ROOT:?}/scripts/state-manager.sh" set_current_workflow "flow-discover" "discover"
+prior_decisions=$("$state_manager" get_decisions "all") || exit 1
+prior_state=$("$state_manager" read_state) || exit 1
+prior_context=$(jq -r '.context' <<< "$prior_state") || exit 1
 
-# Get prior decisions (if any)
-prior_decisions=$("${OCTO_ROOT:?}/scripts/state-manager.sh" get_decisions "all")
-
-# Get context from previous phases
-prior_context=$("${OCTO_ROOT:?}/scripts/state-manager.sh" read_state | jq -r '.context')
-
-# Display what you found (if any)
 if [[ "$prior_decisions" != "[]" && "$prior_decisions" != "null" ]]; then
   echo "📋 Building on prior decisions:"
-  echo "$prior_decisions" | jq -r '.[] | "  - \(.decision) (\(.phase)): \(.rationale)"'
+  jq -r '.[] | "  - \(.decision) (\(.phase)): \(.rationale)"' <<< "$prior_decisions" || exit 1
 fi
 ```
 

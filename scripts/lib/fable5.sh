@@ -38,10 +38,17 @@ _fable5_lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if ! declare -f octo_frontier_claim >/dev/null 2>&1; then
     source "${_fable5_lib_dir}/frontier-escalation.sh" 2>/dev/null || true
 fi
+if ! declare -f octo_model_in_allowlist >/dev/null 2>&1; then
+    source "${_fable5_lib_dir}/agent-spec.sh" 2>/dev/null || true
+fi
 
+# Pins may use the Claude alias, a dotted version (dispatch rewrites dots later) or a
+# Bedrock ID such as us.anthropic.claude-fable-5-2. A vendor/ID belongs to another provider.
 fable5_is_model() {
     case "${1:-}" in
-        "$FABLE5_MODEL_ID"|"$FABLE5_LEGACY_MODEL_ID"|claude-fable-5-2) return 0 ;;
+        arn:*.claude-fable-5*) return 0 ;;
+        */*) return 1 ;;
+        fable|claude-fable-5|claude-fable-5[.-]*|*.claude-fable-5*) return 0 ;;
     esac
     return 1
 }
@@ -149,6 +156,11 @@ fable5_is_security_dispatch() {
 # dispatch. Swaps Fable 5 for the configured current-Opus fallback.
 fable5_maybe_reroute() {
     local model="${1:-}"
+    # Another provider can use an alias such as "fable" for anything.
+    case "${3:-}:$model" in
+        claude*|:*|*:claude-fable-5|*:claude-fable-5-1|*:claude-fable-5-2) ;;
+        *) echo "$model"; return 0 ;;
+    esac
     if fable5_is_model "$model" && [[ "${OCTOPUS_FABLE5_MODE:-auto}" != "off" ]] \
         && fable5_is_security_dispatch "${2:-}" "${3:-}" "${4:-}"; then
         local fallback_model
@@ -264,11 +276,15 @@ fable5_escalation_candidate() {
     local model="${1:-}" role="${2:-}" agent_type="${3:-}" phase="${4:-}"
     local premium_frontier=false
     case "$model" in
-        claude-opus-5-5|claude-opus-5|claude-opus.5) ;;
+        claude-opus-5-6|claude-opus-5-5|claude-opus-5|claude-opus.5) ;;
         *) return 1 ;;
     esac
     [[ -z "${OCTOPUS_OPUS_MODEL:-}" && -z "${OCTOPUS_CLAUDE_MODEL:-}" &&
        -z "${CLAUDE_MODEL:-}" ]] || return 1
+    ! declare -f opus_saved_model >/dev/null 2>&1 || [[ -z "$(opus_saved_model)" ]] || return 1
+    # The allowlist would replace Fable at dispatch and waste the run's one claim.
+    [[ -z "${OCTOPUS_CLAUDE_ALLOWED_MODELS:-}" ]] ||
+        octo_model_in_allowlist "$FABLE5_MODEL_ID" "$OCTOPUS_CLAUDE_ALLOWED_MODELS" claude || return 1
     if declare -f octo_frontier_policy_enabled >/dev/null 2>&1 &&
        octo_frontier_policy_enabled claude "$FABLE5_MODEL_ID"; then
         premium_frontier=true
@@ -439,8 +455,8 @@ fable5_clamp_effort_for_model() {
         log "WARN" "Invalid OCTOPUS_FABLE5_MAX_EFFORT=${requested_cap}; using high"
     fi
     case "$cap:$effort" in
-        high:xhigh|high:max) resolved="high" ;;
-        xhigh:max) resolved="xhigh" ;;
+        high:xhigh|high:max|high:ultra) resolved="high" ;;
+        xhigh:max|xhigh:ultra) resolved="xhigh" ;;
     esac
     if [[ "$resolved" != "$effort" ]] && declare -f log >/dev/null 2>&1; then
         log "WARN" "Fable 5 effort clamp: ${effort} → ${resolved} (raise OCTOPUS_FABLE5_MAX_EFFORT only for an explicit high-value run)"

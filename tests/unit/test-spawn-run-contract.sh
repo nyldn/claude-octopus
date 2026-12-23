@@ -55,7 +55,7 @@ if [[ "${1:-}" == --fixture-child ]]; then
     write_fake_provider "$suite_tmp_dir/fake-background-provider.sh"
 
     # Resolve the PID ledger interpreter once before parallel groups contend
-    # for its 1-second capability probe on busy runners. Keep operator-supplied
+    # for its 2-second capability probe on busy runners. Keep operator-supplied
     # OCTOPUS_PYTHON on its override path instead of turning autodetection into
     # a forced override.
     if [[ -z "${OCTOPUS_PYTHON:-}" ]]; then

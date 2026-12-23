@@ -251,26 +251,56 @@ ${inProgress.map(t => `⚙️ ${t.subject}`).join('\n')}
 ${pending.map((t, i) => `${i + 1}. [ ] ${t.subject}`).join('\n')}
 
 **Would you like me to:**
-1. Continue with the next task?
+1. Continue work?
 2. Modify the plan?
 3. See more details about current state?
 ```
 
 #### Step 4: Execute Based on Choice
 
-- If "continue with next task" → Refresh task state and start the first unblocked pending task:
+- If "continue work" → Refresh task state. Resume the only in-progress task if
+  it is unblocked, or start the first unblocked pending task if none is in progress:
   ```javascript
-  const currentPending = TaskList().filter(t => t.status === 'pending')
+  const currentTasks = TaskList()
+  const active = currentTasks.filter(t => t.status === 'in_progress')
+  if (active.length > 1) {
+    console.log('Multiple tasks are in progress. Choose which task to resume.')
+    return
+  }
+  if (active.length === 1) {
+    const task = active[0]
+    if (task.blockedBy?.length) {
+      console.log(`Task ${task.id} is blocked by ${task.blockedBy.join(', ')}.`)
+    } else {
+      console.log(`Proceeding with: ${task.subject}`)
+    }
+    return
+  }
+
+  const currentPending = currentTasks.filter(t => t.status === 'pending')
   const nextTask = currentPending.find(t => !t.blockedBy?.length)
   if (nextTask) {
-    TaskUpdate({ taskId: nextTask.id, status: 'in_progress' })
-    // Begin working on nextTask
+    const started = TaskUpdate({ taskId: nextTask.id, status: 'in_progress' })
+    if (started?.success === false) {
+      throw new Error(`Could not start task ${nextTask.id}.`)
+    }
+    const verified = TaskList().find(task => task.id === nextTask.id)
+    if (verified?.status !== 'in_progress' || verified.blockedBy?.length) {
+      throw new Error(`Could not confirm start of task ${nextTask.id}.`)
+    }
+    console.log(`Proceeding with: ${verified.subject}`)
   } else if (currentPending.length) {
     console.log('All pending tasks are blocked. Resolve their dependencies before continuing.')
   } else {
     console.log('No pending tasks to resume.')
   }
   ```
+
+  Begin work only after the task tool confirms that the same task is in progress
+  and has no blockers. If the update or confirmation fails, report it and stop.
+  A retry can resume a task whose start was saved before the confirmation failed.
+  When several tasks are in progress, ask which one to resume. Refresh that
+  exact task and confirm it is still in progress and unblocked before working.
 
   When every pending task is blocked, report the blockers and stop without
   starting work. Do not remove dependencies to make a task eligible.

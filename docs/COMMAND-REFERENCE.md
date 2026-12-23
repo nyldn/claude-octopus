@@ -473,8 +473,8 @@ Configure which AI models are used across Claude Octopus workflows.
 | Mode | Codex | Claude | Antigravity | Best for |
 |------|-------|--------|-------------|----------|
 | `budget` | GPT-5.6 Luna | Haiku 4.5 | Fast service tier | High-volume, quick feedback |
-| `standard` | GPT-6.2 Sol | Sonnet 5.5 on Claude Code v2.1.284+, Sonnet 5 on v2.1.197+, otherwise Sonnet 4.6 | Service-selected default | Default — frontier coding/quality |
-| `premium` | GPT-6.2 Sol | Opus 5.5, with Opus 5 fallback | Service-selected default | Critical decisions and premium Claude judgment |
+| `standard` | GPT-6.2 Sol | Sonnet 5.6 on Claude Code v2.1.354+, Sonnet 5.5 on v2.1.284+, Sonnet 5 on v2.1.197+, otherwise Sonnet 4.6 | Service-selected default | Default — frontier coding/quality |
+| `premium` | GPT-6.2 Sol | Opus 5.6, with Opus 5.5 and Opus 5 fallbacks | Service-selected default | Critical decisions and premium Claude judgment |
 
 Quick toggles persist the selected mode in
 `~/.claude-octopus/config/providers.json`. Configure a provider target for any
@@ -492,7 +492,7 @@ continue to reject these models.
 
 **Per-phase routing:** Different models can be configured for Discover, Define, Develop, and Deliver phases. Use `show phases` to view the current routing table.
 
-**Role-based defaults:** `architect`, `strategist`, and `security-reviewer` use Opus 5.5 on Claude Code v2.1.280+ and Opus 5 on v2.1.219+ (then 4.8/4.7/4.6 fallback); `code-reviewer` and `implementer` use GPT-6.2 Sol; `synthesizer` uses Sonnet 5.5 on Claude Code v2.1.284+, Sonnet 5 on v2.1.197+, and Sonnet 4.6 on older hosts. See [the routing strategy](MODEL-ROUTING-STRATEGY.md). Opt out with `OCTOPUS_LEGACY_ROLES=1`.
+**Role-based defaults:** `architect`, `strategist`, and `security-reviewer` use Opus 5.6 on Claude Code v2.1.354+, Opus 5.5 on v2.1.280+ and Opus 5 on v2.1.219+ (then 4.8/4.7/4.6 fallback); `code-reviewer` and `implementer` use GPT-6.2 Sol; `synthesizer` uses Sonnet 5.6 on Claude Code v2.1.354+, Sonnet 5.5 on v2.1.284+, Sonnet 5 on v2.1.197+, and Sonnet 4.6 on older hosts. See [the routing strategy](MODEL-ROUTING-STRATEGY.md). Opt out with `OCTOPUS_LEGACY_ROLES=1`.
 
 ---
 
@@ -581,6 +581,10 @@ Discovery phase — Multi-AI research and exploration.
 - `octo research X`
 - `octo explore Y`
 - `octo investigate Z`
+
+When invoked as a skill (`flow-discover`), Discover stops before research starts
+if saved workflow state cannot be loaded or recovered. If recovery succeeds, the
+skill archives the malformed state file and continues with fresh state.
 
 ---
 
@@ -1843,10 +1847,10 @@ Pick up where you left off from a previous session.
 **Invocation:** Skill-based — triggered by: "resume", "continue", "pick up where I left off", "what was I doing", "restore session"
 
 **Behavior:**
-1. Uses the installed project-state helper to read `.octo/STATE.md` when available
-2. Loads context using adaptive tier
-3. Shows restoration summary
-4. Suggests next action
+1. Reads the first readable session handoff, including older saved copies
+2. Uses the installed project-state helper to read `.octo/STATE.md` when available
+3. Loads context using adaptive tier
+4. Shows restoration summary and suggests the next action
 
 ---
 

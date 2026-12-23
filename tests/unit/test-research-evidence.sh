@@ -358,8 +358,8 @@ for skill_file in "$TEST_TMP_DIR/discover-contract.md"; do
        || "$skill_content" != *'probe-${RUN_TIMESTAMP}-${RUN_NONCE}-<index>'* \
        || "$skill_content" != *"--research-run \"\${RUN_ID:?}\" probe-single"* \
        || "$skill_content" == *"RUN_ID='<run_id>'"* \
-       || "$skill_content" != *'probe-synthesis-${RUN_ID}.md'* \
-       || "$skill_gate_block" != *'"$RUN_ID" "$SYNTHESIS_FILE"'* \
+       || "$skill_content" != *'probe-synthesis-${RUN_ID:?}.md'* \
+       || "$skill_gate_block" != *'"${RUN_ID:?}" "${SYNTHESIS_DRAFT:?}"'* \
        || "$skill_gate_block" != *'if ! '* \
        || "$skill_gate_block" != *'exit 1'* ]]; then
         skill_gate_status=1
@@ -369,6 +369,187 @@ if [[ "$skill_gate_status" -eq 0 ]]; then
     test_pass
 else
     test_fail "flow discovery does not preserve one executable run ID through verification"
+fi
+
+test_case "Discover only replaces its handoff synthesis after verification"
+if python3 - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_DISCOVER_DRAFT'
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+root, temp = map(Path, sys.argv[1:])
+for index, tree in enumerate(('skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills')):
+    fixture = temp / f'discover synthesis {index}'
+    plugin = fixture / 'plugin'
+    tool = plugin / 'scripts/orchestrate.sh'
+    tool.parent.mkdir(parents=True)
+    tool.write_text("""#!/usr/bin/env bash
+[[ "$1" == research-verify && "$2" == "$RUN_ID" && -s "$3" ]] || exit 2
+[[ "$VERIFY_FAIL" == false ]] || exit 1
+printf '%s\n' 'Exact verified output' > "$VERIFIED_PATH" || exit 2
+printf '%s\n' 'State file already exists and is valid' "$VERIFIED_PATH"
+""")
+    tool.chmod(0o755)
+    recipe = (root / tree / 'flow-discover/references/synthesize.md').read_text()
+    allocate, verify = [part.split('```', 1)[0] for part in recipe.split('```bash\n')[1:3]]
+    output = fixture / 'runtime results/probe-synthesis-fixture.md'
+    output.parent.mkdir()
+    handoff = fixture / '.claude-octopus/results' / output.name
+    handoff.parent.mkdir(parents=True)
+    handoff.write_text('Previous verified result\n')
+    env = dict(os.environ, HOME=str(fixture), TMPDIR=str(fixture), RUN_ID='fixture',
+               OCTO_RESEARCH_ROOT=str(plugin), VERIFIED_PATH=str(output))
+    allocate_result = subprocess.run(['bash', '-eu', '-c', allocate], env=env,
+                                     capture_output=True, text=True, check=True)
+    assignments = allocate_result.stdout
+    for evidence in ('true', 'false'):
+        result = subprocess.run(['bash', '-eu', '-c', assignments + ': > "$SYNTHESIS_DRAFT"\n' + verify],
+                                env=dict(env, VERIFY_FAIL='false', OCTOPUS_RESEARCH_EVIDENCE=evidence),
+                                capture_output=True, text=True)
+        assert result.returncode != 0 and 'Synthesis draft is missing or empty' in result.stderr, (tree, result)
+        assert handoff.read_text() == 'Previous verified result\n' and not output.exists(), (tree, result)
+    for fail, evidence in (('true', 'true'), ('false', 'true'), ('true', 'false')):
+        commands = assignments + """
+printf '%s\n' 'Unverified draft' > "${SYNTHESIS_DRAFT:-$SYNTHESIS_FILE}"
+""" + verify + '\nprintf "CONTINUED:%s\n" "$SYNTHESIS_FILE"'
+        result = subprocess.run(['bash', '-eu', '-c', commands],
+                                env=dict(env, VERIFY_FAIL=fail, OCTOPUS_RESEARCH_EVIDENCE=evidence),
+                                capture_output=True, text=True)
+        if evidence == 'false':
+            assert result.returncode == 0 and f'CONTINUED:{handoff}' in result.stdout, (tree, result)
+            assert handoff.read_text() == 'Unverified draft\n', (tree, result)
+            assert output.read_text() == 'Exact verified output\n', (tree, result)
+            assert 'evidence verification was explicitly disabled' in result.stderr, (tree, result)
+        elif fail == 'true':
+            assert result.returncode != 0 and 'CONTINUED:' not in result.stdout, (tree, result)
+            assert handoff.read_text() == 'Previous verified result\n', (tree, result)
+            assert not output.exists(), tree
+        else:
+            assert result.returncode == 0, (tree, result)
+            assert f'CONTINUED:{handoff}' in result.stdout, (tree, result)
+            assert handoff.read_bytes() == output.read_bytes() == b'Exact verified output\n', tree
+
+
+    handoff.write_text('Previous verified result\n')
+    # Model the verified path becoming empty after the recipe checks it.
+    commands = assignments + '''
+printf '%s\n' 'Unverified draft' > "$SYNTHESIS_DRAFT"
+cat() { : > "$publication_source"; command cat; }
+''' + verify + '\nprintf "CONTINUED:%s\n" "$SYNTHESIS_FILE"'
+    result = subprocess.run(['bash', '-eu', '-c', commands],
+                            env=dict(env, VERIFY_FAIL='false', OCTOPUS_RESEARCH_EVIDENCE='true'),
+                            capture_output=True, text=True)
+    assert result.returncode != 0 and 'CONTINUED:' not in result.stdout, (tree, result)
+    assert handoff.read_text() == 'Previous verified result\n', tree
+    assert 'Staged research synthesis is empty' in result.stderr, (tree, result)
+    assert not list(handoff.parent.glob('.discovery-handoff.*')), tree
+
+PY_DISCOVER_DRAFT
+then
+    test_pass
+else
+    test_fail "Discover exposed a draft or did not consume the verified synthesis"
+fi
+
+test_case "Discover carries its evidence setting into fresh probe shells"
+if python3 - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_DISCOVER_SETTING'
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+root, temp = map(Path, sys.argv[1:])
+for index, tree in enumerate(('skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills')):
+    fixture = temp / f'discover setting {index}'
+    recipe = root / tree / 'flow-discover'
+    bootstrap = (recipe / 'SKILL.md').read_text().split('```bash\n')[2].split('```', 1)[0]
+    dispatch = (recipe / 'references/dispatch.md').read_text().split('```bash\n')[1].split('```', 1)[0]
+    fake_root = fixture / 'plugin'
+    tool = fake_root / 'scripts/orchestrate.sh'
+    tool.parent.mkdir(parents=True)
+    tool.write_text('printf "%s\\n" "${OCTOPUS_RESEARCH_EVIDENCE:-true}"\n')
+    env = dict(os.environ, HOME=str(fixture), TMPDIR=str(fixture), OCTO_ROOT=str(root),
+               CLAUDE_PLUGIN_DATA=str(fixture / 'workspace'))
+    env.pop('OCTOPUS_RESEARCH_EVIDENCE', None)
+    for selection in ('false', None):
+        bootstrap_env = env if selection is None else dict(env, OCTOPUS_RESEARCH_EVIDENCE=selection)
+        assignments = subprocess.check_output(['bash', '-eu', '-c', bootstrap],
+                                              env=bootstrap_env, text=True)
+        result = subprocess.run(['bash', '-eu', '-c', assignments + dispatch], text=True,
+                                env=dict(env, OCTO_RESEARCH_ROOT=str(fake_root), AGENT_TYPE='fixture',
+                                         TASK_ID='fixture', PERSPECTIVE_FILE='fixture',
+                                         ORIGINAL_PROMPT_FILE='fixture'),
+                                capture_output=True, check=True)
+        assert result.stdout.strip() == (selection or 'true'), (tree, selection, result)
+PY_DISCOVER_SETTING
+then
+    test_pass
+else
+    test_fail "Discover lost the invocation's evidence setting before probe dispatch"
+fi
+
+test_case "Discover and the real verifier preserve the prior handoff on draft rejection"
+if python3 - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_DISCOVER_VERIFIER'
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+root, temp = map(Path, sys.argv[1:])
+home = temp / 'discover verifier'
+workspace = home / 'runtime workspace'
+handoff = home / '.claude-octopus/results/probe-synthesis-control.md'
+handoff.parent.mkdir(parents=True)
+previous = '# Previous verified result\n'
+handoff.write_text(previous)
+env = dict(os.environ, HOME=str(home), TMPDIR=str(home), CLAUDE_PLUGIN_DATA=str(workspace),
+           WORKSPACE_DIR=str(workspace), RESULTS_DIR=str(workspace / 'results'), OCTO_RESEARCH_ROOT=str(root),
+           OCTOPUS_RESEARCH_RUN_ID='control', RUN_ID='control', OCTOPUS_RESEARCH_FETCH='false',
+           OCTOPUS_RESEARCH_EVIDENCE='true', OCTOPUS_RESEARCH_RESUME='false')
+for session_var in ('CLAUDE_CODE_SESSION_ID', 'CLAUDE_SESSION_ID', 'CODEX_SESSION_ID', 'CODEX_TASK_ID'):
+    env.pop(session_var, None)
+subprocess.run(['bash', '-eu', '-c', '''
+source "$OCTO_RESEARCH_ROOT/scripts/lib/research-evidence.sh"
+mkdir -p "$RESULTS_DIR"
+research_run_begin "$RUN_ID" 'Offline handoff test' quick
+'''], env=env, cwd=home, check=True)
+
+recipe = (root / 'skills/flow-discover/references/synthesize.md').read_text()
+allocate, verify = [part.split('```', 1)[0] for part in recipe.split('```bash\n')[1:3]]
+assignments = subprocess.check_output(['bash', '-eu', '-c', allocate], env=env, text=True)
+commands = assignments + 'printf "%s\\n" "$DRAFT_CONTENT" > "$SYNTHESIS_DRAFT"\n' + verify
+report = workspace / 'research-runs/control/verification.json'
+rejected = subprocess.run(['bash', '-eu', '-c', commands], env=dict(env, DRAFT_CONTENT='Adoption reached 42%.'),
+                          cwd=home, capture_output=True, text=True)
+assert rejected.returncode != 0 and handoff.read_text() == previous, rejected
+assert any(check['kind'] == 'missing_citation' for check in json.loads(report.read_text())['checks'])
+
+valid = 'Adoption may be rising [inference].'
+subprocess.run(['bash', '-eu', '-c', commands], env=dict(env, DRAFT_CONTENT=valid), cwd=home, check=True)
+published = workspace / 'results' / handoff.name
+assert handoff.read_bytes() == published.read_bytes() == (valid + '\n').encode()
+
+# The default workspace can put the verifier's destination at the handoff path.
+shared_workspace = home / '.claude-octopus'
+shared_env = dict(env, CLAUDE_PLUGIN_DATA=str(shared_workspace), WORKSPACE_DIR=str(shared_workspace),
+                  RESULTS_DIR=str(handoff.parent))
+subprocess.run(['bash', '-eu', '-c', '''
+source "$OCTO_RESEARCH_ROOT/scripts/lib/research-evidence.sh"
+research_run_begin "$RUN_ID" 'Offline shared handoff test' quick
+'''], env=shared_env, cwd=home, check=True)
+handoff.write_text(previous)
+empty_draft = home / 'empty.md'
+empty_draft.touch()
+empty = subprocess.run([str(root / 'scripts/orchestrate.sh'), 'research-verify', 'control', str(empty_draft)],
+                       env=shared_env, cwd=home, capture_output=True, text=True)
+assert empty.returncode != 0 and handoff.read_text() == previous, (empty, handoff.read_bytes())
+PY_DISCOVER_VERIFIER
+then
+    test_pass
+else
+    test_fail "Discover handoff did not match the real verification result"
 fi
 
 test_case "generated synthesis footer is explicitly non-evidentiary"

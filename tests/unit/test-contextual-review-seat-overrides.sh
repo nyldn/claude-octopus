@@ -121,6 +121,21 @@ else
   test_fail "blank diversity override was skipped instead of rejected"
 fi
 
+test_case "a review seat matches its allowlist entry in either Claude spelling"
+if OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-fable-5.1 octo_agent_spec_exact_model_allowed claude:claude-fable-5-1 &&
+   OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-opus-4-8 octo_agent_spec_exact_model_allowed claude:claude-opus-4.8 &&
+   ! OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-opus-4-8 octo_agent_spec_exact_model_allowed claude:claude-opus-4.7 &&
+   ! OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-opus.production octo_agent_spec_exact_model_allowed claude:claude-opus-production &&
+   [[ "$(octo_claude_cli_id claude-3.5-haiku) $(octo_claude_cli_id claude-opus.production)" == "claude-3-5-haiku claude-opus.production" ]] &&
+   ! octo_model_in_allowlist claude-opus-4-8 $'claude-fable-5-1,claude-opus-4.8\ninvalid' claude &&
+   octo_model_in_allowlist claude-opus-4-8 claude-fable-5-1,claude-opus-4.8 claude &&
+   ! OPENAI_COMPAT_ALLOWED_MODELS=claude-opus-5-6 octo_agent_spec_exact_model_allowed openai-compatible:claude-opus-5.6 &&
+   ! OCTOPUS_CODEX_ALLOWED_MODELS=gpt-6-1 octo_agent_spec_exact_model_allowed codex:gpt-6.1; then
+  test_pass
+else
+  test_fail "the review pre-check and dispatch disagree about an allowlisted Claude model"
+fi
+
 test_case "single-provider override keeps global precedence"
 OCTOPUS_REVIEW_SINGLE_PROVIDER=codex
 if [[ "$({

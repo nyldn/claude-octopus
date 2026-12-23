@@ -4,6 +4,7 @@ from contextlib import suppress
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import signal
@@ -16,6 +17,9 @@ import unittest
 
 ROOT = Path(os.environ.get("OCTO_TEST_ROOT", Path(__file__).resolve().parents[3]))
 STOP_EVENT = Event()
+BASH_SETPGID_NOTICE = re.compile(
+    "^" + re.escape(str(ROOT / "scripts/lib/heartbeat.sh"))
+    + r": child setpgid \((\d+) to \1\): Operation not permitted\n", re.M)
 
 UTILITIES = (
     "awk", "base64", "basename", "bash", "cat", "chmod", "cmp", "cp", "cut",
@@ -128,6 +132,9 @@ fi
                     remaining = deadline - time.monotonic()
                     try:
                         stdout, stderr = process.communicate(timeout=max(0, min(0.1, remaining)))
+                        # macOS: the parent may set the job's process group first. Bash then
+                        # prints this harmless notice from the child.
+                        stderr = BASH_SETPGID_NOTICE.sub("", stderr)
                         return subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
                     except subprocess.TimeoutExpired as error:
                         if remaining <= 0.1:
