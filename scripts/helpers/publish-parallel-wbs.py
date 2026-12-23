@@ -62,6 +62,11 @@ def publish_staged_wbs(wbs_path, staged, original):
                 raise FileExistsError('a WBS was saved during publication; retry with the current plan')
         else:
             preserve_metadata(wbs_path, staged, original)
+            if opened.st_uid == os.geteuid() and opened.st_uid != original.st_uid:
+                # A publisher preserving another user's plan must leave that
+                # user able to reopen the same lock on their next save.
+                os.fchmod(lock, stat.S_IMODE(opened.st_mode) | stat.S_IRUSR | stat.S_IWUSR)
+                os.fchown(lock, original.st_uid, -1)
         os.replace(staged, wbs_path)
     finally:
         try:

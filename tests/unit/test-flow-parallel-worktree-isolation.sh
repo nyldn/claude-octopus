@@ -213,8 +213,10 @@ import io
 import os
 from pathlib import Path
 from runpy import run_path
+import stat
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -282,6 +284,36 @@ class PublicationTests(unittest.TestCase):
             self.assertEqual(self.plan.read_text(), 'updated plan')
         finally:
             self.root.chmod(0o700)
+
+    def test_elevated_save_keeps_lock_accessible_to_plan_owner(self):
+        self.plan.write_text('original')
+        original = self.plan.stat()
+        lock_path = self.root / '.publish-wbs.json.lock'
+        lock_path.touch()
+        lock_path.chmod(0o640)
+        original_lock = lock_path.stat()
+        publisher_uid = original.st_uid + 1
+        fstat = os.fstat
+
+        def elevated_lock_stat(fd):
+            info = fstat(fd)
+            if not os.path.samestat(info, original_lock):
+                return info
+            return SimpleNamespace(st_dev=info.st_dev, st_ino=info.st_ino,
+                                   st_uid=publisher_uid, st_mode=info.st_mode,
+                                   st_nlink=info.st_nlink)
+
+        with patch.object(os, 'fstat', side_effect=elevated_lock_stat), \
+             patch.object(os, 'geteuid', return_value=publisher_uid), \
+             patch.object(os, 'fchown', wraps=os.fchown) as chown:
+            publish(self.plan, original, lambda path: path.write_text('updated plan'))
+
+        self.assertEqual(chown.call_count, 1)
+        self.assertEqual(chown.call_args.args[1:], (original.st_uid, -1))
+        self.assertEqual(self.plan.read_text(), 'updated plan')
+        self.assertTrue(os.path.samestat(original_lock, lock_path.stat()))
+        mode = stat.S_IMODE(lock_path.stat().st_mode)
+        self.assertEqual(mode, 0o640)
 
     def test_close_failure_reports_committed_plan(self):
         close = os.close
