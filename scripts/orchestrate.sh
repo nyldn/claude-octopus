@@ -2433,13 +2433,9 @@ if [[ "$COMMAND" == agent-resume ]] && feature_workflow_resume_target "${1:-}"; 
     PROJECT_ROOT="$(feature_workflow_resume_project_root)" || exit 1
 fi
 
-# Initialize state management (v7.17.0)
-# Skip for help and non-workflow commands
+# Initialize state for workflow commands.
 if [[ "$OCTOPUS_ARTIFACT_READ_ONLY" != "true" && "$COMMAND" != "help" && "$COMMAND" != "setup" && "$COMMAND" != "preflight" && "$COMMAND" != "cost" && "$COMMAND" != "usage" && "$COMMAND" != "doctor" && "$COMMAND" != "-h" && "$COMMAND" != "--help" ]]; then
-    # Keep workflow context outside the project by default, namespaced by a
-    # stable project identity. This is deliberately separate from
-    # OCTOPUS_STATE_DIR, which owns the user-level feature/advisory ledger.
-    # Project-local persistence remains an explicit opt-in.
+    # Default to project-scoped state outside the checkout, separate from OCTOPUS_STATE_DIR.
     OCTOPUS_STATE_PROJECT_ROOT="$PROJECT_ROOT"
     if [[ -z "${OCTOPUS_WORKFLOW_STATE_DIR:-}" ]]; then
         configure_project_state_paths "$WORKSPACE_DIR" "$PROJECT_ROOT" || exit 1
@@ -2448,10 +2444,14 @@ if [[ "$OCTOPUS_ARTIFACT_READ_ONLY" != "true" && "$COMMAND" != "help" && "$COMMA
         configure_state_paths "$OCTOPUS_WORKFLOW_STATE_DIR"
     fi
     export OCTOPUS_STATE_PROJECT_ROOT OCTOPUS_WORKFLOW_STATE_DIR
-    if [[ "$COMMAND" == "init-workflow" && "${1:-}" != "--help" && "${1:-}" != "-h" ]]; then
+    if [[ "${1:-}" != --help && "${1:-}" != -h &&
+          ( "$COMMAND" == init-workflow ||
+            ( "$COMMAND" =~ ^(discover|research|probe)$ && "${DRY_RUN:-false}" != true && $# -gt 0 ) ) ]]; then
         state_init_status=0
         init_state >/dev/null || state_init_status=$?
-        check_first_run >&2 || true
+        if [[ "$COMMAND" == init-workflow ]]; then
+            check_first_run >&2 || true
+        fi
         if [[ "$state_init_status" -ne 0 ]]; then
             log ERROR "Could not initialize workflow state in $STATE_DIR"
             exit 1
