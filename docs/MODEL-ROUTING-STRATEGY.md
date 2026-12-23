@@ -137,6 +137,17 @@ Sources checked on 2026-11-10: [GPT-6.1 Terra](https://developers.openai.com/api
 [Fable migration constraints](https://platform.claude.com/docs/en/models/fable-5-2/migration-guide),
 and [Claude Code v2.1.321](https://github.com/anthropics/claude-code/releases/tag/v2.1.321).
 
+## Antigravity model discovery
+
+Use the exact IDs or labels from `agy models` when setting
+`OCTOPUS_AGY_MODEL` or `OCTOPUS_AGY_FALLBACK_MODELS`. Google lists Gemini
+Helium and Gemini Hydrogen in [Antigravity's plan documentation](https://antigravity.google/docs/plans/).
+Your plan and available capacity determine what the CLI can run. On the
+separate Gemini API, [Gemini Helium](https://aistudio.google.com/docs/models/gemini-helium)
+succeeds Hydrogen, and [Argon requests from existing projects](https://aistudio.google.com/docs/deprecations)
+route to Carbon at Carbon rates. Use Antigravity's own catalog for CLI pins and
+fallbacks.
+
 ## Catalog refresh, 2026-12-22
 
 | Model ID | API context limit | Standard USD per MTok, input/output |

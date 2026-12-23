@@ -44,13 +44,17 @@ Set `OCTOPUS_AGY_MODEL=default` or `OCTOPUS_AGY_MODEL=agy/default` to omit
 `--model` and use the Antigravity CLI selection. Set `OCTOPUS_AGY_PRINT_TIMEOUT`
 to override the print-mode wait time.
 
-Set `OCTOPUS_AGY_FALLBACK_MODELS` to a comma list of `agy models` IDs or labels
-(for example `Gemini 4 Carbon (High),Gemini 4 Argon (High)`) to retry a prompt
-that agy rejects with a retryable 503 "No capacity available for model". Models
-are tried in order. Retries continue after another retryable capacity error or
+Run `agy models` and copy the available Gemini IDs or labels into
+`OCTOPUS_AGY_FALLBACK_MODELS`, separated by commas. These models are tried in the
+configured order after a retryable 503 "No capacity available for model". Retries continue after another retryable capacity error or
 an empty answer. Any other failure stops the loop. Only Gemini models are used, so the
 seat stays a Google vendor. A council records the model that answered as the
 seat's `model` in `summary.json`, with `model_fallback.from` naming the busy one.
+
+[Antigravity plans](https://antigravity.google/docs/plans/) list Gemini Helium
+and Gemini Hydrogen with plan-dependent access and quotas. Check your CLI's list
+before pinning either model. The [Gemini API catalog](https://aistudio.google.com/docs/models)
+uses its own model IDs and access rules.
 
 When `OCTOPUS_AGY_MODEL` is non-empty and neither `default` nor `agy/default`,
 Octopus adds:
