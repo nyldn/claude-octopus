@@ -258,7 +258,7 @@ _validate_claude_sdk_env_command() {
             ;;
         4)
             case "$model" in
-                claude-fable-5|claude-fable-5-1|claude-fable-5-2) ;;
+                fable|claude-fable-5|claude-fable-5[.-]*|*.claude-fable-5*) ;;
                 *) return 1 ;;
             esac
             [[ "${parts[2]}" == OCTOPUS_FABLE5_NO_RETRY=1 ]] || return 1
@@ -436,7 +436,7 @@ _validate_claude_agent_command() {
                 ;;
             --model)
                 [[ "$saw_model" == false && $((i + 1)) -lt ${#parts[@]} ]] || return 1
-                [[ "${parts[$((i + 1))]}" =~ ^[A-Za-z0-9][A-Za-z0-9._:/-]*$ ]] || return 1
+                [[ "${parts[$((i + 1))]}" =~ ^[A-Za-z0-9][A-Za-z0-9._:/@-]*$ ]] || return 1
                 saw_model=true
                 i=$((i + 2))
                 ;;
