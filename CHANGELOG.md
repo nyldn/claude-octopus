@@ -21,12 +21,15 @@
   - Enterprise admins must enable both models first.
   - On Google Cloud, Microsoft Foundry, Amazon Bedrock or a gateway, check these for both models first:
     access, quota, deployment names, data sharing, data region and fast-mode price.
-    The [Claude Code 2.1.354 notes](https://code.claude.com/docs/en/changelog#2-1-354) list the changes.
+    See the [Claude Code 2.1.354 notes](https://code.claude.com/docs/en/changelog#2-1-354).
+    For Opus 5.6 on Google Cloud, also read the
+    [data-sharing rules](https://platform.claude.com/docs/en/build-with-claude/claude-models-on-google-cloud/google-managed#data-sharing).
     If you are not sure, stay on models you already use.
   - Effort and auto-compact settings saved in Claude Code for the 5.5 models do not carry over.
   - Sonnet 5.6 returns an error if `CLAUDE_CODE_EXTRA_BODY` sets thinking to `disabled` or `between_tools`.
     Remove that setting, or pin Sonnet 5.5, which accepts `between_tools`.
-  - Opus 5.6 requires 30-day data retention unless your organization is eligible for zero data retention.
+  - Opus 5.6 requires 30-day data retention unless your organization is approved to use it without.
+    An existing zero-data-retention agreement may not cover it.
 - Some setups do not get the 5.6 defaults, and use earlier Claude models unless you pin one.
   ([#1782](https://github.com/nyldn/claude-octopus/pull/1782))
   - Amazon Bedrock, when Octopus detects it.

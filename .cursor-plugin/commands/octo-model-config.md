@@ -193,12 +193,15 @@ only with `--tool-policy none`. It supports `none` reasoning, unlike GPT-6.1 Sol
 `claude-opus-5-6` and `claude-sonnet-5-6` are the defaults for unpinned Claude
 CLI seats on Claude Code v2.1.354 and newer, at the same standard prices as their 5.5
 versions. When Octopus detects Amazon Bedrock, it uses earlier models by default.
-Opus 5.6 requires 30-day provider retention unless the organization is eligible
-for zero data retention, and Enterprise administrators must enable both models.
+Opus 5.6 requires 30-day provider retention unless the organization is approved to
+use Opus 5.6 with zero data retention; an existing agreement may not cover it.
+Enterprise administrators must enable both models.
 On Google Cloud, Microsoft Foundry, Amazon Bedrock or a gateway, first check access,
 quota, deployment names, data sharing, data region and fast-mode price for both
-models, using the [Claude Code 2.1.354 notes](https://code.claude.com/docs/en/changelog#2-1-354).
-Effort and auto-compact settings saved in Claude Code for 5.5 do not carry over. Sonnet 5.6 returns an error if `CLAUDE_CODE_EXTRA_BODY`
+models, using the [Claude Code 2.1.354 notes](https://code.claude.com/docs/en/changelog#2-1-354)
+and, for Opus 5.6 on Google Cloud, the [data-sharing rules](https://platform.claude.com/docs/en/build-with-claude/claude-models-on-google-cloud/google-managed#data-sharing).
+Effort and auto-compact settings saved in Claude Code for 5.5 do not carry over.
+Sonnet 5.6 returns an error if `CLAUDE_CODE_EXTRA_BODY`
 sets thinking to `disabled` or `between_tools`; remove that setting, or pin Sonnet
 5.5, which accepts `between_tools`.
 
