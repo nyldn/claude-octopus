@@ -10,6 +10,7 @@ This page archives the detailed release highlights moved out of the top of `READ
 
 | Version | Highlights |
 |---------|------------|
+| **v12.2.1** | Quick Mode keeps same-second summaries, Design Lineage restores the current revision after older files are edited, and Windows state saves retry temporary access errors. |
 | **v12.2.0** | Claude Opus 5.6 and Sonnet 5.6 are the default Claude CLI models when the Claude Code that runs the work is v2.1.354 or later (detected Bedrock and version-manager shims use earlier models; the changelog explains how to stay on 5.5), Opus seats use your saved Opus model, and Council prices long Codex requests at the long-input rate when a single-turn Codex session confirms their sizes. |
 | **v12.1.2** | Claude Opus 5.6 and Sonnet 5.6 are available in the model picker, saved GPT-5.3-Codex-Spark settings run GPT-5.6 Luna if your Codex allowlist permits it (replace Spark yourself in explicit pins), and Windows process handling, Discover, Parallel and task resume are more reliable. |
 | **v12.1.1** | Context Detection honors the runtime work mode, research quote and number checks ignore stale snapshots, and Parallel stops when it cannot prepare dependency instructions. |
