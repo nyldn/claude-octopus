@@ -124,7 +124,6 @@ assert_contains "$SKILL_CONTENT" "prior design|prior document|prior version" "re
 
 assert_contains "$SKILL_CONTENT" "grep -Fli --" "discovery: literal keyword search documented"
 
-assert_contains "$SKILL_CONTENT" "head -10" "discovery: search limited to 10 results"
 
 assert_contains "$SKILL_CONTENT" "deliver.*review.*develop" "discovery: downstream commands mentioned"
 
@@ -365,6 +364,40 @@ for tree in skills .claude/skills codex-skills; do
         test_pass
     else
         test_fail "literal keyword search missed its design or returned a different one"
+    fi
+
+    test_case "$tree returns at most ten matches under pipefail"
+    if (
+        export HOME="$fixture/$tree-keyword-cap-home" USER=reviewer LC_ALL=C
+        keyword_store=$(design_store "$fixture/project" "$HOME") || exit 1
+        mkdir -p "$keyword_store" || exit 1
+        for ((i=0; i<512; i++)); do
+            printf -v name 'design-%04d-saved-design-lineage-record.md' "$i"
+            printf '%s\n' 'auth refactor' > "$keyword_store/$name" || exit 1
+        done
+        hits=$(cd "$fixture/project" && bash -e -o pipefail -c "$search") || exit 1
+        expected=$(printf '%s\n' "$keyword_store"/*.md | sed -n '1,10p')
+        [[ "$hits" == "$expected" ]]
+    ); then
+        test_pass
+    else
+        test_fail "the search must exit successfully after listing the first ten matching paths"
+    fi
+
+    test_case "$tree returns an empty result under pipefail when no designs match"
+    if (
+        export HOME="$fixture/$tree-keyword-empty-home" USER=reviewer
+        keyword_store=$(design_store "$fixture/project" "$HOME") || exit 1
+        hits=$(cd "$fixture/project" && bash -e -o pipefail -c "$search") || exit 1
+        [[ -z "$hits" ]] || exit 1
+        mkdir -p "$keyword_store" || exit 1
+        printf '%s\n' 'unrelated design' > "$keyword_store/unrelated.md" || exit 1
+        hits=$(cd "$fixture/project" && bash -e -o pipefail -c "$search") || exit 1
+        [[ -z "$hits" ]]
+    ); then
+        test_pass
+    else
+        test_fail "a missing store or no match must produce an empty successful result"
     fi
 
     test_case "$tree finds a UI design from the enclosing checkout"

@@ -223,13 +223,21 @@ if [[ -z "$KEYWORDS" || "$KEYWORDS" == *$'\n'* ]]; then
     printf '%s\n' 'Enter one non-empty line of search text.' >&2
     exit 1
 fi
-grep -Fli -- "$KEYWORDS" "${DESIGNS_DIR}"/*.md 2>/dev/null | head -10
+(
+    set -o pipefail
+    shopt -s nullglob
+    designs=("$DESIGNS_DIR"/*.md)
+    (("${#designs[@]}" > 0)) || exit 0
+    # Read every result so grep can finish, even when only ten paths are displayed.
+    { grep -Fli -- "$KEYWORDS" "${designs[@]}" || [[ $? -eq 1 ]]; } | sed -n '1,10p'
+)
 ```
 
 Constraints:
 - Keyword search is limited to **10 results** to avoid overwhelming context
 - Enter one non-empty line of literal text. Search ignores case.
 - Only searches within the current checkout's design store
+- An empty store or a search with no matches returns no paths. If reading a design fails, report the error.
 
 When prior designs are found, present them to the user:
 
