@@ -807,7 +807,7 @@ export TASK_EXECUTION_DISPOSITION=human-only TASK_ESCALATION_DECISION='User chos
 export TASK_ALLOCATION_MODE=not-applicable
 
 mkdir -p "$TEST_TMP_DIR/intent-bin"
-for program in bash cat chmod chown date mktemp mv rm rmdir stat; do
+for program in bash cat chmod chown cp date ls mktemp mv rm rmdir sed stat; do
     ln -s "$(command -v "$program")" "$TEST_TMP_DIR/intent-bin/$program"
 done
 mkdir -p "$TEST_TMP_DIR/intent-interrupt"
@@ -911,6 +911,46 @@ EXPECTED
         test_fail "replacing a writable contract must keep its existing permissions"
     fi
 
+    test_case "${intent_skill#"$PROJECT_ROOT/"} creates and replaces a contract under noclobber"
+    noclobber_plan=$(mktemp -d "$TEST_TMP_DIR/intent-noclobber.XXXXXX")
+    if INTENT_TEST_PLAN_DIR="$noclobber_plan" USER_GOAL='First contract' bash -eC "$TEST_TMP_DIR/write-intent.sh" &&
+        grep -Fxq 'First contract' "$noclobber_plan/session-intent.md" &&
+        INTENT_TEST_PLAN_DIR="$noclobber_plan" USER_GOAL='Second contract' bash -eC "$TEST_TMP_DIR/write-intent.sh" &&
+        grep -Fxq 'Second contract' "$noclobber_plan/session-intent.md" &&
+        [[ -z "$(find "$noclobber_plan" -name '.session-intent.md.tmp.*' -print)" ]]; then
+        test_pass
+    else
+        test_fail "noclobber must permit writing the private stage on creation and replacement"
+    fi
+    rm -rf -- "$noclobber_plan"
+
+    acl_plan=$(mktemp -d "$TEST_TMP_DIR/intent-acl.XXXXXX")
+    acl_contract="$acl_plan/session-intent.md"
+    printf '%s\n' 'Previous ACL contract' > "$acl_contract"
+    if [[ "$OSTYPE" == darwin* ]] && chmod +a "everyone allow read" "$acl_contract"; then
+        test_case "${intent_skill#"$PROJECT_ROOT/"} preserves the macOS access control list"
+        prior_acl=$(LC_ALL=C ls -bde "$acl_contract" | sed -n '2,$p')
+        if INTENT_TEST_PLAN_DIR="$acl_plan" USER_GOAL='ACL replacement' bash -e "$TEST_TMP_DIR/write-intent.sh" &&
+            grep -Fxq 'ACL replacement' "$acl_contract" &&
+            [[ -n "$prior_acl" && "$prior_acl" == "$(LC_ALL=C ls -bde "$acl_contract" | sed -n '2,$p')" ]]; then
+            test_pass
+        else
+            test_fail "replacing a contract must preserve its macOS ACL"
+        fi
+    elif command -v setfacl >/dev/null && command -v getfacl >/dev/null &&
+        setfacl -m "u:$(id -u):r--" "$acl_contract"; then
+        test_case "${intent_skill#"$PROJECT_ROOT/"} preserves the POSIX access control list"
+        prior_acl=$(getfacl -cnp "$acl_contract")
+        if INTENT_TEST_PLAN_DIR="$acl_plan" USER_GOAL='ACL replacement' bash -e "$TEST_TMP_DIR/write-intent.sh" &&
+            grep -Fxq 'ACL replacement' "$acl_contract" &&
+            [[ "$prior_acl" == "$(getfacl -cnp "$acl_contract")" ]]; then
+            test_pass
+        else
+            test_fail "replacing a contract must preserve its POSIX ACL"
+        fi
+    fi
+    rm -rf -- "$acl_plan"
+
     test_case "${intent_skill#"$PROJECT_ROOT/"} replaces a large contract under a smaller file-size limit"
     printf '%4096s\n' 'Previous contract' > "$contract"
     if (
@@ -940,21 +980,21 @@ EXPECTED
         test_fail "a failed publication must return failure, remove the draft, and preserve the previous contract"
     fi
 
-    if [[ "$EUID" != 0 ]]; then
+    (
         test_case "${intent_skill#"$PROJECT_ROOT"/} preserves a read-only saved contract"
         contract="$INTENT_TEST_PLAN_DIR/session-intent.md"
         chmod 400 "$contract"
         if ! USER_GOAL='Replacement for a read-only contract' bash -e "$TEST_TMP_DIR/write-intent.sh" 2> "$TEST_TMP_DIR/write-error" &&
             grep -Fq 'The saved intent contract is read-only.' "$TEST_TMP_DIR/write-error" &&
             cmp -s "$contract" "$TEST_TMP_DIR/previous-intent.md" &&
-            [[ ! -w "$contract" ]] &&
+            [[ -n "$(find "$contract" -perm 400 -print)" ]] &&
             [[ -z "$(find "$INTENT_TEST_PLAN_DIR" -name '.session-intent.md.tmp.*' -print)" ]]; then
             test_pass
         else
             test_fail "the writer must preserve a read-only contract and return failure"
         fi
         chmod 600 "$contract"
-    fi
+    )
 
     test_case "${intent_skill#"$PROJECT_ROOT/"} preserves a linked contract and its backing file"
     linked_plan=$(mktemp -d "$TEST_TMP_DIR/intent-linked.XXXXXX")

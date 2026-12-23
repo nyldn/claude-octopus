@@ -244,7 +244,7 @@ After capturing intent in Step 1, populate the `TASK_*` values from Step 0 and
 save them in the current plan run's `session-intent.md`. For allocation-only
 updates, edit the Task Allocation section. `TASK_ALLOCATION_MODE` records the
 decision in the contract.
-The writer preserves the saved contract’s mode and ownership and replaces it
+The writer preserves the saved contract’s mode, ownership and access control list and replaces it
 only after the complete draft is written.
 If the saved contract is read-only or a symbolic link, preserve it and report the failed save.
 Pass a mode to the workflow engine only after validating an AI-assisted allocation.
@@ -285,14 +285,19 @@ OCTO_PLAN_DIR="$("$PLAN_STORAGE" current "$PWD" 2>/dev/null || "$PLAN_STORAGE" c
             printf '%s\n' 'The saved intent contract must be a regular file.' >&2
             exit 1
         fi
-        if [[ -e "$contract_path" && ! -w "$contract_path" ]]; then
-            printf '%s\n' 'The saved intent contract is read-only.' >&2
-            exit 1
+        if [[ -f "$contract_path" ]]; then
+            contract_metadata=$(stat -c '%a %u %g' "$contract_path" 2>/dev/null ||
+                stat -f '%Lp %u %g' "$contract_path") || exit 1
+            read -r contract_mode contract_uid contract_gid <<< "$contract_metadata" || exit 1
+            if [[ ! -w "$contract_path" ]] || (( (8#$contract_mode & 0222) == 0 )); then
+                printf '%s\n' 'The saved intent contract is read-only.' >&2
+                exit 1
+            fi
         fi
     }
     check_contract_destination
     (umask 077; : > "$contract_tmp") || exit 1
-    cat > "$contract_tmp" <<EOF || exit 1
+    cat >| "$contract_tmp" <<EOF || exit 1
 # Intent Contract
 
 **Created**: ${contract_created_at}
@@ -339,11 +344,23 @@ ${THREE_QUESTION_ANSWERS}
 EOF
     check_contract_destination
     if [[ -f "$contract_path" ]]; then
-        contract_metadata=$(stat -c '%a %u %g' "$contract_path" 2>/dev/null ||
-            stat -f '%Lp %u %g' "$contract_path") || exit 1
-        read -r contract_mode contract_uid contract_gid <<< "$contract_metadata" || exit 1
         chown "$contract_uid:$contract_gid" "$contract_tmp" || exit 1
-        chmod "$contract_mode" "$contract_tmp" || exit 1
+        if [[ "$OSTYPE" == darwin* ]]; then
+            chmod "$contract_mode" "$contract_tmp" || exit 1
+            contract_acl=$(set -o pipefail; LC_ALL=C ls -bde "$contract_path" |
+                sed -n 's/^ *[0-9][0-9]*: //p') || exit 1
+            if [[ -n "$contract_acl" ]]; then
+                chmod -E "$contract_tmp" <<< "$contract_acl" || exit 1
+            else
+                chmod -N "$contract_tmp" || exit 1
+            fi
+        elif [[ -r "$contract_path" ]]; then
+            cp --attributes-only --preserve=mode -- "$contract_path" "$contract_tmp" || exit 1
+        else
+            # GNU cp opens its source for reading even when copying only metadata.
+            chmod "$contract_mode" "$contract_tmp" || exit 1
+            (set -o pipefail; getfacl -cnp -- "$contract_path" | setfacl --set-file=- -- "$contract_tmp") || exit 1
+        fi
     fi
     mv -f -- "$contract_tmp" "${OCTO_PLAN_DIR}/"
 ) || exit 1
