@@ -8,9 +8,9 @@
 
 - Resume skips unreadable session handoffs and uses the first readable saved copy.
   ([#1789](https://github.com/nyldn/claude-octopus/pull/1789))
-- Discover stops before sending research requests when workflow state cannot be
-  loaded or recovered. If recovery succeeds, Octopus archives the malformed
-  state file and continues with fresh state.
+- The Discover skill stops before sending research requests when workflow
+  state cannot be loaded or recovered. If recovery succeeds, the skill
+  archives the malformed state file and continues with fresh state.
   ([#1790](https://github.com/nyldn/claude-octopus/pull/1790))
   Both workflow repairs are part of [#1304](https://github.com/nyldn/claude-octopus/issues/1304).
 
