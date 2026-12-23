@@ -46,8 +46,8 @@ operator configures an object tier.
 Claude Octopus uses Opus 5.6 as its premium lead model, GPT-6.2 Sol as the
 independent coding/review peer, and Sonnet 5.6 as the standard Claude seat.
 Both Claude defaults need Claude Code v2.1.354 or newer in the CLI that runs the
-seat. Older clients, and clients configured for Amazon Bedrock, use the newest
-earlier Opus and Sonnet that the client supports. Octopus checks the CLI version,
+seat. On older clients, or when Octopus detects Amazon Bedrock, the defaults are
+the newest earlier Opus and Sonnet that the client supports. Octopus checks the CLI version,
 not whether the account can use a model. It sees Bedrock from the environment and
 Claude Code's settings files; if a wrapper script, a macOS or Windows device
 policy, or another source turns it on, Octopus can select 5.6. If Bedrock cannot
