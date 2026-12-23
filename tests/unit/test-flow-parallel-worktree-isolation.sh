@@ -953,6 +953,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
     launcher = re.search(r"<< 'LAUNCHEOF'\n(.*?)\nLAUNCHEOF", text, re.S)[1]
     for scenario in ('write failure', 'success', 'concurrent retry', 'retry pending cleanup',
                      'stale diagnostics', 'dirty deferred cleanup', 'unreadable cleanup marker',
+                     'marker lost before monitoring',
                      'failed reused copy'):
         write_fails = scenario == 'write failure'
         concurrent = scenario == 'concurrent retry'
@@ -1027,6 +1028,14 @@ git commit -qm worker --allow-empty
   command bash "$@" || status=$?
   mv "$marker.saved" "$marker" || return 74
   return "$status"
+}
+''' + recipe
+            if scenario == 'marker lost before monitoring':
+                wave_recipe = '''cat() {
+  if [[ "$1" == */.pending-WP-1/worker-exit-code ]]; then
+    mv .octo/parallel/WP-1/.done .octo/parallel/WP-1/.done.saved || return 74
+  fi
+  command cat "$@"
 }
 ''' + recipe
             if write_fails:
@@ -1106,7 +1115,7 @@ git commit -qm worker --allow-empty
                     failures.append(f'{tree}: a failed copy published incomplete reused evidence or prevented retry\n'
                                     f'{failed_retry.stdout}{failed_retry.stderr}{retry.stdout}{retry.stderr}')
                 continue
-            if scenario in ('dirty deferred cleanup', 'unreadable cleanup marker'):
+            if scenario in ('dirty deferred cleanup', 'unreadable cleanup marker', 'marker lost before monitoring'):
                 checks += 1
                 request = run_dir / 'WP-1/cleanup-request'
                 if result.returncode or not worktree.exists() or not request.is_file():
@@ -1115,6 +1124,8 @@ git commit -qm worker --allow-empty
                     continue
                 if scenario == 'dirty deferred cleanup':
                     (worktree / 'retain-during-cleanup').unlink()
+                elif scenario == 'marker lost before monitoring':
+                    (worker / '.done.saved').rename(worker / '.done')
                 retry = subprocess.run(['bash', '-c', recipe], cwd=project,
                                        env=dict(env, PARALLEL_RETRY_FROM=str(run_dir)),
                                        capture_output=True, text=True, timeout=15)
@@ -1265,7 +1276,10 @@ exec /bin/cat "$@"
                 status_case = scenario.removeprefix('final ')
                 affected = number == (2 if scenario.startswith('final ') else 1)
                 code = '7' if status_case == 'failed' else 'invalid' if status_case == 'invalid status' else '0'
-                script = 'cd "$(dirname "$0")" || exit 1\nprintf "launched\\n" >> launched\n'
+                script = 'cd "$(dirname "$0")" || exit 1\n'
+                if scenario == 'unclearable stale evidence':
+                    script += 'rm -f -- "$PWD/.done" "$PWD/exit-code" || exit 1\n'
+                script += 'printf "launched\\n" >> launched\n'
                 if scenario == 'late success':
                     script += '/bin/sleep 0.05\n'
                 script += ('printf "retained worker evidence\\n" '
@@ -1439,6 +1453,7 @@ exit 70
                                         capture_output=True, text=True, timeout=5)
                 expected = ('WP-1: SUCCESS' if scenario in successful_plans else
                             'WP-1: FAILED (exit code: 19)' if scenario == 'worker fails after marker' else
+                            'WP-1: FAILED (exit code: 1)' if scenario == 'unclearable stale evidence' else
                             'WP-1: INCOMPLETE')
                 valid = valid and report.returncode == 0 and expected in report.stdout
                 if scenario == 'success':

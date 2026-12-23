@@ -528,6 +528,10 @@ elif [[ -z "$LOCAL_FILES" && "$COMMITS" -gt 0 ]]; then
         if [[ "$EXIT_CODE" == 0 ]]; then
             printf 'cleanup %s %s\n' "$WORKTREE_HEAD" "${2:?missing Parallel invocation}" > "$PENDING_DONE" ||
                 fail "ERROR: cannot write cleanup request; retained $WORKTREE_DIR"
+            # Capture the request under the launch lock. A later launcher
+            # may clear the shared .done marker before this monitor reads it.
+            printf '%s %s\n' "$WORKTREE_HEAD" "$2" > "$EVIDENCE_DIR/cleanup-request" ||
+                fail "ERROR: cannot record invocation cleanup; retained $WORKTREE_DIR"
         fi
     else
         git worktree remove "$WORKTREE_DIR" 2>/dev/null ||
@@ -754,12 +758,12 @@ fi
 printf 'PARALLEL_RESULTS_DIR=%q\n' "$PARALLEL_RESULTS_DIR" || exit 1
 
 publish_observed_result() {
-  local package_id="$1" status="$2" cleanup_commit="$3"
+  local package_id="$1" status="$2"
   local staging="$PARALLEL_RESULTS_DIR/.pending-$package_id"
   printf '%s\n' "$status" > "$staging/exit-code" || return 1
   rm -f -- "$staging/worker-exit-code" || return 1
-  if [[ -n "$cleanup_commit" ]]; then
-    printf '%s %s\n' "$cleanup_commit" "${PARALLEL_RESULTS_DIR##*/}" > "$staging/cleanup-request" || return 1
+  if [[ "$status" != 0 ]]; then
+    rm -f -- "$staging/cleanup-request" || return 1
   fi
   python3 -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' \
     "$staging" "$PARALLEL_RESULTS_DIR/$package_id"
@@ -849,10 +853,9 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
   for WP_ID in "${WAVE_WPS[@]}"; do
     WP_NUM="${WP_ID#WP-}"
     echo "Launching $WP_ID at $(date '+%H:%M:%S')..."
-    # Clear before background launch, so the monitor cannot see a stale result.
-    # Capture only evidence written by this launch, including on early failure.
-    if ! mkdir -- "$PARALLEL_RESULTS_DIR/.pending-$WP_ID" ||
-       ! rm -f ".octo/parallel/$WP_ID/.done" ".octo/parallel/$WP_ID/exit-code"; then
+    # The launcher clears shared markers under its lock and records this
+    # invocation's evidence in its own staging directory.
+    if ! mkdir -- "$PARALLEL_RESULTS_DIR/.pending-$WP_ID"; then
       stop_failed_wave "${WAVE_PIDS[@]}"
       exit 1
     fi
@@ -896,14 +899,8 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
           marker_observed=true
         fi
       fi
-      cleanup_commit=''
-      if [[ "$result_status" == 0 ]] &&
-         read -r cleanup_action expected_commit cleanup_owner < ".octo/parallel/$WP_ID/.done" &&
-         [[ "$cleanup_action" == cleanup && "$cleanup_owner" == "${PARALLEL_RESULTS_DIR##*/}" ]]; then
-        cleanup_commit="$expected_commit"
-      fi
       # Keep pending cleanup with the observed evidence so retries can finish it.
-      if ! publish_observed_result "$WP_ID" "$result_status" "$cleanup_commit"; then
+      if ! publish_observed_result "$WP_ID" "$result_status"; then
         echo "Wave $WAVE failed: cannot record the observed result for $WP_ID. Unconfirmed evidence remains at $PARALLEL_RESULTS_DIR/.pending-$WP_ID." >&2
         stop_failed_wave "${WAVE_PIDS[@]}"
         exit 1
