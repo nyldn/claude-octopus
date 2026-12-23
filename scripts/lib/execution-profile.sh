@@ -74,7 +74,9 @@ _octo_route_provider_for_model() {
 # coverage is marked degraded; an unpinned same-family candidate is replaced by
 # a cross-vendor verifier.
 _octo_route_opus_model() {
-  if [[ "${SUPPORTS_OPUS_5_5:-false}" == true ]]; then
+  if [[ "${SUPPORTS_CLAUDE_5_6:-false}" == true ]]; then
+    printf '%s\n' "claude-opus-5-6"
+  elif [[ "${SUPPORTS_OPUS_5_5:-false}" == true ]]; then
     printf '%s\n' "claude-opus-5-5"
   else
     printf '%s\n' "claude-opus-5"

@@ -124,7 +124,6 @@ assert_contains "$SKILL_CONTENT" "prior design|prior document|prior version" "re
 
 assert_contains "$SKILL_CONTENT" "grep -Fli --" "discovery: literal keyword search documented"
 
-assert_contains "$SKILL_CONTENT" "head -10" "discovery: search limited to 10 results"
 
 assert_contains "$SKILL_CONTENT" "deliver.*review.*develop" "discovery: downstream commands mentioned"
 
@@ -367,6 +366,66 @@ for tree in skills .claude/skills codex-skills; do
         test_fail "literal keyword search missed its design or returned a different one"
     fi
 
+    test_case "$tree returns at most ten matches under pipefail"
+    if (
+        export HOME="$fixture/$tree-keyword-cap-home" USER=reviewer LC_ALL=C
+        keyword_store=$(design_store "$fixture/project" "$HOME") || exit 1
+        mkdir -p "$keyword_store" || exit 1
+        for ((i=0; i<512; i++)); do
+            printf -v name 'design-%04d-saved-design-lineage-record.md' "$i"
+            printf '%s\n' 'auth refactor' > "$keyword_store/$name" || exit 1
+        done
+        hits=$(cd "$fixture/project" && bash -e -o pipefail -c "$search") || exit 1
+        expected=$(printf '%s\n' "$keyword_store"/*.md | sed -n '1,10p')
+        [[ "$hits" == "$expected" ]]
+    ); then
+        test_pass
+    else
+        test_fail "the search must exit successfully after listing the first ten matching paths"
+    fi
+
+    test_case "$tree returns an empty result under pipefail when no designs match"
+    if (
+        export HOME="$fixture/$tree-keyword-empty-home" USER=reviewer
+        keyword_store=$(design_store "$fixture/project" "$HOME") || exit 1
+        hits=$(cd "$fixture/project" && bash -e -o pipefail -c "$search") || exit 1
+        [[ -z "$hits" ]] || exit 1
+        mkdir -p "$keyword_store" || exit 1
+        hits=$(cd "$fixture/project" && bash -e -o pipefail -c "$search") || exit 1
+        [[ -z "$hits" ]] || exit 1
+        printf '%s\n' 'unrelated design' > "$keyword_store/unrelated.md" || exit 1
+        hits=$(cd "$fixture/project" && bash -e -o pipefail -c "$search") || exit 1
+        [[ -z "$hits" ]]
+    ); then
+        test_pass
+    else
+        test_fail "a missing store or no match must produce an empty successful result"
+    fi
+
+    test_case "$tree reports an inaccessible store instead of an empty result"
+    if (( EUID == 0 )); then
+        test_skip "directory mode limits require an unprivileged user"
+    elif (
+        export HOME="$fixture/$tree-keyword-inaccessible-home" USER=reviewer
+        keyword_store=$(design_store "$fixture/project" "$HOME") || exit 1
+        store_parent=${keyword_store%/*}
+        mkdir -p "$keyword_store" || exit 1
+        trap 'chmod u+rwx "$store_parent" "$keyword_store"' EXIT
+        printf '%s\n' 'auth refactor' > "$keyword_store/design.md" || exit 1
+        for denied_dir in "$keyword_store" "$store_parent"; do
+            chmod 000 "$denied_dir" || exit 1
+            rc=0
+            hits=$(cd "$fixture/project" && bash -e -o pipefail -c "$search" 2>"$HOME/search.err") || rc=$?
+            chmod 700 "$denied_dir" || exit 1
+            [[ "$rc" -ne 0 && -z "$hits" ]] || exit 1
+            grep -Fq 'Cannot read the design store:' "$HOME/search.err" || exit 1
+        done
+    ); then
+        test_pass
+    else
+        test_fail "a permission failure must be reported for the store and its ancestors"
+    fi
+
     test_case "$tree finds a UI design from the enclosing checkout"
     if (
         export HOME="$fixture/$tree-ui-home" USER=reviewer DESIGN_BODY='UI design fixture'
@@ -488,6 +547,64 @@ for tree in skills .claude/skills codex-skills; do
         test_pass
     else
         test_fail "expected $current, got ${chosen:-<none>}"
+    fi
+
+    test_case "$tree keeps the current branch revision when its predecessor is touched later"
+    if (
+        export HOME="$fixture/$tree-touched-revision-home"
+        scoped_dir=$(design_store "$fixture/project" "$HOME") || exit 1
+        mkdir -p "$scoped_dir" || exit 1
+        cp -p "$designs_dir/$older" "$designs_dir/$current" "$designs_dir/$other" "$scoped_dir/" || exit 1
+        touch -t 202605020101 "$scoped_dir/$older" || exit 1
+        cd "$fixture/project" || exit 1
+        discovered=$(bash -c "$lookup"$'\n'"$discovery"$'\nprintf "Chosen: %s\\n%s" "$SUPERSEDES" "$DESIGN_CONTEXT"') || exit 1
+        [[ "$discovered" == *"$current"*"$older"*"Chosen: $current"*'Latest matching design'* &&
+           "$discovered" != *"$other"* ]]
+    ); then
+        test_pass
+    else
+        test_fail "the touched historical design replaced its current revision"
+    fi
+
+    test_case "$tree stops branch lookup when the newest revision has unreadable metadata"
+    if (
+        export HOME="$fixture/$tree-unreadable-revision-home"
+        scoped_dir=$(design_store "$fixture/project" "$HOME") || exit 1
+        mkdir -p "$scoped_dir" || exit 1
+        cp -p "$designs_dir/$older" "$designs_dir/$current" "$scoped_dir/" || exit 1
+        printf '%s\n' '---' 'branch: feature/auth' 'branch: feature/auth' '---' > "$scoped_dir/$current" || exit 1
+        cd "$fixture/project" || exit 1
+        if chosen=$(bash -c "$lookup"$'\nprintf "%s" "$SUPERSEDES"' 2>"$HOME/lookup-error"); then
+            exit 1
+        fi
+        [[ -z "$chosen" ]] &&
+            grep -Fq "cannot read design metadata for '$current'" "$HOME/lookup-error" &&
+            grep -Fq 'Revision chain selection incomplete' "$HOME/lookup-error"
+    ); then
+        test_pass
+    else
+        test_fail "incomplete metadata must prevent selecting an older design"
+    fi
+
+    test_case "$tree rejects a cyclic branch head before selecting an older design"
+    if (
+        export HOME="$fixture/$tree-cyclic-revision-home"
+        scoped_dir=$(design_store "$fixture/project" "$HOME") || exit 1
+        mkdir -p "$scoped_dir" || exit 1
+        cp -p "$designs_dir/$older" "$scoped_dir/" || exit 1
+        legacy=reviewer-legacy-design-20260104-010101.md
+        printf '%s\n' '---' "supersedes: $current" '---' > "$scoped_dir/$legacy" || exit 1
+        printf '%s\n' '---' 'branch: feature/auth' "supersedes: $legacy" '---' > "$scoped_dir/$current" || exit 1
+        cd "$fixture/project" || exit 1
+        if chosen=$(bash -c "$lookup"$'\nprintf "%s" "$SUPERSEDES"' 2>"$HOME/lookup-error"); then
+            exit 1
+        fi
+        [[ -z "$chosen" ]] &&
+            grep -Fq 'Revision chain selection incomplete: cycle' "$HOME/lookup-error"
+    ); then
+        test_pass
+    else
+        test_fail "a cycle must prevent selecting an older design"
     fi
 
     history_dir="$fixture/$tree-history"

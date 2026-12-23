@@ -70,17 +70,36 @@ fi
 
 # Current-model pickers. Explicit user pins/configuration are resolved before
 # these fallbacks, and OCTOPUS_OPUS_MODEL remains the final Opus-specific pin.
-# Opus 5.5 requires Claude Code v2.1.280+; Opus 5 requires v2.1.219+;
+# Opus 5.6 and Sonnet 5.6 require Claude Code v2.1.354+;
+# Opus 5.5 requires v2.1.280+; Opus 5 requires v2.1.219+;
 # Sonnet 5.5 requires v2.1.284+; Sonnet 5 requires v2.1.197+.
 # Claude Fable 5.1 (Mythos-class, $10/$50 MTok, 1M ctx) remains opt-in only:
 # pin OCTOPUS_OPUS_MODEL=claude-fable-5-1. Never auto-selected — $10/$50 per MTok,
 # and Anthropic retains prompts/outputs up to 30 days for safety classifiers.
+# Pass opus_model when a tier names that field, so it is read before .opus.
+opus_saved_model() {
+    local config_file="${OCTOPUS_PROVIDERS_CONFIG:-${HOME}/.claude-octopus/config/providers.json}" saved
+    [[ -f "$config_file" ]] && command -v jq >/dev/null 2>&1 || return 0
+    while IFS= read -r saved; do
+        saved="$(octo_claude_catalog_id "${saved#claude:}")"
+        if [[ -n "$saved" ]] &&
+           validate_model_name_for_provider claude "$saved" >/dev/null 2>&1 &&
+           _octo_automatic_model_allowed "$saved" claude; then
+            echo "$saved"
+            return 0
+        fi
+        # Setup used to write "opus": "claude-opus-5" to every config, so it is not a choice.
+    done < <(jq -r --arg field "${1:-}" '.providers.claude | (select($field == "opus_model") | .opus_model | strings), (.opus | strings | select(. != "claude-opus-5")), (.opus_model | strings) | select(contains("\n") | not)' "$config_file" 2>/dev/null)
+}
+
 opus_default_model() {
-    if [[ -n "${OCTOPUS_OPUS_MODEL:-}" ]]; then
-        echo "$OCTOPUS_OPUS_MODEL"
-        return 0
-    fi
-    if [[ "${SUPPORTS_OPUS_5_5:-false}" == "true" ]]; then
+    local saved
+    saved="${OCTOPUS_OPUS_MODEL:-$(opus_saved_model "${1:-}")}"
+    if [[ -n "$saved" ]]; then
+        echo "$saved"
+    elif [[ "${SUPPORTS_CLAUDE_5_6:-false}" == "true" ]]; then
+        echo "claude-opus-5-6"
+    elif [[ "${SUPPORTS_OPUS_5_5:-false}" == "true" ]]; then
         echo "claude-opus-5-5"
     elif [[ "${SUPPORTS_OPUS_5:-false}" == "true" ]]; then
         echo "claude-opus-5"
@@ -94,7 +113,9 @@ opus_default_model() {
 }
 
 sonnet_default_model() {
-    if [[ "${SUPPORTS_SONNET_5_5:-false}" == "true" ]]; then
+    if [[ "${SUPPORTS_CLAUDE_5_6:-false}" == "true" ]]; then
+        echo "claude-sonnet-5-6"
+    elif [[ "${SUPPORTS_SONNET_5_5:-false}" == "true" ]]; then
         echo "claude-sonnet-5-5"
     elif [[ "${SUPPORTS_SONNET_5:-false}" == "true" ]]; then
         echo "claude-sonnet-5"
@@ -273,6 +294,14 @@ validate_model_name_for_provider() {
         kimi)
             validate_kimi_model_name "$model"
             ;;
+        claude)
+            # The launch check in utils.sh (--model) uses the same pattern.
+            [[ "$model" =~ ^[A-Za-z0-9][A-Za-z0-9._:/@-]*$ ]]
+            ;;
+        opencode)
+            # The launch check refuses a name that reads as an option.
+            [[ "$model" != -* ]] && validate_model_name "$model"
+            ;;
         *)
             validate_model_name "$model"
             ;;
@@ -443,6 +472,10 @@ resolve_octopus_model() {
     else
         env_var="OCTOPUS_$(echo "$canonical_provider" | tr '[:lower:]' '[:upper:]' | tr '-' '_')_MODEL"
     fi
+    # Opus seats dispatch opus_default_model, which reads only the Opus pin.
+    if [[ "$agent_type" == claude-opus && -n "${OCTOPUS_OPUS_MODEL:-}" ]]; then
+        env_var="OCTOPUS_OPUS_MODEL"
+    fi
     local env_model="${!env_var:-}"
     [[ "$canonical_provider" != atlascloud ]] || env_model="${ATLASCLOUD_MODEL:-$env_model}"
     if [[ -z "$env_model" && "$canonical_provider" == "claude" && -n "${CLAUDE_MODEL:-}" ]]; then
@@ -491,6 +524,13 @@ resolve_octopus_model() {
     [[ "$canonical_provider" == qwen ]] && cache_revision=MC_V4
     # V4: V3 entries predate reading saved Spark settings as Luna.
     [[ "$canonical_provider" == codex ]] && cache_revision=MC_V4
+    # Claude defaults follow the installed CLI, which can change during a session.
+    if [[ "$canonical_provider" == claude ]]; then
+        # A checksum, because different model IDs can look the same once cleaned for a key.
+        cache_revision="$(cksum <<< "${OCTOPUS_OPUS_MODEL:-}|${OCTOPUS_FABLE5_MODE:-auto}|${OCTOPUS_FABLE5_FALLBACK_MODEL:-}")"
+        cache_revision="MC_V5_${SUPPORTS_CLAUDE_5_6:-}_${SUPPORTS_OPUS_5_5:-}_${SUPPORTS_OPUS_5:-}_${SUPPORTS_OPUS_4_8:-}_${SUPPORTS_OPUS_4_7:-}_${SUPPORTS_SONNET_5_5:-}_${SUPPORTS_SONNET_5:-}_${cache_revision}"
+        cache_revision="${cache_revision//[^a-zA-Z0-9]/_}"
+    fi
     cache_key="${cache_revision}_${safe_p}_A_${safe_a}_P_${safe_ph}_R_${safe_r}_M_${safe_cm}_RP_${safe_rp}_TC_${safe_tc}_C_${safe_cfg}"
     local cached_val
     eval "cached_val=\"\${_OCTO_MODEL_CACHE_${cache_key}:-}\""
@@ -770,7 +810,9 @@ resolve_octopus_model() {
                 capability="$agent_type"
             fi
 
-            if [[ -n "$capability" && "$capability" != "$canonical_provider" ]]; then
+            if [[ "$canonical_provider:$capability" == claude:opus ]]; then
+                resolved_model="$(opus_default_model)"
+            elif [[ -n "$capability" && "$capability" != "$canonical_provider" ]]; then
                 # Support both short capability (spark) and full model aliases (spark_model).
                 # Only strings are models, so a legacy {default, policy} effort object
                 # at providers.<p>.reasoning falls through instead of failing validation.
@@ -819,13 +861,22 @@ resolve_octopus_model() {
                 if [[ -n "$resolved_model" && "$resolved_model" == *:* ]]; then
                     resolved_model="$(_octo_tier_target_model "$canonical_provider" "$resolved_model" 2>/dev/null || true)"
                 fi
-                if [[ -n "$resolved_model" && "$resolved_model" =~ ^[a-z_]+$ ]]; then
+                local opus_pin=""
+                if [[ "$canonical_provider:$resolved_model" == claude:opus || "$canonical_provider:$resolved_model" == claude:opus_model ]]; then
+                    opus_pin="${OCTOPUS_OPUS_MODEL:-}"
+                    resolved_model="$(opus_default_model "$resolved_model")"
+                elif [[ -n "$resolved_model" && "$resolved_model" =~ ^[a-z_]+$ ]]; then
                     # Capability ref in tier map
                     local tier_mapped_model
                     tier_mapped_model=$(echo "$config_data" | jq -r --arg p "$canonical_provider" --arg model "$resolved_model" '.providers[$p][$model] // .providers[$p][($model + "_model")] // empty' 2>/dev/null)
                     [[ -n "$tier_mapped_model" && "$tier_mapped_model" != "null" ]] && resolved_model="$tier_mapped_model"
+                    # Fresh configs leave the standard model to the installed CLI.
+                    if [[ -z "$tier_mapped_model" && "$canonical_provider:$resolved_model" == claude:default ]]; then
+                        resolved_model="$(jq -r '.providers.claude.model // empty' <<< "$config_data" 2>/dev/null)" || resolved_model=""
+                        [[ -n "$resolved_model" ]] || resolved_model="$(sonnet_default_model)"
+                    fi
                 fi
-                if [[ -n "$resolved_model" && "$resolved_model" != "null" ]] && ! _octo_automatic_model_allowed "$resolved_model" "$canonical_provider"; then
+                if [[ -n "$resolved_model" && "$resolved_model" != "null" && "$resolved_model" != "$opus_pin" ]] && ! _octo_automatic_model_allowed "$resolved_model" "$canonical_provider"; then
                     [[ -n "$_trace" ]] && echo "[model-trace] Tier 5 (cost mode ${cost_mode}): REJECTED explicit-only model $resolved_model" >&2
                     resolved_model=""
                     tier_reasoning=""

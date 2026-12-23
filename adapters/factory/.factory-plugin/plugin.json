@@ -1,7 +1,7 @@
 {
   "name": "claude-octopus",
-  "version": "12.1.2",
-  "description": "Multi-tentacled orchestrator using Double Diamond methodology. v12.1.2. 31 expert personas, 49 commands, 64 skills. Commands '/octo-*'. Run /octo-setup for guided setup. Hook-free Factory AI Droid adapter; requires a local Octopus runtime (~/.claude-octopus/plugin, OCTOPUS_PLUGIN_ROOT, or octopus on PATH).",
+  "version": "12.2.3",
+  "description": "Multi-tentacled orchestrator using Double Diamond methodology. v12.2.3. 31 expert personas, 49 commands, 64 skills. Commands '/octo-*'. Run /octo-setup for guided setup. Hook-free Factory AI Droid adapter; requires a local Octopus runtime (~/.claude-octopus/plugin, OCTOPUS_PLUGIN_ROOT, or octopus on PATH).",
   "author": {
     "name": "nyldn"
   },

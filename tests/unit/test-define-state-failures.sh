@@ -65,6 +65,7 @@ then test_pass; else test_fail "Define should use the validated report for synth
 
 test_case "failed writes stop later operations and presentation in each host recipe"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_CONTROLS'
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -88,6 +89,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                     directory = Path(temporary)
                     plugin = directory / 'plugin'
                     (plugin / 'scripts').mkdir(parents=True)
+                    (plugin / 'scripts/helpers').symlink_to(root / 'scripts/helpers')
                     helper = plugin / 'scripts/state-manager.sh'
                     helper.write_text('#!/bin/sh\n'
                                       'printf "%s\\n" "$1" >> "$STATE_CALLS"\n'
@@ -98,7 +100,9 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                     synthesis.write_text('## Problem Definition\nusing PostgreSQL\nPersist requirements.\n')
                     calls, saved = directory / 'calls', directory / 'saved'
                     env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(plugin), CODEX_PLUGIN_ROOT=str(plugin),
-                               SYNTHESIS_FILE=str(synthesis), STATE_CALLS=str(calls),
+                               DEFINE_PLUGIN_ROOT=str(plugin), SYNTHESIS_FILE=str(synthesis),
+                               SYNTHESIS_SHA256=hashlib.sha256(synthesis.read_bytes()).hexdigest(),
+                               STATE_CALLS=str(calls),
                                STATE_SAVED=str(saved), FAIL_OPERATION=failing)
                     program = recipe + '\nprintf "presentation reached\\n"'
                     if conditional:
@@ -118,6 +122,7 @@ then test_pass; else test_fail "Define continued after a failed state operation"
 
 test_case "a fresh shell cannot save Define state without the validated report"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_REPORT'
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -128,23 +133,22 @@ import tempfile
 root = Path(sys.argv[1])
 failures = []
 checked = 0
-for tree in ('.claude/skills', 'skills', 'codex-skills'):
+for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills'):
     entry = root / tree / 'flow-define/SKILL.md'
-    if not entry.exists() and tree == 'codex-skills':
-        continue
     skill = entry.read_text()
     for step in ('### STEP 6:', '## Post-Definition: State Update'):
         section = skill.split(step, 1)[1]
         recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
-        for report in ('unset', 'missing', 'empty', 'directory', 'valid'):
+        for report in ('unset', 'missing', 'empty', 'directory', 'changed', 'link', 'missing digest', 'missing root', 'valid'):
             with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
                 directory = Path(temporary)
                 scripts = directory / 'scripts'
                 scripts.mkdir()
+                (scripts / 'helpers').symlink_to(root / 'scripts/helpers')
                 calls = directory / 'calls'
                 helper = ('#!/bin/sh\n'
                           'if [ "$1" = update_roadmap ]; then\n'
-                          '  [ "$2" = --from-synthesis ] && [ "$3" = "$SYNTHESIS_FILE" ] &&\n'
+                          '  [ "$2" = --from-synthesis ] && cmp -s "$3" "$SYNTHESIS_FILE" &&\n'
                           '    [ -f "$3" ] && [ -r "$3" ] && [ -s "$3" ] || exit 1\n'
                           'fi\n'
                           'printf "%s\\n" "$1" >> "$STATE_CALLS"\n')
@@ -152,14 +156,27 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                     (scripts / script).write_text(helper)
                     (scripts / script).chmod(0o755)
                 source = directory / 'validated report.md'
+                content = b'## Problem Definition\nPersist requirements.\n'
                 if report == 'directory':
                     source.mkdir()
                 elif report == 'empty':
                     source.touch()
-                elif report == 'valid':
-                    source.write_text('## Problem Definition\nPersist requirements.\n')
+                elif report in ('valid', 'missing digest', 'missing root'):
+                    source.write_bytes(content)
+                elif report == 'changed':
+                    source.write_bytes(b'## Problem Definition\nUnrelated requirements.\n')
+                elif report == 'link':
+                    original = directory / 'original.md'
+                    original.write_bytes(content)
+                    source.symlink_to(original)
                 env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(directory),
-                           CODEX_PLUGIN_ROOT=str(directory), STATE_CALLS=str(calls))
+                           CODEX_PLUGIN_ROOT=str(directory), STATE_CALLS=str(calls),
+                           DEFINE_PLUGIN_ROOT=str(directory))
+                if report == 'missing root':
+                    env.pop('DEFINE_PLUGIN_ROOT')
+                env.pop('SYNTHESIS_SHA256', None)
+                if report != 'missing digest':
+                    env['SYNTHESIS_SHA256'] = hashlib.sha256(content).hexdigest()
                 env.pop('SYNTHESIS_FILE', None)
                 if report != 'unset':
                     env['SYNTHESIS_FILE'] = str(source)
@@ -184,6 +201,7 @@ then test_pass; else test_fail "Define saved state after losing its validated re
 
 test_case "real oversized context does not increment completion; ordinary context persists"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_REAL'
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -199,17 +217,20 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
     directory = Path(temporary)
     synthesis = directory / 'synthesis.md'
     env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(root), CODEX_PLUGIN_ROOT=str(root),
-               SYNTHESIS_FILE=str(synthesis), OCTOPUS_WORKFLOW_STATE_DIR=str(directory / 'state'))
+               DEFINE_PLUGIN_ROOT=str(root), SYNTHESIS_FILE=str(synthesis),
+               OCTOPUS_WORKFLOW_STATE_DIR=str(directory / 'state'))
     subprocess.run([str(root / 'scripts/state-manager.sh'), 'init_state'], env=env,
                    cwd=directory, capture_output=True, check=True)
     state_file = directory / 'state/state.json'
     initial = state_file.read_bytes()
     synthesis.write_text('## Problem Definition\n' + 'A' * 4194304 + '\nPersist requirements.\n')
+    env['SYNTHESIS_SHA256'] = hashlib.sha256(synthesis.read_bytes()).hexdigest()
     failed = subprocess.run(['bash', '-c', recipe], env=env, cwd=directory,
                             capture_output=True, text=True, timeout=30)
     assert failed.returncode != 0, failed.stdout
     assert state_file.read_bytes() == initial, 'Failed context changed state or completion'
     synthesis.write_text('## Problem Definition\nusing PostgreSQL\nPersist requirements.\n')
+    env['SYNTHESIS_SHA256'] = hashlib.sha256(synthesis.read_bytes()).hexdigest()
     succeeded = subprocess.run(['bash', '-c', recipe], env=env, cwd=directory,
                                capture_output=True, text=True, timeout=10)
     assert succeeded.returncode == 0, succeeded.stderr
@@ -331,6 +352,75 @@ for failure in failures:
 sys.exit(bool(failures))
 PY_CONTROLS
 then test_pass; else test_fail "Discover continued after invalid synthesis or failed state writes"; fi
+
+test_case "Discover stops preparation when prior workflow state cannot be loaded"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_PREPARE'
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+root, scratch = map(Path, sys.argv[1:])
+trees = ('skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills')
+operations = ('init_state', 'set_current_workflow', 'get_decisions', 'read_state')
+failures = []
+checked = 0
+
+with tempfile.TemporaryDirectory(dir=scratch) as directory:
+    project = Path(directory)
+    state = project / 'state'
+    (state / 'state.json').mkdir(parents=True)
+    fixture = project / 'fixture'
+    manager = fixture / 'scripts/state-manager.sh'
+    manager.parent.mkdir(parents=True)
+    manager.write_text("""#!/usr/bin/env bash
+printf '%s\\n' "$1" >> "$STATE_CALLS"
+case "$1" in
+    get_decisions) printf '%s\\n' '[{"decision":"Keep the saved choice","phase":"define","rationale":"fixture"}]' ;;
+    read_state) printf '%s\\n' '{"context":{"define":"saved context"}}' ;;
+esac
+[[ "$1" != "$FAIL_OPERATION" ]]
+""")
+    manager.chmod(0o755)
+    calls = project / 'calls'
+    for tree in trees:
+        reference = (root / tree / 'flow-discover/references/prepare.md').read_text()
+        recipe = re.search(r'```bash\n(.*?)\n```', reference.split('### STEP 3:', 1)[1], re.S)[1]
+        for options in (('-c',), ('-euo', 'pipefail', '-c')):
+            for conditional in (False, True):
+                for failing in ('none', 'real-init', *operations):
+                    calls.write_text('')
+                    real = failing == 'real-init'
+                    env = dict(os.environ, OCTO_ROOT=str(root if real else fixture),
+                               OCTOPUS_WORKFLOW_STATE_DIR=str(state),
+                               STATE_CALLS=str(calls), FAIL_OPERATION=failing)
+                    program = recipe + '\nprintf "fleet preparation reached\\n"'
+                    if conditional:
+                        program = '(\n' + program + '\n) && exit 0; exit $?'
+                    result = subprocess.run(['bash', *options, program], env=env, cwd=project,
+                                            text=True, capture_output=True, timeout=10)
+                    success = failing == 'none'
+                    expected = () if real else (
+                        operations if success else operations[:operations.index(failing) + 1]
+                    )
+                    observed = tuple(calls.read_text().splitlines())
+                    if not ((result.returncode == 0) == success
+                            and ('fleet preparation reached' in result.stdout) == success
+                            and ('Keep the saved choice' in result.stdout) == success
+                            and observed == expected
+                            and (not real or 'not a regular file' in result.stderr)):
+                        failures.append(f'{tree}: {options=} {conditional=} {failing=} '
+                                        f'exit={result.returncode} calls={observed}')
+                    checked += 1
+    assert (state / 'state.json').is_dir(), 'initialization modified the existing directory'
+print(f'{checked - len(failures)}/{checked} Discover preparation controls passed')
+for failure in failures:
+    print(failure, file=sys.stderr)
+sys.exit(bool(failures))
+PY_PREPARE
+then test_pass; else test_fail "Discover continued without its saved workflow state"; fi
 
 test_case "Discover saves long finding lines without losing context or completion"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_LONG_FINDINGS'

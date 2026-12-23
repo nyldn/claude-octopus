@@ -1,5 +1,5 @@
 ---
-last_reviewed: 2026-12-22
+last_reviewed: 2026-12-23
 ---
 
 # PRODUCT.md
@@ -77,17 +77,17 @@ Frontier AI models will remain individually overconfident for the foreseeable fu
 
 ## Evidence
 
-**Traction (as of 2026-12-22):**
-- GitHub stars: 4,594
-- GitHub forks: 427
+**Traction (as of 2026-12-23):**
+- GitHub stars: 4,604 (measured 2026-12-23)
+- GitHub forks: 427 (measured 2026-12-23)
 - Local CI parity: `make ci-local` runs the same smoke, unit, and integration suites as CI
-- Version: 12.1.2 (active release cadence)
+- Version: 12.2.3 (active release cadence)
 - Runtimes supported: Claude Code, Codex CLI, Command Code CLI, Cursor (native plugin & MCP), Antigravity CLI
 
 **Measured Impact:**
 - 75% consensus gate: quantifiable disagreement detection before production
 - Token compression (`bin/octo-compress`): ~7,300 tokens saved per session
-- 185 Claude Code capability flags tracked through v2.1.284
+- 186 Claude Code capability flags tracked through v2.1.354
 
 ## Claude Code 2026 Compatibility Layer (v9.50.0)
 

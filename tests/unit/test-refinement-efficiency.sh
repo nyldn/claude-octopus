@@ -260,24 +260,28 @@ print('raw unvalidated output')
 
     def test_deadline_and_cancellation(self):
         """Stop owned judges at the shared deadline or on interruption."""
-        run = self.pair_fixture(deadline=time.time() + 2)
-        result = subprocess.run(self.pair_args, env=dict(os.environ, TEST_DELAY='5'), capture_output=True)
+        # Setup spends part of this deadline; leave room for slow runners to launch.
+        run = self.pair_fixture(deadline=time.time() + 10)
+        result = subprocess.run(self.pair_args, env=dict(os.environ, TEST_DELAY='30'), capture_output=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(json.loads((run/'round-0/manifest.json').read_text())['state'], 'failed')
+        self.assertTrue((run/'round-0/1/started').exists())
+        self.assertFalse((run/'round-0/1/ended').exists())
         # Both normal termination and a lost terminal cancel every owned seat.
         for signum in (signal.SIGTERM, signal.SIGHUP):
             other = self.base / f'cancel-{signum}'; other.mkdir()
             self.pair_args[1] = str(other)
             self.pair_args[6] = str(time.time() + 20)
             self.prepare_pair()
-            child = subprocess.Popen(self.pair_args, env=dict(os.environ, TEST_DELAY='5'), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            limit = time.time() + 4
+            child = subprocess.Popen(self.pair_args, env=dict(os.environ, TEST_DELAY='30'), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            limit = time.time() + 15
             while not (other / 'round-0/1/started').exists() and time.time() < limit:
                 time.sleep(.02)
             self.assertTrue((other / 'round-0/1/started').exists())
             child.send_signal(signum)
-            child.communicate(timeout=3)
+            _, stderr = child.communicate(timeout=10)
             self.assertNotEqual(child.returncode, 0)
+            self.assertIn(b'paired dispatch cancelled', stderr)
             time.sleep(.1)
             self.assertFalse((other / 'round-0/0/ended').exists())
             self.assertFalse((other / 'round-0/1/ended').exists())

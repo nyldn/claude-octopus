@@ -1713,6 +1713,10 @@ ${provider_ctx}"
     fi
     if declare -f octo_dispatch_command_model >/dev/null 2>&1; then
         model="$(octo_dispatch_command_model "$cmd" "$model")"
+        # Dispatch can switch to another model, which has its own price.
+        if type estimate_agent_call_cost >/dev/null 2>&1; then
+            _estimated_cost=$(estimate_agent_call_cost "$agent_type" "$model" "$enhanced_prompt" "${role:-none}")
+        fi
     fi
 
     # Resolve environment and argv once into the redacted dispatch plan. Both
@@ -1806,7 +1810,8 @@ ${provider_ctx}"
     type update_agent_status >/dev/null 2>&1 && update_agent_status \
         "$agent_type" "running" 0 "$_estimated_cost" "$timeout_secs" \
         "$_progress_task_id" "${phase:-unknown}" "" || true
-    if ! run_contract_transition "$_sync_seat_id" running "resolved_model=$model"; then
+    if ! run_contract_transition "$_sync_seat_id" running "resolved_model=$model" \
+        "estimated_cost_usd=$_estimated_cost"; then
         run_contract_transition "$_sync_seat_id" failed \
             "reason=Unable to record running state" >/dev/null 2>&1 || true
         [[ -n "$metrics_id" ]] && record_agent_failure "$metrics_id" 0 \

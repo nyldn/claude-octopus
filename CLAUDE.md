@@ -243,13 +243,14 @@ Always be mindful that external CLIs cost money:
 - 🔴 Codex: ~$0.01-0.30 per query depending on model (GPT-6.2 Sol $2/$10 MTok — frontier default on Codex CLI v0.171.0+, GPT-6.1 Terra $1/$5, GPT-5.6 Luna $0.20/$1.20; legacy GPT-5.6 Sol pins $5/$30 until Codex retires them on 2026-12-23). Explicit-only GPT-6 Astra costs $10/$50; above 272K input tokens its full request uses 2x input and 1.5x output pricing.
 - 🧭 Antigravity CLI (`agy`): Included with the user's Antigravity access/subscription; backend cost depends on selected `OCTOPUS_AGY_MODEL`. Because Antigravity's model list is service-owned, explicit pins should use labels returned by `agy models` (for example `Gemini 3.5 Flash (Low)`) or `default`/`agy/default` to use the CLI default.
 - 🟣 Perplexity: ~$0.01-0.05 per query (Sonar Pro $3/$15 MTok, Sonar $1/$1 MTok)
-- 🔵 Claude (Sonnet 5.5, default on Claude Code v2.1.284+): Standard Claude seat, $2/$10 per MTok; Sonnet 5 and legacy fallbacks remain available. Included where the user's Claude Code subscription covers it
+- 🔵 Claude (Sonnet 5.6, default on Claude Code v2.1.354+): Standard Claude seat, $2/$10 per MTok; Sonnet 5.5 (v2.1.284+), Sonnet 5 and legacy fallbacks remain available. Included where the user's Claude Code subscription covers it
 - Claude Haiku 5.5 is available as an opt-in saved budget pin on Claude Code
   v2.1.293+. API estimates are $0.10/$0.50 per MTok input/output through 100K
   input tokens, and $0.50/$2.50 above 100K for the whole request. The budget
   default remains Haiku 4.5. Account entitlement is separate from catalog admission.
 - 🔵 Claude (Fable 5.1, Mythos-class, opt-in via `OCTOPUS_OPUS_MODEL=claude-fable-5-1`): **$10/$50 per MTok**. 1M context, 128K output. Never auto-selected. The preserved `claude-fable-5` ID remains supported. Note: Anthropic retains prompts/outputs up to 30 days for safety classifiers. When pinned, apply the dispatch profile in `skills/blocks/fable5-prompting.md` (prompt anti-patterns, effort discipline, refusal fallback, judgment routing).
-- 🔵 Claude (Opus 5.5, default when `SUPPORTS_OPUS_5_5=true`, Claude Code v2.1.280+): $4/$20 per MTok input/output. 1M context, 128K output. Thinking is always on; the API default effort is `medium`.
+- 🔵 Claude (Opus 5.6, default when `SUPPORTS_CLAUDE_5_6=true`, Claude Code v2.1.354+): $4/$20 per MTok input/output. 1M context. Thinking is always on.
+- 🔵 Claude (Opus 5.5, default on Claude Code v2.1.280+ when Octopus does not select 5.6, as on detected Amazon Bedrock setups, `SUPPORTS_OPUS_5_5=true`): $4/$20 per MTok input/output. 1M context, 128K output. Thinking is always on; the API default effort is `medium`.
 - 🔵 Claude (Opus 5, default when `SUPPORTS_OPUS_5=true` and Opus 5.5 is unavailable): $5/$25 per MTok input/output. 1M context, 128K output. Use `high` effort by default; raise it only for a bounded capability-sensitive step.
 - 🔵 Claude (Opus 5 Fast): $10/$50 per MTok — 2x standard cost. Use only when latency matters.
 - 🔵 Claude (Opus 4.7, legacy/current-minus-one): $5/$25 per MTok input/output. Used automatically on Claude Code versions before 2.1.154 when supported.
@@ -263,9 +264,9 @@ Host-seat Fable 5.1 pins require Claude Code v2.1.255 or newer so the client rec
 
 For simple tasks that don't need multi-AI perspectives, suggest using Claude directly without orchestration.
 
-### Opus 5.5 and Opus 5 Effort Levels
+### Opus 5.6, Opus 5.5 and Opus 5 Effort Levels
 
-The plugin keeps automatic phase routing at `high` for Opus 5.5 on Claude Code v2.1.280+ and Opus 5 on v2.1.219+. Opus 5.5's API default is `medium`; use `OCTOPUS_EFFORT_OVERRIDE` for a bounded step, or `OCTOPUS_OPUS5_AUTO_XHIGH=1` to restore the legacy automatic xhigh behavior:
+The plugin keeps automatic phase routing at `high` for Opus 5.6 on Claude Code v2.1.354+, Opus 5.5 on v2.1.280+ and Opus 5 on v2.1.219+. Opus 5.5's API default is `medium`; use `OCTOPUS_EFFORT_OVERRIDE` for a bounded step, or `OCTOPUS_OPUS5_AUTO_XHIGH=1` to restore the legacy automatic xhigh behavior:
 
 - **probe / discover** — `high`
 - **grasp / define** — `high`

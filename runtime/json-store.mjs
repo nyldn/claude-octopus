@@ -335,9 +335,15 @@ function retireLock(lock, ownsLock) {
   return retired;
 }
 
-/** @param {string} source @param {string} destination @param {() => boolean} ownsLock */
-function renameOwned(source, destination, ownsLock) {
+/**
+ * @param {string} source
+ * @param {string} destination
+ * @param {() => boolean} ownsLock
+ * @param {() => void} [validateBeforeRename]
+ */
+function renameOwned(source, destination, ownsLock, validateBeforeRename) {
   for (let attempt = 0; ; attempt++) {
+    validateBeforeRename?.();
     try {
       fs.renameSync(source, destination);
       return;
@@ -436,9 +442,10 @@ function replaceText(file, change, io, boundary, suffix, cleanupPaths) {
       if (process.platform !== 'win32') fs.fchmodSync(fd, 0o600);
       io.fsyncSync(fd);
     } finally { fs.closeSync(fd); }
-    if (checkPath(file, false, boundary) !== target) throw Error('JSON destination changed during write');
-    if (!ownsLock()) throw Error('JSON lock ownership changed during write');
-    renameOwned(temp, target, ownsLock);
+    renameOwned(temp, target, ownsLock, () => {
+      if (checkPath(file, false, boundary) !== target) throw Error('JSON destination changed during write');
+      if (!ownsLock()) throw Error('JSON lock ownership changed during write');
+    });
     committed = true;
     temp = '';
     try {
