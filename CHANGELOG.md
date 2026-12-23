@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [12.2.3] - 2026-12-23
+
 ### Fixed
 
 - The standalone `discover`, `research`, and `probe` commands stop before

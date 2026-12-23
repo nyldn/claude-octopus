@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "12.2.2",
-  "description": "v12.2.2 \u2014 Resume from readable handoffs, stop the Discover skill on unrecoverable state errors, and find available Antigravity models. Run /octo:setup.",
+  "version": "12.2.3",
+  "description": "v12.2.3 \u2014 Stop Discover when workflow state cannot initialize and fix Design Lineage searches. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"
