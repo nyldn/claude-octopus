@@ -46,9 +46,10 @@ to override the print-mode wait time.
 
 Run `agy models` and copy the available Gemini IDs or labels into
 `OCTOPUS_AGY_FALLBACK_MODELS`, separated by commas. These models are tried in the
-configured order after a retryable 503 "No capacity available for model". Retries continue after another retryable capacity error or
-an empty answer. Any other failure stops the loop. Only Gemini models are used, so the
-seat stays a Google vendor. A council records the model that answered as the
+configured order after a retryable 503 "No capacity available for model".
+Retries continue after another retryable capacity error or an empty answer.
+Any other failure stops the loop. Restricting fallbacks to Gemini keeps the seat
+on Google. A council records the model that answered as the
 seat's `model` in `summary.json`, with `model_fallback.from` naming the busy one.
 
 [Antigravity plans](https://antigravity.google/docs/plans/) list Gemini Helium

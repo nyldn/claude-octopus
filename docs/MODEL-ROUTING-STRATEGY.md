@@ -139,9 +139,10 @@ and [Claude Code v2.1.321](https://github.com/anthropics/claude-code/releases/ta
 
 ## Antigravity model discovery
 
-Use the exact IDs or labels from `agy models` when setting
-`OCTOPUS_AGY_MODEL` or `OCTOPUS_AGY_FALLBACK_MODELS`. Google lists Gemini
-Helium and Gemini Hydrogen in [Antigravity's plan documentation](https://antigravity.google/docs/plans/).
+Set `OCTOPUS_AGY_MODEL` to an exact ID or label from `agy models`. For
+`OCTOPUS_AGY_FALLBACK_MODELS`, choose only Gemini entries from that list.
+Google lists Gemini Helium and Gemini Hydrogen in its
+[Antigravity plan documentation](https://antigravity.google/docs/plans/).
 Your plan and available capacity determine what the CLI can run. On the
 separate Gemini API, [Gemini Helium](https://aistudio.google.com/docs/models/gemini-helium)
 succeeds Hydrogen, and [Argon requests from existing projects](https://aistudio.google.com/docs/deprecations)
