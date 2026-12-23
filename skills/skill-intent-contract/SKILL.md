@@ -344,8 +344,13 @@ EOF
         chown "$contract_uid:$contract_gid" "$contract_tmp" || exit 1
         if [[ "$OSTYPE" == darwin* ]]; then
             chmod "$contract_mode" "$contract_tmp" || exit 1
-            contract_acl=$(set -o pipefail; LC_ALL=C ls -bde "$contract_path" |
-                sed -n 's/^ *[0-9][0-9]*: //p') || exit 1
+            # Long listings print the ACL. chmod expects inheritance as a flag.
+            contract_acl=$(set -o pipefail; LC_ALL=C ls -bdel "$contract_path" |
+                sed -En '/^ *[0-9]+: / {
+                    s/^ *[0-9]+: //
+                    s/ inherited (allow|deny) (.*)$/ \1 \2,inherited/
+                    s/^(.*) (allow|deny) (.*)$/\1:\2:\3/p
+                }') || exit 1
             if [[ -n "$contract_acl" ]]; then
                 chmod -E "$contract_tmp" <<< "$contract_acl" || exit 1
             else

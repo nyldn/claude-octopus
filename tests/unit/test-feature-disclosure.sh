@@ -927,14 +927,18 @@ EXPECTED
     acl_plan=$(mktemp -d "$TEST_TMP_DIR/intent-acl.XXXXXX")
     acl_contract="$acl_plan/session-intent.md"
     printf '%s\n' 'Previous ACL contract' > "$acl_contract"
-    if [[ "$OSTYPE" == darwin* ]] && chmod +a "everyone allow read" "$acl_contract"; then
+    if [[ "$OSTYPE" == darwin* ]] &&
+        chmod +a "everyone deny execute" "$acl_contract" &&
+        chmod +a "staff allow read,inherited" "$acl_contract"; then
         test_case "${intent_skill#"$PROJECT_ROOT/"} preserves the macOS access control list"
-        prior_acl=$(LC_ALL=C ls -bde "$acl_contract" | sed -n '2,$p')
+        prior_acl=$(LC_ALL=C ls -bdel "$acl_contract" | sed -n '2,$p')
         if INTENT_TEST_PLAN_DIR="$acl_plan" USER_GOAL='ACL replacement' bash -e "$TEST_TMP_DIR/write-intent.sh" &&
             grep -Fxq 'ACL replacement' "$acl_contract" &&
-            [[ -n "$prior_acl" && "$prior_acl" == "$(LC_ALL=C ls -bde "$acl_contract" | sed -n '2,$p')" ]]; then
+            [[ -n "$prior_acl" && "$prior_acl" == "$(LC_ALL=C ls -bdel "$acl_contract" | sed -n '2,$p')" ]]; then
             test_pass
         else
+            printf 'Original ACL:\n%s\nSaved ACL:\n' "$prior_acl"
+            LC_ALL=C ls -bdel "$acl_contract"
             test_fail "replacing a contract must preserve its macOS ACL"
         fi
     elif command -v setfacl >/dev/null && command -v getfacl >/dev/null &&
