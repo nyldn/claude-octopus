@@ -57,6 +57,8 @@ skill_bundle_files() {
     [[ -f "$ref" ]] && printf '%s\n' "$ref"
 }
 
+export CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" CODEX_PLUGIN_ROOT="$PROJECT_ROOT"
+
 # Run the shipped validation block in a fresh shell for each artifact.
 for skill in "${SKILL_FILES[@]}"; do
     gate="$TEST_TMP_DIR/wbs-gate.sh"
@@ -214,13 +216,20 @@ PY_LARGE_WBS
         test_fail "WBS retry did not publish the complete plan with the original permissions"
     fi
 
-    test_case "${skill#"$PROJECT_ROOT"/} publishes a WBS into a fresh project"
+    test_case "${skill#"$PROJECT_ROOT"/} publishes a fresh WBS with the runtime used for readiness"
     fresh=$(mktemp -d "$TEST_TMP_DIR/wbs-fresh.XXXXXX")
-    if (cd "$fresh" && OCTO_ROOT="$PROJECT_ROOT" bash "$recipe") > "$fixture/stdout" 2> "$fixture/stderr" &&
+    wbs_octo_root="$PROJECT_ROOT"
+    wbs_claude_root="$PROJECT_ROOT"
+    case "${skill#"$PROJECT_ROOT"/}" in
+        .claude/skills/*|skills/*) wbs_octo_root="$TEST_TMP_DIR/old-installation" ;;
+        portable-skills/*|adapters/factory/skills/*) wbs_claude_root="$TEST_TMP_DIR/old-installation" ;;
+    esac
+    if (cd "$fresh" && OCTO_ROOT="$wbs_octo_root" CLAUDE_PLUGIN_ROOT="$wbs_claude_root" bash "$recipe") \
+        > "$fixture/stdout" 2> "$fixture/stderr" &&
         jq -e '(.task | length) == 16384 and .work_packages[0].id == "WP-1"' "$fresh/.octo/parallel/wbs.json" >/dev/null; then
         test_pass
     else
-        test_fail "WBS publication did not create and fill the plan in a fresh project"
+        test_fail "WBS publication did not create a fresh plan using the ready runtime: $(cat "$fixture/stderr")"
     fi
 done
 

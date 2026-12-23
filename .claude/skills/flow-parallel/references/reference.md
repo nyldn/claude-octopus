@@ -17,7 +17,7 @@ Claude analyzes the compound task and produces a Work Breakdown Structure.
 ```bash
 # Create parallel coordination directory
 # Validate and publish the complete plan before worker setup.
-python3 -I "${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}/scripts/helpers/publish-parallel-wbs.py" \
+python3 -I "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/helpers/publish-parallel-wbs.py" \
     .octo/parallel/wbs.json <<'WBSEOF' || exit 1
 {
   "task": "<compound task description>",
@@ -44,11 +44,12 @@ If validation or publication fails, stop and keep any previously saved plan
 available for retry. Initial publication and wave assignment share a
 publication lock. Wait for other editors to finish before saving because
 editors outside this workflow do not take that lock. Both writes need write
-and search access to `.octo/parallel` to stage and replace the file. If the
-runner only has permission to edit `wbs.json`, ask the plan directory owner
-or an authorized project writer to save it. For a group-writable setgid plan
-directory, a new lock inherits the directory group and grants it read and
-write access. If an earlier lock lacks that access, its owner can grant the
+and search access to `.octo/parallel` to stage and replace the file. An existing
+plan must have a single hard link, and the runner must be able to preserve its
+owner, group, and permissions. If the runner lacks those permissions, ask the
+plan owner or an authorized project writer to save it. In a group-writable
+setgid plan directory, a new lock inherits the directory group and grants it
+read and write access. If an earlier lock lacks that access, its owner can grant the
 intended group access on the existing file while publishers are idle.
 
 A hard interruption can leave a private `.wbs.*` staging directory. Later
@@ -58,7 +59,7 @@ runs use the saved plan and ignore staging directories.
 
 ```bash
 # Validate WBS was created
-python3 -I "${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}/scripts/helpers/publish-parallel-wbs.py" \
+python3 -I "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/helpers/publish-parallel-wbs.py" \
     --check .octo/parallel/wbs.json || exit 1
 ```
 
@@ -113,7 +114,7 @@ If any work package has non-empty `dependencies`, validate the dependency graph 
 The runner needs write access to the WBS directory and must be able to preserve the file’s owner, group, and permissions. If ownership cannot be preserved, have the plan owner run wave assignment. Use a WBS file with a single hard link, and wait for other editors to finish changing the plan or its permissions.
 
 ```bash
-python3 -I - "${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}/scripts/helpers/publish-parallel-wbs.py" <<'DEPEOF' || exit 1
+python3 -I - "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/helpers/publish-parallel-wbs.py" <<'DEPEOF' || exit 1
 import json
 import os
 from pathlib import Path
