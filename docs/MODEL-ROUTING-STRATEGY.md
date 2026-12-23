@@ -158,6 +158,8 @@ deployment names, data sharing, data region and fast-mode price can also differ;
 the [Claude Code 2.1.354 notes](https://code.claude.com/docs/en/changelog#2-1-354) and,
 for Opus 5.6 on Google Cloud, the [data-sharing rules](https://platform.claude.com/docs/en/build-with-claude/claude-models-on-google-cloud/google-managed#data-sharing).
 Octopus does not check any of this, so confirm it first or pin models you already use.
+Both models have [wider safety screening](https://www.anthropic.com/claude-opus-5-6-and-sonnet-5-6#safeguards):
+depending on the platform, an earlier model answers a flagged request, or it is refused.
 Sonnet 5.6 returns an error if
 `CLAUDE_CODE_EXTRA_BODY` sets thinking to `disabled` or `between_tools`. The 12.2.0
 section of `CHANGELOG.md` lists the steps to stay on 5.5.

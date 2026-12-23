@@ -26,6 +26,8 @@
     For Opus 5.6 on Google Cloud, also read the
     [data-sharing rules](https://platform.claude.com/docs/en/build-with-claude/claude-models-on-google-cloud/google-managed#data-sharing).
     If you are not sure, stay on models you already use.
+  - Both models have [wider safety screening](https://www.anthropic.com/claude-opus-5-6-and-sonnet-5-6#safeguards).
+    Depending on the platform, an earlier model answers a flagged request, or the request is refused.
   - Effort and auto-compact settings saved in Claude Code for the 5.5 models do not carry over.
   - Sonnet 5.6 returns an error if `CLAUDE_CODE_EXTRA_BODY` sets thinking to `disabled` or `between_tools`.
     Remove that setting, or pin Sonnet 5.5, which accepts `between_tools`.
