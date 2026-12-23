@@ -928,6 +928,33 @@ EXPECTED
         chmod 600 "$contract"
     fi
 
+    test_case "${intent_skill#"$PROJECT_ROOT/"} preserves a linked contract and its backing file"
+    linked_plan=$(mktemp -d "$TEST_TMP_DIR/intent-linked.XXXXXX")
+    printf '%s\n' 'Saved intent' > "$linked_plan/backing.md"
+    ln -s backing.md "$linked_plan/session-intent.md"
+    if ! INTENT_TEST_PLAN_DIR="$linked_plan" bash -e "$TEST_TMP_DIR/write-intent.sh" 2> "$TEST_TMP_DIR/write-error" &&
+        grep -Fq 'The saved intent contract is a symbolic link.' "$TEST_TMP_DIR/write-error" &&
+        [[ -L "$linked_plan/session-intent.md" ]] &&
+        grep -Fxq 'Saved intent' "$linked_plan/session-intent.md" &&
+        grep -Fxq 'Saved intent' "$linked_plan/backing.md" &&
+        [[ -z "$(find "$linked_plan" -name '.session-intent.md.tmp.*' -print)" ]]; then
+        test_pass
+    else
+        test_fail "a save must preserve a linked contract and its backing file"
+    fi
+
+    test_case "${intent_skill#"$PROJECT_ROOT/"} preserves a dangling contract link"
+    ln -s absent.md "$linked_plan/dangling.md"
+    mv -f -- "$linked_plan/dangling.md" "$linked_plan/session-intent.md"
+    if ! INTENT_TEST_PLAN_DIR="$linked_plan" bash -e "$TEST_TMP_DIR/write-intent.sh" 2> "$TEST_TMP_DIR/write-error" &&
+        grep -Fq 'The saved intent contract is a symbolic link.' "$TEST_TMP_DIR/write-error" &&
+        [[ -L "$linked_plan/session-intent.md" && ! -e "$linked_plan/absent.md" ]] &&
+        [[ -z "$(find "$linked_plan" -name '.session-intent.md.tmp.*' -print)" ]]; then
+        test_pass
+    else
+        test_fail "a save must preserve a dangling contract link"
+    fi
+
     test_case "${intent_skill#"$PROJECT_ROOT/"} preserves the contract if its timestamp cannot be generated"
     cp "$INTENT_TEST_PLAN_DIR/session-intent.md" "$TEST_TMP_DIR/previous-intent.md"
     if ! PATH="$TEST_TMP_DIR/intent-no-date:$PATH" USER_GOAL='Replacement missing a timestamp' \
