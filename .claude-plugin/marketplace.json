@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "nyldn plugins for Claude Code workflows.",
-    "version": "12.1.2"
+    "version": "12.2.3"
   },
   "plugins": [
     {
@@ -15,8 +15,8 @@
         "source": "url",
         "url": "https://github.com/nyldn/claude-octopus.git"
       },
-      "description": "v12.1.2 - Add Claude Opus 5.6 and Sonnet 5.6, retire Codex Spark, and make Windows and Parallel more reliable. 31 personas, 49 commands, 64 skills. Run /octo:setup.",
-      "version": "12.1.2",
+      "description": "v12.2.3 - Stop Discover when workflow state cannot initialize and fix Design Lineage searches. 31 personas, 49 commands, 64 skills. Run /octo:setup.",
+      "version": "12.2.3",
       "author": {
         "name": "nyldn",
         "url": "https://github.com/nyldn"

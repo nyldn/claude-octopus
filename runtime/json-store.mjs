@@ -331,12 +331,24 @@ function acquire(lock, cleanupPaths) {
 function retireLock(lock, ownsLock) {
   if (!ownsLock()) return '';
   const retired = path.join(path.dirname(lock), '.octo-lock-' + process.pid + '-' + randomUUID());
+  renameOwned(lock, retired, ownsLock);
+  return retired;
+}
+
+/**
+ * @param {string} source
+ * @param {string} destination
+ * @param {() => boolean} ownsLock
+ * @param {() => void} [validateBeforeRename]
+ */
+function renameOwned(source, destination, ownsLock, validateBeforeRename) {
   for (let attempt = 0; ; attempt++) {
+    validateBeforeRename?.();
     try {
-      fs.renameSync(lock, retired);
-      return retired;
+      fs.renameSync(source, destination);
+      return;
     } catch (error) {
-      // A contender may briefly hold a Windows directory handle while inspecting the owner.
+      // Windows denies the rename while a contender or scanner briefly holds a handle.
       if (process.platform !== 'win32' || errorCode(error) !== 'EPERM' || attempt >= 20) throw error;
       Atomics.wait(pause, 0, 0, 20);
       if (!ownsLock()) throw error;
@@ -430,9 +442,10 @@ function replaceText(file, change, io, boundary, suffix, cleanupPaths) {
       if (process.platform !== 'win32') fs.fchmodSync(fd, 0o600);
       io.fsyncSync(fd);
     } finally { fs.closeSync(fd); }
-    if (checkPath(file, false, boundary) !== target) throw Error('JSON destination changed during write');
-    if (!ownsLock()) throw Error('JSON lock ownership changed during write');
-    fs.renameSync(temp, target);
+    renameOwned(temp, target, ownsLock, () => {
+      if (checkPath(file, false, boundary) !== target) throw Error('JSON destination changed during write');
+      if (!ownsLock()) throw Error('JSON lock ownership changed during write');
+    });
     committed = true;
     temp = '';
     try {

@@ -83,10 +83,10 @@ the bundled helper cannot resolve the project.
 
 Before checking `.octo/`, look for the session handoff beside the checkout's
 host workflow state. PreCompact and SessionEnd write it automatically.
-If it is missing, check for handoffs older versions saved under the current
-subdirectory's identity. For a legacy `.octo-continue.md`, check the checkout
-root first and then the invocation directory. Keep existing handoff files in
-place.
+If it is missing or unreadable, check for a readable handoff older versions
+saved under the current subdirectory's identity. For a legacy
+`.octo-continue.md`, check the checkout root first and then the invocation
+directory. Keep existing handoff files in place.
 
 ```bash
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
@@ -94,15 +94,15 @@ PROJECT_ROOT="$(bash "$OCTO_ROOT/scripts/octo-state.sh" project_root)" || exit 1
 WORKFLOW_STATE_FILE="$(cd -- "$PROJECT_ROOT" &&
     env -u CLAUDE_PLUGIN_DATA "$OCTO_ROOT/bin/octopus" state-path)" || exit 1
 HANDOFF_FILE="$(dirname "$WORKFLOW_STATE_FILE")/continue.md"
-if [[ ! -f "$HANDOFF_FILE" && ! "$PWD" -ef "$PROJECT_ROOT" ]]; then
+if [[ ( ! -f "$HANDOFF_FILE" || ! -r "$HANDOFF_FILE" ) && ! "$PWD" -ef "$PROJECT_ROOT" ]]; then
     WORKFLOW_STATE_FILE="$(env -u CLAUDE_PLUGIN_DATA "$OCTO_ROOT/bin/octopus" state-path)" || exit 1
     HANDOFF_FILE="$(dirname "$WORKFLOW_STATE_FILE")/continue.md"
 fi
-if [[ -f "$HANDOFF_FILE" ]]; then
+if [[ -f "$HANDOFF_FILE" && -r "$HANDOFF_FILE" ]]; then
     cat "$HANDOFF_FILE"
-elif [[ -f "$PROJECT_ROOT/.octo-continue.md" ]]; then
+elif [[ -f "$PROJECT_ROOT/.octo-continue.md" && -r "$PROJECT_ROOT/.octo-continue.md" ]]; then
     cat "$PROJECT_ROOT/.octo-continue.md"
-elif [[ -f ".octo-continue.md" ]]; then
+elif [[ -f ".octo-continue.md" && -r ".octo-continue.md" ]]; then
     cat ".octo-continue.md"
 fi
 ```

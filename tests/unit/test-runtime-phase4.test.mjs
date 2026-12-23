@@ -1888,7 +1888,7 @@ test('provider-detect enforces hard probe deadlines on SIGTERM-trapping children
   const trappedCli = path.join(binDir, 'codex');
   fs.writeFileSync(
     trappedCli,
-    `#!/bin/sh\nexec ${quotedNode} -e "process.on('SIGTERM', () => {}); setTimeout(() => console.log('codex 9.9.9'), 2500);"\n`,
+    `#!/bin/sh\nexec ${quotedNode} -e "process.on('SIGTERM', () => {}); setTimeout(() => console.log('codex 9.9.9'), 10000);"\n`,
     {mode: 0o755},
   );
 
@@ -1906,7 +1906,7 @@ test('provider-detect enforces hard probe deadlines on SIGTERM-trapping children
     OCTOPUS_EARNED_SKILLS_NONCE: 'nonce-must-not-leak',
   };
 
-  // Async live probe kills SIGTERM-trapping child well before its 2500ms timer.
+  // Async live probe kills SIGTERM-trapping child well before its 10-second timer.
   const t0 = Date.now();
   const asyncTimeout = await probeVersionAsync(trappedCli, {
     env,
@@ -1948,7 +1948,7 @@ test('provider-detect enforces hard probe deadlines on SIGTERM-trapping children
     platform: 'linux',
     includeWellKnown: false,
     probeVersion: true,
-    timeoutMs: 200,
+    timeoutMs: 2000, // qwen must answer in time, so leave room for Node to start on a slow runner.
     killGraceMs: 40,
     cleanupDeadlineMs: 80,
   });

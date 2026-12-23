@@ -154,6 +154,16 @@ octo_model_canonical_id() {
     printf '%s\n' "$model"
 }
 
+# The catalog spells older Claude versions with a dot: claude-opus-4-8 is claude-opus-4.8.
+octo_claude_catalog_id() {
+    local model="${1:-}"
+    if [[ "$model" =~ ^(claude-[a-z]+-[0-9]+)-([0-9].*)$ ]] &&
+       is_known_model "${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"; then
+        model="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+    fi
+    printf '%s\n' "$model"
+}
+
 # Share tariffs without changing the canonical identity used by routing.
 octo_model_pricing_id() {
     local model

@@ -1485,8 +1485,14 @@ doctor_check_skills() {
 
     if [[ "${SUPPORTS_OPUS_5_5:-false}" == "true" ]]; then
         doctor_add "opus-5-5" "skills" "pass" \
-            "CC v2.1.280 Opus 5.5 available; claude-opus defaults to claude-opus-5-5" \
+            "CC v2.1.280 Opus 5.5 available" \
             "Pin OCTOPUS_OPUS_MODEL=claude-opus-5 to stay on Opus 5"
+    fi
+
+    if [[ "${SUPPORTS_CLAUDE_5_6:-false}" == "true" ]]; then
+        doctor_add "claude-5-6" "skills" "pass" \
+            "CC v2.1.354 Opus 5.6 and Sonnet 5.6 available; unpinned Claude seats use them" \
+            "If your account cannot use them, pin OCTOPUS_OPUS_MODEL=claude-opus-5-5 and OCTOPUS_CLAUDE_MODEL=claude-sonnet-5-5"
     fi
 
     if [[ "${SUPPORTS_DYNAMIC_WORKFLOWS:-false}" == "true" ]]; then

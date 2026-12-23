@@ -67,9 +67,26 @@ _sdk_run() {
 # Opus 5 by default, or OCTOPUS_FABLE5_FALLBACK_MODEL when set, instead of
 # failing the seat. Opt out with OCTOPUS_FABLE5_NO_RETRY=1 or
 # OCTOPUS_FABLE5_MODE=off. Mirrors the agy-exec silent-empty replay pattern.
-if [[ ( "$model" == "claude-fable-5" || "$model" == "claude-fable-5-1" || "$model" == "claude-fable-5-2" ) \
-      && "${OCTOPUS_FABLE5_NO_RETRY:-}" != "1" \
-      && "${OCTOPUS_FABLE5_MODE:-auto}" != "off" ]]; then
+# Same rule as fable5_is_model, which decides whether an exact seat gets the no-retry flag.
+_is_fable() {
+    case "$1" in
+        arn:*.claude-fable-5*) return 0 ;;
+        */*) return 1 ;;
+        fable|claude-fable-5|claude-fable-5[.-]*|*.claude-fable-5*) return 0 ;;
+    esac
+    return 1
+}
+fallback_model="${OCTOPUS_FABLE5_FALLBACK_MODEL:-claude-opus-5}"
+if _is_fable "$fallback_model"; then
+    ! _is_fable "$model" || echo "claude-sdk-exec: rejecting a Fable model as its own fallback; using claude-opus-5" >&2
+    fallback_model="claude-opus-5"
+fi
+# A retry must stay inside the seat's allowlist.
+sdk_allowlist="${OCTOPUS_CLAUDE_SDK_ALLOWED_MODELS:-}"
+if _is_fable "$model" && [[ "${OCTOPUS_FABLE5_NO_RETRY:-}" != "1" && "${OCTOPUS_FABLE5_MODE:-auto}" != "off" ]] &&
+   { [[ -z "$sdk_allowlist" ]] ||
+       { source "$(dirname "${BASH_SOURCE[0]}")/../lib/agent-spec.sh" &&
+           octo_model_in_allowlist "$fallback_model" "$sdk_allowlist" claude-sdk; }; }; then
     set +e
     output="$(_sdk_run "$model")"
     rc=$?
@@ -80,11 +97,6 @@ if [[ ( "$model" == "claude-fable-5" || "$model" == "claude-fable-5-1" || "$mode
     if [[ $rc -eq 0 && -n "${output//[[:space:]]/}" ]]; then
         printf '%s\n' "$output"
         exit 0
-    fi
-    fallback_model="${OCTOPUS_FABLE5_FALLBACK_MODEL:-claude-opus-5}"
-    if [[ "$fallback_model" == "claude-fable-5" || "$fallback_model" == "claude-fable-5-1" || "$fallback_model" == "claude-fable-5-2" ]]; then
-        echo "claude-sdk-exec: rejecting a Fable model as its own fallback; using claude-opus-5" >&2
-        fallback_model="claude-opus-5"
     fi
     echo "claude-sdk-exec: ${model} dispatch returned rc=${rc}, output_bytes=${#output} — retrying once on ${fallback_model} (OCTOPUS_FABLE5_NO_RETRY=1 to disable)" >&2
     _sdk_run "$fallback_model"

@@ -403,11 +403,12 @@ else
     test_fail "current model metadata or namespaced pricing is missing"
 fi
 
-test_case "Claude 5.6 models can be pinned without replacing the 5.5 defaults"
+test_case "Claude 5.6 models are the defaults only where the CLI supports them"
 if (
     source "$PROJECT_ROOT/scripts/lib/model-resolver.sh"
     source "$PROJECT_ROOT/scripts/metrics-tracker.sh" >/dev/null
-    unset OCTOPUS_OPUS_MODEL
+    unset OCTOPUS_OPUS_MODEL OCTOPUS_PROVIDERS_CONFIG
+    export HOME="$TEST_TMP_DIR/no-config"
     export SUPPORTS_OPUS_5_5=true SUPPORTS_SONNET_5_5=true
     [[ "$(get_model_catalog claude-opus-5-6)" == "1000|yes|yes|yes|claude|premium|active" &&
        "$(get_model_catalog claude-sonnet-5-6)" == "1000|yes|yes|yes|claude|standard|active" &&
@@ -415,6 +416,7 @@ if (
        "$(get_model_pricing claude-sonnet-5-6)" == "2.00:10.00" &&
        "$(get_model_cost claude-opus-5-6):$(get_model_cost claude-sonnet-5-6)" == "4.00:2.00" &&
        "$(opus_default_model):$(sonnet_default_model)" == "claude-opus-5-5:claude-sonnet-5-5" &&
+       "$(SUPPORTS_CLAUDE_5_6=true opus_default_model):$(SUPPORTS_CLAUDE_5_6=true sonnet_default_model)" == "claude-opus-5-6:claude-sonnet-5-6" &&
        "$(OCTOPUS_OPUS_MODEL=claude-opus-5-6 opus_default_model)" == "claude-opus-5-6" ]] &&
     validate_model_name_for_provider anthropic-api claude-opus-5-6 &&
     validate_model_name_for_provider anthropic-api claude-sonnet-5-6 &&
@@ -422,7 +424,7 @@ if (
 ); then
     test_pass
 else
-    test_fail "Claude 5.6 metadata, pinning, or default isolation is wrong"
+    test_fail "Claude 5.6 metadata, pinning, or version-gated defaults are wrong"
 fi
 
 test_case "cached input uses each model's published rate and keeps provider fallbacks"
@@ -500,7 +502,7 @@ if [[ "$(jq -r '.cost_mode' "$pin_home/.claude-octopus/config/providers.json")" 
        OCTOPUS_COST_MODE= OCTOPUS_CLAUDE_MODEL= CLAUDE_MODEL= OCTOPUS_ROUTING_POLICY=off \
        bash -euo pipefail -c '
            source "$1/scripts/lib/model-resolver.sh"
-           expected=$(jq -r .providers.claude.default "$OCTOPUS_PROVIDERS_CONFIG")
+           expected=$(sonnet_default_model)
            [[ "$(resolve_octopus_model claude claude)" == "$expected" ]]
        ' _ "$PROJECT_ROOT"; then
     test_pass

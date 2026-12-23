@@ -1232,7 +1232,17 @@ if (
         .seats[0].resolved.provider == "claude-sdk" and
         .seats[0].resolved.model == "claude-fable-5" and
         .seats[0].transition == "contributed"
-    ' "$snapshot" >/dev/null
+    ' "$snapshot" >/dev/null || exit 1
+
+    # A prompt too large for Fable moves to another model before launch.
+    estimate_agent_call_cost() { [[ "$2" == *fable* ]] && echo 9.000000 || echo 1.000000; }
+    export OCTOPUS_RUN_ID=sync-gated-fable-runtime OCTOPUS_FABLE5_MAX_INPUT_BYTES=10
+    export OCTOPUS_CLAUDE_SDK_MODEL=claude-fable-5.1
+    run_agent_sync claude-sdk 'Review the oversized Fable fixture.' 5 \
+        implementation-logic-reviewer review > "$FIXTURE_ROOT/stdout" 2> "$FIXTURE_ROOT/stderr" || exit 1
+    grep -Fxq 'claude-opus-5' "$sdk_capture" &&
+    jq -e '.seats[0].resolved.model == "claude-opus-5" and (.seats[0].metrics.estimated_cost_usd | tonumber) == 1' \
+        "$WORKSPACE_DIR/runs/$OCTOPUS_RUN_ID/seats.json" >/dev/null
 ); then
     test_pass
 else

@@ -666,7 +666,7 @@ council_seat_usage_cases() {
         unset OCTOPUS_CODEX_CACHED_INPUT_RATIO
         OCTOPUS_MODEL_PRICING_FILE="$WORK/malformed.tsv"
         _OCTOPUS_SEAT_USAGE_FILE="$ledger" _OCTOPUS_SEAT_USAGE_LABEL="critique|x"
-        octo_seat_usage_record codex "$out" gpt-test codex ""
+        octo_seat_usage_record codex "$out" gpt-test codex
     ) && jq -e '.cost_usd == 0.0212' "$ledger" >/dev/null; then test_pass; else test_fail "$(cat "$ledger" 2>/dev/null)"; fi
 
     test_case "codex seats use the model's own cached and cache-write rates"
@@ -680,7 +680,7 @@ council_seat_usage_cases() {
         _OCTOPUS_SEAT_USAGE_FILE="$ledger" _OCTOPUS_SEAT_USAGE_LABEL="critique|x"
         for model in gpt-6.2-sol gpt-5.2-codex; do
             printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":12000,"cached_input_tokens":4000,"cache_write_input_tokens":7000,"output_tokens":100}}' > "$out"
-            octo_seat_usage_record codex "$out" "$model" codex ""
+            octo_seat_usage_record codex "$out" "$model" codex
         done
     ) &&
        # gpt-6.2-sol: fresh 1000 * 2 + read 4000 * 0.10 + write 7000 * 2.50 + output 100 * 10 per MTok
@@ -689,6 +689,125 @@ council_seat_usage_cases() {
         test_pass
     else
         test_fail "$(cat "$ledger" 2>/dev/null)"
+    fi
+
+    test_case "codex requests above the long-input threshold use the long rates"
+    out="$WORK/codex-long.out"; ledger="$WORK/codex-long.jsonl"
+    sessions="$WORK/codex-home/sessions/2026/12/22"
+    mkdir -p "$sessions"
+    # Three requests; the second is repeated by a rate-limit update and only the third is long.
+    # Write one event per "input,cached" request, twice, as Codex does when only limits change.
+    session() {
+        local input=0 cached=0 output=0 request event
+        for request in "$@"; do
+            input=$((input + ${request%,*})); cached=$((cached + ${request#*,})); output=$((output + 100))
+            event="$(printf '{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":%s,"cached_input_tokens":%s,"output_tokens":%s},"last_token_usage":{"input_tokens":%s,"cached_input_tokens":%s,"output_tokens":100}}}}' \
+                "$input" "$cached" "$output" "${request%,*}" "${request#*,}")"
+            printf '%s\n%s\n' "$event" "$event"
+        done
+    }
+    session 100000,0 200000,100000 300000,200000 > "$sessions/rollout-2026-12-22T10-00-00-long-1.jsonl"
+    if (
+        WORKSPACE_DIR="$WORK"
+        source "$PROJECT_ROOT/scripts/lib/models.sh"
+        source "$PROJECT_ROOT/scripts/lib/cost.sh"
+        source "$PROJECT_ROOT/scripts/lib/agent-sync.sh"
+        unset OCTOPUS_CODEX_CACHED_INPUT_RATIO
+        export CODEX_HOME="$WORK/codex-home"
+        _OCTOPUS_SEAT_USAGE_FILE="$ledger" _OCTOPUS_SEAT_USAGE_LABEL="critique|x"
+        # The second total does not match the session; the third thread has no session file.
+        for run in "long-1 300 gpt-6.2-sol" "long-1 301 gpt-6.2-sol" "gone 300 gpt-6.2-sol" "gone 300 gpt-5.2-codex"; do
+            read -r thread output model <<< "$run"
+            printf '{"type":"thread.started","thread_id":"%s"}\n{"type":"turn.completed","usage":{"input_tokens":600000,"cached_input_tokens":300000,"output_tokens":%s}}\n' "$thread" "$output" > "$out"
+            octo_seat_usage_record codex "$out" "$model" codex
+        done
+    ) &&
+       # The seat records the base price; only settling reads the session.
+       jq -se 'all(.[:3][]; .cost_source == "estimated-list-price-minimum") and .[0].cost_usd == 0.633' "$ledger" >/dev/null &&
+       # Base: 300000 * 2 + 300000 * 0.10 + 300 * 10 = 0.633 per MTok.
+       # The long request adds (100000 * 2 + 200000 * 0.10) * 1 + 100 * 10 * 0.5 = 0.2205.
+       CODEX_HOME="$WORK/codex-home" python3 -I "$HELPER" settle "$ledger" |
+       jq -se 'map([.cost_usd, .cost_source]) == [[0.8535, "estimated-list-price"],
+          [0.63301, "estimated-list-price-minimum"], [0.633, "estimated-list-price-minimum"],
+          [0.5817, "estimated-list-price"]]' >/dev/null; then
+        test_pass
+    else
+        test_fail "$(cat "$ledger" 2>/dev/null)"
+    fi
+
+    test_case "codex long rates survive odd settings and unreadable sessions do not block the answer"
+    out="$WORK/codex-odd.out"; ledger="$WORK/codex-odd.jsonl"
+    # Impossible cached counts that still add up to the turn; a pipe nobody writes to.
+    session 300000,350000 200000,50000 > "$sessions/rollout-2026-12-22T10-00-01-bad-1.jsonl"
+    mkfifo "$sessions/rollout-2026-12-22T10-00-02-pipe-1.jsonl"
+    # Two turns whose totals swap a request, though all of them add up overall.
+    session 300000,0 100000,0 > "$sessions/rollout-2026-12-22T10-00-03-swap-1.jsonl"
+    session 300000,0 > "$sessions/rollout-2026-12-22T10-00-04-one-1.jsonl"
+    session 300000,-1 > "$sessions/rollout-2026-12-22T10-00-05-negative-1.jsonl"
+    session 300000,0 | sed 's/"cached_input_tokens":0/"cached_input_tokens":false/g' > "$sessions/rollout-2026-12-22T10-00-06-false-1.jsonl"
+    # The first running total contradicts its request, and a line too deep to parse.
+    session 300000,0 100000,0 | sed 's/"total_token_usage":{"input_tokens":300000/"total_token_usage":{"input_tokens":200000/' \
+        > "$sessions/rollout-2026-12-22T10-00-07-total-1.jsonl"
+    { printf '{"token_count":'; head -c 200000 /dev/zero | tr '\0' '['; } | sed 's/"token_count"/"type":"token_count","x"/' \
+        > "$sessions/rollout-2026-12-22T10-00-08-deep-1.jsonl"
+    awk -F'\t' -v OFS='\t' '$1 == "request-rule" && $2 == "gpt-6.2-sol" {$3 = "0280000"} {print}' \
+        "$PROJECT_ROOT/config/model-pricing.tsv" > "$WORK/padded.tsv"
+    { cat "$PROJECT_ROOT/config/model-pricing.tsv"; printf 'provider-override\tcodex\t0.00\t0.00\tfixture\n'; } > "$WORK/override.tsv"
+    if (
+        WORKSPACE_DIR="$WORK"
+        source "$PROJECT_ROOT/scripts/lib/models.sh"
+        source "$PROJECT_ROOT/scripts/lib/cost.sh"
+        source "$PROJECT_ROOT/scripts/lib/agent-sync.sh"
+        unset OCTOPUS_CODEX_CACHED_INPUT_RATIO CODEX_HOME
+        CODEX_HOME="$WORK/codex-home" # Not exported.
+        _OCTOPUS_SEAT_USAGE_FILE="$ledger" _OCTOPUS_SEAT_USAGE_LABEL="critique|x"
+        seat() {
+            local thread="$1" table="$2" usage; shift 2
+            {
+                printf '{"type":"thread.started","thread_id":"%s"}\n{"type":"item.completed","item":{"type":"agent_message","text":"kept"}}\n' "$thread"
+                for usage in "$@"; do printf '{"type":"turn.completed","usage":{"input_tokens":%s,"cached_input_tokens":%s,"output_tokens":%s}}\n' ${usage//,/ }; done
+            } > "$out"
+            OCTOPUS_MODEL_PRICING_FILE="$table" octo_seat_usage_record codex "$out" gpt-6.2-sol codex
+            [[ "$(cat "$out")" == kept ]]
+        }
+        real="$PROJECT_ROOT/config/model-pricing.tsv"
+        seat bad-1 "$real" 500000,400000,200 && seat pipe-1 "$real" 300000,0,100 &&
+            seat swap-1 "$real" 100000,0,100 300000,0,100 && seat negative-1 "$real" 300000,0,100 &&
+            seat false-1 "$real" 300000,0,100 && seat total-1 "$real" 400000,0,200 && seat deep-1 "$real" 300000,0,100 &&
+            seat one-1 "$WORK/padded.tsv" 300000,0,100 && seat gone "$WORK/override.tsv" 300000,0,100
+    ) && CODEX_HOME="$WORK/codex-home" python3 -I "$HELPER" settle "$ledger" | jq -se 'map([.cost_usd, .cost_source]) == [[0.242, "estimated-list-price-minimum"],
+          [0.601, "estimated-list-price-minimum"], [0.802, "estimated-list-price-minimum"],
+          [0.601, "estimated-list-price-minimum"], [0.601, "estimated-list-price-minimum"],
+          [0.802, "estimated-list-price-minimum"], [0.601, "estimated-list-price-minimum"],
+          [1.2015, "estimated-list-price"], [0, "estimated-list-price"]]' >/dev/null; then
+        test_pass
+    else
+        test_fail "$(cat "$ledger" 2>/dev/null)"
+    fi
+
+    test_case "a stalled session lookup is abandoned"
+    if python3 - "$HELPER" "$ledger" "$WORK/stalled-python" <<'PY'
+import importlib.util, os, sys, time
+spec = importlib.util.spec_from_file_location("seat_usage", sys.argv[1])
+helper = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(helper)
+with open(sys.argv[3], "w") as handle:
+    handle.write("#!/bin/sh\nexec sleep 120\n")
+os.chmod(sys.argv[3], 0o755)
+helper.sys.executable = sys.argv[3]
+limits, communicate = [], helper.subprocess.Popen.communicate
+def recorded(self, *args, timeout=None):
+    limits.append(timeout)
+    return communicate(self, *args, timeout=timeout)
+helper.subprocess.Popen.communicate = recorded
+started = time.monotonic()
+stalled = helper.main(["", "settle", sys.argv[2]]) == 1 and time.monotonic() - started < 20
+sys.exit(not stalled or limits[0] != 5)
+PY
+    then
+        test_pass
+    else
+        test_fail "settling waited for the stalled reader"
     fi
 
     test_case "plain text output is left untouched and records nothing"
@@ -904,10 +1023,27 @@ EOF
         printf '%s\n' '{"phase":"chair-synthesis","persona":"strategy-analyst","provider":"claude","input_tokens":1,"cache_read_tokens":0,"cache_write_tokens":0,"output_tokens":9,"cost_usd":0.01}'
     } > "$COUNCIL_RUN_DIR/usage.jsonl"
     u="$(council_usage_summary_json)"
-    if jq -e '.total.dispatches == 3 and .total.output_tokens == 809 and .total.cache_read_tokens == 13000
+    minimum="$(jq -c '.cost_source = "estimated-list-price-minimum"' "$WORK/codex.jsonl")"
+    printf '%s\n' "$minimum" > "$WORK/run/minimum.jsonl"
+    mv "$COUNCIL_RUN_DIR/usage.jsonl" "$WORK/usage-full.jsonl"
+    mv "$WORK/run/minimum.jsonl" "$COUNCIL_RUN_DIR/usage.jsonl"
+    minimum="$(council_usage_summary_json)"
+    mv "$WORK/usage-full.jsonl" "$COUNCIL_RUN_DIR/usage.jsonl"
+    if jq -e '.total.cost_complete == false' <<< "$minimum" >/dev/null &&
+       jq -e '.total.dispatches == 3 and .total.output_tokens == 809 and .total.cache_read_tokens == 13000
           and .total.cost_usd == 0.0733 and .total.cost_complete == true
           and .by_phase["chair-synthesis"].dispatches == 1 and .by_phase.critique.cost_usd == 0.0212
           and .by_persona["strategy-analyst"].cost_usd == 0.0521' <<< "$u" >/dev/null; then
+        test_pass
+    else
+        test_fail "usage=$u"
+    fi
+
+    test_case "the summary settles a long codex turn from its session"
+    COUNCIL_RUN_DIR="$WORK/settle-run"; mkdir -p "$COUNCIL_RUN_DIR"
+    head -1 "$WORK/codex-long.jsonl" > "$COUNCIL_RUN_DIR/usage.jsonl"
+    u="$(CODEX_HOME="$WORK/codex-home"; council_usage_summary_json)"
+    if jq -e '.total.cost_usd == 0.8535 and .total.cost_complete and (.dispatches[0] | has("session") | not)' <<< "$u" >/dev/null; then
         test_pass
     else
         test_fail "usage=$u"

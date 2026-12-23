@@ -114,7 +114,7 @@ octo_effective_model_pricing() {
         input_multiplier="${rule%%:*}"
         output_multiplier="${rule##*:}"
     fi
-    if [[ "$threshold" =~ ^[0-9]+$ && "$input_tokens" -gt "$threshold" ]]; then
+    if [[ "$threshold" =~ ^[0-9]+$ && "$input_tokens" -gt "$((10#$threshold))" ]]; then
         input_price="$(awk -v price="$input_price" -v multiplier="$input_multiplier" 'BEGIN {printf "%.6f", price * multiplier}')"
         output_price="$(awk -v price="$output_price" -v multiplier="$output_multiplier" 'BEGIN {printf "%.6f", price * multiplier}')"
     fi

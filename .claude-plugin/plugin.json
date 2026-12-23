@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "12.1.2",
-  "description": "v12.1.2 \u2014 Add Claude Opus 5.6 and Sonnet 5.6, retire Codex Spark, and make Windows and Parallel more reliable. Run /octo:setup.",
+  "version": "12.2.3",
+  "description": "v12.2.3 \u2014 Stop Discover when workflow state cannot initialize and fix Design Lineage searches. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"
