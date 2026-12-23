@@ -78,8 +78,8 @@
   ([#1782](https://github.com/nyldn/claude-octopus/pull/1782))
 - A session picks its model again when Octopus detects that the Claude CLI supports different models.
   ([#1782](https://github.com/nyldn/claude-octopus/pull/1782))
-  - If a wrapper switches CLI versions but its own file does not change, detection takes up to an hour by default.
-    - Set `OCTOPUS_DISABLE_VERSION_CACHE=true` to check every time.
+  - Octopus can miss the change if a wrapper switches CLI versions but its own file stays the same.
+    - Set `OCTOPUS_DISABLE_VERSION_CACHE=true` to check the version every time.
 - Council applies the long-input rate to long Codex requests.
   ([#1780](https://github.com/nyldn/claude-octopus/pull/1780))
   - The seat must have run a single turn, and its Codex session file must confirm the request sizes.
