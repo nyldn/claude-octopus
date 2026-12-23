@@ -16,7 +16,7 @@ Claude analyzes the compound task and produces a Work Breakdown Structure.
 
 ```bash
 # Create parallel coordination directory
-# Publish the complete plan before validation or worker setup.
+# Validate and publish the complete plan before worker setup.
 python3 -I "${OCTO_ROOT:-${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}}/scripts/helpers/publish-parallel-wbs.py" \
     .octo/parallel/wbs.json <<'WBSEOF' || exit 1
 {
@@ -40,8 +40,8 @@ WBSEOF
 
 **You MUST write actual WBS content** based on your analysis of the compound task. The JSON above is a template — populate it with real decomposition. Template or placeholder WBS produces vague instructions that agents interpret differently, causing duplicate work or missed scope.
 
-If publication fails, stop before validation and keep any previously saved
-plan available for retry. Initial publication and wave assignment share a
+If validation or publication fails, stop and keep any previously saved plan
+available for retry. Initial publication and wave assignment share a
 publication lock. Wait for other editors to finish before saving because
 editors outside this workflow do not take that lock. A hard interruption can
 leave a private `.wbs.*` staging directory. Later runs use the saved plan and
@@ -51,46 +51,8 @@ ignore staging directories.
 
 ```bash
 # Validate WBS was created
-if [[ ! -f ".octo/parallel/wbs.json" ]]; then
-  printf '%s\n' 'WBS validation: FAILED - file not found' >&2
-  exit 1
-fi
-python3 -I - <<'PY_WBS' || exit 1
-import json
-import re
-import sys
-
-
-def reject_constant(value):
-    raise ValueError(f"{value} is not a valid JSON value")
-
-
-try:
-    with open(".octo/parallel/wbs.json", encoding="utf-8") as wbs:
-        document = json.load(wbs, parse_constant=reject_constant)
-except (OSError, RecursionError, ValueError):
-    sys.exit("WBS validation: FAILED - could not read valid JSON")
-
-packages = document.get("work_packages") if isinstance(document, dict) else None
-if not isinstance(packages, list) or not packages:
-    sys.exit("WBS validation: FAILED - work_packages must be a nonempty list")
-
-id_pattern = re.compile(r"WP-[1-9][0-9]*")
-package_ids = set()
-for package in packages:
-    package_id = package.get("id") if isinstance(package, dict) else None
-    if not isinstance(package_id, str) or not id_pattern.fullmatch(package_id):
-        sys.exit("WBS validation: FAILED - each work package needs a WP-N ID")
-    if package_id in package_ids:
-        sys.exit(f"WBS validation: FAILED - duplicate package ID {package_id}")
-    package_ids.add(package_id)
-    dependencies = package.get("dependencies", [])
-    if not isinstance(dependencies, list) or any(
-        not isinstance(dep, str) or not id_pattern.fullmatch(dep) for dep in dependencies
-    ):
-        sys.exit(f"WBS validation: FAILED - {package_id} dependencies must be a list of WP-N IDs")
-PY_WBS
-printf '%s\n' 'WBS validation: PASSED'
+python3 -I "${OCTO_ROOT:-${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}}/scripts/helpers/publish-parallel-wbs.py" \
+    --check .octo/parallel/wbs.json || exit 1
 ```
 
 **Stop before Step 4.5 if WBS validation fails.**

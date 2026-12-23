@@ -140,7 +140,7 @@ for skill in "${SKILL_FILES[@]}"; do
                 ;;
         esac
         rc=0
-        (cd "$fixture" && bash "$gate") > "$fixture/stdout" 2> "$fixture/stderr" || rc=$?
+        (cd "$fixture" && OCTO_ROOT="$PROJECT_ROOT" bash "$gate") > "$fixture/stdout" 2> "$fixture/stderr" || rc=$?
         actual_file="$fixture/stdout"
         empty_file="$fixture/stderr"
         if [[ "$expected" == 1 ]]; then
@@ -184,6 +184,26 @@ PY_LARGE_WBS
     else
         test_pass
     fi
+
+    for invalid_plan in '{malformed' '{"work_packages":[]}'; do
+        test_case "${skill#"$PROJECT_ROOT"/} preserves the saved WBS when a replacement is invalid"
+        awk -v plan="$invalid_plan" '
+            /<<.WBSEOF./ { print; print plan; heredoc = 1; next }
+            /^WBSEOF$/ { print; exit }
+            !heredoc { print }
+        ' "$recipe" > "$fixture/invalid-recipe.sh"
+        if (cd "$fixture" && OCTO_ROOT="$PROJECT_ROOT" bash "$fixture/invalid-recipe.sh") > "$fixture/stdout" 2> "$fixture/stderr"; then
+            test_fail "invalid WBS publication returned success"
+        elif ! cmp -s "$fixture/prior.json" "$wbs"; then
+            test_fail "invalid WBS publication replaced the previous plan"
+        elif ! grep -Fq 'WBS validation: FAILED' "$fixture/stderr"; then
+            test_fail "invalid WBS publication did not explain the validation failure"
+        else
+            test_pass
+        fi
+        cp "$fixture/prior.json" "$wbs"
+        chmod 640 "$wbs"
+    done
 
     test_case "${skill#"$PROJECT_ROOT"/} publishes a complete replacement WBS on retry"
     if (cd "$fixture" && OCTO_ROOT="$PROJECT_ROOT" bash "$recipe") > "$fixture/stdout" 2> "$fixture/stderr" &&

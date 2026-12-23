@@ -3,8 +3,10 @@
 
 import errno
 import fcntl
+import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -103,7 +105,44 @@ def preserve_metadata(wbs_path, staged, original):
         raise OSError('saved WBS changed during publication; retry with the current plan')
 
 
+def reject_constant(value):
+    raise ValueError(f"{value} is not a valid JSON value")
+
+
+def validate_wbs(path):
+    try:
+        with path.open(encoding="utf-8") as wbs:
+            document = json.load(wbs, parse_constant=reject_constant)
+    except FileNotFoundError:
+        sys.exit("WBS validation: FAILED - file not found")
+    except (OSError, RecursionError, ValueError):
+        sys.exit("WBS validation: FAILED - could not read valid JSON")
+
+    packages = document.get("work_packages") if isinstance(document, dict) else None
+    if not isinstance(packages, list) or not packages:
+        sys.exit("WBS validation: FAILED - work_packages must be a nonempty list")
+
+    id_pattern = re.compile(r"WP-[1-9][0-9]*")
+    package_ids = set()
+    for package in packages:
+        package_id = package.get("id") if isinstance(package, dict) else None
+        if not isinstance(package_id, str) or not id_pattern.fullmatch(package_id):
+            sys.exit("WBS validation: FAILED - each work package needs a WP-N ID")
+        if package_id in package_ids:
+            sys.exit(f"WBS validation: FAILED - duplicate package ID {package_id}")
+        package_ids.add(package_id)
+        dependencies = package.get("dependencies", [])
+        if not isinstance(dependencies, list) or any(
+            not isinstance(dep, str) or not id_pattern.fullmatch(dep) for dep in dependencies
+        ):
+            sys.exit(f"WBS validation: FAILED - {package_id} dependencies must be a list of WP-N IDs")
+
+
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == '--check':
+        validate_wbs(Path(sys.argv[2]))
+        print('WBS validation: PASSED')
+        return
     try:
         wbs_path = Path(sys.argv[1]).resolve()
         wbs_path.parent.mkdir(parents=True, exist_ok=True)
@@ -115,6 +154,7 @@ def main():
         def write(staged):
             with staged.open('wb') as f:
                 shutil.copyfileobj(sys.stdin.buffer, f)
+            validate_wbs(staged)
 
         publish_wbs(wbs_path, original, write)
     except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
