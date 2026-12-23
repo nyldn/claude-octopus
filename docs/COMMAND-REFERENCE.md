@@ -571,7 +571,8 @@ Discovery phase — Multi-AI research and exploration.
 - Relevance-aware synthesis with quality ranking (v8.49.0+)
 - Minority opinion preservation — surfaces dissenting views
 - Saves a local run manifest and source ledger so interrupted research can be resumed
-- Stops before research starts if it cannot load saved workflow state
+- Stops before research starts if saved workflow state cannot be loaded or recovered.
+  If recovery succeeds, Octopus archives the malformed state file and continues with fresh state.
 - Carries the current report path across shell calls and shows the full path with the findings
 - Saves long findings in workflow state for the next phase
 - Mechanically checks cited source IDs, quoted text, numeric claims, and source independence

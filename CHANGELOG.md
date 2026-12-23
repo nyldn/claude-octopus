@@ -8,12 +8,13 @@
 
 - Resume skips unreadable session handoffs and uses the first readable saved copy.
   ([#1789](https://github.com/nyldn/claude-octopus/pull/1789))
-- Discover reports workflow state errors and stops before sending research
-  requests when it cannot load prior state.
+- Discover stops before sending research requests when workflow state cannot be
+  loaded or recovered. If recovery succeeds, Octopus archives the malformed
+  state file and continues with fresh state.
   ([#1790](https://github.com/nyldn/claude-octopus/pull/1790))
   Both workflow repairs are part of [#1304](https://github.com/nyldn/claude-octopus/issues/1304).
 
-### Documentation
+### Changed
 
 - Explain how to find Antigravity models with `agy models` and select a model
   available to your account.
