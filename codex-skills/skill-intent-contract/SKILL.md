@@ -254,6 +254,8 @@ decision in the contract.
 The writer preserves the saved contract’s mode, ownership and access control list and replaces it
 only after the complete draft is written.
 If the saved contract is read-only or a symbolic link, preserve it and report the failed save.
+The caller must be able to preserve the existing owner and group. After an interruption, check the
+saved contract before retrying because the writer may have finished publishing the complete draft.
 Pass a mode to the workflow engine only after validating an AI-assisted allocation.
 
 ```bash
@@ -288,6 +290,7 @@ OCTO_PLAN_DIR="$("$PLAN_STORAGE" current "$PWD" 2>/dev/null || "$PLAN_STORAGE" c
     contract_path="${OCTO_PLAN_DIR}/session-intent.md"
     check_contract_destination() {
         contract_metadata=''
+        contract_acl=''
         if [[ -L "$contract_path" ]]; then
             printf '%s\n' 'The saved intent contract is a symbolic link.' >&2
             exit 1
@@ -297,9 +300,20 @@ OCTO_PLAN_DIR="$("$PLAN_STORAGE" current "$PWD" 2>/dev/null || "$PLAN_STORAGE" c
             exit 1
         fi
         if [[ -f "$contract_path" ]]; then
-            contract_metadata=$(stat -c '%a %u %g' "$contract_path" 2>/dev/null ||
-                stat -f '%Lp %u %g' "$contract_path") || exit 1
-            read -r contract_mode contract_uid contract_gid <<< "$contract_metadata" || exit 1
+            if [[ "$OSTYPE" == darwin* ]]; then
+                contract_metadata=$(stat -f '%Lp %u %g %d:%i %c' "$contract_path") || exit 1
+                # Long listings print the ACL. chmod expects inheritance as a flag.
+                contract_acl=$(set -o pipefail; LC_ALL=C ls -bdel "$contract_path" |
+                    sed -En '/^ *[0-9]+: / {
+                        s/^ *[0-9]+: //
+                        s/ inherited (allow|deny) (.*)$/ \1 \2,inherited/
+                        s/^(.*) (allow|deny) (.*)$/\1:\2:\3/p
+                    }') || exit 1
+            else
+                # GNU stat's ctime includes subsecond ACL and other metadata changes.
+                contract_metadata=$(stat -c '%a %u %g %d:%i %z' "$contract_path") || exit 1
+            fi
+            read -r contract_mode contract_uid contract_gid _ <<< "$contract_metadata" || exit 1
             if [[ ! -w "$contract_path" ]] || (( (8#$contract_mode & 0222) == 0 )); then
                 printf '%s\n' 'The saved intent contract is read-only.' >&2
                 exit 1
@@ -307,6 +321,8 @@ OCTO_PLAN_DIR="$("$PLAN_STORAGE" current "$PWD" 2>/dev/null || "$PLAN_STORAGE" c
         fi
     }
     check_contract_destination
+    contract_saved_metadata="$contract_metadata"
+    contract_saved_acl="$contract_acl"
     (umask 077; : > "$contract_tmp") || exit 1
     cat >| "$contract_tmp" <<EOF || exit 1
 # Intent Contract
@@ -353,21 +369,12 @@ ${THREE_QUESTION_ANSWERS}
 - [ ] Respects all boundaries
 - [ ] Works for all stakeholders
 EOF
-    check_contract_destination
-    contract_saved_metadata="$contract_metadata"
-    if [[ -f "$contract_path" ]]; then
+    if [[ -n "$contract_saved_metadata" ]]; then
         chown "$contract_uid:$contract_gid" "$contract_tmp" || exit 1
         if [[ "$OSTYPE" == darwin* ]]; then
             chmod "$contract_mode" "$contract_tmp" || exit 1
-            # Long listings print the ACL. chmod expects inheritance as a flag.
-            contract_acl=$(set -o pipefail; LC_ALL=C ls -bdel "$contract_path" |
-                sed -En '/^ *[0-9]+: / {
-                    s/^ *[0-9]+: //
-                    s/ inherited (allow|deny) (.*)$/ \1 \2,inherited/
-                    s/^(.*) (allow|deny) (.*)$/\1:\2:\3/p
-                }') || exit 1
-            if [[ -n "$contract_acl" ]]; then
-                chmod -E "$contract_tmp" <<< "$contract_acl" || exit 1
+            if [[ -n "$contract_saved_acl" ]]; then
+                chmod -E "$contract_tmp" <<< "$contract_saved_acl" || exit 1
             else
                 chmod -N "$contract_tmp" || exit 1
             fi
@@ -380,8 +387,8 @@ EOF
         fi
     fi
     check_contract_destination
-    if [[ "$contract_metadata" != "$contract_saved_metadata" ]]; then
-        printf '%s\n' 'The saved intent contract permissions changed during staging.' >&2
+    if [[ "$contract_metadata" != "$contract_saved_metadata" || "$contract_acl" != "$contract_saved_acl" ]]; then
+        printf '%s\n' 'The saved intent contract changed during staging.' >&2
         exit 1
     fi
     mv -f -- "$contract_tmp" "${OCTO_PLAN_DIR}/"

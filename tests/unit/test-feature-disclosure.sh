@@ -844,6 +844,17 @@ chmod 400 "$INTENT_TEST_SAVED_CONTRACT"
 STUB
 chmod +x "$TEST_TMP_DIR/intent-permission-change/chown"
 
+mkdir -p "$TEST_TMP_DIR/intent-acl-change"
+export INTENT_TEST_CP
+INTENT_TEST_CP=$(command -v cp)
+cat > "$TEST_TMP_DIR/intent-acl-change/cp" <<'STUB'
+#!/bin/sh
+"$INTENT_TEST_CP" "$@" || exit 1
+setfacl -n -m "u:$(id -u):---" "$INTENT_TEST_SAVED_CONTRACT" || exit 1
+getfacl -cnp "$INTENT_TEST_SAVED_CONTRACT" > "$INTENT_TEST_UPDATED_ACL"
+STUB
+chmod +x "$TEST_TMP_DIR/intent-acl-change/cp"
+
 for intent_skill in "${INTENT_SKILLS[@]}" \
         "$PROJECT_ROOT/codex-skills/skill-intent-contract/SKILL.md" \
         "$PROJECT_ROOT/portable-skills/skill-intent-contract/SKILL.md" \
@@ -973,6 +984,22 @@ EXPECTED
             test_pass
         else
             test_fail "replacing a contract must preserve its POSIX ACL"
+        fi
+        test_case "${intent_skill#"$PROJECT_ROOT/"} keeps an ACL-only change made during staging"
+        mode_before_acl_update=$(stat -c '%a %u %g' "$acl_contract")
+        updated_acl="$acl_plan/updated-acl"
+        if ! PATH="$TEST_TMP_DIR/intent-acl-change:$PATH" INTENT_TEST_PLAN_DIR="$acl_plan" \
+            INTENT_TEST_SAVED_CONTRACT="$acl_contract" INTENT_TEST_UPDATED_ACL="$updated_acl" \
+            USER_GOAL='Staged replacement' bash -e "$TEST_TMP_DIR/write-intent.sh" 2> "$TEST_TMP_DIR/write-error" &&
+            grep -Fq 'The saved intent contract changed during staging.' "$TEST_TMP_DIR/write-error" &&
+            grep -Fxq 'ACL replacement' "$acl_contract" &&
+            [[ -s "$updated_acl" && "$prior_acl" != "$(cat "$updated_acl")" &&
+                "$(cat "$updated_acl")" == "$(getfacl -cnp "$acl_contract")" &&
+                "$mode_before_acl_update" == "$(stat -c '%a %u %g' "$acl_contract")" &&
+                -z "$(find "$acl_plan" -name '.session-intent.md.tmp.*' -print)" ]]; then
+            test_pass
+        else
+            test_fail "an ACL-only change during staging must survive with the saved contract"
         fi
     fi
     rm -rf -- "$acl_plan"
