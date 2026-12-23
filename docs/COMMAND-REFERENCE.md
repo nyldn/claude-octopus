@@ -571,6 +571,7 @@ Discovery phase — Multi-AI research and exploration.
 - Relevance-aware synthesis with quality ranking (v8.49.0+)
 - Minority opinion preservation — surfaces dissenting views
 - Saves a local run manifest and source ledger so interrupted research can be resumed
+- Stops before research starts if it cannot load saved workflow state
 - Carries the current report path across shell calls and shows the full path with the findings
 - Saves long findings in workflow state for the next phase
 - Mechanically checks cited source IDs, quoted text, numeric claims, and source independence
@@ -1843,10 +1844,10 @@ Pick up where you left off from a previous session.
 **Invocation:** Skill-based — triggered by: "resume", "continue", "pick up where I left off", "what was I doing", "restore session"
 
 **Behavior:**
-1. Uses the installed project-state helper to read `.octo/STATE.md` when available
-2. Loads context using adaptive tier
-3. Shows restoration summary
-4. Suggests next action
+1. Reads the first readable session handoff, including older saved copies
+2. Uses the installed project-state helper to read `.octo/STATE.md` when available
+3. Loads context using adaptive tier
+4. Shows restoration summary and suggests the next action
 
 ---
 

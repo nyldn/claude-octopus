@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Resume skips unreadable session handoffs and uses the first readable saved copy.
+  ([#1789](https://github.com/nyldn/claude-octopus/pull/1789))
+- Discover reports workflow state errors and stops before sending research
+  requests when it cannot load prior state.
+  ([#1790](https://github.com/nyldn/claude-octopus/pull/1790))
+  Both workflow repairs are part of [#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+
+### Documentation
+
+- Explain how to find Antigravity models with `agy models` and select a model
+  available to your account.
+  ([#1787](https://github.com/nyldn/claude-octopus/pull/1787))
+
 ## [12.2.1] - 2026-12-23
 
 ### Fixed
