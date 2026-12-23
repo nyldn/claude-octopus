@@ -246,6 +246,8 @@ only after the complete draft is written.
 If the saved contract is read-only or a symbolic link, preserve it and report the failed save.
 The caller must be able to preserve the existing owner and group. After an interruption, check the
 saved contract before retrying because the writer may have finished publishing the complete draft.
+The writer checks for changes before publishing. Coordinate saves if another process can edit the
+same contract, since the file can still change between that check and publication.
 Pass a mode to the workflow engine only after validating an AI-assisted allocation.
 
 ```bash
@@ -291,7 +293,8 @@ OCTO_PLAN_DIR="$("$PLAN_STORAGE" current "$PWD" 2>/dev/null || "$PLAN_STORAGE" c
         fi
         if [[ -f "$contract_path" ]]; then
             if [[ "$OSTYPE" == darwin* ]]; then
-                contract_metadata=$(stat -f '%Lp %u %g %d:%i %c' "$contract_path") || exit 1
+                # Keep the full mode and subsecond change time for the comparison.
+                contract_metadata=$(stat -f '%p %u %g %d:%i %.9Fc' "$contract_path") || exit 1
                 # Long listings print the ACL. chmod expects inheritance as a flag.
                 contract_acl=$(set -o pipefail; LC_ALL=C ls -bdel "$contract_path" |
                     sed -En '/^ *[0-9]+: / {
@@ -362,6 +365,8 @@ EOF
     if [[ -n "$contract_saved_metadata" ]]; then
         chown "$contract_uid:$contract_gid" "$contract_tmp" || exit 1
         if [[ "$OSTYPE" == darwin* ]]; then
+            # Strip the file type bits from the full mode returned by BSD stat.
+            printf -v contract_mode '%04o' "$((8#$contract_mode & 07777))" || exit 1
             chmod "$contract_mode" "$contract_tmp" || exit 1
             if [[ -n "$contract_saved_acl" ]]; then
                 chmod -E "$contract_tmp" <<< "$contract_saved_acl" || exit 1

@@ -923,14 +923,15 @@ EXPECTED
 
     test_case "${intent_skill#"$PROJECT_ROOT/"} preserves permissions when replacing a writable contract"
     contract="$INTENT_TEST_PLAN_DIR/session-intent.md"
-    chmod 640 "$contract"
+    chmod 2640 "$contract" || exit 1
     if USER_GOAL='Shared contract replacement' bash -e "$TEST_TMP_DIR/write-intent.sh" &&
         grep -Fxq 'Shared contract replacement' "$contract" &&
-        [[ -n "$(find "$contract" -perm 640 -print)" ]]; then
+        [[ -n "$(find "$contract" -perm 2640 -print)" ]]; then
         test_pass
     else
-        test_fail "replacing a writable contract must keep its existing permissions"
+        test_fail "replacing a writable contract must keep its permissions, including special bits"
     fi
+    chmod 640 "$contract" || exit 1
 
     test_case "${intent_skill#"$PROJECT_ROOT/"} creates and replaces a contract under noclobber"
     noclobber_plan=$(mktemp -d "$TEST_TMP_DIR/intent-noclobber.XXXXXX")
