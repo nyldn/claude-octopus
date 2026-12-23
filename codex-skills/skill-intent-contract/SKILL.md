@@ -251,7 +251,7 @@ After capturing intent in Step 1, populate the `TASK_*` values from Step 0 and
 save them in the current plan run's `session-intent.md`. For allocation-only
 updates, edit the Task Allocation section. `TASK_ALLOCATION_MODE` records the
 decision in the contract.
-The writer preserves existing access settings and replaces the saved contract
+The writer preserves the saved contract’s mode and ownership and replaces it
 only after the complete draft is written.
 If the saved contract is read-only or a symbolic link, preserve it and report the failed save.
 Pass a mode to the workflow engine only after validating an AI-assisted allocation.
@@ -298,11 +298,7 @@ OCTO_PLAN_DIR="$("$PLAN_STORAGE" current "$PWD" 2>/dev/null || "$PLAN_STORAGE" c
         fi
     }
     check_contract_destination
-    if [[ -f "$contract_path" ]]; then
-        cp -p -- "$contract_path" "$contract_tmp" || exit 1
-    else
-        (umask 077; : > "$contract_tmp") || exit 1
-    fi
+    (umask 077; : > "$contract_tmp") || exit 1
     cat > "$contract_tmp" <<EOF || exit 1
 # Intent Contract
 
@@ -349,6 +345,13 @@ ${THREE_QUESTION_ANSWERS}
 - [ ] Works for all stakeholders
 EOF
     check_contract_destination
+    if [[ -f "$contract_path" ]]; then
+        contract_metadata=$(stat -c '%a %u %g' "$contract_path" 2>/dev/null ||
+            stat -f '%Lp %u %g' "$contract_path") || exit 1
+        read -r contract_mode contract_uid contract_gid <<< "$contract_metadata" || exit 1
+        chown "$contract_uid:$contract_gid" "$contract_tmp" || exit 1
+        chmod "$contract_mode" "$contract_tmp" || exit 1
+    fi
     mv -f -- "$contract_tmp" "${OCTO_PLAN_DIR}/"
 ) || exit 1
 ```

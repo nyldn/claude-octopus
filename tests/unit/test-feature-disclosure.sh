@@ -807,7 +807,7 @@ export TASK_EXECUTION_DISPOSITION=human-only TASK_ESCALATION_DECISION='User chos
 export TASK_ALLOCATION_MODE=not-applicable
 
 mkdir -p "$TEST_TMP_DIR/intent-bin"
-for program in bash cat cp date mktemp mv rm rmdir; do
+for program in bash cat chmod chown date mktemp mv rm rmdir stat; do
     ln -s "$(command -v "$program")" "$TEST_TMP_DIR/intent-bin/$program"
 done
 mkdir -p "$TEST_TMP_DIR/intent-interrupt"
@@ -909,6 +909,23 @@ EXPECTED
         test_pass
     else
         test_fail "replacing a writable contract must keep its existing permissions"
+    fi
+
+    test_case "${intent_skill#"$PROJECT_ROOT/"} replaces a large contract under a smaller file-size limit"
+    printf '%4096s\n' 'Previous contract' > "$contract"
+    if (
+            ulimit -f 1
+            trap '' XFSZ
+            PATH="$TEST_TMP_DIR/intent-bin" USER_GOAL='Short replacement' bash -e "$TEST_TMP_DIR/write-intent.sh"
+        ) 2> "$TEST_TMP_DIR/write-error" &&
+        grep -Fxq 'Short replacement' "$contract" &&
+        [[ -n "$(find "$contract" -perm 640 -print)" ]] &&
+        [[ -z "$(find "$INTENT_TEST_PLAN_DIR" -name '.session-intent.md.tmp.*' -print)" ]]; then
+        test_pass
+    else
+        test_fail "the size of the previous contract must not prevent publishing a smaller replacement"
+        # Restore a small contract to keep later failure controls independent.
+        bash -e "$TEST_TMP_DIR/write-intent.sh" || exit 1
     fi
 
     test_case "${intent_skill#"$PROJECT_ROOT/"} preserves the contract when publication fails"
