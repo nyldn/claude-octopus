@@ -226,6 +226,25 @@ done
 
 export OCTO_ROOT="$PROJECT_ROOT"
 
+test_case "WBS validation immediately rejects an unwritten pipe"
+if python3 -I - "$PROJECT_ROOT/scripts/helpers/publish-parallel-wbs.py" "$TEST_TMP_DIR" <<'PY_WBS_PIPE'
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+pipe = Path(sys.argv[2]) / 'wbs-pipe'
+os.mkfifo(pipe)
+run = subprocess.run([sys.executable, '-I', sys.argv[1], '--check', pipe],
+                     capture_output=True, text=True, timeout=5)
+assert run.returncode == 1 and 'plan must be a regular file' in run.stderr, run
+PY_WBS_PIPE
+then
+    test_pass
+else
+    test_fail "checking a non-regular plan must fail without waiting for data"
+fi
+
 test_case "WBS publication serializes writers and publishes fresh plans with a single link"
 if python3 -I - "$PROJECT_ROOT/scripts/helpers/publish-parallel-wbs.py" "$TEST_TMP_DIR" <<'PY_WBS_PUBLICATION'
 from contextlib import redirect_stderr

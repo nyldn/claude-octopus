@@ -109,9 +109,17 @@ def reject_constant(value):
     raise ValueError(f"{value} is not a valid JSON value")
 
 
+def open_regular_plan(path, flags):
+    descriptor = os.open(path, flags | os.O_NONBLOCK)
+    if stat.S_ISREG(os.fstat(descriptor).st_mode):
+        return descriptor
+    os.close(descriptor)
+    sys.exit("WBS validation: FAILED - plan must be a regular file")
+
+
 def validate_wbs(path):
     try:
-        with path.open(encoding="utf-8") as wbs:
+        with open(path, encoding="utf-8", opener=open_regular_plan) as wbs:
             document = json.load(wbs, parse_constant=reject_constant)
     except FileNotFoundError:
         sys.exit("WBS validation: FAILED - file not found")
