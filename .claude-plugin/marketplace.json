@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "nyldn plugins for Claude Code workflows.",
-    "version": "12.2.0"
+    "version": "12.2.1"
   },
   "plugins": [
     {
@@ -15,8 +15,8 @@
         "source": "url",
         "url": "https://github.com/nyldn/claude-octopus.git"
       },
-      "description": "v12.2.0 - Default to Claude Opus 5.6 and Sonnet 5.6 when Octopus can confirm a supported Claude Code setup. 31 personas, 49 commands, 64 skills. Run /octo:setup.",
-      "version": "12.2.0",
+      "description": "v12.2.1 - Keep Quick Mode summaries and current design revisions, and retry Windows JSON renames after temporary EPERM errors. 31 personas, 49 commands, 64 skills. Run /octo:setup.",
+      "version": "12.2.1",
       "author": {
         "name": "nyldn",
         "url": "https://github.com/nyldn"
