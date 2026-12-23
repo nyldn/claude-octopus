@@ -198,12 +198,18 @@ for zero data retention, and Enterprise administrators must enable both models.
 To stay on 5.5, first unset `OCTOPUS_OPUS_MODEL`, `OCTOPUS_CLAUDE_MODEL` and
 `CLAUDE_MODEL`, which override saved models. Then run this command with
 `claude.opus claude-opus-5-5`, and again with `claude claude-sonnet-5-5`. These save
-`providers.claude.opus` and `providers.claude.default` in
-`~/.claude-octopus/config/providers.json`. If `OCTOPUS_PROVIDERS_CONFIG` selects
-another file, set the same two keys in that file instead.
-Setup used to save `claude-opus-5` and `claude-sonnet-5` in those two settings. Opus seats ignore that saved Opus 5 value; pin Opus 5 with
-this command's `claude.opus claude-opus-5` arguments or `OCTOPUS_OPUS_MODEL=claude-opus-5`.
-A saved Sonnet 5 stays in use until you remove `providers.claude.default`.
+`providers.claude.opus` and `providers.claude.default`. Also update any session pin,
+allowlist, or custom tier, phase or role route that selects another model.
+
+Setup used to save `claude-opus-5` and `claude-sonnet-5` in those two settings.
+Opus seats ignore that saved Opus 5 value; pin Opus 5 with this command's
+`claude.opus claude-opus-5` arguments, which save `providers.claude.opus_model`, or
+with `OCTOPUS_OPUS_MODEL=claude-opus-5`. A saved Sonnet 5 stays in use until you
+remove `providers.claude.default`.
+
+This command saves only to `~/.claude-octopus/config/providers.json`. If
+`OCTOPUS_PROVIDERS_CONFIG` selects another file, copy the Claude model keys it saves
+into that file. If you copy `opus_model`, also remove `opus` from that file.
 
 `claude-fable-5-2` is available through an explicit model-qualified Claude or
 Claude SDK seat, or a session environment pin. It costs USD 8 per million input

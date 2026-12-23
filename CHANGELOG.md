@@ -15,8 +15,7 @@
     - Unset `OCTOPUS_OPUS_MODEL`, `OCTOPUS_CLAUDE_MODEL` and `CLAUDE_MODEL`, which override saved models.
     - Run `/octo:model-config claude.opus claude-opus-5-5`.
     - Run `/octo:model-config claude claude-sonnet-5-5`.
-    - If you set `OCTOPUS_PROVIDERS_CONFIG`, those commands do not change that file.
-      Set its `providers.claude.opus` and `providers.claude.default` to the same models instead.
+    - Update any session pin, allowlist, or custom tier, phase or role route that selects another model.
   - Enterprise admins must enable both models first.
   - Opus 5.6 requires 30-day data retention unless your organization is eligible for zero data retention.
 - Some setups do not get the 5.6 defaults, and use earlier Claude models unless you pin one.
@@ -37,6 +36,9 @@
   - A saved `claude-sonnet-5` default still wins. Remove it to follow the new default.
   - New configs no longer save an Opus model, and 12.1.2 then uses Sonnet for the `claude: opus` tier.
     Before rolling back, run `/octo:model-config claude.opus <model>`.
+- The `/octo:model-config` commands above save only to `~/.claude-octopus/config/providers.json`.
+  - If `OCTOPUS_PROVIDERS_CONFIG` selects another file, copy the Claude model keys they save into that file.
+  - If you copy `opus_model`, also remove `opus` from that file.
 - Allowlists choose a safer replacement for a blocked model.
   ([#1782](https://github.com/nyldn/claude-octopus/pull/1782))
   - A blocked 5.6 model on a Claude CLI seat becomes the 5.5 model of the same family if you list it.
@@ -50,7 +52,7 @@
   - Or set `OCTOPUS_FABLE5_FALLBACK_MODEL` to a listed model that is not Fable.
 - `OCTOPUS_TANGLE_RUN_ID` has two new limits. Leave it unset or use a new ID.
   ([#1781](https://github.com/nyldn/claude-octopus/pull/1781))
-  - It can no longer end in `-wave-<number>`.
+  - It can no longer end in `-wave-<number>`, in any letter case.
   - Feature-task runs refuse an ID that already has results.
 
 ### Fixed
