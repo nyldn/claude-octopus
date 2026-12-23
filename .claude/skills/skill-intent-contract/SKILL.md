@@ -264,6 +264,9 @@ OCTO_PLAN_DIR="$("$PLAN_STORAGE" current "$PWD" 2>/dev/null || "$PLAN_STORAGE" c
 (
     contract_stage=''
     trap 'if [[ -n "$contract_stage" ]]; then
+        if [[ "$OSTYPE" == darwin* && -f "$contract_stage/session-intent.md" ]]; then
+            chmod -N "$contract_stage/session-intent.md" || true
+        fi
         rm -f -- "$contract_stage/session-intent.md"
         rmdir -- "$contract_stage"
     fi' EXIT
@@ -274,6 +277,7 @@ OCTO_PLAN_DIR="$("$PLAN_STORAGE" current "$PWD" 2>/dev/null || "$PLAN_STORAGE" c
     contract_tmp="$contract_stage/session-intent.md"
     contract_path="${OCTO_PLAN_DIR}/session-intent.md"
     check_contract_destination() {
+        contract_metadata=''
         if [[ -L "$contract_path" ]]; then
             printf '%s\n' 'The saved intent contract is a symbolic link.' >&2
             exit 1
@@ -340,6 +344,7 @@ ${THREE_QUESTION_ANSWERS}
 - [ ] Works for all stakeholders
 EOF
     check_contract_destination
+    contract_saved_metadata="$contract_metadata"
     if [[ -f "$contract_path" ]]; then
         chown "$contract_uid:$contract_gid" "$contract_tmp" || exit 1
         if [[ "$OSTYPE" == darwin* ]]; then
@@ -363,6 +368,11 @@ EOF
             chmod "$contract_mode" "$contract_tmp" || exit 1
             (set -o pipefail; getfacl -cnp -- "$contract_path" | setfacl --set-file=- -- "$contract_tmp") || exit 1
         fi
+    fi
+    check_contract_destination
+    if [[ "$contract_metadata" != "$contract_saved_metadata" ]]; then
+        printf '%s\n' 'The saved intent contract permissions changed during staging.' >&2
+        exit 1
     fi
     mv -f -- "$contract_tmp" "${OCTO_PLAN_DIR}/"
 ) || exit 1

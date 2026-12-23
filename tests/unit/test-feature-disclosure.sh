@@ -834,6 +834,16 @@ exit 23
 STUB
 chmod +x "$TEST_TMP_DIR/intent-no-publish/mv"
 
+mkdir -p "$TEST_TMP_DIR/intent-permission-change"
+export INTENT_TEST_CHOWN
+INTENT_TEST_CHOWN=$(command -v chown)
+cat > "$TEST_TMP_DIR/intent-permission-change/chown" <<'STUB'
+#!/bin/sh
+"$INTENT_TEST_CHOWN" "$@" || exit 1
+chmod 400 "$INTENT_TEST_SAVED_CONTRACT"
+STUB
+chmod +x "$TEST_TMP_DIR/intent-permission-change/chown"
+
 for intent_skill in "${INTENT_SKILLS[@]}" \
         "$PROJECT_ROOT/codex-skills/skill-intent-contract/SKILL.md" \
         "$PROJECT_ROOT/portable-skills/skill-intent-contract/SKILL.md" \
@@ -941,6 +951,18 @@ EXPECTED
             LC_ALL=C ls -bdel "$acl_contract"
             test_fail "replacing a contract must preserve its macOS ACL"
         fi
+        test_case "${intent_skill#"$PROJECT_ROOT/"} removes a staged draft whose copied ACL denies deletion"
+        chmod +a "everyone deny delete" "$acl_contract" || exit 1
+        if ! PATH="$TEST_TMP_DIR/intent-no-publish:$PATH" INTENT_TEST_PLAN_DIR="$acl_plan" \
+            USER_GOAL='Unpublished replacement' bash -e "$TEST_TMP_DIR/write-intent.sh" 2> "$TEST_TMP_DIR/write-error" &&
+            grep -Fq 'Injected intent contract publication failure' "$TEST_TMP_DIR/write-error" &&
+            grep -Fxq 'ACL replacement' "$acl_contract" &&
+            [[ -z "$(find "$acl_plan" -name '.session-intent.md.tmp.*' -print)" ]]; then
+            test_pass
+        else
+            test_fail "a copied delete denial must not strand a failed draft"
+        fi
+        chmod -N "$acl_contract" || exit 1
     elif command -v setfacl >/dev/null && command -v getfacl >/dev/null &&
         setfacl -m "u:$(id -u):r--" "$acl_contract"; then
         test_case "${intent_skill#"$PROJECT_ROOT/"} preserves the POSIX access control list"
@@ -984,21 +1006,32 @@ EXPECTED
         test_fail "a failed publication must return failure, remove the draft, and preserve the previous contract"
     fi
 
-    (
-        test_case "${intent_skill#"$PROJECT_ROOT"/} preserves a read-only saved contract"
-        contract="$INTENT_TEST_PLAN_DIR/session-intent.md"
-        chmod 400 "$contract"
-        if ! USER_GOAL='Replacement for a read-only contract' bash -e "$TEST_TMP_DIR/write-intent.sh" 2> "$TEST_TMP_DIR/write-error" &&
-            grep -Fq 'The saved intent contract is read-only.' "$TEST_TMP_DIR/write-error" &&
-            cmp -s "$contract" "$TEST_TMP_DIR/previous-intent.md" &&
-            [[ -n "$(find "$contract" -perm 400 -print)" ]] &&
-            [[ -z "$(find "$INTENT_TEST_PLAN_DIR" -name '.session-intent.md.tmp.*' -print)" ]]; then
-            test_pass
-        else
-            test_fail "the writer must preserve a read-only contract and return failure"
-        fi
-        chmod 600 "$contract"
-    )
+    test_case "${intent_skill#"$PROJECT_ROOT"/} preserves a read-only saved contract"
+    contract="$INTENT_TEST_PLAN_DIR/session-intent.md"
+    chmod 400 "$contract"
+    if ! USER_GOAL='Replacement for a read-only contract' bash -e "$TEST_TMP_DIR/write-intent.sh" 2> "$TEST_TMP_DIR/write-error" &&
+        grep -Fq 'The saved intent contract is read-only.' "$TEST_TMP_DIR/write-error" &&
+        cmp -s "$contract" "$TEST_TMP_DIR/previous-intent.md" &&
+        [[ -n "$(find "$contract" -perm 400 -print)" ]] &&
+        [[ -z "$(find "$INTENT_TEST_PLAN_DIR" -name '.session-intent.md.tmp.*' -print)" ]]; then
+        test_pass
+    else
+        test_fail "the writer must preserve a read-only contract and return failure"
+    fi
+    chmod 600 "$contract"
+
+    test_case "${intent_skill#"$PROJECT_ROOT/"} preserves a contract made read-only during staging"
+    if ! PATH="$TEST_TMP_DIR/intent-permission-change:$PATH" INTENT_TEST_SAVED_CONTRACT="$contract" \
+        USER_GOAL='Concurrent permission change' bash -e "$TEST_TMP_DIR/write-intent.sh" 2> "$TEST_TMP_DIR/write-error" &&
+        grep -Fq 'The saved intent contract is read-only.' "$TEST_TMP_DIR/write-error" &&
+        cmp -s "$contract" "$TEST_TMP_DIR/previous-intent.md" &&
+        [[ -n "$(find "$contract" -perm 400 -print)" ]] &&
+        [[ -z "$(find "$INTENT_TEST_PLAN_DIR" -name '.session-intent.md.tmp.*' -print)" ]]; then
+        test_pass
+    else
+        test_fail "a permission change during staging must survive with the original contract"
+    fi
+    chmod 600 "$contract"
 
     test_case "${intent_skill#"$PROJECT_ROOT/"} preserves a linked contract and its backing file"
     linked_plan=$(mktemp -d "$TEST_TMP_DIR/intent-linked.XXXXXX")
