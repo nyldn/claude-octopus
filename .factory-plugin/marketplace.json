@@ -5,14 +5,14 @@
   },
   "metadata": {
     "description": "Multi-tentacled orchestration plugin for Factory AI Droid",
-    "version": "12.2.1"
+    "version": "12.2.2"
   },
   "plugins": [
     {
       "name": "claude-octopus",
       "source": "./adapters/factory",
-      "description": "v12.2.1 - Multi-AI orchestration with Double Diamond workflow. 31 personas, 49 commands, 64 skills. Hook-free Droid adapter (portable skills, /octo-* commands, octo-* droids); requires a local Octopus runtime (~/.claude-octopus/plugin, OCTOPUS_PLUGIN_ROOT, or octopus on PATH). Run /octo-setup after install.",
-      "version": "12.2.1",
+      "description": "v12.2.2 - Multi-AI orchestration with Double Diamond workflow. 31 personas, 49 commands, 64 skills. Hook-free Droid adapter (portable skills, /octo-* commands, octo-* droids); requires a local Octopus runtime (~/.claude-octopus/plugin, OCTOPUS_PLUGIN_ROOT, or octopus on PATH). Run /octo-setup after install.",
+      "version": "12.2.2",
       "author": {
         "name": "nyldn"
       },
