@@ -894,9 +894,10 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
       result_status=$launcher_status
       marker_observed=false
       if [[ "$launcher_status" == 0 ]]; then
-        result_status=''
         if result_status=$(cat "$PARALLEL_RESULTS_DIR/.pending-$WP_ID/worker-exit-code" 2>/dev/null); then
           marker_observed=true
+        else
+          result_status=''
         fi
       fi
       # Keep pending cleanup with the observed evidence so retries can finish it.

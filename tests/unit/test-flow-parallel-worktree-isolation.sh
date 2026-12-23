@@ -918,6 +918,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd -P "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
+while IFS= read -r git_var; do unset "$git_var"; done < <(git rev-parse --local-env-vars)
+unset "${!GIT_CONFIG_KEY_@}" "${!GIT_CONFIG_VALUE_@}"
 test_suite "Parallel wave success gates"
 test_case "invalid plans stop launch and unsuccessful prerequisites stop dependent waves"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY'
@@ -1161,7 +1163,7 @@ git commit -qm worker --allow-empty
                                 f'worktree={worktree.exists()}\n{result.stdout}{result.stderr}')
     for scenario in ('success', 'failed', 'missing status', 'invalid status',
                      'timeout', 'missing dependency', 'failed dependency', 'instruction write failure',
-                     'unclearable stale evidence', 'partial result write',
+                     'unclearable stale evidence', 'partial result write', 'partial status read',
                      'final failed', 'final missing status', 'final invalid status',
                      *worker_exit_cases, *sibling_cases, *successful_plans[1:], *bad_plans):
         with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
@@ -1218,6 +1220,10 @@ exec /bin/sleep 0.01
 if [[ "$1" == */.pending-WP-1/worker-exit-code && ! -e "$WAVE_CLOCK.prerequisite-changed" ]]; then
   # Return the real terminal code to Wave 1, then change its retained evidence.
   case "${WAVE_SCENARIO:-}" in
+    "partial status read")
+      /bin/cat "$@" || exit $?
+      exit 74
+      ;;
     "missing dependency")
       /bin/cat "$@" || exit $?
       rm -f .octo/parallel/WP-1/.done || exit $?
@@ -1444,7 +1450,7 @@ exit 70
             if scenario == 'timeout':
                 valid = valid and 'TIMEOUT: Wave 1' in result.stderr
             if scenario in ('success', 'plan replaced after admission', 'unclearable stale evidence',
-                            'partial result write', 'worker fails after marker'):
+                            'partial result write', 'partial status read', 'worker fails after marker'):
                 run_dirs = list(parallel.glob('run-results.*'))
                 summary_env = dict(env, PARALLEL_RESULTS_DIR=str(run_dirs[0]) if run_dirs else '')
                 if scenario == 'success':
