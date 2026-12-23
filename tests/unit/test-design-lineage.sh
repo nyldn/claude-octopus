@@ -391,6 +391,8 @@ for tree in skills .claude/skills codex-skills; do
         hits=$(cd "$fixture/project" && bash -e -o pipefail -c "$search") || exit 1
         [[ -z "$hits" ]] || exit 1
         mkdir -p "$keyword_store" || exit 1
+        hits=$(cd "$fixture/project" && bash -e -o pipefail -c "$search") || exit 1
+        [[ -z "$hits" ]] || exit 1
         printf '%s\n' 'unrelated design' > "$keyword_store/unrelated.md" || exit 1
         hits=$(cd "$fixture/project" && bash -e -o pipefail -c "$search") || exit 1
         [[ -z "$hits" ]]
@@ -398,6 +400,30 @@ for tree in skills .claude/skills codex-skills; do
         test_pass
     else
         test_fail "a missing store or no match must produce an empty successful result"
+    fi
+
+    test_case "$tree reports an inaccessible store instead of an empty result"
+    if (( EUID == 0 )); then
+        test_skip "directory mode limits require an unprivileged user"
+    elif (
+        export HOME="$fixture/$tree-keyword-inaccessible-home" USER=reviewer
+        keyword_store=$(design_store "$fixture/project" "$HOME") || exit 1
+        store_parent=${keyword_store%/*}
+        mkdir -p "$keyword_store" || exit 1
+        trap 'chmod u+rwx "$store_parent" "$keyword_store"' EXIT
+        printf '%s\n' 'auth refactor' > "$keyword_store/design.md" || exit 1
+        for denied_dir in "$keyword_store" "$store_parent"; do
+            chmod 000 "$denied_dir" || exit 1
+            rc=0
+            hits=$(cd "$fixture/project" && bash -e -o pipefail -c "$search" 2>"$HOME/search.err") || rc=$?
+            chmod 700 "$denied_dir" || exit 1
+            [[ "$rc" -ne 0 && -z "$hits" ]] || exit 1
+            grep -Fq 'Cannot read the design store:' "$HOME/search.err" || exit 1
+        done
+    ); then
+        test_pass
+    else
+        test_fail "a permission failure must be reported for the store and its ancestors"
     fi
 
     test_case "$tree finds a UI design from the enclosing checkout"

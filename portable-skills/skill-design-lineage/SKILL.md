@@ -226,6 +226,18 @@ fi
 (
     set -o pipefail
     shopt -s nullglob
+    # A missing path can be hidden behind an inaccessible parent directory.
+    existing="$DESIGNS_DIR"
+    while [[ "$existing" == */* && "$existing" != / && ! -e "$existing" && ! -L "$existing" ]]; do
+        existing=${existing%/*}
+        existing=${existing:-/}
+    done
+    if [[ ! -d "$existing" || ! -x "$existing" ||
+          ( "$existing" == "$DESIGNS_DIR" && ! -r "$existing" ) ]]; then
+        printf 'Cannot read the design store: %s\n' "$DESIGNS_DIR" >&2
+        exit 1
+    fi
+    [[ "$existing" == "$DESIGNS_DIR" ]] || exit 0
     designs=("$DESIGNS_DIR"/*.md)
     (("${#designs[@]}" > 0)) || exit 0
     # Read every result so grep can finish, even when only ten paths are displayed.
