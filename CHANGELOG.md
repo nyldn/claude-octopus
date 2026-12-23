@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [12.2.2] - 2026-12-23
+
 ### Fixed
 
 - Resume skips unreadable session handoffs and uses the first readable saved copy.
