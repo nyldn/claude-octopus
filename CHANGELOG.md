@@ -15,7 +15,8 @@
 - Windows retries temporary `EPERM` errors when renaming JSON state files.
   ([#1783](https://github.com/nyldn/claude-octopus/pull/1783))
   - Each retry rechecks the destination and writer lock.
-  - If the save fails, the previous state remains available.
+  - If replacing the state file fails, the previous file stays in place.
+  - A lock cleanup error can occur after the new state has been saved.
 
 ## [12.2.0] - 2026-12-22
 
