@@ -1,7 +1,7 @@
 {
   "name": "octo",
   "version": "12.2.0",
-  "description": "v12.2.0 \u2014 Claude Opus 5.6 and Sonnet 5.6 are the default Claude models on Claude Code v2.1.354 or later. Run /octo:setup.",
+  "description": "v12.2.0 \u2014 Default to Claude Opus 5.6 and Sonnet 5.6 on supported Claude Code versions, except on Amazon Bedrock. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"

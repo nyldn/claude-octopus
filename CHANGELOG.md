@@ -6,14 +6,15 @@
 
 ### Changed
 
-- Claude Opus 5.6 and Sonnet 5.6 are the default Claude CLI models on Claude Code v2.1.354 or later.
+- Claude Opus 5.6 and Sonnet 5.6 are the default Claude CLI models when the Claude Code that runs the work is v2.1.354 or later.
   ([#1782](https://github.com/nyldn/claude-octopus/pull/1782))
+  - Older versions use the newest Opus and Sonnet they support. If `OCTOPUS_CLAUDE_BIN` names another executable, its version decides.
   - Prices match the 5.5 versions, and existing pins still win.
   - To stay on 5.5, set `OCTOPUS_OPUS_MODEL=claude-opus-5-5` and `OCTOPUS_CLAUDE_MODEL=claude-sonnet-5-5`.
   - Enterprise admins must enable both models first.
   - Opus 5.6 requires 30-day data retention unless your organization is eligible for zero data retention.
-  - Amazon Bedrock, and `claude` run through a version manager's shim or a relative path, stay on 5.5. So does the `anthropic-api` seat.
-  - Bedrock turned on only by a macOS or Windows device policy is not detected. Pin the 5.5 models there.
+  - Amazon Bedrock, and `claude` run through a version manager's shim or a relative path, never get the 5.6 defaults. The `anthropic-api` seat stays on Sonnet 5.5.
+  - Bedrock is not detected when only a wrapper script, shell alias or device policy turns it on. Pin the 5.5 models there.
   - Codex hosts do not detect the Claude Code version, so their Claude seats keep older defaults unless pinned.
 - Opus seats and the `claude: opus` cost tier use your saved Opus model.
   ([#1782](https://github.com/nyldn/claude-octopus/pull/1782))
@@ -21,8 +22,14 @@
   - A saved Opus model also stays in place when Fable escalation is on.
   - Setup used to save `claude-opus-5` for everyone, so that value is ignored. Pin it with `/octo:model-config claude.opus claude-opus-5`.
   - A saved `claude-sonnet-5` default still wins. Remove it to follow the new default.
-- When an allowlist blocks a model, its replacement is the first usable model that may be selected automatically. If there is none, dispatch stops with an error.
+  - New configs no longer save an Opus model. Before rolling back to 12.1.2, save one with `octo-model-config.sh set claude.opus <model>`, or that version uses Sonnet for the `claude: opus` tier.
+- Allowlists choose a safer replacement for a blocked model.
   ([#1782](https://github.com/nyldn/claude-octopus/pull/1782))
+  - A Claude seat first tries the 5.5 model of the same family, then any seat tries a model with matching capabilities, then the first listed model that may be selected automatically.
+  - If there is none, dispatch stops with an error. An exact `provider:model` seat is never replaced.
+  - The `claude-sdk` retry after a Fable refusal now needs its fallback model, `claude-opus-5` by default, in `OCTOPUS_CLAUDE_SDK_ALLOWED_MODELS` if you set that list. Add it, or point `OCTOPUS_FABLE5_FALLBACK_MODEL` at a listed model.
+- `OCTOPUS_TANGLE_RUN_ID` can no longer end in `-wave-<number>`, and feature-task runs refuse an ID that already has results. Leave it unset or use a new ID.
+  ([#1781](https://github.com/nyldn/claude-octopus/pull/1781))
 
 ### Fixed
 
@@ -30,8 +37,9 @@
   ([#1782](https://github.com/nyldn/claude-octopus/pull/1782))
 - Changing the Claude CLI version no longer leaves a session on its cached model.
   ([#1782](https://github.com/nyldn/claude-octopus/pull/1782))
-- Council prices long Codex requests at the long-input rate.
+- Council prices long Codex requests at the long-input rate when the Codex session file confirms their sizes.
   ([#1780](https://github.com/nyldn/claude-octopus/pull/1780))
+  - Otherwise, a total above the long-input limit is priced at the base rate as a minimum and marked incomplete. This includes seats that ran more than one turn.
 - Embrace no longer stops when Develop runs only reasoning tasks.
   ([#1781](https://github.com/nyldn/claude-octopus/pull/1781))
 

@@ -10,7 +10,7 @@ This page archives the detailed release highlights moved out of the top of `READ
 
 | Version | Highlights |
 |---------|------------|
-| **v12.2.0** | Claude Opus 5.6 and Sonnet 5.6 are the default Claude CLI models on Claude Code v2.1.354 or later (Bedrock and version-manager shims stay on 5.5; pin 5.5 with `OCTOPUS_OPUS_MODEL` and `OCTOPUS_CLAUDE_MODEL`), Opus seats use your saved Opus model, and Council prices long Codex requests correctly. |
+| **v12.2.0** | Claude Opus 5.6 and Sonnet 5.6 are the default Claude CLI models when the Claude Code that runs the work is v2.1.354 or later (Bedrock and version-manager shims never get them; pin 5.5 with `OCTOPUS_OPUS_MODEL` and `OCTOPUS_CLAUDE_MODEL`), Opus seats use your saved Opus model, and Council prices long Codex requests at the long-input rate when the Codex session confirms their sizes. |
 | **v12.1.2** | Claude Opus 5.6 and Sonnet 5.6 are available in the model picker, saved GPT-5.3-Codex-Spark settings run GPT-5.6 Luna if your Codex allowlist permits it (replace Spark yourself in explicit pins), and Windows process handling, Discover, Parallel and task resume are more reliable. |
 | **v12.1.1** | Context Detection honors the runtime work mode, research quote and number checks ignore stale snapshots, and Parallel stops when it cannot prepare dependency instructions. |
 | **v12.1.0** | Loop self-regulation, workflow cost projections, standardized research reports, review divide/chain modes, flexible `/octo:refine` budgets, cloud setup, and plugin extension points. |
