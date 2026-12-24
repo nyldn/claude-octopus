@@ -282,13 +282,17 @@ for kind in (
     "valid", "missing", "directory", "symlink", "invalid-utf8", "fifo",
     "missing-frontmatter", "wrong-branch", "same-branch-replacement", "same-branch-edit",
 ):
-    design.write_text(valid, encoding="utf-8")
+    if kind == "invalid-utf8":
+        # Keep the selected file's identity so only decoding can reject it.
+        design.write_bytes(valid.encode("utf-8") + b"\xff\n")
+    else:
+        design.write_text(valid, encoding="utf-8")
     swap = {
         "valid": ":",
         "missing": 'rm -- "$1"',
         "directory": 'rm -- "$1" && mkdir -- "$1"',
         "symlink": 'rm -- "$1" && ln -s unrelated.md "$1"',
-        "invalid-utf8": r"""printf '\377\n' > "$1" """,
+        "invalid-utf8": ":",
         "fifo": 'rm -- "$1" && mkfifo "$1"',
         "missing-frontmatter": """printf 'unrelated context\\n' > "$1" """,
         "wrong-branch": """printf '%s\\n' '---' 'branch: feature-auth' '---' 'unrelated context' > "$1" """,
@@ -314,6 +318,8 @@ mv -- "$1.new" "$1" """,
             elif process.returncode != 1 or output or "Cannot read saved design" not in diagnostics:
                 failures.append(f"Unexpected discovery result for {kind}: {process.returncode}, "
                                 f"{output!r}, {diagnostics!r}")
+            elif kind == "invalid-utf8" and "utf-8" not in diagnostics:
+                failures.append(f"Invalid UTF-8 was rejected for the wrong reason: {diagnostics!r}")
     if design.is_dir():
         design.rmdir()
     else:
