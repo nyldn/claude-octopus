@@ -110,15 +110,63 @@ def publish_staged_wbs(wbs_path, staged, original):
             print(f'WARNING: could not close the WBS publication lock: {exc}', file=sys.stderr)
 
 
+def copy_darwin_acl(native, source, destination):
+    native.acl_get_fd.argtypes = [ctypes.c_int]
+    native.acl_get_fd.restype = ctypes.c_void_p
+    native.acl_init.argtypes = [ctypes.c_int]
+    native.acl_init.restype = ctypes.c_void_p
+    native.acl_set_fd.argtypes = [ctypes.c_int, ctypes.c_void_p]
+    native.acl_set_fd.restype = ctypes.c_int
+    native.acl_free.argtypes = [ctypes.c_void_p]
+    native.acl_to_text.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ssize_t)]
+    native.acl_to_text.restype = ctypes.c_void_p
+
+    def read_acl(fd):
+        ctypes.set_errno(0)
+        acl = native.acl_get_fd(fd)
+        if not acl and ctypes.get_errno() == errno.ENOENT:
+            acl = native.acl_init(0)
+        if not acl:
+            raise OSError(ctypes.get_errno(), 'could not read WBS ACL')
+        return acl
+
+    def acl_text(acl):
+        length = ctypes.c_ssize_t()
+        text = native.acl_to_text(acl, ctypes.byref(length))
+        if not text:
+            raise OSError(ctypes.get_errno(), 'could not inspect WBS ACL')
+        try:
+            return ctypes.string_at(text, length.value)
+        finally:
+            native.acl_free(text)
+
+    original_acl = read_acl(source)
+    try:
+        if native.acl_set_fd(destination, original_acl) != 0:
+            raise OSError(ctypes.get_errno(), 'could not set the staged WBS ACL')
+        copied_acl = read_acl(destination)
+        try:
+            if acl_text(copied_acl) != acl_text(original_acl):
+                raise OSError('the staged WBS ACL differs from the saved plan')
+        finally:
+            native.acl_free(copied_acl)
+    finally:
+        native.acl_free(original_acl)
+
+
 def preserve_metadata(wbs_path, staged, original):
     if sys.platform == 'darwin':
-        # Darwin stores ACLs independently of extended attributes.
-        copyfile = ctypes.CDLL(None, use_errno=True).copyfile
+        native = ctypes.CDLL(None, use_errno=True)
+        copyfile = native.copyfile
         copyfile.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_uint]
         copyfile_metadata = 7
-        if copyfile(os.fsencode(wbs_path), os.fsencode(staged), None, copyfile_metadata) != 0:
-            code = ctypes.get_errno()
-            raise OSError(code, os.strerror(code), wbs_path)
+        with open(wbs_path, 'rb', opener=open_regular_plan) as source, staged.open('rb') as destination:
+            if copyfile(os.fsencode(wbs_path), os.fsencode(staged), None, copyfile_metadata) != 0:
+                code = ctypes.get_errno()
+                raise OSError(code, os.strerror(code), wbs_path)
+            # copyfile can keep inherited staging entries. Replace the full
+            # ACL, including when the saved plan has no entries.
+            copy_darwin_acl(native, source.fileno(), destination.fileno())
     else:
         copied = staged.stat()
         if (copied.st_uid, copied.st_gid) != (original.st_uid, original.st_gid):

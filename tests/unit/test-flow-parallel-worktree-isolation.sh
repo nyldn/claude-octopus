@@ -370,6 +370,108 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(read_acl(), original_acl)
         self.assertEqual(self.plan.read_text(), 'updated plan')
 
+    @unittest.skipUnless(sys.platform == 'darwin', 'requires Darwin ACL inheritance')
+    def test_replacement_discards_inherited_staging_acl(self):
+        def read_acl(path):
+            listing = subprocess.check_output(['ls', '-lde', path], text=True)
+            return listing.splitlines()[1:]
+
+        for explicit_acl in (False, True):
+            with self.subTest(explicit_acl=explicit_acl):
+                parent = self.root / str(explicit_acl)
+                parent.mkdir()
+                plan = parent / 'wbs.json'
+                plan.write_text('original')
+                if explicit_acl:
+                    owner = pwd.getpwuid(os.getuid()).pw_name
+                    subprocess.run(['chmod', '+a', f'{owner} allow read', plan], check=True)
+                original_acl = read_acl(plan)
+                subprocess.run(
+                    ['chmod', '+a', 'everyone allow read,file_inherit,directory_inherit', parent],
+                    check=True,
+                )
+
+                def write(staged):
+                    staged.write_text('updated plan')
+                    self.assertTrue(any('inherited' in entry for entry in read_acl(staged)))
+
+                publish(plan, plan.stat(), write)
+                self.assertEqual(read_acl(plan), original_acl)
+                self.assertEqual(plan.read_text(), 'updated plan')
+
+    def test_darwin_copy_replaces_and_checks_staging_acl(self):
+        inherited = b'inherited staging entry'
+        for original_acl in (b'', b'original inherited entry'):
+            for can_set_acl in (False, True):
+                with self.subTest(original_acl=original_acl, can_set_acl=can_set_acl):
+                    plan = self.root / f'{bool(original_acl)}-{can_set_acl}.json'
+                    plan.write_text('original')
+                    plan.chmod(0o640)
+                    original = plan.stat()
+                    entries = {original.st_ino: original_acl}
+                    buffers = {}
+                    empty = b'empty ACL handle'
+
+                    def copyfile(source, destination, state, flags):
+                        # Model copyfile retaining inherited entries on the draft.
+                        self.assertEqual(flags, 7)
+                        shutil.copymode(source, destination)
+                        entries[Path(os.fsdecode(destination)).stat().st_ino] = inherited
+                        return 0
+
+                    def read_acl(fd):
+                        value = entries[os.fstat(fd).st_ino]
+                        if not value:
+                            ctypes.set_errno(errno.ENOENT)
+                            return None
+                        return value
+
+                    def empty_acl(count):
+                        return empty
+
+                    def set_acl(fd, acl):
+                        if can_set_acl:
+                            entries[os.fstat(fd).st_ino] = b'' if acl == empty else acl
+                        return 0
+
+                    def acl_to_text(acl, length):
+                        if acl == empty:
+                            acl = b''
+                        buffer = ctypes.create_string_buffer(acl)
+                        pointer = ctypes.addressof(buffer)
+                        buffers[pointer] = buffer
+                        length._obj.value = len(acl)
+                        return pointer
+
+                    def free_acl(acl):
+                        buffers.pop(acl, None)
+                        return 0
+
+                    library = SimpleNamespace(copyfile=copyfile, acl_get_fd=read_acl, acl_init=empty_acl,
+                                              acl_set_fd=set_acl, acl_to_text=acl_to_text, acl_free=free_acl)
+                    preserve_metadata = publish.__globals__['preserve_metadata']
+
+                    def emulate_darwin_metadata(*args):
+                        with patch.object(sys, 'platform', 'darwin'), patch.object(
+                            ctypes, 'CDLL', return_value=library,
+                        ):
+                            preserve_metadata(*args)
+
+                    def write(staged):
+                        staged.write_text('updated plan')
+
+                    with patch.dict(publish.__globals__, preserve_metadata=emulate_darwin_metadata):
+                        if can_set_acl:
+                            publish(plan, original, write)
+                            self.assertEqual(entries[plan.stat().st_ino], original_acl)
+                            self.assertEqual(plan.read_text(), 'updated plan')
+                        else:
+                            with self.assertRaisesRegex(OSError, 'ACL differs'):
+                                publish(plan, original, write)
+                            self.assertTrue(os.path.samestat(plan.stat(), original))
+                            self.assertEqual(plan.read_text(), 'original')
+                    self.assertFalse(buffers)
+
     def test_darwin_metadata_copy_observes_changed_plan_mode(self):
         self.plan.write_text('original')
         self.plan.chmod(0o640)
@@ -388,7 +490,8 @@ class PublicationTests(unittest.TestCase):
             with patch.object(sys, 'platform', 'darwin'), patch.object(ctypes, 'CDLL', return_value=library):
                 preserve_metadata(*args)
 
-        with patch.dict(publish.__globals__, preserve_metadata=emulate_darwin_metadata):
+        with patch.dict(publish.__globals__, preserve_metadata=emulate_darwin_metadata,
+                        copy_darwin_acl=lambda *args: None):
             with self.assertRaisesRegex(OSError, 'saved WBS changed during publication'):
                 publish(self.plan, original, lambda path: path.write_text('new plan'))
         self.assertEqual(self.plan.read_text(), 'original')
