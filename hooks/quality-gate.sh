@@ -176,12 +176,12 @@ if [[ -f "$VALIDATION_FILE" ]]; then
     # under `set -o pipefail` and trigger the silent-fail path (issue #313).
     STATUS=$(grep -E "^## (Quality Gate|Status):" "$VALIDATION_FILE" 2>/dev/null | head -1 || true)
 
-    if echo "$STATUS" | grep -qi "failed"; then
+    if grep -qi "failed" <<< "$STATUS"; then
         echo '{"decision": "block", "reason": "Quality gate validation failed. Review tangle output before proceeding."}'
         exit 0
     fi
 
-    if echo "$STATUS" | grep -qi "warning"; then
+    if grep -qi "warning" <<< "$STATUS"; then
         echo '{"decision": "block", "reason": "Quality gate has warnings. Review tangle output before proceeding."}'
         exit 0
     fi

@@ -1099,11 +1099,11 @@ test_ceremonies_env_var_default() {
     output=$(OCTOPUS_CEREMONIES="" "$PROJECT_ROOT/scripts/orchestrate.sh" -n tangle "test" 2>&1)
 
     # In dry-run, ceremony should show [DRY-RUN] message
-    if echo "$output" | grep -qi "design review ceremony\|DRY-RUN.*ceremony\|DRY-RUN.*tangle"; then
+    if grep -qi "design review ceremony\|DRY-RUN.*ceremony\|DRY-RUN.*tangle" <<< "$output"; then
         test_pass
     else
         # Also acceptable: dry-run just proceeds normally
-        if [[ $? -eq 0 ]] || echo "$output" | grep -qi "DRY-RUN"; then
+        if [[ $? -eq 0 ]] || grep -qi "DRY-RUN" <<< "$output"; then
             test_pass
         else
             test_fail "Expected ceremony or dry-run output: ${output:0:200}"

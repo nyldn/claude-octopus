@@ -250,7 +250,7 @@ canonical_provider() {
 
 provider_known() {
     local provider="$1"
-    echo "$KNOWN_PROVIDERS" | grep -qw "$provider"
+    grep -qw "$provider" <<< "$KNOWN_PROVIDERS"
 }
 
 unique_provider_list() {
@@ -728,7 +728,7 @@ cmd_set() {
     [[ -z "$provider" || -z "$model" ]] && { usage; exit 1; }
 
     # v8.49.0: Provider whitelist validation
-    if ! echo "$KNOWN_PROVIDERS" | grep -qw "$provider"; then
+    if ! grep -qw "$provider" <<< "$KNOWN_PROVIDERS"; then
         if [[ "$force" != "true" ]]; then
             log_error "Unknown provider '$provider'. Valid: $KNOWN_PROVIDERS"
             echo "  Use --force to set a custom provider (e.g., for local proxies)" >&2
@@ -784,7 +784,7 @@ cmd_route() {
     [[ -z "$phase" || -z "$target" ]] && { usage; exit 1; }
 
     # v8.49.0: Validate phase name
-    if ! echo "$KNOWN_PHASES" | grep -qw "$phase"; then
+    if ! grep -qw "$phase" <<< "$KNOWN_PHASES"; then
         log_error "Unknown phase '$phase'. Valid phases: $KNOWN_PHASES"
         exit 1
     fi
@@ -874,7 +874,7 @@ cmd_models() {
                 --reasoning) [[ "$reasoning" != "yes" ]] && continue ;;
                 --budget)    [[ "$tier" != "budget" ]] && continue ;;
                 --premium)   [[ "$tier" != "premium" ]] && continue ;;
-                *)           echo "$name" | grep -qi "$filter" || continue ;;
+                *)           grep -qi "$filter" <<< "$name" || continue ;;
             esac
         fi
 

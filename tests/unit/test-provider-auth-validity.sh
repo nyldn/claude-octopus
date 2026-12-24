@@ -410,13 +410,13 @@ group_credential_isolation() {
   build_provider_env codex
   printf "%s\n" "${PROVIDER_ENV_ARRAY[@]}"
 ' _ "$PLUGIN_DIR")
-    if echo "$codex_default_env" | grep -qx 'OPENAI_API_KEY=openai-test-key'; then
+    if grep -qx 'OPENAI_API_KEY=openai-test-key' <<< "$codex_default_env"; then
         test_pass
     else
         test_fail "Codex default env missing OPENAI_API_KEY"
     fi
 
-    if echo "$codex_default_env" | grep -q 'GEMINI_API_KEY'; then
+    if grep -q 'GEMINI_API_KEY' <<< "$codex_default_env"; then
         fail "Codex env leaks GEMINI_API_KEY"
     else
         pass "Codex env does NOT contain GEMINI_API_KEY"
@@ -448,22 +448,22 @@ EOF
     source "$PLUGIN_DIR/scripts/lib/provider-routing.sh"
     build_provider_env codex
     CODEX_RUNTIME_ENV=" ${PROVIDER_ENV_ARRAY[*]} "
-    if echo "$CODEX_RUNTIME_ENV" | grep -q " CODEX_HOME=$CODEX_RUNTIME_HOME "; then
+    if grep -q " CODEX_HOME=$CODEX_RUNTIME_HOME " <<< "$CODEX_RUNTIME_ENV"; then
         pass "Codex env preserves CODEX_HOME"
     else
         fail "Codex env missing CODEX_HOME"
     fi
-    if echo "$CODEX_RUNTIME_ENV" | grep -q " ROUTER_API_KEY=router-test-key "; then
+    if grep -q " ROUTER_API_KEY=router-test-key " <<< "$CODEX_RUNTIME_ENV"; then
         pass "Codex env includes config.toml env_key"
     else
         fail "Codex env missing config.toml env_key"
     fi
-    if echo "$CODEX_RUNTIME_ENV" | grep -q " OPENAI_API_KEY="; then
+    if grep -q " OPENAI_API_KEY=" <<< "$CODEX_RUNTIME_ENV"; then
         fail "Codex configured provider receives unused OPENAI_API_KEY"
     else
         pass "Codex configured provider omits unused OPENAI_API_KEY"
     fi
-    if echo "$CODEX_RUNTIME_ENV" | grep -q " GEMINI_API_KEY="; then
+    if grep -q " GEMINI_API_KEY=" <<< "$CODEX_RUNTIME_ENV"; then
         fail "Codex env leaks unrelated provider key"
     else
         pass "Codex env does NOT leak unrelated provider key"
@@ -616,14 +616,14 @@ EOF
     AGY_ENV=$(awk 'index($0, "agy*|antigravity)"){flag=1} flag{print; if (/^[[:space:]]*;;[[:space:]]*$/) exit}' "$PLUGIN_DIR/scripts/lib/provider-routing.sh")
     if [[ -z "$AGY_ENV" ]]; then
         fail "AGY env block not found"
-    elif echo "$AGY_ENV" | grep -q 'AGY_AUTH_TOKEN' &&
-        echo "$AGY_ENV" | grep -q 'ANTIGRAVITY_API_KEY'; then
+    elif grep -q 'AGY_AUTH_TOKEN' <<< "$AGY_ENV" &&
+        grep -q 'ANTIGRAVITY_API_KEY' <<< "$AGY_ENV"; then
         pass "AGY env includes Antigravity credentials"
     else
         fail "AGY env missing Antigravity credentials"
     fi
 
-    if echo "$AGY_ENV" | grep -q 'OPENAI_API_KEY'; then
+    if grep -q 'OPENAI_API_KEY' <<< "$AGY_ENV"; then
         fail "AGY env leaks OPENAI_API_KEY"
     else
         pass "AGY env does NOT contain OPENAI_API_KEY"
@@ -634,13 +634,13 @@ EOF
     # env -i cannot exec shell functions, so build_provider_env returns empty.
     PERP_CASE=$(grep -A10 '^[[:space:]]*perplexity\*)' "$PLUGIN_DIR/scripts/lib/provider-routing.sh" | head -11 || true)
     PERP_ENV=$(echo "$PERP_CASE" | grep 'env -i' | head -1 || true)
-    if echo "$PERP_CASE" | grep -q 'resolve_provider_env.*PERPLEXITY_API_KEY'; then
+    if grep -q 'resolve_provider_env.*PERPLEXITY_API_KEY' <<< "$PERP_CASE"; then
         pass "Perplexity resolves PERPLEXITY_API_KEY before dispatch"
     else
         fail "Perplexity missing PERPLEXITY_API_KEY resolve"
     fi
 
-    if echo "$PERP_CASE" | grep -q 'return 0'; then
+    if grep -q 'return 0' <<< "$PERP_CASE"; then
         pass "Perplexity correctly returns empty env prefix (shell function)"
     else
         fail "Perplexity should return 0 (no env -i for shell function provider)"
@@ -695,7 +695,7 @@ EOF
     build_provider_env agy
     printf "%s\n" "${PROVIDER_ENV_ARRAY[@]}"
   ' _ "$tmp_home" "$PLUGIN_DIR" 2>&1)
-    if echo "$agy_env_output" | grep -qE '^(AGY_AUTH_TOKEN|ANTIGRAVITY_API_KEY)='; then
+    if grep -qE '^(AGY_AUTH_TOKEN|ANTIGRAVITY_API_KEY)=' <<< "$agy_env_output"; then
         test_fail "AGY credentials present as empty-but-set: $agy_env_output"
     else
         test_pass
@@ -711,8 +711,8 @@ EOF
     build_provider_env agy
     printf "%s\n" "${PROVIDER_ENV_ARRAY[@]}"
   ' _ "$PLUGIN_DIR" 2>&1)
-    if echo "$agy_env_output" | grep -qx 'AGY_CONFIG=/tmp/agy-config' &&
-        echo "$agy_env_output" | grep -qx 'ANTIGRAVITY_API_KEY=agy-key'; then
+    if grep -qx 'AGY_CONFIG=/tmp/agy-config' <<< "$agy_env_output" &&
+        grep -qx 'ANTIGRAVITY_API_KEY=agy-key' <<< "$agy_env_output"; then
         test_pass
     else
         test_fail "AGY_CONFIG/ANTIGRAVITY_API_KEY not forwarded: $agy_env_output"
@@ -910,21 +910,21 @@ EOF
     suite "6. No Literal Quotes in build_provider_env() (Issue #117)"
 
     # 6.1 Codex env line must not contain escaped quotes around values
-    if echo "$codex_default_env" | grep -q '\\\"'; then
+    if grep -q '\\\"' <<< "$codex_default_env"; then
         fail "Codex env contains escaped quotes — causes literal quote chars after read -ra (Issue #117)"
     else
         pass "Codex env free of escaped quotes"
     fi
 
     # 6.2 AGY env line must not contain escaped quotes around values
-    if echo "$AGY_ENV" | grep -q '\\\"'; then
+    if grep -q '\\\"' <<< "$AGY_ENV"; then
         fail "AGY env contains escaped quotes — causes literal quote chars after read -ra (Issue #117)"
     else
         pass "AGY env free of escaped quotes"
     fi
 
     # 6.3 Perplexity env line must not contain escaped quotes around values
-    if echo "$PERP_ENV" | grep -q '\\\"'; then
+    if grep -q '\\\"' <<< "$PERP_ENV"; then
         fail "Perplexity env contains escaped quotes — causes literal quote chars after read -ra (Issue #117)"
     else
         pass "Perplexity env free of escaped quotes"

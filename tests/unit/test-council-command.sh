@@ -580,10 +580,10 @@ test_council_help_shows_simulation_research_and_corpus_flags() {
     local output
     output="$("$PROJECT_ROOT/scripts/orchestrate.sh" council --help 2>&1)"
 
-    if echo "$output" | grep -q -- "--simulate" &&
-       echo "$output" | grep -q -- "--single-model" &&
-       echo "$output" | grep -q -- "--research-first" &&
-       echo "$output" | grep -q -- "--corpus-mode"; then
+    if grep -q -- "--simulate" <<< "$output" &&
+       grep -q -- "--single-model" <<< "$output" &&
+       grep -q -- "--research-first" <<< "$output" &&
+       grep -q -- "--corpus-mode" <<< "$output"; then
         test_pass
     else
         test_fail "help output missing simulation/research/corpus flags"
@@ -1439,7 +1439,7 @@ test_council_context_file_inlined_into_prompt() {
     grep -q "const ariaLabel = props.label;" <<< "$prompt" && inlined=y
     grep -q "COUNCIL_CONTEXT_ARTIFACT" <<< "$prompt" && block=y
     grep -q "context artifacts" <<< "$prompt" && untrusted=y
-    printf '%s' "$prompt" | grep -q $'\a' || sanitized=y
+    grep -q $'\a' <<< "$prompt" || sanitized=y
 
     # Oversize artifact under a tiny cap must be truncated WITH an explicit notice.
     head -c 5000 /dev/zero | tr '\0' 'A' > "$d/big.txt"
