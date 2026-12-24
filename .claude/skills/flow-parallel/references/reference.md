@@ -57,6 +57,11 @@ a new lock inherits the directory group and grants it read and write access.
 Its ownership and permissions are set before it becomes visible. If an
 earlier lock lacks the required access, ask its owner to verify that it is a
 Parallel lock and correct its permissions while publishers are idle.
+The first save needs a filesystem that supports renaming a staged file into
+place only when the destination is absent. If that operation is unavailable,
+use a plan directory on a supported filesystem. A nonempty file at the lock
+path is reported as a conflict. Verify what owns the file before relocating
+it, with all publishers idle, or use a different plan path.
 
 A hard interruption can leave a private `.wbs.*` staging directory. Later
 runs use the saved plan and ignore staging directories.

@@ -70,6 +70,12 @@ def open_publication_lock(lock_path, staging_dir, original):
         except FileExistsError:
             # Another publisher installed its lock first. Use that inode.
             pass
+        except OSError as exc:
+            if exc.errno in (errno.EINVAL, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP):
+                raise OSError(
+                    exc.errno, 'filesystem does not support exclusive lock installation', lock_path,
+                ) from exc
+            raise
     finally:
         os.close(descriptor)
     return os.open(lock_path, flags)
@@ -83,7 +89,9 @@ def publish_staged_wbs(wbs_path, staged, original):
     try:
         opened = os.fstat(lock)
         if not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1 or opened.st_size != 0:
-            raise OSError('WBS publication lock must be an empty regular file with one link')
+            raise OSError(
+                errno.EINVAL, 'WBS publication lock must be an empty regular file with one link', lock_path,
+            )
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:

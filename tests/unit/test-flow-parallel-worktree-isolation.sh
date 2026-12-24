@@ -269,6 +269,7 @@ fi
 test_case "WBS publication serializes writers and publishes fresh plans with a single link"
 if python3 -I - "$PROJECT_ROOT/scripts/helpers/publish-parallel-wbs.py" "$TEST_TMP_DIR" <<'PY_WBS_PUBLICATION'
 from contextlib import redirect_stderr
+import errno
 import io
 import os
 from pathlib import Path
@@ -442,6 +443,21 @@ class PublicationTests(unittest.TestCase):
         self.assertTrue(os.path.samestat(installed, lock_path.stat()))
         self.assertEqual(self.plan.read_text(), 'first plan')
 
+    def test_unsupported_exclusive_rename_preserves_saved_plan(self):
+        self.plan.write_text('original plan')
+        lock_path = self.root / '.publish-wbs.json.lock'
+
+        def unsupported(*args):
+            raise OSError(errno.ENOTSUP, 'unsupported rename')
+
+        with patch.dict(publish.__globals__, run_path=lambda _: {'publish': unsupported}):
+            with self.assertRaisesRegex(OSError, 'filesystem does not support exclusive lock installation') as failure:
+                publish(self.plan, self.plan.stat(), lambda path: path.write_text('unused plan'))
+
+        self.assertEqual(failure.exception.filename, lock_path)
+        self.assertEqual(self.plan.read_text(), 'original plan')
+        self.assertFalse(lock_path.exists())
+
     def test_failed_elevated_save_prepares_lock_for_plan_owner(self):
         self.plan.write_text('original plan')
         original = self.plan.stat()
@@ -460,6 +476,20 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(chown.call_args.args[1:], (original.st_uid, -1))
         self.assertEqual(self.plan.read_text(), 'original plan')
         self.assertTrue(stat.S_IMODE(lock_path.stat().st_mode) & stat.S_IWUSR)
+
+    def test_interrupted_ownership_handoff_leaves_no_public_lock(self):
+        self.plan.write_text('original plan')
+        original = self.plan.stat()
+        lock_path = self.root / '.publish-wbs.json.lock'
+        with patch.object(os, 'geteuid', return_value=original.st_uid + 1), \
+             patch.object(os, 'fchown', side_effect=OSError('interrupted ownership handoff')):
+            with self.assertRaisesRegex(OSError, 'interrupted ownership handoff'):
+                publish(self.plan, original, lambda path: path.write_text('unused plan'))
+
+        self.assertFalse(lock_path.exists())
+        self.assertEqual(self.plan.read_text(), 'original plan')
+        publish(self.plan, original, lambda path: path.write_text('retried by the plan owner'))
+        self.assertEqual(self.plan.read_text(), 'retried by the plan owner')
 
     def test_close_failure_reports_committed_plan(self):
         close = os.close
