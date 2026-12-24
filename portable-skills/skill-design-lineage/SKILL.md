@@ -282,11 +282,8 @@ predecessor. That file could be the current revision.
 OCTO_ROOT="${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}"
 DESIGNS_DIR=$(bash "$OCTO_ROOT/scripts/helpers/design-storage-path.sh") || exit 1
 BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || BRANCH=no-branch
-
-BRANCH_SELECTION=$(python3 -I "$OCTO_ROOT/scripts/helpers/design-revisions.py" "$DESIGNS_DIR" \
-    --branch-designs="$BRANCH" --with-identity) || exit 1
-DESIGN_IDENTITY=${BRANCH_SELECTION%%$'\n'*}
-BRANCH_DESIGNS=${BRANCH_SELECTION#*$'\n'}
+BRANCH_DESIGNS=$(python3 -I "$OCTO_ROOT/scripts/helpers/design-revisions.py" "$DESIGNS_DIR" \
+    --branch-designs="$BRANCH") || exit 1
 SUPERSEDES=${BRANCH_DESIGNS%%$'\n'*}
 ```
 
@@ -312,13 +309,22 @@ python3 -I "$OCTO_ROOT/scripts/helpers/design-revisions.py" "${DESIGNS_DIR:?}" -
 ## Step 4: Cross-Session Discovery
 
 Downstream commands (deliver, review, develop) can auto-discover design context.
-Run the lookup block from Step 3 in the same shell before running this block.
-It provides up to three filenames for the current branch, starting with the
-selected chain head, and captures that head's file identity.
+Run this block to select and read the current revision. The lookup provides up
+to three filenames for the current branch and captures the selected revision's
+file identity before reading its context.
 
 ```bash
-if [[ -n "$BRANCH_DESIGNS" ]]; then
-  OCTO_ROOT="${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}"
+OCTO_ROOT="${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}"
+DESIGNS_DIR=$(bash "$OCTO_ROOT/scripts/helpers/design-storage-path.sh") || exit 1
+BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || BRANCH=no-branch
+
+BRANCH_SELECTION=$(python3 -I "$OCTO_ROOT/scripts/helpers/design-revisions.py" "$DESIGNS_DIR" \
+    --branch-designs="$BRANCH" --with-identity) || exit 1
+
+if [[ -n "$BRANCH_SELECTION" ]]; then
+  DESIGN_IDENTITY=${BRANCH_SELECTION%%$'\n'*}
+  BRANCH_DESIGNS=${BRANCH_SELECTION#*$'\n'}
+  SUPERSEDES=${BRANCH_DESIGNS%%$'\n'*}
   DESIGN_CONTEXT=$(python3 -I "$OCTO_ROOT/scripts/helpers/design-revisions.py" "${DESIGNS_DIR:?}" \
     --read-design="${SUPERSEDES:?}" --branch="${BRANCH:?}" --identity="${DESIGN_IDENTITY:?}") || exit 1
   echo "Design context found for branch ${BRANCH}:"

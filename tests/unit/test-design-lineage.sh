@@ -254,24 +254,60 @@ PY_DESIGN_SEARCH
     fi
 done
 
+test_case "Factory saves a linked revision with the legacy runtime lookup contract"
+if (
+    export HOME="$fixture/factory-legacy-runtime-home"
+    skill="$PROJECT_ROOT/adapters/factory/skills/skill-design-lineage/SKILL.md"
+    lookup=$(design_recipe "$skill" 3) || exit 1
+    save=$(design_recipe "$skill" 1) || exit 1
+    cd "$fixture/project" || exit 1
+    store=$(design_store "$PWD" "$HOME") || exit 1
+    mkdir -p "$store" || exit 1
+    cp "$designs_dir/$older" "$store/" || exit 1
+
+    # The v12.2.5 runtime accepts the branch lookup and history commands.
+    python3() {
+        local arg
+        for arg in "$@"; do
+            case "$arg" in
+                --with-identity|--identity=*|--read-design=*)
+                    printf 'Legacy runtime: unrecognized argument: %s\n' "$arg" >&2
+                    return 2
+                    ;;
+            esac
+        done
+        command python3 "$@"
+    }
+    export -f python3
+    output=$(bash -c "$lookup"$'\n'"$save") || exit 1
+    saved=$(sed -n 's/^Design saved to //p' <<< "$output")
+    [[ -f "$saved" && "$saved" != "$store/$older" ]] &&
+        grep -Fxq "supersedes: $older" "$saved"
+); then
+    test_pass
+else
+    test_fail "the Factory adapter must link and save using the legacy runtime interface"
+fi
+
 for tree in skills .claude/skills codex-skills portable-skills adapters/factory/skills; do
     test_case "$tree cross-session discovery rejects an unreadable selected design before reporting it"
     if (
         export HOME="$fixture/$tree-discovery-read-home"
         skill="$PROJECT_ROOT/$tree/skill-design-lineage/SKILL.md"
-        lookup=$(design_recipe "$skill" 3) || exit 1
         discovery=$(design_recipe "$skill" 4) || exit 1
         cd "$fixture/project" || exit 1
         store=$(design_store "$PWD" "$HOME") || exit 1
         mkdir -p "$store" || exit 1
-        python3 -I - "$lookup" "$discovery" "$store" <<'PY_DESIGN_DISCOVERY'
+        python3 -I - "$discovery" "$store" <<'PY_DESIGN_DISCOVERY'
 from pathlib import Path
 import os
 import signal
 import subprocess
 import sys
 
-lookup, discovery, store = sys.argv[1:]
+discovery, store = sys.argv[1:]
+lookup, boundary, read = discovery.partition('\nif [[ -n "$BRANCH_SELECTION" ]]; then\n')
+assert boundary, "Expected to find the read following revision selection"
 store = Path(store)
 design = store / "saved-feature-auth-design-20260101-000000.md"
 foreign = store / "unrelated.md"
@@ -280,7 +316,7 @@ valid = "---\nbranch: feature/auth\n---\nsaved context\n"
 failures = []
 for kind in (
     "valid", "missing", "directory", "symlink", "invalid-utf8", "fifo",
-    "missing-frontmatter", "wrong-branch", "same-branch-replacement", "same-branch-edit",
+    "same-branch-replacement", "same-branch-edit",
 ):
     if kind == "invalid-utf8":
         # Keep the selected file's identity so only decoding can reject it.
@@ -294,13 +330,11 @@ for kind in (
         "symlink": 'rm -- "$1" && ln -s unrelated.md "$1"',
         "invalid-utf8": ":",
         "fifo": 'rm -- "$1" && mkfifo "$1"',
-        "missing-frontmatter": """printf 'unrelated context\\n' > "$1" """,
-        "wrong-branch": """printf '%s\\n' '---' 'branch: feature-auth' '---' 'unrelated context' > "$1" """,
         "same-branch-replacement": """printf '%s\\n' '---' 'branch: feature/auth' '---' 'another design' > "$1.new"
 mv -- "$1.new" "$1" """,
         "same-branch-edit": """printf '%s\\n' '---' 'branch: feature/auth' '---' 'edited design context' > "$1" """,
     }[kind]
-    recipe = lookup + '\n' + swap + '\n' + discovery + '\nprintf "%s\\n" "$DESIGN_CONTEXT"\n'
+    recipe = lookup + '\n' + swap + boundary + read + '\nprintf "%s\\n" "$DESIGN_CONTEXT"\n'
     with subprocess.Popen(
         ["bash", "-c", recipe, "design-discovery", str(design)],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="replace",
@@ -333,6 +367,35 @@ PY_DESIGN_DISCOVERY
         test_fail "expected an unreadable design to stop cross-session discovery"
     fi
 done
+
+test_case "The design reader checks frontmatter and branch even when the file identity matches"
+if python3 -I - "$PROJECT_ROOT/scripts/helpers/design-revisions.py" "$fixture" <<'PY_DESIGN_METADATA'
+from pathlib import Path
+import subprocess
+import sys
+
+helper, fixture = sys.argv[1:]
+design = Path(fixture, "saved-feature-auth-design-20260101-000000.md")
+for content, expected in (
+    ("Unrelated context\n", "missing frontmatter"),
+    ("---\nbranch: feature-auth\n---\nUnrelated context\n", "does not match"),
+):
+    design.write_text(content, encoding="utf-8")
+    info = design.stat()
+    identity = f"{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}"
+    result = subprocess.run(
+        [sys.executable, "-I", helper, fixture, f"--read-design={design.name}",
+         "--branch=feature/auth", f"--identity={identity}"],
+        capture_output=True, text=True, timeout=3,
+    )
+    assert result.returncode == 1 and not result.stdout, result
+    assert "Cannot read saved design" in result.stderr and expected in result.stderr, result
+PY_DESIGN_METADATA
+then
+    test_pass
+else
+    test_fail "expected the reader to reject bad metadata with the file's current identity"
+fi
 
 for tree in skills .claude/skills codex-skills; do
     skill="$PROJECT_ROOT/$tree/skill-design-lineage/SKILL.md"
@@ -674,7 +737,7 @@ for tree in skills .claude/skills codex-skills; do
         cp -p "$designs_dir/$older" "$designs_dir/$current" "$designs_dir/$other" "$scoped_dir/" || exit 1
         touch -t 202605020101 "$scoped_dir/$older" || exit 1
         cd "$fixture/project" || exit 1
-        discovered=$(bash -c "$lookup"$'\n'"$discovery"$'\nprintf "Chosen: %s\\n%s" "$SUPERSEDES" "$DESIGN_CONTEXT"') || exit 1
+        discovered=$(bash -c "$discovery"$'\nprintf "Chosen: %s\\n%s" "$SUPERSEDES" "$DESIGN_CONTEXT"') || exit 1
         [[ "$discovered" == *"$current"*"$older"*"Chosen: $current"*'Latest matching design'* &&
            "$discovered" != *"$other"* ]]
     ); then
