@@ -254,6 +254,72 @@ PY_DESIGN_SEARCH
     fi
 done
 
+for tree in skills .claude/skills codex-skills portable-skills adapters/factory/skills; do
+    test_case "$tree cross-session discovery rejects an unreadable selected design before reporting it"
+    if (
+        export HOME="$fixture/$tree-discovery-read-home"
+        skill="$PROJECT_ROOT/$tree/skill-design-lineage/SKILL.md"
+        lookup=$(design_recipe "$skill" 3) || exit 1
+        discovery=$(design_recipe "$skill" 4) || exit 1
+        cd "$fixture/project" || exit 1
+        store=$(design_store "$PWD" "$HOME") || exit 1
+        mkdir -p "$store" || exit 1
+        python3 -I - "$lookup" "$discovery" "$store" <<'PY_DESIGN_DISCOVERY'
+from pathlib import Path
+import os
+import signal
+import subprocess
+import sys
+
+lookup, discovery, store = sys.argv[1:]
+store = Path(store)
+design = store / "saved-feature-auth-design-20260101-000000.md"
+foreign = store / "unrelated.md"
+foreign.write_text("unrelated context\n", encoding="utf-8")
+valid = "---\nbranch: feature/auth\n---\nsaved context\n"
+failures = []
+for kind in ("valid", "missing", "directory", "symlink", "invalid-utf8", "fifo"):
+    design.write_text(valid, encoding="utf-8")
+    swap = {
+        "valid": ":",
+        "missing": 'rm -- "$1"',
+        "directory": 'rm -- "$1" && mkdir -- "$1"',
+        "symlink": 'rm -- "$1" && ln -s unrelated.md "$1"',
+        "invalid-utf8": r"""printf '\377\n' > "$1" """,
+        "fifo": 'rm -- "$1" && mkfifo "$1"',
+    }[kind]
+    recipe = lookup + '\n' + swap + '\n' + discovery + '\nprintf "%s\\n" "$DESIGN_CONTEXT"\n'
+    with subprocess.Popen(
+        ["bash", "-c", recipe, "design-discovery", str(design)],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="replace",
+        start_new_session=True,
+    ) as process:
+        try:
+            output, diagnostics = process.communicate(timeout=3)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.communicate()
+            failures.append(f"Design discovery blocked on {kind}")
+        else:
+            if kind == "valid":
+                assert process.returncode == 0 and valid in output, (output, diagnostics)
+            elif process.returncode != 1 or output or "Cannot read saved design" not in diagnostics:
+                failures.append(f"Unexpected discovery result for {kind}: {process.returncode}, "
+                                f"{output!r}, {diagnostics!r}")
+    if design.is_dir():
+        design.rmdir()
+    else:
+        design.unlink(missing_ok=True)
+if failures:
+    sys.exit("\n".join(failures))
+PY_DESIGN_DISCOVERY
+    ); then
+        test_pass
+    else
+        test_fail "expected an unreadable design to stop cross-session discovery"
+    fi
+done
+
 for tree in skills .claude/skills codex-skills; do
     skill="$PROJECT_ROOT/$tree/skill-design-lineage/SKILL.md"
     save=$(design_recipe "$skill" 1)

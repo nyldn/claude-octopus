@@ -1,19 +1,30 @@
 #!/usr/bin/env python3
 """Read design revision heads or validate and publish a staged legacy store."""
 import argparse
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import stat
 import sys
 
 
-def read_metadata(design):
+@contextmanager
+def open_design(design):
     info = design.lstat()
     if not stat.S_ISREG(info.st_mode) or "\n" in design.name:
         raise ValueError("invalid design file")
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    with os.fdopen(os.open(design, flags), "rb") as document:
+        opened = os.fstat(document.fileno())
+        if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(info, opened):
+            raise ValueError("design file changed before it could be read")
+        yield document, opened
+
+
+def read_metadata(design):
     fields = {}
     # Read only frontmatter so an unreadable body cannot hide revision links.
-    with design.open("rb") as document:
+    with open_design(design) as (document, info):
         if document.readline().rstrip(b"\r\n") != b"---":
             raise ValueError("missing frontmatter")
         for raw_line in document:
@@ -135,6 +146,19 @@ def print_history(root, current, branch=None):
     print("\n".join(history))
 
 
+def print_design(root, current):
+    name = Path(current)
+    try:
+        if name.name != current or not name.match("*-design-*.md"):
+            raise ValueError("invalid design filename")
+        with open_design(root / name) as (document, _):
+            content = document.read()
+        content.decode("utf-8")
+    except (OSError, ValueError) as error:
+        sys.exit(f"Cannot read saved design {current!r}: {error}")
+    sys.stdout.buffer.write(content)
+
+
 def publish(staged, store):
     if staged == store or staged.parent != store.parent:
         sys.exit("Design migration requires a separate staging directory next to the store.")
@@ -155,6 +179,7 @@ def main():
     operation.add_argument("--publish-to", type=Path)
     operation.add_argument("--history-from")
     operation.add_argument("--branch-designs")
+    operation.add_argument("--read-design")
     parser.add_argument("--branch")
     options = parser.parse_args()
     if options.publish_to is not None:
@@ -163,6 +188,8 @@ def main():
         print_history(options.directory, options.history_from, options.branch)
     elif options.branch_designs is not None:
         print_branch_designs(options.directory, options.branch_designs)
+    elif options.read_design is not None:
+        print_design(options.directory, options.read_design)
     else:
         print_heads(options.directory)
 
