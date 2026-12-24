@@ -254,7 +254,7 @@ PY_DESIGN_SEARCH
     fi
 done
 
-test_case "Factory saves with a legacy runtime and asks for an upgrade before discovery"
+test_case "Factory saves with a legacy runtime and asks for an upgrade only when a design is found"
 if (
     export HOME="$fixture/factory-legacy-runtime-home"
     export OCTO_ROOT="$PROJECT_ROOT"
@@ -265,7 +265,6 @@ if (
     cd "$fixture/project" || exit 1
     store=$(design_store "$PWD" "$HOME") || exit 1
     mkdir -p "$store" || exit 1
-    cp "$designs_dir/$older" "$store/" || exit 1
 
     # The v12.2.5 runtime accepts the branch lookup and history commands.
     python3() {
@@ -285,6 +284,9 @@ if (
         command python3 "$@"
     }
     export -f python3
+    bash -c "$discovery" > "$HOME/discovery.out" 2> "$HOME/discovery.err" || exit 1
+    [[ ! -s "$HOME/discovery.out" && ! -s "$HOME/discovery.err" ]] || exit 1
+    cp "$designs_dir/$older" "$store/" || exit 1
     output=$(bash -c "$lookup"$'\n'"$save") || exit 1
     saved=$(sed -n 's/^Design saved to //p' <<< "$output")
     [[ -f "$saved" && "$saved" != "$store/$older" ]] || exit 1

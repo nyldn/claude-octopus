@@ -331,11 +331,17 @@ DESIGN_REVISIONS_HELP=$(python3 -I "$DESIGN_REVISIONS" --help) || exit 1
 if [[ "$DESIGN_REVISIONS_HELP" != *--with-identity* ||
       "$DESIGN_REVISIONS_HELP" != *--read-design* ||
       "$DESIGN_REVISIONS_HELP" != *--identity* ]]; then
-  printf 'Design discovery needs a newer Octopus runtime at %s. Update it and retry.\n' "$OCTO_ROOT" >&2
-  exit 1
-fi
-BRANCH_SELECTION=$(python3 -I "$DESIGN_REVISIONS" "$DESIGNS_DIR" \
+  # The legacy lookup can tell us whether there is any context to load.
+  BRANCH_SELECTION=$(python3 -I "$DESIGN_REVISIONS" "$DESIGNS_DIR" \
+    --branch-designs="$BRANCH") || exit 1
+  if [[ -n "$BRANCH_SELECTION" ]]; then
+    printf 'Design discovery needs a newer Octopus runtime at %s. Update it and retry.\n' "$OCTO_ROOT" >&2
+    exit 1
+  fi
+else
+  BRANCH_SELECTION=$(python3 -I "$DESIGN_REVISIONS" "$DESIGNS_DIR" \
     --branch-designs="$BRANCH" --with-identity) || exit 1
+fi
 
 if [[ -n "$BRANCH_SELECTION" ]]; then
   DESIGN_IDENTITY=${BRANCH_SELECTION%%$'\n'*}
