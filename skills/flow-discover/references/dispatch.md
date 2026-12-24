@@ -124,12 +124,16 @@ if [[ "$DISCOVER_REQUIRE_ALL" == true ]]; then
       fi
       seen_tasks+="$task_id "
       status_file="$DISCOVER_STATUS_DIR/${task_id}.status"
-      if [[ ! -f "$status_file" ]] || ! IFS= read -r probe_rc < "$status_file" || [[ "$probe_rc" != 0 ]]; then
+      if [[ ! -f "$status_file" ]] || ! cmp -s -- "$status_file" <(printf '0\n'); then
         printf 'Strict Discover policy could not verify a successful exit for %s.\n' "$task_id" >&2
         exit 78
       fi
       checked_seats=$((checked_seats + 1))
     done
+    if [[ -n "$task_id" ]]; then
+      printf '%s\n' 'The planned Discover seat roster contains an unterminated task ID.' >&2
+      exit 78
+    fi
     if [[ "$checked_seats" != "$planned_seats" ]]; then
       printf '%s\n' 'The planned Discover seat roster is incomplete.' >&2
       exit 78

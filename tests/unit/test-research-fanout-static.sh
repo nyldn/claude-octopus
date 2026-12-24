@@ -179,6 +179,19 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
     unrelated = subprocess.run(['bash', '-uc', recipe], env=dict(strict_env, RUN_ID='different-run'),
                                capture_output=True, text=True)
     assert unrelated.returncode == 78 and 'a different invocation' in unrelated.stderr, (tree, unrelated)
+    for roster, status, diagnostic in (
+        (b'fixture\n1\nfirst\nsecond', b'0\n', 'unterminated task ID'),
+        (b'fixture\n1\nfirst\n', b'0\n1\n', 'could not verify a successful exit'),
+        (b'fixture\n1\nfirst\n', b'0\n\n', 'could not verify a successful exit'),
+        (b'fixture\n1\nfirst\n', b'0\n\x00', 'could not verify a successful exit'),
+        (b'fixture\n1\nfirst\n', b'0', 'could not verify a successful exit'),
+    ):
+        roster_path.write_bytes(roster)
+        first.write_bytes(status)
+        malformed = subprocess.run(['bash', '-uc', recipe], env=strict_env,
+                                   capture_output=True, text=True)
+        assert (malformed.returncode, malformed.stdout) == (78, ''), (tree, roster, status, malformed)
+        assert diagnostic in malformed.stderr, (tree, roster, status, malformed)
 PY_FALLBACK
 then
     test_pass
