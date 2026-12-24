@@ -633,7 +633,10 @@ fi
 
 ### STEP 6: Launch & Monitor — Wave-Based Execution (MANDATORY)
 
-Launch work packages in dependency waves. Wave 1 runs first; Wave 2 starts only after Wave 1 completes (with outputs injected); and so on. Each worker launcher must exit successfully and leave successful completion evidence before the next wave starts.
+Launch work packages in dependency waves. A worker can start after its
+prerequisites have successful results in this run’s results directory. Use
+those same results when adding prerequisite output to its instructions. A
+selective retry can carry forward successful results from its original run.
 
 **If all WPs are in Wave 1** (no dependencies), this behaves identically to the original launch — backward compatible.
 
@@ -808,9 +811,8 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
   for WP_ID in "${WAVE_WPS[@]}"; do
     DEPS=$(awk -v id="$WP_ID" '$(2) == id { for (i = 3; i <= NF; i++) print $i }' <<< "$WAVE_PLAN") || exit 1
     for DEP in $DEPS; do
-      [[ ! -f "$PARALLEL_RESULTS_DIR/$DEP/.reused" ]] || continue
-      DEP_DIR=".octo/parallel/$DEP"
-      if [[ ! -f "$DEP_DIR/.done" || "$(cat "$DEP_DIR/exit-code" 2>/dev/null)" != 0 ]]; then
+      DEP_RESULT="$PARALLEL_RESULTS_DIR/$DEP/exit-code"
+      if ! IFS= read -r DEP_STATUS 2>/dev/null < "$DEP_RESULT" || [[ "$DEP_STATUS" != 0 ]]; then
         echo "Wave $WAVE blocked: dependency $DEP of $WP_ID has not completed successfully. Inspect its retained evidence before retrying." >&2
         exit 1
       fi

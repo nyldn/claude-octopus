@@ -942,7 +942,8 @@ bad_plans = ('missing WBS', 'malformed WBS', 'empty WBS', 'invalid wave',
              'unknown dependency', *conflicting_outputs, *file_directory_conflicts)
 successful_plans = ('success', 'late success', 'legacy wave default', 'plan replaced after admission',
                     'ordered shared output', 'transitively ordered shared output',
-                    'ordered file replacement', 'similar output names')
+                    'ordered file replacement', 'similar output names',
+                    'missing live dependency marker', 'changed live dependency status')
 worker_exit_cases = ('worker exits without marker', 'worker fails after marker')
 sibling_cases = ('launcher failure cancels sibling', 'reported failure cancels sibling')
 for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills'):
@@ -1162,7 +1163,8 @@ git commit -qm worker --allow-empty
                 failures.append(f'{tree}: monitor evidence write failure={write_fails}: '
                                 f'worktree={worktree.exists()}\n{result.stdout}{result.stderr}')
     for scenario in ('success', 'failed', 'missing status', 'invalid status',
-                     'timeout', 'missing dependency', 'failed dependency', 'instruction write failure',
+                     'timeout', 'missing invocation dependency status',
+                     'failed invocation dependency status', 'instruction write failure',
                      'unclearable stale evidence', 'partial result write', 'partial status read',
                      'final failed', 'final missing status', 'final invalid status',
                      *worker_exit_cases, *sibling_cases, *successful_plans[1:], *bad_plans):
@@ -1218,21 +1220,20 @@ exec /bin/sleep 0.01
             cat = binary / 'cat'
             cat.write_text('''#!/bin/bash
 if [[ "$1" == */.pending-WP-1/worker-exit-code && ! -e "$WAVE_CLOCK.prerequisite-changed" ]]; then
-  # Return the real terminal code to Wave 1, then change its retained evidence.
+  # Return the terminal code to Wave 1, then mutate the shared evidence.
   case "${WAVE_SCENARIO:-}" in
     "partial status read")
       /bin/cat "$@" || exit $?
       exit 74
       ;;
-    "missing dependency")
+    "missing live dependency marker"|"changed live dependency status")
       /bin/cat "$@" || exit $?
-      rm -f .octo/parallel/WP-1/.done || exit $?
-      : > "$WAVE_CLOCK.prerequisite-changed"
-      exit
-      ;;
-    "failed dependency")
-      /bin/cat "$@" || exit $?
-      printf '9\n' > .octo/parallel/WP-1/exit-code || exit $?
+      if [[ "$WAVE_SCENARIO" == "missing live dependency marker" ]]; then
+        rm -f .octo/parallel/WP-1/.done || exit $?
+      else
+        printf '9\n' > .octo/parallel/WP-1/exit-code || exit $?
+      fi
+      printf 'later attempt output\n' > .octo/parallel/WP-1/output.md || exit $?
       : > "$WAVE_CLOCK.prerequisite-changed"
       exit
       ;;
@@ -1377,6 +1378,20 @@ exit 70
                        CLAUDE_PLUGIN_ROOT=plugin_root, CODEX_PLUGIN_ROOT=plugin_root)
             try:
                 wave_recipe = recipe
+                if scenario in ('missing invocation dependency status', 'failed invocation dependency status'):
+                    wave_recipe = '''echo() {
+  if [[ "$1" == "Wave 1 complete:"* ]]; then
+    local status="$PARALLEL_RESULTS_DIR/WP-1/exit-code"
+    if [[ "$WAVE_SCENARIO" == "missing invocation dependency status" ]]; then
+      rm -- "$status" || exit 74
+    else
+      printf '9\\n' > "$status" || exit 74
+    fi
+    : > "$WAVE_CLOCK.invocation-prerequisite-changed"
+  fi
+  builtin echo "$@"
+}
+''' + recipe
                 if scenario == 'partial result write':
                     wave_recipe = '''printf() {
   if [[ "$#" == 2 && "$1" == '%s\\n' && "$2" == 0 ]]; then
@@ -1470,10 +1485,15 @@ exit 70
             if scenario in bad_plans:
                 valid = (valid and not (parallel / 'WP-1/launched').exists()
                          and not (parallel / 'WP-1/pid').exists())
-            if scenario in ('missing dependency', 'failed dependency'):
-                valid = (valid and (parallel / 'WP-1/launched').exists()
+            if scenario in ('missing invocation dependency status', 'failed invocation dependency status'):
+                valid = (valid and (project / 'clock.invocation-prerequisite-changed').exists()
                          and 'Wave 1 complete' in result.stdout
                          and 'Wave 2 blocked: dependency WP-1 of WP-2' in result.stderr)
+            if scenario in ('missing live dependency marker', 'changed live dependency status'):
+                dependent_instructions = (second / 'instructions.md').read_text()
+                valid = (valid and (project / 'clock.prerequisite-changed').exists()
+                         and 'retained worker evidence' in dependent_instructions
+                         and 'later attempt output' not in dependent_instructions)
             if scenario in conflicting_outputs:
                 valid = valid and 'src/shared.py' in result.stderr and 'WP-1' in result.stderr and 'WP-2' in result.stderr
             if scenario in file_directory_conflicts:
