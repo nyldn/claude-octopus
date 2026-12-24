@@ -48,7 +48,7 @@ _octo_get_model_catalog_raw() {
         gpt-5.4)                echo "1050|yes|yes|yes|codex|premium|active" ;;
         gpt-5.4-pro)            echo "1050|yes|yes|yes|codex|premium|active" ;;
         gpt-5.3-codex)          echo "400|yes|yes|no|codex|standard|active" ;;
-        gpt-5.3-codex-spark)    echo "128|yes|no|no|codex|standard|active" ;;
+        gpt-5.3-codex-spark)    echo "128|yes|no|no|codex|standard|legacy" ;; # Codex retired 2026-09-14
         gpt-5.2-codex)          echo "400|yes|yes|no|codex|standard|legacy" ;; # API shutdown 2026-07-23
         gpt-5.4-mini)           echo "400|yes|yes|yes|codex|budget|active" ;;
         gpt-5.1-codex-max)      echo "400|yes|yes|no|codex|standard|legacy" ;; # API shutdown 2026-07-23
@@ -151,6 +151,16 @@ octo_model_canonical_id() {
         fi
     fi
 
+    printf '%s\n' "$model"
+}
+
+# The catalog spells older Claude versions with a dot: claude-opus-4-8 is claude-opus-4.8.
+octo_claude_catalog_id() {
+    local model="${1:-}"
+    if [[ "$model" =~ ^(claude-[a-z]+-[0-9]+)-([0-9].*)$ ]] &&
+       is_known_model "${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"; then
+        model="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+    fi
     printf '%s\n' "$model"
 }
 
@@ -346,7 +356,6 @@ gpt-5.5-pro
 gpt-5.4
 gpt-5.4-pro
 gpt-5.3-codex
-gpt-5.3-codex-spark
 gpt-5.4-mini
 agy/default
 auto

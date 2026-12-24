@@ -29,8 +29,8 @@ def read_metadata(design):
     raise ValueError("unclosed frontmatter")
 
 
-def read_chains(root):
-    """Read and validate revision links before selecting or publishing designs."""
+def read_designs(root):
+    """Read the whole design store before selecting any revision."""
     designs, predecessors, branches = [], {}, {}
     try:
         candidates = sorted(path for path in root.iterdir() if path.match("*-design-*.md"))
@@ -51,15 +51,21 @@ def read_chains(root):
     if incomplete:
         sys.exit("Revision chain selection incomplete; no designs compared.")
 
-    validate_links(predecessors, branches)
+    return designs, predecessors, branches
+
+
+def read_chains(root):
+    """Read and validate revision links before selecting or publishing designs."""
+    designs, predecessors, branches = read_designs(root)
+    validate_links(predecessors, branches, predecessors)
     return designs, predecessors
 
 
-def validate_links(predecessors, branches):
+def validate_links(predecessors, branches, starting_revisions):
     # Cache the nearest named branch in each validated suffix. A revision
     # without branch metadata must not break the check across that suffix.
     nearest_named = {"": None}
-    for name in predecessors:
+    for name in starting_revisions:
         revision = name
         chain = []
         seen = set()
@@ -79,6 +85,7 @@ def validate_links(predecessors, branches):
                     sys.exit(f"Revision chain selection incomplete: {revision!r} and {named!r} name different branches.")
                 named = revision
             nearest_named[revision] = named
+    return nearest_named
 
 
 def print_heads(root):
@@ -89,6 +96,21 @@ def print_heads(root):
         print(name)
     if len(current) > 10:
         print(f"Drift check skipped {len(current) - 10} older designs", file=sys.stderr)
+
+
+def print_branch_designs(root, branch):
+    """Print the current branch revision first, followed by recent branch history."""
+    designs, predecessors, branches = read_designs(root)
+    matches = sorted(((mtime, name) for mtime, name in designs if branches[name] == branch),
+                     reverse=True)
+    if not matches:
+        return
+
+    nearest_named = validate_links(predecessors, branches, (name for _, name in matches))
+    superseded = {nearest_named[predecessors[name]] for _, name in matches}
+    current = next(name for _, name in matches if name not in superseded)
+    recent = [name for _, name in matches if name != current]
+    print("\n".join([current, *recent[:2]]))
 
 
 def print_history(root, current, branch=None):
@@ -132,12 +154,15 @@ def main():
     operation = parser.add_mutually_exclusive_group()
     operation.add_argument("--publish-to", type=Path)
     operation.add_argument("--history-from")
+    operation.add_argument("--branch-designs")
     parser.add_argument("--branch")
     options = parser.parse_args()
     if options.publish_to is not None:
         publish(options.directory, options.publish_to)
     elif options.history_from is not None:
         print_history(options.directory, options.history_from, options.branch)
+    elif options.branch_designs is not None:
+        print_branch_designs(options.directory, options.branch_designs)
     else:
         print_heads(options.directory)
 

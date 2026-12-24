@@ -43,10 +43,19 @@ operator configures an object tier.
 
 ## Decision
 
-Claude Octopus uses Opus 5.5 (Opus 5 on Claude Code before v2.1.280) as its
-premium lead model, GPT-6.2 Sol as the independent coding/review peer, and
-Sonnet 5.5 as the standard Claude seat on Claude Code v2.1.284 and newer.
-Older clients retain Sonnet 5 or Sonnet 4.6.
+Claude Octopus uses Opus 5.6 as its premium lead model, GPT-6.2 Sol as the
+independent coding/review peer, and Sonnet 5.6 as the standard Claude seat.
+Both Claude defaults need Claude Code v2.1.354 or newer in the CLI that runs the
+seat. On older clients, or when Octopus detects Amazon Bedrock, the defaults are
+the newest earlier Opus and Sonnet that the client supports. Octopus checks the CLI version,
+not whether the account can use a model. It sees Bedrock from the environment and
+Claude Code's settings files; if a wrapper script, a macOS or Windows device
+policy, or another source turns it on, Octopus can select 5.6. If Bedrock cannot
+use it, pin an Opus and Sonnet model that your Claude CLI and Bedrock both support.
+A `claude` that runs through a version manager's shim or a relative path can change
+version between folders, so it does not get the 5.6 defaults. Pin the 5.6 models or set
+`OCTOPUS_CLAUDE_BIN` to the full path of the binary to use 5.6.
+A Codex host does not check the Claude version and uses older defaults.
 Fable 5.1 and GPT-6 Astra are cataloged but remain explicit capability
 escalations. Neither is an automatic default, premium-tier target, or generic
 fallback.
@@ -128,6 +137,18 @@ Sources checked on 2026-11-10: [GPT-6.1 Terra](https://developers.openai.com/api
 [Fable migration constraints](https://platform.claude.com/docs/en/models/fable-5-2/migration-guide),
 and [Claude Code v2.1.321](https://github.com/anthropics/claude-code/releases/tag/v2.1.321).
 
+## Antigravity model discovery
+
+Set `OCTOPUS_AGY_MODEL` to an exact ID or label from `agy models`. For
+`OCTOPUS_AGY_FALLBACK_MODELS`, choose only Gemini entries from that list.
+Google lists Gemini Helium and Gemini Hydrogen in its
+[Antigravity plan documentation](https://antigravity.google/docs/plans/).
+Your plan and available capacity determine what the CLI can run. On the
+separate Gemini API, [Gemini Helium](https://aistudio.google.com/docs/models/gemini-helium)
+succeeds Hydrogen, and [Argon requests from existing projects](https://aistudio.google.com/docs/deprecations)
+route to Carbon at Carbon rates. Use Antigravity's own catalog for CLI pins and
+fallbacks.
+
 ## Catalog refresh, 2026-12-22
 
 | Model ID | API context limit | Standard USD per MTok, input/output |
@@ -135,19 +156,29 @@ and [Claude Code v2.1.321](https://github.com/anthropics/claude-code/releases/ta
 | `claude-opus-5-6` | 1,000,000 | $4 / $20 |
 | `claude-sonnet-5-6` | 1,000,000 | $2 / $10 |
 
-Both models are available as pins through the Claude CLI, `claude-sdk` and
+Both models are available through the Claude CLI, `claude-sdk` and
 `anthropic-api` seats. The CLI needs Claude Code v2.1.354 or newer. They always
 use adaptive thinking and reject `between_tools`.
 
-Built-in defaults stay on Opus 5.5 and Sonnet 5.5. Opus 5.6 requires 30-day data
-retention unless the organization is eligible for zero data retention, and both
-models are off on Enterprise plans until an administrator enables them. Set
-`OCTOPUS_OPUS_MODEL=claude-opus-5-6` to move the premium seat, or
-`OCTOPUS_CLAUDE_MODEL=claude-sonnet-5-6` to move the standard seat.
+They are the defaults for unpinned Claude CLI seats on supported clients. The
+`anthropic-api` seat stays on Sonnet 5.5 because `between_tools` needs it, and
+the `claude-sdk` default does not change. Opus 5.6 requires 30-day data
+retention unless the organization is approved to use Opus 5.6 with zero data
+retention; an existing agreement may not cover it. Both models are off on Enterprise plans until an administrator enables them. On
+Google Cloud, Microsoft Foundry, Amazon Bedrock or a gateway, access, quota,
+deployment names, data sharing, data region and fast-mode price can also differ; see
+the [Claude Code 2.1.354 notes](https://code.claude.com/docs/en/changelog#2-1-354) and,
+for Opus 5.6 on Google Cloud, the [data-sharing rules](https://platform.claude.com/docs/en/build-with-claude/claude-models-on-google-cloud/google-managed#data-sharing).
+Octopus does not check any of this, so confirm it first or pin models you already use.
+Both models have [wider safety screening](https://www.anthropic.com/claude-opus-5-6-and-sonnet-5-6#safeguards):
+depending on the platform, an earlier model answers a flagged request, or it is refused.
+Sonnet 5.6 returns an error if
+`CLAUDE_CODE_EXTRA_BODY` sets thinking to `disabled` or `between_tools`. The 12.2.0
+section of `CHANGELOG.md` lists the steps to stay on 5.5.
 
 This refresh also corrects OpenRouter's GLM-5 and Kimi K2.5 prices and adds the
-published cached-input rate for each current Claude and OpenAI model. Earlier
-estimates used one rate per provider and overstated cached-input cost.
+published cached-input rates for 22 Claude and OpenAI models. Earlier estimates
+used one rate per provider and overstated cached-input cost for some of them.
 
 Sources checked on 2026-12-22:
 [Claude models](https://platform.claude.com/docs/en/about-claude/models/overview),
@@ -240,13 +271,15 @@ and [Agent SDK thinking types](https://code.claude.com/docs/en/agent-sdk/python#
 
 | Model | Default job | Standard price per MTok (input/output) |
 |---|---|---:|
-| Claude Opus 5.5 | architecture, planning, security reasoning, final judgment | $4 / $20 |
+| Claude Opus 5.6 | architecture, planning, security reasoning, final judgment | $4 / $20 |
+| Claude Opus 5.5 | premium lead on Claude Code v2.1.280+ when Octopus does not select 5.6, or when pinned | $4 / $20 |
 | Claude Opus 5 | premium lead when Opus 5.5 is unavailable; Fable security and refusal fallback | $5 / $25 |
 | GPT-6.2 Sol | implementation, terminal work, independent code review (Codex CLI v0.171.0+) | $2 / $10 |
 | GPT-6.1 Terra | balanced Codex alternative | $1 / $5 |
 | GPT-5.6 Luna | budget Codex alternative | $0.20 / $1.20 |
-| Claude Sonnet 5.5 | standard Claude orchestration and synthesis on supported clients | $2 / $10 |
-| Claude Sonnet 5 | standard Claude fallback on older clients | $2 / $10 |
+| Claude Sonnet 5.6 | standard Claude orchestration and synthesis on supported clients | $2 / $10 |
+| Claude Sonnet 5.5 | standard Claude seat on Claude Code v2.1.284+ when Octopus does not select 5.6, or when pinned | $2 / $10 |
+| Claude Sonnet 5 | standard Claude seat on clients older than v2.1.284 | $2 / $10 |
 | Claude Haiku 4.5 | budget Claude work | $1 / $5 |
 | Claude Haiku 5.5 | opt-in budget pin for classification, extraction and short tool tasks | $0.10 / $0.50 through 100K input; $0.50 / $2.50 above 100K |
 | Claude Fable 5.1 | opt-in judgment-class escalation, at most one automatic escalation per run | $10 / $50 |
@@ -452,8 +485,8 @@ capability, cost-tier, and release defaults:
 |---|---|---|
 | Mechanical | GPT-5.6 Luna | Haiku 4.5 |
 | Balanced | GPT-6.1 Terra | current supported Sonnet |
-| Premium | GPT-6.2 Sol | Opus 5.5, with Opus 5 fallback |
-| Review or security | GPT-6.2 Sol | Opus 5.5, with Opus 5 fallback |
+| Premium | GPT-6.2 Sol | Opus 5.6, with Opus 5.5 and Opus 5 fallbacks |
+| Review or security | GPT-6.2 Sol | Opus 5.6, with Opus 5.5 and Opus 5 fallbacks |
 
 The policy and task class are part of the model-cache key. A mechanical result
 therefore cannot be reused for a later premium seat. Routing decisions report a
@@ -469,9 +502,10 @@ honored, but coverage is marked `degraded-same-family`.
 Role defaults:
 
 - `architect`, `strategist`, `security-reviewer`, `implementer-heavy`: current
-  Opus, preferring Opus 5.5 on Claude Code v2.1.280+ and Opus 5 on v2.1.219+.
+  Opus, preferring Opus 5.6 on Claude Code v2.1.354+, Opus 5.5 on v2.1.280+ and
+  Opus 5 on v2.1.219+.
 - `implementer`, `code-reviewer`: GPT-6.2 Sol.
-- `synthesizer`: current Sonnet, preferring Sonnet 5.5 on Claude Code v2.1.284+ and Sonnet 5 on v2.1.197+.
+- `synthesizer`: current Sonnet, preferring Sonnet 5.6 on Claude Code v2.1.354+, Sonnet 5.5 on v2.1.284+ and Sonnet 5 on v2.1.197+.
 - `researcher`: Antigravity, retaining an independent research role.
 
 ## Fallbacks
@@ -516,8 +550,8 @@ defaults.
 The existing model-version fallbacks below are separate: they resolve a model
 within a provider family rather than selecting a different dispatch candidate.
 
-- Opus: Opus 5.5 → Opus 5 → Opus 4.8 → Opus 4.7 → Opus 4.6.
-- Sonnet: Sonnet 5.5 → Sonnet 5 → Sonnet 4.6.
+- Opus: Opus 5.6 → Opus 5.5 → Opus 5 → Opus 4.8 → Opus 4.7 → Opus 4.6.
+- Sonnet: Sonnet 5.6 → Sonnet 5.5 → Sonnet 5 → Sonnet 4.6.
 - Fable 5/5.1 refusal and security fallback: Opus 5, overridable with
   `OCTOPUS_FABLE5_FALLBACK_MODEL`.
 - Fable input gate: 524,288 bytes by default, overridable with
@@ -604,7 +638,7 @@ Tariff sources checked on 2026-11-15:
 
 ## Prompt policy
 
-For Opus 5.5, Opus 5, and Sonnet 5, prompts should state the goal, relevant context,
+For current Opus and Sonnet models, prompts should state the goal, relevant context,
 boundaries, reasons for unusual constraints, and checkable acceptance criteria.
 Avoid duplicated reminders, all-caps emphasis without a real compliance need,
 token countdowns, and requests to reveal hidden reasoning. The runtime policy

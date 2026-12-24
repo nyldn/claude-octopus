@@ -693,7 +693,7 @@ council_persona_model() {
     case "$1" in
         strategy-analyst|exec-communicator) echo "anthropic/claude-sonnet-5" ;;
         research-synthesizer|business-analyst|finance-analyst|academic-writer|ux-researcher) echo "Gemini 3.1 Pro (High)" ;;
-        code-reviewer) echo "gpt-5.3-codex-spark" ;;
+        code-reviewer) echo "gpt-5.6-luna" ;;
         *) echo "gpt-5.3-codex" ;;
     esac
 }
@@ -6398,12 +6398,13 @@ council_create_run_dir() {
 # Totals of the seat usage ledger (usage.jsonl), or null when no seat reported.
 # Each line is one claude or codex dispatch; token fields are disjoint, so
 # input_tokens excludes cache reads and writes. cost_complete is false when a
-# dispatch reported tokens without a cost (or no tokens at all), and agy seats
+# dispatch reported tokens without a full cost (or no tokens at all), and agy seats
 # do not report usage, so a round total is a floor, not the whole bill.
 council_usage_summary_json() {
     local ledger="${COUNCIL_RUN_DIR:-}/usage.jsonl"
     [[ -n "${COUNCIL_RUN_DIR:-}" && -s "$ledger" ]] || { printf 'null\n'; return 0; }
-    jq -R 'fromjson? // empty' "$ledger" 2>/dev/null | jq -s -c '
+    { CODEX_HOME="${CODEX_HOME:-}" python3 -I "${_agent_sync_lib_dir:-${BASH_SOURCE[0]%/*}}/../helpers/seat-usage.py" settle "$ledger" 2>/dev/null || cat "$ledger"; } |
+        jq -R 'fromjson? // empty | if type == "object" then del(.session) else . end' 2>/dev/null | jq -s -c '
         def total: {
             dispatches: length,
             input_tokens: (map(.input_tokens // 0) | add // 0),
@@ -6412,7 +6413,7 @@ council_usage_summary_json() {
             output_tokens: (map(.output_tokens // 0) | add // 0),
             reasoning_tokens: (map(.reasoning_tokens // 0) | add // 0),
             cost_usd: ((map(.cost_usd // 0) | add // 0) * 1000000 | round / 1000000),
-            cost_complete: all(.[]; .cost_usd != null)
+            cost_complete: all(.[]; .cost_usd != null and .cost_source != "estimated-list-price-minimum")
         };
         if length == 0 then null else {
             total: total,

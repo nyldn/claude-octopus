@@ -1,12 +1,12 @@
 # Frontier Model Routing
 
 Apply this policy whenever a workflow chooses models or authors prompts for
-Opus 5.5, Opus 5, Fable 5.1, Sonnet 5, the GPT-5.6 Codex family, or GPT-6
+Opus 5.6, Opus 5.5, Fable 5.1, Sonnet 5.6, the GPT-5.6 Codex family, or GPT-6
 Astra.
 
 ## Default roster
 
-- **Opus 5.5 is the premium lead** (Opus 5 on Claude Code before v2.1.280).
+- **Opus 5.6 is the premium lead** (Opus 5.5 or 5 on Claude Code before v2.1.354).
   Use it for ambiguous architecture, planning,
   security reasoning, product tradeoffs, and final judgment. Run at `high`
   effort by default. Raise effort only for a bounded step whose difficulty
@@ -14,7 +14,7 @@ Astra.
 - **GPT-5.6 Sol is the independent coding peer.** Use it for implementation,
   terminal-heavy work, edge-case review, and a second opinion where vendor
   diversity matters. Terra and Luna are balanced and budget alternatives.
-- **Sonnet 5 is the standard Claude seat.** Use it for synthesis, routine
+- **Sonnet 5.6 is the standard Claude seat** (Sonnet 5.5 or 5 on older clients). Use it for synthesis, routine
   orchestration, and work that benefits from Claude behavior without premium
   Opus cost. Haiku 4.5 is the budget Claude seat.
 - **Fable 5.1 is an opt-in escalation, not a default.** Use it for judgment-class
@@ -42,7 +42,7 @@ independent cross-provider check.
 
 ## Prompt shape
 
-For Opus 5.5, Opus 5, and Sonnet 5, state the goal, important context, boundaries, and
+For current Opus and Sonnet models, state the goal, important context, boundaries, and
 checkable acceptance criteria. Explain the reason behind unusual constraints.
 Avoid duplicated reminders, performative all-caps emphasis, token countdowns,
 and instructions to reveal hidden reasoning. Ask for a concise rationale,
@@ -61,6 +61,6 @@ Existing configuration is authoritative:
 3. cost tier;
 4. current-model fallback.
 
-Fresh configurations use the version-gated Opus default, Sonnet 5, and GPT-5.6 defaults. Fable 5.1 and
+Fresh configurations use the version-gated Opus and Sonnet defaults and the current GPT defaults. Fable 5.1 and
 GPT-6 Astra remain outside every built-in default and fallback. Existing
 configurations are not silently rewritten to those models.

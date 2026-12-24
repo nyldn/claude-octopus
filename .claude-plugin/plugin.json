@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "12.1.1",
-  "description": "v12.1.1 \u2014 Honor runtime work mode, ignore stale research snapshots, and stop Parallel on instruction errors. Run /octo:setup.",
+  "version": "12.2.3",
+  "description": "v12.2.3 \u2014 Stop Discover when workflow state cannot initialize and fix Design Lineage searches. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"

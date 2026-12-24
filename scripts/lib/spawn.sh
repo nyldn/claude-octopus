@@ -111,7 +111,7 @@ octo_spawn_contract_authenticated() {
 
 octo_spawn_contract_running() {
     local seat_id="${1:-}" output_file="${2:-}" pid="${3:-}" model="${4:-}"
-    local effort="${5:-}" pgid=""
+    local effort="${5:-}" estimated_cost="${6:-}" pgid=""
     local -a transition_fields
     if [[ "$pid" =~ ^[0-9]+$ ]]; then
         pgid="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d '[:space:]' || true)"
@@ -119,6 +119,7 @@ octo_spawn_contract_running() {
     transition_fields=("output_file=$output_file" "pid=$pid" "pgid=$pgid")
     [[ -n "$model" ]] && transition_fields+=("resolved_model=$model")
     [[ -n "$effort" ]] && transition_fields+=("resolved_effort=$effort")
+    [[ -n "$estimated_cost" ]] && transition_fields+=("estimated_cost_usd=$estimated_cost")
     run_contract_transition "$seat_id" running "${transition_fields[@]}"
 }
 
@@ -1489,6 +1490,10 @@ ${_static_prefix}"
     cmd="$OCTO_RESOLVED_COMMAND"
     if declare -f octo_dispatch_command_model >/dev/null 2>&1; then
         model="$(octo_dispatch_command_model "$cmd" "$model")"
+        # Dispatch can switch to another model, which has its own price.
+        if type estimate_agent_call_cost >/dev/null 2>&1; then
+            _estimated_cost=$(estimate_agent_call_cost "$agent_type" "$model" "$enhanced_prompt" "${role:-none}")
+        fi
     fi
     if ! validate_agent_command "$cmd"; then
         log ERROR "Invalid agent command returned: $cmd"
@@ -1663,7 +1668,7 @@ ${_static_prefix}"
         fi
         echo "" >> "$result_file"
         if ! octo_spawn_contract_running "$_contract_seat_id" "$result_file" "" \
-            "$model" "${effort_level:-}"; then
+            "$model" "${effort_level:-}" "$_estimated_cost"; then
             log ERROR "Unable to persist running execution contract for Agent Teams task $task_id"
             [[ -n "$metrics_id" ]] && record_agent_failure "$metrics_id" 0 \
                 "Unable to persist running Agent Teams state" failed 2>/dev/null || true
@@ -1817,7 +1822,7 @@ ${_static_prefix}"
 
         if [[ "$boundary_refused" != "true" ]] && \
            ! octo_spawn_contract_running "$_contract_seat_id" "$result_file" \
-            "$OCTO_CAPTURED_SHELL_PID" "$model" "${effort_level:-}"; then
+            "$OCTO_CAPTURED_SHELL_PID" "$model" "${effort_level:-}" "$_estimated_cost"; then
             log ERROR "Unable to persist provider launch for background task $task_id"
             [[ -n "$metrics_id" ]] && record_agent_failure "$metrics_id" 0 \
                 "Unable to persist running background state" failed 2>/dev/null || true
