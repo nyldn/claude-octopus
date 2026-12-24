@@ -1102,6 +1102,40 @@ else
     test_fail "recovery accepted a different or missing publication"
 fi
 
+test_case "a named Discover resume returns the verified run-ID artifact without provider dispatch"
+if (
+    source "$PROJECT_ROOT/scripts/lib/workflows.sh"
+    log() { :; }
+    octopus_phase_banner() { :; }
+    preflight_check() { return 73; }
+    fixture="$tmp_root/named-discover-result"
+    WORKSPACE_DIR="$fixture/workspace"
+    RESULTS_DIR="$fixture/results with spaces"
+    mkdir -p "$RESULTS_DIR" || exit 1
+    OCTOPUS_RESEARCH_RUN_ID=named-discover
+    OCTOPUS_RESEARCH_RESUME=false
+    OCTOPUS_RESEARCH_EVIDENCE=true
+    DRY_RUN=false
+    MAGENTA=""
+    research_run_begin 1700000001 'Resume the saved Discover run' quick || exit 1
+    draft="$fixture/draft.md"
+    verified="$RESULTS_DIR/probe-synthesis-named-discover.md"
+    unrelated="$RESULTS_DIR/probe-synthesis-1700000001.md"
+    printf '%s\n' '# Verified synthesis' > "$draft" || exit 1
+    research_synthesis_publish "$draft" "$verified" || exit 1
+    printf '%s\n' '# Unrelated synthesis' > "$unrelated" || exit 1
+    touch -t 209912310000 "$unrelated" || exit 1
+    OCTOPUS_RESEARCH_RESUME=true
+    selected=""
+    probe_discover 'Resume Discover' selected || exit 1
+    [[ "$selected" == "$verified" ]] && cmp -s "$draft" "$selected"
+) > "$tmp_root/named-discover-result.log" 2>&1; then
+    test_pass
+else
+    cat "$tmp_root/named-discover-result.log"
+    test_fail "Discover failed to return its verified named result"
+fi
+
 test_case "source extraction drops JSON-escaped whitespace from URLs"
 WORKSPACE_DIR="$tmp_root/escaped-workspace"
 RESULTS_DIR="$tmp_root/escaped-results"

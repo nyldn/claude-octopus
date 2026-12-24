@@ -449,7 +449,7 @@ research_synthesis_prepare() {
 }
 
 research_synthesis_already_complete() {
-    local task_group="$1" keep_previous="${2:-false}"
+    local task_group="$1" keep_previous="${2:-false}" result_var="${3:-}"
     local manifest="$RESEARCH_RUN_DIR/manifest.json" status name expected_sha completed_file actual_sha
     status=$(research_manifest_value "$manifest" status) || return 1
     [[ "$status" == completed || "$keep_previous" == true ]] || return 1
@@ -466,16 +466,29 @@ research_synthesis_already_complete() {
             -s "$completed_file" && ! -L "$completed_file" &&
             -f "$RESEARCH_RUN_DIR/synthesis-draft.md" ]] || return 1
         cmp -s "$completed_file" "$RESEARCH_RUN_DIR/synthesis-draft.md" || return 1
-        log INFO "✓ Research run already complete: $completed_file"
-        return
+    else
+        [[ "$name" != */* && "$expected_sha" =~ ^[0-9a-f]{64}$ ]] || return 1
+        [[ "$name" == "probe-synthesis-$RESEARCH_RUN_ID.md" || "$name" == "probe-synthesis-$task_group.md" ]] || return 1
+        completed_file="$RESULTS_DIR/$name"
+        [[ -f "$completed_file" && -s "$completed_file" && ! -L "$completed_file" ]] || return 1
+        actual_sha=$(research_sha256 "$completed_file") || return 1
+        [[ "$actual_sha" == "$expected_sha" ]] || return 1
     fi
-    [[ "$name" != */* && "$expected_sha" =~ ^[0-9a-f]{64}$ ]] || return 1
-    [[ "$name" == "probe-synthesis-$RESEARCH_RUN_ID.md" || "$name" == "probe-synthesis-$task_group.md" ]] || return 1
-    completed_file="$RESULTS_DIR/$name"
-    [[ -f "$completed_file" && -s "$completed_file" && ! -L "$completed_file" ]] || return 1
-    actual_sha=$(research_sha256 "$completed_file") || return 1
-    [[ "$actual_sha" == "$expected_sha" ]] || return 1
+    if [[ -n "$result_var" ]]; then
+        printf -v "$result_var" '%s' "$completed_file" || return 1
+    fi
     log INFO "✓ Research run already complete: $completed_file"
+}
+
+# Return the recorded result for durable runs and the task-group path for
+# synthesis that ran with durable evidence disabled.
+research_synthesis_result() {
+    local group="$1" output_var="$2"
+    if [[ -n "${RESEARCH_RUN_DIR:-}" ]]; then
+        research_synthesis_already_complete "$group" false "$output_var"
+    else
+        printf -v "$output_var" '%s' "$RESULTS_DIR/probe-synthesis-$group.md"
+    fi
 }
 
 # The caller holds the run's publication lock across collection, drafting,

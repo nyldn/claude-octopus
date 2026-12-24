@@ -989,6 +989,7 @@ probe_web_research_seat_enabled() {
 probe_discover() {
     local _ts; _ts=$(date +%s)
     local prompt="$1"
+    local probe_output_var="${2:-}"
     local task_group="$_ts"
     local research_intensity="${OCTOPUS_RESEARCH_INTENSITY:-standard}"
     if [[ "${FORCE_TIER:-}" == "trivial" && "$research_intensity" == "standard" ]]; then
@@ -1031,7 +1032,7 @@ probe_discover() {
         task_group="$RESEARCH_TASK_GROUP"
         prompt="$RESEARCH_PROMPT"
         research_intensity="$RESEARCH_INTENSITY"
-        if research_synthesis_already_complete "$task_group"; then
+        if research_synthesis_already_complete "$task_group" false "$probe_output_var"; then
             return 0
         fi
     fi
@@ -1056,7 +1057,9 @@ probe_discover() {
             trap 'octopus_probe_handle_signal TERM' TERM
             synthesize_probe_results "$task_group" "$prompt" "0" resume || resume_status=$?
             _octopus_probe_restore_traps "$resume_int_trap" "$resume_term_trap"
-            return "$resume_status"
+            [[ "$resume_status" -eq 0 && -n "$probe_output_var" ]] || return "$resume_status"
+            research_synthesis_result "$task_group" "$probe_output_var"
+            return $?
         fi
     fi
 
@@ -1080,12 +1083,15 @@ probe_discover() {
         local synthesis_file="${RESULTS_DIR}/probe-synthesis-${task_group}.md"
 
         # Copy cached result to current synthesis file
-        cp "$cached_file" "$synthesis_file"
+        cp "$cached_file" "$synthesis_file" || return 1
 
         log "INFO" "Cache hit - skipping probe execution"
         echo -e "${GREEN}✓${NC} Synthesis retrieved from cache: $synthesis_file"
         echo ""
 
+        if [[ -n "$probe_output_var" ]]; then
+            printf -v "$probe_output_var" '%s' "$synthesis_file" || return 1
+        fi
         return 0
     fi
 
@@ -1405,7 +1411,8 @@ $web_search_context"
         "$synthesis_marker" "$synthesis_monitor_pid" \
         "$probe_previous_int_trap" "$probe_previous_term_trap" "$failure_count" \
         || finalize_status=$?
-    return "$finalize_status"
+    [[ "$finalize_status" -eq 0 && -n "$probe_output_var" ]] || return "$finalize_status"
+    research_synthesis_result "$task_group" "$probe_output_var"
 }
 
 # Phase 2: GRASP (Define) - Consensus building on approach
@@ -7484,7 +7491,7 @@ ${obs_ctx}"
     # ═══════════════════════════════════════════════════════════════════════════
     # HARDCODED PHASE LOGIC (fallback when YAML runtime not available)
     # ═══════════════════════════════════════════════════════════════════════════
-    local probe_synthesis grasp_consensus="" tangle_validation
+    local probe_synthesis="" grasp_consensus="" tangle_validation
     local grasp_results_root="$RESULTS_DIR"
     local define_gate_output="" develop_gate_output=""
 
@@ -7495,13 +7502,12 @@ ${obs_ctx}"
         echo ""
         echo -e "${CYAN}[1/4] Starting PROBE phase (Discover)...${NC}"
         echo ""
-        if ! probe_discover "$prompt"; then
+        if ! probe_discover "$prompt" probe_synthesis; then
             _abort_embrace_phase "probe" "probe_discover returned non-zero"
             return 1
         fi
-        probe_synthesis=$(_latest_embrace_output "$RESULTS_DIR"/probe-synthesis-*.md)
-        if [[ -z "$probe_synthesis" ]]; then
-            _abort_embrace_phase "probe" "missing probe synthesis artifact (expected probe-synthesis-*.md)"
+        if [[ -z "$probe_synthesis" || ! -f "$probe_synthesis" || ! -s "$probe_synthesis" ]]; then
+            _abort_embrace_phase "probe" "Discover did not return a usable synthesis artifact"
             return 1
         fi
 
@@ -7520,8 +7526,7 @@ ${obs_ctx}"
         sleep 1
     else
         probe_synthesis=$(get_phase_output "probe")
-        [[ -z "$probe_synthesis" ]] && probe_synthesis=$(_latest_embrace_output "$RESULTS_DIR"/probe-synthesis-*.md)
-        if [[ -z "$probe_synthesis" || ! -f "$probe_synthesis" ]]; then
+        if [[ -z "$probe_synthesis" || ! -f "$probe_synthesis" || ! -s "$probe_synthesis" ]]; then
             _abort_embrace_phase "probe" "resume requested but probe synthesis artifact is missing"
             return 1
         fi
