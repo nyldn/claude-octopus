@@ -336,7 +336,7 @@ selected chain head.
 if [[ -n "$BRANCH_DESIGNS" ]]; then
   OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
   DESIGN_CONTEXT=$(python3 -I "$OCTO_ROOT/scripts/helpers/design-revisions.py" "${DESIGNS_DIR:?}" \
-    --read-design="${SUPERSEDES:?}") || exit 1
+    --read-design="${SUPERSEDES:?}" --branch="${BRANCH:?}") || exit 1
   echo "Design context found for branch ${BRANCH}:"
   while IFS= read -r design; do
     printf '  - %s\n' "$design"

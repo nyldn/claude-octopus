@@ -278,7 +278,10 @@ foreign = store / "unrelated.md"
 foreign.write_text("unrelated context\n", encoding="utf-8")
 valid = "---\nbranch: feature/auth\n---\nsaved context\n"
 failures = []
-for kind in ("valid", "missing", "directory", "symlink", "invalid-utf8", "fifo"):
+for kind in (
+    "valid", "missing", "directory", "symlink", "invalid-utf8", "fifo",
+    "missing-frontmatter", "wrong-branch",
+):
     design.write_text(valid, encoding="utf-8")
     swap = {
         "valid": ":",
@@ -287,6 +290,8 @@ for kind in ("valid", "missing", "directory", "symlink", "invalid-utf8", "fifo")
         "symlink": 'rm -- "$1" && ln -s unrelated.md "$1"',
         "invalid-utf8": r"""printf '\377\n' > "$1" """,
         "fifo": 'rm -- "$1" && mkfifo "$1"',
+        "missing-frontmatter": """printf 'unrelated context\\n' > "$1" """,
+        "wrong-branch": """printf '%s\\n' '---' 'branch: feature-auth' '---' 'unrelated context' > "$1" """,
     }[kind]
     recipe = lookup + '\n' + swap + '\n' + discovery + '\nprintf "%s\\n" "$DESIGN_CONTEXT"\n'
     with subprocess.Popen(

@@ -2,6 +2,7 @@
 """Read design revision heads or validate and publish a staged legacy store."""
 import argparse
 from contextlib import contextmanager
+from io import BytesIO
 import os
 from pathlib import Path
 import stat
@@ -21,23 +22,28 @@ def open_design(design):
         yield document, opened
 
 
-def read_metadata(design):
+def read_frontmatter(document):
     fields = {}
+    if document.readline().rstrip(b"\r\n") != b"---":
+        raise ValueError("missing frontmatter")
+    for raw_line in document:
+        line = raw_line.decode("utf-8").rstrip("\r\n")
+        if line == "---":
+            return fields.get("supersedes", ""), fields.get("branch", "")
+        key, separator, value = line.partition(":")
+        if not separator or key not in ("supersedes", "branch"):
+            continue
+        if key in fields:
+            raise ValueError(f"multiple {key} fields")
+        fields[key] = value.strip()
+    raise ValueError("unclosed frontmatter")
+
+
+def read_metadata(design):
     # Read only frontmatter so an unreadable body cannot hide revision links.
     with open_design(design) as (document, info):
-        if document.readline().rstrip(b"\r\n") != b"---":
-            raise ValueError("missing frontmatter")
-        for raw_line in document:
-            line = raw_line.decode("utf-8").rstrip("\r\n")
-            if line == "---":
-                return fields.get("supersedes", ""), fields.get("branch", ""), info.st_mtime_ns
-            key, separator, value = line.partition(":")
-            if not separator or key not in ("supersedes", "branch"):
-                continue
-            if key in fields:
-                raise ValueError(f"multiple {key} fields")
-            fields[key] = value.strip()
-    raise ValueError("unclosed frontmatter")
+        predecessor, branch = read_frontmatter(document)
+    return predecessor, branch, info.st_mtime_ns
 
 
 def read_designs(root):
@@ -146,7 +152,7 @@ def print_history(root, current, branch=None):
     print("\n".join(history))
 
 
-def print_design(root, current):
+def print_design(root, current, branch):
     name = Path(current)
     try:
         if name.name != current or not name.match("*-design-*.md"):
@@ -154,6 +160,9 @@ def print_design(root, current):
         with open_design(root / name) as (document, _):
             content = document.read()
         content.decode("utf-8")
+        _, saved_branch = read_frontmatter(BytesIO(content))
+        if saved_branch != branch:
+            raise ValueError(f"design branch {saved_branch!r} does not match {branch!r}")
     except (OSError, ValueError) as error:
         sys.exit(f"Cannot read saved design {current!r}: {error}")
     sys.stdout.buffer.write(content)
@@ -189,7 +198,9 @@ def main():
     elif options.branch_designs is not None:
         print_branch_designs(options.directory, options.branch_designs)
     elif options.read_design is not None:
-        print_design(options.directory, options.read_design)
+        if options.branch is None:
+            parser.error("--read-design requires --branch")
+        print_design(options.directory, options.read_design, options.branch)
     else:
         print_heads(options.directory)
 
