@@ -199,7 +199,8 @@ env -u _OCTO_PID_LEDGER_PYTHON \
 spawn_cached_pid="$(awk '/^[0-9]+$/ { pid=$0 } END { print pid }' "$spawn_cached_output")"
 spawn_cached_finished=false
 if [[ "$spawn_cached_pid" =~ ^[1-9][0-9]*$ ]]; then
-    for _ in $(seq 1 100); do
+    # Up to 30 seconds: a loaded CI runner can need more than 5. The loop stops as soon as the worker ends.
+    for _ in $(seq 1 600); do
         if ! kill -0 "$spawn_cached_pid" 2>/dev/null; then
             spawn_cached_finished=true
             break

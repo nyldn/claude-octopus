@@ -122,6 +122,8 @@ Use Reads only as read-only context; return the reasoning result without editing
             "${OCTOPUS_FEATURE_REASONING_TIMEOUT:-120}" researcher tangle > "$output" || \
             [[ -z "$(tr -d '[:space:]' < "$output")" ]]; then
             rc=1
+        else
+            reasoning_outputs+=("$output")
         fi
     done < <(jq -c '.selected[]' "$wave_file")
     return "$rc"
@@ -176,12 +178,88 @@ _feature_tasks_parallel_wave() {
         "$before" "$wire" "$start_head" "$manifest" "$before_state" "$expected_ids"
 }
 
+# Reasoning and resumed tasks skip the coding validation that writes the run's
+# report. Embrace, Deliver and the workflow result check all need one.
+# Uses reasoning_outputs from _feature_tasks_execute: the results of this run.
+_feature_tasks_write_report() {
+    local task_group="$1" task="$2" report tmp bytes generated share output label
+    report="${RESULTS_DIR:-${HOME}/.claude-octopus/results}/tangle-validation-${task_group}.md"
+    [[ ${#task} -le 300 ]] || task="${task:0:300}..."
+    bytes=$(LC_ALL=C printf '%s' "$task" | wc -c | tr -d '[:space:]') || return 1
+    generated=$(date) && [[ -n "$generated" ]] || return 1
+    mkdir -p "${report%/*}" || return 1
+    # Name the file here: Bash 3.2 loses a name set in the subshell before its EXIT trap runs.
+    # The subshell keeps the caller's own traps.
+    # A long run ID leaves no room for a suffix on the report's own name.
+    tmp="${report%/*}/.tangle-$$-${RANDOM}"
+    if ! (
+        trap 'rm -f "$tmp"' EXIT
+        trap 'exit 1' HUP INT TERM
+        exec > "$tmp" || exit 1
+        printf '# TANGLE Phase Validation Report\n<!-- octopus-workflow-invocation: %s -->\n' "${OCTOPUS_WORKFLOW_INVOCATION_ID:-}" &&
+        printf '<!-- octopus-task-bytes: %s -->\n## Task: %s\n## Generated: %s\n\n' "$bytes" "$task" "$generated" &&
+        printf '### Quality Gate: WARNING\n- No new coding task ran, so this run validated no new code changes.\n' &&
+        printf '\n### Completed Tasks\nEvidence: %s\n' "$FEATURE_TASK_REPORT" &&
+        jq -r '[.completed[].id] | join(" ")' "$FEATURE_TASK_REPORT" || exit 1
+        [[ ${#reasoning_outputs[@]} -eq 0 ]] ||
+            printf '\n### Reasoning Results\nExcerpts, as far as they fit. Full text: %s/%s-<heading>.md\n' "$FEATURE_TASK_SCHEDULER_DIR" "$task_group" || exit 1
+        # Deliver reads only the first 12,000 bytes by default. Share what is left.
+        [[ ${#reasoning_outputs[@]} -eq 0 ]] ||
+            share=$(( (12000 - $(wc -c < "$tmp")) / ${#reasoning_outputs[@]} ))
+        for output in ${reasoning_outputs[@]+"${reasoning_outputs[@]}"}; do
+            label="${output##*/"$task_group"-}"
+            label="${label%.md}"
+            (( share > ${#label} + 11 )) || continue
+            printf '\n#### %s\n' "$label" || exit 1
+            # Quote it so that its text cannot pass for a status line of this report.
+            LC_ALL=C awk -v left="$((share - ${#label} - 7))" '
+                left < 1 { exit }
+                { line = "> " $0 }
+                length(line) >= left { print substr(line, 1, left - 1); exit }
+                { print line; left -= length(line) + 1 }' "$output" || exit 1
+        done
+        # A hard link publishes the whole file at once and never replaces another report.
+        [[ ! -d "$report" ]] && ln "$tmp" "$report" 2>/dev/null
+    ); then
+        rm -f "$tmp"
+        log ERROR "Validation report already exists or cannot be written: $report"
+        return 1
+    fi
+    TANGLE_VALIDATION_FILE="$report"
+    log INFO "Validation complete: $report"
+}
+
+_feature_tasks_run_dir() {
+    printf '%s/task-runs/%s\n' "${FEATURE_RUNTIME_DIR:-${WORKSPACE_DIR:-${HOME}/.claude-octopus}/features}" "$1"
+}
+
+_feature_tasks_require_new_run() {
+    local report run_dir results="${RESULTS_DIR:-${HOME}/.claude-octopus/results}"
+    run_dir="$(_feature_tasks_run_dir "$1")"
+    # Another session keeps its reports elsewhere, but shares this directory of results.
+    # An interrupted run has task results but no summary.
+    if [[ -e "$run_dir/summary.json" ]] || [[ -n "$(find "$run_dir/" -mindepth 1 -maxdepth 1 -name "*.md" 2>/dev/null)" ]] ||
+       jq -e '.tasks | length > 0' "$run_dir/completed.json" >/dev/null 2>&1; then
+        log ERROR "Run ID $1 already has task results; use another OCTOPUS_TANGLE_RUN_ID"
+        return 1
+    fi
+    # The explicit "-wave-1" also finds "-WAVE-1" where file names ignore case.
+    for report in "$results/tangle-validation-$1.md" "$results/tangle-validation-$1-wave-1.md" "$results/tangle-validation-$1"-wave-*.md; do
+        [[ -e "$report" && "${report#"$results/tangle-validation-$1"}" =~ ^(-wave-[0-9]+)?\.md$ ]] || continue
+        log ERROR "Run ID $1 already has a validation report; use another OCTOPUS_TANGLE_RUN_ID"
+        return 1
+    done
+}
+
 _feature_tasks_execute() {
     local mode="$1" prompt="$2" grasp_file="$3" task_group="$4" plan_file="$5" source_tasks="${6:-}"
     local grasp_results_root="${7:-}"
-    local total wave_number=0 wave_file wave_seal gate_subset task tid wave_rc=0 remaining selected_count
+    local coding_ran=false total wave_number=0 wave_file wave_seal gate_subset task tid wave_rc=0 remaining selected_count
+    local -a reasoning_outputs=()
     local FEATURE_TASK_SCHEDULER_DIR FEATURE_TASK_WAVE_LIMIT FEATURE_TASK_COMPLETION FEATURE_TASK_REPORT FEATURE_TASK_CONTRACT_SEAL
-    FEATURE_TASK_SCHEDULER_DIR="${FEATURE_RUNTIME_DIR:-${WORKSPACE_DIR:-${HOME}/.claude-octopus}/features}/task-runs/${task_group}"
+    # Stop before a reused run ID overwrites the results that report refers to.
+    [[ "$mode" != tangle ]] || _feature_tasks_require_new_run "$task_group" || return 1
+    FEATURE_TASK_SCHEDULER_DIR="$(_feature_tasks_run_dir "$task_group")"
     mkdir -p "$FEATURE_TASK_SCHEDULER_DIR" || return 1
     FEATURE_TASK_WAVE_LIMIT="${MAX_PARALLEL:-6}"
     [[ "$FEATURE_TASK_WAVE_LIMIT" =~ ^[1-9][0-9]*$ ]] || return 1
@@ -247,6 +325,7 @@ Original feature intent: $prompt"
         if [[ "$(jq -r '.decomposition == null' "$wave_file")" == true ]]; then
             _feature_tasks_reasoning_wave "$wave_file" "$run_group" "$wave_prompt" || wave_rc=$?
         elif [[ "$mode" == tangle ]]; then
+            coding_ran=true
             _tangle_develop_in_workspace "$wave_prompt" "$grasp_file" "$run_group" "$plan_file" "$grasp_results_root" || wave_rc=$?
         else
             _feature_tasks_parallel_wave "$wave_file" "$run_group" "$source_tasks" "$wave_prompt" || wave_rc=$?
@@ -268,7 +347,8 @@ Original feature intent: $prompt"
     FEATURE_LAST_TASK_REPORT="$FEATURE_TASK_REPORT"
     FEATURE_LAST_TASK_COMPLETION="$FEATURE_TASK_COMPLETION"
     export FEATURE_LAST_TASK_REPORT FEATURE_LAST_TASK_COMPLETION
-    [[ "$remaining" -eq 0 ]]
+    [[ "$remaining" -eq 0 ]] || return 1
+    [[ "$mode" != tangle || "$coding_ran" == true ]] || _feature_tasks_write_report "$task_group" "$prompt"
 }
 
 feature_tasks_tangle_execute() {

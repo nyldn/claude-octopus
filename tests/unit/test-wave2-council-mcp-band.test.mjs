@@ -265,7 +265,7 @@ test('hooks/band/register.tsx coalesces trailing refreshes via $.clock.after wit
     );
 
     // 2. Verify trailing refresh during debounce window via $.clock.after (no dropped final turn.complete)
-    // and verify the trailing callback uses the freshest $ handle (latestShell).
+    // and verify the trailing callback uses the freshest $ handle (refreshLatest).
     let version = 0;
     const observed = [];
     const seenShells = [];
@@ -279,7 +279,7 @@ test('hooks/band/register.tsx coalesces trailing refreshes via $.clock.after wit
         async (shell, _atom, fn) => { observed.push({ id: shell.id, ...fn() }); },
         'band'
     );
-    const tracker1 = { lastAt: 0, inFlight: false, pending: false, timer: null, latestShell: null };
+    const tracker1 = { lastAt: 0, inFlight: false, pending: false, timer: null, refreshLatest: null };
     version = 1;
     await debouncedRefresh(makeShell('shell-1', clockStats), tracker1, true);
     assert.deepEqual(observed, [{ id: 'shell-1', version: 1 }]);
@@ -342,7 +342,7 @@ test('hooks/band/register.tsx coalesces trailing refreshes via $.clock.after wit
         async (shell, _atom, fn) => { inFlightObserved.push({ id: shell.id, ...fn() }); },
         'band'
     );
-    const tracker2 = { lastAt: 0, inFlight: false, pending: false, timer: null, latestShell: null };
+    const tracker2 = { lastAt: 0, inFlight: false, pending: false, timer: null, refreshLatest: null };
     const firstPromise = inFlightRefresh(makeShell('s-10', clockStats), tracker2, true);
     // While first load is still inFlight, two turn.complete events arrive with newer handles.
     inFlightVersion = 11;

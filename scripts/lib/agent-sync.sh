@@ -1475,16 +1475,29 @@ octo_seat_usage_kind() {
 }
 
 octo_seat_usage_record() {
-    local kind="$1" out_file="$2" model="$3" agent_type="$4" prompt="$5"
-    local pricing="" in_price="" out_price=""
+    local kind="$1" out_file="$2" model="$3" agent_type="$4"
+    local pricing="" in_price="" out_price="" pricing_id="$model" cache_read="" cache_write=""
+    local long_input="" long_in_price="" long_out_price=""
     if [[ "$kind" == codex ]] && declare -f get_model_pricing >/dev/null 2>&1; then
-        local prompt_tokens=0
-        declare -f estimate_tokens >/dev/null 2>&1 && prompt_tokens="$(estimate_tokens "$prompt" 2>/dev/null || echo 0)"
-        pricing="$(get_model_pricing "$model" "$agent_type" "$prompt_tokens" 2>/dev/null || true)"
+        pricing="$(get_model_pricing "$model" "$agent_type" 2>/dev/null || true)"
         [[ "$pricing" == *:* ]] && in_price="${pricing%%:*}" out_price="${pricing##*:}"
+        declare -f octo_model_pricing_id >/dev/null 2>&1 && pricing_id="$(octo_model_pricing_id "$model" 2>/dev/null || printf '%s' "$model")"
+        # Only a model's own rates apply; the helper has defaults for the rest.
+        IFS=$'\t' read -r cache_read cache_write < <(awk -F'\t' -v id="$pricing_id" \
+            '$1 == "cache-rule" && $2 == id && $3 ~ /^[0-9]+([.][0-9]+)?$/ && $4 ~ /^[0-9]+([.][0-9]+)?$/ {print $3 "\t" $4; exit}' "${OCTOPUS_MODEL_PRICING_FILE:-/dev/null}" 2>/dev/null) || true
+        # Longer requests cost more. The helper finds them in what Codex reports.
+        long_input="$(awk -F'\t' -v id="$pricing_id" '$1 == "request-rule" && $2 == id && $3 ~ /^[0-9]+$/ {print $3; exit}' \
+            "${OCTOPUS_MODEL_PRICING_FILE:-/dev/null}" 2>/dev/null)" || long_input=""
+        if [[ -n "$long_input" ]]; then
+            pricing="$(get_model_pricing "$model" "$agent_type" "$((10#$long_input + 1))" 2>/dev/null || true)"
+            # A provider override has one price for every request size.
+            [[ "$pricing" == *:* && "$pricing" != "$in_price:$out_price" ]] &&
+                long_in_price="${pricing%%:*}" long_out_price="${pricing##*:}"
+        fi
     fi
     python3 -I "${_agent_sync_lib_dir}/../helpers/seat-usage.py" "$kind" "$out_file" \
-        "$_OCTOPUS_SEAT_USAGE_FILE" "${_OCTOPUS_SEAT_USAGE_LABEL:-}" "$model" "$in_price" "$out_price" \
+        "$_OCTOPUS_SEAT_USAGE_FILE" "${_OCTOPUS_SEAT_USAGE_LABEL:-}" "$model" "$in_price" "$out_price" "$cache_read" "$cache_write" \
+        "$long_input" "$long_in_price" "$long_out_price" \
         2>/dev/null || log DEBUG "seat usage: could not finish recording $kind output" >&2
 }
 
@@ -1700,6 +1713,10 @@ ${provider_ctx}"
     fi
     if declare -f octo_dispatch_command_model >/dev/null 2>&1; then
         model="$(octo_dispatch_command_model "$cmd" "$model")"
+        # Dispatch can switch to another model, which has its own price.
+        if type estimate_agent_call_cost >/dev/null 2>&1; then
+            _estimated_cost=$(estimate_agent_call_cost "$agent_type" "$model" "$enhanced_prompt" "${role:-none}")
+        fi
     fi
 
     # Resolve environment and argv once into the redacted dispatch plan. Both
@@ -1793,7 +1810,8 @@ ${provider_ctx}"
     type update_agent_status >/dev/null 2>&1 && update_agent_status \
         "$agent_type" "running" 0 "$_estimated_cost" "$timeout_secs" \
         "$_progress_task_id" "${phase:-unknown}" "" || true
-    if ! run_contract_transition "$_sync_seat_id" running "resolved_model=$model"; then
+    if ! run_contract_transition "$_sync_seat_id" running "resolved_model=$model" \
+        "estimated_cost_usd=$_estimated_cost"; then
         run_contract_transition "$_sync_seat_id" failed \
             "reason=Unable to record running state" >/dev/null 2>&1 || true
         [[ -n "$metrics_id" ]] && record_agent_failure "$metrics_id" 0 \
@@ -1865,7 +1883,7 @@ ${provider_ctx}"
     stop_quota_watcher "$_quota_watcher_pid"
     local _provider_exit_code="$exit_code" _status_stdout="$temp_out"
     if [[ -n "$_seat_usage_kind" ]] &&
-       [[ "$(octo_seat_usage_record "$_seat_usage_kind" "$temp_out" "$model" "$agent_type" "$enhanced_prompt")" == provider-error ]]; then
+       [[ "$(octo_seat_usage_record "$_seat_usage_kind" "$temp_out" "$model" "$agent_type")" == provider-error ]]; then
         # Decoded errors can describe a single seat or tool. Keep their text
         # for diagnostics and use the actual CLI status for provider health.
         _status_stdout=/dev/null

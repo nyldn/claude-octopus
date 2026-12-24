@@ -258,7 +258,7 @@ _validate_claude_sdk_env_command() {
             ;;
         4)
             case "$model" in
-                claude-fable-5|claude-fable-5-1|claude-fable-5-2) ;;
+                fable|claude-fable-5|claude-fable-5[.-]*|*.claude-fable-5*) ;;
                 *) return 1 ;;
             esac
             [[ "${parts[2]}" == OCTOPUS_FABLE5_NO_RETRY=1 ]] || return 1
@@ -436,7 +436,7 @@ _validate_claude_agent_command() {
                 ;;
             --model)
                 [[ "$saw_model" == false && $((i + 1)) -lt ${#parts[@]} ]] || return 1
-                [[ "${parts[$((i + 1))]}" =~ ^[A-Za-z0-9][A-Za-z0-9._:/-]*$ ]] || return 1
+                [[ "${parts[$((i + 1))]}" =~ ^[A-Za-z0-9][A-Za-z0-9._:/@-]*$ ]] || return 1
                 saw_model=true
                 i=$((i + 2))
                 ;;
@@ -518,7 +518,7 @@ validate_agent_command() {
         api_parts=("${OCTO_COMMAND_ARGV[@]}")
         [[ "${#api_parts[@]}" -eq 7 && "${api_parts[0]}" == "${trusted_plugin_root}/scripts/helpers/anthropic-api-exec.sh" ]] || return 1
         [[ "${api_parts[1]}" == --model && "${api_parts[3]}" == --effort && "${api_parts[5]}" == --thinking ]] || return 1
-        case "${api_parts[2]}" in claude-sonnet-5-5|claude-opus-5-5) ;; *) return 1 ;; esac
+        case "${api_parts[2]}" in claude-sonnet-5-6|claude-sonnet-5-5|claude-opus-5-6|claude-opus-5-5) ;; *) return 1 ;; esac
         case "${api_parts[4]}" in auto|low|medium|high|xhigh|max) ;; *) return 1 ;; esac
         case "${api_parts[6]}" in auto|adaptive|between_tools) ;; *) return 1 ;; esac
         return 0

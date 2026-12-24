@@ -138,7 +138,7 @@ AskUserQuestion({
 
 Build options dynamically from detected providers. Only show providers that are installed/configured:
 
-For Claude, fill the resolved default from the active cost mode and installed CLI, preserving configured pins. Sonnet 5.5 requires Claude Code 2.1.284+ and Opus 5.5 requires 2.1.280+. Older clients use their supported fallback.
+For Claude, fill the resolved default from the active cost mode and installed CLI, preserving configured pins. Opus 5.6 and Sonnet 5.6 require Claude Code 2.1.354+, Sonnet 5.5 requires 2.1.284+ and Opus 5.5 requires 2.1.280+. Older clients use their supported fallback.
 
 ```
 AskUserQuestion({
@@ -189,12 +189,48 @@ These GPT-6 models have a 1,050,000-token API context limit. Codex's effective
 context depends on the client and its configuration. Inputs above 272,000 tokens
 cost 2x input and 1.5x output for the whole request. The catalog also includes
 `claude-sonnet-5-5`, selected for unpinned standard Claude seats on Claude Code
-v2.1.284 and newer. Older clients retain their supported Sonnet default. Other
+v2.1.284 through v2.1.353. Older clients retain their supported Sonnet default. Other
 saved pins remain unchanged, apart from the Codex migration described below;
 catalogue presence does not confirm account access. Catalog
 specifications and sources are in `docs/MODEL-ROUTING-STRATEGY.md`.
 GPT-6.1 Terra tools require Responses; the Chat Completions adapter accepts it
 only with `--tool-policy none`. It supports `none` reasoning, unlike GPT-6.1 Sol.
+
+`claude-opus-5-6` and `claude-sonnet-5-6` are the defaults for unpinned Claude
+CLI seats on Claude Code v2.1.354 and newer, at the same standard prices as their 5.5
+versions. When Octopus detects Amazon Bedrock, it uses earlier models by default.
+Opus 5.6 requires 30-day provider retention unless the organization is approved to
+use Opus 5.6 with zero data retention; an existing agreement may not cover it.
+Enterprise administrators must enable both models.
+On Google Cloud, Microsoft Foundry, Amazon Bedrock or a gateway, first check access,
+quota, deployment names, data sharing, data region and fast-mode price for both
+models, using the [Claude Code 2.1.354 notes](https://code.claude.com/docs/en/changelog#2-1-354)
+and, for Opus 5.6 on Google Cloud, the [data-sharing rules](https://platform.claude.com/docs/en/build-with-claude/claude-models-on-google-cloud/google-managed#data-sharing).
+Both models have [wider safety screening](https://www.anthropic.com/claude-opus-5-6-and-sonnet-5-6#safeguards):
+depending on the platform, an earlier model answers a flagged request, or it is refused.
+Effort and auto-compact settings saved in Claude Code for 5.5 do not carry over.
+Sonnet 5.6 returns an error if `CLAUDE_CODE_EXTRA_BODY`
+sets thinking to `disabled` or `between_tools`; remove that setting, or pin Sonnet
+5.5, which accepts `between_tools`.
+
+To stay on 5.5, first unset `OCTOPUS_OPUS_MODEL`, `OCTOPUS_CLAUDE_MODEL` and
+`CLAUDE_MODEL`, which override saved models. Then run this command with
+`claude.opus claude-opus-5-5`, and again with `claude claude-sonnet-5-5`. These save
+`providers.claude.opus` and `providers.claude.default`. Also check other models saved
+under `providers.claude` (such as `opus_model`, `sonnet` or `sonnet_model`), session
+pins (`overrides.claude`), and custom tier, phase or role routes. If one selects an
+Opus or Sonnet version other than 5.5, change it to 5.5 in the same family. If you set
+`OCTOPUS_CLAUDE_ALLOWED_MODELS`, include both 5.5 models. If you use eval routing, set `OCTOPUS_ROUTING_POLICY=off`, because it can choose Sonnet 5.6.
+
+Setup used to save `claude-opus-5` and `claude-sonnet-5` in those two settings.
+Opus seats ignore that saved Opus 5 value; pin Opus 5 with this command's
+`claude.opus claude-opus-5` arguments, which save `providers.claude.opus_model`, or
+with `OCTOPUS_OPUS_MODEL=claude-opus-5`. A saved Sonnet 5 stays in use until you
+remove `providers.claude.default`.
+
+This command saves only to `~/.claude-octopus/config/providers.json`. If
+`OCTOPUS_PROVIDERS_CONFIG` selects another file, copy the Claude model keys it saves
+into that file. If you copy `opus_model`, also remove `opus` from that file.
 
 `claude-fable-5-2` is available through an explicit model-qualified Claude or
 Claude SDK seat, or a session environment pin. It costs USD 8 per million input
@@ -218,6 +254,11 @@ change saved role, phase or tier routes, environment pins such as
 `OCTOPUS_CODEX_MODEL`, per-seat pins, or a file selected with
 `OCTOPUS_PROVIDERS_CONFIG`; update any of those that name `gpt-5.6`,
 `gpt-5.6-sol` or `gpt-5.6-terra` yourself.
+Codex retired `gpt-5.3-codex-spark` on September 14, 2026. Any saved Codex
+setting that selects it now runs `gpt-5.6-luna` with a warning; Octopus does not
+rewrite the saved setting. Explicit pins such as `OCTOPUS_CODEX_MODEL` skip this
+change, so replace Spark there yourself. `OCTOPUS_CODEX_ALLOWED_MODELS` still
+applies, so add `gpt-5.6-luna` to it if you set one.
 OpenAI shut down `o3` and `o3-pro` on December 11, 2026, and earlier shut
 down `o3-mini`, `gpt-5.2-codex` and `gpt-5.1-codex-max`. Octopus does not
 migrate pins to `o3`, `o3-pro` or `o3-mini`. These IDs are no longer offered in
@@ -247,8 +288,8 @@ AskUserQuestion({
     header: "OpenRouter Models",
     multiSelect: true,
     options: [
-      {label: "z-ai/glm-5", description: "GLM-5 - 204K context, 1.00/3.20 USD per MTok input/output, code review specialist"},
-      {label: "moonshotai/kimi-k2.5", description: "Kimi K2.5 - 262K context, 0.50/2.50 USD per MTok input/output, research & multimodal"},
+      {label: "z-ai/glm-5", description: "GLM-5 - 204K context, 0.60/1.92 USD per MTok input/output, code review specialist"},
+      {label: "moonshotai/kimi-k2.5", description: "Kimi K2.5 - 262K context, 0.60/3.00 USD per MTok input/output, research & multimodal"},
       {label: "deepseek/deepseek-v4-pro", description: "DeepSeek V4 Pro - 1M context, 0.888188/1.5082 USD estimated per MTok input/output, reasoning"},
       {label: "Custom", description: "Enter a custom model ID"}
     ]
@@ -622,4 +663,6 @@ with `between_tools` thinking. At `xhigh` or `max`, automatic thinking uses
 `adaptive`. Set `OCTOPUS_ANTHROPIC_API_THINKING=adaptive` to keep up-front
 thinking at lower effort, or `between_tools` to require the API mode. An
 incompatible explicit setting fails before a request. Claude Code and the
-Agent SDK seat currently keep adaptive thinking on Sonnet 5.5.
+Agent SDK seat currently keep adaptive thinking on Sonnet 5.5. The seat also
+accepts `claude-opus-5-5`, `claude-opus-5-6` and `claude-sonnet-5-6`, which
+support adaptive thinking only.

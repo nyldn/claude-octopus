@@ -590,13 +590,13 @@ SUPPORTS_SONNET_5_5=false                # Claude Code v2.1.284+ (claude-sonnet-
 SUPPORTS_SONNET_5=false                  # Claude Code v2.1.197+ (claude-sonnet-5)
 SUPPORTS_OPUS_5=false                    # Claude Code v2.1.219+ (claude-opus-5 and default Opus alias)
 SUPPORTS_OPUS_5_5=false
+SUPPORTS_CLAUDE_5_6=false                # Claude Code v2.1.354+ (claude-opus-5-6 and claude-sonnet-5-6)
 OCTOPUS_BACKEND="api"              # v8.16: Detected backend (api|bedrock|vertex|foundry)
 AGENT_TEAMS_ENABLED="${CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS:-0}"
 OCTOPUS_SECURITY_V870="${OCTOPUS_SECURITY_V870:-true}"
 OCTOPUS_MAX_COST_USD="${OCTOPUS_MAX_COST_USD:-}"
 # POSIX-compatible string case helpers (macOS ships bash 3.2 which lacks ${var^} and ${var,,})
 _ucfirst() { local _c; _c=$(printf '%s' "${1:0:1}" | tr '[:lower:]' '[:upper:]'); printf '%s' "${_c}${1:1}"; }
-# [EXTRACTED to lib/providers.sh in v9.7.7]
 
 # Claude Code v2.1.10 Integration
 # Session-aware workflows: results organized by session ID
@@ -783,7 +783,7 @@ OCTOPUS_OPUS_MODE="${OCTOPUS_OPUS_MODE:-auto}"  # auto | fast | standard
 
 # Agent configurations
 # Models (Mar 2026) - Premium defaults for Design Thinking workflows:
-# - OpenAI GPT-5.x: gpt-5.4 (premium, OAuth+API), gpt-5.4-pro (API-key only), gpt-5.3-codex, gpt-5.3-codex-spark (fast),
+# - OpenAI GPT-5.x: gpt-5.4 (premium, OAuth+API), gpt-5.4-pro (API-key only), gpt-5.3-codex, gpt-5.6-luna (fast),
 # [EXTRACTED to lib/dispatch.sh in v9.7.7]
 
 # NOTE: get_agent_command_array() removed in v9.7.7 — was dead code with broken
@@ -2433,13 +2433,9 @@ if [[ "$COMMAND" == agent-resume ]] && feature_workflow_resume_target "${1:-}"; 
     PROJECT_ROOT="$(feature_workflow_resume_project_root)" || exit 1
 fi
 
-# Initialize state management (v7.17.0)
-# Skip for help and non-workflow commands
+# Initialize state for workflow commands.
 if [[ "$OCTOPUS_ARTIFACT_READ_ONLY" != "true" && "$COMMAND" != "help" && "$COMMAND" != "setup" && "$COMMAND" != "preflight" && "$COMMAND" != "cost" && "$COMMAND" != "usage" && "$COMMAND" != "doctor" && "$COMMAND" != "-h" && "$COMMAND" != "--help" ]]; then
-    # Keep workflow context outside the project by default, namespaced by a
-    # stable project identity. This is deliberately separate from
-    # OCTOPUS_STATE_DIR, which owns the user-level feature/advisory ledger.
-    # Project-local persistence remains an explicit opt-in.
+    # Default to project-scoped state outside the checkout, separate from OCTOPUS_STATE_DIR.
     OCTOPUS_STATE_PROJECT_ROOT="$PROJECT_ROOT"
     if [[ -z "${OCTOPUS_WORKFLOW_STATE_DIR:-}" ]]; then
         configure_project_state_paths "$WORKSPACE_DIR" "$PROJECT_ROOT" || exit 1
@@ -2448,10 +2444,14 @@ if [[ "$OCTOPUS_ARTIFACT_READ_ONLY" != "true" && "$COMMAND" != "help" && "$COMMA
         configure_state_paths "$OCTOPUS_WORKFLOW_STATE_DIR"
     fi
     export OCTOPUS_STATE_PROJECT_ROOT OCTOPUS_WORKFLOW_STATE_DIR
-    if [[ "$COMMAND" == "init-workflow" && "${1:-}" != "--help" && "${1:-}" != "-h" ]]; then
+    if [[ "${1:-}" != --help && "${1:-}" != -h &&
+          ( "$COMMAND" == init-workflow ||
+            ( "$COMMAND" =~ ^(discover|research|probe)$ && "${DRY_RUN:-false}" != true && $# -gt 0 ) ) ]]; then
         state_init_status=0
         init_state >/dev/null || state_init_status=$?
-        check_first_run >&2 || true
+        if [[ "$COMMAND" == init-workflow ]]; then
+            check_first_run >&2 || true
+        fi
         if [[ "$state_init_status" -ne 0 ]]; then
             log ERROR "Could not initialize workflow state in $STATE_DIR"
             exit 1

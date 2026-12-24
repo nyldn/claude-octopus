@@ -179,13 +179,39 @@ octo_provider_model_allowlist_var() {
     esac
 }
 
+# The Claude CLI spells versions with a dash: claude-opus-4.8 is claude-opus-4-8.
+# Any other dot belongs to a custom ID and stays.
+octo_claude_cli_id() {
+    local model="${1:-}"
+    if [[ "$model" =~ ^(claude-((opus|sonnet|haiku|fable|mythos)(-[0-9]+)?|[0-9]+))\.([0-9].*)$ ]]; then
+        model="${BASH_REMATCH[1]}-${BASH_REMATCH[5]}"
+    fi
+    printf '%s\n' "$model"
+}
+
+octo_model_in_allowlist() {
+    local model="$1" allowlist="$2" provider="$3" allowed
+    [[ -n "$model" ]] || return 1
+    [[ ",$allowlist," != *",$model,"* ]] || return 0
+    # On another provider, two spellings can be two deployments.
+    [[ "$model" == claude-* && ( "$provider" == claude || "$provider" == claude-sdk ) ]] || return 1
+    model="$(octo_claude_cli_id "$model")"
+    allowlist+=,
+    while [[ -n "$allowlist" ]]; do
+        allowed="${allowlist%%,*}"
+        allowlist="${allowlist#*,}"
+        [[ "$allowed" == *$'\n'* || "$(octo_claude_cli_id "$allowed")" != "$model" ]] || return 0
+    done
+    return 1
+}
+
 octo_agent_spec_exact_model_allowed() {
     local spec="${1:-}" model allowlist_var allowlist
     model="$(octo_agent_spec_explicit_model "$spec")" || return 1
     allowlist_var="$(octo_provider_model_allowlist_var "$spec" 2>/dev/null || true)"
     [[ -n "$allowlist_var" ]] || return 0
     allowlist="${!allowlist_var:-}"
-    [[ -z "$allowlist" || ",$allowlist," == *",$model,"* ]]
+    [[ -z "$allowlist" ]] || octo_model_in_allowlist "$model" "$allowlist" "$(octo_agent_spec_provider "$spec")"
 }
 
 octo_agent_spec_is_security_dispatch() {
@@ -203,7 +229,7 @@ octo_agent_spec_exact_role_allowed() {
     case "$provider" in
         claude|claude-sdk)
             case "$model" in
-                claude-fable-5|claude-fable-5-1|claude-fable-5-2)
+                fable|claude-fable-5|claude-fable-5[.-]*|*.claude-fable-5*)
                     octo_agent_spec_is_security_dispatch "$role" "$spec" "$phase" && return 1
                     ;;
             esac

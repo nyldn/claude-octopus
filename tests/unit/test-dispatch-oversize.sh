@@ -430,6 +430,7 @@ rm -f "$TEST_TMP_DIR/octopus-test-anomaly.out"
     result=$(guard_output "$big_content" "test-anomaly")
 
     # Check for head+anomaly+tail structure
+    # Here-strings: with pipefail, grep -q can close a pipe before echo finishes.
     has_head=false
     has_anomaly_marker=false
     has_error_line=false
@@ -437,12 +438,12 @@ rm -f "$TEST_TMP_DIR/octopus-test-anomaly.out"
     has_tail=false
     has_file_ref=false
 
-    echo "$result" | grep -q 'padding line 0' && has_head=true
-    echo "$result" | grep -q 'lines omitted.*showing anomalies' && has_anomaly_marker=true
-    echo "$result" | grep -q 'ERROR.*something went terribly wrong' && has_error_line=true
-    echo "$result" | grep -q 'end of anomalies' && has_end_marker=true
-    echo "$result" | grep -q 'padding line 999' && has_tail=true
-    echo "$result" | grep -q 'Full output: @file:' && has_file_ref=true
+    grep -q 'padding line 0' <<< "$result" && has_head=true
+    grep -q 'lines omitted.*showing anomalies' <<< "$result" && has_anomaly_marker=true
+    grep -q 'ERROR.*something went terribly wrong' <<< "$result" && has_error_line=true
+    grep -q 'end of anomalies' <<< "$result" && has_end_marker=true
+    grep -q 'padding line 999' <<< "$result" && has_tail=true
+    grep -q 'Full output: @file:' <<< "$result" && has_file_ref=true
 
     if $has_head && $has_anomaly_marker && $has_error_line && $has_end_marker && $has_tail && $has_file_ref; then
         echo "PASS_INNER: head+tail+anomaly structure correct"
@@ -477,7 +478,7 @@ rm -f "$TEST_TMP_DIR/octopus-test-anomaly-struct.out"
 
     result=$(guard_output "$big_content" "test-noerror")
 
-    if echo "$result" | grep -q 'Output exceeded.*bytes' && echo "$result" | grep -q '@file:'; then
+    if grep -q 'Output exceeded.*bytes' <<< "$result" && grep -q '@file:' <<< "$result"; then
         echo "PASS_INNER: fallback to head-truncation when no anomalies"
     else
         echo "FAIL_INNER: expected head-truncation fallback"

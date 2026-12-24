@@ -312,7 +312,7 @@ if [[ "$runtime_default" == "claude-opus-5" && "$runtime_invalid" == "claude-opu
    grep -q 'OCTOPUS_FABLE5_NO_RETRY=1' "$SECURITY_AUDIT" &&
    grep -qi 'reject.*claude-fable-5\|claude-fable-5.*reject' "$SECURITY_AUDIT" &&
    grep -q 'OCTOPUS_FABLE5_NO_RETRY.*!=.*"1"' "$CLAUDE_SDK_SHIM" &&
-   grep -q 'fallback_model.*claude-fable-5' "$CLAUDE_SDK_SHIM"; then
+   grep -q '_is_fable "$fallback_model"' "$CLAUDE_SDK_SHIM"; then
     test_pass
 else
     test_fail "Security audit fallback, runtime default, invalid-target guard, or no-retry path drifted"

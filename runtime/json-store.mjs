@@ -327,6 +327,35 @@ function acquire(lock, cleanupPaths) {
   }
 }
 
+/** @param {string} lock @param {() => boolean} ownsLock */
+function retireLock(lock, ownsLock) {
+  if (!ownsLock()) return '';
+  const retired = path.join(path.dirname(lock), '.octo-lock-' + process.pid + '-' + randomUUID());
+  renameOwned(lock, retired, ownsLock);
+  return retired;
+}
+
+/**
+ * @param {string} source
+ * @param {string} destination
+ * @param {() => boolean} ownsLock
+ * @param {() => void} [validateBeforeRename]
+ */
+function renameOwned(source, destination, ownsLock, validateBeforeRename) {
+  for (let attempt = 0; ; attempt++) {
+    validateBeforeRename?.();
+    try {
+      fs.renameSync(source, destination);
+      return;
+    } catch (error) {
+      // Windows denies the rename while a contender or scanner briefly holds a handle.
+      if (process.platform !== 'win32' || errorCode(error) !== 'EPERM' || attempt >= 20) throw error;
+      Atomics.wait(pause, 0, 0, 20);
+      if (!ownsLock()) throw error;
+    }
+  }
+}
+
 /**
  * @param {string} file
  * @param {(previous: any) => any} change
@@ -413,9 +442,10 @@ function replaceText(file, change, io, boundary, suffix, cleanupPaths) {
       if (process.platform !== 'win32') fs.fchmodSync(fd, 0o600);
       io.fsyncSync(fd);
     } finally { fs.closeSync(fd); }
-    if (checkPath(file, false, boundary) !== target) throw Error('JSON destination changed during write');
-    if (!ownsLock()) throw Error('JSON lock ownership changed during write');
-    fs.renameSync(temp, target);
+    renameOwned(temp, target, ownsLock, () => {
+      if (checkPath(file, false, boundary) !== target) throw Error('JSON destination changed during write');
+      if (!ownsLock()) throw Error('JSON lock ownership changed during write');
+    });
     committed = true;
     temp = '';
     try {
@@ -430,13 +460,8 @@ function replaceText(file, change, io, boundary, suffix, cleanupPaths) {
     try { if (temp) fs.unlinkSync(temp); }
     finally {
       let retired = '';
-      let released = false;
       try {
-        if (ownsLock()) {
-          retired = path.join(path.dirname(lock), '.octo-lock-' + process.pid + '-' + randomUUID());
-          fs.renameSync(lock, retired);
-          released = true;
-        }
+        retired = retireLock(lock, ownsLock);
       } catch (cause) {
         const release = Object.assign(Error('Cannot release JSON store lock: ' + lock, {cause}), {exitCode:6});
         const info = {lockReleaseError:release.message};
@@ -446,7 +471,7 @@ function replaceText(file, change, io, boundary, suffix, cleanupPaths) {
         Object.assign(failure,info);
         failure.cause ??= release;
       }
-      try { if (released) fs.rmSync(retired, {recursive:true, force:true}); }
+      try { if (retired) fs.rmSync(retired, {recursive:true, force:true}); }
       catch (error) {
         if (cleanupPaths) cleanupPaths.push(retired);
         else console.error('Retired JSON store lock could not be removed: ' + retired);
