@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "nyldn plugins for Claude Code workflows.",
-    "version": "12.2.3"
+    "version": "12.2.4"
   },
   "plugins": [
     {
@@ -15,8 +15,8 @@
         "source": "url",
         "url": "https://github.com/nyldn/claude-octopus.git"
       },
-      "description": "v12.2.3 - Stop Discover when workflow state cannot initialize and fix Design Lineage searches. 31 personas, 49 commands, 64 skills. Run /octo:setup.",
-      "version": "12.2.3",
+      "description": "v12.2.4 - Catch destructive commands in long input, keep Define state and local issue IDs consistent, and use the current MartLLM endpoint. 31 personas, 49 commands, 64 skills. Run /octo:setup.",
+      "version": "12.2.4",
       "author": {
         "name": "nyldn",
         "url": "https://github.com/nyldn"

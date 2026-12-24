@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "12.2.3",
-  "description": "v12.2.3 \u2014 Stop Discover when workflow state cannot initialize and fix Design Lineage searches. Run /octo:setup.",
+  "version": "12.2.4",
+  "description": "v12.2.4 \u2014 Catch destructive commands in long input, keep Define state and local issue IDs consistent, and use the current MartLLM endpoint. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"

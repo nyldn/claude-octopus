@@ -256,11 +256,15 @@ readiness does not prove entitlement, quota, tool support or billed cost.
 ## MartLLM setup (formerly UberLLM)
 
 `uberllm-agent` uses the same OpenAI-compatible tool-loop helper at
-`https://api.uberllm.dev/v1`. Get a key from
+`https://api.martllm.com/v1`. Get a key from
 [MartLLM](https://martllm.com/signup), set `UBERLLM_API_KEY`, and choose a
 `vendor/model` id from `GET https://api.martllm.com/v1/models` (for example
 `deepseek/deepseek-v4-flash`). No model is selected automatically. Per-model
 prices are listed at [martllm.com/models](https://martllm.com/models).
+
+If you already have an UberLLM API key, keep it in `UBERLLM_API_KEY`.
+MartLLM still accepts keys issued under the previous name.
+[MartLLM authentication](https://martllm.com/docs/authentication)
 
 Model selection uses `UBERLLM_MODEL`, then `OCTOPUS_UBERLLM_MODEL`, then
 the string `providers.uberllm.default` in
