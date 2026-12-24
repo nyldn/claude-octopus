@@ -77,7 +77,10 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                          'skip deleted', 'sparse config', 'submodule clean', 'submodule hidden',
                          'submodule nested hidden', 'submodule skip', 'submodule dirty',
                          'concurrent commit', 'missing archive timestamp', 'empty archive timestamp',
-                         'checkpoint clock failure', 'empty checkpoint clock'), (False, True)):
+                         'checkpoint clock failure', 'empty checkpoint clock',
+                         'archive missing', 'archive parent link', 'archive directory link',
+                         'archive state missing', 'archive state link', 'archive state fifo',
+                         'archive state hard link', 'archive state empty'), (False, True)):
             with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
                 physical = Path(temporary) / 'physical'
                 physical.mkdir()
@@ -117,6 +120,28 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                 env.update(AUDIT_HEAD=audited, AUDIT_REPO=git('rev-parse', '--show-toplevel'))
                 (project / '.octo').mkdir()
                 (project / '.octo/STATE.md').write_text('status: delivery_pending\n')
+                archive_parent = project / '.octo/archive'
+                archive = archive_parent / 'fixture'
+                archived_state = archive / 'STATE.md'
+                if scenario != 'archive missing':
+                    archive.mkdir(parents=True)
+                    if scenario == 'archive state link':
+                        archived_state.symlink_to(project / '.octo/STATE.md')
+                    elif scenario == 'archive state fifo':
+                        os.mkfifo(archived_state)
+                    elif scenario == 'archive state hard link':
+                        os.link(project / '.octo/STATE.md', archived_state)
+                    elif scenario != 'archive state missing':
+                        archived_state.write_text('' if scenario == 'archive state empty'
+                                                  else 'status: delivery_pending\n')
+                    if scenario == 'archive parent link':
+                        outside = Path(temporary) / 'external-archives'
+                        archive_parent.rename(outside)
+                        archive_parent.symlink_to(outside, target_is_directory=True)
+                    elif scenario == 'archive directory link':
+                        outside = Path(temporary) / 'external-archive'
+                        archive.rename(outside)
+                        archive.symlink_to(outside, target_is_directory=True)
                 if scenario == 'missing head':
                     env.pop('AUDIT_HEAD')
                 elif scenario == 'missing root':
@@ -194,6 +219,9 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                          and git('status', '--porcelain=v1') == before_status)
                 if accepted:
                     valid = valid and git('rev-parse', 'octo-checkpoint-shipped-fixture^{}') == audited
+                elif scenario.startswith('archive '):
+                    valid = (valid and git('tag') == '' and 'Checkpoint pending:' in result.stderr
+                             and 'state archive' in result.stderr and 'Checkpoint created:' not in result.stdout)
                 elif scenario == 'tag exists':
                     valid = valid and git('show-ref', '--tags') == before_tags
                 else:

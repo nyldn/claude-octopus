@@ -591,12 +591,32 @@ and commits during checkpoint creation are unsupported.
 : "${ARCHIVE_TIMESTAMP:?Restore the successful archive timestamp from Phase 4}"
 CHECKPOINT_REPO=$(git rev-parse --show-toplevel) || exit 1
 CHECKPOINT_COMMIT=$(git rev-parse --verify HEAD^{commit}) || exit 1
-python3 -I - "$CHECKPOINT_REPO" <<'PY_CHECKPOINT_INDEX' || exit 1
+python3 -I - "$CHECKPOINT_REPO" "$ARCHIVE_TIMESTAMP" <<'PY_CHECKPOINT_INDEX' || exit 1
+from contextlib import ExitStack
+import os
+import stat
 import subprocess
 import sys
 
+# Resolve the archive inside the audited checkout without following linked paths.
+archive_name = sys.argv[2]
+try:
+    if archive_name in ('.', '..') or os.path.basename(archive_name) != archive_name:
+        raise ValueError('expected an archive name from the archive step')
+    with ExitStack() as opened:
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        directory = os.open(os.path.join(sys.argv[1], '.octo'), flags)
+        opened.callback(os.close, directory)
+        for part in ('archive', archive_name):
+            directory = os.open(part, flags, dir_fd=directory)
+            opened.callback(os.close, directory)
+        record = os.stat('STATE.md', dir_fd=directory, follow_symlinks=False)
+        if not stat.S_ISREG(record.st_mode) or record.st_nlink != 1 or record.st_size == 0:
+            raise ValueError('expected a nonempty, unlinked STATE.md file')
+except (OSError, ValueError) as error:
+    sys.exit(f'Checkpoint pending: cannot verify state archive {archive_name!r}: {error}')
+
 # Check each initialized submodule too: parent status can hide child index flags.
-import os
 
 pending = [sys.argv[1]]
 seen = set()
