@@ -300,6 +300,7 @@ fi
 test_case "WBS publication serializes writers and publishes fresh plans with a single link"
 if python3 -I - "$PROJECT_ROOT/scripts/helpers/publish-parallel-wbs.py" "$TEST_TMP_DIR" <<'PY_WBS_PUBLICATION'
 from contextlib import redirect_stderr
+import ctypes
 import errno
 import io
 import os
@@ -368,6 +369,31 @@ class PublicationTests(unittest.TestCase):
         publish(self.plan, self.plan.stat(), lambda path: path.write_text('updated plan'))
         self.assertEqual(read_acl(), original_acl)
         self.assertEqual(self.plan.read_text(), 'updated plan')
+
+    def test_darwin_metadata_copy_observes_changed_plan_mode(self):
+        self.plan.write_text('original')
+        self.plan.chmod(0o640)
+        original = self.plan.stat()
+
+        def copyfile(source, destination, state, flags):
+            self.plan.chmod(0o600)
+            shutil.copymode(source, destination)
+            return 0
+
+        preserve_metadata = publish.__globals__['preserve_metadata']
+
+        def emulate_darwin_metadata(*args):
+            # Exercise the Darwin metadata path with the host's real lock.
+            library = SimpleNamespace(copyfile=copyfile)
+            with patch.object(sys, 'platform', 'darwin'), patch.object(ctypes, 'CDLL', return_value=library):
+                preserve_metadata(*args)
+
+        with patch.dict(publish.__globals__, preserve_metadata=emulate_darwin_metadata):
+            with self.assertRaisesRegex(OSError, 'saved WBS changed during publication'):
+                publish(self.plan, original, lambda path: path.write_text('new plan'))
+        self.assertEqual(self.plan.read_text(), 'original')
+        self.assertEqual(stat.S_IMODE(self.plan.stat().st_mode), 0o600)
+        self.assertEqual(list(self.root.glob('.wbs.*')), [])
 
     def test_first_publication_before_cleanup(self):
         plan = self.plan

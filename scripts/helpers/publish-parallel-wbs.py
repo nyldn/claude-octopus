@@ -134,11 +134,7 @@ def preserve_metadata(wbs_path, staged, original):
                 value = os.getxattr(wbs_path, name)
                 if name not in staged_attrs or os.getxattr(staged, name) != value:
                     os.setxattr(staged, name, value)
-    copied = staged.stat()
-    if (copied.st_uid, copied.st_gid, stat.S_IMODE(copied.st_mode)) != (
-        original.st_uid, original.st_gid, stat.S_IMODE(original.st_mode),
-    ):
-        raise OSError('could not preserve ownership and mode')
+    # Check the source first: a metadata copy may have seen an intervening edit.
     # ctime tracks ACL and other metadata changes. Ignore atime from reads.
     current = os.lstat(wbs_path)
     if not os.path.samestat(original, current) or (
@@ -149,6 +145,11 @@ def preserve_metadata(wbs_path, staged, original):
         original.st_mtime_ns, original.st_ctime_ns,
     ):
         raise OSError('saved WBS changed during publication; retry with the current plan')
+    copied = staged.stat()
+    if (copied.st_uid, copied.st_gid, stat.S_IMODE(copied.st_mode)) != (
+        original.st_uid, original.st_gid, stat.S_IMODE(original.st_mode),
+    ):
+        raise OSError('could not preserve ownership and mode')
 
 
 def reject_constant(value):
