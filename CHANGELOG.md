@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [12.2.4] - 2026-12-24
+
 ### Fixed
 
 - Careful mode no longer misses a destructive command at the start of a very
