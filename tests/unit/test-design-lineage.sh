@@ -124,7 +124,6 @@ assert_contains "$SKILL_CONTENT" "prior design|prior document|prior version" "re
 
 assert_contains "$SKILL_CONTENT" "grep -Fli --" "discovery: literal keyword search documented"
 
-assert_contains "$SKILL_CONTENT" "head -10" "discovery: search limited to 10 results"
 
 assert_contains "$SKILL_CONTENT" "deliver.*review.*develop" "discovery: downstream commands mentioned"
 
@@ -217,6 +216,43 @@ design_recipe() {
         block { print }
     ' "$1"
 }
+
+for tree in skills .claude/skills codex-skills portable-skills adapters/factory/skills; do
+    test_case "$tree reports non-regular designs without blocking or showing partial matches"
+    if (
+        export HOME="$fixture/$tree-keyword-nonregular-home"
+        search=$(design_recipe "$PROJECT_ROOT/$tree/skill-design-lineage/SKILL.md" 2) || exit 1
+        cd "$fixture/project" || exit 1
+        keyword_store=$(design_store "$PWD" "$HOME") || exit 1
+        mkdir -p "$keyword_store" || exit 1
+        printf '%s\n' 'auth refactor' > "$keyword_store/a-match.md" || exit 1
+        mkfifo "$keyword_store/z-pending.md" || exit 1
+        python3 -I - "$search" "$keyword_store/z-pending.md" <<'PY_DESIGN_SEARCH'
+import os
+import signal
+import subprocess
+import sys
+
+search, fifo = sys.argv[1:]
+with subprocess.Popen(
+    ['bash', '-e', '-o', 'pipefail', '-c', search],
+    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+) as process:
+    try:
+        output, diagnostics = process.communicate(timeout=3)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.communicate()
+        sys.exit('Design search blocked on a named pipe')
+    if process.returncode != 1 or output or f'Cannot search a non-regular design file: {fifo}' not in diagnostics:
+        sys.exit(f'Unexpected search result: {process.returncode}, {output!r}, {diagnostics!r}')
+PY_DESIGN_SEARCH
+    ); then
+        test_pass
+    else
+        test_fail "expected the search to reject the named pipe before returning any matches"
+    fi
+done
 
 for tree in skills .claude/skills codex-skills; do
     skill="$PROJECT_ROOT/$tree/skill-design-lineage/SKILL.md"
@@ -365,6 +401,66 @@ for tree in skills .claude/skills codex-skills; do
         test_pass
     else
         test_fail "literal keyword search missed its design or returned a different one"
+    fi
+
+    test_case "$tree returns at most ten matches under pipefail"
+    if (
+        export HOME="$fixture/$tree-keyword-cap-home" USER=reviewer LC_ALL=C
+        keyword_store=$(design_store "$fixture/project" "$HOME") || exit 1
+        mkdir -p "$keyword_store" || exit 1
+        for ((i=0; i<512; i++)); do
+            printf -v name 'design-%04d-saved-design-lineage-record.md' "$i"
+            printf '%s\n' 'auth refactor' > "$keyword_store/$name" || exit 1
+        done
+        hits=$(cd "$fixture/project" && bash -e -o pipefail -c "$search") || exit 1
+        expected=$(printf '%s\n' "$keyword_store"/*.md | sed -n '1,10p')
+        [[ "$hits" == "$expected" ]]
+    ); then
+        test_pass
+    else
+        test_fail "the search must exit successfully after listing the first ten matching paths"
+    fi
+
+    test_case "$tree returns an empty result under pipefail when no designs match"
+    if (
+        export HOME="$fixture/$tree-keyword-empty-home" USER=reviewer
+        keyword_store=$(design_store "$fixture/project" "$HOME") || exit 1
+        hits=$(cd "$fixture/project" && bash -e -o pipefail -c "$search") || exit 1
+        [[ -z "$hits" ]] || exit 1
+        mkdir -p "$keyword_store" || exit 1
+        hits=$(cd "$fixture/project" && bash -e -o pipefail -c "$search") || exit 1
+        [[ -z "$hits" ]] || exit 1
+        printf '%s\n' 'unrelated design' > "$keyword_store/unrelated.md" || exit 1
+        hits=$(cd "$fixture/project" && bash -e -o pipefail -c "$search") || exit 1
+        [[ -z "$hits" ]]
+    ); then
+        test_pass
+    else
+        test_fail "a missing store or no match must produce an empty successful result"
+    fi
+
+    test_case "$tree reports an inaccessible store instead of an empty result"
+    if (( EUID == 0 )); then
+        test_skip "directory mode limits require an unprivileged user"
+    elif (
+        export HOME="$fixture/$tree-keyword-inaccessible-home" USER=reviewer
+        keyword_store=$(design_store "$fixture/project" "$HOME") || exit 1
+        store_parent=${keyword_store%/*}
+        mkdir -p "$keyword_store" || exit 1
+        trap 'chmod u+rwx "$store_parent" "$keyword_store"' EXIT
+        printf '%s\n' 'auth refactor' > "$keyword_store/design.md" || exit 1
+        for denied_dir in "$keyword_store" "$store_parent"; do
+            chmod 000 "$denied_dir" || exit 1
+            rc=0
+            hits=$(cd "$fixture/project" && bash -e -o pipefail -c "$search" 2>"$HOME/search.err") || rc=$?
+            chmod 700 "$denied_dir" || exit 1
+            [[ "$rc" -ne 0 && -z "$hits" ]] || exit 1
+            grep -Fq 'Cannot read the design store:' "$HOME/search.err" || exit 1
+        done
+    ); then
+        test_pass
+    else
+        test_fail "a permission failure must be reported for the store and its ancestors"
     fi
 
     test_case "$tree finds a UI design from the enclosing checkout"

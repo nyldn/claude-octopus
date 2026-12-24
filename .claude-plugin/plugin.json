@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "12.2.2",
-  "description": "v12.2.2 \u2014 Resume from readable handoffs, stop the Discover skill on unrecoverable state errors, and find available Antigravity models. Run /octo:setup.",
+  "version": "12.2.4",
+  "description": "v12.2.4 \u2014 Catch destructive commands in long input, keep Define state and local issue IDs consistent, and use the current MartLLM endpoint. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"

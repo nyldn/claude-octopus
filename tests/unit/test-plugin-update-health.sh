@@ -445,9 +445,9 @@ export OCTOPUS_CLAUDE_DIR OCTOPUS_UPDATE_MANIFEST OCTOPUS_HOST
 doctor_check_updates
 
 test_case "doctor exposes plugin update health category"
-if printf '%s\n' "${DOCTOR_RESULTS_CAT[@]}" | grep -qx 'updates'; then test_pass; else test_fail "updates category missing"; fi
+if grep -qx 'updates' < <(printf '%s\n' "${DOCTOR_RESULTS_CAT[@]}"); then test_pass; else test_fail "updates category missing"; fi
 test_case "Claude update health omits Codex hook guidance"
-if ! printf '%s\n' "${DOCTOR_RESULTS_NAME[@]}" | grep -qx 'plugin-codex-hook-review'; then
+if ! grep -qx 'plugin-codex-hook-review' < <(printf '%s\n' "${DOCTOR_RESULTS_NAME[@]}"); then
     test_pass
 else
     test_fail "Codex hook guidance appeared for Claude"
@@ -492,7 +492,7 @@ else
     test_fail "missing-jq diagnostic was not emitted"
 fi
 test_case "doctor does not report current when jq is unavailable"
-if ! printf '%s\n' "${DOCTOR_RESULTS_NAME[@]}" | grep -qx 'plugin-update-current'; then
+if ! grep -qx 'plugin-update-current' < <(printf '%s\n' "${DOCTOR_RESULTS_NAME[@]}"); then
     test_pass
 else
     test_fail "missing jq was reported as current"

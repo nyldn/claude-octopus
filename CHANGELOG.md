@@ -2,6 +2,38 @@
 
 ## [Unreleased]
 
+## [12.2.4] - 2026-12-24
+
+### Fixed
+
+- Careful mode no longer misses a destructive command at the start of a very
+  long shell command. ([#1797](https://github.com/nyldn/claude-octopus/pull/1797))
+- Removed the same early-match race from other hooks, scripts and tests.
+- Define saves project state and builds the roadmap from the validated report,
+  even when the workflow continues in a new shell. If the report has changed,
+  Define stops before recording completion. ([#1796](https://github.com/nyldn/claude-octopus/pull/1796), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+- The `uberllm-agent` seat now connects to MartLLM's current API endpoint.
+  Keep using the same API key and model settings. ([#1798](https://github.com/nyldn/claude-octopus/pull/1798))
+- Local issue IDs stay unique past `999`. The next ID uses entries in both
+  open and resolved tables and ignores references in descriptions. ([#1799](https://github.com/nyldn/claude-octopus/pull/1799), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+
+## [12.2.3] - 2026-12-23
+
+### Fixed
+
+- The standalone `discover`, `research`, and `probe` commands stop before
+  dispatching research if workflow state cannot initialize. Dry-run previews
+  remain available. ([#1792](https://github.com/nyldn/claude-octopus/pull/1792))
+- Design Lineage returns the first ten search matches, handles empty results
+  normally, and reports when it cannot access the saved designs.
+  ([#1794](https://github.com/nyldn/claude-octopus/pull/1794))
+  Both repairs are part of [#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+
+### Tests
+
+- Removed timing races in dispatch output and cancellation cleanup tests.
+  ([#1793](https://github.com/nyldn/claude-octopus/pull/1793))
+
 ## [12.2.2] - 2026-12-23
 
 ### Fixed
