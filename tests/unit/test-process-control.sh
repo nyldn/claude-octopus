@@ -1338,6 +1338,80 @@ else
     test_fail "spawn failure was not cancelled cleanly (rc=$spawn_failure_status begin=$fleet_begin_count end=$fleet_end_count)"
 fi
 
+test_case "SIGTERM interrupts locked probe publication on fresh and resumed runs"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PYTHON'
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+
+root, temp = map(Path, sys.argv[1:])
+run = r'''
+source "$1/scripts/lib/workflows.sh"
+source "$1/scripts/lib/heuristics.sh"
+source "$1/scripts/lib/research-evidence.sh"
+log() { :; }
+display_progress_summary() { :; }
+export OCTOPUS_RESEARCH_ROOT="$2"
+export OCTOPUS_RESEARCH_RUN_ID=cancel-publication
+export OCTOPUS_RESEARCH_EVIDENCE=true
+export OCTOPUS_RESEARCH_RESUME=false
+research_run_begin cancel-publication fixture quick || exit 1
+touch "$2/recovery"
+research_collect_sources() {
+    touch "$OCTOPUS_RESEARCH_ROOT/started"
+    sleep 3
+    touch "$OCTOPUS_RESEARCH_ROOT/finished"
+}
+_synthesize_probe_results() { return 0; }
+if [[ "$3" == resume ]]; then
+    export OCTOPUS_RESEARCH_RESUME=true
+    DRY_RUN=false
+    octopus_phase_banner() { :; }
+    preflight_check() { :; }
+    probe_discover fixture
+else
+    OCTOPUS_ACTIVE_PROBE_TASK_GROUP=cancel-publication
+    trap 'octopus_probe_handle_signal TERM' TERM
+    _octopus_probe_finalize_synthesis cancel-publication fixture 1 "$2/recovery" ""
+fi
+'''
+for mode in ("fresh", "resume"):
+    fixture = temp / f"cancel-publication-{mode}"
+    fixture.mkdir()
+    with subprocess.Popen(["bash", "-c", run, "bash", str(root), str(fixture), mode],
+                          start_new_session=True) as probe:
+        try:
+            deadline = time.monotonic() + 8
+            while not (fixture / "started").exists() and probe.poll() is None:
+                if time.monotonic() >= deadline:
+                    raise AssertionError(f"{mode} publication callback never started")
+                time.sleep(0.02)
+            assert (fixture / "started").exists(), f"{mode} publication did not start"
+            probe.send_signal(signal.SIGTERM)
+            assert probe.wait(timeout=8) == 143, mode
+            assert not (fixture / "finished").exists(), f"{mode} publication kept running"
+            assert (fixture / "recovery").is_file(), f"{mode} publication removed recovery marker"
+            assert subprocess.run(
+                ["bash", "-c", 'source "$1/scripts/lib/research-evidence.sh"; '
+                 'export OCTOPUS_RESEARCH_ROOT="$2"; research_dispatch_publication true cancel-publication',
+                 "bash", str(root), str(fixture)],
+                check=False, timeout=4,
+            ).returncode == 0, f"{mode} publication retained the run lock"
+        finally:
+            try:
+                os.killpg(probe.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+PYTHON
+then
+    test_pass
+else
+    test_fail "locked research publication did not cancel cleanly"
+fi
+
 test_case "evidence failure path stops synthesis monitor and restores traps"
 if (
     source "$PROJECT_ROOT/scripts/lib/heuristics.sh"

@@ -767,6 +767,10 @@ octopus_probe_cancel_active() {
             || cancel_tasks[$idx]="probe-${task_group}-${idx}"
     done
 
+    if declare -F research_cancel_active_publication >/dev/null 2>&1; then
+        research_cancel_active_publication
+    fi
+
     # The PID ledger is authoritative for a signal that lands between spawn's
     # append and the caller's array assignment.
     if [[ -n "${PID_FILE:-}" && -f "$PID_FILE" ]]; then
@@ -1044,8 +1048,15 @@ probe_discover() {
             prompt="$RESEARCH_PROMPT"
             research_intensity="$RESEARCH_INTENSITY"
         else
-            synthesize_probe_results "$task_group" "$prompt" "0" resume
-            return $?
+            local resume_int_trap resume_term_trap resume_status=0
+            resume_int_trap="$(trap -p INT)"
+            resume_term_trap="$(trap -p TERM)"
+            OCTOPUS_ACTIVE_PROBE_TASK_GROUP="$task_group"
+            trap 'octopus_probe_handle_signal INT' INT
+            trap 'octopus_probe_handle_signal TERM' TERM
+            synthesize_probe_results "$task_group" "$prompt" "0" resume || resume_status=$?
+            _octopus_probe_restore_traps "$resume_int_trap" "$resume_term_trap"
+            return "$resume_status"
         fi
     fi
 

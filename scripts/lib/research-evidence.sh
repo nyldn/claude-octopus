@@ -65,7 +65,39 @@ research_dispatch_command() {
     esac
 }
 
-research_dispatch_publication() (
+research_dispatch_publication() {
+    if [[ -z "${OCTOPUS_ACTIVE_PROBE_TASK_GROUP:-}" ]]; then
+        _research_dispatch_publication "$@"
+        return $?
+    fi
+
+    # The probe's signal trap can interrupt wait. The publishing child and
+    # its descendants retain the lock descriptor until they exit.
+    local active_research_publication_pid="" publication_launching=true
+    local previous_background_pid="${!:-}"
+    _research_dispatch_publication "$@" &
+    active_research_publication_pid=$!
+    publication_launching=false
+    wait "$active_research_publication_pid"
+}
+
+research_cancel_active_publication() {
+    local pid="${active_research_publication_pid:-}"
+    # A trap can run between the background launch and the PID assignment.
+    if [[ -z "$pid" && "${publication_launching:-false}" == true &&
+          "${!:-}" != "${previous_background_pid:-}" ]]; then
+        pid="${!:-}"
+    fi
+    if [[ "$pid" =~ ^[0-9]+$ ]]; then
+        if octo_terminate_process_tree "$pid" 1; then
+            wait "$pid" 2>/dev/null || true
+        else
+            log ERROR "Could not terminate research publication; the run lock remains held while publishing processes are active"
+        fi
+    fi
+}
+
+_research_dispatch_publication() (
     local handler="$1" run_id="$2"
     shift 2
     local run_dir
