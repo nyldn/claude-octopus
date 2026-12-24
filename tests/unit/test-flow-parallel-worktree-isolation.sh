@@ -207,10 +207,22 @@ PY_LARGE_WBS
         chmod 640 "$wbs"
     done
 
+    test_case "${skill#"$PROJECT_ROOT"/} preserves a symlinked plan after an interrupted save"
+    mv "$wbs" "$fixture/saved-plan.json"
+    ln -s "$fixture/saved-plan.json" "$wbs"
+    if (cd "$fixture" && ulimit -c 0 && ulimit -f 1 && OCTO_ROOT="$PROJECT_ROOT" bash "$recipe") \
+        > "$fixture/stdout" 2> "$fixture/stderr"; then
+        test_fail "WBS publication falsely succeeded after an interrupted save through a symlink"
+    elif [[ -L "$wbs" ]] && cmp -s "$fixture/prior.json" "$fixture/saved-plan.json"; then
+        test_pass
+    else
+        test_fail "the interrupted save damaged the symlink or its saved target"
+    fi
+
     test_case "${skill#"$PROJECT_ROOT"/} publishes a complete replacement WBS on retry"
     if (cd "$fixture" && OCTO_ROOT="$PROJECT_ROOT" bash "$recipe") > "$fixture/stdout" 2> "$fixture/stderr" &&
         jq -e '(.task | length) == 16384 and .work_packages[0].id == "WP-1"' "$wbs" >/dev/null &&
-        [[ -n "$(find "$wbs" -perm 640 -print)" ]]; then
+        [[ -L "$wbs" && -n "$(find "$fixture/saved-plan.json" -perm 640 -print)" ]]; then
         test_pass
     else
         test_fail "WBS retry did not publish the complete plan with the original permissions"
@@ -509,6 +521,29 @@ PY_PARTIAL_WRITE
     else
         test_fail "wave assignment did not publish both dependency waves"
     fi
+
+    test_case "${skill#"$PROJECT_ROOT"/} rejects a non-regular plan before wave assignment"
+    rm -- "$wbs"
+    mkfifo "$fixture/plan-pipe"
+    ln -s "$fixture/plan-pipe" "$wbs"
+    if python3 -I - "$fixture" "$gate" <<'PY_WBS_WAVE_PIPE'
+from pathlib import Path
+import subprocess
+import sys
+
+fixture, gate = map(Path, sys.argv[1:])
+result = subprocess.run(["bash", gate], cwd=fixture,
+                        capture_output=True, text=True, timeout=5)
+assert result.returncode == 1 and "plan must be a regular file" in result.stderr, result
+assert (fixture / ".octo/parallel/wbs.json").is_symlink()
+assert (fixture / "plan-pipe").is_fifo()
+PY_WBS_WAVE_PIPE
+    then
+        test_pass
+    else
+        test_fail "wave assignment did not reject a non-regular plan promptly"
+    fi
+    rm -- "$wbs" "$fixture/plan-pipe"
 
     test_case "${skill#"$PROJECT_ROOT"/} preserves both names of a linked WBS"
     cp "$fixture/original.json" "$wbs"

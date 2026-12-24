@@ -44,10 +44,12 @@ If validation or publication fails, stop and keep any previously saved plan
 available for retry. Initial publication and wave assignment share a
 publication lock. Wait for other editors to finish before saving because
 editors outside this workflow do not take that lock. Both writes need write
-and search access to `.octo/parallel` to stage and replace the file. An existing
-plan must have a single hard link, and the runner must be able to preserve its
-owner, group, and permissions. If the runner lacks those permissions, ask the
-plan owner or an authorized project writer to save it. In a group-writable
+and search access to the directory containing the plan so they can stage and
+replace it. For a symlinked `wbs.json`, those permissions apply to the resolved
+target's directory. An existing plan must have a single hard link, and the
+runner must be able to preserve its owner, group, and permissions. If the
+runner lacks those permissions, ask the plan owner or an authorized project
+writer to save it. In a group-writable
 setgid plan directory, a new lock inherits the directory group and grants it
 read and write access. If an earlier lock lacks that access, its owner can grant the
 intended group access on the existing file while publishers are idle.
@@ -122,9 +124,9 @@ from runpy import run_path
 import subprocess
 import sys
 
-publish_wbs = run_path(sys.argv[1])['publish_wbs']
+publisher = run_path(sys.argv[1])
 wbs_path = Path('.octo/parallel/wbs.json').resolve(strict=True)
-with wbs_path.open(encoding='utf-8') as f:
+with open(wbs_path, encoding='utf-8', opener=publisher['open_regular_plan']) as f:
     original = os.fstat(f.fileno())
     if original.st_nlink != 1:
         sys.exit("DEPENDENCY VALIDATION: FAILED - saved WBS must have a single hard link")
@@ -197,7 +199,7 @@ def write(staged):
         json.dump(wbs, f, indent=2)
 
 try:
-    publish_wbs(wbs_path, original, write)
+    publisher['publish_wbs'](wbs_path, original, write)
 except (OSError, subprocess.CalledProcessError) as exc:
     sys.exit(f"DEPENDENCY VALIDATION: FAILED - could not save wave assignments: {exc}")
 
