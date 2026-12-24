@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [12.2.5] - 2026-12-24
+
 ### Fixed
 
 - Resume keeps looking for a session handoff when an earlier candidate cannot
