@@ -67,7 +67,14 @@ research_dispatch_command() {
 
 research_dispatch_publication() {
     if [[ -z "${OCTOPUS_ACTIVE_PROBE_TASK_GROUP:-}" ]]; then
-        _research_dispatch_publication "$@"
+        if [[ -n "${OCTOPUS_ORCHESTRATOR_PID:-}" ]]; then
+            # Let the orchestrator's signal trap interrupt wait and clean up
+            # its descendants while the publishing child still owns the lock.
+            _research_dispatch_publication "$@" &
+            wait "$!"
+        else
+            _research_dispatch_publication "$@"
+        fi
         return $?
     fi
 

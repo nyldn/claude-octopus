@@ -1412,6 +1412,95 @@ else
     test_fail "locked research publication did not cancel cleanly"
 fi
 
+test_case "SIGTERM stops standalone research verification and resume before publication"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PYTHON'
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+
+root, temp = map(Path, sys.argv[1:])
+hook = temp / "publication-fixture.sh"
+hook.write_text(r'''
+source() {
+    builtin source "$@" || return $?
+    case "$1" in
+        */lib/research-evidence.sh)
+            research_verify_synthesis() {
+                touch "$OCTO_TEST_PUBLICATION/started"
+                while [[ ! -f "$OCTO_TEST_PUBLICATION/release" ]]; do sleep 0.05; done
+                touch "$OCTO_TEST_PUBLICATION/finished"
+            }
+            ;;
+    esac
+    return 0
+}
+''')
+for command in ("research-verify", "research-resume"):
+    fixture = temp / command
+    workspace = fixture / "workspace"
+    session = "publication-fixture"
+    results = workspace / "results" / session
+    results.mkdir(parents=True)
+    env = dict(os.environ, CLAUDE_PLUGIN_DATA=str(workspace), OCTOPUS_RESEARCH_FETCH="false",
+               OCTOPUS_RESEARCH_ROOT=str(workspace / "research-runs"), RESULTS_DIR=str(results),
+               OCTOPUS_RESEARCH_RUN_ID="cancel-standalone", OCTOPUS_RESEARCH_RESUME="false",
+               CLAUDE_CODE_SESSION_ID=session, CODEX_SESSION_ID=session)
+    for key in ("BASH_ENV", "CLAUDE_CODE_SESSION", "OCTOPUS_HOST", "OCTOPUS_ACTIVE_PROBE_TASK_GROUP"):
+        env.pop(key, None)
+    subprocess.run(["bash", "-c", 'source "$1/scripts/lib/research-evidence.sh"; '
+                    'research_run_begin cancel-standalone fixture quick', "bash", str(root)],
+                   cwd=fixture, env=env, check=True, timeout=8)
+    draft = workspace / "research-runs/cancel-standalone/synthesis-draft.md"
+    draft.write_text("The result is provisional [inference].\n")
+    result = results / "probe-synthesis-cancel-standalone.md"
+    result.write_text("Previously published synthesis.\n")
+    args = ["bash", str(root / "scripts/orchestrate.sh"), command, "cancel-standalone"]
+    if command == "research-verify":
+        supplied_draft = fixture / "draft.md"
+        supplied_draft.write_bytes(draft.read_bytes())
+        args.append(str(supplied_draft))
+    with (fixture / "logs").open("w+") as logs:
+        with subprocess.Popen(args, cwd=fixture,
+                              env=dict(env, BASH_ENV=str(hook), OCTO_TEST_PUBLICATION=str(fixture)),
+                              stdout=logs, stderr=logs, start_new_session=True) as wrapper:
+            try:
+                deadline = time.monotonic() + 12
+                while not (fixture / "started").exists() and wrapper.poll() is None:
+                    if time.monotonic() >= deadline:
+                        break
+                    time.sleep(0.02)
+                logs.seek(0)
+                assert (fixture / "started").is_file(), (command, logs.read())
+                wrapper.send_signal(signal.SIGTERM)
+                try:
+                    status = wrapper.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    (fixture / "release").touch()
+                    wrapper.wait(timeout=8)
+                    assert not (fixture / "finished").exists(), f"{command} kept publishing after SIGTERM"
+                    raise
+                assert status == 143, (command, status)
+                assert not (fixture / "finished").exists(), command
+                assert result.read_text() == "Previously published synthesis.\n", command
+                # A fresh command must be able to acquire the run lock and publish.
+                retry = subprocess.run(args, cwd=fixture, env=env, capture_output=True, text=True, timeout=12)
+                assert retry.returncode == 0, (command, retry)
+                assert result.read_bytes() == draft.read_bytes(), command
+            finally:
+                try:
+                    os.killpg(wrapper.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+PYTHON
+then
+    test_pass
+else
+    test_fail "standalone research publication survived cancellation or prevented retry"
+fi
+
 test_case "evidence failure path stops synthesis monitor and restores traps"
 if (
     source "$PROJECT_ROOT/scripts/lib/heuristics.sh"
