@@ -345,7 +345,7 @@ class PublicationTests(unittest.TestCase):
         finally:
             self.root.chmod(0o700)
 
-    def test_elevated_save_keeps_lock_accessible_to_plan_owner(self):
+    def test_elevated_save_does_not_transfer_an_existing_lock(self):
         self.plan.write_text('original')
         original = self.plan.stat()
         lock_path = self.root / '.publish-wbs.json.lock'
@@ -361,15 +361,14 @@ class PublicationTests(unittest.TestCase):
                 return info
             return SimpleNamespace(st_dev=info.st_dev, st_ino=info.st_ino,
                                    st_uid=publisher_uid, st_mode=info.st_mode,
-                                   st_nlink=info.st_nlink)
+                                   st_nlink=info.st_nlink, st_size=info.st_size)
 
         with patch.object(os, 'fstat', side_effect=elevated_lock_stat), \
              patch.object(os, 'geteuid', return_value=publisher_uid), \
              patch.object(os, 'fchown', wraps=os.fchown) as chown:
             publish(self.plan, original, lambda path: path.write_text('updated plan'))
 
-        self.assertEqual(chown.call_count, 1)
-        self.assertEqual(chown.call_args.args[1:], (original.st_uid, -1))
+        chown.assert_not_called()
         self.assertEqual(self.plan.read_text(), 'updated plan')
         self.assertTrue(os.path.samestat(original_lock, lock_path.stat()))
         mode = stat.S_IMODE(lock_path.stat().st_mode)
@@ -390,42 +389,69 @@ class PublicationTests(unittest.TestCase):
         self.assertTrue(os.path.samestat(original_lock, lock_path.stat()))
         self.assertEqual(self.plan.read_text(), 'updated plan')
 
+    def test_existing_sibling_keeps_its_permissions(self):
+        self.root.chmod(0o2770)
+        lock_path = self.root / '.publish-wbs.json.lock'
+        lock_path.write_text('keep private')
+        lock_path.chmod(0o600)
+        original_lock = lock_path.stat()
+
+        with self.assertRaisesRegex(OSError, 'empty regular file'):
+            publish(self.plan, None, lambda path: path.write_text('first plan'))
+
+        current_lock = lock_path.stat()
+        self.assertTrue(os.path.samestat(original_lock, current_lock))
+        self.assertEqual(stat.S_IMODE(current_lock.st_mode), 0o600)
+        self.assertEqual(lock_path.read_text(), 'keep private')
+        self.assertFalse(self.plan.exists())
+
     def test_lock_owner_can_retry_interrupted_shared_initialization(self):
         self.root.chmod(0o2770)
         lock_path = self.root / '.publish-wbs.json.lock'
         with patch.object(os, 'fchmod', side_effect=OSError('interrupted initialization')):
             with self.assertRaisesRegex(OSError, 'interrupted initialization'):
                 publish(self.plan, None, lambda path: path.write_text('unused plan'))
-        original_lock = lock_path.stat()
+        self.assertFalse(lock_path.exists())
         self.assertFalse(self.plan.exists())
 
         publish(self.plan, None, lambda path: path.write_text('retried plan'))
 
         retried_lock = lock_path.stat()
-        self.assertTrue(os.path.samestat(original_lock, retried_lock))
         self.assertEqual(stat.S_IMODE(retried_lock.st_mode), 0o660)
         self.assertEqual(self.plan.read_text(), 'retried plan')
+
+    def test_competing_lock_install_keeps_the_first_inode(self):
+        lock_path = self.root / '.publish-wbs.json.lock'
+        installed = None
+        load_helper = publish.__globals__['run_path']
+
+        def load_with_competitor(helper_path):
+            install = load_helper(helper_path)['publish']
+
+            def competing_install(candidate, destination):
+                nonlocal installed
+                lock_path.touch(mode=0o600, exist_ok=False)
+                installed = lock_path.stat()
+                install(candidate, destination)
+
+            return {'publish': competing_install}
+
+        with patch.dict(publish.__globals__, run_path=load_with_competitor):
+            publish(self.plan, None, lambda path: path.write_text('first plan'))
+
+        self.assertTrue(os.path.samestat(installed, lock_path.stat()))
+        self.assertEqual(self.plan.read_text(), 'first plan')
 
     def test_failed_elevated_save_prepares_lock_for_plan_owner(self):
         self.plan.write_text('original plan')
         original = self.plan.stat()
         lock_path = self.root / '.publish-wbs.json.lock'
         publisher_uid = original.st_uid + 1
-        fstat = os.fstat
-
-        def elevated_lock_stat(fd):
-            info = fstat(fd)
-            if not lock_path.exists() or not os.path.samestat(info, lock_path.stat()):
-                return info
-            return SimpleNamespace(st_dev=info.st_dev, st_ino=info.st_ino,
-                                   st_uid=publisher_uid, st_gid=info.st_gid,
-                                   st_mode=info.st_mode, st_nlink=info.st_nlink)
 
         def fail_metadata(*args):
             raise OSError('injected metadata failure')
 
-        with patch.object(os, 'fstat', side_effect=elevated_lock_stat), \
-             patch.object(os, 'geteuid', return_value=publisher_uid), \
+        with patch.object(os, 'geteuid', return_value=publisher_uid), \
              patch.object(os, 'fchown', wraps=os.fchown) as chown, \
              patch.dict(publish.__globals__, preserve_metadata=fail_metadata):
             with self.assertRaisesRegex(OSError, 'injected metadata failure'):

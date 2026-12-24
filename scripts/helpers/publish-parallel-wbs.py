@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+from runpy import run_path
 import shutil
 import stat
 import subprocess
@@ -43,49 +44,53 @@ def publish_wbs(wbs_path, original, write):
         print(f"WARNING: saved WBS but could not clean up staging: {exc}", file=sys.stderr)
 
 
+def open_publication_lock(lock_path, staging_dir, original):
+    flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        return os.open(lock_path, flags)
+    except FileNotFoundError:
+        pass
+
+    # Prepare the lock's permissions before making its name visible. An
+    # interrupted or competing writer must not leave a half-initialized lock.
+    descriptor, candidate = tempfile.mkstemp(dir=staging_dir, prefix='.publish-')
+    try:
+        owner_mode = stat.S_IRUSR | stat.S_IWUSR
+        parent = lock_path.parent.stat()
+        shared_access = stat.S_IWGRP | stat.S_IXGRP
+        if os.fstat(descriptor).st_gid == parent.st_gid and parent.st_mode & shared_access == shared_access:
+            owner_mode |= stat.S_IRGRP | stat.S_IWGRP
+        os.fchmod(descriptor, owner_mode)
+        if original is not None and original.st_uid != os.geteuid():
+            os.fchown(descriptor, original.st_uid, -1)
+
+        publish_exclusive = run_path(str(Path(__file__).with_name('publish-receipt-lock.py')))['publish']
+        try:
+            publish_exclusive(candidate, lock_path)
+        except FileExistsError:
+            # Another publisher installed its lock first. Use that inode.
+            pass
+    finally:
+        os.close(descriptor)
+    return os.open(lock_path, flags)
+
+
 def publish_staged_wbs(wbs_path, staged, original):
     # Keep a stable sibling file so replacing the plan preserves the lock
     # and publishing only requires write and search access to its directory.
     lock_path = wbs_path.with_name(f'.publish-{wbs_path.name}.lock')
-    flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
-    owner_mode = stat.S_IRUSR | stat.S_IWUSR
-    try:
-        lock = os.open(lock_path, flags | os.O_CREAT | os.O_EXCL, owner_mode)
-        created = True
-    except FileExistsError:
-        lock = os.open(lock_path, flags)
-        created = False
+    lock = open_publication_lock(lock_path, staged.parent, original)
     try:
         opened = os.fstat(lock)
-        if not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1:
-            raise OSError('WBS publication lock must be a regular file with one link')
+        if not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1 or opened.st_size != 0:
+            raise OSError('WBS publication lock must be an empty regular file with one link')
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise BlockingIOError('another WBS publication is in progress; retry with the current plan') from exc
         current = lock_path.lstat()
-        if not os.path.samestat(opened, current) or current.st_nlink != 1:
+        if not os.path.samestat(opened, current) or current.st_nlink != 1 or current.st_size != 0:
             raise OSError('WBS publication lock changed; retry with the current plan')
-
-        publisher_uid = os.geteuid()
-        mode = stat.S_IMODE(opened.st_mode)
-        if created or (opened.st_uid == publisher_uid and mode == owner_mode):
-            # The owner can finish initialization if the first save stopped
-            # while the lock still had its initial owner-only mode.
-            parent = wbs_path.parent.stat()
-            shared_access = stat.S_IWGRP | stat.S_IXGRP
-            desired_mode = owner_mode
-            if opened.st_gid == parent.st_gid and parent.st_mode & shared_access == shared_access:
-                desired_mode |= stat.S_IRGRP | stat.S_IWGRP
-            if mode != desired_mode:
-                os.fchmod(lock, desired_mode)
-                mode = desired_mode
-        if original is not None and opened.st_uid == publisher_uid and opened.st_uid != original.st_uid:
-            # Hand off access before metadata checks so a rejected save can
-            # still be retried by the owner of the existing plan.
-            if not created:
-                os.fchmod(lock, mode | owner_mode)
-            os.fchown(lock, original.st_uid, -1)
 
         if original is None:
             if os.path.lexists(wbs_path):

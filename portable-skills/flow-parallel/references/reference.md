@@ -43,16 +43,20 @@ WBSEOF
 If validation or publication fails, stop and keep any previously saved plan
 available for retry. Initial publication and wave assignment share a
 publication lock. Wait for other editors to finish before saving because
-editors outside this workflow do not take that lock. Both writes need write
+edits outside this workflow can still be overwritten during replacement.
+Both writes need write
 and search access to the directory containing the plan so they can stage and
 replace it. For a symlinked `wbs.json`, those permissions apply to the resolved
 target's directory. An existing plan must have a single hard link, and the
 runner must be able to preserve its owner, group, and permissions. If the
 runner lacks those permissions, ask the plan owner or an authorized project
-writer to save it. In a group-writable
-setgid plan directory, a new lock inherits the directory group and grants it
-read and write access. If an earlier lock lacks that access, its owner can grant the
-intended group access on the existing file while publishers are idle.
+writer to save it. Staging copies the previous plan to preserve its access
+metadata, so the filesystem and file-size limits must permit that copy even
+when the replacement is smaller. In a group-writable setgid plan directory,
+a new lock inherits the directory group and grants it read and write access.
+Its ownership and permissions are set before it becomes visible. If an
+earlier lock lacks the required access, ask its owner to verify that it is a
+Parallel lock and correct its permissions while publishers are idle.
 
 A hard interruption can leave a private `.wbs.*` staging directory. Later
 runs use the saved plan and ignore staging directories.
