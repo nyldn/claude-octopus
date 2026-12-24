@@ -12,6 +12,8 @@
   Define stops before recording completion. ([#1796](https://github.com/nyldn/claude-octopus/pull/1796), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
 - The `uberllm-agent` seat now connects to MartLLM's current API endpoint.
   Keep using the same API key and model settings. ([#1798](https://github.com/nyldn/claude-octopus/pull/1798))
+- Local issue IDs stay unique past `999`. The next ID uses entries in both
+  open and resolved tables and ignores references in descriptions. ([#1799](https://github.com/nyldn/claude-octopus/pull/1799), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
 
 ## [12.2.3] - 2026-12-23
 

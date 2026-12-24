@@ -10,7 +10,7 @@ This page archives the detailed release highlights moved out of the top of `READ
 
 | Version | Highlights |
 |---------|------------|
-| **v12.2.4** | Careful mode detects destructive commands in long input. Define keeps project state and the roadmap tied to its validated report. The UberLLM seat uses the current MartLLM endpoint. |
+| **v12.2.4** | Careful mode detects destructive commands in long input. Define keeps project state and the roadmap tied to its validated report. The UberLLM seat uses the current MartLLM endpoint. Local issue IDs stay unique past 999. |
 | **v12.2.3** | Discover commands stop before research if workflow state cannot initialize. Design Lineage returns up to ten matches and reports when it cannot access saved designs. |
 | **v12.2.2** | Resume uses the first readable session handoff. The Discover skill stops if it cannot load or recover prior workflow state. Successful recovery archives malformed state and starts fresh. The Antigravity guide explains how to list and select models. |
 | **v12.2.1** | Quick Mode keeps same-second summaries, Design Lineage restores the current revision after older files are edited, and Windows JSON state saves retry temporary `EPERM` errors from renames. |
