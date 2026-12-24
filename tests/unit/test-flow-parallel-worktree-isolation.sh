@@ -728,7 +728,11 @@ PY_CHANGE_PLAN
         fi
     done
 
-    for failure in no-xattrs denied-xattrs cleanup; do
+    metadata_failures=(denied-darwin-metadata cleanup)
+    if [[ "$(uname -s)" != Darwin ]]; then
+        metadata_failures+=(no-xattrs denied-xattrs)
+    fi
+    for failure in "${metadata_failures[@]}"; do
         cp "$fixture/original.json" "$wbs"
         test_case "${skill#"$PROJECT_ROOT"/} reports the WBS save accurately ($failure)"
         if (
@@ -737,9 +741,15 @@ PY_CHANGE_PLAN
             python3() {
                 {
                     cat <<'PY_SAVE_FAILURE'
+import ctypes
 import errno
 import os
+from pathlib import Path
+import runpy
+import sys
 import tempfile
+from types import SimpleNamespace
+from unittest.mock import patch
 
 failure = os.environ['WBS_TEST_FAILURE']
 if failure == 'cleanup':
@@ -748,6 +758,32 @@ if failure == 'cleanup':
         cleanup(directory)
         raise OSError('injected cleanup failure')
     tempfile.TemporaryDirectory.cleanup = fail_cleanup
+elif failure == 'denied-darwin-metadata':
+    def fail_copyfile(source, destination, state, flags):
+        assert Path(os.fsdecode(destination)).is_file()
+        assert flags == 7
+        print('injected Darwin metadata copy failure', file=sys.stderr)
+        ctypes.set_errno(errno.EACCES)
+        return -1
+
+    load_script = runpy.run_path
+
+    def load_with_darwin_metadata(*args, **kwargs):
+        script = load_script(*args, **kwargs)
+        if 'publish_wbs' in script:
+            publisher = script['publish_wbs'].__globals__
+            preserve_metadata = publisher['preserve_metadata']
+
+            def preserve_darwin_metadata(*args):
+                library = SimpleNamespace(copyfile=fail_copyfile)
+                # Leave locking on the real host and exercise Darwin's metadata branch.
+                with patch.object(sys, 'platform', 'darwin'), patch.object(ctypes, 'CDLL', return_value=library):
+                    preserve_metadata(*args)
+
+            publisher['preserve_metadata'] = preserve_darwin_metadata
+        return script
+
+    runpy.run_path = load_with_darwin_metadata
 else:
     def list_attributes(path):
         code = errno.ENOTSUP if failure == 'no-xattrs' else errno.EACCES
@@ -760,7 +796,7 @@ PY_SAVE_FAILURE
             # shellcheck source=/dev/null
             source "$gate"
         ) > "$fixture/stdout" 2> "$fixture/stderr"; then
-            if [[ "$failure" != denied-xattrs ]] &&
+            if [[ "$failure" != denied-* ]] &&
                 jq -e '[.work_packages[].wave] == [1, 2]' "$wbs" >/dev/null &&
                 { [[ "$failure" != cleanup ]] || grep -Fq 'saved WBS but could not clean up' "$fixture/stderr"; }; then
                 test_pass
@@ -769,6 +805,10 @@ PY_SAVE_FAILURE
             fi
         elif [[ "$failure" == denied-xattrs ]] && cmp -s "$fixture/original.json" "$wbs" &&
             grep -Eq 'could not save wave assignments: .*injected xattr listing failure' "$fixture/stderr"; then
+            test_pass
+        elif [[ "$failure" == denied-darwin-metadata ]] && cmp -s "$fixture/original.json" "$wbs" &&
+            grep -Fq 'injected Darwin metadata copy failure' "$fixture/stderr" &&
+            grep -Fq 'could not save wave assignments:' "$fixture/stderr"; then
             test_pass
         else
             test_fail "unexpected wave assignment failure: $(cat "$fixture/stderr")"
