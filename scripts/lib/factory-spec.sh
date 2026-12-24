@@ -623,6 +623,12 @@ try:
     try:
         # Serialize all Factory scorecard writers across publication and rollback.
         fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            os.lstat(".holdout-retirement", dir_fd=directory)
+        except FileNotFoundError:
+            pass
+        else:
+            sys.exit("Cannot publish a scorecard with unfinished Factory evidence retirement; inspect the run and its numbered archives")
         if expected:
             publish_with_holdout()
         else:

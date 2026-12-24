@@ -1543,7 +1543,7 @@ for changed_attempt in initial retry binary; do
 done
 
 for production_case in dual-provider long-holdout score-only-multi-holdout oversize failed-primary failed-supplement failed-both failed-all whitespace-all scoring-failed scoring-empty scoring-whitespace scoring-malformed scoring-range scoring-negative scoring-duplicate scoring-bare-behavior scoring-bare-constraint scoring-bare-quality scoring-retry-malformed scoring-asterisk scoring-markdown scoring-fallback holdout-retry-failed holdout-retry-success holdout-retry-missing holdout-retry-blank holdout-retry-nonfile holdout-retry-replaced holdout-retry-extra-newline holdout-retry-archive-exists holdout-retry-archive-publish-fails holdout-retry-archive-late-file holdout-retry-archive-late-directory holdout-retry-archive-source-changed \
-                       holdout-retry-score-retirement-fails holdout-retry-reply-retirement-fails \
+                       holdout-retry-score-retirement-fails holdout-retry-reply-retirement-fails holdout-retry-retirement-interrupted \
                        holdout-retry-archive-scenarios-replaced holdout-retry-archive-scenarios-removed \
                        holdout-retry-archive-visible-replaced holdout-retry-archive-visible-removed \
                        holdout-retry-archive-score-replaced holdout-retry-archive-score-removed \
@@ -1631,7 +1631,8 @@ for production_case in dual-provider long-holdout score-only-multi-holdout overs
                 if [[ "$#" == 5 && "$3" == *os.link* && "$5" == */holdout-results-before-retry-1.md ]]; then
                     prepare_retry_archive_destination "$5" || return
                 fi
-                if [[ "$production_case" == holdout-retry-*-retirement-fails &&
+                if [[ ( "$production_case" == holdout-retry-*-retirement-fails ||
+                        "$production_case" == holdout-retry-retirement-interrupted ) &&
                       "${3:-}" == *'os.unlink(scorecard,'* ]]; then
                     local unlink_hook='
 import errno
@@ -1641,6 +1642,9 @@ import sys
 blocked = sys.argv.pop()
 unlink = os.unlink
 def fail_retirement(path, **kwargs):
+    if blocked == "interrupt" and path == "satisfaction-scores.json":
+        unlink(path, **kwargs)
+        os._exit(137)
     if path == blocked:
         with open("retirement-attempted", "w"):
             pass
@@ -1651,6 +1655,8 @@ os.unlink = fail_retirement
                     local blocked=satisfaction-scores.json
                     if [[ "$production_case" == holdout-retry-reply-retirement-fails ]]; then
                         blocked=holdout-results.md
+                    elif [[ "$production_case" == holdout-retry-retirement-interrupted ]]; then
+                        blocked=interrupt
                     fi
                     command python3 "$1" "$2" "$unlink_hook$3" "${@:4}" "$blocked"
                     return $?
@@ -1662,7 +1668,8 @@ os.unlink = fail_retirement
                 if [[ "${2:-}" == *'Score: '* && "${2:-}" == *' -> FAIL' &&
                       $(wc -l < implementation-calls) -eq 1 ]]; then
                     change_reply_after_scoring || exit 42
-                    if [[ "$production_case" == holdout-retry-*-retirement-fails ]]; then
+                    if [[ "$production_case" == holdout-retry-*-retirement-fails ||
+                          "$production_case" == holdout-retry-retirement-interrupted ]]; then
                         local run_dirs=(.octo/factory/factory-*)
                         cp -- "${run_dirs[0]}/satisfaction-scores.json" first-scorecard || exit 42
                     fi
@@ -1769,6 +1776,23 @@ PYGENERATE
         esac
         factory_run spec.md "$target" "$retries" true > output 2>&1 || rc=$?
         case "$production_case" in
+            holdout-retry-retirement-interrupted)
+                run_dirs=(.octo/factory/factory-*)
+                run_dir=${run_dirs[0]}
+                [[ "$rc" == 1 && $(wc -l < implementation-calls) -eq 1 &&
+                   ! -e reported && ! -e "$run_dir/satisfaction-scores.json" ]] &&
+                    cmp -- first-scorecard "$run_dir/satisfaction-scores-before-retry-1.json" &&
+                    cmp -- first-holdout-reply "$run_dir/holdout-results.md" &&
+                    cmp -- first-holdout-reply "$run_dir/holdout-results-before-retry-1.md" || exit 1
+                if _factory_publish_holdout_reply "$run_dir/holdout-results.md" "new evaluation" 2> refusal ||
+                   _factory_publish_json "$run_dir/satisfaction-scores.json" '{"replacement":true}' 2>> refusal; then
+                    exit 1
+                fi
+                [[ $(grep -c 'unfinished Factory evidence retirement' refusal) -eq 2 &&
+                   ! -e "$run_dir/satisfaction-scores.json" ]] &&
+                    cmp -- first-holdout-reply "$run_dir/holdout-results.md"
+                exit $?
+                ;;
             holdout-retry-*-retirement-fails)
                 run_dirs=(.octo/factory/factory-*)
                 run_dir=${run_dirs[0]}

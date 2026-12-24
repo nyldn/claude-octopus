@@ -443,6 +443,12 @@ try:
         # the retry path before another evaluation can replace it.
         fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
         try:
+            os.lstat(".holdout-retirement", dir_fd=directory)
+        except FileNotFoundError:
+            pass
+        else:
+            sys.exit("Cannot publish holdout results with unfinished Factory evidence retirement; inspect the run and its numbered archives")
+        try:
             os.stat("satisfaction-scores.json", dir_fd=directory, follow_symlinks=False)
         except FileNotFoundError:
             os.replace(os.path.basename(source), os.path.basename(destination),
@@ -562,6 +568,7 @@ run_dir, retry = sys.argv[1:]
 expected_reply, expected_scorecard = sys.stdin.buffer.read().split(b"\0", 1)
 holdout = "holdout-results.md"
 scorecard = "satisfaction-scores.json"
+retirement = ".holdout-retirement"
 
 def matches(directory, name, expected):
     try:
@@ -580,25 +587,32 @@ try:
             sys.exit(f"Cannot retry Factory with changed holdout results in {run_dir}")
         if not matches(directory, scorecard, expected_scorecard):
             sys.exit(f"Cannot retry Factory with a missing or changed satisfaction scorecard in {run_dir}")
-        # Keep the weighted score with the archived holdout even if retirement fails.
-        archived_scorecard = f"satisfaction-scores-before-retry-{retry}.json"
-        os.link(scorecard, archived_scorecard, src_dir_fd=directory, dst_dir_fd=directory,
-                follow_symlinks=False)
-        # A failed score removal must keep the evidence that supports it.
-        os.unlink(scorecard, dir_fd=directory)
+        # The lock disappears on process exit. Keep a marker until both files
+        # have been retired or the previous pair is confirmed intact.
+        os.close(os.open(retirement, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory))
         try:
-            os.unlink(holdout, dir_fd=directory)
+            # Keep the weighted score with the archived holdout even if retirement fails.
+            archived_scorecard = f"satisfaction-scores-before-retry-{retry}.json"
+            os.link(scorecard, archived_scorecard, src_dir_fd=directory, dst_dir_fd=directory,
+                    follow_symlinks=False)
+            # A failed score removal must keep the evidence that supports it.
+            os.unlink(scorecard, dir_fd=directory)
+            try:
+                os.unlink(holdout, dir_fd=directory)
+            except OSError:
+                if matches(directory, holdout, expected_reply):
+                    try:
+                        os.link(archived_scorecard, scorecard, src_dir_fd=directory,
+                                dst_dir_fd=directory, follow_symlinks=False)
+                    except OSError as error:
+                        print(f"Could not restore Factory scorecard; retained {archived_scorecard}: {error}",
+                              file=sys.stderr)
+                raise
         except OSError:
-            # Keep the scored reply protected from a later publisher if
-            # retirement failed while the original reply is still current.
-            if matches(directory, holdout, expected_reply):
-                try:
-                    os.link(archived_scorecard, scorecard, src_dir_fd=directory,
-                            dst_dir_fd=directory, follow_symlinks=False)
-                except OSError as error:
-                    print(f"Could not restore Factory scorecard; retained {archived_scorecard}: {error}",
-                          file=sys.stderr)
+            if matches(directory, holdout, expected_reply) and matches(directory, scorecard, expected_scorecard):
+                os.unlink(retirement, dir_fd=directory)
             raise
+        os.unlink(retirement, dir_fd=directory)
     finally:
         os.close(directory)
 except OSError as error:
