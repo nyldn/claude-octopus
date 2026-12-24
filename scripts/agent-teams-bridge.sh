@@ -299,7 +299,7 @@ bridge_get_idle_dispatch_target() {
     ' "$_BRIDGE_LEDGER" 2>/dev/null)
 
     # Prefer the requested provider
-    if echo "$idle_providers" | grep -q "^${preferred_provider}$"; then
+    if grep -q "^${preferred_provider}$" <<< "$idle_providers"; then
         echo "$preferred_provider"
         return 0
     fi
