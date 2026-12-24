@@ -70,6 +70,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
         continue
     section = entry.read_text().split('#### Step 2: Create Shipped Checkpoint', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+    archive_section = entry.read_text().split('### Phase 4: Archive Project State', 1)[1]
+    archive_recipe = re.search(r'```bash\n(.*?)\n```', archive_section, re.S)[1]
     for strict in (False, True):
         for scenario, nested in itertools.product(('clean', 'missing head', 'missing root', 'advanced head',
                          'unstaged', 'staged', 'untracked', 'wrong root', 'tag exists',
@@ -80,7 +82,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                          'checkpoint clock failure', 'empty checkpoint clock',
                          'archive missing', 'archive parent link', 'archive directory link',
                          'archive state missing', 'archive state link', 'archive state fifo',
-                         'archive state hard link', 'archive state empty'), (False, True)):
+                         'archive state hard link', 'archive state empty', 'nested project archive',
+                         'archive project outside', 'archive project link'), (False, True)):
             with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
                 physical = Path(temporary) / 'physical'
                 physical.mkdir()
@@ -93,13 +96,14 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                            GIT_AUTHOR_NAME='Fixture', GIT_AUTHOR_EMAIL='fixture@example.invalid',
                            GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.invalid',
                            ARCHIVE_TIMESTAMP='fixture')
+                env.pop('ARCHIVE_PROJECT_DIR', None)
 
                 def git(*args):
                     return subprocess.check_output(['git', *args], cwd=project, env=env,
                                                    stderr=subprocess.DEVNULL, text=True).strip()
 
                 git('init', '-q', '-b', 'main')
-                (project / '.gitignore').write_text('.octo/\ncompleted\n')
+                (project / '.gitignore').write_text('.octo/\ncompleted\n/linked-project\n')
                 (project / 'source.txt').write_text('audited source\n')
                 git('add', '.')
                 git('commit', '-qm', 'audited revision')
@@ -123,7 +127,22 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                 archive_parent = project / '.octo/archive'
                 archive = archive_parent / 'fixture'
                 archived_state = archive / 'STATE.md'
-                if scenario != 'archive missing':
+                if scenario in ('nested project archive', 'archive project outside', 'archive project link'):
+                    archive_project = (Path(temporary) / 'external-project' if scenario == 'archive project outside'
+                                       else project / 'packages' / 'nested app')
+                    (archive_project / '.octo').mkdir(parents=True)
+                    (archive_project / '.octo/STATE.md').write_text('status: delivery_pending\n')
+                    archive_result = subprocess.run(['bash', '-eu', '-c', archive_recipe], cwd=archive_project,
+                                                    env=env, capture_output=True, text=True, check=True, timeout=10)
+                    archive_fields = dict(line.split('=', 1) for line in archive_result.stdout.splitlines())
+                    assert archive_fields['ARCHIVE_PROJECT_DIR'] == str(archive_project.resolve()), archive_result
+                    assert (archive_project / archive_fields['ARCHIVE_DIR'] / 'STATE.md').is_file(), archive_result
+                    env.update(archive_fields)
+                    if scenario == 'archive project link':
+                        linked_project = project / 'linked-project'
+                        linked_project.symlink_to(archive_project.resolve(), target_is_directory=True)
+                        env['ARCHIVE_PROJECT_DIR'] = str(project.resolve() / linked_project.name)
+                elif scenario != 'archive missing':
                     archive.mkdir(parents=True)
                     if scenario == 'archive state link':
                         archived_state.symlink_to(project / '.octo/STATE.md')
@@ -209,7 +228,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                 }.get(scenario, '')
                 result = subprocess.run(command + [clock + recipe + '\nprintf done > completed'],
                                         cwd=invocation_directory, env=env, capture_output=True, text=True, timeout=10)
-                accepted = scenario in ('clean', 'submodule clean')
+                accepted = scenario in ('clean', 'submodule clean', 'nested project archive')
                 valid = ((result.returncode == 0) == accepted
                          and (invocation_directory / 'completed').exists() == accepted
                          and (git('rev-parse', 'HEAD') != before_head if scenario == 'concurrent commit'
@@ -218,7 +237,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                          and git('ls-files', '-v') == before_flags
                          and git('status', '--porcelain=v1') == before_status)
                 if accepted:
-                    valid = valid and git('rev-parse', 'octo-checkpoint-shipped-fixture^{}') == audited
+                    checkpoint = 'octo-checkpoint-shipped-' + env['ARCHIVE_TIMESTAMP']
+                    valid = valid and git('rev-parse', checkpoint + '^{}') == audited
                 elif scenario.startswith('archive '):
                     valid = (valid and git('tag') == '' and 'Checkpoint pending:' in result.stderr
                              and 'state archive' in result.stderr and 'Checkpoint created:' not in result.stdout)

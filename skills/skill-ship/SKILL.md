@@ -375,10 +375,12 @@ echo "Total lessons captured: $LESSON_COUNT"
 
 Run this entire block in one shell. Reject linked state paths and nonregular
 files before reading them. A failed copy stops delivery. Retain the exact
-printed `ARCHIVE_DIR` and `ARCHIVE_TIMESTAMP` in the host context and restate
-them in every later shell that uses them. Never infer another run's archive.
+printed `ARCHIVE_DIR`, `ARCHIVE_TIMESTAMP`, and `ARCHIVE_PROJECT_DIR` in the
+host context and restate them in every later shell that uses them. Never
+infer another run's archive.
 
 ```bash
+ARCHIVE_PROJECT_DIR=$(pwd -P) || exit 1
 ARCHIVE_DIR=$(python3 -I - <<'PY_ARCHIVE'
 from contextlib import ExitStack
 from datetime import datetime, timezone
@@ -420,7 +422,8 @@ except OSError as error:
 PY_ARCHIVE
 ) || exit 1
 ARCHIVE_TIMESTAMP=${ARCHIVE_DIR##*/}
-printf 'ARCHIVE_DIR=%s\nARCHIVE_TIMESTAMP=%s\n' "$ARCHIVE_DIR" "$ARCHIVE_TIMESTAMP"
+printf 'ARCHIVE_DIR=%s\nARCHIVE_TIMESTAMP=%s\nARCHIVE_PROJECT_DIR=%s\n' \
+  "$ARCHIVE_DIR" "$ARCHIVE_TIMESTAMP" "$ARCHIVE_PROJECT_DIR"
 ```
 
 Only a successful exit verifies the archive. Failed attempts may leave a private
@@ -582,9 +585,12 @@ PY_STATE
 
 #### Step 2: Create Shipped Checkpoint
 
-Restore the exact `AUDIT_REPO` and `AUDIT_HEAD` retained from Phase 2 and the
-`ARCHIVE_TIMESTAMP` printed by the successful Phase 4 archive. A later commit
-or uncommitted source requires a fresh audit before a shipped checkpoint.
+Restore the exact `AUDIT_REPO` and `AUDIT_HEAD` from Phase 2 and the
+`ARCHIVE_TIMESTAMP` and `ARCHIVE_PROJECT_DIR` from Phase 4. For earlier archive
+records, supply the physical directory that created the archive. The
+repository root is the default for older root-level records. The archive must
+contain its saved `STATE.md`. A later commit or uncommitted source requires a
+fresh audit before a shipped checkpoint.
 Ignored local delivery records are not included in a Git tag; report them
 separately. Stop finalization if checkpoint creation fails. Use an exclusive
 worktree for finalization, with other source writers stopped. Concurrent edits
@@ -597,8 +603,9 @@ and commits during checkpoint creation are unsupported.
 : "${ARCHIVE_TIMESTAMP:?Restore the successful archive timestamp from Phase 4}"
 CHECKPOINT_REPO=$(git rev-parse --show-toplevel) || exit 1
 CHECKPOINT_COMMIT=$(git rev-parse --verify HEAD^{commit}) || exit 1
-python3 -I - "$CHECKPOINT_REPO" "$ARCHIVE_TIMESTAMP" <<'PY_CHECKPOINT_INDEX' || exit 1
+python3 -I - "$CHECKPOINT_REPO" "$ARCHIVE_TIMESTAMP" "${ARCHIVE_PROJECT_DIR:-}" <<'PY_CHECKPOINT_INDEX' || exit 1
 from contextlib import ExitStack
+from pathlib import Path
 import os
 import stat
 import subprocess
@@ -609,11 +616,16 @@ archive_name = sys.argv[2]
 try:
     if archive_name in ('.', '..') or os.path.basename(archive_name) != archive_name:
         raise ValueError('expected an archive name from the archive step')
+    repository = Path(sys.argv[1]).resolve(strict=True)
+    project = Path(sys.argv[3]) if sys.argv[3] else repository
+    project_parts = project.relative_to(repository).parts
+    if '..' in project_parts:
+        raise ValueError('expected an archive project inside the audited checkout')
     with ExitStack() as opened:
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-        directory = os.open(os.path.join(sys.argv[1], '.octo'), flags)
+        directory = os.open(repository, flags)
         opened.callback(os.close, directory)
-        for part in ('archive', archive_name):
+        for part in (*project_parts, '.octo', 'archive', archive_name):
             directory = os.open(part, flags, dir_fd=directory)
             opened.callback(os.close, directory)
         record = os.stat('STATE.md', dir_fd=directory, follow_symlinks=False)
