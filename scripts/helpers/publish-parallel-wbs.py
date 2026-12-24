@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Publish a Parallel work breakdown without truncating its saved plan."""
 
+import ctypes
 import errno
 import fcntl
 import json
@@ -10,7 +11,6 @@ import re
 from runpy import run_path
 import shutil
 import stat
-import subprocess
 import sys
 import tempfile
 
@@ -30,15 +30,12 @@ def publish_wbs(wbs_path, original, write):
     try:
         with tempfile.TemporaryDirectory(dir=wbs_path.parent, prefix='.wbs.') as staging:
             staged = Path(staging) / wbs_path.name
-            if original is not None:
-                if not stat.S_ISREG(original.st_mode) or original.st_nlink != 1:
-                    raise OSError('saved WBS must be a regular file with a single hard link')
-                # The host's cp preserves access ACLs, including on macOS.
-                subprocess.run(['cp', '-p', wbs_path, staged], check=True)
+            if original is not None and (not stat.S_ISREG(original.st_mode) or original.st_nlink != 1):
+                raise OSError('saved WBS must be a regular file with a single hard link')
             write(staged)
             publish_staged_wbs(wbs_path, staged, original)
             published = True
-    except (OSError, subprocess.CalledProcessError) as exc:
+    except OSError as exc:
         if not published:
             raise
         print(f"WARNING: saved WBS but could not clean up staging: {exc}", file=sys.stderr)
@@ -114,16 +111,29 @@ def publish_staged_wbs(wbs_path, staged, original):
 
 
 def preserve_metadata(wbs_path, staged, original):
-    if hasattr(os, 'listxattr'):
-        # Linux cp -p preserves ACLs but may omit other extended attributes.
-        source_attrs = extended_attributes(wbs_path)
-        staged_attrs = extended_attributes(staged)
-        for name in staged_attrs - source_attrs:
-            os.removexattr(staged, name)
-        for name in source_attrs:
-            value = os.getxattr(wbs_path, name)
-            if name not in staged_attrs or os.getxattr(staged, name) != value:
-                os.setxattr(staged, name, value)
+    if sys.platform == 'darwin':
+        # Darwin stores ACLs independently of extended attributes.
+        copyfile = ctypes.CDLL(None, use_errno=True).copyfile
+        copyfile.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_uint]
+        copyfile_metadata = 7
+        if copyfile(os.fsencode(wbs_path), os.fsencode(staged), None, copyfile_metadata) != 0:
+            code = ctypes.get_errno()
+            raise OSError(code, os.strerror(code), wbs_path)
+    else:
+        copied = staged.stat()
+        if (copied.st_uid, copied.st_gid) != (original.st_uid, original.st_gid):
+            os.chown(staged, original.st_uid, original.st_gid)
+        os.chmod(staged, stat.S_IMODE(original.st_mode))
+        if hasattr(os, 'listxattr'):
+            # Linux exposes POSIX access ACLs as extended attributes.
+            source_attrs = extended_attributes(wbs_path)
+            staged_attrs = extended_attributes(staged)
+            for name in staged_attrs - source_attrs:
+                os.removexattr(staged, name)
+            for name in source_attrs:
+                value = os.getxattr(wbs_path, name)
+                if name not in staged_attrs or os.getxattr(staged, name) != value:
+                    os.setxattr(staged, name, value)
     copied = staged.stat()
     if (copied.st_uid, copied.st_gid, stat.S_IMODE(copied.st_mode)) != (
         original.st_uid, original.st_gid, stat.S_IMODE(original.st_mode),
@@ -201,7 +211,7 @@ def main():
             validate_wbs(staged)
 
         publish_wbs(wbs_path, original, write)
-    except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
+    except (OSError, RuntimeError) as exc:
         sys.exit(f"WBS publication: FAILED - could not save the plan: {exc}")
 
 

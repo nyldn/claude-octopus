@@ -158,6 +158,17 @@ for skill in "${SKILL_FILES[@]}"; do
 done
 
 # Exercise initial WBS publication independently of validation and wave assignment.
+run_limited_wbs_recipe() (
+    cd "$1" || exit 1
+    OCTO_ROOT="$PROJECT_ROOT" bash -c '
+        python3() (
+            ulimit -f 1
+            command python3 "$@"
+        )
+        source "$1"
+    ' wbs-recipe "$2"
+)
+
 for skill in "${SKILL_FILES[@]}" "$PROJECT_ROOT/portable-skills/flow-parallel/SKILL.md" \
     "$PROJECT_ROOT/adapters/factory/skills/flow-parallel/SKILL.md"; do
     recipe="$TEST_TMP_DIR/wbs-publish.sh"
@@ -166,6 +177,22 @@ for skill in "${SKILL_FILES[@]}" "$PROJECT_ROOT/portable-skills/flow-parallel/SK
     mkdir -p "$fixture/.octo/parallel"
     wbs="$fixture/.octo/parallel/wbs.json"
     printf '%s\n' '{"task":"Previous plan","work_packages":[{"id":"WP-1"}]}' > "$fixture/prior.json"
+    python3 -I - "$wbs" <<'PY_OLD_WBS'
+import json
+from pathlib import Path
+import sys
+
+Path(sys.argv[1]).write_text(json.dumps({"task": "old" * 8192, "work_packages": [{"id": "WP-1"}]}))
+PY_OLD_WBS
+    chmod 640 "$wbs"
+    test_case "${skill#"$PROJECT_ROOT"/} can replace a saved plan larger than the current file-size limit"
+    if run_limited_wbs_recipe "$fixture" "$recipe" > "$fixture/stdout" 2> "$fixture/stderr" &&
+        jq -e '.task == "<compound task description>"' "$wbs" >/dev/null &&
+        [[ -n "$(find "$wbs" -perm 640 -print)" ]]; then
+        test_pass
+    else
+        test_fail "the publisher could not save the smaller plan: $(cat "$fixture/stderr")"
+    fi
     cp "$fixture/prior.json" "$wbs"
     chmod 640 "$wbs"
     python3 -I - "$recipe" <<'PY_LARGE_WBS'
@@ -177,8 +204,10 @@ recipe.write_text(recipe.read_text().replace("<compound task description>", "a" 
 PY_LARGE_WBS
 
     test_case "${skill#"$PROJECT_ROOT"/} preserves the saved WBS after an interrupted initial write"
-    if (cd "$fixture" && ulimit -c 0 && ulimit -f 1 && OCTO_ROOT="$PROJECT_ROOT" bash "$recipe") > "$fixture/stdout" 2> "$fixture/stderr"; then
+    if run_limited_wbs_recipe "$fixture" "$recipe" > "$fixture/stdout" 2> "$fixture/stderr"; then
         test_fail "WBS publication returned success after a partial write"
+    elif ! grep -Fq 'WBS publication: FAILED' "$fixture/stderr"; then
+        test_fail "the file-size limit did not reach the WBS publisher"
     elif ! cmp -s "$fixture/prior.json" "$wbs"; then
         test_fail "the failed WBS publication damaged the previous plan"
     elif [[ -n "$(find "$fixture/.octo/parallel" -name '.wbs.*' -print)" ]]; then
@@ -210,9 +239,11 @@ PY_LARGE_WBS
     test_case "${skill#"$PROJECT_ROOT"/} preserves a symlinked plan after an interrupted save"
     mv "$wbs" "$fixture/saved-plan.json"
     ln -s "$fixture/saved-plan.json" "$wbs"
-    if (cd "$fixture" && ulimit -c 0 && ulimit -f 1 && OCTO_ROOT="$PROJECT_ROOT" bash "$recipe") \
+    if run_limited_wbs_recipe "$fixture" "$recipe" \
         > "$fixture/stdout" 2> "$fixture/stderr"; then
         test_fail "WBS publication falsely succeeded after an interrupted save through a symlink"
+    elif ! grep -Fq 'WBS publication: FAILED' "$fixture/stderr"; then
+        test_fail "the file-size limit did not reach the symlinked WBS publisher"
     elif [[ -L "$wbs" ]] && cmp -s "$fixture/prior.json" "$fixture/saved-plan.json"; then
         test_pass
     else
@@ -273,8 +304,11 @@ import errno
 import io
 import os
 from pathlib import Path
+import pwd
 from runpy import run_path
+import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -311,6 +345,29 @@ class PublicationTests(unittest.TestCase):
             publish(self.plan, original, lambda path: path.write_text('stale update'))
         publish(self.plan, self.plan.stat(), lambda path: path.write_text('retried update'))
         self.assertEqual(self.plan.read_text(), 'retried update')
+
+    def test_replacement_preserves_access_acl(self):
+        self.plan.write_text('original')
+        if sys.platform == 'darwin':
+            owner = pwd.getpwuid(os.getuid()).pw_name
+            subprocess.run(['chmod', '+a', f'{owner} allow read', self.plan], check=True)
+
+            def read_acl():
+                listing = subprocess.check_output(['ls', '-lde', self.plan], text=True)
+                return listing.splitlines()[1:]
+        elif shutil.which('setfacl') and shutil.which('getfacl'):
+            subprocess.run(['setfacl', '-m', f'u:{os.getuid()}:r--', self.plan], check=True)
+
+            def read_acl():
+                return subprocess.check_output(['getfacl', '-c', self.plan], text=True)
+        else:
+            self.skipTest('access ACL fixture needs the host ACL tools')
+
+        original_acl = read_acl()
+        self.assertTrue(original_acl)
+        publish(self.plan, self.plan.stat(), lambda path: path.write_text('updated plan'))
+        self.assertEqual(read_acl(), original_acl)
+        self.assertEqual(self.plan.read_text(), 'updated plan')
 
     def test_first_publication_before_cleanup(self):
         plan = self.plan

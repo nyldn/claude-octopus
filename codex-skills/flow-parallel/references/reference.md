@@ -50,9 +50,8 @@ replace it. For a symlinked `wbs.json`, those permissions apply to the resolved
 target's directory. An existing plan must have a single hard link, and the
 runner must be able to preserve its owner, group, and permissions. If the
 runner lacks those permissions, ask the plan owner or an authorized project
-writer to save it. Staging copies the previous plan to preserve its access
-metadata, so the filesystem and file-size limits must permit that copy even
-when the replacement is smaller. In a group-writable setgid plan directory,
+writer to save it. A smaller replacement can be saved when it fits the
+current file-size limit. In a group-writable setgid plan directory,
 a new lock inherits the directory group and grants it read and write access.
 Its ownership and permissions are set before it becomes visible. If an
 earlier lock lacks the required access, ask its owner to verify that it is a
@@ -130,7 +129,6 @@ import json
 import os
 from pathlib import Path
 from runpy import run_path
-import subprocess
 import sys
 
 publisher = run_path(sys.argv[1])
@@ -209,7 +207,7 @@ def write(staged):
 
 try:
     publisher['publish_wbs'](wbs_path, original, write)
-except (OSError, subprocess.CalledProcessError) as exc:
+except OSError as exc:
     sys.exit(f"DEPENDENCY VALIDATION: FAILED - could not save wave assignments: {exc}")
 
 max_wave = max(waves.values())
