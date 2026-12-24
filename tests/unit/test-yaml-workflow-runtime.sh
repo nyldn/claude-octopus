@@ -741,7 +741,7 @@ assert_equals() {
 }
 
 assert_contains() {
-    if echo "$1" | grep -q "$2"; then
+    if grep -q "$2" <<< "$1"; then
         return 0
     else
         test_fail "Output does not contain '$2'"
