@@ -931,7 +931,7 @@ if (
 ); then test_pass; else test_fail "unrelated PID prevented research publication"; fi
 
 for research_command in research-resume research-verify; do
-    for publication_case in directory missing-parent manifest-failure success no-python linked-directory changed-draft; do
+    for publication_case in directory missing-parent manifest-failure restore-previous restore-link restore-failure success no-python linked-directory changed-draft; do
         test_case "$research_command reports the actual publication result ($publication_case)"
         if (
             fixture="$tmp_root/publication-$research_command-$publication_case"
@@ -970,12 +970,26 @@ for research_command in research-resume research-verify; do
                         fi
                     }
                     ;;
-                manifest-failure)
+                manifest-failure|restore-previous|restore-link|restore-failure)
+                    if [[ "$publication_case" != manifest-failure ]]; then
+                        printf '%s\n' 'Previous synthesis' > "$fixture/previous.md" || exit 1
+                        if [[ "$publication_case" == restore-link ]]; then
+                            ln -s "$fixture/previous.md" "$final" || exit 1
+                        else
+                            cp "$fixture/previous.md" "$final" || exit 1
+                        fi
+                        previous_digest=$(research_sha256 "$final") || exit 1
+                        research_run_update complete completed "synthesis=$final" "${final##*/}" "$previous_digest" || exit 1
+                        research_run_update drafting running || exit 1
+                    fi
                     mv() {
                         # Allow the earlier manifest updates and fail only at completion.
                         if [[ "${*: -1}" == "$manifest" ]] &&
                            jq -e '.stage == "complete"' "$RESEARCH_RUN_DIR/.manifest.$$" >/dev/null; then
                             return 73
+                        fi
+                        if [[ "$publication_case" == restore-failure && "${3:-}" == */previous/* ]]; then
+                            return 74
                         fi
                         command mv "$@"
                     }
@@ -994,6 +1008,32 @@ for research_command in research-resume research-verify; do
                           grep -qxF 'An unverified replacement.' "$RESEARCH_RUN_DIR/synthesis-draft.md"; } &&
                         ! compgen -G "$RESULTS_DIR/.synthesis.*" >/dev/null &&
                         jq -e '.stage == "complete" and .status == "completed"' "$manifest" >/dev/null
+                    ;;
+                manifest-failure)
+                    [[ "$status" != 0 && -z "$output" && ! -e "$final" ]] &&
+                        ! compgen -G "$RESULTS_DIR/.synthesis.*" >/dev/null &&
+                        jq -e '.status == "running" and .synthesis_sha256 == null' "$manifest" >/dev/null
+                    ;;
+                restore-previous|restore-link|restore-failure)
+                    [[ "$status" != 0 && -z "$output" ]] &&
+                        jq -e --arg sha "$previous_digest" '.synthesis_sha256 == $sha' "$manifest" >/dev/null || exit 1
+                    if [[ "$publication_case" == restore-failure ]]; then
+                        backups=("$RESULTS_DIR"/.synthesis.*/previous/"${final##*/}")
+                        [[ ${#backups[@]} == 1 ]] && cmp -s "$fixture/previous.md" "${backups[0]}"
+                    else
+                        cmp -s "$fixture/previous.md" "$final" &&
+                            { [[ "$publication_case" != restore-link ]] || [[ -L "$final" ]]; } &&
+                            ! compgen -G "$RESULTS_DIR/.synthesis.*" >/dev/null || exit 1
+                        unset -f mv
+                        if [[ "$research_command" == research-resume ]]; then
+                            cp "$draft" "$RESEARCH_RUN_DIR/synthesis-draft.md" || exit 1
+                        fi
+                        output=$(research_dispatch_command "$research_command" "${args[@]}") &&
+                            [[ "$output" == "$final" && ! -L "$final" ]] &&
+                            cmp -s "$draft" "$final" &&
+                            jq -e --arg sha "$(research_sha256 "$final")" \
+                                '.status == "completed" and .synthesis_sha256 == $sha' "$manifest" >/dev/null
+                    fi
                     ;;
                 *)
                     [[ "$status" != 0 && -z "$output" ]] &&

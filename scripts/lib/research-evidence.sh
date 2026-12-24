@@ -548,7 +548,7 @@ research_synthesis_select_draft() {
 research_synthesis_publish() (
     local draft_file="$1" synthesis_file="$2"
     [[ -n "${RESEARCH_RUN_DIR:-}" ]] || return 0
-    local destination_dir staging_dir staged synthesis_sha256
+    local destination_dir staging_dir staged synthesis_sha256 previous_dir previous
     destination_dir=$(dirname -- "$synthesis_file") || return 2
     if ! staging_dir=$(mktemp -d "$destination_dir/.synthesis.XXXXXX"); then
         printf 'Could not stage research synthesis: %s\n' "$synthesis_file" >&2
@@ -589,15 +589,41 @@ research_synthesis_publish() (
         printf 'Could not hash verified research synthesis: %s\n' "$synthesis_file" >&2
         return 2
     fi
+    previous_dir="$staging_dir/previous"
+    previous="$previous_dir/${synthesis_file##*/}"
+    mkdir -- "$previous_dir" || return 2
+    # Retain the old directory entry until the manifest commits the replacement.
+    # Preserve symlinks as entries without reading their targets.
+    # shellcheck disable=SC2064
+    trap "rm -f -- $(printf '%q' "$staged") $(printf '%q' "$previous"); rmdir -- $(printf '%q' "$previous_dir") $(printf '%q' "$staging_dir")" EXIT
+    if [[ -L "$synthesis_file" || -e "$synthesis_file" ]]; then
+        if [[ ! -L "$synthesis_file" && ! -f "$synthesis_file" ]] ||
+           ! cp -pP -- "$synthesis_file" "$previous"; then
+            printf 'Could not preserve the previous research synthesis: %s\n' "$synthesis_file" >&2
+            return 2
+        fi
+    fi
     if ! mv -f -- "$staged" "$destination_dir/"; then
         printf 'Could not publish research synthesis: %s\n' "$synthesis_file" >&2
         return 2
     fi
-    rmdir -- "$staging_dir" || return 2
-    trap - EXIT
     if ! research_run_update "complete" "completed" "synthesis=$synthesis_file" \
         "${synthesis_file##*/}" "$synthesis_sha256"; then
         printf 'Could not record research completion for: %s\n' "$synthesis_file" >&2
+        if [[ -L "$synthesis_file" || ! -f "$synthesis_file" ||
+              "$(research_sha256 "$synthesis_file")" != "$synthesis_sha256" ]]; then
+            printf 'Research synthesis changed during publication: %s\n' "$synthesis_file" >&2
+        elif [[ -e "$previous" || -L "$previous" ]]; then
+            if mv -f -- "$previous" "$destination_dir/"; then
+                return 2
+            fi
+        elif rm -f -- "$synthesis_file"; then
+            return 2
+        fi
+        if [[ -e "$previous" || -L "$previous" ]]; then
+            trap - EXIT
+            printf 'Could not restore the previous research synthesis. Its backup is at: %s\n' "$previous" >&2
+        fi
         return 2
     fi
 )
