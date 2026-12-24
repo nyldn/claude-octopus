@@ -2322,14 +2322,17 @@ import os
 import sys
 fixture_case = sys.argv.pop()
 replace = os.replace
-def replace_then_remove_reply(source, destination):
-    replace(source, destination)
-    os.unlink(os.path.join(os.path.dirname(destination), "holdout-results.md"))
+def replace_then_remove_reply(source, destination, **kwargs):
+    replace(source, destination, **kwargs)
+    directory = kwargs.get("dst_dir_fd")
+    holdout = os.path.join(os.path.dirname(destination), "holdout-results.md")
+    os.unlink(holdout, dir_fd=directory)
     if fixture_case == "publishing:newer-after-rename":
         newer = destination + ".newer"
-        with open(newer, "w", encoding="utf-8") as scorecard:
+        descriptor = os.open(newer, os.O_WRONLY | os.O_CREAT, 0o600, dir_fd=directory)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as scorecard:
             scorecard.write("newer scorecard\n")
-        replace(newer, destination)
+        replace(newer, destination, **kwargs)
 os.replace = replace_then_remove_reply
 '
                     command python3 "$1" "$2" "$replace_hook$3" "${@:4}" "$scoring_case"
@@ -3696,6 +3699,53 @@ os.unlink = fail_backup_cleanup
         grep -Fxq '{"current":true}' "$destination" &&
         grep -Fq 'Could not remove previous scorecard backup' "$directory/errors"
 ); then test_pass; else test_fail "backup cleanup changed the publication result"; fi
+
+test_case "Factory scorecard publication refuses a linked holdout reply"
+if (
+    directory="$TEST_TMP_DIR/scorecard-linked-reply"
+    mkdir "$directory" || exit 1
+    destination="$directory/satisfaction-scores.json"
+    printf '%s\n' 'reply' > "$directory/other-reply.md"
+    ln -s other-reply.md "$directory/holdout-results.md" || exit 1
+    printf '%s\n' '{"previous":true}' > "$destination"
+    if _factory_publish_json --holdout reply "$destination" '{"current":true}' 2> "$directory/errors"; then
+        exit 1
+    fi
+    grep -Fxq '{"previous":true}' "$destination" &&
+        grep -Fq 'Factory holdout evaluation changed during satisfaction scorecard publication' "$directory/errors"
+); then test_pass; else test_fail "scorecard publication accepted a reply outside its evidence lock"; fi
+
+test_case "Factory scorecard rollback stays in the locked run directory"
+if (
+    directory="$TEST_TMP_DIR/moved-scorecard-run"
+    mkdir -p "$directory/run" "$directory/replacement" || exit 1
+    for entry in run replacement; do
+        printf '%s\n' "$entry reply" > "$directory/$entry/holdout-results.md"
+        printf '%s\n' "$entry scorecard" > "$directory/$entry/satisfaction-scores.json"
+    done
+    python3() {
+        local move_hook='
+import os
+import sys
+run_dir = os.path.dirname(sys.argv[-1])
+replace = os.replace
+def move_run_after_publication(source, destination, **kwargs):
+    replace(source, destination, **kwargs)
+    os.rename(run_dir, run_dir + ".moved")
+    os.rename(os.path.join(os.path.dirname(run_dir), "replacement"), run_dir)
+os.replace = move_run_after_publication
+'
+        command python3 "$1" "$2" "$move_hook$3" "${@:4}"
+    }
+    if _factory_publish_json --holdout 'run reply' "$directory/run/satisfaction-scores.json" \
+        '{"current":true}' 2> "$directory/errors"; then
+        exit 1
+    fi
+    grep -Fxq 'run scorecard' "$directory/run.moved/satisfaction-scores.json" &&
+        grep -Fxq 'replacement scorecard' "$directory/run/satisfaction-scores.json" &&
+        ! compgen -G "$directory/run.moved/*.previous" >/dev/null &&
+        grep -Fq 'Factory holdout evaluation changed during satisfaction scorecard publication' "$directory/errors"
+); then test_pass; else test_fail "rejected publication left an unconfirmed scorecard in the moved run"; fi
 
 test_case "Factory scorecard publishers preserve a publication already in progress"
 if (

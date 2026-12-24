@@ -562,64 +562,76 @@ import os
 import stat
 import sys
 
-source, destination = sys.argv[1:]
-holdout = os.path.join(os.path.dirname(destination), "holdout-results.md")
+source_path, destination_path = sys.argv[1:]
+run_dir = os.path.dirname(destination_path)
+source = os.path.basename(source_path)
+destination = os.path.basename(destination_path)
 expected = sys.stdin.buffer.read()
 
-def matches_reply():
+def same_run(directory):
     try:
-        read_flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-        fd = os.open(holdout, read_flags)
+        return os.path.samestat(os.fstat(directory), os.stat(run_dir))
+    except OSError:
+        return False
+
+def matches_reply(directory):
+    try:
+        if not same_run(directory):
+            return False
+        read_flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+        fd = os.open("holdout-results.md", read_flags, dir_fd=directory)
         with os.fdopen(fd, "rb") as reply:
             return (stat.S_ISREG(os.fstat(reply.fileno()).st_mode)
                     and reply.read(len(expected) + 1) == expected)
     except OSError:
         return False
 
-def publish_with_holdout():
-    staged = os.stat(source)
+def publish_with_holdout(directory):
+    staged = os.stat(source, dir_fd=directory, follow_symlinks=False)
     previous = source + ".previous"
     try:
-        os.link(destination, previous, follow_symlinks=False)
+        os.link(destination, previous, src_dir_fd=directory, dst_dir_fd=directory,
+                follow_symlinks=False)
     except FileNotFoundError:
         previous = None
 
     changed = "Factory holdout evaluation changed during satisfaction scorecard publication"
     try:
-        if not matches_reply():
+        if not matches_reply(directory):
             sys.exit(changed)
-        os.replace(source, destination)
-        if matches_reply():
+        os.replace(source, destination, src_dir_fd=directory, dst_dir_fd=directory)
+        if matches_reply(directory):
             return
 
         try:
             try:
-                current = os.lstat(destination)
+                current = os.lstat(destination, dir_fd=directory)
                 if os.path.samestat(staged, current):
-                    os.unlink(destination)
+                    os.unlink(destination, dir_fd=directory)
             except FileNotFoundError:
                 pass
             if previous is not None:
                 # Restore only into an empty destination.
                 try:
-                    os.link(previous, destination, follow_symlinks=False)
+                    os.link(previous, destination, src_dir_fd=directory, dst_dir_fd=directory,
+                            follow_symlinks=False)
                 except FileExistsError:
                     pass
         except OSError as error:
             if previous is not None:
                 retained, previous = previous, None
-                sys.exit(f"{changed}; previous scorecard retained at {retained}: {error}")
+                sys.exit(f"{changed}; previous scorecard retained as {retained} in the locked run directory: {error}")
             raise
         sys.exit(changed)
     finally:
         if previous is not None:
             try:
-                os.unlink(previous)
+                os.unlink(previous, dir_fd=directory)
             except OSError as error:
                 print(f"Could not remove previous scorecard backup {previous}: {error}", file=sys.stderr)
 
 try:
-    directory = os.open(os.path.dirname(destination), os.O_RDONLY | os.O_DIRECTORY)
+    directory = os.open(run_dir, os.O_RDONLY | os.O_DIRECTORY)
     try:
         # Serialize all Factory scorecard writers across publication and rollback.
         fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -630,9 +642,11 @@ try:
         else:
             sys.exit("Cannot publish a scorecard with unfinished Factory evidence retirement; inspect the run and its numbered archives")
         if expected:
-            publish_with_holdout()
+            publish_with_holdout(directory)
         else:
-            os.replace(source, destination)
+            if not same_run(directory):
+                sys.exit("Factory run directory changed before satisfaction scorecard publication")
+            os.replace(source, destination, src_dir_fd=directory, dst_dir_fd=directory)
     finally:
         os.close(directory)
 except OSError as error:
