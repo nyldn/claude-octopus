@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Resume keeps looking for a session handoff when an earlier candidate cannot
+  be read. ([#1801](https://github.com/nyldn/claude-octopus/pull/1801))
+- Design Lineage reports non-regular files in the saved designs folder without
+  stalling the keyword search. ([#1802](https://github.com/nyldn/claude-octopus/pull/1802))
+- Factory keeps satisfaction scores tied to their saved holdout evaluation.
+  If the reply changes during scoring, Factory stops before reporting a final
+  score. ([#1749](https://github.com/nyldn/claude-octopus/pull/1749))
+
+These repairs are part of [#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+
 ## [12.2.4] - 2026-12-24
 
 ### Fixed
