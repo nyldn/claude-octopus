@@ -5,11 +5,8 @@
 ### Fixed
 
 - Careful mode no longer misses a destructive command at the start of a very
-  long shell command. Other hooks and helpers use the same reliable matching.
-
-### Tests
-
-- Removed the same early-match race from the test suite.
+  long shell command.
+- Removed the same early-match race from other hooks, scripts and tests.
 
 ## [12.2.3] - 2026-12-23
 
