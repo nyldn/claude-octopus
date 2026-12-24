@@ -256,6 +256,12 @@ fi
     [[ "$existing" == "$DESIGNS_DIR" ]] || exit 0
     designs=("$DESIGNS_DIR"/*.md)
     (("${#designs[@]}" > 0)) || exit 0
+    for design in "${designs[@]}"; do
+        if [[ ! -f "$design" ]]; then
+            printf 'Cannot search a non-regular design file: %s\n' "$design" >&2
+            exit 1
+        fi
+    done
     # Read every result so grep can finish, even when only ten paths are displayed.
     { grep -Fli -- "$KEYWORDS" "${designs[@]}" || [[ $? -eq 1 ]]; } | sed -n '1,10p'
 )

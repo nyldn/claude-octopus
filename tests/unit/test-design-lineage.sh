@@ -217,6 +217,43 @@ design_recipe() {
     ' "$1"
 }
 
+for tree in skills .claude/skills codex-skills portable-skills adapters/factory/skills; do
+    test_case "$tree reports non-regular designs without blocking or showing partial matches"
+    if (
+        export HOME="$fixture/$tree-keyword-nonregular-home"
+        search=$(design_recipe "$PROJECT_ROOT/$tree/skill-design-lineage/SKILL.md" 2) || exit 1
+        cd "$fixture/project" || exit 1
+        keyword_store=$(design_store "$PWD" "$HOME") || exit 1
+        mkdir -p "$keyword_store" || exit 1
+        printf '%s\n' 'auth refactor' > "$keyword_store/a-match.md" || exit 1
+        mkfifo "$keyword_store/z-pending.md" || exit 1
+        python3 -I - "$search" "$keyword_store/z-pending.md" <<'PY_DESIGN_SEARCH'
+import os
+import signal
+import subprocess
+import sys
+
+search, fifo = sys.argv[1:]
+with subprocess.Popen(
+    ['bash', '-e', '-o', 'pipefail', '-c', search],
+    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+) as process:
+    try:
+        output, diagnostics = process.communicate(timeout=3)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.communicate()
+        sys.exit('Design search blocked on a named pipe')
+    if process.returncode != 1 or output or f'Cannot search a non-regular design file: {fifo}' not in diagnostics:
+        sys.exit(f'Unexpected search result: {process.returncode}, {output!r}, {diagnostics!r}')
+PY_DESIGN_SEARCH
+    ); then
+        test_pass
+    else
+        test_fail "expected the search to reject the named pipe before returning any matches"
+    fi
+done
+
 for tree in skills .claude/skills codex-skills; do
     skill="$PROJECT_ROOT/$tree/skill-design-lineage/SKILL.md"
     save=$(design_recipe "$skill" 1)
