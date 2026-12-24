@@ -280,7 +280,7 @@ valid = "---\nbranch: feature/auth\n---\nsaved context\n"
 failures = []
 for kind in (
     "valid", "missing", "directory", "symlink", "invalid-utf8", "fifo",
-    "missing-frontmatter", "wrong-branch",
+    "missing-frontmatter", "wrong-branch", "same-branch-replacement", "same-branch-edit",
 ):
     design.write_text(valid, encoding="utf-8")
     swap = {
@@ -292,6 +292,9 @@ for kind in (
         "fifo": 'rm -- "$1" && mkfifo "$1"',
         "missing-frontmatter": """printf 'unrelated context\\n' > "$1" """,
         "wrong-branch": """printf '%s\\n' '---' 'branch: feature-auth' '---' 'unrelated context' > "$1" """,
+        "same-branch-replacement": """printf '%s\\n' '---' 'branch: feature/auth' '---' 'another design' > "$1.new"
+mv -- "$1.new" "$1" """,
+        "same-branch-edit": """printf '%s\\n' '---' 'branch: feature/auth' '---' 'edited design context' > "$1" """,
     }[kind]
     recipe = lookup + '\n' + swap + '\n' + discovery + '\nprintf "%s\\n" "$DESIGN_CONTEXT"\n'
     with subprocess.Popen(

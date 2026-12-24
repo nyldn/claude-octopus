@@ -283,8 +283,10 @@ OCTO_ROOT="${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.clau
 DESIGNS_DIR=$(bash "$OCTO_ROOT/scripts/helpers/design-storage-path.sh") || exit 1
 BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || BRANCH=no-branch
 
-BRANCH_DESIGNS=$(python3 -I "$OCTO_ROOT/scripts/helpers/design-revisions.py" "$DESIGNS_DIR" \
-    --branch-designs="$BRANCH") || exit 1
+BRANCH_SELECTION=$(python3 -I "$OCTO_ROOT/scripts/helpers/design-revisions.py" "$DESIGNS_DIR" \
+    --branch-designs="$BRANCH" --with-identity) || exit 1
+DESIGN_IDENTITY=${BRANCH_SELECTION%%$'\n'*}
+BRANCH_DESIGNS=${BRANCH_SELECTION#*$'\n'}
 SUPERSEDES=${BRANCH_DESIGNS%%$'\n'*}
 ```
 
@@ -311,14 +313,14 @@ python3 -I "$OCTO_ROOT/scripts/helpers/design-revisions.py" "${DESIGNS_DIR:?}" -
 
 Downstream commands (deliver, review, develop) can auto-discover design context.
 Run the lookup block from Step 3 in the same shell before running this block.
-It returns up to three filenames for the current branch, starting with the
-selected chain head.
+It provides up to three filenames for the current branch, starting with the
+selected chain head, and captures that head's file identity.
 
 ```bash
 if [[ -n "$BRANCH_DESIGNS" ]]; then
   OCTO_ROOT="${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}"
   DESIGN_CONTEXT=$(python3 -I "$OCTO_ROOT/scripts/helpers/design-revisions.py" "${DESIGNS_DIR:?}" \
-    --read-design="${SUPERSEDES:?}" --branch="${BRANCH:?}") || exit 1
+    --read-design="${SUPERSEDES:?}" --branch="${BRANCH:?}" --identity="${DESIGN_IDENTITY:?}") || exit 1
   echo "Design context found for branch ${BRANCH}:"
   while IFS= read -r design; do
     printf '  - %s\n' "$design"

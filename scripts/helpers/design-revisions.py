@@ -39,11 +39,17 @@ def read_frontmatter(document):
     raise ValueError("unclosed frontmatter")
 
 
+def design_identity(info):
+    return f"{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}"
+
+
 def read_metadata(design):
     # Read only frontmatter so an unreadable body cannot hide revision links.
     with open_design(design) as (document, info):
         predecessor, branch = read_frontmatter(document)
-    return predecessor, branch, info.st_mtime_ns
+        if design_identity(os.fstat(document.fileno())) != design_identity(info):
+            raise ValueError("design file changed while reading its metadata")
+    return predecessor, branch, info
 
 
 def read_designs(root):
@@ -59,8 +65,8 @@ def read_designs(root):
     incomplete = False
     for design in candidates:
         try:
-            predecessors[design.name], branches[design.name], mtime = read_metadata(design)
-            designs.append((mtime, design.name))
+            predecessors[design.name], branches[design.name], info = read_metadata(design)
+            designs.append((info.st_mtime_ns, design.name, info))
         except (OSError, ValueError) as error:
             print(f"Incomplete: cannot read design metadata for {design.name!r}: {error}", file=sys.stderr)
             incomplete = True
@@ -108,25 +114,26 @@ def validate_links(predecessors, branches, starting_revisions):
 def print_heads(root):
     designs, predecessors = read_chains(root)
     superseded = set(predecessors.values())
-    current = [name for _, name in sorted(designs, reverse=True) if name not in superseded]
+    current = [name for _, name, _ in sorted(designs, reverse=True) if name not in superseded]
     for name in current[:10]:
         print(name)
     if len(current) > 10:
         print(f"Drift check skipped {len(current) - 10} older designs", file=sys.stderr)
 
 
-def print_branch_designs(root, branch):
+def print_branch_designs(root, branch, with_identity=False):
     """Print the current branch revision first, followed by recent branch history."""
     designs, predecessors, branches = read_designs(root)
-    matches = sorted(((mtime, name) for mtime, name in designs if branches[name] == branch),
-                     reverse=True)
+    matches = sorted((design for design in designs if branches[design[1]] == branch), reverse=True)
     if not matches:
         return
 
-    nearest_named = validate_links(predecessors, branches, (name for _, name in matches))
-    superseded = {nearest_named[predecessors[name]] for _, name in matches}
-    current = next(name for _, name in matches if name not in superseded)
-    recent = [name for _, name in matches if name != current]
+    nearest_named = validate_links(predecessors, branches, (name for _, name, _ in matches))
+    superseded = {nearest_named[predecessors[name]] for _, name, _ in matches}
+    current, info = next((name, info) for _, name, info in matches if name not in superseded)
+    recent = [name for _, name, _ in matches if name != current]
+    if with_identity:
+        print(design_identity(info))
     print("\n".join([current, *recent[:2]]))
 
 
@@ -152,13 +159,19 @@ def print_history(root, current, branch=None):
     print("\n".join(history))
 
 
-def print_design(root, current, branch):
+def print_design(root, current, branch, identity):
     name = Path(current)
     try:
         if name.name != current or not name.match("*-design-*.md"):
             raise ValueError("invalid design filename")
-        with open_design(root / name) as (document, _):
+        design = root / name
+        with open_design(design) as (document, info):
+            if design_identity(info) != identity:
+                raise ValueError("design file changed after revision selection")
             content = document.read()
+            if (design_identity(os.fstat(document.fileno())) != identity
+                    or design_identity(design.lstat()) != identity):
+                raise ValueError("design file changed while reading its context")
         content.decode("utf-8")
         _, saved_branch = read_frontmatter(BytesIO(content))
         if saved_branch != branch:
@@ -190,17 +203,19 @@ def main():
     operation.add_argument("--branch-designs")
     operation.add_argument("--read-design")
     parser.add_argument("--branch")
+    parser.add_argument("--with-identity", action="store_true")
+    parser.add_argument("--identity")
     options = parser.parse_args()
     if options.publish_to is not None:
         publish(options.directory, options.publish_to)
     elif options.history_from is not None:
         print_history(options.directory, options.history_from, options.branch)
     elif options.branch_designs is not None:
-        print_branch_designs(options.directory, options.branch_designs)
+        print_branch_designs(options.directory, options.branch_designs, options.with_identity)
     elif options.read_design is not None:
-        if options.branch is None:
-            parser.error("--read-design requires --branch")
-        print_design(options.directory, options.read_design, options.branch)
+        if options.branch is None or options.identity is None:
+            parser.error("--read-design requires --branch and --identity")
+        print_design(options.directory, options.read_design, options.branch, options.identity)
     else:
         print_heads(options.directory)
 
