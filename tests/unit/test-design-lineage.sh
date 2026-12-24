@@ -321,6 +321,15 @@ discovery, store = sys.argv[1:]
 lookup, boundary, read = discovery.partition('\nif [[ -n "$BRANCH_SELECTION" ]]; then\n')
 assert boundary, "Expected to find the read following revision selection"
 store = Path(store)
+empty = subprocess.run(
+    ["bash", "-eu", "-c", discovery + """
+[[ -z "$SUPERSEDES" && -z "$BRANCH_DESIGNS" && -z "$DESIGN_IDENTITY" && -z "$DESIGN_CONTEXT" ]]
+"""],
+    env=dict(os.environ, SUPERSEDES="old-design.md", BRANCH_DESIGNS="old-design.md",
+             DESIGN_IDENTITY="old-identity", DESIGN_CONTEXT="old context"),
+    capture_output=True, text=True, timeout=3,
+)
+assert empty.returncode == 0 and not empty.stdout and not empty.stderr, empty
 design = store / "saved-feature-auth-design-20260101-000000.md"
 foreign = store / "unrelated.md"
 foreign.write_text("unrelated context\n", encoding="utf-8")

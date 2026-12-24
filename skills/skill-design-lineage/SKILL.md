@@ -337,6 +337,10 @@ OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/pl
 DESIGNS_DIR=$(bash "$OCTO_ROOT/scripts/helpers/design-storage-path.sh") || exit 1
 BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || BRANCH=no-branch
 
+BRANCH_DESIGNS=
+SUPERSEDES=
+DESIGN_IDENTITY=
+DESIGN_CONTEXT=
 DESIGN_REVISIONS="$OCTO_ROOT/scripts/helpers/design-revisions.py"
 DESIGN_REVISIONS_HELP=$(python3 -I "$DESIGN_REVISIONS" --help) || exit 1
 if [[ "$DESIGN_REVISIONS_HELP" != *--with-identity* ||
