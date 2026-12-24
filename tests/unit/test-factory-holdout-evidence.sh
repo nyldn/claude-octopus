@@ -3700,7 +3700,7 @@ os.unlink = fail_backup_cleanup
         grep -Fq 'Could not remove previous scorecard backup' "$directory/errors"
 ); then test_pass; else test_fail "backup cleanup changed the publication result"; fi
 
-test_case "Factory scorecard publication refuses a linked holdout reply"
+test_case "Factory scoring admission and publication refuse a linked holdout reply"
 if (
     directory="$TEST_TMP_DIR/scorecard-linked-reply"
     mkdir "$directory" || exit 1
@@ -3708,12 +3708,15 @@ if (
     printf '%s\n' 'reply' > "$directory/other-reply.md"
     ln -s other-reply.md "$directory/holdout-results.md" || exit 1
     printf '%s\n' '{"previous":true}' > "$destination"
+    if _factory_holdout_reply_matches "$directory/holdout-results.md" reply; then
+        exit 1
+    fi
     if _factory_publish_json --holdout reply "$destination" '{"current":true}' 2> "$directory/errors"; then
         exit 1
     fi
     grep -Fxq '{"previous":true}' "$destination" &&
         grep -Fq 'Factory holdout evaluation changed during satisfaction scorecard publication' "$directory/errors"
-); then test_pass; else test_fail "scorecard publication accepted a reply outside its evidence lock"; fi
+); then test_pass; else test_fail "Factory accepted a linked holdout reply"; fi
 
 test_case "Factory scorecard rollback stays in the locked run directory"
 if (
@@ -3743,7 +3746,7 @@ os.replace = move_run_after_publication
     fi
     grep -Fxq 'run scorecard' "$directory/run.moved/satisfaction-scores.json" &&
         grep -Fxq 'replacement scorecard' "$directory/run/satisfaction-scores.json" &&
-        ! compgen -G "$directory/run.moved/*.previous" >/dev/null &&
+        ! compgen -G "$directory/run.moved/.satisfaction-scores.*.previous" >/dev/null &&
         grep -Fq 'Factory holdout evaluation changed during satisfaction scorecard publication' "$directory/errors"
 ); then test_pass; else test_fail "rejected publication left an unconfirmed scorecard in the moved run"; fi
 

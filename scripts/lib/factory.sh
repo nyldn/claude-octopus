@@ -553,7 +553,21 @@ _factory_initialized_session_matches() {
 
 _factory_holdout_reply_matches() {
     local reply_path="$1" expected_reply="$2"
-    [[ -f "$reply_path" ]] && cmp -s -- "$reply_path" <(printf '%s\n' "$expected_reply")
+    python3 -I -c '
+import os
+import stat
+import sys
+
+try:
+    expected = sys.stdin.buffer.read()
+    descriptor = os.open(sys.argv[1], os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(descriptor, "rb") as reply:
+        matches = (stat.S_ISREG(os.fstat(reply.fileno()).st_mode)
+                   and reply.read(len(expected) + 1) == expected)
+except OSError:
+    sys.exit(1)
+sys.exit(0 if matches else 1)
+' "$reply_path" < <(printf '%s\n' "$expected_reply")
 }
 
 _factory_retire_holdout_evidence() {
