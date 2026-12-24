@@ -566,7 +566,7 @@ test_no_dependencies_all_wave_1() {
       ]
     }')
 
-    if echo "$output" | grep -q "PASSED" && echo "$output" | grep -q "Waves assigned: 1"; then
+    if grep -q "PASSED" <<< "$output" && grep -q "Waves assigned: 1" <<< "$output"; then
         test_pass
     else
         test_fail "Expected all wave 1: $output"
@@ -588,7 +588,7 @@ test_linear_dependencies() {
       ]
     }')
 
-    if echo "$output" | grep -q "PASSED" && echo "$output" | grep -q "Waves assigned: 3"; then
+    if grep -q "PASSED" <<< "$output" && grep -q "Waves assigned: 3" <<< "$output"; then
         test_pass
     else
         test_fail "Expected 3 waves: $output"
@@ -611,7 +611,7 @@ test_diamond_dependencies() {
       ]
     }')
 
-    if echo "$output" | grep -q "PASSED" && echo "$output" | grep -q "Waves assigned: 3"; then
+    if grep -q "PASSED" <<< "$output" && grep -q "Waves assigned: 3" <<< "$output"; then
         test_pass
     else
         test_fail "Expected 3 waves for diamond: $output"
@@ -632,7 +632,7 @@ test_cycle_detection() {
       ]
     }' 2>&1) || true
 
-    if echo "$output" | grep -q "FAILED.*Cycle"; then
+    if grep -q "FAILED.*Cycle" <<< "$output"; then
         test_pass
     else
         test_fail "Expected cycle detection: $output"
@@ -652,7 +652,7 @@ test_missing_reference() {
       ]
     }' 2>&1) || true
 
-    if echo "$output" | grep -q "FAILED" && echo "$output" | grep -q "unknown"; then
+    if grep -q "FAILED" <<< "$output" && grep -q "unknown" <<< "$output"; then
         test_pass
     else
         test_fail "Expected missing reference error: $output"

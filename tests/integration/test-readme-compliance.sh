@@ -289,14 +289,14 @@ test_case "Installation/setup instructions match actual requirements" "
 
     # README should mention the same CLI requirements as preflight
     if grep -q \"Codex CLI\" \"\$README\"; then
-        if ! echo \"\$preflight_output\" | grep -q \"Codex CLI\"; then
+        if ! grep -q \"Codex CLI\" <<< \"\$preflight_output\"; then
             echo \"README mentions Codex CLI but preflight doesn't check for it\"
             return 1
         fi
     fi
 
     if grep -q \"Gemini CLI\" \"\$README\"; then
-        if ! echo \"\$preflight_output\" | grep -q \"Gemini CLI\"; then
+        if ! grep -q \"Gemini CLI\" <<< \"\$preflight_output\"; then
             echo \"README mentions Gemini CLI but preflight doesn't check for it\"
             return 1
         fi

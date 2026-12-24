@@ -584,7 +584,7 @@ SH
     output=$(env -u OCTOPUS_SENTINEL_ENABLED PATH="$stub_bin:$PATH" SENTINEL_DEFAULT_GH_LOG="$gh_log" \
         "$PROJECT_ROOT/scripts/orchestrate.sh" sentinel 2>&1) || true
 
-    if [[ ! -s "$gh_log" ]] && echo "$output" | grep -qi "disabled\|OCTOPUS_SENTINEL_ENABLED"; then
+    if [[ ! -s "$gh_log" ]] && grep -qi "disabled\|OCTOPUS_SENTINEL_ENABLED" <<< "$output"; then
         test_pass
     else
         test_fail "Expected disabled message without invoking gh, got: ${output:0:200}"
@@ -607,7 +607,7 @@ BASH_FIXTURE
         "$PROJECT_ROOT/scripts/orchestrate.sh" sentinel 2>&1) || true
 
     # Keep the existing output contract when the CLI is unavailable.
-    if echo "$output" | grep -qi "requires GitHub CLI"; then
+    if grep -qi "requires GitHub CLI" <<< "$output"; then
         test_pass
     else
         test_fail "Expected sentinel missing-gh error, got: ${output:0:200}"
@@ -620,7 +620,7 @@ test_sentinel_help() {
     local output
     output=$("$PROJECT_ROOT/scripts/orchestrate.sh" sentinel --help 2>&1) || true
 
-    if echo "$output" | grep -qi "sentinel\|usage\|OCTOPUS_SENTINEL_ENABLED"; then
+    if grep -qi "sentinel\|usage\|OCTOPUS_SENTINEL_ENABLED" <<< "$output"; then
         test_pass
     else
         test_fail "Expected help output, got: ${output:0:200}"

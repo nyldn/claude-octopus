@@ -828,7 +828,7 @@ test_perplexity_payload_has_max_tokens() {
 }
 EOF
 )
-    if echo "$payload" | grep -q '"max_tokens"'; then
+    if grep -q '"max_tokens"' <<< "$payload"; then
         test_pass
     else
         test_fail "max_tokens field missing from OpenRouter-style payload"
@@ -849,7 +849,7 @@ test_perplexity_payload_with_system_has_max_tokens() {
 }
 EOF
 )
-    if echo "$payload" | grep -q '"max_tokens"'; then
+    if grep -q '"max_tokens"' <<< "$payload"; then
         test_pass
     else
         test_fail "max_tokens field missing from system-message payload"
@@ -887,7 +887,7 @@ test_perplexity_max_tokens_env_override() {
   "max_tokens": ${OCTOPUS_PERPLEXITY_MAX_TOKENS:-4096}
 }
 EOF')
-    if echo "$payload" | grep -q '"max_tokens": 2048'; then
+    if grep -q '"max_tokens": 2048' <<< "$payload"; then
         test_pass
     else
         test_fail "OCTOPUS_PERPLEXITY_MAX_TOKENS override not applied; expected 2048"

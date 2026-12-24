@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Careful mode no longer misses a destructive command at the start of a very
+  long shell command.
+- Removed the same early-match race from other hooks, scripts and tests.
+
 ## [12.2.3] - 2026-12-23
 
 ### Fixed

@@ -608,7 +608,7 @@ assert_json_contains() {
 
     # Simple grep-based check (for basic cases)
     # In production, use jq for proper JSON parsing
-    if echo "$json" | grep -q "\"$key\".*:.*\"$expected_value\""; then
+    if grep -q "\"$key\".*:.*\"$expected_value\"" <<< "$json"; then
         return 0
     else
         test_fail "$message\n      Key: $key\n      Expected value: $expected_value"
