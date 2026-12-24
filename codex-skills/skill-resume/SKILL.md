@@ -86,28 +86,36 @@ host workflow state. PreCompact and SessionEnd write it automatically.
 If it is missing or unreadable, check for a readable handoff older versions
 saved under the current subdirectory's identity. For a legacy
 `.octo-continue.md`, check the checkout root first and then the invocation
-directory. Keep existing handoff files in place.
+directory. If reading a candidate fails, discard its partial output and try
+the next location. Keep existing handoff files in place.
 
 ```bash
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
 PROJECT_ROOT="$(bash "$OCTO_ROOT/scripts/octo-state.sh" project_root)" || exit 1
 WORKFLOW_STATE_FILE="$(cd -- "$PROJECT_ROOT" &&
     env -u CLAUDE_PLUGIN_DATA "$OCTO_ROOT/bin/octopus" state-path)" || exit 1
-HANDOFF_FILE="$(dirname "$WORKFLOW_STATE_FILE")/continue.md"
-if [[ ( ! -f "$HANDOFF_FILE" || ! -r "$HANDOFF_FILE" ) && ! "$PWD" -ef "$PROJECT_ROOT" ]]; then
+
+show_handoff() {
+    local handoff_path="${1}" handoff_text
+    [[ -f "$handoff_path" && -r "$handoff_path" ]] || return 1
+    # Retain trailing newlines while buffering the complete read.
+    handoff_text=$(cat -- "$handoff_path" && printf '.') || return 1
+    printf '%s' "${handoff_text%.}"
+}
+
+show_handoff "$(dirname "$WORKFLOW_STATE_FILE")/continue.md" && exit 0
+if [[ ! "$PWD" -ef "$PROJECT_ROOT" ]]; then
     WORKFLOW_STATE_FILE="$(env -u CLAUDE_PLUGIN_DATA "$OCTO_ROOT/bin/octopus" state-path)" || exit 1
-    HANDOFF_FILE="$(dirname "$WORKFLOW_STATE_FILE")/continue.md"
+    show_handoff "$(dirname "$WORKFLOW_STATE_FILE")/continue.md" && exit 0
 fi
-if [[ -f "$HANDOFF_FILE" && -r "$HANDOFF_FILE" ]]; then
-    cat "$HANDOFF_FILE"
-elif [[ -f "$PROJECT_ROOT/.octo-continue.md" && -r "$PROJECT_ROOT/.octo-continue.md" ]]; then
-    cat "$PROJECT_ROOT/.octo-continue.md"
-elif [[ -f ".octo-continue.md" && -r ".octo-continue.md" ]]; then
-    cat ".octo-continue.md"
+show_handoff "$PROJECT_ROOT/.octo-continue.md" && exit 0
+if [[ ! "$PWD" -ef "$PROJECT_ROOT" ]]; then
+    show_handoff "$PWD/.octo-continue.md" && exit 0
 fi
+exit 0
 ```
 
-**If a handoff file was found**, display its contents to the user as context and record
+**If a handoff was read successfully**, display its contents to the user as context and record
 that a handoff is available. Continue to Phase 1 to check for a portable feature
 or saved project state. If the legacy `.octo-continue.md` was shown, tell the user
 that file is no longer updated.

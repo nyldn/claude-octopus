@@ -26,7 +26,7 @@ PROVIDERS = {
         "headers": {},
     },
     "uberllm": {
-        "base_url": "https://api.uberllm.dev/v1",
+        "base_url": "https://api.martllm.com/v1",
         "api_key_env": "UBERLLM_API_KEY",
         "model": "",
         "headers": {},
