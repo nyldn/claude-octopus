@@ -54,6 +54,12 @@ probe_result_file_status() {
     if type run_contract_output_file_eligible >/dev/null 2>&1; then
         local contract_rc=0
         run_contract_output_file_eligible "$file" >/dev/null 2>&1 || contract_rc=$?
+        if [[ "$contract_rc" -eq 2 && -n "${OCTO_RESEARCH_LEGACY_FALLBACK_ID:-}" &&
+              "$OCTO_RESEARCH_LEGACY_FALLBACK_ID" != "$(octo_run_contract_id)" ]]; then
+            contract_rc=0
+            OCTOPUS_RUN_ID="$OCTO_RESEARCH_LEGACY_FALLBACK_ID" \
+                run_contract_output_file_eligible "$file" >/dev/null 2>&1 || contract_rc=$?
+        fi
         if [[ "$contract_rc" -eq 1 ]]; then
             echo "failed:contract-ineligible"
             return 0

@@ -618,7 +618,6 @@ if python3 - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_RESEARCH_CONTRACT_SCOPE'
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -627,19 +626,21 @@ root = Path(sys.argv[1])
 workspace = Path(tempfile.mkdtemp(dir=sys.argv[2]))
 results = workspace / 'results'
 results.mkdir()
-run_id = 'flow-saved-research'
 draft = workspace / 'draft.md'
 draft.write_text('Adoption may be rising [inference].\n')
 orchestrator = root / 'scripts/orchestrate.sh'
 env = dict(os.environ, HOME=str(workspace), TMPDIR=str(workspace), CLAUDE_PLUGIN_DATA=str(workspace),
            WORKSPACE_DIR=str(workspace), RESULTS_DIR=str(results), OCTO_TEST_ROOT=str(root),
-           OCTOPUS_RESEARCH_RUN_ID=run_id, OCTOPUS_RESEARCH_EVIDENCE='true',
+           OCTOPUS_RESEARCH_EVIDENCE='true',
            OCTOPUS_RESEARCH_FETCH='false', OCTOPUS_RESEARCH_RESUME='false', OCTO_ALLOWED_PROVIDERS='none')
-run_dir = workspace / 'research-runs' / run_id
-
-for label, original_contract in (('legacy', run_id), ('new', 'original-cli-session')):
-    if run_dir.exists():
-        shutil.rmtree(run_dir)
+failures = []
+for label, original_contract, ambient_contract in (
+    ('legacy-exact', 'flow-saved-legacy-exact', 'unrelated-session'),
+    ('legacy-ambient', 'original-session', 'original-session'),
+    ('round-trip', '_original-cli-session', 'unrelated-session'),
+):
+    run_id = f'flow-saved-{label}'
+    run_dir = workspace / 'research-runs' / run_id
     timed_out = results / f'codex-probe-{run_id}-0.md'
     timed_out.write_text('## Output\nhttps://example.com/timed-out\n## Status: SUCCESS\n')
     subprocess.run(['bash', '-eu', '-c', '''
@@ -650,18 +651,26 @@ for state in planned starting authenticated running; do
     run_contract_transition fixture-timeout "$state"
 done
 run_contract_transition fixture-timeout timeout "output_file=$TIMED_OUT_RESULT"
-'''], env=dict(env, OCTOPUS_RUN_ID=original_contract, TIMED_OUT_RESULT=str(timed_out)),
+'''], env=dict(env, OCTOPUS_RESEARCH_RUN_ID=run_id, OCTOPUS_RUN_ID=original_contract,
+               TIMED_OUT_RESULT=str(timed_out)),
                    cwd=workspace, capture_output=True, check=True)
+    binding = run_dir / '.contract-run-id'
+    if label.startswith('legacy-'):
+        binding.unlink(missing_ok=True)
+    if label == 'legacy-ambient':
+        (workspace / 'runs' / run_id).mkdir()
+    # Model an older writer replacing the manifest without preserving new fields.
     manifest = run_dir / 'manifest.json'
-    if label == 'legacy':
-        fields = json.loads(manifest.read_text())
-        fields.pop('contract_run_id', None)
-        manifest.write_text(json.dumps(fields, indent=2))
+    fields = json.loads(manifest.read_text())
+    fields.pop('contract_run_id', None)
+    manifest.write_text(json.dumps(fields, indent=2))
 
-    resumed_env = dict(env, OCTOPUS_RUN_ID='unrelated-session')
+    resumed_env = dict(env, OCTOPUS_RUN_ID=ambient_contract)
     verified = subprocess.run([str(orchestrator), 'research-verify', run_id, str(draft)],
                               env=resumed_env, cwd=workspace, capture_output=True, text=True)
-    assert verified.returncode == 0, (label, verified)
+    if verified.returncode != 0:
+        failures.append((label, verified.returncode, verified.stderr[-500:]))
+        continue
     sources = run_dir / 'sources.jsonl'
     verify_sources = sources.read_text()
     (run_dir / 'synthesis-draft.md').unlink()
@@ -671,8 +680,10 @@ run_contract_transition fixture-timeout timeout "output_file=$TIMED_OUT_RESULT"
     resumed = subprocess.run([str(orchestrator), 'research-resume', run_id], env=resumed_env,
                              cwd=workspace, capture_output=True, text=True)
     # The one provider artifact is ineligible, so no provider can be asked to synthesize.
-    assert (verify_sources, sources.read_text(), resumed.returncode, final.exists()) == ('', '', 1, False), (
-        label, verify_sources, sources.read_text(), resumed)
+    observed = (verify_sources, sources.read_text(), resumed.returncode, final.exists())
+    if observed != ('', '', 1, False):
+        failures.append((label, observed))
+assert not failures, failures
 PY_RESEARCH_CONTRACT_SCOPE
 then
     test_pass
