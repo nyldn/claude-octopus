@@ -254,12 +254,14 @@ PY_DESIGN_SEARCH
     fi
 done
 
-test_case "Factory saves a linked revision with the legacy runtime lookup contract"
+test_case "Factory saves with a legacy runtime and asks for an upgrade before discovery"
 if (
     export HOME="$fixture/factory-legacy-runtime-home"
+    export OCTO_ROOT="$PROJECT_ROOT"
     skill="$PROJECT_ROOT/adapters/factory/skills/skill-design-lineage/SKILL.md"
     lookup=$(design_recipe "$skill" 3) || exit 1
     save=$(design_recipe "$skill" 1) || exit 1
+    discovery=$(design_recipe "$skill" 4) || exit 1
     cd "$fixture/project" || exit 1
     store=$(design_store "$PWD" "$HOME") || exit 1
     mkdir -p "$store" || exit 1
@@ -270,6 +272,10 @@ if (
         local arg
         for arg in "$@"; do
             case "$arg" in
+                --help)
+                    printf '%s\n' 'usage: design-revisions.py [--branch-designs BRANCH] [--history-from HISTORY_FROM] [--branch BRANCH] directory'
+                    return 0
+                    ;;
                 --with-identity|--identity=*|--read-design=*)
                     printf 'Legacy runtime: unrecognized argument: %s\n' "$arg" >&2
                     return 2
@@ -281,12 +287,16 @@ if (
     export -f python3
     output=$(bash -c "$lookup"$'\n'"$save") || exit 1
     saved=$(sed -n 's/^Design saved to //p' <<< "$output")
-    [[ -f "$saved" && "$saved" != "$store/$older" ]] &&
-        grep -Fxq "supersedes: $older" "$saved"
+    [[ -f "$saved" && "$saved" != "$store/$older" ]] || exit 1
+    grep -Fxq "supersedes: $older" "$saved" || exit 1
+    status=0
+    bash -c "$discovery" > "$HOME/discovery.out" 2> "$HOME/discovery.err" || status=$?
+    [[ "$status" == 1 && ! -s "$HOME/discovery.out" &&
+       $(cat "$HOME/discovery.err") == "Design discovery needs a newer Octopus runtime at $OCTO_ROOT. Update it and retry." ]]
 ); then
     test_pass
 else
-    test_fail "the Factory adapter must link and save using the legacy runtime interface"
+    test_fail "Factory must save the linked revision and explain how to enable discovery"
 fi
 
 for tree in skills .claude/skills codex-skills portable-skills adapters/factory/skills; do
