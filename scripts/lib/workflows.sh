@@ -1046,8 +1046,7 @@ probe_discover() {
             prompt="$RESEARCH_PROMPT"
             research_intensity="$RESEARCH_INTENSITY"
         else
-            research_collect_sources "$task_group" || return 1
-            synthesize_probe_results "$task_group" "$prompt" "0"
+            research_synthesize_saved_run
             return $?
         fi
     fi

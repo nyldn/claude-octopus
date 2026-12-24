@@ -198,7 +198,11 @@ research_manifest_write() {
     local run_dir="$1" run_id="$2" task_group="$3" prompt="$4"
     local intensity="$5" stage="$6" status="$7"
     local manifest="$run_dir/manifest.json" tmp="$run_dir/.manifest.$$" lock="$run_dir/.manifest.lock"
-    local created_at updated_at fetch_max provider_results_dir
+    local created_at updated_at fetch_max provider_results_dir contract_run_id
+    contract_run_id=$(research_manifest_value "$manifest" contract_run_id 2>/dev/null || true)
+    if [[ ! -e "$manifest" ]] && declare -F octo_run_contract_id >/dev/null 2>&1; then
+        contract_run_id=$(octo_run_contract_id)
+    fi
     provider_results_dir="${RESEARCH_PROVIDER_RESULTS_DIR:-${RESULTS_DIR:-}}"
     created_at=$(research_manifest_value "$manifest" created_at 2>/dev/null || true)
     [[ -n "$created_at" ]] || created_at=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
@@ -218,6 +222,7 @@ research_manifest_write() {
             printf '{\n'
             printf '  "schema_version": 1,\n'
             printf '  "run_id": %s,\n' "$(research_json_string "$run_id")"
+            printf '  "contract_run_id": %s,\n' "$(research_json_string "$contract_run_id")"
             printf '  "task_group": %s,\n' "$(research_json_string "$task_group")"
             printf '  "prompt": %s,\n' "$(research_json_string "$prompt")"
             printf '  "intensity": %s,\n' "$(research_json_string "$intensity")"
@@ -1737,6 +1742,37 @@ research_verify_synthesis() {
     [[ "$failures" -eq 0 ]]
 }
 
+# Reuse the execution ledger that owned the saved provider results.
+research_resume_contract_id() {
+    local saved_id exact_dir
+    saved_id=$(research_manifest_value "$RESEARCH_RUN_DIR/manifest.json" contract_run_id) || return 1
+    if [[ -n "$saved_id" ]]; then
+        research_safe_id "$saved_id" || {
+            printf '%s\n' 'Saved research has an invalid execution contract ID.' >&2
+            return 1
+        }
+        printf '%s\n' "$saved_id"
+    elif declare -F octo_run_contract_dir >/dev/null 2>&1; then
+        exact_dir=$(OCTOPUS_RUN_ID="$RESEARCH_RUN_ID" octo_run_contract_dir) || return 1
+        if [[ "$RESEARCH_RUN_ID" == flow-* || -d "$exact_dir" ]]; then
+            printf '%s\n' "$RESEARCH_RUN_ID"
+        else
+            # Older CLI runs kept their execution ledger under the host session.
+            octo_run_contract_id
+        fi
+    else
+        printf '%s\n' "${OCTOPUS_RUN_ID:-$RESEARCH_RUN_ID}"
+    fi
+}
+
+research_synthesize_saved_run() {
+    local contract_run_id
+    contract_run_id=$(research_resume_contract_id) || return 1
+    local OCTOPUS_RUN_ID="$contract_run_id"
+    research_collect_sources "$RESEARCH_TASK_GROUP" || return 1
+    synthesize_probe_results "$RESEARCH_TASK_GROUP" "$RESEARCH_PROMPT" "0"
+}
+
 research_resume_run() {
     local run_id="$1"
     OCTOPUS_RESEARCH_RUN_ID="$run_id" OCTOPUS_RESEARCH_RESUME=true \
@@ -1748,8 +1784,7 @@ research_resume_run() {
         printf '%s\n' "$final"
         return 0
     fi
-    research_collect_sources "$RESEARCH_TASK_GROUP" || return 1
-    synthesize_probe_results "$RESEARCH_TASK_GROUP" "$RESEARCH_PROMPT" "0"
+    research_synthesize_saved_run
 }
 
 research_probe_single_begin() {
@@ -1799,6 +1834,9 @@ research_verify_run() {
     [[ -r "$draft" ]] || { printf 'Synthesis draft is not readable: %s\n' "$draft" >&2; return 2; }
     OCTOPUS_RESEARCH_RUN_ID="$run_id" OCTOPUS_RESEARCH_RESUME=true \
         research_run_begin "$run_id" "" "standard" || return $?
+    local contract_run_id
+    contract_run_id=$(research_resume_contract_id) || return 1
+    local OCTOPUS_RUN_ID="$contract_run_id"
     research_collect_sources "$RESEARCH_TASK_GROUP" || return 1
     cp "$draft" "$RESEARCH_RUN_DIR/synthesis-draft.md" || return 1
     local final="$RESULTS_DIR/probe-synthesis-$RESEARCH_RUN_ID.md"

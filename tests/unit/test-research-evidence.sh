@@ -613,6 +613,73 @@ else
     test_fail "Discover handoff did not match the real verification result"
 fi
 
+test_case "standalone research verification and recovery use the saved run's seat outcomes"
+if python3 - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_RESEARCH_CONTRACT_SCOPE'
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+root = Path(sys.argv[1])
+workspace = Path(tempfile.mkdtemp(dir=sys.argv[2]))
+results = workspace / 'results'
+results.mkdir()
+run_id = 'flow-saved-research'
+draft = workspace / 'draft.md'
+draft.write_text('Adoption may be rising [inference].\n')
+orchestrator = root / 'scripts/orchestrate.sh'
+env = dict(os.environ, HOME=str(workspace), TMPDIR=str(workspace), CLAUDE_PLUGIN_DATA=str(workspace),
+           WORKSPACE_DIR=str(workspace), RESULTS_DIR=str(results), OCTO_TEST_ROOT=str(root),
+           OCTOPUS_RESEARCH_RUN_ID=run_id, OCTOPUS_RESEARCH_EVIDENCE='true',
+           OCTOPUS_RESEARCH_FETCH='false', OCTOPUS_RESEARCH_RESUME='false', OCTO_ALLOWED_PROVIDERS='none')
+run_dir = workspace / 'research-runs' / run_id
+
+for label, original_contract in (('legacy', run_id), ('new', 'original-cli-session')):
+    if run_dir.exists():
+        shutil.rmtree(run_dir)
+    timed_out = results / f'codex-probe-{run_id}-0.md'
+    timed_out.write_text('## Output\nhttps://example.com/timed-out\n## Status: SUCCESS\n')
+    subprocess.run(['bash', '-eu', '-c', '''
+source "$OCTO_TEST_ROOT/scripts/lib/research-evidence.sh"
+source "$OCTO_TEST_ROOT/scripts/lib/run-contract.sh"
+research_run_begin "$OCTOPUS_RESEARCH_RUN_ID" 'Offline saved research' quick
+for state in planned starting authenticated running; do
+    run_contract_transition fixture-timeout "$state"
+done
+run_contract_transition fixture-timeout timeout "output_file=$TIMED_OUT_RESULT"
+'''], env=dict(env, OCTOPUS_RUN_ID=original_contract, TIMED_OUT_RESULT=str(timed_out)),
+                   cwd=workspace, capture_output=True, check=True)
+    manifest = run_dir / 'manifest.json'
+    if label == 'legacy':
+        fields = json.loads(manifest.read_text())
+        fields.pop('contract_run_id', None)
+        manifest.write_text(json.dumps(fields, indent=2))
+
+    resumed_env = dict(env, OCTOPUS_RUN_ID='unrelated-session')
+    verified = subprocess.run([str(orchestrator), 'research-verify', run_id, str(draft)],
+                              env=resumed_env, cwd=workspace, capture_output=True, text=True)
+    assert verified.returncode == 0, (label, verified)
+    sources = run_dir / 'sources.jsonl'
+    verify_sources = sources.read_text()
+    (run_dir / 'synthesis-draft.md').unlink()
+    sources.unlink()
+    final = Path(verified.stdout.splitlines()[-1])
+    final.unlink()
+    resumed = subprocess.run([str(orchestrator), 'research-resume', run_id], env=resumed_env,
+                             cwd=workspace, capture_output=True, text=True)
+    # The one provider artifact is ineligible, so no provider can be asked to synthesize.
+    assert (verify_sources, sources.read_text(), resumed.returncode, final.exists()) == ('', '', 1, False), (
+        label, verify_sources, sources.read_text(), resumed)
+PY_RESEARCH_CONTRACT_SCOPE
+then
+    test_pass
+else
+    test_fail "standalone research replay used the ambient execution ledger"
+fi
+
 test_case "generated synthesis footer is explicitly non-evidentiary"
 heuristics_content=$(<"$PROJECT_ROOT/scripts/lib/heuristics.sh")
 if [[ "$heuristics_content" == *'*Synthesized from $result_count research threads (task group: $task_group)* [inference]'* ]]; then
