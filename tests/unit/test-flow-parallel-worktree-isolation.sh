@@ -956,7 +956,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
     launcher = re.search(r"<< 'LAUNCHEOF'\n(.*?)\nLAUNCHEOF", text, re.S)[1]
     for scenario in ('write failure', 'success', 'concurrent retry', 'retry pending cleanup',
                      'stale diagnostics', 'dirty deferred cleanup', 'unreadable cleanup marker',
-                     'marker lost before monitoring',
+                     'marker lost before monitoring', 'stalled deferred cleanup',
                      'failed reused copy'):
         write_fails = scenario == 'write failure'
         concurrent = scenario == 'concurrent retry'
@@ -1023,6 +1023,33 @@ git commit -qm worker --allow-empty
   command bash "$@"
 }
 ''' + recipe
+            if scenario == 'stalled deferred cleanup':
+                hook = project / 'stall-status'
+                hook.write_text('#!/bin/bash\n: > "$STALL_STARTED"\nexec /bin/sleep 2\n')
+                hook.chmod(0o755)
+                subprocess.run(['git', 'config', 'extensions.worktreeConfig', 'true'],
+                               cwd=project, env=env, check=True)
+                env.update(STALL_STARTED=str(project / 'stall-started'), STALL_HOOK=str(hook))
+                wave_recipe = '''bash() {
+  if [[ "$1" == */WP-1/launch.sh && "$2" == --cleanup ]]; then
+    compgen -G ".octo/parallel/run-results.*/WP-2/exit-code" >/dev/null || : > cleaned-before-sibling
+    git -C ../.octo-worktree-repo-WP-1 config --worktree core.fsmonitor "$STALL_HOOK" || return 74
+  fi
+  command bash "$@"
+}
+''' + recipe.replace('CLEANUP_TIMEOUT=10', 'CLEANUP_TIMEOUT=1')
+                sibling = worker.parent / 'WP-2'
+                sibling.mkdir()
+                (sibling / 'instructions.md').touch()
+                (sibling / 'launch.sh').write_text((worker / 'launch.sh').read_text()
+                                                   .replace('WP-1', 'WP-2')
+                                                   .replace('octo/wp-1', 'octo/wp-2'))
+                (worker.parent / 'wbs.json').write_text(json.dumps({
+                    'work_packages': [
+                        {'id': 'WP-1', 'wave': 1},
+                        {'id': 'WP-2', 'wave': 2, 'dependencies': ['WP-1']},
+                    ],
+                }))
             if scenario == 'unreadable cleanup marker':
                 wave_recipe = '''bash() {
   if [[ "$2" != --cleanup ]]; then command bash "$@"; return $?; fi
@@ -1073,10 +1100,39 @@ git commit -qm worker --allow-empty
   command bash "$@"
 }
 ''' + recipe
+            if wave_recipe.startswith('bash()'):
+                bash_wrapper, wave_recipe = wave_recipe.split('}\n', 1)
+                wrapped_bash = binary / 'bash'
+                wrapped_bash.write_text('#!/bin/bash\n' + bash_wrapper.replace('command bash', '/bin/bash')
+                                        + '}\nbash "$@"\n')
+                wrapped_bash.chmod(0o755)
             result = subprocess.run(['bash', '-c', wave_recipe], cwd=project, env=env,
                                     capture_output=True, text=True, timeout=15)
+            (binary / 'bash').unlink(missing_ok=True)
             worktree = project.parent / '.octo-worktree-repo-WP-1'
             run_dir = next(worker.parent.glob('run-results.*'))
+            if scenario == 'stalled deferred cleanup':
+                checks += 1
+                request = run_dir / 'WP-1/cleanup-request'
+                sibling_status = run_dir / 'WP-2/exit-code'
+                if (result.returncode or not (project / 'stall-started').is_file()
+                        or (project / 'cleaned-before-sibling').exists()
+                        or not request.is_file() or not worktree.is_dir()
+                        or not sibling_status.is_file() or sibling_status.read_text().strip() != '0'
+                        or 'did not finish' not in result.stderr):
+                    failures.append(f'{tree}: stalled cleanup lost its request or blocked another worker\n'
+                                    f'{result.stdout}{result.stderr}')
+                    continue
+                subprocess.run(['git', 'config', '--worktree', '--unset', 'core.fsmonitor'],
+                               cwd=worktree, env=env, check=True)
+                retry = subprocess.run(['bash', '-c', recipe], cwd=project,
+                                       env=dict(env, PARALLEL_RETRY_FROM=str(run_dir)),
+                                       capture_output=True, text=True, timeout=15)
+                retry_dir = next(path for path in worker.parent.glob('run-results.*') if path != run_dir)
+                if retry.returncode or worktree.exists() or (retry_dir / 'WP-1/cleanup-request').exists():
+                    failures.append(f'{tree}: retry did not finish timed-out cleanup\n'
+                                    f'{retry.stdout}{retry.stderr}')
+                continue
             if scenario == 'stale diagnostics':
                 checks += 1
                 record = run_dir / 'WP-1'
@@ -1137,11 +1193,13 @@ git commit -qm worker --allow-empty
                                     f'{retry.stdout}{retry.stderr}')
                 continue
             if pending:
+                request_retained = (run_dir / 'WP-1/cleanup-request').is_file() and worktree.is_dir()
                 retry = subprocess.run(['bash', '-c', recipe], cwd=project,
                                        env=dict(env, PARALLEL_RETRY_FROM=str(run_dir)),
                                        capture_output=True, text=True, timeout=15)
                 checks += 1
-                if result.returncode != 73 or retry.returncode or worktree.exists() or branch_commit == base:
+                if (result.returncode or 'did not finish' not in result.stderr or not request_retained
+                        or retry.returncode or worktree.exists() or branch_commit == base):
                     failures.append(f'{tree}: retry did not reconcile deferred cleanup\n'
                                     f'{result.stdout}{result.stderr}{retry.stdout}{retry.stderr}')
                 continue

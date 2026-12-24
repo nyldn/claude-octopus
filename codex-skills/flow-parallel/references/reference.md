@@ -584,9 +584,10 @@ reason is appended to `agent.log`.
 Worktrees with skip-worktree or assume-unchanged index flags are also retained,
 because Git status can hide local edits or deletions under those flags.
 If a completion write fails before removal, the wave stops with the worktree
-still available for inspection. The wave monitor removes a clean worktree only
-after recording a successful result for that package. It rechecks the commit
-and worktree before removal and reports any cleanup error separately. When
+still available for inspection. After collecting the wave results, the monitor
+rechecks each successful package's commit and worktree before deferred removal.
+Cleanup is limited to ten seconds per worktree. If it fails, the saved result
+retains the cleanup request for retry. When
 running a launcher directly, if the final marker fails after removal, the
 launcher attempts to reattach the checkout. If Git cannot reattach it, recover
 the committed work from the package branch named in the error.
@@ -724,11 +725,33 @@ WAVEPLAN
 ) || exit 1
 read -r MAX_WAVE <<< "$WAVE_PLAN"
 TIMEOUT=600  # 10 minutes per wave
+CLEANUP_TIMEOUT=10
 reconcile_cleanup() {
   local package_id="$1" request="$PARALLEL_RESULTS_DIR/$1/cleanup-request"
   local cleanup_commit cleanup_owner
   if [[ -f "$request" ]] && read -r cleanup_commit cleanup_owner < "$request"; then
-    if bash ".octo/parallel/$package_id/launch.sh" --cleanup "$cleanup_commit" "$cleanup_owner"; then
+    if python3 - "$CLEANUP_TIMEOUT" ".octo/parallel/$package_id/launch.sh" "$cleanup_commit" "$cleanup_owner" <<'CLEANUP'
+import os
+import signal
+import subprocess
+import sys
+
+timeout, launcher, commit, owner = sys.argv[1:]
+cleanup = subprocess.Popen(
+    ["bash", launcher, "--cleanup", commit, owner], start_new_session=True,
+)
+try:
+    sys.exit(cleanup.wait(timeout=float(timeout)))
+except (subprocess.TimeoutExpired, KeyboardInterrupt):
+    # Stop the cleanup launcher and its Git subprocesses together.
+    try:
+        os.killpg(cleanup.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    cleanup.wait()
+    sys.exit(1)
+CLEANUP
+    then
       rm -f -- "$request"
     else
       printf 'Deferred cleanup for %s did not finish. Its checkout is available for inspection or cleanup on retry.\n' "$package_id" >&2
@@ -754,7 +777,6 @@ if [[ -n "${PARALLEL_RETRY_FROM:-}" ]]; then
           "$previous_id" "$PARALLEL_RETRY_FROM" >&2
         exit 1
       fi
-      reconcile_cleanup "$previous_id"
     fi
   done <<< "$WAVE_PLAN"
 fi
@@ -921,7 +943,6 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
         stop_failed_wave "${WAVE_PIDS[@]}"
         exit 1
       fi
-      reconcile_cleanup "$WP_ID"
       unset 'WAVE_PIDS[WP_INDEX]'
       COMPLETED=$((COMPLETED + 1))
     done
@@ -946,6 +967,13 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
 
   echo "Wave $WAVE complete: $COMPLETED/$WAVE_TOTAL succeeded."
 done
+
+# Keep checkout cleanup outside the monitor loop so a slow Git operation
+# cannot delay result collection or prevent a wave's timeout from firing.
+while read -r _ package_id _; do
+  [[ -n "$package_id" ]] || continue
+  reconcile_cleanup "$package_id"
+done <<< "$WAVE_PLAN"
 
 echo ""
 echo "All waves executed."
