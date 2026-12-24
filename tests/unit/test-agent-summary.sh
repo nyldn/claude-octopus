@@ -486,6 +486,24 @@ EOF
         [[ "$summary_rc" == 78 && "$summary" == *'cannot read agent status ledger'* ]]
     ); then test_pass; else test_fail "summary CLI conflated failed seats with a damaged ledger"; fi
 
+    test_case "required ledger readability needs one agent status per JSONL line"
+    if (
+        export OCTOPUS_RUN_ID=discover-ledger-framing OCTOPUS_REQUIRE_ALL=false
+        dir="$WORKSPACE_DIR/runs/$OCTOPUS_RUN_ID"
+        ledger="$dir/agents.jsonl"
+        mkdir -p "$dir" || exit 1
+        row='{"agent":"codex","status":"ok"}'
+        printf '%s\r\n \t\r\n%s' "$row" "$row" > "$ledger"
+        render_agent_summary "" null ledger --require-readable || exit 1
+        for damaged in "$row $row" $'{"agent":"codex",\n"status":"ok"}'; do
+            printf '%s\n' "$damaged" > "$ledger"
+            render_agent_summary || exit 1
+            summary_rc=0
+            summary="$(render_agent_summary "" null ledger --require-readable)" || summary_rc=$?
+            [[ "$summary_rc" == 78 && "$summary" == *'cannot read agent status ledger'* ]] || exit 1
+        done
+    ); then test_pass; else test_fail "required readability accepted a damaged JSONL record boundary"; fi
+
     test_case "required ledger readability rejects absent, empty and inaccessible data"
     if (
         export OCTOPUS_RUN_ID=discover-ledger-path OCTOPUS_REQUIRE_ALL=false

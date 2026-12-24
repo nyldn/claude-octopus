@@ -653,7 +653,7 @@ render_agent_summary() {
         printf 'Warning: cannot read agent status ledger: %s\n' "$jsonl"
         return 78
     fi
-    [[ -s "$jsonl" ]] || return 0
+    [[ "$ledger_option" == --require-readable || -s "$jsonl" ]] || return 0
 
     if ! command -v jq >/dev/null 2>&1; then
         if [[ "$ledger_option" == --require-readable ]]; then
@@ -696,15 +696,19 @@ PY_AGENT_LEDGER
     fi
 
     local rows ok degraded failed timeout cancelled total selected_rows
+    local jq_input=-rs
+    [[ "$ledger_option" != --require-readable ]] || jq_input=-Rrs
     # Process substitutions hide jq's exit status from the loop. Parse first
     # so a damaged ledger cannot turn a required failed seat into an empty table.
-    if ! selected_rows=$(jq -rs --arg filter "$filter" --arg ledger_option "$ledger_option" \
+    if ! selected_rows=$(jq "$jq_input" --arg filter "$filter" --arg ledger_option "$ledger_option" \
         --slurpfile task_scope /dev/stdin "${_OCTO_AGENT_STATUS_LATEST_PER_SEAT}"'
-        if $ledger_option == "--require-readable" and
-           (length == 0 or any(.[]; type != "object" or
-             (.agent | type != "string" or length == 0) or
-             (.status | type != "string" or length == 0)))
-        then error("invalid agent status rows") else . end
+        if $ledger_option == "--require-readable" then
+            split("\n") | map(select(test("[^ \t\r]")) | fromjson)
+            | if length == 0 or any(.[]; type != "object" or
+                 (.agent | type != "string" or length == 0) or
+                 (.status | type != "string" or length == 0))
+              then error("invalid agent status rows") else . end
+        else . end
         | (if ($task_scope | length) == 1 then $task_scope[0] else error("invalid task scope") end) as $task_scope |
         latest_per_seat
         | .[]
