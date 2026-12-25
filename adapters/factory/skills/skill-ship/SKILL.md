@@ -735,8 +735,17 @@ records, count metrics from the audited repository root.
 METRICS_REPO=$(git rev-parse --show-toplevel) || exit 1
 METRICS_STATE="${ARCHIVE_PROJECT_DIR:-$METRICS_REPO}/.octo"
 
-# Count resolved issues
-ISSUES_RESOLVED=$(grep -c '^[-] \[x\]' "$METRICS_STATE/ISSUES.md" 2>/dev/null) || ISSUES_RESOLVED=${ISSUES_RESOLVED:-0}
+# Count rows from the current issue ledger, with support for legacy checklists.
+ISSUES_RESOLVED=0
+if [[ -f "$METRICS_STATE/ISSUES.md" ]]; then
+    ISSUES_RESOLVED=$(awk '
+      /^##[[:blank:]]+Resolved Issues[[:space:]]*$/ { has_table = in_resolved = 1; next }
+      /^#+[[:blank:]]/ { in_resolved = 0 }
+      in_resolved && /^[[:blank:]]*\|[[:blank:]]*ISS-[0-9]+-[0-9]+[[:blank:]]*\|/ { resolved++ }
+      /^- \[x\]/ { legacy++ }
+      END { print (has_table ? resolved : legacy) + 0 }
+    ' "$METRICS_STATE/ISSUES.md" 2>/dev/null) || ISSUES_RESOLVED=0
+fi
 
 # Count total lessons
 LESSONS_COUNT=$(grep -c '^## ' "$METRICS_STATE/LESSONS.md" 2>/dev/null) || LESSONS_COUNT=${LESSONS_COUNT:-0}

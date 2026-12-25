@@ -421,6 +421,22 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                 metrics = run(metrics_recipe)
                 valid = valid and metrics.returncode == 0
                 valid = valid and metrics.stdout == 'Issues resolved: 1\nLessons captured: 2\n'
+                (state.parent / 'ISSUES.md').write_text(
+                    '## Open Issues\n'
+                    '| ISS-20261225-001 | high | logic-error | Pending | 2026-12-25 | Deliver |\n'
+                    '\n## Resolved Issues\n'
+                    '| ID | Severity | Category | Description | Created | Resolved | Resolution |\n'
+                    '|----|----------|----------|-------------|---------|----------|------------|\n'
+                    '| <!-- Resolved issues moved here --> |\n'
+                    '| ISS-20261225-002 | high | logic-error | Fixed | 2026-12-25 | 2026-12-25 | Verified |\n'
+                    '| ISS-20261225-1000 | low | ux | Fixed | 2026-12-25 | 2026-12-25 | Verified |\n'
+                    '\n## Notes\n'
+                    '- [x] Unrelated checklist entry\n'
+                    '| ISS-20261225-003 | Reference only |\n'
+                )
+                table_metrics = run(metrics_recipe)
+                valid = valid and table_metrics.returncode == 0
+                valid = valid and table_metrics.stdout == 'Issues resolved: 2\nLessons captured: 2\n'
                 (state.parent / 'ISSUES.md').write_text('- [ ] Pending\n')
                 (state.parent / 'LESSONS.md').unlink()
                 empty_metrics = run(metrics_recipe)
