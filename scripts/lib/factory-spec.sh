@@ -55,6 +55,7 @@ _factory_routes() {
         [[ -z "$agent" || "$agent" == "$primary" ]] || factory_agents+=("$agent")
     done <<< "$alternatives"
     if [[ "$operation" == scenarios ]]; then factory_supplement=false; fi
+    if [[ "$operation" == quality ]]; then factory_retry_capped_quality=true; fi
     log INFO "Factory $operation requested $primary" >&2
 }
 
@@ -500,9 +501,9 @@ ${spec_content}
 ## Output Format (STRICT — output ONLY this JSON, no other text)
 {\"completeness\":0.0,\"clarity\":0.0,\"testability\":0.0,\"feasibility\":0.0,\"specificity\":0.0,\"structure\":0.0,\"consistency\":0.0,\"behavioral_coverage\":0.0,\"constraint_clarity\":0.0,\"dependency_completeness\":0.0,\"acceptance_criteria\":0.0,\"complexity_match\":0.0}"
 
-    # Fall back only when the primary produces no output. Rejecting a
-    # scorecard must not send the specification to an additional provider.
-    local nqs_result provider dispatch_status
+    # A configured fallback may retry a capped response. The stock route
+    # only tries another provider when the previous one did not answer.
+    local nqs_result provider dispatch_status factory_retry_capped_quality=false
     local -a factory_agents
     _factory_routes quality spec-quality-analyst claude-sonnet agy || return 1
     for provider in "${factory_agents[@]}"; do
@@ -513,7 +514,11 @@ ${spec_content}
             return 1
         fi
         case "$dispatch_status" in
-            65) nqs_result=""; continue ;;  # A capped attempt produced no usable scorecard.
+            65)
+                nqs_result=""
+                [[ "$factory_retry_capped_quality" == true ]] || break
+                continue
+                ;;
             74) return 1 ;;  # A persistence failure must stop scoring.
         esac
         if [[ "$dispatch_status" == 1 && "$nqs_result" == "[Provider "*" unavailable: "*"]" ]]; then continue; fi

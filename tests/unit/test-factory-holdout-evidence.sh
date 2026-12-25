@@ -3156,7 +3156,7 @@ nqs_cases=(
     wrapped-fallback nested-wrapper malformed-wrapper extreme-exponent
     integer-score fenced-score fenced-crlf wrapped-crlf warn-score low-score
     just-below-warn just-below-pass evidence-failure missing-validator validator-error
-    capped-primary provider-persistence-failure
+    capped-primary capped-configured-primary provider-persistence-failure
 )
 for nqs_case in "${nqs_cases[@]}"; do
     test_case "Factory admits only successful complete NQS evidence: $nqs_case"
@@ -3166,6 +3166,12 @@ for nqs_case in "${nqs_cases[@]}"; do
         mkdir -p "$TEST_TMP_DIR/nqs-$nqs_case"
         cd "$TEST_TMP_DIR/nqs-$nqs_case" || exit 1
         printf '# Fixture spec\n' > spec.md
+        OCTOPUS_PROVIDERS_CONFIG="$PWD/providers.json"
+        unset OCTOPUS_FACTORY_QUALITY_AGENT OCTOPUS_FACTORY_AGENT OCTOPUS_QUALITY_AGENT
+        if [[ "$nqs_case" == capped-configured-primary ]]; then
+            OCTOPUS_FACTORY_QUALITY_AGENT=claude-sonnet
+            printf '%s\n' '{"routing":{"fallbackChains":{"factory":[{"provider":"agy"}]}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+        fi
         scorecard() {
             jq -n --argjson score "$1" '
                 ["completeness", "clarity", "testability", "feasibility", "specificity",
@@ -3199,7 +3205,7 @@ for nqs_case in "${nqs_cases[@]}"; do
                     partial) printf '{"completeness":1.0}\n' ;;
                     empty-primary|wrapped-fallback|wrapped-crlf|nested-wrapper|malformed-wrapper|invalid-fallback) return 0 ;;
                     empty-failed-primary) return 42 ;;
-                    capped-primary) return 65 ;;
+                    capped-primary|capped-configured-primary) return 65 ;;
                     provider-persistence-failure) return 74 ;;
                     duplicate) scorecard 1 | jq -c . | sed 's/^{"completeness":1,/{"completeness":0.0,"completeness":1.0,/' ;;
                     out-of-range) scorecard 1.1 | jq -c . ;;
@@ -3257,7 +3263,7 @@ for nqs_case in "${nqs_cases[@]}"; do
         fi
         result=$(score_nlspec_quality spec.md . 2> errors) || exit 1
         case "$nqs_case" in
-            failed-provider|partial|duplicate|out-of-range|boolean|invalid-json|extreme-exponent)
+            failed-provider|partial|duplicate|out-of-range|boolean|invalid-json|extreme-exponent|capped-primary)
                 [[ "$result" == '0|FAIL' && ! -e nqs-scores.json &&
                    "$(cat providers)" == claude-sonnet ]]
                 exit $?
