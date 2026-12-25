@@ -66,7 +66,8 @@ failures = []
 checked = 0
 for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills'):
     entry = root / tree / 'skill-ship/SKILL.md'
-    if not entry.exists():
+    if not entry.is_file():
+        failures.append(f'{tree}: missing Ship skill')
         continue
     section = entry.read_text().split('#### Step 1: Create Shipped Checkpoint and Update STATE.md', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
@@ -98,6 +99,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                            GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.invalid',
                            ARCHIVE_TIMESTAMP='fixture', VALIDATION_FILE='validation.md')
                 env.pop('ARCHIVE_PROJECT_DIR', None)
+                env.pop('CHECKPOINT_TAG_OBJECT', None)
 
                 def git(*args):
                     return subprocess.check_output(['git', *args], cwd=project, env=env,
@@ -273,7 +275,8 @@ checked = 0
 ready = '**Current Phase:** 4\n**Status:** ready\n'
 for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills'):
     entry = root / tree / 'skill-ship/SKILL.md'
-    if not entry.exists():
+    if not entry.is_file():
+        failures.append(f'{tree}: missing Ship skill')
         continue
     archive_section, finalization = entry.read_text().split('### Phase 5: Create Delivery Summary', 1)
     archive_section = archive_section.split('### Phase 4: Archive Project State', 1)[1]
@@ -281,9 +284,12 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
     steps, metrics_section = re.split(r'^#### Step \d+: Count Metrics$', finalization, maxsplit=1, flags=re.M)
     recipe = '\n'.join(re.findall(r'```bash\n(.*?)\n```', steps, re.S))
     metrics_recipe = re.search(r'```bash\n(.*?)\n```', metrics_section, re.S)[1]
-    for scenario, strict, nested in itertools.product(
-            ('success', 'archive missing', 'tag collision', 'changed source', 'retry'),
-            (False, True), (False, True)):
+    scenarios = ['success', 'archive missing', 'tag collision', 'changed source',
+                 'retry', 'stale checkpoint object']
+    # Root can read a 000-mode file, so it cannot exercise an access denial.
+    if os.geteuid() != 0:
+        scenarios.append('archive unreadable')
+    for scenario, strict, nested in itertools.product(scenarios, (False, True), (False, True)):
         with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
             checkout = Path(temporary)
             project = checkout / 'nested project' if nested else checkout
@@ -323,8 +329,16 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
             tag = 'octo-checkpoint-shipped-' + env['ARCHIVE_TIMESTAMP']
             if scenario == 'archive missing':
                 shutil.rmtree(project / env['ARCHIVE_DIR'])
+            elif scenario == 'archive unreadable':
+                archived_state = project / env['ARCHIVE_DIR'] / 'STATE.md'
+                archived_state.chmod(0)
+                assert not os.access(archived_state, os.R_OK), archived_state
             elif scenario == 'tag collision':
                 git('tag', '-a', tag, '-m', 'existing unrelated checkpoint')
+            elif scenario == 'stale checkpoint object':
+                previous = 'octo-checkpoint-shipped-previous'
+                git('tag', '-a', previous, '-m', 'previous checkpoint')
+                env['CHECKPOINT_TAG_OBJECT'] = git('rev-parse', f'refs/tags/{previous}^{{tag}}')
             elif scenario == 'changed source':
                 (checkout / 'unreviewed').write_text('changed after audit\n')
             elif scenario == 'retry':
@@ -332,6 +346,10 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
             tags_before = git('tag', '--format=%(objectname) %(refname)')
             result = run(recipe)
             valid = (result.returncode == 0) == (scenario == 'success')
+            if scenario == 'archive unreadable':
+                valid = valid and 'cannot verify state archive' in result.stderr
+            if scenario == 'stale checkpoint object':
+                valid = valid and 'the saved checkpoint does not match this audited shipment' in result.stderr
             if scenario == 'retry':
                 saved = re.search(r'^CHECKPOINT_TAG_OBJECT=(\S+)$', result.stdout, re.M)
                 valid = valid and saved is not None and not state.exists()

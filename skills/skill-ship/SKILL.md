@@ -440,7 +440,7 @@ Restore the exact `AUDIT_REPO` and `AUDIT_HEAD` from Phase 2 and the
 `ARCHIVE_TIMESTAMP` and `ARCHIVE_PROJECT_DIR` from Phase 4. For earlier archive
 records, supply the physical directory that created the archive. The
 repository root is the default for older root-level records. The archive must
-contain its saved `STATE.md`. A later commit or uncommitted source requires a
+contain its readable, nonempty `STATE.md`. A later commit or uncommitted source requires a
 fresh audit before a shipped checkpoint.
 Restore `VALIDATION_FILE` from the successful validation. Run the entire block
 in one shell. It creates the checkpoint before marking project state as shipped.
@@ -485,9 +485,14 @@ try:
         for part in (*project_parts, '.octo', 'archive', archive_name):
             directory = os.open(part, flags, dir_fd=directory)
             opened.callback(os.close, directory)
-        record = os.stat('STATE.md', dir_fd=directory, follow_symlinks=False)
-        if not stat.S_ISREG(record.st_mode) or record.st_nlink != 1 or record.st_size == 0:
-            raise ValueError('expected a nonempty, unlinked STATE.md file')
+        state_file = os.open('STATE.md', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                             dir_fd=directory)
+        opened.callback(os.close, state_file)
+        record = os.fstat(state_file)
+        if not stat.S_ISREG(record.st_mode) or record.st_nlink != 1:
+            raise ValueError('expected a regular, unlinked STATE.md file')
+        if not os.read(state_file, 1):
+            raise ValueError('expected a nonempty STATE.md file')
 except (OSError, ValueError) as error:
     sys.exit(f'Checkpoint pending: cannot verify state archive {archive_name!r}: {error}')
 
@@ -535,9 +540,10 @@ CHECKPOINT_TAG="octo-checkpoint-shipped-${ARCHIVE_TIMESTAMP}"
 CHECKPOINT_REF="refs/tags/$CHECKPOINT_TAG"
 
 if [[ -n "${CHECKPOINT_TAG_OBJECT:-}" ]]; then
-  existing_tag=$(git rev-parse --verify "$CHECKPOINT_REF^{tag}") || exit 1
-  existing_commit=$(git rev-parse --verify "$CHECKPOINT_REF^{commit}") || exit 1
-  if [[ "$existing_tag" != "$CHECKPOINT_TAG_OBJECT" || "$existing_commit" != "$CHECKPOINT_COMMIT" ]]; then
+  if ! existing_tag=$(git rev-parse --verify --quiet "$CHECKPOINT_REF^{tag}") ||
+     [[ "$existing_tag" != "$CHECKPOINT_TAG_OBJECT" ]] ||
+     ! existing_commit=$(git rev-parse --verify --quiet "$existing_tag^{commit}") ||
+     [[ "$existing_commit" != "$CHECKPOINT_COMMIT" ]]; then
     echo "Checkpoint pending: the saved checkpoint does not match this audited shipment." >&2
     exit 1
   fi
