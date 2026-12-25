@@ -107,7 +107,7 @@ if ! awk '
   { record = $(0) }
   # Fence delimiters are structural. Nonblank lines inside them are literal.
   fence {
-    if (match(record, /^ {0,3}(`{3,}|~{3,})/) &&
+    if (match(record, /^ ? ? ?(```+|~~~+)/) &&
         substr(record, RLENGTH + 1) ~ /^[[:space:]]*$/) {
       closing = substr(record, 1, RLENGTH)
       sub(/^ +/, "", closing)
@@ -120,7 +120,7 @@ if ! awk '
     next
   }
   # An underline turns the preceding paragraph into a setext heading.
-  paragraph && /^ {0,3}(-+|=+)[[:space:]]*$/ { paragraph = 0; next }
+  paragraph && /^ ? ? ?(-+|=+)[[:space:]]*$/ { paragraph = 0; next }
   # A nonblank indented code line can contain literal Markdown delimiters.
   !in_comment && /^(    | *\t)/ && /[^[:space:]]/ { found = 1; exit }
   {
@@ -135,11 +135,11 @@ if ! awk '
         if (in_comment) next
         visible = substr(visible, close_at + 3)
       }
-      if (visible !~ /[^[:space:]]/ || visible ~ /^[[:space:]]*#{1,6}([[:space:]]|$)/) {
+      if (visible !~ /[^[:space:]]/ || visible ~ /^[[:space:]]*##?#?#?#?#?([[:space:]]|$)/) {
         if (paragraph) exit
         next
       }
-      if (!in_container && match(visible, /^ {0,3}(`{3,}|~{3,})/)) {
+      if (!in_container && match(visible, /^ ? ? ?(```+|~~~+)/)) {
         opener = substr(visible, 1, RLENGTH)
         info = substr(visible, RLENGTH + 1)
         sub(/^ +/, "", opener)
@@ -166,7 +166,12 @@ if ! awk '
         in_comment = open_at && !close_at
         next
       }
-      if (!sub(/^[[:space:]]*(>[ \t]?|([*+-]|[0-9]{1,9}[.)])([ \t]+|$))/, "", visible)) break
+      if (match(visible, /^[[:space:]]*[0-9]+[.)]([ \t]+|$)/)) {
+        marker = substr(visible, 1, RLENGTH)
+        gsub(/[^0-9]/, "", marker)
+        if (length(marker) > 9) break
+        visible = substr(visible, RLENGTH + 1)
+      } else if (!sub(/^[[:space:]]*(>[ \t]?|[*+-]([ \t]+|$))/, "", visible)) break
       if (paragraph) exit
       in_container = 1
     }
