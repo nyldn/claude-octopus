@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "12.1.1",
-  "description": "v12.1.1 \u2014 Honor runtime work mode, ignore stale research snapshots, and stop Parallel on instruction errors. Run /octo:setup.",
+  "version": "12.2.5",
+  "description": "v12.2.5 \u2014 Resume keeps looking after unreadable handoffs, Design Lineage reports unsearchable files, and Factory verifies saved holdout evidence. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"

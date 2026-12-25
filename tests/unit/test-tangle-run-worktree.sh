@@ -76,10 +76,26 @@ run_id_log="$TEST_ROOT/invalid-run-id.log"
 log() { printf '%s %s\n' "$1" "$2" >> "$run_id_log"; }
 status=0
 tangle_develop "invalid run id" || status=$?
+# Another run's wave would share this name.
+OCTOPUS_TANGLE_RUN_ID="run-wave-2" tangle_develop "reserved run id" && status=0
+OCTOPUS_TANGLE_RUN_ID="run-WAVE-2" tangle_develop "reserved run id" && status=0
+# A finished feature run keeps its report and Git context when its ID is reused.
+source "$SCRIPT_DIR/../../scripts/lib/feature-scheduler.sh"
+# "reused-wave-hotfix" is a run of its own, not a wave of "reused".
+: > "$RESULTS_DIR/tangle-validation-reused-wave-hotfix.md"
+: > "$RESULTS_DIR/tangle-validation-reused-wave-hotfix-wave-1.md"
+_feature_tasks_require_new_run reused || status=0
+rm -f "$RESULTS_DIR"/tangle-validation-reused-wave-hotfix*.md
+for report in reused reused-wave-1; do
+    : > "$RESULTS_DIR/tangle-validation-$report.md"
+    FEATURE_TASK_CONTRACT=x OCTOPUS_TANGLE_RUN_ID=reused tangle_develop "reused run id" && status=0
+    [[ ! -e "$RESULTS_DIR/.tangle-reused-git.json" ]] || status=0
+    rm -f "$RESULTS_DIR/tangle-validation-$report.md"
+done
 log() { :; }
 if [[ "$status" -ne 0 \
     && -z "$SEEN_PROJECT_ROOT" \
-    && "$(grep -c 'Invalid OCTOPUS_TANGLE_RUN_ID' "$run_id_log" 2>/dev/null || true)" -eq 1 ]]; then
+    && "$(grep -c 'Invalid OCTOPUS_TANGLE_RUN_ID' "$run_id_log" 2>/dev/null || true)" -eq 3 ]]; then
     test_pass
 else
     test_fail "invalid run ID reached delegated execution: ${SEEN_PROJECT_ROOT:-none}"

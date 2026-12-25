@@ -1130,8 +1130,8 @@ current_metadata_matches="$({
 if [[ -f "$retirement_doc" ]] &&
    [[ "$retirement_release" != "$(basename "$retirement_doc")" ]] &&
    [[ -n "$retirement_release" ]] &&
-   printf '%s\n' "$retirement_section" | grep -qF "$retirement_heading" &&
-   printf '%s\n' "$retirement_section" | grep -qF "$expected_removal_note" &&
+   grep -qF "$retirement_heading" <<< "$retirement_section" &&
+   grep -qF "$expected_removal_note" <<< "$retirement_section" &&
    [[ -z "$current_metadata_matches" ]]; then
     test_pass
 else

@@ -1,9 +1,10 @@
 ### STEP 4: Launch Parallel Agent Subagents (MANDATORY - Use Agent Tool)
 
-Restore the literal `OCTO_ROOT`, `RUN_ID`, `RUN_TIMESTAMP` and `RUN_NONCE` printed
-by the bootstrap. Set `OCTO_RESEARCH_ROOT` to that same root. Carry these values
-through every separate shell and child prompt, including after compaction. Do
-not generate or look up a newer run ID to replace this invocation's identity.
+Restore the literal `OCTO_ROOT`, `RUN_ID`, `RUN_TIMESTAMP`, `RUN_NONCE` and
+`OCTOPUS_RESEARCH_EVIDENCE` printed by the bootstrap. Set `OCTO_RESEARCH_ROOT`
+to that same root. Carry these values through every separate shell and child
+prompt, including after compaction. Do not generate or look up a newer run ID
+to replace this invocation's identity.
 
 
 **Launch each perspective as a background Agent subagent.** Each agent calls `orchestrate.sh probe-single` which handles persona application, credential isolation, result file writing, and durable evidence-run recording. Pass the nonce-bearing `$RUN_ID` to every child and include `$RUN_NONCE` in every task ID so parallel runs cannot share result filenames.
@@ -20,13 +21,15 @@ one UTF-8 file and each perspective to its own UTF-8 file. Keep the files until
 the background agents finish, then remove the temporary inputs. Stop dispatch
 for a seat if its input files could not be written.
 
-Give each agent the resolved `OCTO_RESEARCH_ROOT`, the original `RUN_ID`, its
-`AGENT_TYPE` and `TASK_ID`, and the absolute `PERSPECTIVE_FILE` and
-`ORIGINAL_PROMPT_FILE` paths. Restore these as shell-escaped literal assignments
-before running this command. Pass the question and perspective through the files.
+Give each agent the resolved `OCTO_RESEARCH_ROOT`, the original `RUN_ID` and
+`OCTOPUS_RESEARCH_EVIDENCE`, its `AGENT_TYPE` and `TASK_ID`, and the absolute
+`PERSPECTIVE_FILE` and `ORIGINAL_PROMPT_FILE` paths. Restore these as shell-escaped
+literal assignments before running this command. Pass the question and
+perspective through the files.
 
 ```bash
-bash "${OCTO_RESEARCH_ROOT:?}/scripts/orchestrate.sh" \
+OCTOPUS_RESEARCH_EVIDENCE="${OCTOPUS_RESEARCH_EVIDENCE:-true}" \
+  bash "${OCTO_RESEARCH_ROOT:?}/scripts/orchestrate.sh" \
   --research-run "${RUN_ID:?}" probe-single "${AGENT_TYPE:?}" \
   --perspective-file "${PERSPECTIVE_FILE:?}" "${TASK_ID:?}" \
   --original-prompt-file "${ORIGINAL_PROMPT_FILE:?}"

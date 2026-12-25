@@ -178,7 +178,7 @@ for flag in SUPPORTS_OPUS_4_8 SUPPORTS_DYNAMIC_WORKFLOWS \
 done
 
 # v2.1.197-219 model flags
-for flag in SUPPORTS_SONNET_5 SUPPORTS_OPUS_5 SUPPORTS_OPUS_5_5; do
+for flag in SUPPORTS_SONNET_5 SUPPORTS_OPUS_5 SUPPORTS_OPUS_5_5 SUPPORTS_CLAUDE_5_6; do
     if grep -c "${flag}=false" "$ORCH" >/dev/null 2>&1; then
         pass "Declaration: $flag"
     else
@@ -303,7 +303,7 @@ done
 
 # --- v2.1.197 Sonnet 5 block ---
 v21197_block=$(grep -A6 'version_compare.*2\.1\.197' "$PROJECT_ROOT/scripts/lib/providers.sh" | head -6)
-if echo "$v21197_block" | grep -q 'SUPPORTS_SONNET_5=true'; then
+if grep -q 'SUPPORTS_SONNET_5=true' <<< "$v21197_block"; then
     pass "v2.1.197 block sets: SUPPORTS_SONNET_5"
 else
     fail "v2.1.197 block sets: SUPPORTS_SONNET_5" "not found in v2.1.197 detection block"
@@ -311,14 +311,14 @@ fi
 
 # --- v2.1.219 Opus 5 block ---
 v21219_block=$(grep -A6 'version_compare.*2\.1\.219' "$PROJECT_ROOT/scripts/lib/providers.sh" | head -6)
-if echo "$v21219_block" | grep -q 'SUPPORTS_OPUS_5=true'; then
+if grep -q 'SUPPORTS_OPUS_5=true' <<< "$v21219_block"; then
     pass "v2.1.219 block sets: SUPPORTS_OPUS_5"
 else
     fail "v2.1.219 block sets: SUPPORTS_OPUS_5" "not found in v2.1.219 detection block"
 fi
 
 v21280_block=$(grep -A3 'version_compare.*2\.1\.280' "$PROJECT_ROOT/scripts/lib/providers.sh" | head -3)
-if echo "$v21280_block" | grep -q 'SUPPORTS_OPUS_5_5=true'; then
+if grep -q 'SUPPORTS_OPUS_5_5=true' <<< "$v21280_block"; then
     pass "v2.1.280 block sets: SUPPORTS_OPUS_5_5"
 else
     fail "v2.1.280 block sets: SUPPORTS_OPUS_5_5" "not found in v2.1.280 detection block"

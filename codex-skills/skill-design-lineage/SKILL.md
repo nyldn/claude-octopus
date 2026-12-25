@@ -230,13 +230,39 @@ if [[ -z "$KEYWORDS" || "$KEYWORDS" == *$'\n'* ]]; then
     printf '%s\n' 'Enter one non-empty line of search text.' >&2
     exit 1
 fi
-grep -Fli -- "$KEYWORDS" "${DESIGNS_DIR}"/*.md 2>/dev/null | head -10
+(
+    set -o pipefail
+    shopt -s nullglob
+    # A missing path can be hidden behind an inaccessible parent directory.
+    existing="$DESIGNS_DIR"
+    while [[ "$existing" == */* && "$existing" != / && ! -e "$existing" && ! -L "$existing" ]]; do
+        existing=${existing%/*}
+        existing=${existing:-/}
+    done
+    if [[ ! -d "$existing" || ! -x "$existing" ||
+          ( "$existing" == "$DESIGNS_DIR" && ! -r "$existing" ) ]]; then
+        printf 'Cannot read the design store: %s\n' "$DESIGNS_DIR" >&2
+        exit 1
+    fi
+    [[ "$existing" == "$DESIGNS_DIR" ]] || exit 0
+    designs=("$DESIGNS_DIR"/*.md)
+    (("${#designs[@]}" > 0)) || exit 0
+    for design in "${designs[@]}"; do
+        if [[ ! -f "$design" ]]; then
+            printf 'Cannot search a non-regular design file: %s\n' "$design" >&2
+            exit 1
+        fi
+    done
+    # Read every result so grep can finish, even when only ten paths are displayed.
+    { grep -Fli -- "$KEYWORDS" "${designs[@]}" || [[ $? -eq 1 ]]; } | sed -n '1,10p'
+)
 ```
 
 Constraints:
 - Keyword search is limited to **10 results** to avoid overwhelming context
 - Enter one non-empty line of literal text. Search ignores case.
 - Only searches within the current checkout's design store
+- An empty store or a search with no matches returns no paths. If reading a design fails, report the error.
 
 When prior designs are found, present them to the user:
 
@@ -251,46 +277,20 @@ Would you like to review any of these before creating a new design?
 
 ## Step 3: Link Revision Chain
 
-If a prior design exists for the same branch, use the newest matching document
-as `SUPERSEDES` before saving the next revision. Compare the original branch in
-the frontmatter because different branch names can share a filename slug.
-Existing designs keep their original filenames.
+If a prior design exists for the same branch, use its current revision as
+`SUPERSEDES` before saving the next revision. When the branch has multiple
+independent chains, use the most recently updated chain head. Compare the
+original branch in the frontmatter because different branch names can share a
+filename slug. Existing designs keep their original filenames.
+If a design file's metadata cannot be read, fix it before choosing a
+predecessor. That file could be the current revision.
 
 ```bash
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
 DESIGNS_DIR=$(bash "$OCTO_ROOT/scripts/helpers/design-storage-path.sh") || exit 1
 BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || BRANCH=no-branch
-
-BRANCH_DESIGNS=$(python3 -I - "$DESIGNS_DIR" "$BRANCH" <<'PY_DESIGNS'
-from pathlib import Path
-import sys
-
-root = Path(sys.argv[1])
-branch_field = f"branch: {sys.argv[2]}"
-matches = []
-for design in root.glob("*-design-*.md"):
-    try:
-        if not design.is_file() or "\n" in design.name:
-            continue
-        with design.open(encoding="utf-8") as document:
-            if document.readline().rstrip("\n") != "---":
-                continue
-            branches = []
-            for line in document:
-                line = line.rstrip("\n")
-                if line == "---":
-                    if branches == [branch_field]:
-                        matches.append((design.stat().st_mtime_ns, design.name))
-                    break
-                if line.startswith("branch:"):
-                    branches.append(line)
-    except (OSError, UnicodeError):
-        continue
-
-for _, name in sorted(matches, reverse=True)[:3]:
-    print(name)
-PY_DESIGNS
-) || exit 1
+BRANCH_DESIGNS=$(python3 -I "$OCTO_ROOT/scripts/helpers/design-revisions.py" "$DESIGNS_DIR" \
+    --branch-designs="$BRANCH") || exit 1
 SUPERSEDES=${BRANCH_DESIGNS%%$'\n'*}
 ```
 
@@ -316,16 +316,47 @@ python3 -I "$OCTO_ROOT/scripts/helpers/design-revisions.py" "${DESIGNS_DIR:?}" -
 ## Step 4: Cross-Session Discovery
 
 Downstream commands (deliver, review, develop) can auto-discover design context.
-Run the lookup block from Step 3 in the same shell before running this block.
-It returns up to three filenames for the current branch, newest first.
+Run this block to select and read the current revision. The lookup provides up
+to three filenames for the current branch and captures the selected revision's
+file identity before reading its context. Update the Octopus runtime if it
+does not support identity-checked discovery.
 
 ```bash
-if [[ -n "$BRANCH_DESIGNS" ]]; then
+OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+DESIGNS_DIR=$(bash "$OCTO_ROOT/scripts/helpers/design-storage-path.sh") || exit 1
+BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || BRANCH=no-branch
+
+BRANCH_DESIGNS=
+SUPERSEDES=
+DESIGN_IDENTITY=
+DESIGN_CONTEXT=
+DESIGN_REVISIONS="$OCTO_ROOT/scripts/helpers/design-revisions.py"
+DESIGN_REVISIONS_HELP=$(python3 -I "$DESIGN_REVISIONS" --help) || exit 1
+if [[ "$DESIGN_REVISIONS_HELP" != *--with-identity* ||
+      "$DESIGN_REVISIONS_HELP" != *--read-design* ||
+      "$DESIGN_REVISIONS_HELP" != *--identity* ]]; then
+  # The legacy lookup can tell us whether there is any context to load.
+  BRANCH_SELECTION=$(python3 -I "$DESIGN_REVISIONS" "$DESIGNS_DIR" \
+    --branch-designs="$BRANCH") || exit 1
+  if [[ -n "$BRANCH_SELECTION" ]]; then
+    printf 'Design discovery needs a newer Octopus runtime at %s. Update it and retry.\n' "$OCTO_ROOT" >&2
+    exit 1
+  fi
+else
+  BRANCH_SELECTION=$(python3 -I "$DESIGN_REVISIONS" "$DESIGNS_DIR" \
+    --branch-designs="$BRANCH" --with-identity) || exit 1
+fi
+
+if [[ -n "$BRANCH_SELECTION" ]]; then
+  DESIGN_IDENTITY=${BRANCH_SELECTION%%$'\n'*}
+  BRANCH_DESIGNS=${BRANCH_SELECTION#*$'\n'}
+  SUPERSEDES=${BRANCH_DESIGNS%%$'\n'*}
+  DESIGN_CONTEXT=$(python3 -I "$DESIGN_REVISIONS" "${DESIGNS_DIR:?}" \
+    --read-design="${SUPERSEDES:?}" --branch="${BRANCH:?}" --identity="${DESIGN_IDENTITY:?}") || exit 1
   echo "Design context found for branch ${BRANCH}:"
   while IFS= read -r design; do
     printf '  - %s\n' "$design"
   done <<< "$BRANCH_DESIGNS"
-  DESIGN_CONTEXT=$(<"${DESIGNS_DIR}/${SUPERSEDES}")
 fi
 ```
 

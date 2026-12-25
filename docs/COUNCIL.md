@@ -299,11 +299,20 @@ dispatch to `usage.jsonl` in the run directory.
 - `usage.dispatches`: each recorded dispatch.
 - `seats[].usage`: the totals for that seat's persona across all phases.
 
+Some models charge more for a request above an input limit. Codex reports only
+a total for each turn. When a total, including cached input, is above the
+limit, the seat is first recorded at the lower rate. The council's summary then
+reads the size of each request from the session file in `CODEX_HOME` (`~/.codex`
+by default). The lower rate stays if the seat ran more than one turn, or if the
+file is missing, takes over 5 seconds to read or does not match the total. In that
+case `cost_source` is `estimated-list-price-minimum` and `cost_complete` is `false`.
+
 `input_tokens` excludes cache reads and writes. For Codex, `reasoning_tokens`
 is included in `output_tokens`.
 Claude reports its own `total_cost_usd`. Codex cost is estimated from list
-prices, with cached input at a tenth of the input price
-(`OCTOPUS_CODEX_CACHED_INPUT_RATIO`). Antigravity seats do not report usage, so
+prices, using each model's listed cached-input rate, or a tenth of the input
+price when none is listed. Set `OCTOPUS_CODEX_CACHED_INPUT_RATIO` to use a fixed
+share of the input price instead. Antigravity seats do not report usage, so
 the round total does not include them. Set `OCTOPUS_COUNCIL_SEAT_USAGE=0` to run
 seats with plain text output.
 

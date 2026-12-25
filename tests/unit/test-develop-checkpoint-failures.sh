@@ -453,11 +453,9 @@ import sys
 import unittest
 
 root = Path(sys.argv[1])
-entries = [root / '.claude/skills/skill-task-management-v2/SKILL.md',
-           root / 'skills/skill-task-management/SKILL.md']
-codex = root / 'codex-skills/skill-task-management/SKILL.md'
-if codex.exists():
-    entries.append(codex)
+entries = [root / '.claude/skills/skill-task-management-v2/SKILL.md']
+entries.extend(root / tree / 'skill-task-management/SKILL.md' for tree in
+               ('skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills'))
 
 
 class ResumeAdmission(unittest.TestCase):
@@ -468,7 +466,6 @@ class ResumeAdmission(unittest.TestCase):
             ('all blocked', [{'id': 'blocked', 'status': 'pending', 'blockedBy': ['dep']}], None, 'blocked'),
             ('no pending', [], None, 'pending'),
             ('other statuses', [{'id': 'done', 'status': 'completed'},
-                                {'id': 'active', 'status': 'in_progress'},
                                 {'id': 'ready', 'status': 'pending'}], 'ready', None),
             ('missing dependency field', [{'id': 'ready', 'status': 'pending'}], 'ready', None),
         ]
@@ -482,6 +479,37 @@ class ResumeAdmission(unittest.TestCase):
                 self.check(recipe, [{'id': 'formerly-ready', 'status': 'pending'}],
                            [{'id': 'formerly-ready', 'status': 'pending', 'blockedBy': ['dep']}],
                            None, 'blocked')
+
+    def test_resume_confirms_start_before_work(self):
+        tasks = [{'id': 'ready', 'status': 'pending', 'subject': 'Ready task'}]
+        for entry in entries:
+            text = entry.read_text().split('#### Step 4: Execute Based on Choice', 1)[1]
+            recipe = re.search(r'```javascript\n(.*?)\n\s*```', text, re.S)[1]
+            for outcome, message in (
+                ('refused', 'could not start'),
+                ('unrecorded', 'could not confirm start'),
+                ('removed', 'could not confirm start'),
+                ('blocked', 'could not confirm start'),
+                ('unavailable', 'task list unavailable'),
+            ):
+                with self.subTest(entry=str(entry), outcome=outcome):
+                    self.check(recipe, tasks, tasks, 'ready', message, outcome)
+
+    def test_resume_recovers_a_persisted_start_after_readback_fails(self):
+        tasks = [
+            {'id': 'ready', 'status': 'pending', 'subject': 'Ready task'},
+            {'id': 'later', 'status': 'pending', 'subject': 'Later task'},
+        ]
+        for entry in entries:
+            text = entry.read_text().split('#### Step 4: Execute Based on Choice', 1)[1]
+            recipe = re.search(r'```javascript\n(.*?)\n\s*```', text, re.S)[1]
+            for outcome, message in (
+                ('retry', 'Proceeding with: Ready task'),
+                ('retry-blocked', 'Task ready is blocked by review.'),
+                ('retry-multiple', 'Multiple tasks are in progress'),
+            ):
+                with self.subTest(entry=str(entry), outcome=outcome):
+                    self.check(recipe, tasks, tasks, 'ready', message, outcome)
 
     def test_proceed_refreshes_after_completing_the_current_task(self):
         before = [
@@ -565,22 +593,59 @@ const console = {log: text => messages.push(text)};
                         self.assertIn('Task dependent is blocked by other, review.', data['messages'])
                         self.assertIn('Task followup is blocked by dependent.', data['messages'])
 
-    def check(self, recipe, old_tasks, current_tasks, expected, message):
+    def check(self, recipe, old_tasks, current_tasks, expected, message, outcome='started'):
         harness = 'const pending = ' + json.dumps(old_tasks) + '.filter(t => t.status === "pending");\n'
-        harness += 'const TaskList = () => ' + json.dumps(current_tasks) + ';\n'
+        harness += 'let state = ' + json.dumps(current_tasks) + ';\n'
+        harness += 'const outcome = ' + json.dumps(outcome) + ';\n'
         harness += '''const updates = [], messages = [];
-const TaskUpdate = change => updates.push(change);
+let failReadback = false;
+const TaskList = () => {
+  if (failReadback) {
+    failReadback = false;
+    throw new Error('Task list unavailable');
+  }
+  return state;
+};
+const TaskUpdate = change => {
+  updates.push(change);
+  if (outcome === 'refused') return { success: false };
+  if (outcome === 'unrecorded') return { success: true };
+  if (outcome === 'removed') {
+    state = state.filter(task => task.id !== change.taskId);
+  } else {
+    state = state.map(task => task.id === change.taskId
+      ? { ...task, status: change.status, blockedBy: outcome === 'blocked' ? ['review'] : [] }
+      : task);
+  }
+  failReadback = outcome === 'unavailable' || outcome.startsWith('retry');
+  return { success: true };
+};
 const console = {log: text => messages.push(text)};
 '''
-        harness += recipe
-        harness += '\nprocess.stdout.write(JSON.stringify({updates, messages}));\n'
+        harness += 'function resume() { try {\n' + recipe + '\n} catch (error) { messages.push(error.message); } }\n'
+        harness += '''resume();
+if (outcome.startsWith('retry')) {
+  if (outcome === 'retry-blocked') {
+    state = state.map(task => task.id === 'ready' ? {...task, blockedBy: ['review']} : task);
+  }
+  if (outcome === 'retry-multiple') {
+    state = state.map(task => task.id === 'later' ? {...task, status: 'in_progress'} : task);
+  }
+  resume();
+}
+process.stdout.write(JSON.stringify({updates, messages}));
+'''
         result = subprocess.run(['node', '-e', harness], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         data = json.loads(result.stdout)
         self.assertEqual(data['updates'], [] if expected is None else
                          [{'taskId': expected, 'status': 'in_progress'}])
         if message:
-            self.assertIn(message, ' '.join(data['messages']).lower())
+            self.assertIn(message.lower(), ' '.join(data['messages']).lower())
+        if outcome.startswith('retry'):
+            self.assertEqual(data['messages'][0], 'Task list unavailable')
+        self.assertEqual(any(msg.startswith('Proceeding with:') for msg in data['messages']),
+                         expected is not None and outcome in ('started', 'retry'))
 
 
 unittest.main(argv=[sys.argv[0]], verbosity=2)

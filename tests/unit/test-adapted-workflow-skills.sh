@@ -329,13 +329,13 @@ agent_return_contracts() {
     # ── score_result_file has contract compliance factor ────────────────────────
 
     SCORE_FN=$(grep -A60 'score_result_file()' "$ALL_SRC" | head -65)
-    if echo "$SCORE_FN" | grep -q 'Factor 5.*[Cc]ontract' 2>/dev/null; then
+    if grep -q 'Factor 5.*[Cc]ontract' <<< "$SCORE_FN" 2>/dev/null; then
         pass "score_result_file has Factor 5: contract compliance"
     else
         fail "score_result_file has Factor 5: contract compliance" "missing Factor 5 comment"
     fi
 
-    if echo "$SCORE_FN" | grep -q 'COMPLETE\|BLOCKED\|PARTIAL' 2>/dev/null; then
+    if grep -q 'COMPLETE\|BLOCKED\|PARTIAL' <<< "$SCORE_FN" 2>/dev/null; then
         pass "score_result_file checks for contract status markers"
     else
         fail "score_result_file checks for contract status markers" "no status marker check"
@@ -1321,7 +1321,7 @@ smart_router() {
 
     for target in "${SKILL_TARGETS[@]}"; do
       # Verify target appears in the Routes To column of the STEP 3 routing tables
-      if printf '%s\n' "$ROUTED_TARGETS" | grep -Fxq "$target"; then
+      if grep -Fxq "$target" <<< "$ROUTED_TARGETS"; then
         pass "routes to $target"
       else
         fail "routes to $target" "not found in STEP 3 routing tables Routes To column"
@@ -1378,7 +1378,7 @@ smart_router() {
     ' "$OCTO_MD" | grep -oE 'octo:[a-z-]+' | sort -u)"
     UNIQUE_WORKFLOWS="$(printf '%s\n' "$MENU_WORKFLOWS" | grep -c '^octo:' || true)"
     for target in "${SKILL_TARGETS[@]}"; do
-        if ! printf '%s\n' "$MENU_WORKFLOWS" | grep -Fxq "$target"; then
+        if ! grep -Fxq "$target" <<< "$MENU_WORKFLOWS"; then
             missing_menu_targets="$missing_menu_targets $target"
         fi
     done

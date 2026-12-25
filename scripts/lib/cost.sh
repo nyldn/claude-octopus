@@ -114,7 +114,7 @@ octo_effective_model_pricing() {
         input_multiplier="${rule%%:*}"
         output_multiplier="${rule##*:}"
     fi
-    if [[ "$threshold" =~ ^[0-9]+$ && "$input_tokens" -gt "$threshold" ]]; then
+    if [[ "$threshold" =~ ^[0-9]+$ && "$input_tokens" -gt "$((10#$threshold))" ]]; then
         input_price="$(awk -v price="$input_price" -v multiplier="$input_multiplier" 'BEGIN {printf "%.6f", price * multiplier}')"
         output_price="$(awk -v price="$output_price" -v multiplier="$output_multiplier" 'BEGIN {printf "%.6f", price * multiplier}')"
     fi
@@ -475,12 +475,15 @@ display_workflow_cost_estimate() {
         *:claude-fable-5-2) claude_model_label="Fable 5.2" ;;
         *:claude-fable-5-1) claude_model_label="Fable 5.1" ;;
         *:claude-fable-5) claude_model_label="Fable 5" ;;
+        *:claude-opus-5-6)    claude_model_label="Opus 5.6" ;;
         *:claude-opus-5-5)    claude_model_label="Opus 5.5" ;;
         *:claude-opus-5-fast) claude_model_label="Opus 5 Fast" ;;
         *:claude-opus-5)      claude_model_label="Opus 5" ;;
         *:claude-opus-4.8)    claude_model_label="Opus 4.8" ;;
         *:claude-opus-4.7)    claude_model_label="Opus 4.7" ;;
         *:claude-opus-4.6)    claude_model_label="Opus 4.6" ;;
+        *:claude-sonnet-5-6)  claude_model_label="Sonnet 5.6" ;;
+        *:claude-sonnet-5-5)  claude_model_label="Sonnet 5.5" ;;
         *:claude-sonnet-5)    claude_model_label="Sonnet 5" ;;
         *:claude-sonnet-4.6)  claude_model_label="Sonnet 4.6" ;;
         *:claude-haiku-4.5)   claude_model_label="Haiku 4.5" ;;

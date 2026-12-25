@@ -41,6 +41,7 @@ fi
 
 : "${SUPPORTS_OPUS_5_5:=false}"
 : "${SUPPORTS_SONNET_5_5:=false}"
+: "${SUPPORTS_CLAUDE_5_6:=false}"
 
 # Keep the Claude Code --bare authentication check from wedging every Octopus
 # command when the CLI is waiting on auth, Keychain, or a broken hook. The
@@ -106,8 +107,121 @@ _octo_cc_bin_stat() {
     stat -Lc '%y:%s:%i' "$bin_path" 2>/dev/null || stat -Lf '%Fm:%z:%i' "$bin_path" 2>/dev/null || stat -Lf '%m:%z:%i' "$bin_path" 2>/dev/null || return 1
 }
 
+_octo_claude_worker_models() {
+    # A separate worker receives the model, so its version decides which models work.
+    # A shim manager links every tool to one file, so the name must match as well.
+    local _claude_host_bin _claude_worker_bin
+    _claude_host_bin="$(command -v claude 2>/dev/null)" || _claude_host_bin=""
+    _claude_worker_bin="$(source "${BASH_SOURCE[0]%/*}/command-argv.sh" &&
+        octo_dispatch_command_to_argv "${OCTOPUS_CLAUDE_BIN:-claude}" &&
+        command -v "${OCTO_COMMAND_ARGV[0]:-}" 2>/dev/null)" || _claude_worker_bin=""
+    if [[ "${OCTOPUS_CLAUDE_BIN:-claude}" != claude && "$_claude_worker_bin" != "$_claude_host_bin" ]] &&
+       ! [[ "${_claude_worker_bin##*/}" == claude && "$_claude_worker_bin" -ef "$_claude_host_bin" ]]; then
+        local _claude_worker_version _claude_model_floor
+        _claude_worker_version="$(unset MISTRAL_API_KEY
+            ! _octo_skip_discovery_probes &&
+                source "${BASH_SOURCE[0]%/*}/provider-versions.sh" && octo_claude_installed_version)" ||
+            _claude_worker_version=unknown
+        SUPPORTS_CLAUDE_5_6=false
+        if [[ "$_claude_worker_version" =~ ^[0-9] ]]; then
+            for _claude_model_floor in OPUS_4_7:2.1.111 OPUS_4_8:2.1.154 SONNET_5:2.1.197 OPUS_5:2.1.219 \
+                OPUS_5_5:2.1.280 SONNET_5_5:2.1.284 CLAUDE_5_6:2.1.354; do
+                if version_compare "$_claude_worker_version" "${_claude_model_floor#*:}" ">="; then
+                    printf -v "SUPPORTS_${_claude_model_floor%%:*}" true
+                else
+                    printf -v "SUPPORTS_${_claude_model_floor%%:*}" false
+                fi
+            done
+        fi
+    fi
+    # Seats run in several folders. A relative path or a version manager's shim can start
+    # another Claude in each, so one version check cannot turn on the 5.6 defaults.
+    local _claude_command
+    _claude_command="$(source "${BASH_SOURCE[0]%/*}/command-argv.sh" &&
+        octo_dispatch_command_to_argv "${OCTOPUS_CLAUDE_BIN:-claude}" || exit 0
+        set -- "${OCTO_COMMAND_ARGV[@]}"
+        if [[ "${1##*/}" == env ]]; then
+            shift
+            while [[ "${1:-}" == *=* ]]; do
+                [[ "$1" != PATH=* ]] || _claude_env_path=changed # Not the PATH searched below.
+                shift
+            done
+            [[ "${_claude_env_path:-}" != changed || "${1:-}" == /* ]] || exit 0
+        fi
+        printf '%s' "${1:-}")"
+    _claude_worker_bin="$(command -v -- "$_claude_command" 2>/dev/null)" || _claude_worker_bin=""
+    [[ "$_claude_worker_bin" == /* ]] || SUPPORTS_CLAUDE_5_6=false
+    local _claude_link="$_claude_worker_bin" _claude_link_target _claude_link_count _claude_volta_bin
+    # Volta's home can be anywhere.
+    _claude_volta_bin="$(cd -P "${VOLTA_HOME:-$HOME/.volta}/bin" 2>/dev/null && pwd -P)" || _claude_volta_bin=none
+    for _claude_link_count in 1 2 3 4 5 6 7 8 last; do
+        [[ "$_claude_link_count" != last ]] || SUPPORTS_CLAUDE_5_6=false
+        # The folder can be a link to the shims as well.
+        case "$_claude_link:$(cd -P "${_claude_link%/*}/" 2>/dev/null && pwd -P)/" in
+            */shims/*|*/.volta/bin/*|*/volta-shim:*|*":$_claude_volta_bin/") SUPPORTS_CLAUDE_5_6=false ;;
+        esac
+        _claude_link_target="$(readlink "$_claude_link" 2>/dev/null)" || break
+        [[ "$_claude_link_target" == /* ]] || _claude_link_target="${_claude_link%/*}/$_claude_link_target"
+        _claude_link="$_claude_link_target"
+    done
+    # An earlier relative PATH entry can also hide this Claude in another folder. An unexpanded ~
+    # counts as relative: Bash may expand it, but env does not.
+    local _claude_path_before=":$PATH:"
+    _claude_path_before="${_claude_path_before//\/:/:}"
+    _claude_path_before="${_claude_path_before%%":${_claude_worker_bin%/*}:"*}:"
+    if [[ "$_claude_path_before" == *:[!/]* && "$_claude_command" != /* ]]; then
+        SUPPORTS_CLAUDE_5_6=false
+    fi
+    # Bedrock keeps the 5.5 defaults because 5.6 is not in every region. Claude Code uses
+    # it only when a switch is on, in the environment or in a settings file. AWS variables
+    # alone do not turn it on.
+    # Claude Code keeps the local settings file at the root of the main checkout. New worktrees
+    # start at the repository root, with the settings committed there.
+    local _claude_settings_file _claude_main_checkout _claude_project _claude_dir _claude_repo_root
+    _claude_project="$(cd "${PROJECT_ROOT:-$PWD}" >/dev/null 2>&1 && pwd)" || _claude_project="$PWD"
+    _claude_main_checkout="$(git -C "$_claude_project" worktree list --porcelain 2>/dev/null |
+        awk 'NR == 1 && sub(/^worktree /, "")')" || _claude_main_checkout=""
+    _claude_repo_root="$(git -C "$_claude_project" rev-parse --show-toplevel 2>/dev/null)" || _claude_repo_root=""
+    local -a _claude_settings=("${_claude_main_checkout:-$_claude_project}/.claude/settings.local.json"
+        "${_claude_repo_root:-$_claude_project}/.claude/settings.json"
+        "${CLAUDE_CONFIG_DIR:-${HOME}/.claude}/settings.json"
+        "$_claude_project/.claude/settings.json" "$_claude_project/.claude/settings.local.json"
+        "$PWD/.claude/settings.json" "$PWD/.claude/settings.local.json" # Some seats run here.
+        /etc/claude-code/managed-settings.json /etc/claude-code/managed-settings.d/*.json
+        "/Library/Application Support/ClaudeCode/managed-settings.json"
+        "/Library/Application Support/ClaudeCode/managed-settings.d"/*.json)
+    # The worker command can carry the switch too: env CLAUDE_CODE_USE_BEDROCK=1 claude, or --settings.
+    local _claude_arg _claude_previous_arg="" _claude_switches="${CLAUDE_CODE_USE_BEDROCK:-} ${CLAUDE_CODE_USE_MANTLE:-}"
+    while IFS= read -r _claude_arg; do
+        case "$_claude_arg" in
+            CLAUDE_CODE_USE_BEDROCK=*|CLAUDE_CODE_USE_MANTLE=*) _claude_switches+=" ${_claude_arg#*=}" ;;
+            CLAUDE_CONFIG_DIR=*) _claude_settings+=("${_claude_arg#*=}/settings.json") ;;
+            HOME=*) _claude_settings+=("${_claude_arg#*=}/.claude/settings.json") ;;
+            --settings=*) _claude_settings+=("${_claude_arg#*=}") ;;
+            *) [[ "$_claude_previous_arg" != --settings ]] || _claude_settings+=("$_claude_arg") ;;
+        esac
+        _claude_previous_arg="$_claude_arg"
+    done < <(source "${BASH_SOURCE[0]%/*}/command-argv.sh" &&
+        octo_dispatch_command_to_argv "${OCTOPUS_CLAUDE_BIN:-claude}" && printf '%s\n' "${OCTO_COMMAND_ARGV[@]}")
+    if [[ "$SUPPORTS_CLAUDE_5_6" != true || " $_claude_switches " =~ \ (1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn])\  ]] ||
+       grep -ciE '"CLAUDE_CODE_USE_(BEDROCK|MANTLE)":"?(1|true|yes|on)[",}]' >/dev/null \
+           <<< "$(for _claude_dir in "$_claude_project" "$PWD"; do
+               cd "$_claude_dir" || continue # Seats resolve relative paths in either folder.
+               for _claude_settings_file in "${_claude_settings[@]}"; do
+                   if [[ -f "$_claude_settings_file" ]]; then
+                       head -c 2097152 "$_claude_settings_file" 2>/dev/null
+                   elif [[ "$_claude_settings_file" == *"{"* ]]; then
+                       printf '%s\n' "$_claude_settings_file" # --settings also takes JSON.
+                   fi
+               done
+           done | tr -d '[:space:]')"; then
+        SUPPORTS_CLAUDE_5_6=false
+    fi
+}
+
 detect_claude_code_version() {
     _octo_host_version_probe_attempted=false
+    SUPPORTS_CLAUDE_5_6=false
     # v9.16.0: Non-Claude hosts skip CC version detection entirely.
     if [[ "$OCTOPUS_HOST" == "codex" ]]; then
         CLAUDE_CODE_VERSION=""
@@ -149,6 +263,7 @@ detect_claude_code_version() {
             log "INFO" "Claude Code CLI found at $_claude_path (added to PATH)"
         else
             log "WARN" "Claude Code CLI not found, using fallback mode"
+            _octo_claude_worker_models
             return 1
         fi
     fi
@@ -193,13 +308,20 @@ detect_claude_code_version() {
     if [[ "$_cc_cache_hit" != "true" ]] && command -v claude &>/dev/null; then
         # Get version from Claude CLI
         _octo_host_version_probe_attempted=true
-        _host_version_output="$(_octo_host_version_output claude 2>/dev/null)" || return $?
+        local _host_probe_status=0
+        _host_version_output="$(_octo_host_version_output claude 2>/dev/null)" || _host_probe_status=$?
+        if (( _host_probe_status > 0 )); then
+            # A separate worker can still work. Do not start it after an interrupt.
+            (( _host_probe_status > 128 )) || _octo_claude_worker_models
+            return "$_host_probe_status"
+        fi
         CLAUDE_CODE_VERSION=$(grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+' <<< "$_host_version_output") || CLAUDE_CODE_VERSION=""
         _cc_cache_dirty=true
     fi
 
     if [[ -z "$CLAUDE_CODE_VERSION" ]]; then
         log "WARN" "Could not detect host platform version, using fallback mode"
+        _octo_claude_worker_models
         return 1
     fi
 
@@ -691,6 +813,12 @@ detect_claude_code_version() {
         SUPPORTS_SONNET_5_5=true
     fi
 
+    # Claude Code v2.1.354+ adds Opus 5.6 and Sonnet 5.6.
+    if version_compare "$CLAUDE_CODE_VERSION" "2.1.354" ">="; then
+        SUPPORTS_CLAUDE_5_6=true
+    fi
+    _octo_claude_worker_models
+
     log "INFO" "Claude Code v$CLAUDE_CODE_VERSION detected"
     log "INFO" "Task Management: $SUPPORTS_TASK_MANAGEMENT | Fork Context: $SUPPORTS_FORK_CONTEXT | Agent Teams: $SUPPORTS_AGENT_TEAMS"
     log "INFO" "Persistent Memory: $SUPPORTS_PERSISTENT_MEMORY | Hook Events: $SUPPORTS_HOOK_EVENTS | Agent Type Routing: $SUPPORTS_AGENT_TYPE_ROUTING"
@@ -738,7 +866,7 @@ detect_claude_code_version() {
     log "INFO" "Bash Session ID Env: $SUPPORTS_BASH_SESSION_ID_ENV"
     log "INFO" "Opus 4.8: $SUPPORTS_OPUS_4_8 | Dynamic Workflows: $SUPPORTS_DYNAMIC_WORKFLOWS | Lean Prompt Default: $SUPPORTS_LEAN_SYSTEM_PROMPT_DEFAULT"
     log "INFO" "Agent Settings Agent Field: $SUPPORTS_AGENT_SETTINGS_AGENT_FIELD | Skills Auto Plugin Load: $SUPPORTS_SKILLS_AUTO_PLUGIN_LOAD | EnterWorktree Switch: $SUPPORTS_ENTER_WORKTREE_SWITCH | Tool Decision Params OTel: $SUPPORTS_TOOL_DECISION_PARAMS_OTEL"
-    log "INFO" "Sonnet 5: $SUPPORTS_SONNET_5 | Sonnet 5.5: $SUPPORTS_SONNET_5_5 | Opus 5: $SUPPORTS_OPUS_5 | Opus 5.5: $SUPPORTS_OPUS_5_5"
+    log "INFO" "Sonnet 5: $SUPPORTS_SONNET_5 | Sonnet 5.5: $SUPPORTS_SONNET_5_5 | Opus 5: $SUPPORTS_OPUS_5 | Opus 5.5: $SUPPORTS_OPUS_5_5 | Claude 5.6: $SUPPORTS_CLAUDE_5_6"
 
     # v8.29.0: Context window control
     OCTOPUS_CONTEXT_WINDOW="${OCTOPUS_CONTEXT_WINDOW:-auto}"

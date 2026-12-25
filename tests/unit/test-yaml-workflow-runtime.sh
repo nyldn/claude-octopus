@@ -741,7 +741,7 @@ assert_equals() {
 }
 
 assert_contains() {
-    if echo "$1" | grep -q "$2"; then
+    if grep -q "$2" <<< "$1"; then
         return 0
     else
         test_fail "Output does not contain '$2'"
@@ -1190,13 +1190,19 @@ tangle_develop() {
         return 9
     fi
     if [[ "$CASE_NAME" == "tangle_fails" ]]; then
+        TANGLE_VALIDATION_FILE="$RESULTS_DIR/tangle-validation-test.md"
         return 7
     fi
+    printf '%s\n' "# unrelated validation" > "$RESULTS_DIR/tangle-validation-other.md"
+    touch -t 209912310000 "$RESULTS_DIR/tangle-validation-other.md"
+    [[ "$CASE_NAME" != "no_own_validation" ]] || return 0
     printf '%s\n' "### Quality Gate: PASSED" > "$RESULTS_DIR/tangle-validation-test.md"
+    TANGLE_VALIDATION_FILE="$RESULTS_DIR/tangle-validation-test.md"
 }
 
 ink_deliver() {
     PHASE_CALLS+="ink "
+    INK_INPUT="${2:-}"
     [[ "$CASE_NAME" == "missing_ink_output" ]] && return 0
     printf '%s\n' "# delivery" > "$RESULTS_DIR/delivery-test.md"
 }
@@ -1235,6 +1241,9 @@ if [[ "$EMBRACE_STATUS" -eq 0 ]] && \
    [[ "$PHASE_CALLS" == "probe grasp tangle ink " ]] && \
    [[ "$CHECKPOINTS" == *"debate-define-develop:completed:"* ]] && \
    [[ "$CHECKPOINTS" == *"debate-develop-deliver:completed:"* ]] && \
+   [[ "$CHECKPOINTS" == *"tangle:completed:$RESULTS_DIR/tangle-validation-test.md"* ]] && \
+   [[ "$INK_INPUT" == "$RESULTS_DIR/tangle-validation-test.md" ]] && \
+   grep -Fq "tangle-validation-test.md" "$RESULTS_DIR"/embrace-gate-develop-deliver-*.md && \
    ls "$RESULTS_DIR"/embrace-gate-define-develop-*.md >/dev/null 2>&1 && \
    ls "$RESULTS_DIR"/embrace-gate-develop-deliver-*.md >/dev/null 2>&1; then
     test_pass
@@ -1266,10 +1275,21 @@ test_case "tangle failure stops before ink"
 run_embrace_case "tangle_fails" || true
 if [[ "$EMBRACE_STATUS" -ne 0 ]] && \
    [[ "$PHASE_CALLS" == "probe grasp tangle " ]] && \
-   [[ "$CHECKPOINTS" == *"tangle:failed:"* ]]; then
+   [[ "$CHECKPOINTS" == *"tangle:failed:$RESULTS_DIR/tangle-validation-test.md"* ]]; then
     test_pass
 else
     test_fail "embrace did not stop cleanly when tangle returned non-zero"
+fi
+
+test_case "a Develop phase without its own report stops before the gate and ink"
+run_embrace_case "no_own_validation" "both" || true
+if [[ "$EMBRACE_STATUS" -ne 0 ]] && \
+   [[ "$PHASE_CALLS" == "probe grasp tangle " ]] && \
+   [[ "$CHECKPOINTS" == *"tangle:failed:"* ]] && \
+   ! ls "$RESULTS_DIR"/embrace-gate-develop-deliver-*.md >/dev/null 2>&1; then
+    test_pass
+else
+    test_fail "embrace continued with another run's validation report"
 fi
 
 test_case "missing delivery artifact fails after ink"
@@ -1344,6 +1364,39 @@ if (
     test_pass
 else
     test_fail "resume did not pass the original results root to Tangle"
+fi
+
+test_case "resume refuses a Develop phase that wrote no report of its own"
+if (
+    source "$PROJECT_ROOT/scripts/lib/session.sh"
+    SESSION_FILE="$TEST_TMP_DIR/embrace-no-report.json"
+    init_session() { printf '%s\n' '{"status":"in_progress","phases":{}}' > "$SESSION_FILE"; }
+    check_resume_session() { return 0; }
+    memory_available() { printf '%s\n' false; }
+    FEATURE_POLICY_SNAPSHOT="$TEST_TMP_DIR/policy.json"
+    RESULTS_DIR="$TEST_TMP_DIR/no report"
+    mkdir -p "$RESULTS_DIR"
+    OCTOPUS_EMBRACE_DEBATE_GATES=both
+    CASE_NAME=no_own_validation
+    PHASE_CALLS=""
+    embrace_full_workflow "Implement the requested feature" >/dev/null 2>&1 && exit 1
+    [[ "$PHASE_CALLS" == "probe grasp tangle " ]] || exit 1
+    RESUME_SESSION=true
+    # The second resume checks that a refused resume does not record a usable file.
+    for attempt in 1 2 old-checkpoint; do
+        if [[ "$attempt" == old-checkpoint ]]; then
+            jq --arg output "$RESULTS_DIR/grasp-consensus-test.md" '.phases.tangle.output = $output' \
+                "$SESSION_FILE" > "$SESSION_FILE.new" && mv "$SESSION_FILE.new" "$SESSION_FILE" || exit 1
+        fi
+        PHASE_CALLS=""
+        embrace_full_workflow "Resume the requested feature" >/dev/null 2>&1 && exit 1
+        [[ -z "$PHASE_CALLS" ]] || exit 1
+    done
+    ! ls "$RESULTS_DIR"/embrace-gate-develop-deliver-*.md >/dev/null 2>&1
+); then
+    test_pass
+else
+    test_fail "resume went on to the gate or Deliver without a validation report"
 fi
 
 test_case "debate gate without a context file reads only the session results directory"

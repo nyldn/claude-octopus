@@ -554,6 +554,88 @@ for skill_file in "$RESUME_SKILL" "$GENERATED_RESUME_SKILL" "$CODEX_RESUME_SKILL
     fi
 done
 
+if [[ "$EUID" -ne 0 ]]; then
+    root_legacy="$HOOK_ROOT/project/.octo-continue.md"
+    nested_legacy="$NESTED_HOOK_DIR/.octo-continue.md"
+    for skill_file in "$RESUME_SKILL" "$GENERATED_RESUME_SKILL" "$CODEX_RESUME_SKILL" \
+        "$PROJECT_ROOT/portable-skills/skill-resume/SKILL.md" \
+        "$PROJECT_ROOT/adapters/factory/skills/skill-resume/SKILL.md"; do
+        label="${skill_file#"$PROJECT_ROOT"/}"
+        handoff_step="$(extract_first_bash_block "$skill_file" '#### Step 0: Check for the session handoff file')"
+        cp "$HOOK_ROOT/canonical-handoff" "$hook_handoff"
+        printf '%s\n' 'readable older nested handoff' > "$nested_handoff"
+        printf '%s\n' 'readable checkout legacy handoff' > "$root_legacy"
+        chmod 000 "$hook_handoff"
+
+        test_case "$label skips an unreadable canonical handoff"
+        if resume_output="$(run_as_session_shell "$NESTED_HOOK_DIR" "$HOOK_ROOT/home" \
+               bash -e -c "$handoff_step" 2>&1)" &&
+           [[ "$resume_output" == 'readable older nested handoff' ]]; then
+            test_pass
+        else
+            test_fail "nested fallback produced: $resume_output"
+        fi
+
+        rm -f "$hook_handoff"
+        chmod 000 "$nested_handoff"
+        test_case "$label skips an unreadable nested handoff"
+        if resume_output="$(run_as_session_shell "$NESTED_HOOK_DIR" "$HOOK_ROOT/home" \
+               bash -e -c "$handoff_step" 2>&1)" &&
+           [[ "$resume_output" == 'readable checkout legacy handoff' ]]; then
+            test_pass
+        else
+            test_fail "checkout legacy fallback produced: $resume_output"
+        fi
+
+        rm -f "$nested_handoff"
+        chmod 000 "$root_legacy"
+        test_case "$label skips an unreadable checkout legacy handoff"
+        if resume_output="$(run_as_session_shell "$NESTED_HOOK_DIR" "$HOOK_ROOT/home" \
+               bash -e -c "$handoff_step" 2>&1)" &&
+           [[ "$resume_output" == 'legacy handoff in the invocation directory' ]]; then
+            test_pass
+        else
+            test_fail "invocation legacy fallback produced: $resume_output"
+        fi
+
+        rm -f "$hook_handoff" "$nested_handoff" "$root_legacy"
+    done
+fi
+
+handoff_candidates=("$hook_handoff" "$nested_handoff"
+    "$HOOK_ROOT/project/.octo-continue.md" "$NESTED_HOOK_DIR/.octo-continue.md")
+for skill_file in "$RESUME_SKILL" "$GENERATED_RESUME_SKILL" "$CODEX_RESUME_SKILL" \
+    "$PROJECT_ROOT/portable-skills/skill-resume/SKILL.md" \
+    "$PROJECT_ROOT/adapters/factory/skills/skill-resume/SKILL.md"; do
+    label="${skill_file#"$PROJECT_ROOT"/}"
+    handoff_step="$(extract_first_bash_block "$skill_file" '#### Step 0: Check for the session handoff file')"
+    recipe='
+cat() {
+    if [[ "${!#}" == "$FIXTURE_FAILED_HANDOFF" ]]; then
+        printf "%s\n" "incomplete handoff"
+        return 1
+    fi
+    command cat "$@"
+}
+'"$handoff_step"
+    for index in "${!handoff_candidates[@]}"; do
+        printf 'Complete handoff %s\n\n' "$index" > "${handoff_candidates[index]}"
+    done
+    for index in "${!handoff_candidates[@]}"; do
+        failed="${handoff_candidates[index]}"
+        expected="${handoff_candidates[index+1]:-/dev/null}"
+        test_case "$label discards partial output from handoff candidate $((index + 1))"
+        if run_as_session_shell "$NESTED_HOOK_DIR" "$HOOK_ROOT/home" \
+               env "FIXTURE_FAILED_HANDOFF=$failed" bash -eu -c "$recipe" > "$HOOK_ROOT/selected-handoff" &&
+           cmp -s -- "$expected" "$HOOK_ROOT/selected-handoff"; then
+            test_pass
+        else
+            test_fail "incorrect fallback after a handoff read error"
+        fi
+        rm -f -- "$failed"
+    done
+done
+
 NO_JQ_BIN="$TEST_TMP_DIR/no-jq-bin"
 mkdir -p "$NO_JQ_BIN"
 for tool in bash git mktemp rm python3; do

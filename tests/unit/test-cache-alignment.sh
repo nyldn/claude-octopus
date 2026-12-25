@@ -260,7 +260,7 @@ fi
 stable_section=$(awk '/STABLE PREFIX/,/VARIABLE SUFFIX/' "$SPAWN_SH")
 
 # Check that no date/timestamp calls leak into the stable section
-if echo "$stable_section" | grep -qE 'date \+%|Started:|session_id|CLAUDE_SESSION_ID'; then
+if grep -qE 'date \+%|Started:|session_id|CLAUDE_SESSION_ID' <<< "$stable_section"; then
   fail "spawn.sh: no timestamps/session IDs in stable prefix" \
     "found date/session reference in stable section"
 else
@@ -282,7 +282,7 @@ fi
 # ── agent-sync.sh: no timestamps in stable prefix ────────────────────────────
 
 stable_sync=$(awk '/STABLE PREFIX/,/VARIABLE SUFFIX/' "$AGENT_SYNC_SH")
-if echo "$stable_sync" | grep -qE 'date \+%|Started:|session_id'; then
+if grep -qE 'date \+%|Started:|session_id' <<< "$stable_sync"; then
   fail "agent-sync.sh: no timestamps/session IDs in stable prefix" \
     "found date/session reference in stable section"
 else
@@ -304,7 +304,7 @@ fi
 # ── workflows.sh: no timestamps in stable prefix ─────────────────────────────
 
 stable_wf=$(awk '/STABLE PREFIX/,/VARIABLE SUFFIX/' "$WORKFLOWS_SH")
-if echo "$stable_wf" | grep -qE 'date \+%|Started:|session_id'; then
+if grep -qE 'date \+%|Started:|session_id' <<< "$stable_wf"; then
   fail "workflows.sh: no timestamps/session IDs in stable prefix" \
     "found date/session reference in stable section"
 else
@@ -332,7 +332,7 @@ fi
 for f in "$SPAWN_SH" "$AGENT_SYNC_SH" "$WORKFLOWS_SH"; do
   fname=$(basename "$f")
   content=$(<"$f")
-  if echo "$content" | grep -qiE 'gsd|temm1e'; then
+  if grep -qiE 'gsd|temm1e' <<< "$content"; then
     fail "no attribution references in $fname" "found banned pattern"
   else
     pass "no attribution references in $fname"

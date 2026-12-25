@@ -74,7 +74,7 @@ test_timeout_direct_mode() {
     local func_body
     func_body=$(sed -n '/^compute_dynamic_timeout()/,/^}/p' "$ALL_SRC")
 
-    if echo "$func_body" | grep -q 'direct\|lightweight' && echo "$func_body" | grep -q '"60"'; then
+    if grep -q 'direct\|lightweight' <<< "$func_body" && grep -q '"60"' <<< "$func_body"; then
         test_pass
     else
         test_fail "Direct mode timeout not 60s"
@@ -87,7 +87,7 @@ test_timeout_full_mode() {
     local func_body
     func_body=$(sed -n '/^compute_dynamic_timeout()/,/^}/p' "$ALL_SRC")
 
-    if echo "$func_body" | grep -q 'full\|premium' && echo "$func_body" | grep -q '300'; then
+    if grep -q 'full\|premium' <<< "$func_body" && grep -q '300' <<< "$func_body"; then
         test_pass
     else
         test_fail "Full mode timeout not based on 300s"
@@ -100,7 +100,7 @@ test_timeout_crossfire_mode() {
     local func_body
     func_body=$(sed -n '/^compute_dynamic_timeout()/,/^}/p' "$ALL_SRC")
 
-    if echo "$func_body" | grep -q 'crossfire\|debate' && echo "$func_body" | grep -q '180'; then
+    if grep -q 'crossfire\|debate' <<< "$func_body" && grep -q '180' <<< "$func_body"; then
         test_pass
     else
         test_fail "Crossfire mode timeout not based on 180s"
@@ -113,7 +113,7 @@ test_timeout_security_mode() {
     local func_body
     func_body=$(sed -n '/^compute_dynamic_timeout()/,/^}/p' "$ALL_SRC")
 
-    if echo "$func_body" | grep -q 'security\|audit' && echo "$func_body" | grep -q '240'; then
+    if grep -q 'security\|audit' <<< "$func_body" && grep -q '240' <<< "$func_body"; then
         test_pass
     else
         test_fail "Security mode timeout not based on 240s"
@@ -126,7 +126,7 @@ test_timeout_env_override() {
     local func_body
     func_body=$(sed -n '/^compute_dynamic_timeout()/,/^}/p' "$ALL_SRC")
 
-    if echo "$func_body" | grep -q "OCTOPUS_AGENT_TIMEOUT"; then
+    if grep -q "OCTOPUS_AGENT_TIMEOUT" <<< "$func_body"; then
         test_pass
     else
         test_fail "Env override not in compute_dynamic_timeout"
@@ -156,7 +156,7 @@ test_heartbeat_macos_linux_compat() {
     local func_body
     func_body=$(sed -n '/^check_agent_heartbeat()/,/^}/p' "$ALL_SRC")
 
-    if echo "$func_body" | grep -q "stat -f" && echo "$func_body" | grep -q "stat -c"; then
+    if grep -q "stat -f" <<< "$func_body" && grep -q "stat -c" <<< "$func_body"; then
         test_pass
     else
         test_fail "macOS/Linux stat compatibility not found"

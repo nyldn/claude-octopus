@@ -735,10 +735,10 @@ test_importance_base_scores() {
     local func_body
     func_body=$(sed -n '/^score_importance()/,/^}/p' "$ALL_SRC")
 
-    if echo "$func_body" | grep -q "security-finding.*8" && \
-       echo "$func_body" | grep -q "quality-gate.*7" && \
-       echo "$func_body" | grep -q "debate-synthesis.*6" && \
-       echo "$func_body" | grep -q "phase-completion.*5"; then
+    if grep -q "security-finding.*8" <<< "$func_body" && \
+       grep -q "quality-gate.*7" <<< "$func_body" && \
+       grep -q "debate-synthesis.*6" <<< "$func_body" && \
+       grep -q "phase-completion.*5" <<< "$func_body"; then
         test_pass
     else
         test_fail "Base scores don't match spec"
@@ -751,8 +751,8 @@ test_importance_confidence_adjustment() {
     local func_body
     func_body=$(sed -n '/^score_importance()/,/^}/p' "$ALL_SRC")
 
-    if echo "$func_body" | grep -q "high.*+.*1\|base_score + 1" && \
-       echo "$func_body" | grep -q "low.*-.*1\|base_score - 1"; then
+    if grep -q "high.*+.*1\|base_score + 1" <<< "$func_body" && \
+       grep -q "low.*-.*1\|base_score - 1" <<< "$func_body"; then
         test_pass
     else
         test_fail "Confidence adjustment not found"
@@ -765,7 +765,7 @@ test_importance_clamped() {
     local func_body
     func_body=$(sed -n '/^score_importance()/,/^}/p' "$ALL_SRC")
 
-    if echo "$func_body" | grep -q "lt 1" && echo "$func_body" | grep -q "gt 10"; then
+    if grep -q "lt 1" <<< "$func_body" && grep -q "gt 10" <<< "$func_body"; then
         test_pass
     else
         test_fail "Clamping to 1-10 not found"

@@ -505,7 +505,7 @@ else
 fi
 
 # ── 8. Cost tariffs (cache_read, cache_write, reasoning) & role-aware caps ────
-test_case "Anthropic cache_read (0.1x), cache_write (1.25x), and reasoning (1.0x output) price accurately"
+test_case "Anthropic cache_read (0.05x), cache_write (1.25x), and reasoning (1.0x output) price accurately"
 if (
     WORKSPACE_DIR="$TEST_TMP_DIR/cost-ws"
     mkdir -p "$WORKSPACE_DIR"
@@ -517,13 +517,13 @@ if (
     is_api_based_provider() { return 0; }
     init_usage_tracking
     : > "${USAGE_FILE}.log"
-    # claude-sonnet-5-5: input=$2.00/M, output=$10.00/M; cache-rule claude: read=0.10, write=1.25, reasoning=1.00
-    # Disjoint all: 1000 in ($0.002) + 2000 cached ($0.0004) + 1000 write ($0.0025) + 500 out ($0.005) + 500 reasoning ($0.005) = $0.0149
+    # claude-sonnet-5-5: input=$2.00/M, output=$10.00/M; cache-rule: read=0.05, write=1.25, reasoning=1.00
+    # Disjoint all: 1000 in ($0.002) + 2000 cached ($0.0002) + 1000 write ($0.0025) + 500 out ($0.005) + 500 reasoning ($0.005) = $0.0147
     cid="$(record_agent_start claude-sdk claude-sonnet-5-5 x test)"
     record_agent_call claude-sdk claude-sonnet-5-5 x test reviewer 0 "$cid"
     record_agent_complete "$cid" claude-sdk claude-sonnet-5-5 "" test 5000 0 10 1000 500 2000 1000 500
     report="$(generate_usage_json)"
-    jq -e --arg id "$cid" '.calls[] | select(.call_id == $id) | .cost_usd == 0.0149 and .cost_status == "actual"' >/dev/null <<< "$report"
+    jq -e --arg id "$cid" '.calls[] | select(.call_id == $id) | .cost_usd == 0.0147 and .cost_status == "actual"' >/dev/null <<< "$report"
 ); then
     test_pass
 else
@@ -544,15 +544,15 @@ if (
     : > "${USAGE_FILE}.log"
 
     # 1. OpenAI/Codex inclusive convention:
-    # 100 input (incl 20 cached), 50 output (incl 10 reasoning), 150 total on gpt-5.6-sol ($5/$30, codex 0.50/1.00/1.00)
-    # Billable: 80*5 + 20*2.5 + 40*30 + 10*30 = 1950 / 1e6 = $0.001950 (NOT $0.002350)
+    # 100 input (incl 20 cached), 50 output (incl 10 reasoning), 150 total on gpt-5.6-sol ($5/$30, cache 0.10/1.00/1.00)
+    # Billable: 80*5 + 20*0.5 + 40*30 + 10*30 = 1910 / 1e6 = $0.001910 (NOT $0.002310)
     inc_id="$(record_agent_start codex-api gpt-5.6-sol x norm)"
     record_agent_call codex-api gpt-5.6-sol x norm reviewer 0 "$inc_id"
     record_agent_complete "$inc_id" codex-api gpt-5.6-sol "" norm 150 0 10 100 50 20 0 10
 
     # 2. Anthropic disjoint input + inclusive reasoning:
     # 1000 uncached + 2000 cached + 1000 write + 500 output (incl 200 reasoning) = 4500 total
-    # Billable: 1000*2 + 2000*0.2 + 1000*2.5 + 300*10 + 200*10 = 9900 / 1e6 = $0.0099
+    # Billable: 1000*2 + 2000*0.1 + 1000*2.5 + 300*10 + 200*10 = 9700 / 1e6 = $0.0097
     mix_id="$(record_agent_start claude-sdk claude-sonnet-5-5 x norm)"
     record_agent_call claude-sdk claude-sonnet-5-5 x norm reviewer 0 "$mix_id"
     record_agent_complete "$mix_id" claude-sdk claude-sonnet-5-5 "" norm 4500 0 10 1000 500 2000 1000 200
@@ -587,13 +587,13 @@ if (
         .calls[] | select(.call_id == $id) |
         .input_tokens == 100 and .cached_input_tokens == 20 and
         .output_tokens == 50 and .reasoning_tokens == 10 and .total_tokens == 150 and
-        .cost_usd == 0.00195 and .cost_status == "actual"
+        .cost_usd == 0.00191 and .cost_status == "actual"
     ' >/dev/null <<< "$report" || exit 1
     jq -e --arg id "$mix_id" '
         .calls[] | select(.call_id == $id) |
         .input_tokens == 1000 and .cached_input_tokens == 2000 and .cache_write_tokens == 1000 and
         .output_tokens == 500 and .reasoning_tokens == 200 and .total_tokens == 4500 and
-        .cost_usd == 0.0099 and .cost_status == "actual"
+        .cost_usd == 0.0097 and .cost_status == "actual"
     ' >/dev/null <<< "$report" || exit 2
     jq -e --arg id "$bad_id" '
         .calls[] | select(.call_id == $id) |
@@ -639,7 +639,7 @@ if (
     init_usage_tracking
     : > "${USAGE_FILE}.log"
 
-    # gpt-5.6-sol: base $5/$30, >272000 -> 2x input ($10), 1.5x output ($45), codex cache_read=0.50
+    # gpt-5.6-sol: base $5/$30, >272000 -> 2x input ($10), 1.5x output ($45), cache_read=0.10
     # Below threshold (271,999 = 268,999 uncached + 3,000 cached; + 1,000 output = 272,999 total)
     id_below="$(record_agent_start codex-api gpt-5.6-sol x thresh)"
     record_agent_call codex-api gpt-5.6-sol x thresh reviewer 0 "$id_below"
@@ -661,10 +661,10 @@ if (
     record_agent_complete "$id_273k" codex-api gpt-5.6-sol "" thresh 274000 0 10 270000 1000 3000 0 0
 
     report="$(generate_usage_json)"
-    jq -e --arg id "$id_below" '.calls[] | select(.call_id == $id) | .cost_usd == 1.382495 and .cost_status == "actual"' >/dev/null <<< "$report" || exit 1
-    jq -e --arg id "$id_at" '.calls[] | select(.call_id == $id) | .cost_usd == 1.3825 and .cost_status == "actual"' >/dev/null <<< "$report" || exit 2
-    jq -e --arg id "$id_above" '.calls[] | select(.call_id == $id) | .cost_usd == 2.75001 and .cost_status == "actual"' >/dev/null <<< "$report" || exit 3
-    jq -e --arg id "$id_273k" '.calls[] | select(.call_id == $id) | .cost_usd == 2.76 and .cost_status == "actual"' >/dev/null <<< "$report" || exit 4
+    jq -e --arg id "$id_below" '.calls[] | select(.call_id == $id) | .cost_usd == 1.376495 and .cost_status == "actual"' >/dev/null <<< "$report" || exit 1
+    jq -e --arg id "$id_at" '.calls[] | select(.call_id == $id) | .cost_usd == 1.3765 and .cost_status == "actual"' >/dev/null <<< "$report" || exit 2
+    jq -e --arg id "$id_above" '.calls[] | select(.call_id == $id) | .cost_usd == 2.73801 and .cost_status == "actual"' >/dev/null <<< "$report" || exit 3
+    jq -e --arg id "$id_273k" '.calls[] | select(.call_id == $id) | .cost_usd == 2.748 and .cost_status == "actual"' >/dev/null <<< "$report" || exit 4
 ); then
     test_pass
 else

@@ -114,9 +114,7 @@ ensure_config() {
       "flash": "Gemini 3.5 Flash (Low)"
     },
     "claude": {
-      "default": "claude-sonnet-5",
-      "budget": "claude-haiku-4.5",
-      "opus": "claude-opus-5"
+      "budget": "claude-haiku-4.5"
     },
     "perplexity": {
       "default": "sonar-pro",
@@ -252,7 +250,7 @@ canonical_provider() {
 
 provider_known() {
     local provider="$1"
-    echo "$KNOWN_PROVIDERS" | grep -qw "$provider"
+    grep -qw "$provider" <<< "$KNOWN_PROVIDERS"
 }
 
 unique_provider_list() {
@@ -454,7 +452,7 @@ cmd_cost_mode() {
     fi
 
     local tmp_file="${CONFIG_FILE}.tmp.$$"
-    if ! jq --arg mode "$mode" '.cost_mode = $mode' "$CONFIG_FILE" > "$tmp_file" ||
+    if ! jq -e --arg mode "$mode" '.cost_mode = $mode' "$CONFIG_FILE" > "$tmp_file" ||
        ! mv "$tmp_file" "$CONFIG_FILE"; then
         rm -f "$tmp_file"
         log_error "Failed to persist cost mode"
@@ -505,7 +503,7 @@ cmd_tier() {
 
         ensure_config
         local frontier_tmp="${CONFIG_FILE}.tmp.$$"
-        if ! jq --arg provider "$provider" --arg target "$target" \
+        if ! jq -e --arg provider "$provider" --arg target "$target" \
             '.routing.frontier[$provider] = {model: $target, mode: "bounded"}' \
             "$CONFIG_FILE" >"$frontier_tmp" || ! mv "$frontier_tmp" "$CONFIG_FILE"; then
             rm -f "$frontier_tmp"
@@ -519,7 +517,7 @@ cmd_tier() {
 
     ensure_config
     local tmp_file="${CONFIG_FILE}.tmp.$$"
-    if ! jq --arg mode "$mode" --arg provider "$provider" --arg target "$target" \
+    if ! jq -e --arg mode "$mode" --arg provider "$provider" --arg target "$target" \
         '.tiers[$mode][$provider] = $target |
          if $mode == "premium" then del(.routing.frontier[$provider]) else . end' \
         "$CONFIG_FILE" > "$tmp_file" ||
@@ -595,8 +593,9 @@ cmd_list() {
                     ;;
                 claude)
                     if [[ -n "${OCTOPUS_OPUS_MODEL:-}" || -n "${OCTOPUS_CLAUDE_MODEL:-}" ||
-                          -n "${CLAUDE_MODEL:-}" ]]; then
-                        echo "    WARN: Claude provider-wide pin disables bounded escalation."
+                          -n "${CLAUDE_MODEL:-}" ]] ||
+                       jq -e '.providers.claude | (.opus // "claude-opus-5") != "claude-opus-5" or .opus_model' "$CONFIG_FILE" >/dev/null 2>&1; then
+                        echo "    WARN: Claude or Opus pin disables bounded escalation."
                     fi
                     ;;
             esac
@@ -698,6 +697,13 @@ cmd_verify() {
     fi
 }
 
+# jq -e also fails when the file is empty and there is nothing to write.
+save_failed() {
+    rm -f "${CONFIG_FILE}.tmp.$$"
+    log_error "Could not save $CONFIG_FILE; nothing was changed"
+    exit 1
+}
+
 cmd_set() {
     local provider_arg="$1"
     local model="$2"
@@ -712,6 +718,7 @@ cmd_set() {
         capability="${provider_arg#*.}"
     fi
     provider="$(canonical_provider "$provider")"
+    [[ "$provider" != claude ]] || model="${model#claude:}"
 
     for arg in "${@:3}"; do
         [[ "$arg" == "--session" ]] && session=true
@@ -721,7 +728,7 @@ cmd_set() {
     [[ -z "$provider" || -z "$model" ]] && { usage; exit 1; }
 
     # v8.49.0: Provider whitelist validation
-    if ! echo "$KNOWN_PROVIDERS" | grep -qw "$provider"; then
+    if ! grep -qw "$provider" <<< "$KNOWN_PROVIDERS"; then
         if [[ "$force" != "true" ]]; then
             log_error "Unknown provider '$provider'. Valid: $KNOWN_PROVIDERS"
             echo "  Use --force to set a custom provider (e.g., for local proxies)" >&2
@@ -752,14 +759,19 @@ cmd_set() {
 
     # v8.49.0: Use jq --arg for injection safety
     if [[ -n "$capability" ]]; then
-        jq --arg p "$provider" --arg c "$capability" --arg m "$model" \
-            '.providers[$p][$c] = $m' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp.$$" && mv "${CONFIG_FILE}.tmp.$$" "$CONFIG_FILE"
+        # Setup used to write "opus": "claude-opus-5", which Opus seats ignore. Save a chosen
+        # Opus 5 as opus_model, so it cannot be mistaken for that.
+        jq -e --arg p "$provider" --arg c "$capability" --arg m "$model" \
+            'if "\($p).\($c)" == "claude.opus"
+             then del(.providers.claude.opus) |
+                  .providers.claude[if $m == "claude-opus-5" then "opus_model" else "opus" end] = $m
+             else .providers[$p][$c] = $m end' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp.$$" && mv "${CONFIG_FILE}.tmp.$$" "$CONFIG_FILE" || save_failed
         log_info "Set capability model: ${provider}.${capability} → $model"
     elif [[ "$session" == "true" ]]; then
-        jq --arg p "$provider" --arg m "$model" '.overrides[$p] = $m' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp.$$" && mv "${CONFIG_FILE}.tmp.$$" "$CONFIG_FILE"
+        jq -e --arg p "$provider" --arg m "$model" '.overrides[$p] = $m' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp.$$" && mv "${CONFIG_FILE}.tmp.$$" "$CONFIG_FILE" || save_failed
         log_info "Set session override: $provider → $model"
     else
-        jq --arg p "$provider" --arg m "$model" '.providers[$p].default = $m' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp.$$" && mv "${CONFIG_FILE}.tmp.$$" "$CONFIG_FILE"
+        jq -e --arg p "$provider" --arg m "$model" '.providers[$p].default = $m' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp.$$" && mv "${CONFIG_FILE}.tmp.$$" "$CONFIG_FILE" || save_failed
         log_info "Set default model: $provider → $model"
     fi
     clear_cache
@@ -772,7 +784,7 @@ cmd_route() {
     [[ -z "$phase" || -z "$target" ]] && { usage; exit 1; }
 
     # v8.49.0: Validate phase name
-    if ! echo "$KNOWN_PHASES" | grep -qw "$phase"; then
+    if ! grep -qw "$phase" <<< "$KNOWN_PHASES"; then
         log_error "Unknown phase '$phase'. Valid phases: $KNOWN_PHASES"
         exit 1
     fi
@@ -789,7 +801,7 @@ cmd_route() {
 
     ensure_config
     # v8.49.0: Use jq --arg for injection safety
-    jq --arg p "$phase" --arg t "$target" '.routing.phases[$p] = $t' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp.$$" && mv "${CONFIG_FILE}.tmp.$$" "$CONFIG_FILE"
+    jq -e --arg p "$phase" --arg t "$target" '.routing.phases[$p] = $t' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp.$$" && mv "${CONFIG_FILE}.tmp.$$" "$CONFIG_FILE" || save_failed
     log_info "Routed phase '$phase' → '$target'"
     clear_cache
 }
@@ -817,7 +829,7 @@ cmd_route_role() {
     fi
 
     ensure_config
-    jq --arg r "$role" --arg t "$target" '.routing.roles[$r] = $t' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp.$$" && mv "${CONFIG_FILE}.tmp.$$" "$CONFIG_FILE"
+    jq -e --arg r "$role" --arg t "$target" '.routing.roles[$r] = $t' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp.$$" && mv "${CONFIG_FILE}.tmp.$$" "$CONFIG_FILE" || save_failed
     log_info "Routed role '$role' → '$target'"
     clear_cache
 }
@@ -834,7 +846,7 @@ cmd_unroute_role() {
     fi
 
     ensure_config
-    jq --arg r "$role" 'del(.routing.roles[$r])' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp.$$" && mv "${CONFIG_FILE}.tmp.$$" "$CONFIG_FILE"
+    jq -e --arg r "$role" 'del(.routing.roles[$r])' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp.$$" && mv "${CONFIG_FILE}.tmp.$$" "$CONFIG_FILE" || save_failed
     log_info "Removed role route override: $role"
     clear_cache
 }
@@ -862,7 +874,7 @@ cmd_models() {
                 --reasoning) [[ "$reasoning" != "yes" ]] && continue ;;
                 --budget)    [[ "$tier" != "budget" ]] && continue ;;
                 --premium)   [[ "$tier" != "premium" ]] && continue ;;
-                *)           echo "$name" | grep -qi "$filter" || continue ;;
+                *)           grep -qi "$filter" <<< "$name" || continue ;;
             esac
         fi
 
@@ -885,7 +897,7 @@ cmd_reset() {
     else
         ensure_config
         local reset_tmp="${CONFIG_FILE}.tmp.$$"
-        if ! jq --arg p "$provider" '
+        if ! jq -e --arg p "$provider" '
             del(.providers[$p])
             | del(.overrides[$p])
             | del(.routing.frontier[$p])

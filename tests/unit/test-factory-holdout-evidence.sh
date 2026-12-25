@@ -1023,6 +1023,8 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
         embrace_full_workflow() { :; }
         mutate_evidence_for_report() {
             case "$consumer_case" in
+                report-evaluation-removed) rm -- "$run_dir/holdout-results.md" || return 1 ;;
+                report-evaluation-changed) printf 'Score: 0\n' > "$run_dir/holdout-results.md" || return 1 ;;
                 report-quality-removed) rm -- "$run_dir/nqs-scores.json" ;;
                 report-quality-changed)
                     jq '.dimensions.completeness = 0.99' "$run_dir/nqs-scores.json" > different-quality.json &&
@@ -1067,7 +1069,8 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
                     ;;
             esac
         }
-        if [[ "$consumer_case" == report-session-* || "$consumer_case" == report-quality-* ]]; then
+        if [[ "$consumer_case" == report-session-* || "$consumer_case" == report-quality-* ||
+              "$consumer_case" == report-evaluation-removed || "$consumer_case" == report-evaluation-changed ]]; then
             log() {
                 if [[ "$1:$2" == 'INFO:Generating factory report...' ]]; then
                     mutate_evidence_for_report || exit 42
@@ -1203,8 +1206,6 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
             fi
             if [[ "$1" == claude-sonnet ]]; then
                 case "$consumer_case" in
-                    report-evaluation-removed) rm -- "$run_dir/holdout-results.md" || return 1 ;;
-                    report-evaluation-changed) printf 'Score: 0\n' > "$run_dir/holdout-results.md" || return 1 ;;
                     report-evaluation-retry)
                         if [[ ! -e "$run_dir/holdout-results-before-retry-1.md" ]]; then
                             printf 'behavior_coverage: 0\nconstraint_adherence: 0\nquality: 0\n'
@@ -1590,6 +1591,7 @@ for changed_attempt in initial retry binary; do
 done
 
 for production_case in dual-provider long-holdout score-only-multi-holdout oversize failed-primary failed-supplement failed-both failed-all whitespace-all scoring-failed scoring-empty scoring-whitespace scoring-malformed scoring-range scoring-negative scoring-duplicate scoring-bare-behavior scoring-bare-constraint scoring-bare-quality scoring-retry-malformed scoring-asterisk scoring-markdown scoring-fallback holdout-retry-failed holdout-retry-success holdout-retry-missing holdout-retry-blank holdout-retry-nonfile holdout-retry-replaced holdout-retry-extra-newline holdout-retry-archive-exists holdout-retry-archive-publish-fails holdout-retry-archive-late-file holdout-retry-archive-late-directory holdout-retry-archive-source-changed \
+                       holdout-retry-score-retirement-fails holdout-retry-reply-retirement-fails holdout-retry-retirement-interrupted \
                        holdout-retry-archive-scenarios-replaced holdout-retry-archive-scenarios-removed \
                        holdout-retry-archive-visible-replaced holdout-retry-archive-visible-removed \
                        holdout-retry-archive-score-replaced holdout-retry-archive-score-removed \
@@ -1653,12 +1655,74 @@ for production_case in dual-provider long-holdout score-only-multi-holdout overs
                     printf '%s\n' '{"status":"replaced"}' > "${1%/*}/session.json" ;;
             esac
         }
-        if [[ "$production_case" == holdout-retry-archive-* ]]; then
+        change_reply_after_scoring() {
+            local run_dirs=(.octo/factory/factory-*)
+            local holdout_file="${run_dirs[0]}/holdout-results.md"
+            case "$production_case" in
+                holdout-retry-missing) rm -- "$holdout_file" ;;
+                holdout-retry-blank) printf ' \n\t\n' > "$holdout_file" ;;
+                holdout-retry-nonfile) rm -- "$holdout_file" && mkdir -- "$holdout_file" ;;
+                holdout-retry-replaced) printf '%s\n' 'Replacement evaluation' > "$holdout_file" ;;
+                holdout-retry-extra-newline) printf '\n' >> "$holdout_file" ;;
+            esac
+        }
+        if [[ "$production_case" == holdout-retry-* ]]; then
+            rm() {
+                if [[ "$production_case:${!#}" == holdout-retry-score-retirement-fails:*/satisfaction-scores.json ||
+                      "$production_case:${!#}" == holdout-retry-reply-retirement-fails:*/holdout-results.md ]]; then
+                    touch retirement-attempted
+                    return 1
+                fi
+                command rm "$@"
+            }
             python3() {
                 if [[ "$#" == 5 && "$3" == *os.link* && "$5" == */holdout-results-before-retry-1.md ]]; then
                     prepare_retry_archive_destination "$5" || return
                 fi
+                if [[ ( "$production_case" == holdout-retry-*-retirement-fails ||
+                        "$production_case" == holdout-retry-retirement-interrupted ) &&
+                      "${3:-}" == *'os.unlink(scorecard,'* ]]; then
+                    local unlink_hook='
+import errno
+import os
+import sys
+
+blocked = sys.argv.pop()
+unlink = os.unlink
+def fail_retirement(path, **kwargs):
+    if blocked == "interrupt" and path == "satisfaction-scores.json":
+        unlink(path, **kwargs)
+        os._exit(137)
+    if path == blocked:
+        with open("retirement-attempted", "w"):
+            pass
+        raise PermissionError(errno.EACCES, "fixture retirement failure")
+    return unlink(path, **kwargs)
+os.unlink = fail_retirement
+'
+                    local blocked=satisfaction-scores.json
+                    if [[ "$production_case" == holdout-retry-reply-retirement-fails ]]; then
+                        blocked=holdout-results.md
+                    elif [[ "$production_case" == holdout-retry-retirement-interrupted ]]; then
+                        blocked=interrupt
+                    fi
+                    command python3 "$1" "$2" "$unlink_hook$3" "${@:4}" "$blocked"
+                    return $?
+                fi
                 command python3 "$@"
+            }
+            echo() {
+                # Mutate after Factory receives the score, at the retry boundary.
+                if [[ "${2:-}" == *'Score: '* && "${2:-}" == *' -> FAIL' &&
+                      $(wc -l < implementation-calls) -eq 1 ]]; then
+                    change_reply_after_scoring || exit 42
+                    if [[ "$production_case" == holdout-retry-*-retirement-fails ||
+                          "$production_case" == holdout-retry-retirement-interrupted ]]; then
+                        local run_dirs=(.octo/factory/factory-*)
+                        cp -- "${run_dirs[0]}/satisfaction-scores.json" first-scorecard || exit 42
+                    fi
+                fi
+                builtin echo "$@"
             }
         fi
         if [[ "$production_case" == oversize ]]; then
@@ -1692,25 +1756,6 @@ for production_case in dual-provider long-holdout score-only-multi-holdout overs
                         echo 'No valid dimensions for this retry'
                     fi
                     return 0
-                    ;;
-                holdout-retry-missing|holdout-retry-blank|holdout-retry-nonfile|holdout-retry-replaced|holdout-retry-extra-newline)
-                    if [[ $(wc -l < implementation-calls) -eq 1 ]]; then
-                        local run_dirs=(.octo/factory/factory-*)
-                        local holdout_file="${run_dirs[0]}/holdout-results.md"
-                        case "$production_case" in
-                            holdout-retry-missing) rm -- "$holdout_file" || return 42 ;;
-                            holdout-retry-blank) printf ' \n\t\n' > "$holdout_file" || return 42 ;;
-                            holdout-retry-nonfile)
-                                rm -- "$holdout_file" && mkdir -- "$holdout_file" || return 42
-                                ;;
-                            holdout-retry-replaced)
-                                printf '%s\n' 'Replacement evaluation' > "$holdout_file" || return 42
-                                ;;
-                            holdout-retry-extra-newline)
-                                printf '\n' >> "$holdout_file" || return 42
-                                ;;
-                        esac
-                    fi
                     ;;
                 holdout-retry-archive-exists)
                     printf '%s\n' 'earlier archive' > "$run_dir/holdout-results-before-retry-1.md" || return 42
@@ -1779,6 +1824,38 @@ PYGENERATE
         esac
         factory_run spec.md "$target" "$retries" true > output 2>&1 || rc=$?
         case "$production_case" in
+            holdout-retry-retirement-interrupted)
+                run_dirs=(.octo/factory/factory-*)
+                run_dir=${run_dirs[0]}
+                [[ "$rc" == 1 && $(wc -l < implementation-calls) -eq 1 &&
+                   ! -e reported && ! -e "$run_dir/satisfaction-scores.json" ]] &&
+                    cmp -- first-scorecard "$run_dir/satisfaction-scores-before-retry-1.json" &&
+                    cmp -- first-holdout-reply "$run_dir/holdout-results.md" &&
+                    cmp -- first-holdout-reply "$run_dir/holdout-results-before-retry-1.md" || exit 1
+                if _factory_publish_holdout_reply "$run_dir/holdout-results.md" "new evaluation" 2> refusal ||
+                   _factory_publish_json "$run_dir/satisfaction-scores.json" '{"replacement":true}' 2>> refusal; then
+                    exit 1
+                fi
+                [[ $(grep -c 'unfinished Factory evidence retirement' refusal) -eq 2 &&
+                   ! -e "$run_dir/satisfaction-scores.json" ]] &&
+                    cmp -- first-holdout-reply "$run_dir/holdout-results.md"
+                exit $?
+                ;;
+            holdout-retry-*-retirement-fails)
+                run_dirs=(.octo/factory/factory-*)
+                run_dir=${run_dirs[0]}
+                [[ "$rc" == 1 && -f retirement-attempted &&
+                   $(wc -l < implementation-calls) -eq 1 && ! -e reported ]] &&
+                    cmp -- first-scorecard "$run_dir/satisfaction-scores.json" &&
+                    cmp -- first-scorecard "$run_dir/satisfaction-scores-before-retry-1.json" &&
+                    cmp -- first-holdout-reply "$run_dir/holdout-results.md" &&
+                    cmp -- first-holdout-reply "$run_dir/holdout-results-before-retry-1.md" || exit 1
+                if _factory_publish_holdout_reply "$run_dir/holdout-results.md" "new evaluation"; then
+                    exit 1
+                fi
+                cmp -- first-holdout-reply "$run_dir/holdout-results.md"
+                exit $?
+                ;;
             holdout-retry-missing|holdout-retry-blank|holdout-retry-nonfile)
                 run_dirs=(.octo/factory/factory-*)
                 run_dir="${run_dirs[0]}"
@@ -2233,7 +2310,11 @@ for lost_spec in missing empty missing-on-retry missing-before-retry blank-befor
 done
 
 for scoring_case in initial:removed retry:replaced publication:removed publication:replaced \
-                    quality:initial:removed quality:retry:replaced quality:publication:removed; do
+                    quality:initial:removed quality:retry:replaced quality:publication:removed \
+                    holdout:initial:removed holdout:retry:replaced holdout:publication:removed \
+                    holdout:publishing:removed holdout:publishing:replaced holdout:publishing:preserve \
+                    holdout:publishing:remove-after-rename holdout:publishing:preserve-after-rename \
+                    holdout:publishing:newer-after-rename; do
     test_case "Factory stops satisfaction scoring when admitted evidence changes ($scoring_case)"
     if (
         case_dir="$TEST_TMP_DIR/satisfaction-evidence-${scoring_case//:/-}"
@@ -2243,6 +2324,10 @@ for scoring_case in initial:removed retry:replaced publication:removed publicati
             artifact=nqs-scores.json
             diagnostic='Factory specification quality scorecard changed'
             scoring_case=${scoring_case#quality:}
+        elif [[ "$scoring_case" == holdout:* ]]; then
+            artifact=holdout-results.md
+            diagnostic='Factory holdout evaluation changed'
+            scoring_case=${scoring_case#holdout:}
         fi
         mkdir -p "$case_dir" && cd "$case_dir" || exit 1
         printf '## Purpose\nCheck satisfaction evidence.\n## Behaviors\nPreserve the session.\n' > spec.md
@@ -2270,6 +2355,48 @@ for scoring_case in initial:removed retry:replaced publication:removed publicati
                 fi
             fi
             command awk "$@"
+        }
+        python3() {
+            if [[ "$scoring_case" == publishing:* && "$#" -ge 5 &&
+                  "$3" == *os.replace* && "$5" == */satisfaction-scores.json ]]; then
+                local evidence="${5%/*}/$artifact"
+                if [[ "$scoring_case" == publishing:*-after-rename ]]; then
+                    if [[ "$scoring_case" != publishing:remove-after-rename ]]; then
+                        printf '%s\n' '{"previous":true}' > previous-scorecard &&
+                            command cp -- previous-scorecard "$5" || return 42
+                    fi
+                    local replace_hook='
+import os
+import sys
+fixture_case = sys.argv.pop()
+replace = os.replace
+def replace_then_remove_reply(source, destination, **kwargs):
+    replace(source, destination, **kwargs)
+    directory = kwargs.get("dst_dir_fd")
+    holdout = os.path.join(os.path.dirname(destination), "holdout-results.md")
+    os.unlink(holdout, dir_fd=directory)
+    if fixture_case == "publishing:newer-after-rename":
+        newer = destination + ".newer"
+        descriptor = os.open(newer, os.O_WRONLY | os.O_CREAT, 0o600, dir_fd=directory)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as scorecard:
+            scorecard.write("newer scorecard\n")
+        replace(newer, destination, **kwargs)
+os.replace = replace_then_remove_reply
+'
+                    command python3 "$1" "$2" "$replace_hook$3" "${@:4}" "$scoring_case"
+                    return $?
+                elif [[ "$scoring_case" == publishing:preserve ]]; then
+                    printf '%s\n' '{"previous":true}' > previous-scorecard &&
+                        command cp -- previous-scorecard "$5" && rm -- "$evidence" || return 42
+                elif [[ "$scoring_case" == publishing:removed ]]; then
+                    rm -- "$evidence" || return 42
+                else
+                    printf '%s\n' 'Replacement evaluation' > replacement.json &&
+                        cp -- replacement.json "$evidence.next" &&
+                        mv -- "$evidence.next" "$evidence" || return 42
+                fi
+            fi
+            command python3 "$@"
         }
         run_agent_sync() {
             case "$4" in
@@ -2304,15 +2431,29 @@ for scoring_case in initial:removed retry:replaced publication:removed publicati
         else
             [[ ! -e "${run_dirs[0]}/$artifact" ]] || exit 1
         fi
-        if [[ "$rc" != 1 || "$(<events)" != "$expected" || -e "${run_dirs[0]}/satisfaction-scores.json" ||
+        if [[ "$scoring_case" == publishing:preserve || "$scoring_case" == publishing:preserve-after-rename ]]; then
+            cmp -s -- previous-scorecard "${run_dirs[0]}/satisfaction-scores.json" || exit 1
+        elif [[ "$scoring_case" == publishing:newer-after-rename ]]; then
+            grep -qxF 'newer scorecard' "${run_dirs[0]}/satisfaction-scores.json" || exit 1
+        else
+            [[ ! -e "${run_dirs[0]}/satisfaction-scores.json" ]] || exit 1
+        fi
+        if [[ "$rc" != 1 || "$(<events)" != "$expected" ||
               -e "${run_dirs[0]}/factory-report.md" ||
               -n ${OCTOPUS_FACTORY_MODE+x} || -n ${OCTOPUS_SKIP_PHASE_COST_PROMPT+x} ]]; then
             cat events output >&2
             exit 1
         fi
+        if compgen -G "${run_dirs[0]}/.satisfaction-scores.*" >/dev/null; then
+            printf 'Factory left staged scorecard files after rejected publication\n' >&2
+            exit 1
+        fi
         if [[ "$scoring_case" == publication:* ]]; then
-            [[ -s "${run_dirs[0]}/holdout-results.md" && ! -e remediation ]] &&
+            [[ ! -e remediation ]] &&
+                { [[ "$artifact" == holdout-results.md ]] || [[ -s "${run_dirs[0]}/holdout-results.md" ]]; } &&
                 grep -Fq "$diagnostic before satisfaction scorecard publication" output
+        elif [[ "$scoring_case" == publishing:* ]]; then
+            [[ ! -e remediation ]] && grep -Fq "$diagnostic during satisfaction scorecard publication" output
         else
             grep -Fq "$diagnostic during satisfaction scoring" output
         fi
@@ -3591,5 +3732,192 @@ for spec_change in holdout:initial holdout:retry holdout-fallback:initial holdou
             jq -e '.status == "initialized"' "${run_dirs[0]}/session.json" >/dev/null
     ); then test_pass; else test_fail "Factory advanced a run after its saved specification changed"; fi
 done
+
+test_case "Factory scorecard backup cleanup failure preserves successful publication"
+if (
+    directory="$TEST_TMP_DIR/scorecard-cleanup"
+    mkdir "$directory" || exit 1
+    destination="$directory/satisfaction-scores.json"
+    printf '%s\n' 'reply' > "$directory/holdout-results.md"
+    printf '%s\n' '{"previous":true}' > "$destination"
+    python3() {
+        local cleanup_hook='
+import os
+import errno
+unlink = os.unlink
+def fail_backup_cleanup(path, **kwargs):
+    if path.endswith(".previous"):
+        raise PermissionError(errno.EACCES, "fixture backup cleanup failure")
+    return unlink(path, **kwargs)
+os.unlink = fail_backup_cleanup
+'
+        command python3 "$1" "$2" "$cleanup_hook$3" "${@:4}"
+    }
+    _factory_publish_json --holdout reply "$destination" '{"current":true}' 2> "$directory/errors" &&
+        grep -Fxq '{"current":true}' "$destination" &&
+        grep -Fq 'Could not remove previous scorecard backup' "$directory/errors"
+); then test_pass; else test_fail "backup cleanup changed the publication result"; fi
+
+test_case "Factory scoring admission and publication refuse a linked holdout reply"
+if (
+    directory="$TEST_TMP_DIR/scorecard-linked-reply"
+    mkdir "$directory" || exit 1
+    destination="$directory/satisfaction-scores.json"
+    printf '%s\n' 'reply' > "$directory/other-reply.md"
+    ln -s other-reply.md "$directory/holdout-results.md" || exit 1
+    printf '%s\n' '{"previous":true}' > "$destination"
+    if _factory_holdout_reply_matches "$directory/holdout-results.md" reply; then
+        exit 1
+    fi
+    if _factory_publish_json --holdout reply "$destination" '{"current":true}' 2> "$directory/errors"; then
+        exit 1
+    fi
+    grep -Fxq '{"previous":true}' "$destination" &&
+        grep -Fq 'Factory holdout evaluation changed during satisfaction scorecard publication' "$directory/errors"
+); then test_pass; else test_fail "Factory accepted a linked holdout reply"; fi
+
+test_case "Factory scorecard rollback stays in the locked run directory"
+if (
+    directory="$TEST_TMP_DIR/moved-scorecard-run"
+    mkdir -p "$directory/run" "$directory/replacement" || exit 1
+    for entry in run replacement; do
+        printf '%s\n' "$entry reply" > "$directory/$entry/holdout-results.md"
+        printf '%s\n' "$entry scorecard" > "$directory/$entry/satisfaction-scores.json"
+    done
+    python3() {
+        local move_hook='
+import os
+import sys
+run_dir = os.path.dirname(sys.argv[-1])
+replace = os.replace
+def move_run_after_publication(source, destination, **kwargs):
+    replace(source, destination, **kwargs)
+    os.rename(run_dir, run_dir + ".moved")
+    os.rename(os.path.join(os.path.dirname(run_dir), "replacement"), run_dir)
+os.replace = move_run_after_publication
+'
+        command python3 "$1" "$2" "$move_hook$3" "${@:4}"
+    }
+    if _factory_publish_json --holdout 'run reply' "$directory/run/satisfaction-scores.json" \
+        '{"current":true}' 2> "$directory/errors"; then
+        exit 1
+    fi
+    grep -Fxq 'run scorecard' "$directory/run.moved/satisfaction-scores.json" &&
+        grep -Fxq 'replacement scorecard' "$directory/run/satisfaction-scores.json" &&
+        ! compgen -G "$directory/run.moved/.satisfaction-scores.*.previous" >/dev/null &&
+        grep -Fq 'Factory holdout evaluation changed during satisfaction scorecard publication' "$directory/errors"
+); then test_pass; else test_fail "rejected publication left an unconfirmed scorecard in the moved run"; fi
+
+test_case "Factory scorecard publishers preserve a publication already in progress"
+if (
+    directory="$TEST_TMP_DIR/scorecard-lock"
+    mkdir "$directory" || exit 1
+    destination="$directory/satisfaction-scores.json"
+    printf '%s\n' 'reply' > "$directory/holdout-results.md"
+    printf '%s\n' '{"previous":true}' > "$destination"
+    command python3 -I - "$PROJECT_ROOT" "$directory" <<'PY_SCORECARD_LOCK'
+import fcntl
+import os
+import subprocess
+import sys
+
+root, directory = sys.argv[1:]
+fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    publish = '''
+source "$1/scripts/lib/factory-spec.sh"
+shift
+_factory_publish_json "$@"
+'''
+    destination = os.path.join(directory, "satisfaction-scores.json")
+    for holdout in ([], ["--holdout", "reply"]):
+        result = subprocess.run(
+            ["bash", "-c", publish, "publish", root, *holdout, destination, '{"new":true}'],
+            capture_output=True, text=True, timeout=5,
+        )
+        assert result.returncode == 1, result
+        assert "Could not publish Factory satisfaction scorecard" in result.stderr, result
+    with open(destination) as scorecard:
+        assert scorecard.read() == '{"previous":true}\n'
+finally:
+    os.close(fd)
+PY_SCORECARD_LOCK
+); then test_pass; else test_fail "a competing publisher could change the scorecard"; fi
+
+
+test_case "Factory serializes holdout replacement, scorecard publication, and retry retirement"
+if (
+    directory="$TEST_TMP_DIR/holdout-publication-lock"
+    mkdir "$directory" || exit 1
+    command python3 -I - "$PROJECT_ROOT" "$directory" <<'PY_HOLDOUT_LOCK'
+import fcntl
+from pathlib import Path
+import os
+import subprocess
+import sys
+
+root, directory = map(Path, sys.argv[1:])
+holdout = directory / "holdout-results.md"
+scorecard = directory / "satisfaction-scores.json"
+archived_scorecard = directory / "satisfaction-scores-before-retry-1.json"
+
+def publish(reply):
+    return subprocess.run(
+        ["bash", "-c", 'source "$1/scripts/lib/factory.sh"; _factory_publish_holdout_reply "$2" "$3"',
+         "publish", str(root), str(holdout), reply],
+        capture_output=True, text=True, timeout=5,
+    )
+
+def retire(expected_scorecard):
+    return subprocess.run(
+        ["bash", "-c", 'source "$1/scripts/lib/factory.sh"; _factory_retire_holdout_evidence "$2" 1 "$3" "$4"',
+         "retire", str(root), str(directory), "original reply", expected_scorecard],
+        capture_output=True, text=True, timeout=5,
+    )
+
+assert publish("original reply").returncode == 0
+scorecard.write_text('{"score":1}\n')
+fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    result = publish("competing reply")
+    assert result.returncode == 1, result
+    assert "Could not publish Factory holdout results" in result.stderr, result
+    result = retire('{"score":1}')
+    assert result.returncode == 1, result
+    assert "Could not retire Factory holdout evidence" in result.stderr, result
+    assert holdout.read_text() == "original reply\n"
+    assert scorecard.read_text() == '{"score":1}\n'
+    assert not archived_scorecard.exists()
+finally:
+    os.close(fd)
+
+result = publish("later reply")
+assert result.returncode == 1, result
+assert "while their scorecard exists" in result.stderr, result
+assert holdout.read_text() == "original reply\n"
+assert scorecard.read_text() == '{"score":1}\n'
+assert not list(directory.glob(".holdout-results.md.tmp.*"))
+result = retire('{"score":0}')
+assert result.returncode == 1, result
+assert "missing or changed satisfaction scorecard" in result.stderr, result
+assert holdout.read_text() == "original reply\n"
+assert scorecard.read_text() == '{"score":1}\n'
+archived_scorecard.write_text('{"previous":true}\n')
+result = retire('{"score":1}')
+assert result.returncode == 1, result
+assert archived_scorecard.read_text() == '{"previous":true}\n'
+assert holdout.read_text() == "original reply\n"
+assert scorecard.read_text() == '{"score":1}\n'
+archived_scorecard.unlink()
+result = retire('{"score":1}')
+assert result.returncode == 0, result
+assert not holdout.exists() and not scorecard.exists()
+assert archived_scorecard.read_text() == '{"score":1}\n'
+assert publish("next reply").returncode == 0
+assert holdout.read_text() == "next reply\n"
+PY_HOLDOUT_LOCK
+); then test_pass; else test_fail "Factory changed scored evidence without owning the publication lock"; fi
 
 test_summary
