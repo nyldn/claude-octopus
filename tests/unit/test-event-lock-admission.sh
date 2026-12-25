@@ -314,6 +314,44 @@ test_case "symlink owner and timestamp metadata remain untouched"
     done
 ) && test_pass || test_fail "metadata link followed or removed"
 
+test_case "a creator that publishes after the stale check keeps its lock"
+target="$fixture/late-creator" lockdir="$fixture/late-creator.lock"
+mkdir "$lockdir"
+rc=0
+(
+    # Recovery has judged the empty lock stale and is about to clean it up.
+    rm() {
+        unset -f rm
+        (
+            _octo_event_mkdir() { return 0; }
+            _octo_event_shell_pid() { _OCTO_EVENT_PID=$$; }
+            _octo_event_lock "$target"
+        ) && touch "$fixture/late-creator-entered"
+        command rm "$@"
+    }
+    OCTO_EVENT_LOCK_STALE_SECS=0 _octo_event_reclaim_stale_lock "$lockdir"
+) || rc=$?
+if [[ "$rc" == 75 && -e "$fixture/late-creator-entered" && "$(cat "$lockdir/pid" 2>/dev/null)" == "$$" ]]; then test_pass
+else test_fail "recovery removed a lock its creator had just entered (rc=$rc)"; fi
+
+test_case "a creator whose unpublished claim was recovered cannot enter"
+target="$fixture/lost-claim" lockdir="$fixture/lost-claim.lock" foreign_owner="$$"
+rc=0
+(
+    sleep() { :; }
+    printf() {
+        unset -f printf
+        OCTO_EVENT_LOCK_STALE_SECS=0 _octo_event_reclaim_stale_lock "$lockdir" || return 1
+        command mkdir "$lockdir"
+        builtin printf '%s\n' "$foreign_owner" > "$lockdir/pid"
+        builtin printf '987654321\n' > "$lockdir/ts"
+        builtin printf "$@"
+    }
+    _octo_event_lock "$target"
+) || rc=$?
+if [[ "$rc" != 0 ]] && foreign_preserved; then test_pass
+else test_fail "a recovered creator entered or damaged the next owner's lock (rc=$rc)"; fi
+
 test_case "a false-success utility cannot publish a live claim during stale cleanup"
 target="$fixture/same-inode" lockdir="$fixture/same-inode.lock"
 mkdir "$lockdir"
