@@ -428,17 +428,124 @@ partial directory for inspection; never use it as a completed archive.
 
 ### Phase 5: Create Delivery Summary
 
-#### Step 1: Update STATE.md
+#### Step 1: Create Shipped Checkpoint and Update STATE.md
 
-Restore the exact archive timestamp and validation report retained from the
-successful earlier phases. Run this whole block in one shell. A failed update
-stops delivery. Linked state paths and nonregular files are refused before any
-write; preserve them and inspect the project state before retrying. The complete
-replacement is prepared in the opened state directory before atomic publication.
-Preserve the original owner, group, mode, ACL and extended attributes. Stop before
-publication if the access metadata cannot be retained.
+Restore the exact `AUDIT_REPO` and `AUDIT_HEAD` from Phase 2 and the
+`ARCHIVE_TIMESTAMP` and `ARCHIVE_PROJECT_DIR` from Phase 4. For earlier archive
+records, supply the physical directory that created the archive. The
+repository root is the default for older root-level records. The archive must
+contain its saved `STATE.md`. A later commit or uncommitted source requires a
+fresh audit before a shipped checkpoint.
+Restore `VALIDATION_FILE` from the successful validation. Run the entire block
+in one shell. It creates the checkpoint before marking project state as shipped.
+Use an exclusive worktree with other source and state writers stopped. Ignored
+local delivery records are outside the Git tag and should be reported separately.
+
+If writing project state fails after the checkpoint succeeds, keep the tag and
+archive. Inspect the state error, then rerun the block with the same inputs
+and the printed `CHECKPOINT_TAG_OBJECT`. The retry verifies the original
+annotated tag and reruns the state update without duplicating shipment history.
 
 ```bash
+# Bind the checkpoint to the source revision that actually passed the audit.
+: "${AUDIT_REPO:?Restore the audited repository from Phase 2}"
+: "${AUDIT_HEAD:?Restore the audited commit from Phase 2}"
+: "${ARCHIVE_TIMESTAMP:?Restore the successful archive timestamp from Phase 4}"
+: "${VALIDATION_FILE:?Restore the completed validation report}"
+CHECKPOINT_REPO=$(git rev-parse --show-toplevel) || exit 1
+CHECKPOINT_COMMIT=$(git rev-parse --verify HEAD^{commit}) || exit 1
+python3 -I - "$CHECKPOINT_REPO" "$ARCHIVE_TIMESTAMP" "${ARCHIVE_PROJECT_DIR:-}" <<'PY_CHECKPOINT_INDEX' || exit 1
+from contextlib import ExitStack
+from pathlib import Path
+import os
+import stat
+import subprocess
+import sys
+
+# Resolve the archive inside the audited checkout without following linked paths.
+archive_name = sys.argv[2]
+try:
+    if archive_name in ('.', '..') or os.path.basename(archive_name) != archive_name:
+        raise ValueError('expected an archive name from the archive step')
+    repository = Path(sys.argv[1]).resolve(strict=True)
+    project = Path(sys.argv[3]) if sys.argv[3] else repository
+    project_parts = project.relative_to(repository).parts
+    if '..' in project_parts:
+        raise ValueError('expected an archive project inside the audited checkout')
+    with ExitStack() as opened:
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        directory = os.open(repository, flags)
+        opened.callback(os.close, directory)
+        for part in (*project_parts, '.octo', 'archive', archive_name):
+            directory = os.open(part, flags, dir_fd=directory)
+            opened.callback(os.close, directory)
+        record = os.stat('STATE.md', dir_fd=directory, follow_symlinks=False)
+        if not stat.S_ISREG(record.st_mode) or record.st_nlink != 1 or record.st_size == 0:
+            raise ValueError('expected a nonempty, unlinked STATE.md file')
+except (OSError, ValueError) as error:
+    sys.exit(f'Checkpoint pending: cannot verify state archive {archive_name!r}: {error}')
+
+# Check each initialized submodule too: parent status can hide child index flags.
+
+pending = [sys.argv[1]]
+seen = set()
+while pending:
+    root = pending.pop()
+    canonical = os.path.realpath(root)
+    if canonical in seen:
+        sys.exit('Checkpoint pending: repeated submodule worktree; inspect it before auditing again.')
+    seen.add(canonical)
+    sparse = subprocess.run(['git', '-C', root, 'config', '--bool', 'core.sparseCheckout'],
+                            capture_output=True)
+    entries = subprocess.check_output(['git', '-C', root, 'ls-files', '-v', '-z']).split(b'\0')
+    if sparse.returncode not in (0, 1) or sparse.stdout.strip() == b'true' or any(
+        entry[:1].upper() == b'S' or entry[:1].islower() for entry in entries
+    ):
+        sys.exit('Checkpoint pending: preserve local work and clear sparse, skip-worktree or assume-unchanged exclusions before auditing again.')
+    if subprocess.check_output(['git', '-C', root, 'status', '--porcelain=v1',
+                                '--untracked-files=all', '--ignore-submodules=none']):
+        sys.exit('Checkpoint pending: source or submodule changed; audit the current clean revision.')
+    staged = subprocess.check_output(['git', '-C', root, 'ls-files', '--stage', '-z'])
+    for entry in staged.split(b'\0'):
+        if not entry.startswith(b'160000 '):
+            continue
+        child = os.path.join(root, os.fsdecode(entry.split(b'\t', 1)[1]))
+        if os.path.exists(os.path.join(child, '.git')):
+            pending.append(child)
+
+PY_CHECKPOINT_INDEX
+if ! CHECKPOINT_CREATED=$(date '+%Y-%m-%d %H:%M:%S') || [[ -z "$CHECKPOINT_CREATED" ]]; then
+  echo "Checkpoint pending: could not determine the creation time." >&2
+  exit 1
+fi
+CHECKPOINT_STATUS=$(git status --porcelain=v1 --untracked-files=all --ignore-submodules=none) || exit 1
+CHECKPOINT_FINAL_COMMIT=$(git rev-parse --verify HEAD^{commit}) || exit 1
+if [[ "$CHECKPOINT_FINAL_COMMIT" != "$CHECKPOINT_COMMIT" || "$CHECKPOINT_REPO" != "$AUDIT_REPO" || "$CHECKPOINT_COMMIT" != "$AUDIT_HEAD" || -n "$CHECKPOINT_STATUS" ]]; then
+  echo "Checkpoint pending: source changed after the audit; audit the current clean revision." >&2
+  exit 1
+fi
+CHECKPOINT_TAG="octo-checkpoint-shipped-${ARCHIVE_TIMESTAMP}"
+
+CHECKPOINT_REF="refs/tags/$CHECKPOINT_TAG"
+
+if [[ -n "${CHECKPOINT_TAG_OBJECT:-}" ]]; then
+  existing_tag=$(git rev-parse --verify "$CHECKPOINT_REF^{tag}") || exit 1
+  existing_commit=$(git rev-parse --verify "$CHECKPOINT_REF^{commit}") || exit 1
+  if [[ "$existing_tag" != "$CHECKPOINT_TAG_OBJECT" || "$existing_commit" != "$CHECKPOINT_COMMIT" ]]; then
+    echo "Checkpoint pending: the saved checkpoint does not match this audited shipment." >&2
+    exit 1
+  fi
+  echo "Checkpoint verified: $CHECKPOINT_TAG"
+else
+  git tag -a "$CHECKPOINT_TAG" "$CHECKPOINT_COMMIT" -m "Project shipped - $CHECKPOINT_CREATED" || exit 1
+  CHECKPOINT_TAG_OBJECT=$(git rev-parse --verify "$CHECKPOINT_REF^{tag}") || exit 1
+  echo "Checkpoint created: $CHECKPOINT_TAG"
+fi
+printf 'CHECKPOINT_TAG_OBJECT=%s\n' "$CHECKPOINT_TAG_OBJECT"
+
+# Publish shipment state in the project that produced the verified archive.
+(
+cd -- "${ARCHIVE_PROJECT_DIR:-$CHECKPOINT_REPO}" || exit 1
 python3 -I - "${ARCHIVE_TIMESTAMP:?Restore the completed archive timestamp}" "${VALIDATION_FILE:?Restore the completed validation report}" <<'PY_STATE' || exit 1
 from contextlib import ExitStack
 from datetime import datetime
@@ -575,106 +682,10 @@ try:
 except (OSError, ValueError) as error:
     sys.exit(f'Shipping state update failed; stop delivery and inspect the state paths: {error}')
 PY_STATE
+) || exit 1
 ```
 
-#### Step 2: Create Shipped Checkpoint
-
-Restore the exact `AUDIT_REPO` and `AUDIT_HEAD` from Phase 2 and the
-`ARCHIVE_TIMESTAMP` and `ARCHIVE_PROJECT_DIR` from Phase 4. For earlier archive
-records, supply the physical directory that created the archive. The
-repository root is the default for older root-level records. The archive must
-contain its saved `STATE.md`. A later commit or uncommitted source requires a
-fresh audit before a shipped checkpoint.
-Ignored local delivery records are not included in a Git tag; report them
-separately. Stop finalization if checkpoint creation fails. Use an exclusive
-worktree for finalization, with other source writers stopped. Concurrent edits
-and commits during checkpoint creation are unsupported.
-
-```bash
-# Bind the checkpoint to the source revision that actually passed the audit.
-: "${AUDIT_REPO:?Restore the audited repository from Phase 2}"
-: "${AUDIT_HEAD:?Restore the audited commit from Phase 2}"
-: "${ARCHIVE_TIMESTAMP:?Restore the successful archive timestamp from Phase 4}"
-CHECKPOINT_REPO=$(git rev-parse --show-toplevel) || exit 1
-CHECKPOINT_COMMIT=$(git rev-parse --verify HEAD^{commit}) || exit 1
-python3 -I - "$CHECKPOINT_REPO" "$ARCHIVE_TIMESTAMP" "${ARCHIVE_PROJECT_DIR:-}" <<'PY_CHECKPOINT_INDEX' || exit 1
-from contextlib import ExitStack
-from pathlib import Path
-import os
-import stat
-import subprocess
-import sys
-
-# Resolve the archive inside the audited checkout without following linked paths.
-archive_name = sys.argv[2]
-try:
-    if archive_name in ('.', '..') or os.path.basename(archive_name) != archive_name:
-        raise ValueError('expected an archive name from the archive step')
-    repository = Path(sys.argv[1]).resolve(strict=True)
-    project = Path(sys.argv[3]) if sys.argv[3] else repository
-    project_parts = project.relative_to(repository).parts
-    if '..' in project_parts:
-        raise ValueError('expected an archive project inside the audited checkout')
-    with ExitStack() as opened:
-        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-        directory = os.open(repository, flags)
-        opened.callback(os.close, directory)
-        for part in (*project_parts, '.octo', 'archive', archive_name):
-            directory = os.open(part, flags, dir_fd=directory)
-            opened.callback(os.close, directory)
-        record = os.stat('STATE.md', dir_fd=directory, follow_symlinks=False)
-        if not stat.S_ISREG(record.st_mode) or record.st_nlink != 1 or record.st_size == 0:
-            raise ValueError('expected a nonempty, unlinked STATE.md file')
-except (OSError, ValueError) as error:
-    sys.exit(f'Checkpoint pending: cannot verify state archive {archive_name!r}: {error}')
-
-# Check each initialized submodule too: parent status can hide child index flags.
-
-pending = [sys.argv[1]]
-seen = set()
-while pending:
-    root = pending.pop()
-    canonical = os.path.realpath(root)
-    if canonical in seen:
-        sys.exit('Checkpoint pending: repeated submodule worktree; inspect it before auditing again.')
-    seen.add(canonical)
-    sparse = subprocess.run(['git', '-C', root, 'config', '--bool', 'core.sparseCheckout'],
-                            capture_output=True)
-    entries = subprocess.check_output(['git', '-C', root, 'ls-files', '-v', '-z']).split(b'\0')
-    if sparse.returncode not in (0, 1) or sparse.stdout.strip() == b'true' or any(
-        entry[:1].upper() == b'S' or entry[:1].islower() for entry in entries
-    ):
-        sys.exit('Checkpoint pending: preserve local work and clear sparse, skip-worktree or assume-unchanged exclusions before auditing again.')
-    if subprocess.check_output(['git', '-C', root, 'status', '--porcelain=v1',
-                                '--untracked-files=all', '--ignore-submodules=none']):
-        sys.exit('Checkpoint pending: source or submodule changed; audit the current clean revision.')
-    staged = subprocess.check_output(['git', '-C', root, 'ls-files', '--stage', '-z'])
-    for entry in staged.split(b'\0'):
-        if not entry.startswith(b'160000 '):
-            continue
-        child = os.path.join(root, os.fsdecode(entry.split(b'\t', 1)[1]))
-        if os.path.exists(os.path.join(child, '.git')):
-            pending.append(child)
-
-PY_CHECKPOINT_INDEX
-if ! CHECKPOINT_CREATED=$(date '+%Y-%m-%d %H:%M:%S') || [[ -z "$CHECKPOINT_CREATED" ]]; then
-  echo "Checkpoint pending: could not determine the creation time." >&2
-  exit 1
-fi
-CHECKPOINT_STATUS=$(git status --porcelain=v1 --untracked-files=all --ignore-submodules=none) || exit 1
-CHECKPOINT_FINAL_COMMIT=$(git rev-parse --verify HEAD^{commit}) || exit 1
-if [[ "$CHECKPOINT_FINAL_COMMIT" != "$CHECKPOINT_COMMIT" || "$CHECKPOINT_REPO" != "$AUDIT_REPO" || "$CHECKPOINT_COMMIT" != "$AUDIT_HEAD" || -n "$CHECKPOINT_STATUS" ]]; then
-  echo "Checkpoint pending: source changed after the audit; audit the current clean revision." >&2
-  exit 1
-fi
-CHECKPOINT_TAG="octo-checkpoint-shipped-${ARCHIVE_TIMESTAMP}"
-
-git tag -a "$CHECKPOINT_TAG" "$CHECKPOINT_COMMIT" -m "Project shipped - $CHECKPOINT_CREATED" || exit 1
-
-echo "Checkpoint created: $CHECKPOINT_TAG"
-```
-
-#### Step 3: Count Metrics
+#### Step 2: Count Metrics
 
 ```bash
 # Count resolved issues
@@ -740,6 +751,7 @@ Restore with: `skill-rollback {CHECKPOINT_TAG}`
 | Critical audit issues | Block ship, show issues |
 | Source changed after audit | Stop and audit the current clean revision |
 | Git tag fails | Stop finalization; preserve the existing tag and delivery records |
+| State update fails | Inspect the state error and retry with the saved checkpoint object |
 
 
 ## Safety Measures
@@ -798,14 +810,14 @@ After ship: status shows "shipped"
 | 2 | orchestrate.sh ink | Multi-AI security audit |
 | 3 | Ask user | Capture lessons learned |
 | 4 | mkdir + cp | Archive state files |
-| 5 | Update STATE.md | Mark as shipped |
-| 6 | git tag | Create shipped checkpoint |
+| 5 | git tag | Create shipped checkpoint |
+| 6 | Update STATE.md | Mark as shipped |
 
 
 ## The Bottom Line
 
 ```
-Ship → Ready + Audit passed + Lessons captured + Archived + Checkpoint created
+Ship → Ready + Audit passed + Lessons captured + Archived + Checkpoint created + State updated
 Otherwise → Not shipped
 ```
 

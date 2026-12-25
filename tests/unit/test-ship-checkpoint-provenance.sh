@@ -68,8 +68,9 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
     entry = root / tree / 'skill-ship/SKILL.md'
     if not entry.exists():
         continue
-    section = entry.read_text().split('#### Step 2: Create Shipped Checkpoint', 1)[1]
+    section = entry.read_text().split('#### Step 1: Create Shipped Checkpoint and Update STATE.md', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+    recipe = recipe.split('# Publish shipment state', 1)[0]
     archive_section = entry.read_text().split('### Phase 4: Archive Project State', 1)[1]
     archive_recipe = re.search(r'```bash\n(.*?)\n```', archive_section, re.S)[1]
     for strict in (False, True):
@@ -95,7 +96,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                 env.update(GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1',
                            GIT_AUTHOR_NAME='Fixture', GIT_AUTHOR_EMAIL='fixture@example.invalid',
                            GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.invalid',
-                           ARCHIVE_TIMESTAMP='fixture')
+                           ARCHIVE_TIMESTAMP='fixture', VALIDATION_FILE='validation.md')
                 env.pop('ARCHIVE_PROJECT_DIR', None)
 
                 def git(*args):
@@ -255,6 +256,107 @@ for failure in failures:
 sys.exit(bool(failures))
 PY_CONTROLS
 then test_pass; else test_fail "checkpoint accepted unaudited source or continued after failure"; fi
+test_case "shipment state follows the checkpoint and a saved checkpoint can be retried"
+if python3 -IB - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_FINALIZATION'
+from pathlib import Path
+import itertools
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+root = Path(sys.argv[1])
+failures = []
+checked = 0
+ready = '**Current Phase:** 4\n**Status:** ready\n'
+for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills'):
+    entry = root / tree / 'skill-ship/SKILL.md'
+    if not entry.exists():
+        continue
+    archive_section, finalization = entry.read_text().split('### Phase 5: Create Delivery Summary', 1)
+    archive_section = archive_section.split('### Phase 4: Archive Project State', 1)[1]
+    archive_recipe = re.search(r'```bash\n(.*?)\n```', archive_section, re.S)[1]
+    steps = re.split(r'^#### Step \d+: Count Metrics$', finalization, maxsplit=1, flags=re.M)[0]
+    recipe = '\n'.join(re.findall(r'```bash\n(.*?)\n```', steps, re.S))
+    for scenario, strict, nested in itertools.product(
+            ('success', 'archive missing', 'tag collision', 'changed source', 'retry'),
+            (False, True), (False, True)):
+        with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
+            checkout = Path(temporary)
+            project = checkout / 'nested project' if nested else checkout
+            project.mkdir(exist_ok=True)
+            state = project / '.octo/STATE.md'
+            state.parent.mkdir()
+            state.write_text(ready)
+            (checkout / '.gitignore').write_text('.octo/\n')
+            env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+            env.update(GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1',
+                       GIT_AUTHOR_NAME='Fixture', GIT_AUTHOR_EMAIL='fixture@example.invalid',
+                       GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.invalid',
+                       VALIDATION_FILE='validation.md')
+            env.pop('CHECKPOINT_TAG_OBJECT', None)
+
+            def git(*args):
+                return subprocess.check_output(['git', *args], cwd=checkout, env=env, text=True).strip()
+
+            def run(shell):
+                return subprocess.run(['bash', *(['-eu'] if strict else []), '-c', shell],
+                                      cwd=project, env=env, text=True, capture_output=True, timeout=10)
+
+            git('init', '-q', '-b', 'main')
+            git('add', '.gitignore')
+            git('commit', '-qm', 'audited revision')
+            env.update(AUDIT_HEAD=git('rev-parse', 'HEAD'), AUDIT_REPO=git('rev-parse', '--show-toplevel'))
+            archive = run(archive_recipe)
+            assert archive.returncode == 0, archive.stderr
+            env.update(line.split('=', 1) for line in archive.stdout.splitlines())
+            tag = 'octo-checkpoint-shipped-' + env['ARCHIVE_TIMESTAMP']
+            if scenario == 'archive missing':
+                shutil.rmtree(project / env['ARCHIVE_DIR'])
+            elif scenario == 'tag collision':
+                git('tag', '-a', tag, '-m', 'existing unrelated checkpoint')
+            elif scenario == 'changed source':
+                (checkout / 'unreviewed').write_text('changed after audit\n')
+            elif scenario == 'retry':
+                state.unlink()
+            tags_before = git('tag', '--format=%(objectname) %(refname)')
+            result = run(recipe)
+            valid = (result.returncode == 0) == (scenario == 'success')
+            if scenario == 'retry':
+                saved = re.search(r'^CHECKPOINT_TAG_OBJECT=(\S+)$', result.stdout, re.M)
+                valid = valid and saved is not None and not state.exists()
+                if saved:
+                    valid = valid and saved[1] == git('rev-parse', f'refs/tags/{tag}^{{tag}}')
+                    state.write_text(ready)
+                    env['CHECKPOINT_TAG_OBJECT'] = env['AUDIT_HEAD']
+                    different_object = run(recipe)
+                    valid = valid and different_object.returncode != 0 and state.read_text() == ready
+                    env['CHECKPOINT_TAG_OBJECT'] = saved[1]
+                    retried = run(recipe)
+                    repeated = run(recipe)
+                    valid = valid and retried.returncode == repeated.returncode == 0
+                    valid = valid and git('rev-parse', f'refs/tags/{tag}^{{tag}}') == saved[1]
+            if scenario in ('success', 'retry'):
+                updated = state.read_text() if state.exists() else ''
+                valid = valid and git('tag') == tag
+                valid = valid and git('rev-parse', f'refs/tags/{tag}^{{commit}}') == env['AUDIT_HEAD']
+                valid = valid and '**Status:** shipped\n' in updated
+                valid = valid and updated.count('- **Event:** Project shipped\n') == 1
+                valid = valid and (project / env['ARCHIVE_DIR'] / 'STATE.md').read_text() == ready
+            else:
+                valid = valid and state.read_text() == ready
+                valid = valid and git('tag', '--format=%(objectname) %(refname)') == tags_before
+            if not valid:
+                failures.append(f'{tree}: {scenario}, nested={nested}, strict={strict}, exit={result.returncode}')
+            checked += 1
+print(f'{checked - len(failures)}/{checked} shipment finalization controls passed')
+for failure in failures:
+    print(failure, file=sys.stderr)
+sys.exit(bool(failures))
+PY_FINALIZATION
+then test_pass; else test_fail "shipment state changed before the checkpoint or retry failed"; fi
 test_summary
 )
 group_status=$?
@@ -515,8 +617,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
             failures.append(f'{tree}: missing skill-ship entry')
             controls += 1
         continue
-    section = entry.read_text().split('#### Step 1: Update STATE.md', 1)[1]
-    recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+    section = entry.read_text().split('# Publish shipment state', 1)[1]
+    recipe = 'python3 -I - ' + section.split('python3 -I - ', 1)[1].split('\nPY_STATE\n', 1)[0] + '\nPY_STATE'
     reader_section = entry.read_text().split('#### Step 2: Read STATE.md Status', 1)[1]
     reader = re.search(r'```bash\n(.*?)\n```', reader_section, re.S)[1]
     for scenario in ('regular', 'other group', 'ownership failure', 'metadata failure', 'acl', 'inherited acl', 'private preparation', 'permission race', 'partial write', 'legacy status', 'historical status', 'historical legacy status',
