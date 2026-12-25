@@ -54,7 +54,7 @@ export async function resolve(specifier, context, nextResolve) {
     return {
       shortCircuit: true,
       url: 'data:text/javascript,' + encodeURIComponent(
-        'export class McpServer { constructor(info) { this.info = info; this.tools = []; } tool(name, desc, schema, handler) { this.tools.push({ name, desc, schema, handler }); } async connect() {} }'
+        'export class McpServer { constructor(info) { this.info = info; this.tools = []; } tool(name, desc, schema, annotations, handler) { this.tools.push({ name, desc, schema, annotations, handler }); } async connect() {} }'
       ),
     };
   }

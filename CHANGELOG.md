@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+### Added
+
+- MCP clients can tell read-only tools from workflows that run external providers.
+
+### Changed
+
+- MCP connections use the current protocol fixes from SDK 1.32.3.
+- Less unused code to load: 32 shell functions and two capability flags are gone.
+
+### Fixed
+
+- Providers that keep timing out, stalling or failing now go on cooldown.
+- Context warnings appear at 65% and 75%, and the 80% warning stops repeating.
+- A finished or failed YAML workflow no longer blocks the next one.
+- YAML workflows return their synthesis path on macOS's Bash 3.2.
+- Hooks no longer run commands planted in their `/tmp` state files.
+- Large non-ASCII editor selections no longer make later MCP calls fail.
+
 ## [12.2.5] - 2026-12-24
 
 ### Fixed
