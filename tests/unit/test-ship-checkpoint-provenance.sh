@@ -278,8 +278,9 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
     archive_section, finalization = entry.read_text().split('### Phase 5: Create Delivery Summary', 1)
     archive_section = archive_section.split('### Phase 4: Archive Project State', 1)[1]
     archive_recipe = re.search(r'```bash\n(.*?)\n```', archive_section, re.S)[1]
-    steps = re.split(r'^#### Step \d+: Count Metrics$', finalization, maxsplit=1, flags=re.M)[0]
+    steps, metrics_section = re.split(r'^#### Step \d+: Count Metrics$', finalization, maxsplit=1, flags=re.M)
     recipe = '\n'.join(re.findall(r'```bash\n(.*?)\n```', steps, re.S))
+    metrics_recipe = re.search(r'```bash\n(.*?)\n```', metrics_section, re.S)[1]
     for scenario, strict, nested in itertools.product(
             ('success', 'archive missing', 'tag collision', 'changed source', 'retry'),
             (False, True), (False, True)):
@@ -290,6 +291,13 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
             state = project / '.octo/STATE.md'
             state.parent.mkdir()
             state.write_text(ready)
+            (state.parent / 'ISSUES.md').write_text('- [x] Resolved\n- [ ] Pending\n')
+            (state.parent / 'LESSONS.md').write_text('## First\n\n## Second\n')
+            if nested:
+                root_state = checkout / '.octo'
+                root_state.mkdir()
+                (root_state / 'ISSUES.md').write_text('- [x] Unrelated\n- [x] Also unrelated\n')
+                (root_state / 'LESSONS.md').write_text('## Unrelated\n')
             (checkout / '.gitignore').write_text('.octo/\n')
             env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
             env.update(GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1',
@@ -301,15 +309,15 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
             def git(*args):
                 return subprocess.check_output(['git', *args], cwd=checkout, env=env, text=True).strip()
 
-            def run(shell):
+            def run(shell, directory=checkout):
                 return subprocess.run(['bash', *(['-eu'] if strict else []), '-c', shell],
-                                      cwd=project, env=env, text=True, capture_output=True, timeout=10)
+                                      cwd=directory, env=env, text=True, capture_output=True, timeout=10)
 
             git('init', '-q', '-b', 'main')
             git('add', '.gitignore')
             git('commit', '-qm', 'audited revision')
             env.update(AUDIT_HEAD=git('rev-parse', 'HEAD'), AUDIT_REPO=git('rev-parse', '--show-toplevel'))
-            archive = run(archive_recipe)
+            archive = run(archive_recipe, project)
             assert archive.returncode == 0, archive.stderr
             env.update(line.split('=', 1) for line in archive.stdout.splitlines())
             tag = 'octo-checkpoint-shipped-' + env['ARCHIVE_TIMESTAMP']
@@ -345,6 +353,16 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                 valid = valid and '**Status:** shipped\n' in updated
                 valid = valid and updated.count('- **Event:** Project shipped\n') == 1
                 valid = valid and (project / env['ARCHIVE_DIR'] / 'STATE.md').read_text() == ready
+                if not nested:
+                    env.pop('ARCHIVE_PROJECT_DIR')
+                metrics = run(metrics_recipe)
+                valid = valid and metrics.returncode == 0
+                valid = valid and metrics.stdout == 'Issues resolved: 1\nLessons captured: 2\n'
+                (state.parent / 'ISSUES.md').write_text('- [ ] Pending\n')
+                (state.parent / 'LESSONS.md').unlink()
+                empty_metrics = run(metrics_recipe)
+                valid = valid and empty_metrics.returncode == 0
+                valid = valid and empty_metrics.stdout == 'Issues resolved: 0\nLessons captured: 0\n'
             else:
                 valid = valid and state.read_text() == ready
                 valid = valid and git('tag', '--format=%(objectname) %(refname)') == tags_before

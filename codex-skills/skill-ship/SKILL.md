@@ -694,12 +694,18 @@ PY_STATE
 
 #### Step 2: Count Metrics
 
+Restore `ARCHIVE_PROJECT_DIR` from Phase 4. For older root-level archive
+records, count metrics from the audited repository root.
+
 ```bash
+METRICS_REPO=$(git rev-parse --show-toplevel) || exit 1
+METRICS_STATE="${ARCHIVE_PROJECT_DIR:-$METRICS_REPO}/.octo"
+
 # Count resolved issues
-ISSUES_RESOLVED=$(grep -c "^\- \[x\]" .octo/ISSUES.md 2>/dev/null || echo "0")
+ISSUES_RESOLVED=$(grep -c '^[-] \[x\]' "$METRICS_STATE/ISSUES.md" 2>/dev/null) || ISSUES_RESOLVED=${ISSUES_RESOLVED:-0}
 
 # Count total lessons
-LESSONS_COUNT=$(grep -c "^## " .octo/LESSONS.md 2>/dev/null || echo "0")
+LESSONS_COUNT=$(grep -c '^## ' "$METRICS_STATE/LESSONS.md" 2>/dev/null) || LESSONS_COUNT=${LESSONS_COUNT:-0}
 
 echo "Issues resolved: $ISSUES_RESOLVED"
 echo "Lessons captured: $LESSONS_COUNT"
