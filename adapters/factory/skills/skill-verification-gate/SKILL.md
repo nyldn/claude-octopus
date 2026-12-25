@@ -132,8 +132,13 @@ if ! awk '
   }
   {
     visible = record
-    in_container = 0
     quote_depth = 0
+    # An open HTML comment cannot extend beyond its blockquote.
+    while (in_comment && quote_depth < comment_quote_depth) {
+      if (sub(/^ ? ? ?>[ \t]?/, "", visible)) quote_depth++
+      else in_comment = 0
+    }
+    in_container = quote_depth > 0
     in_list = 0
     for (;;) {
       comment_closed = 0
@@ -142,7 +147,10 @@ if ! awk '
         if (!in_comment) sub(/^[[:space:]]*<!--/, "", visible)
         close_at = index(visible, "-->")
         in_comment = !close_at
-        if (in_comment) next
+        if (in_comment) {
+          comment_quote_depth = quote_depth
+          next
+        }
         visible = substr(visible, close_at + 3)
         comment_closed = 1
       }
@@ -158,10 +166,10 @@ if ! awk '
         destination = substr(visible, RLENGTH + 1)
         sub(/^ *\[/, "", label)
         sub(/\]:[ \t]*$/, "", label)
-        if (label ~ /[^[:space:]]/ && match(destination, /^(<[^<>]*>|[^[:space:]<>()]+)/)) {
+        if (label ~ /[^[:space:]]/ && match(destination, /^(<([^<>\\]|\\.)*>|[^[:space:]<>()]+)/)) {
           title = substr(destination, RLENGTH + 1)
           if (title ~ /^[[:space:]]*$/ ||
-              title ~ /^[ \t]+("[^"]*"|\047[^\047]*\047|\([^()]*\))[[:space:]]*$/) next
+              title ~ /^[ \t]+("([^"\\]|\\.)*"|\047([^\047\\]|\\.)*\047|\(([^()\\]|\\.)*\))[[:space:]]*$/) next
         }
       }
       if (!in_list && match(visible, /^ ? ? ?(```+|~~~+)/)) {
@@ -185,6 +193,7 @@ if ! awk '
           close_at = index(tail, "-->")
           if (!close_at) {
             in_comment = 1
+            comment_quote_depth = quote_depth
             tail = ""
             break
           }

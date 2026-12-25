@@ -575,6 +575,10 @@ reference_followed_by_finding="$synthesis_results/probe-synthesis-reference-and-
 invalid_reference_synthesis="$synthesis_results/probe-synthesis-invalid-reference.md"
 escaped_closing_bracket_synthesis="$synthesis_results/probe-synthesis-escaped-closing-bracket.md"
 escaped_reference_synthesis="$synthesis_results/probe-synthesis-escaped-reference.md"
+escaped_reference_destination="$synthesis_results/probe-synthesis-escaped-reference-destination.md"
+escaped_reference_title="$synthesis_results/probe-synthesis-escaped-reference-title.md"
+unterminated_reference_destination="$synthesis_results/probe-synthesis-unterminated-reference-destination.md"
+unterminated_reference_title="$synthesis_results/probe-synthesis-unterminated-reference-title.md"
 list_then_separator_synthesis="$synthesis_results/probe-synthesis-list-then-separator.md"
 valid_synthesis="$synthesis_results/probe-synthesis-current [2].md"
 literal_comment_synthesis="$synthesis_results/probe-synthesis-literal-comment.md"
@@ -588,6 +592,9 @@ empty_quoted_task_synthesis="$synthesis_results/probe-synthesis-empty-quoted-tas
 task_finding_synthesis="$synthesis_results/probe-synthesis-task-finding.md"
 literal_brackets_synthesis="$synthesis_results/probe-synthesis-literal-brackets.md"
 quoted_comment_synthesis="$synthesis_results/probe-synthesis-quoted-comment.md"
+closed_quote_comment_synthesis="$synthesis_results/probe-synthesis-closed-quote-comment.md"
+nested_quote_comment_synthesis="$synthesis_results/probe-synthesis-nested-quote-comment.md"
+quoted_rule_comment_synthesis="$synthesis_results/probe-synthesis-quoted-rule-comment.md"
 quoted_finding_synthesis="$synthesis_results/probe-synthesis-quoted-finding.md"
 empty_fence_synthesis="$synthesis_results/probe-synthesis-empty-fence.md"
 empty_quoted_fence_synthesis="$synthesis_results/probe-synthesis-empty-quoted-fence.md"
@@ -615,6 +622,10 @@ printf '# Findings\n[ref]: https://example.com extra unquoted text\n' > "$invali
 printf '%s\n' '# Findings' '[finding\]: https://example.com' > "$escaped_closing_bracket_synthesis"
 printf '%s\n' '# Findings' '[finding\] detail]: https://example.com' \
     '[finding\\]: https://example.com' > "$escaped_reference_synthesis"
+printf '%s\n' '# Findings' '[ref]: <https://example.com/a\>b>' > "$escaped_reference_destination"
+printf '%s\n' '# Findings' '[ref]: https://example.com "A \"quoted\" title"' > "$escaped_reference_title"
+printf '%s\n' '# Findings' '[ref]: <https://example.com\>' > "$unterminated_reference_destination"
+printf '%s\n' '# Findings' '[ref]: https://example.com "Authentication failed\"' > "$unterminated_reference_title"
 printf '# Findings\n- Verified finding.\n---\n' > "$list_then_separator_synthesis"
 printf '# Current synthesis\n<!-- author note\ncontinued --> <!-- second note --> Verified finding without a trailing newline' > "$valid_synthesis"
 printf '# Handling `<!--`\nVerified finding.\n' > "$literal_comment_synthesis"
@@ -628,6 +639,9 @@ printf '# Findings\n> - [X]   \n' > "$empty_quoted_task_synthesis"
 printf '# Findings\n- [ ] Authentication failed.\n' > "$task_finding_synthesis"
 printf '# Findings\n[ ]\n' > "$literal_brackets_synthesis"
 printf '# Findings\n> - <!-- Pending findings.\n> Hidden draft notes. -->\n' > "$quoted_comment_synthesis"
+printf '# Findings\n> <!-- Pending findings.\n\nVerified finding.\n' > "$closed_quote_comment_synthesis"
+printf '# Findings\n> > <!-- Pending findings.\n> Verified finding.\n' > "$nested_quote_comment_synthesis"
+printf '# Findings\n> --- <!-- Pending findings.\n\nVerified finding.\n' > "$quoted_rule_comment_synthesis"
 printf '# Findings\n> - Verified finding.\n---\n' > "$quoted_finding_synthesis"
 printf '# Findings\n```text\n  \n```\n---\n' > "$empty_fence_synthesis"
 printf '# Findings\n> > ~~~text\n> >\n> > ~~~\n' > "$empty_quoted_fence_synthesis"
@@ -664,7 +678,8 @@ for entry in "${verification_entries[@]}"; do
         "$indented_setext_synthesis" "$tabbed_setext_synthesis" "$indented_hidden_synthesis" \
         "$empty_containers_synthesis" "$empty_task_synthesis" "$empty_ordered_task_synthesis" \
         "$empty_quoted_task_synthesis" "$quoted_comment_synthesis" "$empty_fence_synthesis" \
-        "$empty_quoted_fence_synthesis" "$closed_quote_synthesis" "$reference_only_synthesis" "$escaped_reference_synthesis"; do
+        "$empty_quoted_fence_synthesis" "$closed_quote_synthesis" "$reference_only_synthesis" \
+        "$escaped_reference_synthesis" "$escaped_reference_destination" "$escaped_reference_title"; do
         rejected_name="${rejected_path##*/}"
         test_case "$entry synthesis gate rejects ${rejected_name:-an unspecified path}"
         if [[ -z "$synthesis_check" ]] ||
@@ -680,7 +695,8 @@ for entry in "${verification_entries[@]}"; do
         "$tilde_finding_synthesis" "$finding_after_setext_synthesis" "$quoted_fence_synthesis" \
         "$task_finding_synthesis" "$literal_brackets_synthesis" "$comment_heading_synthesis" \
         "$split_separator_synthesis" "$reference_followed_by_finding" "$invalid_reference_synthesis" \
-        "$escaped_closing_bracket_synthesis"; do
+        "$escaped_closing_bracket_synthesis" "$unterminated_reference_destination" "$unterminated_reference_title" \
+        "$closed_quote_comment_synthesis" "$nested_quote_comment_synthesis" "$quoted_rule_comment_synthesis"; do
         test_case "$entry synthesis gate accepts ${accepted_path##*/} with findings"
         if [[ -n "$synthesis_check" ]] &&
            HOME="$synthesis_home" SYNTHESIS_FILE="$accepted_path" bash -euo pipefail -c "$synthesis_check" >/dev/null 2>&1; then
