@@ -575,6 +575,11 @@ indented_comment_synthesis="$synthesis_results/probe-synthesis-indented-comment.
 indented_separator_synthesis="$synthesis_results/probe-synthesis-indented-separator.md"
 indented_hidden_synthesis="$synthesis_results/probe-synthesis-indented-hidden.md"
 empty_containers_synthesis="$synthesis_results/probe-synthesis-empty-containers.md"
+empty_task_synthesis="$synthesis_results/probe-synthesis-empty-task.md"
+empty_ordered_task_synthesis="$synthesis_results/probe-synthesis-empty-ordered-task.md"
+empty_quoted_task_synthesis="$synthesis_results/probe-synthesis-empty-quoted-task.md"
+task_finding_synthesis="$synthesis_results/probe-synthesis-task-finding.md"
+literal_brackets_synthesis="$synthesis_results/probe-synthesis-literal-brackets.md"
 quoted_comment_synthesis="$synthesis_results/probe-synthesis-quoted-comment.md"
 quoted_finding_synthesis="$synthesis_results/probe-synthesis-quoted-finding.md"
 empty_fence_synthesis="$synthesis_results/probe-synthesis-empty-fence.md"
@@ -602,6 +607,11 @@ printf '# Findings\n\n    <!-- Verified finding. -->\n' > "$indented_comment_syn
 printf '# Findings\n\n \t--- <!-- Authentication failed -->\n' > "$indented_separator_synthesis"
 printf '# Findings\n\n   <!-- Pending findings.\n    Hidden draft notes.\n   -->\n    \n' > "$indented_hidden_synthesis"
 printf '# Findings\n\n-\n1.\n>\n> - ## Pending\n' > "$empty_containers_synthesis"
+printf '# Findings\n- [ ]\n' > "$empty_task_synthesis"
+printf '# Findings\n1. [x]\n' > "$empty_ordered_task_synthesis"
+printf '# Findings\n> - [X]   \n' > "$empty_quoted_task_synthesis"
+printf '# Findings\n- [ ] Authentication failed.\n' > "$task_finding_synthesis"
+printf '# Findings\n[ ]\n' > "$literal_brackets_synthesis"
 printf '# Findings\n> - <!-- Pending findings.\n> Hidden draft notes. -->\n' > "$quoted_comment_synthesis"
 printf '# Findings\n> - Verified finding.\n---\n' > "$quoted_finding_synthesis"
 printf '# Findings\n```text\n  \n```\n---\n' > "$empty_fence_synthesis"
@@ -637,7 +647,8 @@ for entry in "${verification_entries[@]}"; do
         "$headings_synthesis" "$comment_synthesis" "$separators_synthesis" \
         "$commented_separator_synthesis" "$multiline_separator_synthesis" "$setext_synthesis" \
         "$indented_setext_synthesis" "$tabbed_setext_synthesis" "$indented_hidden_synthesis" \
-        "$empty_containers_synthesis" "$quoted_comment_synthesis" "$empty_fence_synthesis" \
+        "$empty_containers_synthesis" "$empty_task_synthesis" "$empty_ordered_task_synthesis" \
+        "$empty_quoted_task_synthesis" "$quoted_comment_synthesis" "$empty_fence_synthesis" \
         "$empty_quoted_fence_synthesis" "$closed_quote_synthesis"; do
         rejected_name="${rejected_path##*/}"
         test_case "$entry synthesis gate rejects ${rejected_name:-an unspecified path}"
@@ -651,7 +662,8 @@ for entry in "${verification_entries[@]}"; do
     for accepted_path in "$valid_synthesis" "$literal_comment_synthesis" "$indented_comment_synthesis" \
         "$indented_separator_synthesis" "$separator_then_finding_synthesis" "$hash_text_synthesis" \
         "$list_then_separator_synthesis" "$quoted_finding_synthesis" "$fenced_finding_synthesis" \
-        "$tilde_finding_synthesis" "$finding_after_setext_synthesis" "$quoted_fence_synthesis"; do
+        "$tilde_finding_synthesis" "$finding_after_setext_synthesis" "$quoted_fence_synthesis" \
+        "$task_finding_synthesis" "$literal_brackets_synthesis"; do
         test_case "$entry synthesis gate accepts ${accepted_path##*/} with findings"
         if [[ -n "$synthesis_check" ]] &&
            HOME="$synthesis_home" SYNTHESIS_FILE="$accepted_path" bash -euo pipefail -c "$synthesis_check" >/dev/null 2>&1; then

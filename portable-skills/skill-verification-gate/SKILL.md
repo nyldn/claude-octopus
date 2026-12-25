@@ -190,6 +190,8 @@ if ! awk '
       if (paragraph) exit
       in_container = 1
     }
+    # A checkbox without task text does not supply a finding.
+    if (in_list && visible ~ /^\[[[:blank:]xX]\][[:space:]]*$/) next
     if (in_container) { found = 1; exit }
     paragraph = 1
   }
@@ -201,7 +203,8 @@ fi
 printf 'Synthesis has content in %s.\n' "$synthesis_file"
 ```
 
-Headings, horizontal rules, and leading HTML comments do not count as findings.
+Headings, horizontal rules, empty task-list items, and leading HTML comments
+do not count as findings.
 Read the checked file and verify its findings against the workflow's evidence
 before reporting success.
 
