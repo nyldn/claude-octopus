@@ -104,10 +104,13 @@ if [[ ! -f "$synthesis_file" || ! -r "$synthesis_file" ]]; then
 fi
 
 if ! awk '
+  # An underline turns the preceding paragraph into a setext heading.
+  paragraph && /^ {0,3}(-+|=+)[[:space:]]*$/ { paragraph = 0; next }
   # A nonblank indented code line can contain literal Markdown delimiters.
   !in_comment && /^(    | *\t)/ && /[^[:space:]]/ { found = 1; exit }
   {
     visible = $(0)
+    if (paragraph && visible ~ /^[[:space:]]*<!--/) exit
     while (in_comment || visible ~ /^[[:space:]]*<!--/) {
       if (!in_comment) sub(/^[[:space:]]*<!--/, "", visible)
       close_at = index(visible, "-->")
@@ -115,7 +118,10 @@ if ! awk '
       if (in_comment) next
       visible = substr(visible, close_at + 3)
     }
-    if (visible !~ /[^[:space:]]/ || visible ~ /^[[:space:]]*#+([[:space:]]|$)/) next
+    if (visible !~ /[^[:space:]]/ || visible ~ /^[[:space:]]*#{1,6}([[:space:]]|$)/) {
+      if (paragraph) exit
+      next
+    }
     # Strip inline comments when identifying a separator.
     compact = visible
     while (open_at = index(compact, "<!--")) {
@@ -129,13 +135,17 @@ if ! awk '
     }
     gsub(/[[:space:]]/, "", compact)
     if (compact ~ /^(---+|[*][*][*]+|___+)$/) {
+      if (paragraph) exit
       in_comment = open_at && !close_at
       next
     }
-    found = 1
-    exit
+    if (visible ~ /^[[:space:]]*([>*+-]|[0-9]{1,9}[.)])([[:space:]]|$)/) {
+      found = 1
+      exit
+    }
+    paragraph = 1
   }
-  END { exit !found }
+  END { exit !(found || paragraph) }
 ' < "$synthesis_file"; then
   printf 'Verification failed. The synthesis has no findings to review in %s.\n' "$synthesis_file" >&2
   exit 1

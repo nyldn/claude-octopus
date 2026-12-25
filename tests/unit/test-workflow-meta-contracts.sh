@@ -563,6 +563,9 @@ separators_synthesis="$synthesis_results/probe-synthesis-separators.md"
 commented_separator_synthesis="$synthesis_results/probe-synthesis-commented-separator.md"
 multiline_separator_synthesis="$synthesis_results/probe-synthesis-multiline-separator.md"
 separator_then_finding_synthesis="$synthesis_results/probe-synthesis-separator-then-finding.md"
+setext_synthesis="$synthesis_results/probe-synthesis-setext.md"
+hash_text_synthesis="$synthesis_results/probe-synthesis-hash-text.md"
+list_then_separator_synthesis="$synthesis_results/probe-synthesis-list-then-separator.md"
 valid_synthesis="$synthesis_results/probe-synthesis-current [2].md"
 literal_comment_synthesis="$synthesis_results/probe-synthesis-literal-comment.md"
 indented_comment_synthesis="$synthesis_results/probe-synthesis-indented-comment.md"
@@ -575,6 +578,9 @@ printf '# Current synthesis\n---\n* * *\n___\n' > "$separators_synthesis"
 printf '# Findings\n--- <!-- pending findings -->\n' > "$commented_separator_synthesis"
 printf '# Findings\n--- <!-- pending findings\nInternal draft text. -->\n' > "$multiline_separator_synthesis"
 printf '# Findings\n--- <!-- author note\ncontinued --> Verified finding.\n' > "$separator_then_finding_synthesis"
+printf 'Findings\n---\n\nMore\nfindings\n===\n' > "$setext_synthesis"
+printf '<!-- author note --> ####### Verified finding.\n' > "$hash_text_synthesis"
+printf '# Findings\n- Verified finding.\n---\n' > "$list_then_separator_synthesis"
 printf '# Current synthesis\n<!-- author note\ncontinued --> <!-- second note --> Verified finding without a trailing newline' > "$valid_synthesis"
 printf '# Handling `<!--`\nVerified finding.\n' > "$literal_comment_synthesis"
 printf '# Findings\n\n    <!-- Verified finding. -->\n' > "$indented_comment_synthesis"
@@ -603,7 +609,7 @@ for entry in "${verification_entries[@]}"; do
         test_fail "the skill must distinguish a newly written synthesis from an existing result"
     fi
     synthesis_check=$(extract_bash_fence <<< "$synthesis_section")
-    for rejected_path in "" "$synthesis_results/probe-synthesis-missing.md" "$empty_synthesis" "$headings_synthesis" "$comment_synthesis" "$separators_synthesis" "$commented_separator_synthesis" "$multiline_separator_synthesis" "$indented_hidden_synthesis"; do
+    for rejected_path in "" "$synthesis_results/probe-synthesis-missing.md" "$empty_synthesis" "$headings_synthesis" "$comment_synthesis" "$separators_synthesis" "$commented_separator_synthesis" "$multiline_separator_synthesis" "$setext_synthesis" "$indented_hidden_synthesis"; do
         rejected_name="${rejected_path##*/}"
         test_case "$entry synthesis gate rejects ${rejected_name:-an unspecified path}"
         if [[ -z "$synthesis_check" ]] ||
@@ -613,7 +619,7 @@ for entry in "${verification_entries[@]}"; do
             test_pass
         fi
     done
-    for accepted_path in "$valid_synthesis" "$literal_comment_synthesis" "$indented_comment_synthesis" "$indented_separator_synthesis" "$separator_then_finding_synthesis"; do
+    for accepted_path in "$valid_synthesis" "$literal_comment_synthesis" "$indented_comment_synthesis" "$indented_separator_synthesis" "$separator_then_finding_synthesis" "$hash_text_synthesis" "$list_then_separator_synthesis"; do
         test_case "$entry synthesis gate accepts ${accepted_path##*/} with findings"
         if [[ -n "$synthesis_check" ]] &&
            HOME="$synthesis_home" SYNTHESIS_FILE="$accepted_path" bash -euo pipefail -c "$synthesis_check" >/dev/null 2>&1; then
