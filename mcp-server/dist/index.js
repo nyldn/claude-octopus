@@ -405,6 +405,14 @@ export function spawnOrchestrate(file, args, options = {}) {
         });
     });
 }
+// Limit bytes, not characters: Linux rejects a single env var over 128 KiB.
+// stream: true drops a character cut in half at the limit.
+export function truncateSelection(selection) {
+    if (Buffer.byteLength(selection) <= MAX_SELECTION_LENGTH)
+        return selection;
+    const bytes = Buffer.from(selection).subarray(0, MAX_SELECTION_LENGTH);
+    return new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes, { stream: true });
+}
 export async function runOrchestrate(command, prompt, projectRoot, flags = [], postFlags = [], executor = spawnOrchestrate, extra) {
     // Global flags MUST come before the command; subcommand flags go after
     const args = [...flags, command, ...postFlags, prompt];
@@ -901,12 +909,7 @@ registerTool("octopus_set_editor_context", "Inject IDE editor state (active file
             };
         }
     }
-    // Truncate oversized selections to prevent env var size exhaustion
-    // (bytes, not characters: Linux rejects a single env var over 128 KiB).
-    // stream: true drops a character cut in half at the limit.
-    const safeSel = selection && Buffer.byteLength(selection) > MAX_SELECTION_LENGTH
-        ? new TextDecoder("utf-8", { ignoreBOM: true }).decode(Buffer.from(selection).subarray(0, MAX_SELECTION_LENGTH), { stream: true })
-        : selection;
+    const safeSel = selection && truncateSelection(selection);
     editorContext = {
         filename,
         selection: safeSel,

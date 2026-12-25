@@ -482,6 +482,14 @@ export function spawnOrchestrate(
   });
 }
 
+// Limit bytes, not characters: Linux rejects a single env var over 128 KiB.
+// stream: true drops a character cut in half at the limit.
+export function truncateSelection(selection: string): string {
+  if (Buffer.byteLength(selection) <= MAX_SELECTION_LENGTH) return selection;
+  const bytes = Buffer.from(selection).subarray(0, MAX_SELECTION_LENGTH);
+  return new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes, { stream: true });
+}
+
 export async function runOrchestrate(
   command: string,
   prompt: string,
@@ -1146,12 +1154,7 @@ registerTool(
       }
     }
 
-    // Truncate oversized selections to prevent env var size exhaustion
-    // (bytes, not characters: Linux rejects a single env var over 128 KiB).
-    // stream: true drops a character cut in half at the limit.
-    const safeSel = selection && Buffer.byteLength(selection) > MAX_SELECTION_LENGTH
-      ? new TextDecoder("utf-8", { ignoreBOM: true }).decode(Buffer.from(selection).subarray(0, MAX_SELECTION_LENGTH), { stream: true })
-      : selection;
+    const safeSel = selection && truncateSelection(selection);
 
     editorContext = {
       filename,

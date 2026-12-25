@@ -199,6 +199,25 @@ else
     test_fail "symlinked MCP entrypoint did not start the server"
 fi
 
+test_case "oversized editor selections keep an exact prefix within the byte limit"
+if node --input-type=module - "$PROJECT_ROOT/mcp-server/dist/index.js" <<'JS'
+import assert from "node:assert/strict";
+import { pathToFileURL } from "node:url";
+
+const { truncateSelection } = await import(pathToFileURL(process.argv[2]).href);
+for (const [selection, bytes] of [["€".repeat(16667), 49998], ["a" + "😀".repeat(12500), 49997], ["x".repeat(50001), 50000]]) {
+  const kept = truncateSelection(selection);
+  assert.equal(Buffer.byteLength(kept), bytes);
+  assert.ok(selection.startsWith(kept));
+}
+assert.equal(truncateSelection("€".repeat(10)), "€".repeat(10));
+JS
+then
+    test_pass
+else
+    test_fail "truncated selection exceeded the limit or altered the text"
+fi
+
 test_case "every MCP tool declares complete, truthful annotations"
 if node --input-type=module - "$PROJECT_ROOT/mcp-server/dist/index.js" <<'JS'
 import assert from "node:assert/strict";
