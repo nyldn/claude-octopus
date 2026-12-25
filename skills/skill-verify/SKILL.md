@@ -160,9 +160,12 @@ if ! awk '
         next
       }
       # Common single-line link definitions do not render finding text.
-      if (!paragraph && match(visible, /^ ? ? ?\[[^][]*[^][[:space:]][^][]*\]:[ \t]*/)) {
+      if (!paragraph && match(visible, /^ ? ? ?\[([^][\\]|\\.)+\]:[ \t]*/)) {
+        label = substr(visible, 1, RLENGTH)
         destination = substr(visible, RLENGTH + 1)
-        if (match(destination, /^(<[^<>]*>|[^[:space:]<>()]+)/)) {
+        sub(/^ *\[/, "", label)
+        sub(/\]:[ \t]*$/, "", label)
+        if (label ~ /[^[:space:]]/ && match(destination, /^(<[^<>]*>|[^[:space:]<>()]+)/)) {
           title = substr(destination, RLENGTH + 1)
           if (title ~ /^[[:space:]]*$/ ||
               title ~ /^[ \t]+("[^"]*"|\047[^\047]*\047|\([^()]*\))[[:space:]]*$/) next
