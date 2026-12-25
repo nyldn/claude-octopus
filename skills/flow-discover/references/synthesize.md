@@ -37,6 +37,9 @@ bootstrap alongside the run ID. Verify the draft and use the returned result.
 If the saved setting is `false`, publish the draft
 without mechanical evidence verification and tell the user that it was disabled.
 A missing durable run or failed verification otherwise stops publication.
+The verifier restores the saved execution identity for new runs. For an older
+run without a saved identity, verify in the original host session when possible
+so the verifier can read that session's execution ledger.
 
 ```bash
 if [[ ! -f "${SYNTHESIS_DRAFT:?}" || ! -s "$SYNTHESIS_DRAFT" ]]; then
@@ -48,8 +51,7 @@ if [[ "${OCTOPUS_RESEARCH_EVIDENCE:-true}" == false ]]; then
   publication_source="${SYNTHESIS_DRAFT:?}"
   printf '%s\n' 'Discover evidence verification was explicitly disabled for this run.' >&2
 else
-  if ! verification_output=$(OCTOPUS_RUN_ID="${RUN_ID:?}" \
-      "${OCTO_RESEARCH_ROOT:?}/scripts/orchestrate.sh" research-verify \
+  if ! verification_output=$("${OCTO_RESEARCH_ROOT:?}/scripts/orchestrate.sh" research-verify \
       "${RUN_ID:?}" "${SYNTHESIS_DRAFT:?}"); then
     echo "VALIDATION FAILED: Research evidence verification failed" >&2
     exit 1

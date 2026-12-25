@@ -22,16 +22,18 @@ plugin = Path(sys.argv[2]) / 'summary fixture'
 orchestrator = plugin / 'scripts/orchestrate.sh'
 orchestrator.parent.mkdir(parents=True)
 orchestrator.write_text('''#!/usr/bin/env bash
-[[ "${OCTOPUS_RUN_ID:-}" == "$RUN_ID" ]] || exit 99
 if [[ "$1" == agent-summary ]]; then
+  [[ "${OCTOPUS_RUN_ID:-}" == "$RUN_ID" ]] || exit 99
   [[ "$OCTOPUS_REQUIRE_ALL" == false && "$2" == --require-readable ]] || exit 98
   printf '%s' "${OCTOPUS_RUN_ID}"
   exit "${SUMMARY_STATUS:-0}"
 elif [[ "$1" == research-verify ]]; then
+  [[ "${OCTOPUS_RUN_ID:-}" == original-session ]] || exit 99
   [[ "$2" == "$RUN_ID" && "$3" == "$SYNTHESIS_DRAFT" ]] || exit 97
   cp "$SYNTHESIS_DRAFT" "$SYNTHESIS_FILE" || exit 97
   printf '%s\n' "$SYNTHESIS_FILE"
 else
+  [[ "${OCTOPUS_RUN_ID:-}" == "$RUN_ID" ]] || exit 99
   [[ "$1" == --research-run && "$2" == "$RUN_ID" && "$3" == probe-single ]] || exit 2
   exit "$PROBE_STATUS"
 fi
@@ -96,7 +98,7 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
     draft.write_text('Current synthesis\n')
     run = subprocess.run(['bash', '-uc', verification],
                          env=dict(env, SYNTHESIS_DRAFT=str(draft), SYNTHESIS_FILE=str(published),
-                                  OCTOPUS_RESEARCH_EVIDENCE='true'),
+                                  OCTOPUS_RESEARCH_EVIDENCE='true', OCTOPUS_RUN_ID='original-session'),
                          capture_output=True, text=True)
     assert run.returncode == 0, (tree, run)
     assert published.read_bytes() == draft.read_bytes(), tree

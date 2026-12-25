@@ -544,12 +544,14 @@ previous = '# Previous verified result\n'
 handoff.write_text(previous)
 env = dict(os.environ, HOME=str(home), TMPDIR=str(home), CLAUDE_PLUGIN_DATA=str(workspace),
            WORKSPACE_DIR=str(workspace), RESULTS_DIR=str(workspace / 'results'), OCTO_RESEARCH_ROOT=str(root),
-           OCTOPUS_RESEARCH_RUN_ID='control', RUN_ID='control', OCTOPUS_RESEARCH_FETCH='false',
+           OCTOPUS_RESEARCH_RUN_ID='control', RUN_ID='control', OCTOPUS_RUN_ID='original-session',
+           OCTOPUS_RESEARCH_FETCH='false',
            OCTOPUS_RESEARCH_EVIDENCE='true', OCTOPUS_RESEARCH_RESUME='false')
 for session_var in ('CLAUDE_CODE_SESSION_ID', 'CLAUDE_SESSION_ID', 'CODEX_SESSION_ID', 'CODEX_TASK_ID'):
     env.pop(session_var, None)
 subprocess.run(['bash', '-eu', '-c', '''
 source "$OCTO_RESEARCH_ROOT/scripts/lib/research-evidence.sh"
+source "$OCTO_RESEARCH_ROOT/scripts/lib/run-contract.sh"
 mkdir -p "$RESULTS_DIR"
 research_run_begin "$RUN_ID" 'Offline handoff test' quick
 '''], env=env, cwd=home, check=True)
@@ -583,12 +585,20 @@ for state in planned starting authenticated running; do
     run_contract_transition fixture-timeout "$state"
 done
 run_contract_transition fixture-timeout timeout "output_file=$TIMED_OUT_RESULT"
-'''], env=dict(env, OCTOPUS_RUN_ID='control', TIMED_OUT_RESULT=str(timed_out)),
+'''], env=dict(env, TIMED_OUT_RESULT=str(timed_out)),
                cwd=home, check=True)
 subprocess.run(['bash', '-eu', '-c', commands],
                env=dict(env, DRAFT_CONTENT=valid, OCTOPUS_RUN_ID='unrelated-session'),
                cwd=home, check=True)
 sources = workspace / 'research-runs/control/sources.jsonl'
+urls = [json.loads(line)['canonical_url'] for line in sources.read_text().splitlines()]
+assert urls == ['https://example.com/usable'], urls
+
+# Legacy runs have no saved binding. The shipped recipe must preserve the
+# original session so the verifier can still find the seat's terminal outcome.
+(workspace / 'research-runs/control/.contract-run-id').unlink()
+subprocess.run(['bash', '-eu', '-c', commands], env=dict(env, DRAFT_CONTENT=valid),
+               cwd=home, check=True)
 urls = [json.loads(line)['canonical_url'] for line in sources.read_text().splitlines()]
 assert urls == ['https://example.com/usable'], urls
 
