@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "12.2.5",
-  "description": "v12.2.5 \u2014 Resume keeps looking after unreadable handoffs, Design Lineage reports unsearchable files, and Factory verifies saved holdout evidence. Run /octo:setup.",
+  "version": "12.3.0",
+  "description": "v12.3.0 \u2014 Failing providers go on cooldown, context warnings appear on time, and YAML workflows no longer block each other. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [12.3.0] - 2026-12-25
+
 ### Added
 
 - MCP clients can tell read-only tools from workflows that run external providers.
