@@ -365,6 +365,11 @@ _octo_route_value_model_family() {
         octo_provider_org "$target_provider" 2>/dev/null || printf '%s\n' unknown
         return 0
     fi
+    # Keep saved roles scoped to the gateway after removing its catalog entry.
+    if [[ "$model" == anthropic/claude-opus-4.8 ]]; then
+        octo_provider_org orcarouter
+        return
+    fi
     if is_known_model "$model"; then
         catalog_provider="$(get_model_capability "$model" provider 2>/dev/null || true)"
         if [[ -n "$catalog_provider" && "$catalog_provider" != "unknown" ]]; then

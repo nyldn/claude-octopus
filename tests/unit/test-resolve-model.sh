@@ -494,6 +494,19 @@ clear_model_cache
 cat > "$CONFIG_FILE" << EOF
 {
   "version": "3.0",
+  "routing": {
+    "roles": { "logic-reviewer": "anthropic/claude-opus-4.8" },
+    "phases": { "review": { "provider": "claude", "model": "claude-sonnet-5-6" } }
+  }
+}
+EOF
+assert_eq "$(resolve_octopus_model "claude" "claude" "review" "logic-reviewer")" "claude-sonnet-5-6" "Legacy OrcaRouter role does not override a native Claude phase"
+assert_eq "$(resolve_octopus_model "orcarouter" "orcarouter" "review" "logic-reviewer")" "anthropic/claude-opus-4.8" "Legacy OrcaRouter role remains selectable through its gateway"
+
+clear_model_cache
+cat > "$CONFIG_FILE" << EOF
+{
+  "version": "3.0",
   "providers": { "qwen": { "default": "qwen3-coder" } },
   "routing": {
     "roles": { "logic-reviewer": "qwen3-coder" },
