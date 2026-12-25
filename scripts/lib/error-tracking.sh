@@ -672,9 +672,10 @@ def reject_constant(value):
 
 seen = False
 try:
-    with open(sys.argv[1], encoding="utf-8") as ledger:
+    # JSON Lines records end at LF. A bare CR cannot separate records.
+    with open(sys.argv[1], encoding="utf-8", newline="\n") as ledger:
         for line in ledger:
-            if not line.strip():
+            if not line.strip(" \t\r\n"):
                 continue
             row = json.loads(line, parse_constant=reject_constant)
             seen = True

@@ -559,6 +559,14 @@ EOF
         ' "$ledger" >/dev/null || exit 1
         summary="$(render_agent_summary "" null ledger --require-readable)" || exit 1
         [[ "$summary" == *"$ledger"* ]] || exit 1
+        row='{"agent":"codex","status":"ok"}'
+        printf '%s\r\n \t\r\n%s' "$row" "$row" > "$ledger"
+        render_agent_summary "" null ledger --require-readable || exit 1
+        printf '%s\r%s\n' "$row" "$row" > "$ledger"
+        summary_rc=0
+        summary="$(render_agent_summary "" null ledger --require-readable)" || summary_rc=$?
+        [[ "$summary_rc" == 78 && "$summary" == *'cannot read agent status ledger'* ]] || exit 1
+        cp "$TEST_TMP_DIR/healthy.jsonl" "$ledger"
         for corrupt_row in '{"agent":' '[]' '{"agent":"codex","status":NaN}'; do
             printf '%s\n' "$corrupt_row" >> "$ledger"
             summary_rc=0
