@@ -299,7 +299,6 @@ predecessor. That file could be the current revision.
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
 DESIGNS_DIR=$(bash "$OCTO_ROOT/scripts/helpers/design-storage-path.sh") || exit 1
 BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || BRANCH=no-branch
-
 BRANCH_DESIGNS=$(python3 -I "$OCTO_ROOT/scripts/helpers/design-revisions.py" "$DESIGNS_DIR" \
     --branch-designs="$BRANCH") || exit 1
 SUPERSEDES=${BRANCH_DESIGNS%%$'\n'*}
@@ -328,17 +327,47 @@ python3 -I "$OCTO_ROOT/scripts/helpers/design-revisions.py" "${DESIGNS_DIR:?}" -
 ## Step 4: Cross-Session Discovery
 
 Downstream commands (deliver, review, develop) can auto-discover design context.
-Run the lookup block from Step 3 in the same shell before running this block.
-It returns up to three filenames for the current branch, starting with the
-selected chain head.
+Run this block to select and read the current revision. The lookup provides up
+to three filenames for the current branch and captures the selected revision's
+file identity before reading its context. Update the Octopus runtime if it
+does not support identity-checked discovery.
 
 ```bash
-if [[ -n "$BRANCH_DESIGNS" ]]; then
+OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+DESIGNS_DIR=$(bash "$OCTO_ROOT/scripts/helpers/design-storage-path.sh") || exit 1
+BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || BRANCH=no-branch
+
+BRANCH_DESIGNS=
+SUPERSEDES=
+DESIGN_IDENTITY=
+DESIGN_CONTEXT=
+DESIGN_REVISIONS="$OCTO_ROOT/scripts/helpers/design-revisions.py"
+DESIGN_REVISIONS_HELP=$(python3 -I "$DESIGN_REVISIONS" --help) || exit 1
+if [[ "$DESIGN_REVISIONS_HELP" != *--with-identity* ||
+      "$DESIGN_REVISIONS_HELP" != *--read-design* ||
+      "$DESIGN_REVISIONS_HELP" != *--identity* ]]; then
+  # The legacy lookup can tell us whether there is any context to load.
+  BRANCH_SELECTION=$(python3 -I "$DESIGN_REVISIONS" "$DESIGNS_DIR" \
+    --branch-designs="$BRANCH") || exit 1
+  if [[ -n "$BRANCH_SELECTION" ]]; then
+    printf 'Design discovery needs a newer Octopus runtime at %s. Update it and retry.\n' "$OCTO_ROOT" >&2
+    exit 1
+  fi
+else
+  BRANCH_SELECTION=$(python3 -I "$DESIGN_REVISIONS" "$DESIGNS_DIR" \
+    --branch-designs="$BRANCH" --with-identity) || exit 1
+fi
+
+if [[ -n "$BRANCH_SELECTION" ]]; then
+  DESIGN_IDENTITY=${BRANCH_SELECTION%%$'\n'*}
+  BRANCH_DESIGNS=${BRANCH_SELECTION#*$'\n'}
+  SUPERSEDES=${BRANCH_DESIGNS%%$'\n'*}
+  DESIGN_CONTEXT=$(python3 -I "$DESIGN_REVISIONS" "${DESIGNS_DIR:?}" \
+    --read-design="${SUPERSEDES:?}" --branch="${BRANCH:?}" --identity="${DESIGN_IDENTITY:?}") || exit 1
   echo "Design context found for branch ${BRANCH}:"
   while IFS= read -r design; do
     printf '  - %s\n' "$design"
   done <<< "$BRANCH_DESIGNS"
-  DESIGN_CONTEXT=$(<"${DESIGNS_DIR}/${SUPERSEDES}")
 fi
 ```
 
