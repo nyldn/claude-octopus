@@ -1044,6 +1044,7 @@ get_model_pricing() {
         atlascloud*) provider="atlascloud" ;;
         cheaperinference*) provider="cheaperinference" ;;
         uberllm*) provider="uberllm" ;;
+        trustedrouter*) provider="trustedrouter" ;;
         api-route*) provider="api-route" ;;
         litellm*) provider="litellm" ;;
         perplexity*) provider="perplexity" ;;

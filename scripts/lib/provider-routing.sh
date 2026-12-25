@@ -216,6 +216,7 @@ _octo_unset_foreign_provider_creds() {
         CHEAPER_INFERENCE_API_KEY
         CHEAPERINFERENCE_API_KEY
         UBERLLM_API_KEY
+        TRUSTEDROUTER_API_KEY
         MARTLLM_API_KEY
         API_ROUTE_API_KEY
         COMMAND_CODE_API_KEY
@@ -600,6 +601,11 @@ _octo_build_provider_env_impl() {
             ;;
         uberllm*)
             _octo_build_openai_tool_loop_env "uberllm" "UBERLLM_API_KEY"
+            [[ ${#_trace_env[@]} -gt 0 ]] && PROVIDER_ENV_ARRAY+=("${_trace_env[@]}")
+            return 0
+            ;;
+        trustedrouter*)
+            _octo_build_openai_tool_loop_env "trustedrouter" "TRUSTEDROUTER_API_KEY"
             [[ ${#_trace_env[@]} -gt 0 ]] && PROVIDER_ENV_ARRAY+=("${_trace_env[@]}")
             return 0
             ;;

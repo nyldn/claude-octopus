@@ -10,7 +10,7 @@ prepare_group() {
     while IFS= read -r suite_var; do
         case "$suite_var" in
         OCTOPUS_* | SUPPORTS_* | CLAUDE_* | CODEX_* | AGY_* | OPENCODE_* | OPENAI_* | \
-            API_ROUTE_* | LITELLM_* | UBERLLM_* | OLLAMA_* | XDG_* | \
+            API_ROUTE_* | LITELLM_* | UBERLLM_* | TRUSTEDROUTER_* | OLLAMA_* | XDG_* | \
             *_API_KEY | *_TOKEN | *_API_URL | *_BASE_URL | *_ENDPOINT | *_SESSION | *_SESSION_ID | \
             *_API_KEY_ENV | AWS_* | PYTHONPATH | PYTHONHOME | BASH_ENV | ENV | PLUGIN_DIR | _BARE_OPT)
             unset "$suite_var"
@@ -506,7 +506,7 @@ group_provider_registry_contracts() {
     test_suite "Provider registry consumer contracts"
 
     test_case "health capability matches implemented health cases"
-    expected="codex commandcode claude claude-sdk anthropic-api agy perplexity opencode openrouter orcarouter atlascloud cheaperinference api-route litellm uberllm cursor-agent grok qwen ollama copilot vibe kimi"
+    expected="codex commandcode claude claude-sdk anthropic-api agy perplexity opencode openrouter orcarouter atlascloud cheaperinference api-route litellm uberllm trustedrouter cursor-agent grok qwen ollama copilot vibe kimi"
     actual="$(octo_provider_ids health)"
     if [[ "$actual" == "$expected" ]]; then test_pass; else test_fail "health set drift: $actual"; fi
 
@@ -517,7 +517,7 @@ group_provider_registry_contracts() {
 
     test_case "model-config capability unifies both former allowlists"
     failed=false
-    for provider in codex commandcode claude claude-sdk anthropic-api agy perplexity opencode openrouter orcarouter atlascloud cheaperinference api-route litellm uberllm openai-compatible openai-tools openai-compatible-agent cursor-agent grok qwen ollama copilot vibe kimi; do
+    for provider in codex commandcode claude claude-sdk anthropic-api agy perplexity opencode openrouter orcarouter atlascloud cheaperinference api-route litellm uberllm trustedrouter openai-compatible openai-tools openai-compatible-agent cursor-agent grok qwen ollama copilot vibe kimi; do
         if ! octo_provider_has_capability "$provider" model-config; then
             test_fail "model-config missing $provider"
             failed=true
@@ -611,22 +611,22 @@ group_provider_registry_contracts() {
     fi
 
     test_case "detect capability matches the complete implemented detection inventory"
-    expected="codex commandcode claude claude-sdk anthropic-api agy perplexity opencode openrouter orcarouter atlascloud cheaperinference api-route litellm uberllm openai-compatible cursor-agent grok qwen ollama copilot vibe kimi"
+    expected="codex commandcode claude claude-sdk anthropic-api agy perplexity opencode openrouter orcarouter atlascloud cheaperinference api-route litellm uberllm trustedrouter openai-compatible cursor-agent grok qwen ollama copilot vibe kimi"
     actual="$(octo_provider_ids detect)"
     if [[ "$actual" == "$expected" ]]; then test_pass; else test_fail "detect set drift: $actual"; fi
 
     test_case "canonical provider inventory is explicit and complete"
-    expected="codex commandcode claude claude-sdk anthropic-api agy perplexity opencode openrouter orcarouter atlascloud cheaperinference api-route litellm uberllm openai-compatible openai-tools openai-compatible-agent cursor-agent grok qwen ollama copilot vibe kimi"
+    expected="codex commandcode claude claude-sdk anthropic-api agy perplexity opencode openrouter orcarouter atlascloud cheaperinference api-route litellm uberllm trustedrouter openai-compatible openai-tools openai-compatible-agent cursor-agent grok qwen ollama copilot vibe kimi"
     actual="$(octo_provider_ids)"
     if [[ "$actual" == "$expected" ]]; then test_pass; else test_fail "canonical provider inventory drift: $actual"; fi
 
     test_case "cross-vendor model gateways are explicit registry metadata"
-    expected="commandcode opencode openrouter orcarouter atlascloud cheaperinference api-route litellm uberllm openai-compatible openai-tools openai-compatible-agent cursor-agent ollama copilot"
+    expected="commandcode opencode openrouter orcarouter atlascloud cheaperinference api-route litellm uberllm trustedrouter openai-compatible openai-tools openai-compatible-agent cursor-agent ollama copilot"
     actual="$(octo_provider_ids model-gateway)"
     if [[ "$actual" == "$expected" ]]; then test_pass; else test_fail "model gateway inventory drift: $actual"; fi
 
     test_case "dynamic automatic model catalogs are explicit registry metadata"
-    expected="commandcode agy opencode openrouter orcarouter atlascloud cheaperinference api-route litellm uberllm openai-compatible openai-tools openai-compatible-agent cursor-agent grok qwen ollama vibe kimi"
+    expected="commandcode agy opencode openrouter orcarouter atlascloud cheaperinference api-route litellm uberllm trustedrouter openai-compatible openai-tools openai-compatible-agent cursor-agent grok qwen ollama vibe kimi"
     actual="$(octo_provider_ids custom-model-auto)"
     if [[ "$actual" != "$expected" ]]; then
         test_fail "custom automatic model inventory drift: $actual"

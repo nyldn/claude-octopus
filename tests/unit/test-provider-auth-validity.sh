@@ -801,6 +801,26 @@ EOF
         test_fail "UberLLM helper inherited ambient credentials or lost UBERLLM_API_KEY"
     fi
 
+    test_case "TrustedRouter tool-loop env excludes ambient secrets"
+    if OCTOPUS_AUDIT_SENTINEL="must-not-cross" \
+        OPENAI_API_KEY="unrelated-openai-key" \
+        TRUSTEDROUTER_API_KEY="tr-test-key" \
+        bash -c '
+      set -eo pipefail
+      source "$1/scripts/lib/provider-routing.sh"
+      build_provider_env "trustedrouter-agent:deepseek/deepseek-v4-flash"
+      "${PROVIDER_ENV_ARRAY[@]}" bash -c '\''
+        set -e
+        test -z "${OCTOPUS_AUDIT_SENTINEL:-}"
+        test -z "${OPENAI_API_KEY:-}"
+        test "${TRUSTEDROUTER_API_KEY:-}" = "tr-test-key"
+      '\''
+    ' _ "$PLUGIN_DIR"; then
+        test_pass
+    else
+        test_fail "TrustedRouter helper inherited ambient credentials or lost TRUSTEDROUTER_API_KEY"
+    fi
+
     # ─────────────────────────────────────────────────────────────────────
     # Suite 2: build_provider_env() is wired into spawn_agent()
     # ─────────────────────────────────────────────────────────────────────

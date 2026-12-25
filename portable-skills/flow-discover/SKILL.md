@@ -58,6 +58,7 @@ _octo_discover_root_ok() {
     scripts/lib/provider-policy.sh scripts/lib/agent-spec.sh \
     scripts/lib/model-resolver.sh scripts/lib/review.sh scripts/lib/result-file.sh \
     scripts/lib/atlascloud.sh scripts/lib/cheaperinference.sh scripts/lib/uberllm.sh \
+    scripts/lib/trustedrouter.sh \
     scripts/lib/api-route.sh scripts/lib/litellm.sh scripts/lib/kimi-model-name.sh \
     scripts/lib/models.sh scripts/lib/pid-ledger.sh scripts/lib/spawn.sh \
     scripts/lib/host-runtime.sh scripts/metrics-tracker.sh \

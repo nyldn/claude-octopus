@@ -179,6 +179,13 @@ parity_case "fleet maps configured UberLLM to its executable agent type" \
     "UBERLLM_MODEL=deepseek/deepseek-v4-flash" \
     "$BUILD_FLEET" research quick fixture
 
+parity_case "fleet maps configured TrustedRouter to its executable agent type" \
+    expect_seat trustedrouter-agent "TrustedRouter did not map to trustedrouter-agent" \
+    "OCTO_ALLOWED_PROVIDERS=trustedrouter" \
+    "TRUSTEDROUTER_API_KEY=fixture-key" \
+    "TRUSTEDROUTER_MODEL=deepseek/deepseek-v4-flash" \
+    "$BUILD_FLEET" research quick fixture
+
 parity_case "fleet maps configured API Route to its executable agent type" \
     expect_seat api-route-agent "API Route did not map to api-route-agent" \
     "OCTO_ALLOWED_PROVIDERS=api-route" \

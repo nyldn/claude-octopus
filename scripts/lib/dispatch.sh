@@ -5,6 +5,7 @@ source "${_profile_lib_dir}/provider-registry.sh" || { echo "dispatch: failed to
 source "${_profile_lib_dir}/atlascloud.sh" || return 1
 source "${_profile_lib_dir}/cheaperinference.sh" || return 1
 source "${_profile_lib_dir}/uberllm.sh" || return 1
+source "${_profile_lib_dir}/trustedrouter.sh" || return 1
 source "${_profile_lib_dir}/api-route.sh" || return 1
 source "${_profile_lib_dir}/litellm.sh" || return 1
 source "${_profile_lib_dir}/claude-native.sh" || return 1
@@ -712,6 +713,26 @@ get_agent_command() {
             local ull_tool_fragment=""
             octo_tool_loop_requires_no_tools "$phase" "$role" && ull_tool_fragment="--tool-policy none"
             echo "${PLUGIN_DIR}/scripts/helpers/openai-compatible-agent.py --provider uberllm --base-url https://api.martllm.com/v1 --api-key-env UBERLLM_API_KEY --model ${model} ${ull_tool_fragment} --cwd ${PWD}"
+            ;;
+        trustedrouter-agent)  # TrustedRouter via the OpenAI-compatible tool-loop agent
+            if [[ "$agent_type" == *:* ]]; then
+                model="$(get_agent_model "$agent_type" "$phase" "$role")" || return 1
+                local tr_exact_model="$model"
+                model="$(octo_trustedrouter_effective_model "$tr_exact_model")" || return 1
+                [[ "$model" == "$tr_exact_model" ]] || return 1
+            else
+                if ! model="$(octo_trustedrouter_effective_model)"; then
+                    log ERROR "TRUSTEDROUTER_MODEL, OCTOPUS_TRUSTEDROUTER_MODEL, or providers.json trustedrouter.default is required"
+                    return 1
+                fi
+            fi
+            if ! _octopus_is_safe_openai_compatible_dispatch_value "${PWD}"; then
+                log ERROR "Invalid TrustedRouter cwd: ${PWD}"
+                return 1
+            fi
+            local tr_tool_fragment=""
+            octo_tool_loop_requires_no_tools "$phase" "$role" && tr_tool_fragment="--tool-policy none"
+            echo "${PLUGIN_DIR}/scripts/helpers/openai-compatible-agent.py --provider trustedrouter --base-url https://api.trustedrouter.com/v1 --api-key-env TRUSTEDROUTER_API_KEY --model ${model} ${tr_tool_fragment} --cwd ${PWD}"
             ;;
         api-route-agent)  # API Route via the OpenAI-compatible tool-loop agent
             if [[ "$agent_type" == *:* ]]; then
@@ -1755,6 +1776,11 @@ get_agent_model() {
             if [[ "$provider" == uberllm ]] &&
                ! octo_uberllm_model "$fallback" >/dev/null; then
                 log ERROR "Invalid UberLLM fallback model name"
+                return 1
+            fi
+            if [[ "$provider" == trustedrouter ]] &&
+               ! octo_trustedrouter_model "$fallback" >/dev/null; then
+                log ERROR "Invalid TrustedRouter fallback model name"
                 return 1
             fi
             if [[ "$provider" == api-route ]] &&
