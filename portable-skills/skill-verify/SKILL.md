@@ -136,6 +136,7 @@ if ! awk '
     quote_depth = 0
     in_list = 0
     for (;;) {
+      comment_closed = 0
       if (paragraph && visible ~ /^[[:space:]]*<!--/) exit
       while (in_comment || visible ~ /^[[:space:]]*<!--/) {
         if (!in_comment) sub(/^[[:space:]]*<!--/, "", visible)
@@ -143,10 +144,22 @@ if ! awk '
         in_comment = !close_at
         if (in_comment) next
         visible = substr(visible, close_at + 3)
+        comment_closed = 1
       }
+      # Text after a block comment stays text, even if it starts with hashes.
+      if (comment_closed && visible ~ /[^[:space:]]/) { found = 1; exit }
       if (visible !~ /[^[:space:]]/ || visible ~ /^[[:space:]]*##?#?#?#?#?([[:space:]]|$)/) {
         if (paragraph) exit
         next
+      }
+      # Common single-line link definitions do not render finding text.
+      if (!paragraph && match(visible, /^ ? ? ?\[[^][]*[^][[:space:]][^][]*\]:[ \t]*/)) {
+        destination = substr(visible, RLENGTH + 1)
+        if (match(destination, /^(<[^<>]*>|[^[:space:]<>()]+)/)) {
+          title = substr(destination, RLENGTH + 1)
+          if (title ~ /^[[:space:]]*$/ ||
+              title ~ /^[ \t]+("[^"]*"|\047[^\047]*\047|\([^()]*\))[[:space:]]*$/) next
+        }
       }
       if (!in_list && match(visible, /^ ? ? ?(```+|~~~+)/)) {
         opener = substr(visible, 1, RLENGTH)
@@ -159,22 +172,25 @@ if ! awk '
           next
         }
       }
-      # A horizontal rule takes precedence over a list marker.
-      compact = visible
-      while (open_at = index(compact, "<!--")) {
-        tail = substr(compact, open_at + 4)
-        close_at = index(tail, "-->")
-        if (!close_at) {
-          compact = substr(compact, 1, open_at - 1)
-          break
-        }
-        compact = substr(compact, 1, open_at - 1) substr(tail, close_at + 3)
-      }
+      # Check the rule before any trailing comments without joining markers.
+      open_at = index(visible, "<!--")
+      compact = open_at ? substr(visible, 1, open_at - 1) : visible
       gsub(/[[:space:]]/, "", compact)
       if (compact ~ /^(---+|[*][*][*]+|___+)$/) {
-        if (paragraph) exit
-        in_comment = open_at && !close_at
-        next
+        tail = open_at ? substr(visible, open_at) : ""
+        while (sub(/^[[:space:]]*<!--/, "", tail)) {
+          close_at = index(tail, "-->")
+          if (!close_at) {
+            in_comment = 1
+            tail = ""
+            break
+          }
+          tail = substr(tail, close_at + 3)
+        }
+        if (tail !~ /[^[:space:]]/) {
+          if (paragraph) exit
+          next
+        }
       }
       if (sub(/^ ? ? ?>[ \t]?/, "", visible)) {
         quote_depth++
@@ -203,8 +219,8 @@ fi
 printf 'Synthesis has content in %s.\n' "$synthesis_file"
 ```
 
-Headings, horizontal rules, empty task-list items, and leading HTML comments
-do not count as findings.
+Headings, horizontal rules, empty task-list items, leading HTML comments, and
+ordinary single-line link definitions do not count as findings.
 Read the checked file and verify its findings against the workflow's evidence
 before reporting success.
 

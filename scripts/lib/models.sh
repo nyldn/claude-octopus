@@ -99,7 +99,6 @@ _octo_get_model_catalog_raw() {
         deepseek/deepseek-r1-0528) echo "164|yes|no|yes|openrouter|standard|legacy" ;;
         # OrcaRouter (gateway exposes anthropic/* namespace)
         anthropic/claude-sonnet-4.6) echo "1000|yes|yes|no|orcarouter|standard|active" ;;
-        anthropic/claude-opus-4.8)   echo "1000|yes|yes|yes|orcarouter|premium|active" ;;
         anthropic/claude-haiku-4.5)  echo "200|yes|yes|yes|orcarouter|budget|active" ;;
         # OpenCode limits and capabilities: https://opencode.ai/inference/v1/models
         # Checked 2026-11-24; context_k is the provider context, not a CLI ceiling.
