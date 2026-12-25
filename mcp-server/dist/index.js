@@ -405,6 +405,14 @@ export function spawnOrchestrate(file, args, options = {}) {
         });
     });
 }
+// Limit bytes, not characters: Linux rejects a single env var over 128 KiB.
+// stream: true drops a character cut in half at the limit.
+export function truncateSelection(selection) {
+    if (Buffer.byteLength(selection) <= MAX_SELECTION_LENGTH)
+        return selection;
+    const bytes = Buffer.from(selection).subarray(0, MAX_SELECTION_LENGTH);
+    return new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes, { stream: true });
+}
 export async function runOrchestrate(command, prompt, projectRoot, flags = [], postFlags = [], executor = spawnOrchestrate, extra) {
     // Global flags MUST come before the command; subcommand flags go after
     const args = [...flags, command, ...postFlags, prompt];
@@ -666,12 +674,19 @@ const registerTool = server.tool.bind(server);
 const projectRootSchema = z
     .string()
     .describe("Absolute root directory of the project for this call");
+// Workflows dispatch external provider CLIs that can edit the project or post to GitHub.
+const WORKFLOW_ANNOTATIONS = {
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: false,
+    openWorldHint: true,
+};
 // --- Double Diamond Phase Tools ---
-registerTool("octopus_discover", "Run the Discover (Probe) phase — multi-provider research using Codex and Antigravity CLIs for broad exploration of a topic.", { prompt: z.string().describe("The topic or question to research"), project_root: projectRootSchema }, async ({ prompt, project_root }, extra) => {
+registerTool("octopus_discover", "Run the Discover (Probe) phase — multi-provider research using Codex and Antigravity CLIs for broad exploration of a topic.", { prompt: z.string().describe("The topic or question to research"), project_root: projectRootSchema }, { title: "Discover (Probe)", ...WORKFLOW_ANNOTATIONS }, async ({ prompt, project_root }, extra) => {
     const { text, isError } = await runOrchestrate("probe", prompt, project_root, [], [], spawnOrchestrate, extra);
     return { content: [{ type: "text", text }], isError };
 });
-registerTool("octopus_define", "Run the Define (Grasp) phase — consensus building on requirements, scope, and approach.", { prompt: z.string().describe("The requirements or scope to define"), project_root: projectRootSchema }, async ({ prompt, project_root }, extra) => {
+registerTool("octopus_define", "Run the Define (Grasp) phase — consensus building on requirements, scope, and approach.", { prompt: z.string().describe("The requirements or scope to define"), project_root: projectRootSchema }, { title: "Define (Grasp)", ...WORKFLOW_ANNOTATIONS }, async ({ prompt, project_root }, extra) => {
     const { text, isError } = await runOrchestrate("grasp", prompt, project_root, [], [], spawnOrchestrate, extra);
     return { content: [{ type: "text", text }], isError };
 });
@@ -684,14 +699,14 @@ registerTool("octopus_develop", "Run the Develop (Tangle) phase — implementati
         .max(100)
         .default(75)
         .describe("Minimum quality score to pass (0-100)"),
-}, async ({ prompt, project_root, quality_threshold }, extra) => {
+}, { title: "Develop (Tangle)", ...WORKFLOW_ANNOTATIONS }, async ({ prompt, project_root, quality_threshold }, extra) => {
     const flags = quality_threshold !== undefined && quality_threshold !== 75
         ? ["-q", `${quality_threshold}`]
         : [];
     const { text, isError } = await runOrchestrate("tangle", prompt, project_root, flags, [], spawnOrchestrate, extra);
     return { content: [{ type: "text", text }], isError };
 });
-registerTool("octopus_deliver", "Run the Deliver (Ink) phase — final validation, adversarial review, and delivery.", { prompt: z.string().describe("What to validate and deliver"), project_root: projectRootSchema }, async ({ prompt, project_root }, extra) => {
+registerTool("octopus_deliver", "Run the Deliver (Ink) phase — final validation, adversarial review, and delivery.", { prompt: z.string().describe("What to validate and deliver"), project_root: projectRootSchema }, { title: "Deliver (Ink)", ...WORKFLOW_ANNOTATIONS }, async ({ prompt, project_root }, extra) => {
     const { text, isError } = await runOrchestrate("ink", prompt, project_root, [], [], spawnOrchestrate, extra);
     return { content: [{ type: "text", text }], isError };
 });
@@ -702,7 +717,7 @@ registerTool("octopus_embrace", "Run the full Double Diamond workflow (Discover 
         .enum(["supervised", "semi-autonomous", "autonomous"])
         .default("supervised")
         .describe("How much human oversight to apply"),
-}, async ({ prompt, project_root, autonomy }, extra) => {
+}, { title: "Embrace (Full Double Diamond)", ...WORKFLOW_ANNOTATIONS }, async ({ prompt, project_root, autonomy }, extra) => {
     const flags = [`--autonomy`, autonomy];
     const { text, isError } = await runOrchestrate("embrace", prompt, project_root, flags, [], spawnOrchestrate, extra);
     return { content: [{ type: "text", text }], isError };
@@ -721,7 +736,7 @@ registerTool("octopus_debate", "Run a structured AI debate between Claude, Sonne
         .enum(["cross-critique", "blinded"])
         .default("cross-critique")
         .describe("Evaluation mode: cross-critique (ACH falsification) or blinded (independent evaluation, prevents anchoring bias)"),
-}, async ({ question, project_root, rounds, mode }, extra) => {
+}, { title: "AI Debate", ...WORKFLOW_ANNOTATIONS }, async ({ question, project_root, rounds, mode }, extra) => {
     // orchestrate.sh grapple parses -r/--mode AFTER the subcommand, not as global flags
     const postFlags = [`-r`, `${rounds}`, `--mode`, mode];
     const { text, isError } = await runOrchestrate("grapple", question, project_root, [], postFlags, spawnOrchestrate, extra);
@@ -787,7 +802,7 @@ export const COUNCIL_TOOL_SCHEMA = {
         .optional()
         .describe("Artifact output directory"),
 };
-registerTool("octopus_council", "Run multi-LLM council with personas, budget caps, synthesis, and veto gates.", COUNCIL_TOOL_SCHEMA, async ({ prompt, project_root, goal, domain, style, depth, members, persona, implement, worktree, benchmark, providers, max_cost, dry_run, json, output_dir, }, extra) => {
+registerTool("octopus_council", "Run multi-LLM council with personas, budget caps, synthesis, and veto gates.", COUNCIL_TOOL_SCHEMA, { title: "Multi-LLM Council", ...WORKFLOW_ANNOTATIONS }, async ({ prompt, project_root, goal, domain, style, depth, members, persona, implement, worktree, benchmark, providers, max_cost, dry_run, json, output_dir, }, extra) => {
     const postFlags = [];
     const add = (flag, value) => {
         if (value !== undefined && value !== "")
@@ -839,7 +854,7 @@ export const REVIEW_TOOL_SCHEMA = {
         .optional()
         .describe("Debate contested findings (default: auto)"),
 };
-registerTool("octopus_review", "Run multi-LLM code review (Codex, Antigravity, Claude, Perplexity) with REVIEW.md and PR comment support.", REVIEW_TOOL_SCHEMA, async ({ project_root, target, focus, provenance, autonomy, publish, debate }, extra) => {
+registerTool("octopus_review", "Run multi-LLM code review (Codex, Antigravity, Claude, Perplexity) with REVIEW.md and PR comment support.", REVIEW_TOOL_SCHEMA, { title: "Multi-LLM Code Review", ...WORKFLOW_ANNOTATIONS }, async ({ project_root, target, focus, provenance, autonomy, publish, debate }, extra) => {
     // Build JSON profile and dispatch to review_run() via code-review command
     const profile = JSON.stringify({
         target: target ?? "staged",
@@ -857,7 +872,7 @@ registerTool("octopus_security", "Run comprehensive security audit with OWASP co
     target: z
         .string()
         .describe("File path, directory, or description of what to audit"),
-}, async ({ project_root, target }, extra) => {
+}, { title: "Security Audit", ...WORKFLOW_ANNOTATIONS }, async ({ project_root, target }, extra) => {
     // orchestrate.sh uses "squeeze" for security audits
     const { text, isError } = await runOrchestrate("squeeze", target, project_root, [], [], spawnOrchestrate, extra);
     return { content: [{ type: "text", text }], isError };
@@ -884,7 +899,7 @@ registerTool("octopus_set_editor_context", "Inject IDE editor state (active file
         .string()
         .optional()
         .describe("Root directory of the current IDE workspace"),
-}, async ({ filename, selection, cursor_line, language_id, workspace_root }) => {
+}, { title: "Set Editor Context", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false }, async ({ filename, selection, cursor_line, language_id, workspace_root }) => {
     // Validate paths — reject path traversal attempts
     for (const [label, value] of [["filename", filename], ["workspace_root", workspace_root]]) {
         if (value && /\.\.[\\/]/.test(value)) {
@@ -894,10 +909,7 @@ registerTool("octopus_set_editor_context", "Inject IDE editor state (active file
             };
         }
     }
-    // Truncate oversized selections to prevent env var size exhaustion
-    const safeSel = selection && selection.length > MAX_SELECTION_LENGTH
-        ? selection.slice(0, MAX_SELECTION_LENGTH)
-        : selection;
+    const safeSel = selection && truncateSelection(selection);
     editorContext = {
         filename,
         selection: safeSel,
@@ -927,7 +939,7 @@ registerTool("octopus_set_editor_context", "Inject IDE editor state (active file
     };
 });
 // --- Introspection Tools ---
-registerTool("octopus_list_skills", "List all available Claude Octopus skills with their descriptions.", {}, async () => {
+registerTool("octopus_list_skills", "List all available Claude Octopus skills with their descriptions.", {}, { title: "List Skills", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }, async () => {
     const skills = await loadSkillMetadata();
     const listing = skills
         .map((s) => `- **${s.name}**: ${s.description}`)
@@ -941,7 +953,7 @@ registerTool("octopus_list_skills", "List all available Claude Octopus skills wi
         ],
     };
 });
-registerTool("octopus_status", "Check Claude Octopus provider availability and configuration status.", { project_root: projectRootSchema }, async ({ project_root }, extra) => {
+registerTool("octopus_status", "Check Claude Octopus provider availability and configuration status.", { project_root: projectRootSchema }, { title: "Provider Status", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true }, async ({ project_root }, extra) => {
     const { text, isError } = await runOrchestrate("status", "", project_root, [], [], spawnOrchestrate, extra);
     return { content: [{ type: "text", text }], isError };
 });

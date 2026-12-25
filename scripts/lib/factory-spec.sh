@@ -541,6 +541,12 @@ except OSError as error:
 }
 
 _factory_publish_json() (
+    local verify_holdout=false expected_reply
+    if [[ "$1" == --holdout ]]; then
+        verify_holdout=true
+        expected_reply="$2"
+        shift 2
+    fi
     local destination="$1" filename="${1##*/}" payload="$2" temporary
     # Turn the file-size signal into a write error only in this subshell.
     trap '' XFSZ
@@ -549,7 +555,108 @@ _factory_publish_json() (
     # shellcheck disable=SC2064
     trap "rm -f -- $(builtin printf '%q' "$temporary")" EXIT
     printf '%s\n' "$payload" > "$temporary" || exit 1
-    if [[ $# -ge 3 ]]; then
+    if [[ "$filename" == satisfaction-scores.json ]]; then
+        python3 -I -c '
+import fcntl
+import os
+import stat
+import sys
+
+source_path, destination_path = sys.argv[1:]
+run_dir = os.path.dirname(destination_path)
+source = os.path.basename(source_path)
+destination = os.path.basename(destination_path)
+expected = sys.stdin.buffer.read()
+
+def same_run(directory):
+    try:
+        return os.path.samestat(os.fstat(directory), os.stat(run_dir))
+    except OSError:
+        return False
+
+def matches_reply(directory):
+    try:
+        if not same_run(directory):
+            return False
+        read_flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+        fd = os.open("holdout-results.md", read_flags, dir_fd=directory)
+        with os.fdopen(fd, "rb") as reply:
+            return (stat.S_ISREG(os.fstat(reply.fileno()).st_mode)
+                    and reply.read(len(expected) + 1) == expected)
+    except OSError:
+        return False
+
+def publish_with_holdout(directory):
+    staged = os.stat(source, dir_fd=directory, follow_symlinks=False)
+    previous = source + ".previous"
+    try:
+        os.link(destination, previous, src_dir_fd=directory, dst_dir_fd=directory,
+                follow_symlinks=False)
+    except FileNotFoundError:
+        previous = None
+
+    changed = "Factory holdout evaluation changed during satisfaction scorecard publication"
+    try:
+        if not matches_reply(directory):
+            sys.exit(changed)
+        os.replace(source, destination, src_dir_fd=directory, dst_dir_fd=directory)
+        if matches_reply(directory):
+            return
+
+        try:
+            try:
+                current = os.lstat(destination, dir_fd=directory)
+                if os.path.samestat(staged, current):
+                    os.unlink(destination, dir_fd=directory)
+            except FileNotFoundError:
+                pass
+            if previous is not None:
+                # Restore only into an empty destination.
+                try:
+                    os.link(previous, destination, src_dir_fd=directory, dst_dir_fd=directory,
+                            follow_symlinks=False)
+                except FileExistsError:
+                    pass
+        except OSError as error:
+            if previous is not None:
+                retained, previous = previous, None
+                sys.exit(f"{changed}; previous scorecard retained as {retained} in the locked run directory: {error}")
+            raise
+        sys.exit(changed)
+    finally:
+        if previous is not None:
+            try:
+                os.unlink(previous, dir_fd=directory)
+            except OSError as error:
+                print(f"Could not remove previous scorecard backup {previous}: {error}", file=sys.stderr)
+
+try:
+    directory = os.open(run_dir, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        # Serialize all Factory scorecard writers across publication and rollback.
+        fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            os.lstat(".holdout-retirement", dir_fd=directory)
+        except FileNotFoundError:
+            pass
+        else:
+            sys.exit("Cannot publish a scorecard with unfinished Factory evidence retirement; inspect the run and its numbered archives")
+        if expected:
+            publish_with_holdout(directory)
+        else:
+            if not same_run(directory):
+                sys.exit("Factory run directory changed before satisfaction scorecard publication")
+            os.replace(source, destination, src_dir_fd=directory, dst_dir_fd=directory)
+    finally:
+        os.close(directory)
+except OSError as error:
+    sys.exit(f"Could not publish Factory satisfaction scorecard: {error}")
+' "$temporary" "$destination" < <(
+            if [[ "$verify_holdout" == true ]]; then
+                printf '%s\n' "$expected_reply"
+            fi
+        )
+    elif [[ $# -ge 3 ]]; then
         _factory_replace_session "$temporary" "$destination" "${4:?missing Factory report digest}" < <(printf '%s' "$3")
     else
         # Refuse a directory at the destination instead of moving into it.
@@ -603,6 +710,8 @@ score_satisfaction() {
     local expected_session="${5-}"
     local quality_file="$run_dir/nqs-scores.json"
     local expected_scorecard="${6-}"
+    local holdout_path="$run_dir/holdout-results.md"
+    local expected_holdout_reply="${7-}"
 
     log INFO "Scoring satisfaction against target: $satisfaction_target"
 
@@ -645,6 +754,10 @@ score_satisfaction() {
         log ERROR "Cannot start Factory satisfaction scoring without the original specification quality scorecard: $quality_file"
         return 1
     fi
+    if [[ $# -ge 7 ]] && ! _factory_holdout_reply_matches "$holdout_path" "$expected_holdout_reply"; then
+        log ERROR "Cannot start Factory satisfaction scoring without the original holdout evaluation: $holdout_path"
+        return 1
+    fi
     # Multi-provider satisfaction scoring
     local scoring_prompt="You are evaluating whether an implementation satisfies its original specification.
 
@@ -681,6 +794,10 @@ justification: <2-3 sentences>"
         fi
         if [[ $# -ge 6 ]] && ! _factory_quality_scorecard_matches "$quality_file" "$expected_scorecard"; then
             log ERROR "Factory specification quality scorecard changed during satisfaction scoring: $quality_file"
+            return 1
+        fi
+        if [[ $# -ge 7 ]] && ! _factory_holdout_reply_matches "$holdout_path" "$expected_holdout_reply"; then
+            log ERROR "Factory holdout evaluation changed during satisfaction scoring: $holdout_path"
             return 1
         fi
         if [[ "$evaluator_status" -eq 65 ]]; then
@@ -753,7 +870,16 @@ justification: <2-3 sentences>"
         log ERROR "Factory specification quality scorecard changed before satisfaction scorecard publication: $quality_file"
         return 1
     fi
-    if ! _factory_publish_json "$run_dir/satisfaction-scores.json" "$scorecard"; then
+    if [[ $# -ge 7 ]] && ! _factory_holdout_reply_matches "$holdout_path" "$expected_holdout_reply"; then
+        log ERROR "Factory holdout evaluation changed before satisfaction scorecard publication: $holdout_path"
+        return 1
+    fi
+    local publication_args=()
+    if [[ $# -ge 7 ]]; then
+        publication_args=(--holdout "$expected_holdout_reply")
+    fi
+    if ! _factory_publish_json ${publication_args[@]+"${publication_args[@]}"} \
+            "$run_dir/satisfaction-scores.json" "$scorecard"; then
         log ERROR "Could not save satisfaction scorecard in $run_dir"
         return 1
     fi

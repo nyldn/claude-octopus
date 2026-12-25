@@ -1558,12 +1558,12 @@ test_format_compliance() {
     local content
     content=$(cat "$TEST_WORKSPACE/.octo/decisions.md")
 
-    if echo "$content" | grep -q "^### type: quality-gate" && \
-       echo "$content" | grep -q "^\*\*Summary:\*\*" && \
-       echo "$content" | grep -q "^\*\*Scope:\*\*" && \
-       echo "$content" | grep -q "^\*\*Confidence:\*\* high" && \
-       echo "$content" | grep -q "^\*\*Rationale:\*\*" && \
-       echo "$content" | grep -q "^---$"; then
+    if grep -q "^### type: quality-gate" <<< "$content" && \
+       grep -q "^\*\*Summary:\*\*" <<< "$content" && \
+       grep -q "^\*\*Scope:\*\*" <<< "$content" && \
+       grep -q "^\*\*Confidence:\*\* high" <<< "$content" && \
+       grep -q "^\*\*Rationale:\*\*" <<< "$content" && \
+       grep -q "^---$" <<< "$content"; then
         test_pass
     else
         test_fail "Format mismatch: $content"
@@ -1679,9 +1679,9 @@ test_default_values() {
     local content
     content=$(cat "$TEST_WORKSPACE/.octo/decisions.md")
 
-    if echo "$content" | grep -q "project-wide" && \
-       echo "$content" | grep -q "medium" && \
-       echo "$content" | grep -q "No rationale provided"; then
+    if grep -q "project-wide" <<< "$content" && \
+       grep -q "medium" <<< "$content" && \
+       grep -q "No rationale provided" <<< "$content"; then
         test_pass
     else
         test_fail "Default values not applied: $content"
@@ -1700,7 +1700,7 @@ test_related_field_conditional() {
     content=$(cat "$TEST_WORKSPACE/.octo/decisions.md")
 
     # Second entry should have Related
-    if echo "$content" | grep -q "^\*\*Related:\*\* D-12345"; then
+    if grep -q "^\*\*Related:\*\* D-12345" <<< "$content"; then
         test_pass
     else
         test_fail "Related field not found: $content"

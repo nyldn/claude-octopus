@@ -56,6 +56,86 @@ log() { :; }
 # shellcheck source=/dev/null
 source "$YAML_LIB"
 
+test_case "a finished workflow releases the bridge ledger and a stale one is recovered"
+ledger_result=$(
+    export HOME="$TEST_TMP_DIR/bridge-home" OCTOPUS_AGENT_TEAMS_BRIDGE=enabled
+    trap 'rm -rf "$HOME"' EXIT
+    mkdir -p "$HOME/.claude-octopus/bridge" "$HOME/config/workflows"
+    ledger="$HOME/.claude-octopus/bridge/run-ledger.json"
+    # An older version may still be running. Its ledger is never touched.
+    legacy="$HOME/.claude-octopus/bridge/task-ledger.json"
+    printf '{"status":"running","workflow":"old","tasks":{"old-task":{"agent_id":"old-agent"}}}' > "$legacy"
+    cp "$legacy" "$HOME/legacy.before"
+    source "$PROJECT_ROOT/scripts/agent-teams-bridge.sh"
+    parse_yaml_workflow() { return 0; }
+    yaml_get_phases() { printf 'probe\n'; }
+    handle_autonomy_checkpoint() { :; }
+    sleep() { :; }
+    CYAN="" NC="" PLUGIN_DIR="$HOME"
+    execute_workflow_phase() { jq -r '.status + ":" + .workflow' "$ledger" >&3; echo /tmp/synthesis.md; }
+    { run_yaml_workflow first prompt 2>/dev/null; } 3>&1
+    jq -r .status "$ledger"
+    execute_workflow_phase() { return 1; }
+    run_yaml_workflow second prompt >/dev/null 2>&1
+    jq -r '.status + ":" + .workflow' "$ledger"
+    # The owner is the workflow subshell, not the orchestrator that started it.
+    ( bridge_init_ledger child g; [[ "$(jq -r .owner_pid "$ledger")" != "$$" ]] && echo own-pid )
+    bridge_init_ledger live g; bridge_init_ledger nested g || jq -r '.status + ":" + .workflow' "$ledger"
+    # A run must not close a ledger another run has claimed.
+    jq '.run_token = "other"' "$ledger" > "$ledger.new" && mv "$ledger.new" "$ledger"
+    bridge_mark_workflow_complete || jq -r .status "$ledger"
+    bridge_register_task foreign codex probe || jq -c .tasks "$ledger"
+    # A refused run keeps working but never writes, even once the slot reopens.
+    execute_workflow_phase() {
+        jq '.status = "completed"' "$ledger" > "$ledger.new" && mv "$ledger.new" "$ledger"
+        bridge_register_task refused codex probe; echo /tmp/refused.md
+    }
+    run_yaml_workflow refused prompt 2>/dev/null; jq -c '[.status, .tasks]' "$ledger"
+    # A lock left by a dead workflow shell is cleared although its parent lives.
+    ( _bridge_lock "$ledger" )
+    OCTO_EVENT_LOCK_STALE_SECS=0 bridge_init_ledger after-crash g && jq -r .workflow "$ledger"
+    # Agent IDs outlive the ledger, and storing one never touches it.
+    ( _BRIDGE_RUN_TOKEN=""; bridge_store_agent_id late-task agent-1 )
+    bridge_mark_workflow_complete; bridge_init_ledger successor g
+    echo "$(bridge_get_agent_id late-task) $(jq -c .tasks "$ledger")"
+    # IDs from older versions still resolve; only month-old ones are dropped.
+    ids="$HOME/.claude-octopus/bridge/agent-ids.json"
+    jq '.expired = {agent_id: "x", stored_at: (now - 2600000)}' "$ids" > "$ids.new" && mv "$ids.new" "$ids"
+    bridge_store_agent_id newer agent-2
+    echo "$(bridge_get_agent_id old-task) $(jq -c keys "$ids")"
+    ( set -e; echo '{' > "$ids"; bridge_get_agent_id old-task )
+    cmp -s "$legacy" "$HOME/legacy.before" && echo legacy-untouched
+    # A live process that merely reused the owner's PID does not hold the ledger.
+    jq '.owner_start = "another process"' "$ledger" > "$ledger.new" && mv "$ledger.new" "$ledger"
+    bridge_init_ledger reused-pid g && jq -r .workflow "$ledger"
+    # Simultaneous recoveries of one abandoned ledger and lock: exactly one wins.
+    jq '.owner_pid = 99999999' "$ledger" > "$ledger.new" && mv "$ledger.new" "$ledger"
+    ( _bridge_lock "$ledger" )
+    export OCTO_EVENT_LOCK_STALE_SECS=0
+    unset -f sleep
+    for i in 1 2 3 4 5 6; do
+        (
+            bridge_init_ledger "racer$i" g && echo won >> "$HOME/won"
+            : > "$HOME/raced.$i"
+            # The winner must stay alive until every attempt has returned.
+            for ((t = 0; t < 600; t++)); do
+                [[ -e "$HOME/raced.1" && -e "$HOME/raced.2" && -e "$HOME/raced.3" &&
+                   -e "$HOME/raced.4" && -e "$HOME/raced.5" && -e "$HOME/raced.6" ]] && break
+                command sleep 0.1
+            done
+            [[ "$t" -lt 600 ]] || : > "$HOME/race-timed-out"
+        ) >/dev/null 2>&1 &
+    done
+    wait
+    [[ ! -e "$HOME/race-timed-out" ]] || echo "inconclusive: an attempt did not return within 60s"
+    grep -c won "$HOME/won"
+)
+if [[ "$ledger_result" == $'running:first\n/tmp/synthesis.md\ncompleted\nfailed:second\nown-pid\nrunning:live\nrunning\n{}\n/tmp/refused.md\n["completed",{}]\nafter-crash\nagent-1 {}\nold-agent ["late-task","newer"]\nold-agent\nlegacy-untouched\nreused-pid\n1' ]]; then
+    test_pass
+else
+    test_fail "unexpected ledger states: $ledger_result"
+fi
+
 # Force the awk fallback paths even when yq is installed on the host: the
 # machines this bug bit had no yq, and the fallback must stand on its own.
 # Shadow `command` so `command -v yq` fails inside the sourced functions.
@@ -741,7 +821,7 @@ assert_equals() {
 }
 
 assert_contains() {
-    if echo "$1" | grep -q "$2"; then
+    if grep -q "$2" <<< "$1"; then
         return 0
     else
         test_fail "Output does not contain '$2'"

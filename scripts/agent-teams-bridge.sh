@@ -10,8 +10,14 @@ OCTOPUS_AGENT_TEAMS_BRIDGE="${OCTOPUS_AGENT_TEAMS_BRIDGE:-auto}"
 
 # Bridge state directory
 _BRIDGE_DIR="${HOME}/.claude-octopus/bridge"
-_BRIDGE_LEDGER="${_BRIDGE_DIR}/task-ledger.json"
-_BRIDGE_LOCKFILE="${_BRIDGE_DIR}/.ledger.lock"
+# Not task-ledger.json: older versions write that without checking who owns it.
+_BRIDGE_LEDGER="${_BRIDGE_DIR}/run-ledger.json"
+_BRIDGE_RUN_TOKEN=""  # set once this shell has claimed the ledger
+
+if ! declare -f _octo_event_lock >/dev/null 2>&1; then
+    # shellcheck source=/dev/null
+    source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/lib/events.sh" || { echo "bridge: failed to load events.sh" >&2; return 1 2>/dev/null || exit 1; }
+fi
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # BRIDGE: Feature gate check
@@ -35,53 +41,68 @@ bridge_is_enabled() {
 # ═══════════════════════════════════════════════════════════════════════════════
 # BRIDGE: Lockfile-based atomic ledger updates
 # ═══════════════════════════════════════════════════════════════════════════════
-bridge_atomic_ledger_update() {
-    local jq_expression="$1"
-    shift
-
-    bridge_is_enabled || return 0
-    [[ ! -f "$_BRIDGE_LEDGER" ]] && return 1
-    command -v jq &>/dev/null || return 1
-
-    local lockfile="$_BRIDGE_LOCKFILE"
-    local max_retries=5
-    local retry=0
-
-    while [[ $retry -lt $max_retries ]]; do
-        # Attempt to acquire lock (create lockfile atomically)
-        if (set -C; echo $$ > "$lockfile") 2>/dev/null; then
-            # Lock acquired - perform update
-            local tmp="${_BRIDGE_LEDGER}.tmp.$$"
-            if jq "$jq_expression" "$@" "$_BRIDGE_LEDGER" > "$tmp" 2>/dev/null; then
-                mv "$tmp" "$_BRIDGE_LEDGER"
-            else
-                rm -f "$tmp"
-            fi
-            rm -f "$lockfile"
-            return 0
-        fi
-
-        # Check for stale lock (older than 10 seconds)
-        if [[ -f "$lockfile" ]]; then
-            local lock_pid
-            lock_pid=$(cat "$lockfile" 2>/dev/null || echo "0")
-            if ! kill -0 "$lock_pid" 2>/dev/null; then
-                rm -f "$lockfile"
-                continue
-            fi
-        fi
-
-        retry=$((retry + 1))
-        sleep 0.2
-    done
-
-    log "WARN" "BRIDGE: Failed to acquire ledger lock after $max_retries retries"
+_bridge_lock() {
+    _octo_event_lock "$1" && return 0
+    log "WARN" "BRIDGE: Failed to lock $1"
     return 1
+}
+
+# Args: file, then jq options and expression. The caller holds the lock.
+_bridge_jq_replace() {
+    local file="$1" tmp="$1.tmp.$$"
+    shift
+    jq "$@" "$file" > "$tmp" 2>/dev/null && mv "$tmp" "$file" && return 0
+    rm -f "$tmp"
+    return 1
+}
+
+# Args: jq options and expression. Fails when the ledger was not updated.
+# Only the run that claimed the ledger may write to it.
+bridge_atomic_ledger_update() {
+    bridge_is_enabled || return 0
+    [[ -n "$_BRIDGE_RUN_TOKEN" && -f "$_BRIDGE_LEDGER" ]] || return 1
+    command -v jq &>/dev/null || return 1
+    _bridge_lock "$_BRIDGE_LEDGER" || return 1
+
+    local rc=0
+    if [[ "$(jq -r '.run_token // empty' "$_BRIDGE_LEDGER" 2>/dev/null)" != "$_BRIDGE_RUN_TOKEN" ]] \
+        || ! _bridge_jq_replace "$_BRIDGE_LEDGER" "$@"; then
+        rc=1
+    fi
+    _octo_event_unlock "$_BRIDGE_LEDGER"
+    return "$rc"
 }
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # BRIDGE: Ledger initialization
 # ═══════════════════════════════════════════════════════════════════════════════
+# Start time of a process, to tell an owner from a later process with its PID.
+# Linux ticks since boot do not move when the clock is adjusted, unlike ps.
+_bridge_process_start() {
+    local stat
+    if { IFS= read -r stat < "/proc/$1/stat"; } 2>/dev/null; then
+        # Field 22, counted after the command name, which may contain spaces.
+        # shellcheck disable=SC2086
+        set -- ${stat##*) }
+        echo "${20:-}"
+    else
+        LC_ALL=C TZ=UTC ps -o lstart= -p "$1" 2>/dev/null || true
+    fi
+}
+
+# Running means a live owner. An unreadable start time counts as a match.
+_bridge_ledger_is_live() {
+    local status pid recorded current
+    [[ -f "$_BRIDGE_LEDGER" ]] || return 1
+    status=$(jq -r '.status // "unknown"' "$_BRIDGE_LEDGER" 2>/dev/null) || return 1
+    [[ "$status" == "running" ]] || return 1
+    pid=$(jq -r '.owner_pid // empty' "$_BRIDGE_LEDGER" 2>/dev/null) || pid=""
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$pid" 2>/dev/null || return 1
+    recorded=$(jq -r '.owner_start // empty' "$_BRIDGE_LEDGER" 2>/dev/null) || recorded=""
+    current=$(_bridge_process_start "$pid")
+    [[ -z "$recorded" || -z "$current" || "$recorded" == "$current" ]]
+}
+
 bridge_init_ledger() {
     local workflow_name="${1:-embrace}"
     local task_group="${2:-$(date +%s)}"
@@ -89,24 +110,31 @@ bridge_init_ledger() {
     bridge_is_enabled || return 0
     command -v jq &>/dev/null || return 1
 
+    mkdir -p "$_BRIDGE_DIR" || return 1
+    _bridge_lock "$_BRIDGE_LEDGER" || return 1
+    _octo_event_shell_pid
+    local tmp rc=0 token="${_OCTO_EVENT_PID}-$(date +%s)-${RANDOM}${RANDOM}"
+
     # Nested team guard: refuse to init if a running workflow already exists
-    if [[ -f "$_BRIDGE_LEDGER" ]]; then
-        local existing_status
-        existing_status=$(jq -r '.status // "unknown"' "$_BRIDGE_LEDGER" 2>/dev/null)
-        if [[ "$existing_status" == "running" ]]; then
-            log "WARN" "BRIDGE: Cannot create nested team — active workflow already running (status=$existing_status)" 2>/dev/null || true
-            return 1
-        fi
+    if _bridge_ledger_is_live; then
+        _octo_event_unlock "$_BRIDGE_LEDGER"
+        log "WARN" "BRIDGE: Cannot create nested team — active workflow already running" 2>/dev/null || true
+        return 1
     fi
 
-    mkdir -p "$_BRIDGE_DIR"
-
-    jq -n \
+    tmp="${_BRIDGE_LEDGER}.tmp.$$"
+    if ! jq -n \
         --arg workflow "$workflow_name" \
         --arg group "$task_group" \
         --arg started "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        --argjson pid "$_OCTO_EVENT_PID" \
+        --arg owner_start "$(_bridge_process_start "$_OCTO_EVENT_PID")" \
+        --arg token "$token" \
         '{
             workflow: $workflow,
+            owner_pid: $pid,
+            owner_start: $owner_start,
+            run_token: $token,
             task_group: $group,
             started_at: $started,
             status: "running",
@@ -119,8 +147,14 @@ bridge_init_ledger() {
                 warm_start: {},
                 phase_summaries: {}
             }
-        }' > "$_BRIDGE_LEDGER"
+        }' > "$tmp" || ! mv "$tmp" "$_BRIDGE_LEDGER"; then
+        rm -f "$tmp"
+        rc=1
+    fi
+    _octo_event_unlock "$_BRIDGE_LEDGER"
+    [[ "$rc" -eq 0 ]] || return 1
 
+    _BRIDGE_RUN_TOKEN="$token"
     log "INFO" "BRIDGE: Initialized task ledger for workflow=$workflow_name group=$task_group"
 }
 
@@ -192,23 +226,6 @@ bridge_mark_task_complete() {
 }
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# BRIDGE: Phase completion check
-# ═══════════════════════════════════════════════════════════════════════════════
-bridge_check_phase_complete() {
-    local phase="$1"
-
-    bridge_is_enabled || return 1
-    [[ ! -f "$_BRIDGE_LEDGER" ]] && return 1
-    command -v jq &>/dev/null || return 1
-
-    local total completed
-    total=$(jq -r ".phases.\"$phase\".total_tasks // 0" "$_BRIDGE_LEDGER" 2>/dev/null)
-    completed=$(jq -r ".phases.\"$phase\".completed_tasks // 0" "$_BRIDGE_LEDGER" 2>/dev/null)
-
-    [[ "$total" -gt 0 && "$completed" -ge "$total" ]]
-}
-
-# ═══════════════════════════════════════════════════════════════════════════════
 # BRIDGE: Quality gate injection and evaluation
 # ═══════════════════════════════════════════════════════════════════════════════
 bridge_inject_gate_task() {
@@ -269,98 +286,6 @@ bridge_evaluate_gate() {
 _bridge_registry_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 source "${_bridge_registry_dir}/lib/provider-registry.sh" || { echo "bridge: failed to load provider-registry.sh" >&2; return 1 2>/dev/null || exit 1; }
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# BRIDGE: Cross-provider task dispatch
-# ═══════════════════════════════════════════════════════════════════════════════
-bridge_get_idle_dispatch_target() {
-    local preferred_provider="${1:-claude}"
-
-    bridge_is_enabled || return 1
-    [[ ! -f "$_BRIDGE_LEDGER" ]] && return 1
-    command -v jq &>/dev/null || return 1
-
-    # Find providers with no running tasks
-    local provider_contract_json idle_providers
-    provider_contract_json=$(octo_provider_jq_contract_json) || return 1
-    idle_providers=$(jq -r --argjson provider_contract "$provider_contract_json" '
-        def canonical_provider($agent_type):
-            ($provider_contract.exact[$agent_type]
-             // ([ $provider_contract.prefixes[]
-                    | .prefix as $prefix
-                    | select($agent_type | startswith($prefix))
-                    | .id ][0])
-             // $agent_type);
-        [.tasks | to_entries[] | select(.value.status == "running")
-         | canonical_provider(.value.agent_type)] |
-        unique |
-        . as $busy |
-        ["codex", "agy", "claude"] - $busy |
-        .[]
-    ' "$_BRIDGE_LEDGER" 2>/dev/null)
-
-    # Prefer the requested provider
-    if echo "$idle_providers" | grep -q "^${preferred_provider}$"; then
-        echo "$preferred_provider"
-        return 0
-    fi
-
-    # Return first idle provider
-    echo "$idle_providers" | head -1
-}
-
-bridge_enqueue_cross_provider_task() {
-    local task_description="$1"
-    local source_provider="$2"
-    local target_provider="${3:-}"
-
-    bridge_is_enabled || return 0
-
-    bridge_atomic_ledger_update \
-        --arg desc "$task_description" \
-        --arg source "$source_provider" \
-        --arg target "$target_provider" \
-        --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-        '.cross_provider_queue += [{
-            description: $desc,
-            source: $source,
-            target: $target,
-            queued_at: $ts,
-            status: "pending"
-        }]'
-}
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# BRIDGE: Memory and warm start
-# ═══════════════════════════════════════════════════════════════════════════════
-bridge_route_memory() {
-    local phase="$1"
-    local key="$2"
-    local value="$3"
-
-    bridge_is_enabled || return 0
-
-    bridge_atomic_ledger_update \
-        --arg phase "$phase" \
-        --arg key "$key" \
-        --arg value "$value" \
-        '.memory.warm_start[$phase + "." + $key] = $value'
-}
-
-bridge_write_warm_start_memory() {
-    local phase="$1"
-    local content="$2"
-
-    bridge_is_enabled || return 0
-
-    local memory_file="${_BRIDGE_DIR}/warm-start-${phase}.md"
-    echo "$content" > "$memory_file"
-
-    bridge_atomic_ledger_update \
-        --arg phase "$phase" \
-        --arg file "$memory_file" \
-        '.memory.warm_start[$phase] = $file'
-}
-
 bridge_generate_phase_summary() {
     local phase="$1"
     local synthesis_file="$2"
@@ -386,15 +311,6 @@ bridge_generate_phase_summary() {
 # ═══════════════════════════════════════════════════════════════════════════════
 # BRIDGE: Ledger query utilities
 # ═══════════════════════════════════════════════════════════════════════════════
-bridge_get_phase_status() {
-    local phase="$1"
-
-    bridge_is_enabled || return 1
-    [[ ! -f "$_BRIDGE_LEDGER" ]] && return 1
-    command -v jq &>/dev/null || return 1
-
-    jq -r ".phases.\"$phase\" // empty" "$_BRIDGE_LEDGER" 2>/dev/null
-}
 
 bridge_get_workflow_status() {
     bridge_is_enabled || return 1
@@ -421,46 +337,60 @@ bridge_update_current_phase() {
         '.current_phase = $phase'
 }
 
+# Closes only the ledger this run initialized; fails when it was not closed.
 bridge_mark_workflow_complete() {
     bridge_is_enabled || return 0
 
     bridge_atomic_ledger_update \
         --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-        '.status = "completed" | .completed_at = $ts'
+        --arg status "${1:-completed}" \
+        '.status = $status | .completed_at = $ts'
 }
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # BRIDGE: Agent ID storage for continuation/resume (v8.30)
 # ═══════════════════════════════════════════════════════════════════════════════
 
-# Store Claude Code's agentId for a given task_id in the ledger
-# Called by the flow skill after Agent tool returns an agentId
+# Store Claude Code's agentId for a given task_id.
+# Called by the flow skill after Agent tool returns an agentId. IDs live outside
+# the ledger: they outlast the run that owns it, and a late reply must not land
+# in the next run's ledger. Kept for 30 days, as long as Claude Code keeps the
+# transcripts they resume.
 bridge_store_agent_id() {
     local task_id="$1"
     local agent_id="$2"
+    local ids="${_BRIDGE_DIR}/agent-ids.json" rc=0
 
     bridge_is_enabled || return 0
     [[ -z "$task_id" || -z "$agent_id" ]] && return 1
+    command -v jq &>/dev/null || return 1
 
-    bridge_atomic_ledger_update \
-        --arg id "$task_id" \
-        --arg agent_id "$agent_id" \
-        '.tasks[$id].agent_id = $agent_id'
+    mkdir -p "$_BRIDGE_DIR" || return 1
+    _bridge_lock "$ids" || return 1
+    [[ -s "$ids" ]] || echo '{}' > "$ids"
+    _bridge_jq_replace "$ids" --arg id "$task_id" --arg agent_id "$agent_id" \
+        'with_entries(select(.value.stored_at > now - 2592000)) | .[$id] = {agent_id: $agent_id, stored_at: now}' || rc=1
+    _octo_event_unlock "$ids"
+    [[ "$rc" -eq 0 ]] || return 1
 
     log "DEBUG" "BRIDGE: Stored agent_id=$agent_id for task=$task_id"
 }
 
 # Retrieve stored agentId for a given task_id
-# Returns the agent_id string or empty if not found
+# Returns the agent_id string or empty if not found. A run sets _BRIDGE_IDS_SINCE
+# to its start time, which hides IDs stored by an earlier run with the same ID.
 bridge_get_agent_id() {
     local task_id="$1"
 
     bridge_is_enabled || return 1
-    [[ ! -f "$_BRIDGE_LEDGER" ]] && return 1
     command -v jq &>/dev/null || return 1
 
     local agent_id
-    agent_id=$(jq -r ".tasks.\"$task_id\".agent_id // empty" "$_BRIDGE_LEDGER" 2>/dev/null)
+    agent_id=$(jq -r --arg id "$task_id" --argjson since "${_BRIDGE_IDS_SINCE:-0}" \
+        '.[$id] | select(.stored_at >= $since) | .agent_id // empty' "${_BRIDGE_DIR}/agent-ids.json" 2>/dev/null) || agent_id=""
+    # Older versions stored IDs in their ledger, so never for the current run.
+    [[ -n "$agent_id" || -n "${_BRIDGE_IDS_SINCE:-}" ]] \
+        || agent_id=$(jq -r --arg id "$task_id" '.tasks[$id].agent_id // empty' "${_BRIDGE_DIR}/task-ledger.json" 2>/dev/null) || agent_id=""
 
     if [[ -n "$agent_id" ]]; then
         echo "$agent_id"
@@ -528,6 +458,4 @@ bridge_cleanup() {
         ts=$(date +%Y%m%d-%H%M%S)
         cp "$_BRIDGE_LEDGER" "${archive_dir}/ledger-${ts}.json" 2>/dev/null || true
     fi
-
-    rm -f "$_BRIDGE_LOCKFILE"
 }

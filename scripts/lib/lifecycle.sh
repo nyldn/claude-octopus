@@ -11,11 +11,6 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/plugin-root.sh"
 # shellcheck source=scripts/lib/hook-activation.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/hook-activation.sh"
 
-octo_lifecycle_profile_valid() {
-    case "${1:-}" in core|orchestration|full) return 0 ;; esac
-    return 1
-}
-
 octo_lifecycle_profile() {
     octo_context_profile
 }

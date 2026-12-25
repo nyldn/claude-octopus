@@ -159,6 +159,11 @@ try:
         ("echo 'rm -rf /tmp/important'", 'allow'),
     ]:
         assert hook('careful-check.sh', {'tool_name':'Bash','tool_input':{'command':cmd}}, env)==expected, cmd
+    # A match early in a long command must not be lost to SIGPIPE under pipefail.
+    long_tail = ''.join(f'\necho line {n}' for n in range(4000))
+    for cmd in ['git push --force', 'git reset --hard', 'git checkout .', 'kubectl delete pod x',
+                'docker system prune', 'psql -c "DROP TABLE users"', 'psql -c "TRUNCATE users"']:
+        assert hook('careful-check.sh', {'tool_name':'Bash','tool_input':{'command':cmd+long_tail}}, env)=='ask', 'long: '+cmd
     assert hook('careful-check.sh', {'tool_name':'Bash','cwd':42,'tool_input':{'command':'rm -rf node_modules'}}, env)=='deny'
     assert hook('careful-check.sh', {'tool_name':'Bash','cwd':'relative','tool_input':{'command':'rm -rf node_modules'}}, env)=='deny'
     with tempfile.TemporaryDirectory() as temporary:

@@ -543,14 +543,14 @@ CONTENT=$(<"$SKILL_FILE")
 FRONTMATTER=$(awk '/^---$/{if(++count==2) exit} count==1' "$SKILL_FILE")
 
 # name field
-if echo "$FRONTMATTER" | grep -q "^name: skill-doc-sync"; then
+if grep -q "^name: skill-doc-sync" <<< "$FRONTMATTER"; then
   pass "frontmatter: has name field (skill-doc-sync)"
 else
   fail "frontmatter: has name field" "missing or wrong name"
 fi
 
 # aliases field
-if echo "$FRONTMATTER" | grep -q "^aliases:"; then
+if grep -q "^aliases:" <<< "$FRONTMATTER"; then
   pass "frontmatter: has aliases field"
 else
   fail "frontmatter: has aliases field" "missing aliases"
@@ -558,7 +558,7 @@ fi
 
 # Check specific aliases
 for alias in "doc-sync" "sync-docs" "document-release"; do
-  if echo "$FRONTMATTER" | grep -q "$alias"; then
+  if grep -q "$alias" <<< "$FRONTMATTER"; then
     pass "frontmatter: alias '$alias' present"
   else
     fail "frontmatter: alias '$alias' present" "missing alias: $alias"
@@ -566,7 +566,7 @@ for alias in "doc-sync" "sync-docs" "document-release"; do
 done
 
 # description field
-if echo "$FRONTMATTER" | grep -q "^description:"; then
+if grep -q "^description:" <<< "$FRONTMATTER"; then
   pass "frontmatter: has description field"
 else
   fail "frontmatter: has description field" "missing description"
@@ -574,7 +574,7 @@ fi
 
 # trigger patterns in description (Use when: ...)
 for trigger in "sync docs" "update doc" "document changes" "release notes"; do
-  if echo "$FRONTMATTER" | grep -qi "$trigger"; then
+  if grep -qi "$trigger" <<< "$FRONTMATTER"; then
     pass "frontmatter: trigger pattern '$trigger' present"
   else
     fail "frontmatter: trigger pattern '$trigger' present" "missing trigger: $trigger"
@@ -595,7 +595,7 @@ fi
 # Banned words check
 BANNED_WORDS=("independent" "compound" "team of teams" "claude instances")
 for word in "${BANNED_WORDS[@]}"; do
-  if echo "$DESC_LINE" | grep -qi "$word"; then
+  if grep -qi "$word" <<< "$DESC_LINE"; then
     fail "description: no banned word '$word'" "found banned word in description"
   else
     pass "description: no banned word '$word'"

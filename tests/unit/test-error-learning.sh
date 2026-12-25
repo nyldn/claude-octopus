@@ -117,11 +117,11 @@ test_error_format() {
     local func_body
     func_body=$(sed -n '/^record_error()/,/^}/p' "$ALL_SRC")
 
-    if echo "$func_body" | grep -q "### ERROR |" && \
-       echo "$func_body" | grep -q "Task:" && \
-       echo "$func_body" | grep -q "Error:" && \
-       echo "$func_body" | grep -q "Root Cause:" && \
-       echo "$func_body" | grep -q "Prevention:"; then
+    if grep -q "### ERROR |" <<< "$func_body" && \
+       grep -q "Task:" <<< "$func_body" && \
+       grep -q "Error:" <<< "$func_body" && \
+       grep -q "Root Cause:" <<< "$func_body" && \
+       grep -q "Prevention:" <<< "$func_body"; then
         test_pass
     else
         test_fail "Error format missing required fields"
@@ -134,7 +134,7 @@ test_error_cap_100() {
     local func_body
     func_body=$(sed -n '/^record_error()/,/^}/p' "$ALL_SRC")
 
-    if echo "$func_body" | grep -q "100"; then
+    if grep -q "100" <<< "$func_body"; then
         test_pass
     else
         test_fail "100 entry cap not found"
@@ -156,7 +156,7 @@ test_error_context_in_retries() {
 
     local retry_body
     retry_body=$(sed -n '/^retry_failed_subtasks()/,/^}/p' "$ALL_SRC")
-    if echo "$retry_body" | grep -q "search_similar_errors" && echo "$retry_body" | grep -q "RETRY CONTEXT"; then
+    if grep -q "search_similar_errors" <<< "$retry_body" && grep -q "RETRY CONTEXT" <<< "$retry_body"; then
         test_pass
     else
         test_fail "Error context not injected into retries"
@@ -169,7 +169,7 @@ test_repeat_detection() {
     local func_body
     func_body=$(sed -n '/^flag_repeat_error()/,/^}/p' "$ALL_SRC")
 
-    if echo "$func_body" | grep -q "write_structured_decision" && echo "$func_body" | grep -q "ge 2"; then
+    if grep -q "write_structured_decision" <<< "$func_body" && grep -q "ge 2" <<< "$func_body"; then
         test_pass
     else
         test_fail "Repeat detection not properly implemented"

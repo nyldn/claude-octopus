@@ -249,17 +249,6 @@ _octo_review_strip_chain_delimiters() {
     printf '%s' "$text"
 }
 
-_octo_review_strip_assigned_files_delimiters() {
-    local text="${1-}"
-    local prev=""
-    while [[ "$text" != "$prev" ]]; do
-        prev="$text"
-        text="${text//<<<ASSIGNED_FILES>>>/}"
-        text="${text//<<<END_ASSIGNED_FILES>>>/}"
-    done
-    printf '%s' "$text"
-}
-
 # Renders a filename unambiguously: plain if free of \n, \t, \r, \, <<<, >>>;
 # otherwise JSON string encoded with < escaped as \u003c and > as \u003e so
 # fence tokens and control characters stay reversible without altering paths
@@ -2802,10 +2791,6 @@ EOF
     return 0
 }
 
-_octo_review_chain_verify_confirmed_target() {
-    _octo_review_chain_verify_verdict_target "${1-}" "confirmed"
-}
-
 # Classifies a succeeding subsequent chain stage's output into:
 #   escalated | refuted | confirmed | reviewed
 # Strict rules:
@@ -3627,46 +3612,6 @@ octo_review_modes_augment_prompt_for_seat() {
     else
         printf '%s' "$base_prompt"
     fi
-}
-
-# Backward-compatible prompt augmentation accepting either a numeric seat index or an agent type.
-octo_review_modes_augment_prompt() {
-    local target="${1-}"
-    local base_prompt="${2-}"
-
-    if [[ "${OCTO_REVIEW_MODE:-default}" != "divide" || -z "${OCTO_REVIEW_ACTIVE_ASSIGNMENTS:-}" || "${OCTO_REVIEW_ACTIVE_ASSIGNMENTS}" == "fallback:single-scope" ]]; then
-        printf '%s' "$base_prompt"
-        return 0
-    fi
-
-    case "$target" in
-        ''|*[!0-9]*) ;;
-        *)
-            octo_review_modes_augment_prompt_for_seat "$target" "$base_prompt"
-            return 0
-            ;;
-    esac
-
-    local target_lower target_canon idx=0 matched_idx=-1
-    target_lower="$(_octo_review_modes_lower "$target")"
-    target_canon="$(_octo_review_modes_canonical_provider "$target")"
-    while [[ "$idx" -lt "${#OCTO_REVIEW_SEAT_AGENTS[@]}" ]]; do
-        if [[ "$(_octo_review_modes_lower "${OCTO_REVIEW_SEAT_AGENTS[$idx]}")" == "$target_lower" ]]; then
-            matched_idx="$idx"
-            break
-        fi
-        if [[ "$matched_idx" -lt 0 && "$(_octo_review_modes_canonical_provider "${OCTO_REVIEW_SEAT_AGENTS[$idx]}")" == "$target_canon" ]]; then
-            matched_idx="$idx"
-        fi
-        idx=$((idx + 1))
-    done
-
-    if [[ "$matched_idx" -ge 0 ]]; then
-        octo_review_modes_augment_prompt_for_seat "$matched_idx" "$base_prompt"
-        return 0
-    fi
-
-    printf '%s' "$base_prompt"
 }
 
 # Dispatches Round 1 in parallel (default or --divide mode).

@@ -221,7 +221,7 @@ def transport(url, key, model, headers, messages, **kwargs):
 module.api_call = transport
 sys.argv = command + ["--prompt", "inert fixture"]
 assert module.main() == 0
-assert seen == [("https://api.uberllm.dev/v1", "uberllm-fixture", "vendor/model", "none")], seen
+assert seen == [("https://api.martllm.com/v1", "uberllm-fixture", "vendor/model", "none")], seen
 PY
     then
         test_pass

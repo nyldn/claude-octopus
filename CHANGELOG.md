@@ -2,6 +2,67 @@
 
 ## [Unreleased]
 
+## [12.3.0] - 2026-12-25
+
+### Added
+
+- MCP clients can tell read-only tools from workflows that run external providers.
+
+### Changed
+
+- Three temporary failures without a success in between put a provider on a
+  five-minute cooldown. Errors Octopus does not recognize count as temporary.
+  Set `OCTO_CB_FAILURE_THRESHOLD` (20 at most) and `OCTO_CB_COOLDOWN_SECS` to
+  change the limits.
+- MCP connections use the current protocol fixes from SDK 1.32.3.
+- Less unused code to load: 32 shell functions and two capability flags are gone.
+
+### Fixed
+
+- Background agents that keep timing out, stalling or hitting temporary errors
+  now put their provider on cooldown.
+- Context warnings, which are off by default, now cover 65% and 75% as well as
+  80%, and the 80% warning no longer repeats after every tool call. Set
+  `OCTOPUS_CONTEXT_AWARENESS=on` to turn them on.
+- A finished or failed YAML workflow no longer blocks the next one.
+- YAML workflows return their synthesis path on macOS's Bash 3.2.
+- Hooks no longer run commands planted in their `/tmp` state files.
+- Large non-ASCII editor selections no longer make later MCP calls fail.
+- Reusing a Tangle run ID no longer sends retries to the earlier run's agent.
+  ([#1809](https://github.com/nyldn/claude-octopus/pull/1809))
+
+Except where linked, these changes are in
+[#1808](https://github.com/nyldn/claude-octopus/pull/1808).
+
+## [12.2.5] - 2026-12-24
+
+### Fixed
+
+- Resume keeps looking for a session handoff when an earlier candidate cannot
+  be read. ([#1801](https://github.com/nyldn/claude-octopus/pull/1801))
+- Design Lineage reports non-regular files in the saved designs folder without
+  stalling the keyword search. ([#1802](https://github.com/nyldn/claude-octopus/pull/1802))
+- Factory keeps satisfaction scores tied to their saved holdout evaluation.
+  If the reply changes during scoring, Factory stops before reporting a final
+  score. ([#1749](https://github.com/nyldn/claude-octopus/pull/1749))
+
+These repairs are part of [#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+
+## [12.2.4] - 2026-12-24
+
+### Fixed
+
+- Careful mode no longer misses a destructive command at the start of a very
+  long shell command. ([#1797](https://github.com/nyldn/claude-octopus/pull/1797))
+- Removed the same early-match race from other hooks, scripts and tests.
+- Define saves project state and builds the roadmap from the validated report,
+  even when the workflow continues in a new shell. If the report has changed,
+  Define stops before recording completion. ([#1796](https://github.com/nyldn/claude-octopus/pull/1796), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+- The `uberllm-agent` seat now connects to MartLLM's current API endpoint.
+  Keep using the same API key and model settings. ([#1798](https://github.com/nyldn/claude-octopus/pull/1798))
+- Local issue IDs stay unique past `999`. The next ID uses entries in both
+  open and resolved tables and ignores references in descriptions. ([#1799](https://github.com/nyldn/claude-octopus/pull/1799), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+
 ## [12.2.3] - 2026-12-23
 
 ### Fixed
