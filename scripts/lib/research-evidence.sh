@@ -581,6 +581,9 @@ research_synthesis_publish() (
     # Bash 3.2 can drop function locals before the subshell's EXIT trap.
     # shellcheck disable=SC2064
     trap "rm -f -- $(printf '%q' "$staged"); rmdir -- $(printf '%q' "$staging_dir")" EXIT
+    # Enter EXIT cleanup even when cancellation arrives during verification.
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     if ! (umask 077; cat < "$draft_file" > "$staged"); then
         printf 'Could not stage research synthesis: %s\n' "$synthesis_file" >&2
         return 2
@@ -619,8 +622,6 @@ research_synthesis_publish() (
     # Preserve symlinks as entries without reading their targets.
     # shellcheck disable=SC2064
     trap "research_cleanup_synthesis_publication $(printf '%q ' "$staged" "$previous" "$synthesis_file" "$synthesis_sha256" "$RESEARCH_RUN_DIR/manifest.json" "$destination_dir")" EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
     if [[ -L "$synthesis_file" || -e "$synthesis_file" ]]; then
         if [[ ! -L "$synthesis_file" && ! -f "$synthesis_file" ]] ||
            ! cp -pP -- "$synthesis_file" "$previous"; then
@@ -2085,6 +2086,8 @@ research_verify_run() (
     snapshot="$staging_dir/input.md"
     # shellcheck disable=SC2064
     trap "rm -f -- $(printf '%q' "$snapshot"); rmdir -- $(printf '%q' "$staging_dir")" EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     if ! (umask 077; cat < "$draft" > "$snapshot") ||
         ! research_save_verification_draft "$snapshot" "$RESEARCH_RUN_DIR"; then
         printf 'Could not save research synthesis draft in: %s\n' "$RESEARCH_RUN_DIR" >&2

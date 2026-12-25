@@ -1522,6 +1522,7 @@ for command, phase in product(("research-verify", "research-resume"),
                 assert manifest["synthesis_sha256"] == hashlib.sha256(expected).hexdigest(), (command, phase)
                 assert (manifest["status"] == "completed") == (phase == "after-commit"), (command, phase)
                 assert not list(results.glob(".synthesis.*")), (command, phase)
+                assert not list(draft.parent.glob(".synthesis.*")), (command, phase, "verification snapshot left behind")
                 # A fresh command must be able to acquire the run lock and publish.
                 retry = subprocess.run(args, cwd=fixture, env=env, capture_output=True, text=True, timeout=12)
                 assert retry.returncode == 0, (command, retry)
