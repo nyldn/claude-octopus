@@ -383,4 +383,49 @@ group_status=$?
 set -e
 record_group runtime-context "$group_status"
 
+# Hook counters persist between calls and never evaluate file content
+set +e
+(
+prepare_group hook-counters
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+source "$root/tests/helpers/test-framework.sh"
+set +e
+test_suite "Hook counters"
+sid="octo-counter-$$"
+bridge="/tmp/octopus-ctx-$sid.json"
+count="/tmp/octopus-ctx-debounce-$sid.count"
+level="/tmp/octopus-ctx-severity-$sid.level"
+compress="/tmp/octopus-compress-debounce-$sid.count"
+trap 'rm -f "$bridge" "$count" "$level" "$compress"' EXIT
+fired() {
+    local pct="$1" i out result=""
+    rm -f "$count" "$level"
+    printf '{"used_pct":%s}\n' "$pct" > "$bridge"
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        out=$(printf '{}' | CLAUDE_SESSION_ID="$sid" bash "$root/hooks/context-awareness.sh" 2>/dev/null)
+        [[ -z "$out" ]] || result+="$i "
+    done
+    printf '%s' "$result"
+}
+for expected in "70:5 10 " "77:5 10 " "85:1 5 10 "; do
+    test_case "context warning cadence at ${expected%%:*}%"
+    actual="$(fired "${expected%%:*}")"
+    if [[ "$actual" == "${expected#*:}" ]]; then test_pass; else test_fail "fired on calls: ${actual:-none}"; fi
+done
+test_case "counter and bridge files in /tmp cannot run commands"
+payload="BASH_VERSINFO[\$(touch $TEST_TMP_DIR/pwned)]"
+mkdir -p "$TEST_TMP_DIR"
+printf '%s' "$payload" > "$compress"
+printf 'x' | CLAUDE_SESSION_ID="$sid" OCTOPUS_COMPRESS_ENABLED=true bash "$root/hooks/output-compressor.sh" >/dev/null 2>&1
+printf '{"used_pct":70}\n' > "$bridge"; printf '%s' "$payload" > "$count"
+printf '{}' | CLAUDE_SESSION_ID="$sid" bash "$root/hooks/context-awareness.sh" >/dev/null 2>&1
+printf '{"used_pct":"%s"}\n' "$payload" > "$bridge"
+printf '{}' | CLAUDE_SESSION_ID="$sid" bash "$root/hooks/context-awareness.sh" >/dev/null 2>&1
+if [[ ! -e "$TEST_TMP_DIR/pwned" && "$(cat "$compress")" == 1 ]]; then test_pass; else test_fail "file content was evaluated"; fi
+test_summary
+)
+group_status=$?
+set -e
+record_group hook-counters "$group_status"
+
 (( group_failures == 0 ))
