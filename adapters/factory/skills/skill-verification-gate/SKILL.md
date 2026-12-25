@@ -97,6 +97,8 @@ if [[ ! -f "$synthesis_file" || ! -r "$synthesis_file" ]]; then
 fi
 
 if ! awk '
+  # A nonblank indented code line can contain literal Markdown delimiters.
+  !in_comment && /^(    | *\t)/ && /[^[:space:]]/ { found = 1; exit }
   {
     visible = $(0)
     while (in_comment || visible ~ /^[[:space:]]*<!--/) {
