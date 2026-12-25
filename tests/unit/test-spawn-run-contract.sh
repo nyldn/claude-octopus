@@ -1525,7 +1525,11 @@ EOF
         is_provider_available fake-api && printf 'auth:open-for-use '
         run_external_fixture timeout breaker-timeout >/dev/null 2>&1
         is_provider_available fake-api && printf 'one:open-for-use '
-        run_external_fixture exit breaker-exit >/dev/null 2>&1
+        # 74 is also our persistence error, but here the provider returned it.
+        (
+            octopus_capture_provider_output() { return 74; }
+            run_external_fixture success breaker-exit >/dev/null 2>&1
+        )
         is_provider_available fake-api || printf 'two:cooldown'
     )
     if [[ "$breaker_result" == "cancelled:open-for-use local:open-for-use auth:open-for-use one:open-for-use two:cooldown" ]]; then

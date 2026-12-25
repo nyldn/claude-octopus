@@ -1813,7 +1813,7 @@ ${_static_prefix}"
         local auth_attempt=0
         local exit_code=0
         local boundary_refused=false
-        # True when the failure happened before the provider ran.
+        # True when the failure was ours, not the provider's.
         OCTO_CAPTURE_LOCAL_FAILURE=false
         if ! octopus_tangle_apply_execution_boundary; then
             boundary_refused=true
@@ -2403,6 +2403,7 @@ sys.stdout.buffer.write(sys.stdin.buffer.read().decode("utf-8", errors="ignore")
                 _failure_reason=$(octo_failure_reason "$exit_code" "$enhanced_prompt" "$temp_errors" "$raw_output")
             fi
             type write_agent_status >/dev/null 2>&1 && write_agent_status "$agent_type" "failed" "$tokens_in" "$tokens_out" "$_failure_reason" "$elapsed_ms" "$result_file" "${role:-none}" "$_contract_seat_id" || true
+            local _provider_exit="$exit_code"
             if ! octo_spawn_contract_finish "$_contract_seat_id" failed "$result_file" "$temp_errors" \
                 "$_failure_reason" "$exit_code" "$elapsed_ms" >/dev/null 2>&1; then
                 exit_code=74
@@ -2410,12 +2411,11 @@ sys.stdout.buffer.write(sys.stdin.buffer.read().decode("utf-8", errors="ignore")
             fi
             # v8.20.0: Record failure for provider intelligence
             record_outcome "$agent_type" "$agent_type" "${task_type:-unknown}" "${phase:-unknown}" "fail" "$elapsed_ms" 2>/dev/null || true
-            # v9.13: Record failure for circuit breaker. Failures before launch, local
-            # persistence errors (74) and cancellation signals say nothing about
-            # provider health.
-            case "$OCTO_CAPTURE_LOCAL_FAILURE:$exit_code" in
-                true:*|*:74|*:129|*:130|*:137|*:143) ;;
-                *) type record_provider_failure &>/dev/null && record_provider_failure "$provider_prefix" "$exit_code" "$({ head -c 2048 "$temp_errors"; echo; tail -c 2048 "$temp_errors"; } 2>/dev/null)" >/dev/null 2>&1 || true ;;
+            # v9.13: Record failure for circuit breaker. Local failures and
+            # cancellation signals say nothing about provider health.
+            case "$OCTO_CAPTURE_LOCAL_FAILURE:$_provider_exit" in
+                true:*|*:129|*:130|*:137|*:143) ;;
+                *) type record_provider_failure &>/dev/null && record_provider_failure "$provider_prefix" "$_provider_exit" "$({ head -c 2048 "$temp_errors"; echo; tail -c 2048 "$temp_errors"; } 2>/dev/null)" >/dev/null 2>&1 || true ;;
             esac
         fi
 

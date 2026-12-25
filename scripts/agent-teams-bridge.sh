@@ -10,7 +10,8 @@ OCTOPUS_AGENT_TEAMS_BRIDGE="${OCTOPUS_AGENT_TEAMS_BRIDGE:-auto}"
 
 # Bridge state directory
 _BRIDGE_DIR="${HOME}/.claude-octopus/bridge"
-_BRIDGE_LEDGER="${_BRIDGE_DIR}/task-ledger.json"
+# Not task-ledger.json: older versions write that without checking who owns it.
+_BRIDGE_LEDGER="${_BRIDGE_DIR}/run-ledger.json"
 _BRIDGE_RUN_TOKEN=""  # set once this shell has claimed the ledger
 
 if ! declare -f _octo_event_lock >/dev/null 2>&1; then
@@ -75,19 +76,14 @@ bridge_atomic_ledger_update() {
 # ═══════════════════════════════════════════════════════════════════════════════
 # BRIDGE: Ledger initialization
 # ═══════════════════════════════════════════════════════════════════════════════
-# Running means a live owner. Ledgers from versions without owner_pid cannot
-# prove either way, so only a long silence (no writes for 2 hours) frees them.
+# Running means a live owner.
 _bridge_ledger_is_live() {
     local status pid
     [[ -f "$_BRIDGE_LEDGER" ]] || return 1
     status=$(jq -r '.status // "unknown"' "$_BRIDGE_LEDGER" 2>/dev/null) || return 1
     [[ "$status" == "running" ]] || return 1
     pid=$(jq -r '.owner_pid // empty' "$_BRIDGE_LEDGER" 2>/dev/null) || pid=""
-    if [[ "$pid" =~ ^[1-9][0-9]*$ ]]; then
-        kill -0 "$pid" 2>/dev/null
-    else
-        [[ -z "$(find "$_BRIDGE_LEDGER" -mmin +120 2>/dev/null)" ]]
-    fi
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$pid" 2>/dev/null
 }
 
 bridge_init_ledger() {
@@ -339,7 +335,8 @@ bridge_mark_workflow_complete() {
 # Store Claude Code's agentId for a given task_id.
 # Called by the flow skill after Agent tool returns an agentId. IDs live outside
 # the ledger: they outlast the run that owns it, and a late reply must not land
-# in the next run's ledger. Task IDs are unique, so the newest 500 are kept.
+# in the next run's ledger. Kept for 30 days, as long as Claude Code keeps the
+# transcripts they resume.
 bridge_store_agent_id() {
     local task_id="$1"
     local agent_id="$2"
@@ -353,7 +350,7 @@ bridge_store_agent_id() {
     _bridge_lock "$ids" || return 1
     [[ -s "$ids" ]] || echo '{}' > "$ids"
     _bridge_jq_replace "$ids" --arg id "$task_id" --arg agent_id "$agent_id" \
-        'del(.[$id]) | .[$id] = $agent_id | to_entries | .[-500:] | from_entries' || rc=1
+        'with_entries(select(.value.stored_at > now - 2592000)) | .[$id] = {agent_id: $agent_id, stored_at: now}' || rc=1
     _octo_event_unlock "$ids"
     [[ "$rc" -eq 0 ]] || return 1
 
@@ -369,7 +366,9 @@ bridge_get_agent_id() {
     command -v jq &>/dev/null || return 1
 
     local agent_id
-    agent_id=$(jq -r --arg id "$task_id" '.[$id] // empty' "${_BRIDGE_DIR}/agent-ids.json" 2>/dev/null)
+    agent_id=$(jq -r --arg id "$task_id" '.[$id].agent_id // empty' "${_BRIDGE_DIR}/agent-ids.json" 2>/dev/null)
+    # Older versions stored IDs in their ledger.
+    [[ -n "$agent_id" ]] || agent_id=$(jq -r --arg id "$task_id" '.tasks[$id].agent_id // empty' "${_BRIDGE_DIR}/task-ledger.json" 2>/dev/null)
 
     if [[ -n "$agent_id" ]]; then
         echo "$agent_id"

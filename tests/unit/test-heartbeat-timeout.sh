@@ -492,15 +492,33 @@ EOF
 }
 
 test_supervisor_setup_failure_is_not_a_provider_failure() {
-    test_case "supervisor setup failure returns 74 without launching the provider"
-    local marker="$TEST_TMP_DIR/setup-failure-launched" rc=0
-    TMPDIR="$TEST_TMP_DIR/missing-tmpdir" \
-        run_with_timeout --portable-supervisor 0 touch "$marker" >/dev/null 2>&1 || rc=$?
+    test_case "only failures of a launched provider are blamed on the provider"
+    local work="$TEST_TMP_DIR/local-failure" result
+    mkdir -p "$work"
+    capture() { # timeout, output file, command...
+        local rc=0 limit="$1" out="$2"
+        shift 2
+        octopus_capture_provider_output prompt "$limit" "$work/in" "$out" "$work/err" "$@" >/dev/null 2>&1 || rc=$?
+        printf '%s:%s ' "$rc" "$OCTO_CAPTURE_LOCAL_FAILURE"
+    }
+    result=$(
+        capture 5 "$work/out" bash -c 'exit 74'
+        capture 0 "$work/out" bash -c 'exit 125'
+        OCTOPUS_PROVIDER_STALL_WINDOW=60 capture 5 "$work/out" bash -c 'exit 74'
+        TMPDIR="$work/missing" capture 0 "$work/out" touch "$work/launched"
+        capture bogus "$work/out" touch "$work/launched"
+        capture 5 "$work/missing/out" touch "$work/launched"
+        OCTOPUS_PROVIDER_STALL_WINDOW=60 capture 5 "$work/missing/out" touch "$work/launched"
+        _octo_timeout_timer() { return 72; }
+        capture 5 "$work/out" /bin/sleep 5
+    )
+    unset -f capture
 
-    if [[ "$rc" -eq 74 && ! -e "$marker" ]]; then
+    if [[ "$result" == "74:false 125:false 74:false 125:true 2:true 1:true 1:true 125:true " &&
+          ! -e "$work/launched" && -z "$(ls "$work" | grep '^in\.')" ]]; then
         test_pass
     else
-        test_fail "expected rc=74 with no launch; got rc=$rc launched=$([[ -e "$marker" ]] && echo yes || echo no)"
+        test_fail "got '$result' launched=$([[ -e "$work/launched" ]] && echo yes || echo no) files=$(ls "$work" | tr '\n' ' ')"
     fi
 }
 

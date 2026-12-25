@@ -314,25 +314,27 @@ test_case "symlink owner and timestamp metadata remain untouched"
     done
 ) && test_pass || test_fail "metadata link followed or removed"
 
-test_case "a creator that publishes after the stale check keeps its lock"
-target="$fixture/late-creator" lockdir="$fixture/late-creator.lock"
-mkdir "$lockdir"
-rc=0
-(
-    # Recovery has judged the empty lock stale and is about to clean it up.
-    rm() {
-        unset -f rm
-        (
-            _octo_event_mkdir() { return 0; }
-            _octo_event_shell_pid() { _OCTO_EVENT_PID=$$; }
-            _octo_event_lock "$target"
-        ) && touch "$fixture/late-creator-entered"
-        command rm "$@"
-    }
-    OCTO_EVENT_LOCK_STALE_SECS=0 _octo_event_reclaim_stale_lock "$lockdir"
-) || rc=$?
-if [[ "$rc" == 75 && -e "$fixture/late-creator-entered" && "$(cat "$lockdir/pid" 2>/dev/null)" == "$$" ]]; then test_pass
-else test_fail "recovery removed a lock its creator had just entered (rc=$rc)"; fi
+enter_as_late_creator() {
+    (
+        _octo_event_mkdir() { return 0; }
+        _octo_event_shell_pid() { _OCTO_EVENT_PID=$$; }
+        _octo_event_lock "$target"
+    ) && touch "$target-entered"
+}
+# Recovery has judged the empty lock stale; the creator enters just before the
+# first deletion, or just before the directory itself is removed.
+for step in rm rmdir; do
+    test_case "a creator that publishes after the stale check, before $step, keeps its lock"
+    target="$fixture/late-creator-$step" lockdir="$fixture/late-creator-$step.lock"
+    mkdir "$lockdir"
+    rc=0
+    (
+        eval "$step() { unset -f $step; enter_as_late_creator; command $step \"\$@\"; }"
+        OCTO_EVENT_LOCK_STALE_SECS=0 _octo_event_reclaim_stale_lock "$lockdir"
+    ) || rc=$?
+    if [[ "$rc" == 75 && -e "$target-entered" && "$(cat "$lockdir/pid" 2>/dev/null)" == "$$" ]]; then test_pass
+    else test_fail "recovery removed a lock its creator had just entered (rc=$rc)"; fi
+done
 
 test_case "a creator whose unpublished claim was recovered cannot enter"
 target="$fixture/lost-claim" lockdir="$fixture/lost-claim.lock" foreign_owner="$$"

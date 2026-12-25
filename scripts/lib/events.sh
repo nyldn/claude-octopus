@@ -141,7 +141,10 @@ _octo_event_reclaim_stale_lock() (
         [[ ! -e pid ]] || return 75
         rm -f ts 2>/dev/null || return 1
     fi
-    rmdir "$lockdir" 2>/dev/null
+    rmdir "$lockdir" 2>/dev/null && return 0
+    # Whatever is left belongs to a creator that got in first.
+    [[ -e pid || -e claim ]] && return 75
+    return 1
 )
 
 # Sets _OCTO_EVENT_PID to this shell, also inside a subshell, where $$ is the

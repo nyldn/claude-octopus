@@ -61,12 +61,12 @@ ledger_result=$(
     export HOME="$TEST_TMP_DIR/bridge-home" OCTOPUS_AGENT_TEAMS_BRIDGE=enabled
     trap 'rm -rf "$HOME"' EXIT
     mkdir -p "$HOME/.claude-octopus/bridge" "$HOME/config/workflows"
-    ledger="$HOME/.claude-octopus/bridge/task-ledger.json"
-    printf '{"status":"running","workflow":"old"}' > "$ledger"
+    ledger="$HOME/.claude-octopus/bridge/run-ledger.json"
+    # An older version may still be running. Its ledger is never touched.
+    legacy="$HOME/.claude-octopus/bridge/task-ledger.json"
+    printf '{"status":"running","workflow":"old","tasks":{"old-task":{"agent_id":"old-agent"}}}' > "$legacy"
+    cp "$legacy" "$HOME/legacy.before"
     source "$PROJECT_ROOT/scripts/agent-teams-bridge.sh"
-    # An ownerless ledger is kept while fresh and reclaimed once it goes quiet.
-    bridge_init_ledger early g || echo ownerless-kept
-    touch -t 202001010000 "$ledger"
     parse_yaml_workflow() { return 0; }
     yaml_get_phases() { printf 'probe\n'; }
     handle_autonomy_checkpoint() { :; }
@@ -98,18 +98,33 @@ ledger_result=$(
     ( _BRIDGE_RUN_TOKEN=""; bridge_store_agent_id late-task agent-1 )
     bridge_mark_workflow_complete; bridge_init_ledger successor g
     echo "$(bridge_get_agent_id late-task) $(jq -c .tasks "$ledger")"
+    # IDs from older versions still resolve; only month-old ones are dropped.
+    ids="$HOME/.claude-octopus/bridge/agent-ids.json"
+    jq '.expired = {agent_id: "x", stored_at: (now - 2600000)}' "$ids" > "$ids.new" && mv "$ids.new" "$ids"
+    bridge_store_agent_id newer agent-2
+    echo "$(bridge_get_agent_id old-task) $(jq -c keys "$ids")"
+    cmp -s "$legacy" "$HOME/legacy.before" && echo legacy-untouched
     # Simultaneous recoveries of one abandoned ledger and lock: exactly one wins.
     jq '.owner_pid = 99999999' "$ledger" > "$ledger.new" && mv "$ledger.new" "$ledger"
     ( _bridge_lock "$ledger" )
     export OCTO_EVENT_LOCK_STALE_SECS=0
     unset -f sleep
     for i in 1 2 3 4 5 6; do
-        ( bridge_init_ledger "racer$i" g && echo won >> "$HOME/won"; command sleep 4 ) >/dev/null 2>&1 &
+        (
+            bridge_init_ledger "racer$i" g && echo won >> "$HOME/won"
+            : > "$HOME/raced.$i"
+            # The winner must stay alive until every attempt has returned.
+            for ((t = 0; t < 600; t++)); do
+                [[ -e "$HOME/raced.1" && -e "$HOME/raced.2" && -e "$HOME/raced.3" &&
+                   -e "$HOME/raced.4" && -e "$HOME/raced.5" && -e "$HOME/raced.6" ]] && break
+                command sleep 0.1
+            done
+        ) >/dev/null 2>&1 &
     done
     wait
     grep -c won "$HOME/won"
 )
-if [[ "$ledger_result" == $'ownerless-kept\nrunning:first\n/tmp/synthesis.md\ncompleted\nfailed:second\nown-pid\nrunning:live\nrunning\n{}\n/tmp/refused.md\n["completed",{}]\nafter-crash\nagent-1 {}\n1' ]]; then
+if [[ "$ledger_result" == $'running:first\n/tmp/synthesis.md\ncompleted\nfailed:second\nown-pid\nrunning:live\nrunning\n{}\n/tmp/refused.md\n["completed",{}]\nafter-crash\nagent-1 {}\nold-agent ["late-task","newer"]\nlegacy-untouched\n1' ]]; then
     test_pass
 else
     test_fail "unexpected ledger states: $ledger_result"
