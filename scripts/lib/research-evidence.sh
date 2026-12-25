@@ -465,10 +465,13 @@ research_synthesis_already_complete() {
     if [[ -z "$name" && -z "$expected_sha" && "$status" == completed ]]; then
         # The earlier writer recorded the path in the completion event. Match
         # the last event and the saved draft before trusting a legacy result.
-        completed_file="$RESULTS_DIR/probe-synthesis-$task_group.md"
         local last_completion expected_event
         last_completion=$(grep -F '"event":"run.complete","detail":' "$RESEARCH_RUN_DIR/events.jsonl" | tail -n 1) || return 1
-        expected_event='"event":"run.complete","detail":'$(research_json_string "synthesis=$completed_file")'}'
+        for completed_file in "$RESULTS_DIR/probe-synthesis-$task_group.md" \
+            "$RESULTS_DIR/probe-synthesis-$RESEARCH_RUN_ID.md"; do
+            expected_event='"event":"run.complete","detail":'$(research_json_string "synthesis=$completed_file")'}'
+            [[ "$last_completion" == *"$expected_event" ]] && break
+        done
         [[ "$last_completion" == *"$expected_event" && -f "$completed_file" &&
             -s "$completed_file" && ! -L "$completed_file" &&
             -f "$RESEARCH_RUN_DIR/synthesis-draft.md" ]] || return 1
@@ -484,7 +487,7 @@ research_synthesis_already_complete() {
     if [[ -n "$result_var" ]]; then
         printf -v "$result_var" '%s' "$completed_file" || return 1
     fi
-    log INFO "✓ Research run already complete: $completed_file"
+    log INFO "✓ Research run already complete: $completed_file" || true
 }
 
 # Return the recorded result for durable runs and the task-group path for
@@ -1994,7 +1997,12 @@ research_resume_run() {
     local run_id="$1"
     OCTOPUS_RESEARCH_RUN_ID="$run_id" OCTOPUS_RESEARCH_RESUME=true \
         research_run_begin "$run_id" "" "standard" || return $?
-    local final="$RESULTS_DIR/probe-synthesis-${RESEARCH_RUN_ID}.md"
+    local final
+    if research_synthesis_already_complete "$RESEARCH_TASK_GROUP" false final; then
+        printf '%s\n' "$final"
+        return
+    fi
+    final="$RESULTS_DIR/probe-synthesis-${RESEARCH_RUN_ID}.md"
     local draft="$RESEARCH_RUN_DIR/synthesis-draft.md"
     if [[ -r "$draft" ]]; then
         research_synthesis_publish "$draft" "$final" || return 1

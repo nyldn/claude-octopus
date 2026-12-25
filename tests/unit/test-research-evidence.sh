@@ -1122,6 +1122,9 @@ if (
         printf '%s\n' "$recovery" >&2
         exit 1
     fi
+    printf '%s\n' '# Edited after verification' > "$native" || exit 1
+    if research_synthesis_already_complete 1700000001; then exit 1; fi
+    cp "$draft" "$native" || exit 1
     research_run_update verification_failed blocked 'New attempt failed' || exit 1
     if research_synthesis_already_complete 1700000001; then exit 1; fi
     research_synthesis_already_complete 1700000001 true || exit 1
@@ -1141,6 +1144,48 @@ else
     cat "$tmp_root/completion-identity.log"
     test_fail "recovery accepted a different or missing publication"
 fi
+
+for completion_format in recorded legacy; do
+    test_case "research-resume reuses a verified $completion_format publication"
+    if (
+        log() { printf '%s\n' "$2" >&2; }
+        fixture="$tmp_root/resume-$completion_format"
+        WORKSPACE_DIR="$fixture/workspace"
+        RESULTS_DIR="$fixture/results"
+        mkdir -p "$RESULTS_DIR" || exit 1
+        OCTOPUS_RESEARCH_RUN_ID=1700000002
+        OCTOPUS_RESEARCH_RESUME=false
+        research_run_begin 1700000001 'Resume the verified publication' quick || exit 1
+        saved="$RESEARCH_RUN_DIR/synthesis-draft.md"
+        manifest="$RESEARCH_RUN_DIR/manifest.json"
+        verified="$RESULTS_DIR/probe-synthesis-1700000001.md"
+        unrelated="$RESULTS_DIR/probe-synthesis-1700000002.md"
+        if [[ "$completion_format" == legacy ]]; then
+            verified="$RESULTS_DIR/probe-synthesis-1700000002.md"
+            unrelated="$RESULTS_DIR/probe-synthesis-1700000001.md"
+        fi
+        printf '%s\n' '# Verified synthesis' > "$saved" || exit 1
+        printf '%s\n' '# Unrelated synthesis' > "$unrelated" || exit 1
+        research_synthesis_publish "$saved" "$verified" || exit 1
+        if [[ "$completion_format" == legacy ]]; then
+            jq 'del(.synthesis_name, .synthesis_sha256)' "$manifest" > "$fixture/legacy.json" || exit 1
+            mv "$fixture/legacy.json" "$manifest" || exit 1
+        else
+            printf '%s\n' '# New, unpublished draft' > "$saved" || exit 1
+        fi
+        cp "$manifest" "$fixture/before.json" || exit 1
+        output=$(research_dispatch_command research-resume "$OCTOPUS_RESEARCH_RUN_ID") || exit 1
+        [[ "$output" == "$verified" ]] &&
+            grep -Fxq '# Verified synthesis' "$verified" &&
+            grep -Fxq '# Unrelated synthesis' "$unrelated" &&
+            cmp -s "$manifest" "$fixture/before.json"
+    ) > "$tmp_root/completed-resume.log" 2>&1; then
+        test_pass
+    else
+        cat "$tmp_root/completed-resume.log"
+        test_fail "resume published a different path or changed completed run state"
+    fi
+done
 
 test_case "a named Discover resume returns the verified run-ID artifact without provider dispatch"
 if (
