@@ -211,11 +211,6 @@ _octo_ext_validate_relpath() {
     return 0
 }
 
-# Backward-compatible alias for lexical prompt_file validation.
-_octo_ext_validate_prompt_relpath() {
-    _octo_ext_validate_relpath "${1:-}"
-}
-
 # Descriptor-based safe bounded file reader eliminating TOCTOU between path
 # containment checks, regular-file verification, size checks, and content reads.
 # Requires a descriptor-capable python3 (O_DIRECTORY/O_NOFOLLOW/dir_fd) and

@@ -17,10 +17,6 @@ octo_event_log_path() {
     esac
 }
 
-octo_event_enabled() {
-    octo_event_log_path >/dev/null 2>&1
-}
-
 _octo_json_string() {
     local value="$1"
 
@@ -102,7 +98,7 @@ PY
 # reclaim a lock leaked by SIGKILL without stealing a live holder's lock.
 _octo_event_reclaim_stale_lock() (
     local lockdir="$1" stale_secs="${OCTO_EVENT_LOCK_STALE_SECS:-30}"
-    local owner="" timestamp="" now
+    local owner="" timestamp="" now published=false
     [[ "$stale_secs" =~ ^[0-9]+$ ]] || stale_secs=30
     case "$lockdir" in /*) ;; *) lockdir="$PWD/$lockdir" ;; esac
     [[ -d "$lockdir" && ! -L "$lockdir" ]] || return 1
@@ -112,6 +108,7 @@ _octo_event_reclaim_stale_lock() (
 
     if [[ -e pid ]]; then
         [[ -f pid && -r pid ]] || return 1
+        published=true
         if [[ -s pid ]]; then
             IFS= read -r owner < pid || return 1
         fi
@@ -134,13 +131,34 @@ _octo_event_reclaim_stale_lock() (
     now="$(date +%s)" || return 1
     [[ "$timestamp" =~ ^[0-9]+$ && $((now - timestamp)) -ge "$stale_secs" ]] || return 1
 
-    rm -f pid ts 2>/dev/null || return 1
-    rmdir "$lockdir" 2>/dev/null
+    if [[ "$published" == true ]]; then
+        rm -f pid ts claim 2>/dev/null || return 1
+    else
+        # The creator may only be paused. Removing its claim stops it from
+        # publishing a PID; if it already has, the lock is live. A claim made
+        # after this makes rmdir fail.
+        rm -f claim 2>/dev/null || return 1
+        [[ ! -e pid ]] || return 75
+        rm -f ts 2>/dev/null || return 1
+    fi
+    rmdir "$lockdir" 2>/dev/null && return 0
+    # Whatever is left belongs to a creator that got in first.
+    [[ -e pid || -e claim ]] && return 75
+    return 1
 )
+
+# Sets _OCTO_EVENT_PID to this shell, also inside a subshell, where $$ is the
+# parent. Bash 3.2 has no BASHPID, so a direct child reports its parent.
+_octo_event_shell_pid() {
+    _OCTO_EVENT_PID="${BASHPID:-}"
+    [[ -n "$_OCTO_EVENT_PID" ]] || _OCTO_EVENT_PID=$(exec sh -c 'echo "$PPID"')
+}
 
 _octo_event_lock() {
     local lockdir="$1.lock"
-    local tries=0 reclaim_rc claim_rc owner="${BASHPID:-$$}"
+    local tries=0 reclaim_rc claim_rc owner
+    _octo_event_shell_pid
+    owner="$_OCTO_EVENT_PID"
     case "$lockdir" in /*) ;; *) lockdir="$PWD/$lockdir" ;; esac
     # The kernel must create this directory. An exclusive PID claim additionally
     # prevents replacing metadata before the caller can enter the critical section.
@@ -153,14 +171,22 @@ _octo_event_lock() {
                 [[ ! -e pid ]] || exit 75
                 [[ ! -e ts || -f ts ]] || exit 1
                 set -C
-                exec 3> pid || exit 75
-                if printf '%s\n' "$owner" >&3 && date +%s > ts && [[ "$lockdir" -ef . ]]; then
-                    exit 0
+                exec 3> claim || exit 75
+                # A complete PID appears in one rename, so a stale-lock
+                # recovery sees either no owner or the real one.
+                claim_rc=1
+                if [[ ! -e pid ]] && printf '%s\n' "$owner" >&3 && date +%s > ts; then
+                    if mv -f claim pid; then
+                        [[ "$lockdir" -ef . ]] && exit 0
+                        rm -f pid || true
+                    else
+                        claim_rc=75
+                    fi
                 fi
                 # Only names relative to the inode containing our own claim.
-                rm -f pid ts || true
+                rm -f claim ts || true
                 rmdir "$lockdir" || true
-                exit 1
+                exit "$claim_rc"
             ) 2>/dev/null; then
                 break
             else
@@ -190,7 +216,9 @@ _octo_event_lock() {
 }
 
 _octo_event_unlock() {
-    local lockdir="$1.lock" caller="${BASHPID:-$$}"
+    local lockdir="$1.lock" caller
+    _octo_event_shell_pid
+    caller="$_OCTO_EVENT_PID"
     case "$lockdir" in /*) ;; *) lockdir="$PWD/$lockdir" ;; esac
     (
         local owner=""

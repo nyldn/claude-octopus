@@ -188,19 +188,6 @@ octo_config_reset() {
   return 0
 }
 
-octo_config_summary() {
-  if [[ ! -f "$OCTO_CONFIG_FILE" ]]; then
-    echo "  (no saved config — run /octo:setup to configure)"
-    return 0
-  fi
-  echo "  Config: $OCTO_CONFIG_FILE"
-  if command -v jq &>/dev/null; then
-    jq -r 'to_entries[] | "  \(.key): \(.value)"' "$OCTO_CONFIG_FILE" 2>/dev/null || cat "$OCTO_CONFIG_FILE"
-  else
-    cat "$OCTO_CONFIG_FILE"
-  fi
-}
-
 # Bash tool processes receive HOME even when the hook-only plugin variables are absent.
 octo_plugin_user_config_file() {
   local snapshot

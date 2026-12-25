@@ -563,9 +563,6 @@ design_review_approach_valid() {
     design_review_materialize_seat "${1:-}" >/dev/null
 }
 
-design_review_synthesis_valid() {
-    design_review_materialize_synthesis "${1:-}" >/dev/null
-}
 design_review_run_seat_with_recovery() {
     local initial_agent="$1" role="$2" ceremony_prompt="$3" timeout="$4"
     local reserved="$5" approach_var="$6" agent_var="$7"
