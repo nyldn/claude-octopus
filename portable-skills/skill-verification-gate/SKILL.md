@@ -100,17 +100,26 @@ if ! awk '
   { record = $(0) }
   # Fence delimiters are structural. Nonblank lines inside them are literal.
   fence {
-    if (match(record, /^ ? ? ?(```+|~~~+)/) &&
-        substr(record, RLENGTH + 1) ~ /^[[:space:]]*$/) {
-      closing = substr(record, 1, RLENGTH)
-      sub(/^ +/, "", closing)
-      if (substr(closing, 1, 1) == substr(fence, 1, 1) && length(closing) >= length(fence)) {
-        fence = ""
-        next
-      }
+    fenced_record = record
+    for (remaining_quotes = fence_quote_depth; remaining_quotes > 0; remaining_quotes--) {
+      if (!sub(/^ ? ? ?>[ \t]?/, "", fenced_record)) break
     }
-    if (record ~ /[^[:space:]]/) { found = 1; exit }
-    next
+    if (remaining_quotes) {
+      # The blockquote ended. Interpret this record outside its fence.
+      fence = ""
+    } else {
+      if (match(fenced_record, /^ ? ? ?(```+|~~~+)/) &&
+          substr(fenced_record, RLENGTH + 1) ~ /^[[:space:]]*$/) {
+        closing = substr(fenced_record, 1, RLENGTH)
+        sub(/^ +/, "", closing)
+        if (substr(closing, 1, 1) == substr(fence, 1, 1) && length(closing) >= length(fence)) {
+          fence = ""
+          next
+        }
+      }
+      if (fenced_record ~ /[^[:space:]]/) { found = 1; exit }
+      next
+    }
   }
   # An underline turns the preceding paragraph into a setext heading.
   paragraph && /^ ? ? ?(-+|=+)[[:space:]]*$/ { paragraph = 0; next }
@@ -124,6 +133,8 @@ if ! awk '
   {
     visible = record
     in_container = 0
+    quote_depth = 0
+    in_list = 0
     for (;;) {
       if (paragraph && visible ~ /^[[:space:]]*<!--/) exit
       while (in_comment || visible ~ /^[[:space:]]*<!--/) {
@@ -137,13 +148,14 @@ if ! awk '
         if (paragraph) exit
         next
       }
-      if (!in_container && match(visible, /^ ? ? ?(```+|~~~+)/)) {
+      if (!in_list && match(visible, /^ ? ? ?(```+|~~~+)/)) {
         opener = substr(visible, 1, RLENGTH)
         info = substr(visible, RLENGTH + 1)
         sub(/^ +/, "", opener)
         if (substr(opener, 1, 1) == "~" || index(info, "`") == 0) {
           if (paragraph) exit
           fence = opener
+          fence_quote_depth = quote_depth
           next
         }
       }
@@ -164,12 +176,17 @@ if ! awk '
         in_comment = open_at && !close_at
         next
       }
-      if (match(visible, /^[[:space:]]*[0-9]+[.)]([ \t]+|$)/)) {
+      if (sub(/^ ? ? ?>[ \t]?/, "", visible)) {
+        quote_depth++
+      } else if (match(visible, /^[[:space:]]*[0-9]+[.)]([ \t]+|$)/)) {
         marker = substr(visible, 1, RLENGTH)
         gsub(/[^0-9]/, "", marker)
         if (length(marker) > 9) break
         visible = substr(visible, RLENGTH + 1)
-      } else if (!sub(/^[[:space:]]*(>[ \t]?|[*+-]([ \t]+|$))/, "", visible)) break
+        in_list = 1
+      } else if (sub(/^[[:space:]]*[*+-]([ \t]+|$)/, "", visible)) {
+        in_list = 1
+      } else break
       if (paragraph) exit
       in_container = 1
     }
