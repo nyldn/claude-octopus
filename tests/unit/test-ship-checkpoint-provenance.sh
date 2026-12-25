@@ -285,7 +285,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
     recipe = '\n'.join(re.findall(r'```bash\n(.*?)\n```', steps, re.S))
     metrics_recipe = re.search(r'```bash\n(.*?)\n```', metrics_section, re.S)[1]
     scenarios = ['success', 'archive missing', 'tag collision', 'changed source',
-                 'retry', 'stale checkpoint object']
+                 'retry', 'stale checkpoint object', 'tracked state retry']
     # Root can read a 000-mode file, so it cannot exercise an access denial.
     if os.geteuid() != 0:
         scenarios.append('archive unreadable')
@@ -321,6 +321,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
 
             git('init', '-q', '-b', 'main')
             git('add', '.gitignore')
+            if scenario == 'tracked state retry':
+                git('add', '-f', str(state.relative_to(checkout)))
             git('commit', '-qm', 'audited revision')
             env.update(AUDIT_HEAD=git('rev-parse', 'HEAD'), AUDIT_REPO=git('rev-parse', '--show-toplevel'))
             archive = run(archive_recipe, project)
@@ -344,7 +346,11 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
             elif scenario == 'retry':
                 state.unlink()
             tags_before = git('tag', '--format=%(objectname) %(refname)')
-            result = run(recipe)
+            if scenario == 'tracked state retry':
+                assert recipe.count('os.fsync(state)') == 1
+                result = run(recipe.replace('os.fsync(state)', "raise OSError('injected directory sync failure')"))
+            else:
+                result = run(recipe)
             valid = (result.returncode == 0) == (scenario == 'success')
             if scenario == 'archive unreadable':
                 valid = valid and 'cannot verify state archive' in result.stderr
@@ -364,7 +370,40 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                     repeated = run(recipe)
                     valid = valid and retried.returncode == repeated.returncode == 0
                     valid = valid and git('rev-parse', f'refs/tags/{tag}^{{tag}}') == saved[1]
-            if scenario in ('success', 'retry'):
+            if scenario == 'tracked state retry':
+                saved = re.search(r'^CHECKPOINT_TAG_OBJECT=(\S+)$', result.stdout, re.M)
+                published = state.read_text()
+                valid = (valid and saved is not None and '**Status:** shipped\n' in published
+                         and 'injected directory sync failure' in result.stderr)
+                if saved:
+                    env['CHECKPOINT_TAG_OBJECT'] = saved[1]
+                    # An unrelated edit, a staged state, a changed mode or a
+                    # different payload must stop the retry without a rewrite.
+                    unrelated = checkout / 'unreviewed'
+                    unrelated.write_text('changed after audit\n')
+                    valid = valid and run(recipe).returncode != 0 and state.read_text() == published
+                    unrelated.unlink()
+                    relative = str(state.relative_to(checkout))
+                    git('add', '-f', relative)
+                    valid = valid and run(recipe).returncode != 0 and state.read_text() == published
+                    git('restore', '--staged', relative)
+                    original_mode = state.stat().st_mode & 0o777
+                    state.chmod(original_mode | 0o100)
+                    valid = valid and run(recipe).returncode != 0 and state.stat().st_mode & 0o100
+                    state.chmod(original_mode)
+                    changed = published + 'separate local edit\n'
+                    state.write_text(changed)
+                    valid = valid and run(recipe).returncode != 0 and state.read_text() == changed
+                    state.write_text(published)
+                    env['VALIDATION_FILE'] = 'different-validation.md'
+                    valid = valid and run(recipe).returncode != 0 and state.read_text() == published
+                    env['VALIDATION_FILE'] = 'validation.md'
+                    retried = run(recipe)
+                    repeated = run(recipe)
+                    valid = valid and retried.returncode == repeated.returncode == 0
+                    valid = valid and state.read_text() == published
+                    valid = valid and git('rev-parse', f'refs/tags/{tag}^{{tag}}') == saved[1]
+            if scenario in ('success', 'retry', 'tracked state retry'):
                 updated = state.read_text() if state.exists() else ''
                 valid = valid and git('tag') == tag
                 valid = valid and git('rev-parse', f'refs/tags/{tag}^{{commit}}') == env['AUDIT_HEAD']
