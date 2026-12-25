@@ -12,8 +12,8 @@
 
 - Three temporary failures without a success in between put a provider on a
   five-minute cooldown. Errors Octopus does not recognize count as temporary.
-  Set `OCTO_CB_FAILURE_THRESHOLD` and `OCTO_CB_COOLDOWN_SECS` to change the
-  limits.
+  Set `OCTO_CB_FAILURE_THRESHOLD` (20 at most) and `OCTO_CB_COOLDOWN_SECS` to
+  change the limits.
 - MCP connections use the current protocol fixes from SDK 1.32.3.
 - Less unused code to load: 32 shell functions and two capability flags are gone.
 
