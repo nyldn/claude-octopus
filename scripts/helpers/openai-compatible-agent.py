@@ -35,7 +35,10 @@ PROVIDERS = {
         "base_url": "https://api.trustedrouter.com/v1",
         "api_key_env": "TRUSTEDROUTER_API_KEY",
         "model": "",
-        "headers": {},
+        "headers": {
+            "HTTP-Referer": "https://github.com/nyldn/claude-octopus",
+            "X-Title": "Claude Octopus",
+        },
     },
     "api-route": {
         "base_url": "https://global.api-route.com/v1",

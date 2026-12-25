@@ -263,12 +263,12 @@ os.environ.update(OPENAI_COMPAT_BASE_URL="https://other-service.invalid/v1",
                   OTHER_SERVICE_KEY="other-fixture", TRUSTEDROUTER_API_KEY="trustedrouter-fixture")
 seen = []
 def transport(url, key, model, headers, messages, **kwargs):
-    seen.append((url, key, model, kwargs["tool_policy"]))
+    seen.append((url, key, model, headers.get("X-Title"), kwargs["tool_policy"]))
     return {"choices": [{"message": {"content": "fixture complete"}}]}
 module.api_call = transport
 sys.argv = command + ["--prompt", "inert fixture"]
 assert module.main() == 0
-assert seen == [("https://api.trustedrouter.com/v1", "trustedrouter-fixture", "vendor/model", "none")], seen
+assert seen == [("https://api.trustedrouter.com/v1", "trustedrouter-fixture", "vendor/model", "Claude Octopus", "none")], seen
 PY
     then
         test_pass
