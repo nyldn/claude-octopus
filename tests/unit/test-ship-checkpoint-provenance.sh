@@ -285,11 +285,12 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
     recipe = '\n'.join(re.findall(r'```bash\n(.*?)\n```', steps, re.S))
     metrics_recipe = re.search(r'```bash\n(.*?)\n```', metrics_section, re.S)[1]
     scenarios = ['success', 'archive missing', 'tag collision', 'changed source',
-                 'retry', 'stale checkpoint object', 'tracked state retry']
+                 'retry', 'stale checkpoint object', 'tracked state retry', 'tracked state retry CRLF']
     # Root can read a 000-mode file, so it cannot exercise an access denial.
     if os.geteuid() != 0:
         scenarios.append('archive unreadable')
     for scenario, strict, nested in itertools.product(scenarios, (False, True), (False, True)):
+        tracked_retry = scenario.startswith('tracked state retry')
         with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
             checkout = Path(temporary)
             project = checkout / 'nested project' if nested else checkout
@@ -321,7 +322,11 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
 
             git('init', '-q', '-b', 'main')
             git('add', '.gitignore')
-            if scenario == 'tracked state retry':
+            if scenario.endswith('CRLF'):
+                (checkout / '.gitattributes').write_text('STATE.md text eol=crlf\n')
+                state.write_bytes(ready.replace('\n', '\r\n').encode())
+                git('add', '.gitattributes')
+            if tracked_retry:
                 git('add', '-f', str(state.relative_to(checkout)))
             git('commit', '-qm', 'audited revision')
             env.update(AUDIT_HEAD=git('rev-parse', 'HEAD'), AUDIT_REPO=git('rev-parse', '--show-toplevel'))
@@ -346,7 +351,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
             elif scenario == 'retry':
                 state.unlink()
             tags_before = git('tag', '--format=%(objectname) %(refname)')
-            if scenario == 'tracked state retry':
+            if tracked_retry:
                 assert recipe.count('os.fsync(state)') == 1
                 result = run(recipe.replace('os.fsync(state)', "raise OSError('injected directory sync failure')"))
             else:
@@ -370,10 +375,10 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                     repeated = run(recipe)
                     valid = valid and retried.returncode == repeated.returncode == 0
                     valid = valid and git('rev-parse', f'refs/tags/{tag}^{{tag}}') == saved[1]
-            if scenario == 'tracked state retry':
+            if tracked_retry:
                 saved = re.search(r'^CHECKPOINT_TAG_OBJECT=(\S+)$', result.stdout, re.M)
-                published = state.read_text()
-                valid = (valid and saved is not None and '**Status:** shipped\n' in published
+                published = state.read_bytes()
+                valid = (valid and saved is not None and b'**Status:** shipped' in published
                          and 'injected directory sync failure' in result.stderr)
                 if saved:
                     env['CHECKPOINT_TAG_OBJECT'] = saved[1]
@@ -381,29 +386,30 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                     # different payload must stop the retry without a rewrite.
                     unrelated = checkout / 'unreviewed'
                     unrelated.write_text('changed after audit\n')
-                    valid = valid and run(recipe).returncode != 0 and state.read_text() == published
+                    valid = valid and run(recipe).returncode != 0 and state.read_bytes() == published
                     unrelated.unlink()
                     relative = str(state.relative_to(checkout))
                     git('add', '-f', relative)
-                    valid = valid and run(recipe).returncode != 0 and state.read_text() == published
+                    valid = valid and run(recipe).returncode != 0 and state.read_bytes() == published
                     git('restore', '--staged', relative)
                     original_mode = state.stat().st_mode & 0o777
                     state.chmod(original_mode | 0o100)
-                    valid = valid and run(recipe).returncode != 0 and state.stat().st_mode & 0o100
+                    valid = (valid and run(recipe).returncode != 0
+                             and state.stat().st_mode & 0o777 == original_mode | 0o100)
                     state.chmod(original_mode)
-                    changed = published + 'separate local edit\n'
-                    state.write_text(changed)
-                    valid = valid and run(recipe).returncode != 0 and state.read_text() == changed
-                    state.write_text(published)
+                    changed = published + b'separate local edit\n'
+                    state.write_bytes(changed)
+                    valid = valid and run(recipe).returncode != 0 and state.read_bytes() == changed
+                    state.write_bytes(published)
                     env['VALIDATION_FILE'] = 'different-validation.md'
-                    valid = valid and run(recipe).returncode != 0 and state.read_text() == published
+                    valid = valid and run(recipe).returncode != 0 and state.read_bytes() == published
                     env['VALIDATION_FILE'] = 'validation.md'
                     retried = run(recipe)
                     repeated = run(recipe)
                     valid = valid and retried.returncode == repeated.returncode == 0
-                    valid = valid and state.read_text() == published
+                    valid = valid and state.read_bytes() == published
                     valid = valid and git('rev-parse', f'refs/tags/{tag}^{{tag}}') == saved[1]
-            if scenario in ('success', 'retry', 'tracked state retry'):
+            if tracked_retry or scenario in ('success', 'retry'):
                 updated = state.read_text() if state.exists() else ''
                 valid = valid and git('tag') == tag
                 valid = valid and git('rev-parse', f'refs/tags/{tag}^{{commit}}') == env['AUDIT_HEAD']
@@ -784,6 +790,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
             if scenario == 'missing validation':
                 environment.pop('VALIDATION_FILE')
             executed_recipe = recipe
+            instrumentation = ''
             if scenario == 'private preparation':
                 target.chmod(0o640)
                 expected_mode = 0o640
@@ -797,16 +804,12 @@ def private_copy_access_metadata(source, destination):
     original_copy_access_metadata(source, destination)
 copy_access_metadata = private_copy_access_metadata
 '''
-                executed_recipe = recipe.replace('archive, validation = sys.argv[1:]',
-                                                 instrumentation + '\narchive, validation = sys.argv[1:]')
             if scenario == 'metadata failure':
                 instrumentation = '''
 def denied_metadata(*args):
     raise PermissionError('injected access metadata preservation failure')
 copy_access_metadata = denied_metadata
 '''
-                executed_recipe = recipe.replace('archive, validation = sys.argv[1:]',
-                                                 instrumentation + '\narchive, validation = sys.argv[1:]')
             if scenario == 'permission race':
                 instrumentation = '''
 real_stat = os.stat
@@ -816,16 +819,12 @@ def revoking_stat(path, *args, **kwargs):
     return real_stat(path, *args, **kwargs)
 os.stat = revoking_stat
 '''
-                executed_recipe = recipe.replace('archive, validation = sys.argv[1:]',
-                                                 instrumentation + '\narchive, validation = sys.argv[1:]')
             if scenario == 'ownership failure':
                 instrumentation = '''
 def denied_fchown(*args):
     raise PermissionError('injected ownership preservation failure')
 os.fchown = denied_fchown
 '''
-                executed_recipe = recipe.replace('archive, validation = sys.argv[1:]',
-                                                 instrumentation + '\narchive, validation = sys.argv[1:]')
             if scenario in ('file sync failure', 'publication sync failure'):
                 instrumentation = '''
 original_sync_state_file = sync_state_file
@@ -838,8 +837,6 @@ def failing_sync(descriptor):
         raise OSError('injected file persistence failure')
 sync_state_file = failing_sync
 '''
-                executed_recipe = recipe.replace('archive, validation = sys.argv[1:]',
-                                                 instrumentation + '\narchive, validation = sys.argv[1:]')
                 environment['FAIL_FILE_SYNC_AT'] = '1' if scenario == 'file sync failure' else '2'
             if scenario.startswith('directory sync'):
                 # Instrument only fsync; execute the otherwise unchanged recipe.
@@ -856,9 +853,11 @@ def checked_fsync(fd):
     real_fsync(fd)
 os.fsync = checked_fsync
 '''
-                executed_recipe = recipe.replace('archive, validation = sys.argv[1:]',
-                                                 instrumentation + '\narchive, validation = sys.argv[1:]')
                 environment['FAIL_DIRECTORY_SYNC'] = '1' if scenario.endswith(('failure', 'retry')) else '0'
+            if instrumentation:
+                anchor = '\narchive, validation = '
+                assert recipe.count(anchor) == 1, 'state instrumentation anchor changed'
+                executed_recipe = recipe.replace(anchor, instrumentation + anchor)
             def limit_write():
                 signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
                 limit = original.index('**Status:**') + 64

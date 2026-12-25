@@ -561,7 +561,9 @@ if [[ -n "${CHECKPOINT_TAG_OBJECT:-}" ]]; then
     echo "Checkpoint pending: the saved checkpoint does not match this audited shipment." >&2
     exit 1
   fi
-  CHECKPOINT_CREATED=$(git for-each-ref --format='%(contents:subject)' "$CHECKPOINT_REF") || exit 1
+  checkpoint_note=$(git cat-file tag "$existing_tag") || exit 1
+  CHECKPOINT_CREATED=${checkpoint_note#*$'\n\n'}
+  CHECKPOINT_CREATED=${CHECKPOINT_CREATED%%$'\n'*}
   CHECKPOINT_CREATED=${CHECKPOINT_CREATED#Project shipped - }
   echo "Checkpoint verified: $CHECKPOINT_TAG"
 else
@@ -688,7 +690,7 @@ try:
             if dirty_state:
                 git = ['git', '-C', repository]
                 original = subprocess.check_output(
-                    [*git, 'cat-file', 'blob', f'{commit}:{dirty_state}']).decode('utf-8')
+                    [*git, 'cat-file', '--filters', f'{commit}:{dirty_state}']).decode('utf-8')
                 tree_entry = subprocess.check_output(
                     [*git, 'ls-tree', '-z', commit, '--', f':(literal){dirty_state}'])
                 mode = b'100755' if metadata.st_mode & stat.S_IXUSR else b'100644'
