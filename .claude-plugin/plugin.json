@@ -1,7 +1,7 @@
 {
   "name": "octo",
   "version": "12.3.0",
-  "description": "v12.3.0 \u2014 Failing providers go on cooldown, context warnings appear on time, and YAML workflows no longer block each other. Run /octo:setup.",
+  "description": "v12.3.0 \u2014 Providers with repeated temporary failures go on cooldown, context warnings start at 65%, and YAML workflows no longer block each other. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"
