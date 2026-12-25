@@ -602,6 +602,40 @@ if [[ "$EUID" -ne 0 ]]; then
     done
 fi
 
+handoff_candidates=("$hook_handoff" "$nested_handoff"
+    "$HOOK_ROOT/project/.octo-continue.md" "$NESTED_HOOK_DIR/.octo-continue.md")
+for skill_file in "$RESUME_SKILL" "$GENERATED_RESUME_SKILL" "$CODEX_RESUME_SKILL" \
+    "$PROJECT_ROOT/portable-skills/skill-resume/SKILL.md" \
+    "$PROJECT_ROOT/adapters/factory/skills/skill-resume/SKILL.md"; do
+    label="${skill_file#"$PROJECT_ROOT"/}"
+    handoff_step="$(extract_first_bash_block "$skill_file" '#### Step 0: Check for the session handoff file')"
+    recipe='
+cat() {
+    if [[ "${!#}" == "$FIXTURE_FAILED_HANDOFF" ]]; then
+        printf "%s\n" "incomplete handoff"
+        return 1
+    fi
+    command cat "$@"
+}
+'"$handoff_step"
+    for index in "${!handoff_candidates[@]}"; do
+        printf 'Complete handoff %s\n\n' "$index" > "${handoff_candidates[index]}"
+    done
+    for index in "${!handoff_candidates[@]}"; do
+        failed="${handoff_candidates[index]}"
+        expected="${handoff_candidates[index+1]:-/dev/null}"
+        test_case "$label discards partial output from handoff candidate $((index + 1))"
+        if run_as_session_shell "$NESTED_HOOK_DIR" "$HOOK_ROOT/home" \
+               env "FIXTURE_FAILED_HANDOFF=$failed" bash -eu -c "$recipe" > "$HOOK_ROOT/selected-handoff" &&
+           cmp -s -- "$expected" "$HOOK_ROOT/selected-handoff"; then
+            test_pass
+        else
+            test_fail "incorrect fallback after a handoff read error"
+        fi
+        rm -f -- "$failed"
+    done
+done
+
 NO_JQ_BIN="$TEST_TMP_DIR/no-jq-bin"
 mkdir -p "$NO_JQ_BIN"
 for tool in bash git mktemp rm python3; do

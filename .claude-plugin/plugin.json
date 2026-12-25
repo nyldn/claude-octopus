@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "12.2.3",
-  "description": "v12.2.3 \u2014 Stop Discover when workflow state cannot initialize and fix Design Lineage searches. Run /octo:setup.",
+  "version": "12.3.0",
+  "description": "v12.3.0 \u2014 Providers with repeated temporary failures go on cooldown, a finished YAML workflow no longer blocks the next, and MCP clients can see which tools are read-only. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"

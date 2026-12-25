@@ -397,7 +397,6 @@ run_bridge() {
         # Override paths after sourcing; the library resets them to defaults.
         _BRIDGE_DIR="$TEST_TMP_DIR/bridge-$mode"
         _BRIDGE_LEDGER="$_BRIDGE_DIR/task-ledger.json"
-        _BRIDGE_LOCKFILE="$_BRIDGE_DIR/.ledger.lock"
         mkdir -p "$_BRIDGE_DIR"
         echo '{"tasks": {}}' > "$_BRIDGE_LEDGER"
         bridge_store_agent_id "task-123" "agent-456" || echo "store-rc=$?"

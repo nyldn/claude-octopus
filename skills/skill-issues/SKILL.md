@@ -135,18 +135,8 @@ fi
 
 #### Step 3: Generate Issue ID
 
-**Format:** `ISS-YYYYMMDD-NNN`
-
-```bash
-# Get today's date
-TODAY=$(date +%Y%m%d)
-
-# Find existing issues for today
-grep "ISS-${TODAY}-" .octo/ISSUES.md | tail -1
-
-# Increment sequence number
-# If ISS-20260203-001 exists, next is ISS-20260203-002
-```
+Run the ID Generation Algorithm below against the existing ledger. Use the
+printed ID for the new row. If the algorithm fails, stop before writing.
 
 #### Step 4: Append to ISSUES.md
 
@@ -378,35 +368,36 @@ echo "$MODIFIED" > .octo/ISSUES.md
 
 ## ID Generation Algorithm
 
-**Format:** `ISS-YYYYMMDD-NNN`
+**Format:** `ISS-YYYYMMDD-NNN`, with at least three sequence digits.
 
 **Example:** `ISS-20260203-001`
 
 **Implementation:**
 
 ```bash
-#!/bin/bash
+TODAY=$(date +%Y%m%d) || exit 1
+ISSUE_ID=$(python3 -I - "$TODAY" <<'PY'
+from pathlib import Path
+import re
+import sys
 
-# Get today's date in YYYYMMDD format
-TODAY=$(date +%Y%m%d)
-
-# Find all issues created today
-TODAY_ISSUES=$(grep -o "ISS-${TODAY}-[0-9]\{3\}" .octo/ISSUES.md || echo "")
-
-if [ -z "$TODAY_ISSUES" ]; then
-  # No issues today, start at 001
-  NEXT_NUM="001"
-else
-  # Get highest number for today
-  HIGHEST=$(echo "$TODAY_ISSUES" | sed "s/ISS-${TODAY}-//" | sort -n | tail -1)
-  
-  # Increment
-  NEXT_NUM=$(printf "%03d" $((10#$HIGHEST + 1)))
-fi
-
-# Generate ID
-ISSUE_ID="ISS-${TODAY}-${NEXT_NUM}"
-echo "$ISSUE_ID"
+prefix = f"ISS-{sys.argv[1]}-"
+id_cell = re.compile(r"^[ \t]*\|[ \t]*" + re.escape(prefix) + r"([0-9]{3,})[ \t]*\|")
+issue_heading = re.compile(r"##[ \t]+(?:Open|Resolved) Issues[ \t]*")
+highest = 0
+in_issues = False
+with Path(".octo/ISSUES.md").open(encoding="utf-8") as ledger:
+    for line in ledger:
+        if line.startswith("#"):
+            in_issues = issue_heading.fullmatch(line.rstrip("\n")) is not None
+        elif in_issues:
+            match = id_cell.match(line)
+            if match:
+                highest = max(highest, int(match.group(1)))
+print(f"{prefix}{highest + 1:03d}")
+PY
+) || exit 1
+printf '%s\n' "$ISSUE_ID"
 ```
 
 ---

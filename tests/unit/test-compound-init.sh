@@ -546,6 +546,50 @@ PY
     else
         test_fail "the issue initializer did not preserve the ledger contract"
     fi
+
+    test_case "$entry allocates the next real issue ID across both ledger tables"
+    if python3 - "$PROJECT_ROOT/$entry/SKILL.md" "$PROJECT_ROOT/config/templates/ISSUES.md.template" "$TEST_TMP_DIR" <<'PY'
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+skill, template = (Path(path).read_text(encoding="utf-8") for path in sys.argv[1:3])
+recipe = skill.split("## ID Generation Algorithm\n", 1)[1].split("```bash\n", 1)[1].split("\n```", 1)[0]
+date = "date() { printf '20260203\\n'; }\n"
+open_row = "| ISS-20260203-{} | high | integration | {} | 2026-02-03 | Develop |"
+resolved_row = "| ISS-20260203-{} | high | integration | Fixed | 2026-02-03 | 2026-02-03 | Done |"
+
+with tempfile.TemporaryDirectory(dir=sys.argv[3]) as directory:
+    ledger = Path(directory, ".octo/ISSUES.md")
+    ledger.parent.mkdir()
+    for open_issues, resolved_issues, notes, next_id in [
+        ("", "", "", "001"),
+        (open_row.format("003", "See ISS-20260203-898"), "", "", "004"),
+        (open_row.format("128", "Pending"), resolved_row.format("005"), "", "129"),
+        (open_row.format("999", "Pending"), resolved_row.format("1000"), "", "1001"),
+        (open_row.format("003", "Pending"), "", "\n## Notes\n| ISS-20260203-999 | Reference |\n", "004"),
+    ]:
+        content = template.replace("| <!-- Issues will be appended here --> |", open_issues)
+        content = content.replace("| <!-- Resolved issues moved here --> |", resolved_issues) + notes
+        for newline in ("\n", "\r\n"):
+            before = content.replace("\n", newline).encode()
+            ledger.write_bytes(before)
+            result = subprocess.run(["bash", "-c", date + recipe], cwd=directory, capture_output=True, text=True)
+            assert result.returncode == 0 and result.stdout == f"ISS-20260203-{next_id}\n", result
+            assert ledger.read_bytes() == before
+
+    for date_recipe in ("date() { return 1; }\n", date):
+        if date_recipe == date:
+            ledger.unlink()
+        result = subprocess.run(["bash", "-c", date_recipe + recipe], cwd=directory, capture_output=True, text=True)
+        assert result.returncode != 0 and not result.stdout, result
+PY
+    then
+        test_pass
+    else
+        test_fail "the issue ID recipe generated an invalid sequence or changed the ledger"
+    fi
 done
 
 test_summary

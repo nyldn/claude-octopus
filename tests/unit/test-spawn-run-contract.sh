@@ -1495,6 +1495,50 @@ EOF
         test_fail "echoed prompt line became the failure reason: ${echoed_reason:-missing}"
     fi
 
+    test_case "Provider failures open the circuit breaker; cancellation does not"
+    breaker_result=$(
+        source "$PROJECT_ROOT/scripts/provider-router.sh"
+        _PROVIDER_STATE_DIR="$TEST_TMP_DIR/spawn-breaker"
+        OCTO_CB_FAILURE_THRESHOLD=2
+        log() { :; }
+        run_external_fixture terminated breaker-term-1 >/dev/null 2>&1
+        run_external_fixture terminated breaker-term-2 >/dev/null 2>&1
+        is_provider_available fake-api && printf 'cancelled:open-for-use '
+        (
+            octopus_capture_provider_output() { OCTO_CAPTURE_LOCAL_FAILURE=true; return 2; }
+            run_external_fixture success breaker-local-1 >/dev/null 2>&1
+            run_external_fixture success breaker-local-2 >/dev/null 2>&1
+        )
+        # Invalid timeouts and unwritable output fail in the real capture code.
+        (
+            octopus_capture_provider_output() { octo_real_capture_provider_output "$1" bogus "${@:3}"; }
+            run_external_fixture success breaker-timeout-1 >/dev/null 2>&1
+            octopus_capture_provider_output() { octo_real_capture_provider_output "$1" 5 "$3" "$TEST_TMP_DIR/missing/out" "${@:5}"; }
+            run_external_fixture success breaker-output-1 >/dev/null 2>&1
+        )
+        is_provider_available fake-api && printf 'local:open-for-use '
+        (
+            octopus_capture_provider_output() { { printf 'progress %.0s' {1..400}; echo '401 unauthorized'; } > "$5"; return 1; }
+            run_external_fixture success breaker-auth-1 >/dev/null 2>&1
+            run_external_fixture success breaker-auth-2 >/dev/null 2>&1
+        )
+        is_provider_available fake-api && printf 'auth:open-for-use '
+        run_external_fixture timeout breaker-timeout >/dev/null 2>&1
+        is_provider_available fake-api && printf 'one:open-for-use '
+        # 74 is also our persistence error, but here the provider returned it.
+        (
+            octopus_capture_provider_output() { return 74; }
+            run_external_fixture success breaker-exit >/dev/null 2>&1
+        )
+        is_provider_available fake-api || printf 'two:cooldown'
+    )
+    if [[ "$breaker_result" == "cancelled:open-for-use local:open-for-use auth:open-for-use one:open-for-use two:cooldown" ]]; then
+        test_pass
+    else
+        test_fail "unexpected breaker states: ${breaker_result:-none}"
+    fi
+
+
     test_case "real supervised timeout terminalizes without contribution"
     run_external_fixture timeout external-timeout
     if [[ "$(run_contract_latest_transition spawn-external-timeout)" == timeout ]] && \

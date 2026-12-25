@@ -10,6 +10,9 @@ This page archives the detailed release highlights moved out of the top of `READ
 
 | Version | Highlights |
 |---------|------------|
+| **v12.3.0** | Providers that keep timing out, stalling or hitting temporary errors go on a five-minute cooldown. A finished or crashed YAML workflow no longer blocks the next one. MCP clients can tell read-only tools from workflows that run external providers. Optional context warnings now cover 65% and 75% as well as 80%. |
+| **v12.2.5** | Resume keeps looking after a handoff read fails. Design Lineage reports files it cannot search without stalling. Factory keeps satisfaction scores tied to the saved holdout evaluation. |
+| **v12.2.4** | Careful mode detects destructive commands in long input. Define keeps project state and the roadmap tied to its validated report. The UberLLM seat uses the current MartLLM endpoint. Local issue IDs stay unique past 999. |
 | **v12.2.3** | Discover commands stop before research if workflow state cannot initialize. Design Lineage returns up to ten matches and reports when it cannot access saved designs. |
 | **v12.2.2** | Resume uses the first readable session handoff. The Discover skill stops if it cannot load or recover prior workflow state. Successful recovery archives malformed state and starts fresh. The Antigravity guide explains how to list and select models. |
 | **v12.2.1** | Quick Mode keeps same-second summaries, Design Lineage restores the current revision after older files are edited, and Windows JSON state saves retry temporary `EPERM` errors from renames. |
