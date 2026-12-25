@@ -377,7 +377,8 @@ bridge_store_agent_id() {
 }
 
 # Retrieve stored agentId for a given task_id
-# Returns the agent_id string or empty if not found
+# Returns the agent_id string or empty if not found. A run sets _BRIDGE_IDS_SINCE
+# to its start time, which hides IDs stored by an earlier run with the same ID.
 bridge_get_agent_id() {
     local task_id="$1"
 
@@ -385,9 +386,11 @@ bridge_get_agent_id() {
     command -v jq &>/dev/null || return 1
 
     local agent_id
-    agent_id=$(jq -r --arg id "$task_id" '.[$id].agent_id // empty' "${_BRIDGE_DIR}/agent-ids.json" 2>/dev/null) || agent_id=""
-    # Older versions stored IDs in their ledger.
-    [[ -n "$agent_id" ]] || agent_id=$(jq -r --arg id "$task_id" '.tasks[$id].agent_id // empty' "${_BRIDGE_DIR}/task-ledger.json" 2>/dev/null) || agent_id=""
+    agent_id=$(jq -r --arg id "$task_id" --argjson since "${_BRIDGE_IDS_SINCE:-0}" \
+        '.[$id] | select(.stored_at >= $since) | .agent_id // empty' "${_BRIDGE_DIR}/agent-ids.json" 2>/dev/null) || agent_id=""
+    # Older versions stored IDs in their ledger, so never for the current run.
+    [[ -n "$agent_id" || -n "${_BRIDGE_IDS_SINCE:-}" ]] \
+        || agent_id=$(jq -r --arg id "$task_id" '.tasks[$id].agent_id // empty' "${_BRIDGE_DIR}/task-ledger.json" 2>/dev/null) || agent_id=""
 
     if [[ -n "$agent_id" ]]; then
         echo "$agent_id"
