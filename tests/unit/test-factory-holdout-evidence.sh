@@ -61,17 +61,17 @@ JSON
     OCTOPUS_FACTORY_QUALITY_AGENT=codex score_nlspec_quality "$run_dir/spec.md" "$run_dir" || exit 1
     OCTOPUS_FACTORY_SCENARIOS_AGENT=codex generate_factory_scenarios "$run_dir/spec.md" "$run_dir" || exit 1
     OCTO_ALLOWED_PROVIDERS=codex,agy
+    run_holdout_tests "$run_dir" || exit 1
     OCTOPUS_FACTORY_HOLDOUT_AGENT=openai-tools:fixture-model run_holdout_tests "$run_dir" || exit 1
     OCTOPUS_FACTORY_SATISFACTION_AGENT=openai-compatible-agent:fixture-model score_satisfaction "$run_dir" 0.9 1 || exit 1
-    run_holdout_tests "$run_dir" || exit 1
     diff -u - "$run_dir/calls" <<'EXPECTED'
 spec-quality-analyst openrouter:openai/gpt-5.4
 qa-engineer commandcode:deepseek/deepseek-v4-pro
 spec-quality-analyst codex
 qa-engineer codex
+qa-reviewer agy
 qa-reviewer codex
 evaluator codex
-qa-reviewer agy
 EXPECTED
 ); then test_pass
 else test_fail "Unexpected Factory provider or model"; fi
