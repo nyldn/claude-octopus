@@ -533,7 +533,8 @@ resolve_octopus_model() {
     if [[ "$canonical_provider" == claude ]]; then
         # A checksum, because different model IDs can look the same once cleaned for a key.
         cache_revision="$(cksum <<< "${OCTOPUS_OPUS_MODEL:-}|${OCTOPUS_FABLE5_MODE:-auto}|${OCTOPUS_FABLE5_FALLBACK_MODEL:-}")"
-        cache_revision="MC_V5_${SUPPORTS_CLAUDE_5_6:-}_${SUPPORTS_OPUS_5_5:-}_${SUPPORTS_OPUS_5:-}_${SUPPORTS_OPUS_4_8:-}_${SUPPORTS_OPUS_4_7:-}_${SUPPORTS_SONNET_5_5:-}_${SUPPORTS_SONNET_5:-}_${cache_revision}"
+        # V6 recomputes role routes that V5 could have cached with a gateway model.
+        cache_revision="MC_V6_${SUPPORTS_CLAUDE_5_6:-}_${SUPPORTS_OPUS_5_5:-}_${SUPPORTS_OPUS_5:-}_${SUPPORTS_OPUS_4_8:-}_${SUPPORTS_OPUS_4_7:-}_${SUPPORTS_SONNET_5_5:-}_${SUPPORTS_SONNET_5:-}_${cache_revision}"
         cache_revision="${cache_revision//[^a-zA-Z0-9]/_}"
     fi
     cache_key="${cache_revision}_${safe_p}_A_${safe_a}_P_${safe_ph}_R_${safe_r}_M_${safe_cm}_RP_${safe_rp}_TC_${safe_tc}_C_${safe_cfg}"

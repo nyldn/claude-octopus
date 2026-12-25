@@ -503,6 +503,26 @@ EOF
 assert_eq "$(resolve_octopus_model "claude" "claude" "review" "logic-reviewer")" "claude-sonnet-5-6" "Legacy OrcaRouter role does not override a native Claude phase"
 assert_eq "$(resolve_octopus_model "orcarouter" "orcarouter" "review" "logic-reviewer")" "anthropic/claude-opus-4.8" "Legacy OrcaRouter role remains selectable through its gateway"
 
+test_case "Native Claude ignores pre-upgrade cached OrcaRouter role selections"
+if (
+    resolve_octopus_model claude claude review logic-reviewer >/dev/null || exit 1
+    current_var="$(compgen -v | grep '^_OCTO_MODEL_CACHE_MC_V[0-9]*_.*_claude_A_claude_P_review_R_logic_reviewer_' | head -1)"
+    [[ -n "$current_var" ]] || exit 1
+    legacy_key="MC_V5_${current_var#_OCTO_MODEL_CACHE_MC_V*_}"
+    cache_file="$(octo_model_cache_file)" || exit 1
+    unset "$current_var"
+    printf -v "_OCTO_MODEL_CACHE_${legacy_key}" '%s' 'anthropic/claude-opus-4.8'
+    memory_result="$(resolve_octopus_model claude claude review logic-reviewer)"
+    unset "_OCTO_MODEL_CACHE_${legacy_key}"
+    jq -n --arg legacy "$legacy_key" '{($legacy): "anthropic/claude-opus-4.8"}' > "$cache_file" || exit 1
+    persistent_result="$(resolve_octopus_model claude claude review logic-reviewer)"
+    [[ "$memory_result" == claude-sonnet-5-6 && "$persistent_result" == claude-sonnet-5-6 ]]
+); then
+    test_pass
+else
+    test_fail "a pre-upgrade memory or persistent cache entry overrode the native Claude phase"
+fi
+
 clear_model_cache
 cat > "$CONFIG_FILE" << EOF
 {
