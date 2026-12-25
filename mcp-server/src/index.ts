@@ -820,6 +820,13 @@ type ToolParams = Record<string, any>;
 const projectRootSchema = z
   .string()
   .describe("Absolute root directory of the project for this call");
+// Workflows dispatch external provider CLIs that can edit the project or post to GitHub.
+const WORKFLOW_ANNOTATIONS = {
+  readOnlyHint: false,
+  destructiveHint: true,
+  idempotentHint: false,
+  openWorldHint: true,
+};
 
 // --- Double Diamond Phase Tools ---
 
@@ -827,6 +834,7 @@ registerTool(
   "octopus_discover",
   "Run the Discover (Probe) phase — multi-provider research using Codex and Antigravity CLIs for broad exploration of a topic.",
   { prompt: z.string().describe("The topic or question to research"), project_root: projectRootSchema },
+  { title: "Discover (Probe)", ...WORKFLOW_ANNOTATIONS },
   async ({ prompt, project_root }: ToolParams, extra?: ToolHandlerExtra) => {
     const { text, isError } = await runOrchestrate("probe", prompt, project_root, [], [], spawnOrchestrate, extra);
     return { content: [{ type: "text" as const, text }], isError };
@@ -837,6 +845,7 @@ registerTool(
   "octopus_define",
   "Run the Define (Grasp) phase — consensus building on requirements, scope, and approach.",
   { prompt: z.string().describe("The requirements or scope to define"), project_root: projectRootSchema },
+  { title: "Define (Grasp)", ...WORKFLOW_ANNOTATIONS },
   async ({ prompt, project_root }: ToolParams, extra?: ToolHandlerExtra) => {
     const { text, isError } = await runOrchestrate("grasp", prompt, project_root, [], [], spawnOrchestrate, extra);
     return { content: [{ type: "text" as const, text }], isError };
@@ -856,6 +865,7 @@ registerTool(
       .default(75)
       .describe("Minimum quality score to pass (0-100)"),
   },
+  { title: "Develop (Tangle)", ...WORKFLOW_ANNOTATIONS },
   async ({ prompt, project_root, quality_threshold }: ToolParams, extra?: ToolHandlerExtra) => {
     const flags = quality_threshold !== undefined && quality_threshold !== 75
       ? ["-q", `${quality_threshold}`]
@@ -869,6 +879,7 @@ registerTool(
   "octopus_deliver",
   "Run the Deliver (Ink) phase — final validation, adversarial review, and delivery.",
   { prompt: z.string().describe("What to validate and deliver"), project_root: projectRootSchema },
+  { title: "Deliver (Ink)", ...WORKFLOW_ANNOTATIONS },
   async ({ prompt, project_root }: ToolParams, extra?: ToolHandlerExtra) => {
     const { text, isError } = await runOrchestrate("ink", prompt, project_root, [], [], spawnOrchestrate, extra);
     return { content: [{ type: "text" as const, text }], isError };
@@ -886,6 +897,7 @@ registerTool(
       .default("supervised")
       .describe("How much human oversight to apply"),
   },
+  { title: "Embrace (Full Double Diamond)", ...WORKFLOW_ANNOTATIONS },
   async ({ prompt, project_root, autonomy }: ToolParams, extra?: ToolHandlerExtra) => {
     const flags = [`--autonomy`, autonomy];
     const { text, isError } = await runOrchestrate("embrace", prompt, project_root, flags, [], spawnOrchestrate, extra);
@@ -912,6 +924,7 @@ registerTool(
       .default("cross-critique")
       .describe("Evaluation mode: cross-critique (ACH falsification) or blinded (independent evaluation, prevents anchoring bias)"),
   },
+  { title: "AI Debate", ...WORKFLOW_ANNOTATIONS },
   async ({ question, project_root, rounds, mode }: ToolParams, extra?: ToolHandlerExtra) => {
     // orchestrate.sh grapple parses -r/--mode AFTER the subcommand, not as global flags
     const postFlags = [`-r`, `${rounds}`, `--mode`, mode];
@@ -985,6 +998,7 @@ registerTool(
   "octopus_council",
   "Run multi-LLM council with personas, budget caps, synthesis, and veto gates.",
   COUNCIL_TOOL_SCHEMA,
+  { title: "Multi-LLM Council", ...WORKFLOW_ANNOTATIONS },
   async ({
     prompt,
     project_root,
@@ -1060,6 +1074,7 @@ registerTool(
   "octopus_review",
   "Run multi-LLM code review (Codex, Antigravity, Claude, Perplexity) with REVIEW.md and PR comment support.",
   REVIEW_TOOL_SCHEMA,
+  { title: "Multi-LLM Code Review", ...WORKFLOW_ANNOTATIONS },
   async ({ project_root, target, focus, provenance, autonomy, publish, debate }: ToolParams, extra?: ToolHandlerExtra) => {
     // Build JSON profile and dispatch to review_run() via code-review command
     const profile = JSON.stringify({
@@ -1084,6 +1099,7 @@ registerTool(
       .string()
       .describe("File path, directory, or description of what to audit"),
   },
+  { title: "Security Audit", ...WORKFLOW_ANNOTATIONS },
   async ({ project_root, target }: ToolParams, extra?: ToolHandlerExtra) => {
     // orchestrate.sh uses "squeeze" for security audits
     const { text, isError } = await runOrchestrate("squeeze", target, project_root, [], [], spawnOrchestrate, extra);
@@ -1118,6 +1134,7 @@ registerTool(
       .optional()
       .describe("Root directory of the current IDE workspace"),
   },
+  { title: "Set Editor Context", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   async ({ filename, selection, cursor_line, language_id, workspace_root }: ToolParams) => {
     // Validate paths — reject path traversal attempts
     for (const [label, value] of [["filename", filename], ["workspace_root", workspace_root]] as const) {
@@ -1130,8 +1147,9 @@ registerTool(
     }
 
     // Truncate oversized selections to prevent env var size exhaustion
-    const safeSel = selection && selection.length > MAX_SELECTION_LENGTH
-      ? selection.slice(0, MAX_SELECTION_LENGTH)
+    // (bytes, not characters: Linux rejects a single env var over 128 KiB)
+    const safeSel = selection && Buffer.byteLength(selection) > MAX_SELECTION_LENGTH
+      ? Buffer.from(selection).subarray(0, MAX_SELECTION_LENGTH).toString("utf8")
       : selection;
 
     editorContext = {
@@ -1167,6 +1185,7 @@ registerTool(
   "octopus_list_skills",
   "List all available Claude Octopus skills with their descriptions.",
   {},
+  { title: "List Skills", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   async () => {
     const skills = await loadSkillMetadata();
     const listing = skills
@@ -1187,6 +1206,7 @@ registerTool(
   "octopus_status",
   "Check Claude Octopus provider availability and configuration status.",
   { project_root: projectRootSchema },
+  { title: "Provider Status", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   async ({ project_root }: ToolParams, extra?: ToolHandlerExtra) => {
     const { text, isError } = await runOrchestrate("status", "", project_root, [], [], spawnOrchestrate, extra);
     return { content: [{ type: "text" as const, text }], isError };

@@ -199,6 +199,36 @@ else
     test_fail "symlinked MCP entrypoint did not start the server"
 fi
 
+test_case "every MCP tool declares complete, truthful annotations"
+if node --input-type=module - "$PROJECT_ROOT/mcp-server/dist/index.js" <<'JS'
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+
+const send = [
+  { id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "annotations-test", version: "1.0.0" } } },
+  { method: "notifications/initialized" },
+  { id: 2, method: "tools/list" },
+];
+const result = spawnSync(process.execPath, [process.argv[2]], {
+  encoding: "utf8",
+  input: send.map((m) => JSON.stringify({ jsonrpc: "2.0", ...m }) + "\n").join(""),
+});
+const { tools } = result.stdout.trim().split("\n").map((l) => JSON.parse(l)).find((m) => m.id === 2).result;
+assert.equal(tools.length, 12);
+for (const { name, annotations: a } of tools) {
+  assert.ok(a?.title, `${name}: title`);
+  for (const hint of ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"]) {
+    assert.equal(typeof a[hint], "boolean", `${name}: ${hint}`);
+  }
+}
+assert.deepEqual(tools.filter((t) => t.annotations.readOnlyHint).map((t) => t.name), ["octopus_list_skills"]);
+JS
+then
+    test_pass
+else
+    test_fail "MCP tool annotations are missing or claim read-only for a tool that is not"
+fi
+
 test_case "MCP skill discovery reads recursive canonical SKILL.md files"
 expected_count="$(find "$PROJECT_ROOT/skills" -type f -name SKILL.md | wc -l | tr -d ' ')"
 if node --input-type=module - "$PROJECT_ROOT/mcp-server/dist/index.js" "$expected_count" <<'JS'
