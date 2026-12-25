@@ -647,9 +647,8 @@ $previous_output"
 # Top-level YAML workflow runner
 # Loads a workflow YAML file and executes all phases in sequence
 _yaml_close_bridge() {
-    [[ "$1" == true ]] || return 0
-    bridge_mark_workflow_complete "$2" >/dev/null 2>&1 \
-        || log "WARN" "YAML Runtime: could not mark the agent-teams ledger $2"
+    bridge_mark_workflow_complete "$1" >/dev/null 2>&1 \
+        || log "WARN" "YAML Runtime: could not mark the agent-teams ledger $1"
     return 0
 }
 
@@ -679,8 +678,11 @@ run_yaml_workflow() {
     log "INFO" "YAML Runtime: Starting workflow '$workflow_name' with $phase_count phases"
 
     # v8.7.0: Initialize bridge ledger
-    local bridge_owned=false
-    bridge_init_ledger "$workflow_name" "$task_group" && bridge_owned=true
+    if ! bridge_init_ledger "$workflow_name" "$task_group"; then
+        # Another run holds the ledger: this one must not write to it, now or
+        # after a later run claims it.
+        local -x OCTOPUS_AGENT_TEAMS_BRIDGE=disabled
+    fi
 
     local phase_num=0
     local previous_output=""
@@ -739,7 +741,7 @@ run_yaml_workflow() {
                    && mv "$phase_failed_tmp" "$session_dir/session.json" 2>/dev/null || rm -f "$phase_failed_tmp"
                 fi
             fi
-            _yaml_close_bridge "$bridge_owned" failed
+            _yaml_close_bridge failed
             return 1
         fi
 
@@ -768,7 +770,7 @@ run_yaml_workflow() {
         sleep 1
     done <<< "$phases"
 
-    _yaml_close_bridge "$bridge_owned" completed
+    _yaml_close_bridge completed
 
     log "INFO" "YAML Runtime: Workflow '$workflow_name' complete ($phase_num phases executed)"
 

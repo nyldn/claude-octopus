@@ -1509,6 +1509,13 @@ EOF
             run_external_fixture success breaker-local-1 >/dev/null 2>&1
             run_external_fixture success breaker-local-2 >/dev/null 2>&1
         )
+        # Invalid timeouts and unwritable output fail in the real capture code.
+        (
+            octopus_capture_provider_output() { octo_real_capture_provider_output "$1" bogus "${@:3}"; }
+            run_external_fixture success breaker-timeout-1 >/dev/null 2>&1
+            octopus_capture_provider_output() { octo_real_capture_provider_output "$1" 5 "$3" "$TEST_TMP_DIR/missing/out" "${@:5}"; }
+            run_external_fixture success breaker-output-1 >/dev/null 2>&1
+        )
         is_provider_available fake-api && printf 'local:open-for-use '
         (
             octopus_capture_provider_output() { { printf 'progress %.0s' {1..400}; echo '401 unauthorized'; } > "$5"; return 1; }

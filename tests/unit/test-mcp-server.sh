@@ -245,6 +245,8 @@ for (const { name, annotations: a } of tools) {
   }
 }
 assert.deepEqual(tools.filter((t) => t.annotations.readOnlyHint).map((t) => t.name), ["octopus_list_skills"]);
+// Editor context and status both replace saved state, so only the listing is additive.
+assert.deepEqual(tools.filter((t) => !t.annotations.destructiveHint).map((t) => t.name), ["octopus_list_skills"]);
 JS
 then
     test_pass

@@ -829,6 +829,16 @@ octopus_capture_provider_output() {
         return 2
     fi
     local exit_code=0
+    # Check what run_with_timeout and its redirections would reject before launch.
+    if ! _octo_timeout_normalize_seconds "$timeout_secs" >/dev/null; then
+        log ERROR "Invalid timeout '${timeout_secs:-empty}': expected 0..1073741823 seconds" 2>/dev/null || true
+        rm -f "$temp_input"
+        return 2
+    fi
+    if ! { : > "$raw_output" && : > "$temp_errors"; } 2>/dev/null; then
+        rm -f "$temp_input"
+        return 1
+    fi
     OCTO_CAPTURE_LOCAL_FAILURE=false
     if [[ "$stall_window" -gt 0 ]]; then
         if _octo_capture_provider_with_stall_watchdog \

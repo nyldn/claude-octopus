@@ -12,6 +12,7 @@ OCTOPUS_AGENT_TEAMS_BRIDGE="${OCTOPUS_AGENT_TEAMS_BRIDGE:-auto}"
 _BRIDGE_DIR="${HOME}/.claude-octopus/bridge"
 _BRIDGE_LEDGER="${_BRIDGE_DIR}/task-ledger.json"
 _BRIDGE_LOCKFILE="${_BRIDGE_DIR}/.ledger.lock"
+_BRIDGE_RUN_TOKEN=""  # set once this shell has claimed the ledger
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # BRIDGE: Feature gate check
@@ -35,11 +36,19 @@ bridge_is_enabled() {
 # ═══════════════════════════════════════════════════════════════════════════════
 # BRIDGE: Lockfile-based atomic ledger updates
 # ═══════════════════════════════════════════════════════════════════════════════
+# Sets _BRIDGE_PID to this shell. Workflows run in a command substitution, where
+# $$ is the parent. Bash 3.2 has no BASHPID, so a direct child reports its parent.
+_bridge_current_pid() {
+    _BRIDGE_PID="${BASHPID:-}"
+    [[ -n "$_BRIDGE_PID" ]] || _BRIDGE_PID=$(exec sh -c 'echo "$PPID"')
+}
+
 _bridge_lock() {
     local retry=0 lock_pid
+    _bridge_current_pid
     while [[ $retry -lt 5 ]]; do
         # noclobber makes creating the lockfile atomic
-        (set -C; echo $$ > "$_BRIDGE_LOCKFILE") 2>/dev/null && return 0
+        (set -C; echo "$_BRIDGE_PID" > "$_BRIDGE_LOCKFILE") 2>/dev/null && return 0
 
         # Clear a lock whose holder is gone
         if [[ -f "$_BRIDGE_LOCKFILE" ]]; then
@@ -60,6 +69,8 @@ _bridge_lock() {
 }
 
 # Args: jq options and expression. Fails when the ledger was not updated.
+# A run may write only to the ledger it claimed. Helpers outside a run, such as
+# a skill storing an agent ID, have no token and address tasks by ID.
 bridge_atomic_ledger_update() {
     bridge_is_enabled || return 0
     [[ ! -f "$_BRIDGE_LEDGER" ]] && return 1
@@ -67,7 +78,9 @@ bridge_atomic_ledger_update() {
     _bridge_lock || return 1
 
     local tmp="${_BRIDGE_LEDGER}.tmp.$$" rc=0
-    if ! jq "$@" "$_BRIDGE_LEDGER" > "$tmp" 2>/dev/null || ! mv "$tmp" "$_BRIDGE_LEDGER"; then
+    if [[ -n "$_BRIDGE_RUN_TOKEN" && "$(jq -r '.run_token // empty' "$_BRIDGE_LEDGER" 2>/dev/null)" != "$_BRIDGE_RUN_TOKEN" ]]; then
+        rc=1
+    elif ! jq "$@" "$_BRIDGE_LEDGER" > "$tmp" 2>/dev/null || ! mv "$tmp" "$_BRIDGE_LEDGER"; then
         rm -f "$tmp"
         rc=1
     fi
@@ -100,14 +113,9 @@ bridge_init_ledger() {
     bridge_is_enabled || return 0
     command -v jq &>/dev/null || return 1
 
-    # The caller runs in a command substitution, where $$ is its parent. Bash 3.2
-    # has no BASHPID, so ask a direct child for its parent instead.
-    local owner_pid="${BASHPID:-}" tmp rc=0
-    [[ -n "$owner_pid" ]] || owner_pid=$(exec sh -c 'echo "$PPID"')
-    local token="${owner_pid}-$(date +%s)-${RANDOM}${RANDOM}"
-
     mkdir -p "$_BRIDGE_DIR" || return 1
     _bridge_lock || return 1
+    local tmp rc=0 token="${_BRIDGE_PID}-$(date +%s)-${RANDOM}${RANDOM}"
 
     # Nested team guard: refuse to init if a running workflow already exists
     if _bridge_ledger_is_live; then
@@ -121,7 +129,7 @@ bridge_init_ledger() {
         --arg workflow "$workflow_name" \
         --arg group "$task_group" \
         --arg started "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-        --argjson pid "$owner_pid" \
+        --argjson pid "$_BRIDGE_PID" \
         --arg token "$token" \
         '{
             workflow: $workflow,
@@ -332,13 +340,12 @@ bridge_update_current_phase() {
 # Closes only the ledger this run initialized; fails when it was not closed.
 bridge_mark_workflow_complete() {
     bridge_is_enabled || return 0
+    [[ -n "$_BRIDGE_RUN_TOKEN" ]] || return 1
 
     bridge_atomic_ledger_update \
         --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
         --arg status "${1:-completed}" \
-        --arg token "${_BRIDGE_RUN_TOKEN:-}" \
-        'if .run_token == $token then .status = $status | .completed_at = $ts
-         else error("ledger belongs to another run") end'
+        '.status = $status | .completed_at = $ts'
 }
 
 # ═══════════════════════════════════════════════════════════════════════════════

@@ -899,7 +899,7 @@ registerTool("octopus_set_editor_context", "Inject IDE editor state (active file
         .string()
         .optional()
         .describe("Root directory of the current IDE workspace"),
-}, { title: "Set Editor Context", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }, async ({ filename, selection, cursor_line, language_id, workspace_root }) => {
+}, { title: "Set Editor Context", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false }, async ({ filename, selection, cursor_line, language_id, workspace_root }) => {
     // Validate paths — reject path traversal attempts
     for (const [label, value] of [["filename", filename], ["workspace_root", workspace_root]]) {
         if (value && /\.\.[\\/]/.test(value)) {
@@ -953,7 +953,7 @@ registerTool("octopus_list_skills", "List all available Claude Octopus skills wi
         ],
     };
 });
-registerTool("octopus_status", "Check Claude Octopus provider availability and configuration status.", { project_root: projectRootSchema }, { title: "Provider Status", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true }, async ({ project_root }, extra) => {
+registerTool("octopus_status", "Check Claude Octopus provider availability and configuration status.", { project_root: projectRootSchema }, { title: "Provider Status", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true }, async ({ project_root }, extra) => {
     const { text, isError } = await runOrchestrate("status", "", project_root, [], [], spawnOrchestrate, extra);
     return { content: [{ type: "text", text }], isError };
 });

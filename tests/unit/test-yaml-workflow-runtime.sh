@@ -84,8 +84,18 @@ ledger_result=$(
     # A run must not close a ledger another run has claimed.
     jq '.run_token = "other"' "$ledger" > "$ledger.new" && mv "$ledger.new" "$ledger"
     bridge_mark_workflow_complete || jq -r .status "$ledger"
+    bridge_register_task foreign codex probe || jq -c .tasks "$ledger"
+    # A refused run keeps working but never writes, even once the slot reopens.
+    execute_workflow_phase() {
+        jq '.status = "completed"' "$ledger" > "$ledger.new" && mv "$ledger.new" "$ledger"
+        bridge_register_task refused codex probe; echo /tmp/refused.md
+    }
+    run_yaml_workflow refused prompt 2>/dev/null; jq -c '[.status, .tasks]' "$ledger"
+    # A lock left by a dead workflow shell is cleared although its parent lives.
+    ( _bridge_lock )
+    bridge_init_ledger after-crash g && jq -r .workflow "$ledger"
 )
-if [[ "$ledger_result" == $'ownerless-kept\nrunning:first\n/tmp/synthesis.md\ncompleted\nfailed:second\nown-pid\nrunning:live\nrunning' ]]; then
+if [[ "$ledger_result" == $'ownerless-kept\nrunning:first\n/tmp/synthesis.md\ncompleted\nfailed:second\nown-pid\nrunning:live\nrunning\n{}\n/tmp/refused.md\n["completed",{}]\nafter-crash' ]]; then
     test_pass
 else
     test_fail "unexpected ledger states: $ledger_result"

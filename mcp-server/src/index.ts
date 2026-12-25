@@ -1142,7 +1142,7 @@ registerTool(
       .optional()
       .describe("Root directory of the current IDE workspace"),
   },
-  { title: "Set Editor Context", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  { title: "Set Editor Context", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   async ({ filename, selection, cursor_line, language_id, workspace_root }: ToolParams) => {
     // Validate paths — reject path traversal attempts
     for (const [label, value] of [["filename", filename], ["workspace_root", workspace_root]] as const) {
@@ -1210,7 +1210,7 @@ registerTool(
   "octopus_status",
   "Check Claude Octopus provider availability and configuration status.",
   { project_root: projectRootSchema },
-  { title: "Provider Status", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  { title: "Provider Status", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
   async ({ project_root }: ToolParams, extra?: ToolHandlerExtra) => {
     const { text, isError } = await runOrchestrate("status", "", project_root, [], [], spawnOrchestrate, extra);
     return { content: [{ type: "text" as const, text }], isError };
