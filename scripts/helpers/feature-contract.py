@@ -11,6 +11,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import signal
 import stat
 import subprocess
@@ -149,7 +150,7 @@ class Root:
         finally:
             os.close(parent)
 
-    def backup_publication_entry(self, path, parent, name, backup):
+    def backup_publication_entry(self, parent, name, backup):
         try:
             previous = os.stat(name, dir_fd=parent, follow_symlinks=False)
         except FileNotFoundError:
@@ -161,18 +162,24 @@ class Root:
         except OSError as error:
             if error.errno not in {errno.EPERM, errno.ENOSYS, errno.EOPNOTSUPP, errno.EXDEV}:
                 raise
-            data = self.read(path)
-            fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                         0o600, dir_fd=parent)
-            try:
-                with os.fdopen(fd, 'wb') as output:
-                    output.write(data)
-                    output.flush()
-                    os.fchmod(output.fileno(), stat.S_IMODE(previous.st_mode))
-                    os.fsync(output.fileno())
-            except OSError:
-                self.remove_publication_backup(parent, backup)
-                raise
+            source_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+            with os.fdopen(source_fd, 'rb') as source:
+                current = os.fstat(source.fileno())
+                if not stat.S_ISREG(current.st_mode) or not os.path.samestat(previous, current):
+                    raise ValueError('artifact target changed before backup')
+                fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                             0o600, dir_fd=parent)
+                try:
+                    with os.fdopen(fd, 'wb') as output:
+                        # Rollback preserves existing bytes, including legacy Specs
+                        # larger than the input limit for new artifacts.
+                        shutil.copyfileobj(source, output, length=65536)
+                        output.flush()
+                        os.fchmod(output.fileno(), stat.S_IMODE(current.st_mode))
+                        os.fsync(output.fileno())
+                except OSError:
+                    self.remove_publication_backup(parent, backup)
+                    raise
         return previous
 
     @staticmethod
@@ -194,7 +201,7 @@ class Root:
             for target in (path, metadata_path):
                 name = relative(target)[-1]
                 backup = '.octopus-stage-' + uuid.uuid4().hex
-                previous = self.backup_publication_entry(target, parent, name, backup)
+                previous = self.backup_publication_entry(parent, name, backup)
                 backups.append((target, name, backup, previous))
             try:
                 yield

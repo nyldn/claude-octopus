@@ -1108,8 +1108,29 @@ jq() {
                          provider='claude', model='unknown', run_id='fixture', target='',
                          distilled=False, preserve_phase=False, clarifications=str(metadata))
         storage.publish(args)
+        previous_spec = b'# Existing specification\n' + b'x' * storage.MAX_BYTES
+        previous_manifest = manifest.read_bytes()
+        path.write_bytes(previous_spec)
+        path.chmod(0o640)
         self.spec.write_text('# A replacement specification\n')
-        with self.subTest('hard links unavailable'):
+        write = storage.Root.write
+
+        def fail_manifest(root, target, data):
+            write(root, target, data)
+            if target == f'{feature}/feature.json':
+                raise OSError('injected error after manifest rename')
+
+        with self.subTest('restore a large Spec without hard links'):
+            with patch.object(storage.os, 'link', side_effect=OSError(errno.EOPNOTSUPP, 'no hard links')):
+                with patch.object(storage.Root, 'write', fail_manifest):
+                    with self.assertRaisesRegex(OSError, 'injected error'):
+                        storage.publish(args)
+            self.assertEqual(path.read_bytes(), previous_spec)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o640)
+            self.assertEqual(manifest.read_bytes(), previous_manifest)
+            self.assertEqual(list(path.parent.glob('.octopus-stage-*')), [])
+
+        with self.subTest('replace a large Spec without hard links'):
             with patch.object(storage.os, 'link', side_effect=OSError(errno.EOPNOTSUPP, 'no hard links')):
                 self.assertTrue(storage.publish(args)['published'])
             self.assertEqual(path.read_bytes(), self.spec.read_bytes())
