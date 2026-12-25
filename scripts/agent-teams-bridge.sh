@@ -91,9 +91,12 @@ bridge_init_ledger() {
 
     # Nested team guard: refuse to init if a running workflow already exists
     if [[ -f "$_BRIDGE_LEDGER" ]]; then
-        local existing_status
+        local existing_status existing_pid
         existing_status=$(jq -r '.status // "unknown"' "$_BRIDGE_LEDGER" 2>/dev/null)
-        if [[ "$existing_status" == "running" ]]; then
+        existing_pid=$(jq -r '.owner_pid // empty' "$_BRIDGE_LEDGER" 2>/dev/null)
+        # A ledger whose owner is gone (crash, or written before owner_pid) is stale.
+        if [[ "$existing_status" == "running" && "$existing_pid" =~ ^[1-9][0-9]*$ ]] \
+            && kill -0 "$existing_pid" 2>/dev/null; then
             log "WARN" "BRIDGE: Cannot create nested team — active workflow already running (status=$existing_status)" 2>/dev/null || true
             return 1
         fi
@@ -105,8 +108,10 @@ bridge_init_ledger() {
         --arg workflow "$workflow_name" \
         --arg group "$task_group" \
         --arg started "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        --argjson pid "$$" \
         '{
             workflow: $workflow,
+            owner_pid: $pid,
             task_group: $group,
             started_at: $started,
             status: "running",
@@ -192,23 +197,6 @@ bridge_mark_task_complete() {
 }
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# BRIDGE: Phase completion check
-# ═══════════════════════════════════════════════════════════════════════════════
-bridge_check_phase_complete() {
-    local phase="$1"
-
-    bridge_is_enabled || return 1
-    [[ ! -f "$_BRIDGE_LEDGER" ]] && return 1
-    command -v jq &>/dev/null || return 1
-
-    local total completed
-    total=$(jq -r ".phases.\"$phase\".total_tasks // 0" "$_BRIDGE_LEDGER" 2>/dev/null)
-    completed=$(jq -r ".phases.\"$phase\".completed_tasks // 0" "$_BRIDGE_LEDGER" 2>/dev/null)
-
-    [[ "$total" -gt 0 && "$completed" -ge "$total" ]]
-}
-
-# ═══════════════════════════════════════════════════════════════════════════════
 # BRIDGE: Quality gate injection and evaluation
 # ═══════════════════════════════════════════════════════════════════════════════
 bridge_inject_gate_task() {
@@ -269,98 +257,6 @@ bridge_evaluate_gate() {
 _bridge_registry_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 source "${_bridge_registry_dir}/lib/provider-registry.sh" || { echo "bridge: failed to load provider-registry.sh" >&2; return 1 2>/dev/null || exit 1; }
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# BRIDGE: Cross-provider task dispatch
-# ═══════════════════════════════════════════════════════════════════════════════
-bridge_get_idle_dispatch_target() {
-    local preferred_provider="${1:-claude}"
-
-    bridge_is_enabled || return 1
-    [[ ! -f "$_BRIDGE_LEDGER" ]] && return 1
-    command -v jq &>/dev/null || return 1
-
-    # Find providers with no running tasks
-    local provider_contract_json idle_providers
-    provider_contract_json=$(octo_provider_jq_contract_json) || return 1
-    idle_providers=$(jq -r --argjson provider_contract "$provider_contract_json" '
-        def canonical_provider($agent_type):
-            ($provider_contract.exact[$agent_type]
-             // ([ $provider_contract.prefixes[]
-                    | .prefix as $prefix
-                    | select($agent_type | startswith($prefix))
-                    | .id ][0])
-             // $agent_type);
-        [.tasks | to_entries[] | select(.value.status == "running")
-         | canonical_provider(.value.agent_type)] |
-        unique |
-        . as $busy |
-        ["codex", "agy", "claude"] - $busy |
-        .[]
-    ' "$_BRIDGE_LEDGER" 2>/dev/null)
-
-    # Prefer the requested provider
-    if grep -q "^${preferred_provider}$" <<< "$idle_providers"; then
-        echo "$preferred_provider"
-        return 0
-    fi
-
-    # Return first idle provider
-    echo "$idle_providers" | head -1
-}
-
-bridge_enqueue_cross_provider_task() {
-    local task_description="$1"
-    local source_provider="$2"
-    local target_provider="${3:-}"
-
-    bridge_is_enabled || return 0
-
-    bridge_atomic_ledger_update \
-        --arg desc "$task_description" \
-        --arg source "$source_provider" \
-        --arg target "$target_provider" \
-        --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-        '.cross_provider_queue += [{
-            description: $desc,
-            source: $source,
-            target: $target,
-            queued_at: $ts,
-            status: "pending"
-        }]'
-}
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# BRIDGE: Memory and warm start
-# ═══════════════════════════════════════════════════════════════════════════════
-bridge_route_memory() {
-    local phase="$1"
-    local key="$2"
-    local value="$3"
-
-    bridge_is_enabled || return 0
-
-    bridge_atomic_ledger_update \
-        --arg phase "$phase" \
-        --arg key "$key" \
-        --arg value "$value" \
-        '.memory.warm_start[$phase + "." + $key] = $value'
-}
-
-bridge_write_warm_start_memory() {
-    local phase="$1"
-    local content="$2"
-
-    bridge_is_enabled || return 0
-
-    local memory_file="${_BRIDGE_DIR}/warm-start-${phase}.md"
-    echo "$content" > "$memory_file"
-
-    bridge_atomic_ledger_update \
-        --arg phase "$phase" \
-        --arg file "$memory_file" \
-        '.memory.warm_start[$phase] = $file'
-}
-
 bridge_generate_phase_summary() {
     local phase="$1"
     local synthesis_file="$2"
@@ -386,15 +282,6 @@ bridge_generate_phase_summary() {
 # ═══════════════════════════════════════════════════════════════════════════════
 # BRIDGE: Ledger query utilities
 # ═══════════════════════════════════════════════════════════════════════════════
-bridge_get_phase_status() {
-    local phase="$1"
-
-    bridge_is_enabled || return 1
-    [[ ! -f "$_BRIDGE_LEDGER" ]] && return 1
-    command -v jq &>/dev/null || return 1
-
-    jq -r ".phases.\"$phase\" // empty" "$_BRIDGE_LEDGER" 2>/dev/null
-}
 
 bridge_get_workflow_status() {
     bridge_is_enabled || return 1
@@ -426,7 +313,8 @@ bridge_mark_workflow_complete() {
 
     bridge_atomic_ledger_update \
         --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-        '.status = "completed" | .completed_at = $ts'
+        --arg status "${1:-completed}" \
+        '.status = $status | .completed_at = $ts'
 }
 
 # ═══════════════════════════════════════════════════════════════════════════════

@@ -56,6 +56,33 @@ log() { :; }
 # shellcheck source=/dev/null
 source "$YAML_LIB"
 
+test_case "a finished workflow releases the bridge ledger and a stale one is recovered"
+ledger_result=$(
+    export HOME="$(mktemp -d "${TMPDIR:-/tmp}/bridge.XXXXXX")" OCTOPUS_AGENT_TEAMS_BRIDGE=enabled
+    mkdir -p "$HOME/.claude-octopus/bridge" "$HOME/config/workflows"
+    ledger="$HOME/.claude-octopus/bridge/task-ledger.json"
+    printf '{"status":"running","workflow":"old"}' > "$ledger"
+    source "$PROJECT_ROOT/scripts/agent-teams-bridge.sh"
+    parse_yaml_workflow() { return 0; }
+    yaml_get_phases() { printf 'probe\n'; }
+    handle_autonomy_checkpoint() { :; }
+    sleep() { :; }
+    CYAN="" NC="" PLUGIN_DIR="$HOME"
+    execute_workflow_phase() { jq -r '.status + ":" + .workflow' "$ledger" >&3; echo /tmp/synthesis.md; }
+    { run_yaml_workflow first prompt 2>/dev/null; } 3>&1
+    jq -r .status "$ledger"
+    execute_workflow_phase() { return 1; }
+    run_yaml_workflow second prompt >/dev/null 2>&1
+    jq -r '.status + ":" + .workflow' "$ledger"
+    bridge_init_ledger live g; bridge_init_ledger nested g || jq -r '.status + ":" + .workflow' "$ledger"
+    rm -rf "$HOME"
+)
+if [[ "$ledger_result" == $'running:first\n/tmp/synthesis.md\ncompleted\nfailed:second\nrunning:live' ]]; then
+    test_pass
+else
+    test_fail "unexpected ledger states: $ledger_result"
+fi
+
 # Force the awk fallback paths even when yq is installed on the host: the
 # machines this bug bit had no yq, and the fallback must stand on its own.
 # Shadow `command` so `command -v yq` fails inside the sourced functions.

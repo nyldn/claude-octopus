@@ -1495,6 +1495,27 @@ EOF
         test_fail "echoed prompt line became the failure reason: ${echoed_reason:-missing}"
     fi
 
+    test_case "Provider failures open the circuit breaker; cancellation does not"
+    breaker_result=$(
+        source "$PROJECT_ROOT/scripts/provider-router.sh"
+        _PROVIDER_STATE_DIR="$TEST_TMP_DIR/spawn-breaker"
+        OCTO_CB_FAILURE_THRESHOLD=2
+        log() { :; }
+        run_external_fixture terminated breaker-term-1 >/dev/null 2>&1
+        run_external_fixture terminated breaker-term-2 >/dev/null 2>&1
+        is_provider_available fake-api && printf 'cancelled:open-for-use '
+        run_external_fixture timeout breaker-timeout >/dev/null 2>&1
+        is_provider_available fake-api && printf 'one:open-for-use '
+        run_external_fixture exit breaker-exit >/dev/null 2>&1
+        is_provider_available fake-api || printf 'two:cooldown'
+    )
+    if [[ "$breaker_result" == "cancelled:open-for-use one:open-for-use two:cooldown" ]]; then
+        test_pass
+    else
+        test_fail "unexpected breaker states: ${breaker_result:-none}"
+    fi
+
+
     test_case "real supervised timeout terminalizes without contribution"
     run_external_fixture timeout external-timeout
     if [[ "$(run_contract_latest_transition spawn-external-timeout)" == timeout ]] && \

@@ -672,11 +672,11 @@ run_yaml_workflow() {
     log "INFO" "YAML Runtime: Starting workflow '$workflow_name' with $phase_count phases"
 
     # v8.7.0: Initialize bridge ledger
-    bridge_init_ledger "$workflow_name" "$task_group"
+    local bridge_owned=false
+    bridge_init_ledger "$workflow_name" "$task_group" && bridge_owned=true
 
     local phase_num=0
     local previous_output=""
-    local all_outputs=()
 
     while IFS= read -r phase_name; do
         [[ -z "$phase_name" ]] && continue
@@ -732,11 +732,11 @@ run_yaml_workflow() {
                    && mv "$phase_failed_tmp" "$session_dir/session.json" 2>/dev/null || rm -f "$phase_failed_tmp"
                 fi
             fi
+            [[ "$bridge_owned" == true ]] && bridge_mark_workflow_complete failed >/dev/null 2>&1 || true
             return 1
         fi
 
         previous_output="$phase_result"
-        all_outputs+=("$phase_result")
 
         # Update session state
         if command -v jq &>/dev/null && [[ -f "$session_dir/session.json" ]]; then
@@ -761,10 +761,12 @@ run_yaml_workflow() {
         sleep 1
     done <<< "$phases"
 
+    [[ "$bridge_owned" == true ]] && bridge_mark_workflow_complete >/dev/null 2>&1 || true
+
     log "INFO" "YAML Runtime: Workflow '$workflow_name' complete ($phase_num phases executed)"
 
     # Return the last synthesis file path
-    echo "${all_outputs[-1]:-}"
+    echo "$previous_output"
 }
 
 # v8.54.0: Single-agent probe for multi-agentic skill dispatch
