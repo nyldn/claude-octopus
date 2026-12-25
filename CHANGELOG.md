@@ -19,6 +19,7 @@
 - YAML workflows return their synthesis path on macOS's Bash 3.2.
 - Hooks no longer run commands planted in their `/tmp` state files.
 - Large non-ASCII editor selections no longer make later MCP calls fail.
+- Reusing a Tangle run ID no longer sends retries to the earlier run's agent.
 
 ## [12.2.5] - 2026-12-24
 
