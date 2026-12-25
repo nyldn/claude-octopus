@@ -114,8 +114,13 @@ if ! awk '
   }
   # An underline turns the preceding paragraph into a setext heading.
   paragraph && /^ ? ? ?(-+|=+)[[:space:]]*$/ { paragraph = 0; next }
-  # A nonblank indented code line can contain literal Markdown delimiters.
-  !in_comment && /^(    | *\t)/ && /[^[:space:]]/ { found = 1; exit }
+  # Indented code cannot interrupt a paragraph. Keep its continuation pending
+  # so a subsequent setext underline can classify the whole heading.
+  !in_comment && /^(    | *\t)/ && /[^[:space:]]/ {
+    if (paragraph) next
+    found = 1
+    exit
+  }
   {
     visible = record
     in_container = 0
