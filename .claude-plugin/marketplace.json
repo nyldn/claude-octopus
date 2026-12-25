@@ -15,7 +15,7 @@
         "source": "url",
         "url": "https://github.com/nyldn/claude-octopus.git"
       },
-      "description": "v12.3.0 - Providers with repeated temporary failures go on cooldown, context warnings start at 65%, and YAML workflows no longer block each other. 31 personas, 49 commands, 64 skills. Run /octo:setup.",
+      "description": "v12.3.0 - Providers with repeated temporary failures go on cooldown, a finished YAML workflow no longer blocks the next, and MCP clients can see which tools are read-only. 31 personas, 49 commands, 64 skills. Run /octo:setup.",
       "version": "12.3.0",
       "author": {
         "name": "nyldn",

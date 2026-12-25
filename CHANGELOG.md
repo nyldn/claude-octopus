@@ -11,9 +11,9 @@
 ### Changed
 
 - Three temporary failures without a success in between put a provider on a
-  five-minute cooldown. Errors Octopus does not recognize count as temporary;
-  sign-in, billing and invalid-request errors do not count. Set
-  `OCTO_CB_FAILURE_THRESHOLD` and `OCTO_CB_COOLDOWN_SECS` to change the limits.
+  five-minute cooldown. Errors Octopus does not recognize count as temporary.
+  Set `OCTO_CB_FAILURE_THRESHOLD` and `OCTO_CB_COOLDOWN_SECS` to change the
+  limits.
 - MCP connections use the current protocol fixes from SDK 1.32.3.
 - Less unused code to load: 32 shell functions and two capability flags are gone.
 
@@ -21,8 +21,9 @@
 
 - Background agents that keep timing out, stalling or hitting temporary errors
   now put their provider on cooldown.
-- Context warnings now start at 65% and 75%, within five tool calls. The 80%
-  warning repeats every fifth tool call instead of after every one.
+- Context warnings, which are off by default, now cover 65% and 75% as well as
+  80%, and the 80% warning no longer repeats after every tool call. Set
+  `OCTOPUS_CONTEXT_AWARENESS=on` to turn them on.
 - A finished or failed YAML workflow no longer blocks the next one.
 - YAML workflows return their synthesis path on macOS's Bash 3.2.
 - Hooks no longer run commands planted in their `/tmp` state files.
