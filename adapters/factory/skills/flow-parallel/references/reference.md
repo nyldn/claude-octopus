@@ -365,6 +365,11 @@ MODE="${1:-}"
 PLUGIN_ROOT="${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}"
 REGISTRY=""
 
+if [[ "$MODE" == --defer-cleanup && "$BASE_REF" != "${3:-}" ]]; then
+    echo "ERROR: launcher base does not match the wave base for $WP_ID" >&2
+    exit 1
+fi
+
 # Leave exit-code and .done behind when handling a worker failure so it can be
 # diagnosed from the retained evidence.
 fail() {
@@ -649,10 +654,19 @@ alone does not declare a dependency.
 
 **Wave-based launch sequence:**
 
+Restore the full `BASE_COMMIT` from Step 5 before running this block.
+
 ```bash
 PROJECT_ROOT="$(pwd)"
+: "${BASE_COMMIT:?Restore the frozen BASE_COMMIT from Step 5}"
+if ! resolved_base=$(git rev-parse --verify --end-of-options "$BASE_COMMIT^{commit}") ||
+   [[ "$BASE_COMMIT" != "$resolved_base" ]]; then
+  echo 'Restore the full frozen base commit from Step 5 before launching workers.' >&2
+  exit 1
+fi
 # Capture the plan once. Step 5 may have run in a different shell.
 PARALLEL_RESULTS_DIR=$(mktemp -d "$PROJECT_ROOT/.octo/parallel/run-results.XXXXXX") || exit 1
+printf '%s\n' "$BASE_COMMIT" > "$PARALLEL_RESULTS_DIR/base-commit" || exit 1
 WBS_FILE="$PARALLEL_RESULTS_DIR/wbs.json"
 cp -- .octo/parallel/wbs.json "$WBS_FILE" || exit 1
 WAVE_PLAN=$(python3 - "$WBS_FILE" <<'WAVEPLAN'
@@ -762,6 +776,10 @@ if [[ -n "${PARALLEL_RETRY_FROM:-}" ]]; then
   if [[ "$PARALLEL_RETRY_FROM" != "$PROJECT_ROOT/.octo/parallel/"run-results.* ]] ||
      ! cmp -s "$PARALLEL_RETRY_FROM/wbs.json" "$WBS_FILE"; then
     echo 'Restore the previous results directory and its unchanged work breakdown before retrying.' >&2
+    exit 1
+  fi
+  if ! cmp -s "$PARALLEL_RETRY_FROM/base-commit" "$PARALLEL_RESULTS_DIR/base-commit"; then
+    echo 'Selective retry requires the same saved base commit. Start a fresh run if the base changed or was not recorded.' >&2
     exit 1
   fi
   while read -r _ previous_id _; do
@@ -883,7 +901,7 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
       stop_failed_wave "${WAVE_PIDS[@]}"
       exit 1
     fi
-    bash ".octo/parallel/$WP_ID/launch.sh" --defer-cleanup "${PARALLEL_RESULTS_DIR##*/}" &
+    bash ".octo/parallel/$WP_ID/launch.sh" --defer-cleanup "${PARALLEL_RESULTS_DIR##*/}" "$BASE_COMMIT" &
     WP_PID=$!
     WAVE_IDS+=("$WP_ID")
     WAVE_PIDS+=("$WP_PID")
@@ -986,9 +1004,11 @@ echo "All waves executed."
 Proceed to Step 7 when the wave command returns. Restore the exact
 `PARALLEL_RESULTS_DIR` assignment printed by that invocation in the next shell.
 To retry failed or incomplete packages, first stop or wait for any remaining
-workers. With the same saved work breakdown, set `PARALLEL_RETRY_FROM` to the
-previous invocation's results directory and rerun Step 6. The new results
-include the prior successful packages and the outcomes of the packages retried.
+workers. With the same saved work breakdown and frozen base commit, set
+`PARALLEL_RETRY_FROM` to the previous invocation's results directory and rerun
+Step 6. The new results include the prior successful packages and the outcomes
+of the packages retried. Start a fresh run if the base changed or the earlier
+results do not record a base.
 
 ---
 

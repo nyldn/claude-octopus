@@ -957,7 +957,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
     for scenario in ('write failure', 'success', 'concurrent retry', 'retry pending cleanup',
                      'stale diagnostics', 'dirty deferred cleanup', 'unreadable cleanup marker',
                      'marker lost before monitoring', 'stalled deferred cleanup',
-                     'failed reused copy'):
+                     'failed reused copy', 'changed retry base', 'missing retry base',
+                     'launcher base mismatch'):
         write_fails = scenario == 'write failure'
         concurrent = scenario == 'concurrent retry'
         pending = scenario == 'retry pending cleanup'
@@ -1008,7 +1009,14 @@ git commit -qm worker --allow-empty
             manifest.parent.mkdir(parents=True)
             manifest.write_text('{"name":"octo"}')
             env.update(PATH=str(binary) + ':' + os.environ['PATH'],
-                       CLAUDE_PLUGIN_ROOT=str(plugin), CODEX_PLUGIN_ROOT=str(plugin), OCTO_ROOT=str(plugin))
+                       CLAUDE_PLUGIN_ROOT=str(plugin), CODEX_PLUGIN_ROOT=str(plugin), OCTO_ROOT=str(plugin),
+                       BASE_COMMIT=base)
+            env.pop('PARALLEL_RETRY_FROM', None)
+            if scenario == 'launcher base mismatch':
+                subprocess.run(['git', 'commit', '-qm', 'new base', '--allow-empty'],
+                               cwd=project, env=env, check=True)
+                env['BASE_COMMIT'] = subprocess.check_output(
+                    ['git', 'rev-parse', 'HEAD'], cwd=project, env=env, text=True).strip()
             wave_recipe = recipe
             if scenario == 'stale diagnostics':
                 (worker / 'output.md').write_text('previous output\n')
@@ -1111,6 +1119,13 @@ git commit -qm worker --allow-empty
             (binary / 'bash').unlink(missing_ok=True)
             worktree = project.parent / '.octo-worktree-repo-WP-1'
             run_dir = next(worker.parent.glob('run-results.*'))
+            if scenario == 'launcher base mismatch':
+                checks += 1
+                if (result.returncode == 0 or worktree.exists()
+                        or 'launcher base does not match the wave base' not in result.stderr):
+                    failures.append(f'{tree}: worker ran with a different base than its wave\n'
+                                    f'{result.stdout}{result.stderr}')
+                continue
             if scenario == 'stalled deferred cleanup':
                 checks += 1
                 request = run_dir / 'WP-1/cleanup-request'
@@ -1144,6 +1159,28 @@ git commit -qm worker --allow-empty
                                     f'{result.stdout}{result.stderr}')
                 continue
             branch_commit = subprocess.check_output(['git', 'rev-parse', 'octo/wp-1'], cwd=project, env=env, text=True).strip()
+            if scenario in ('changed retry base', 'missing retry base'):
+                checks += 1
+                retry_env = dict(env, PARALLEL_RETRY_FROM=str(run_dir))
+                if scenario == 'changed retry base':
+                    subprocess.run(['git', 'commit', '-qm', 'new base', '--allow-empty'],
+                                   cwd=project, env=env, check=True)
+                    new_base = subprocess.check_output(
+                        ['git', 'rev-parse', 'HEAD'], cwd=project, env=env, text=True).strip()
+                    retry_env['BASE_COMMIT'] = new_base
+                    launch = worker / 'launch.sh'
+                    launch.write_text(launch.read_text().replace(base, new_base))
+                else:
+                    (run_dir / 'base-commit').unlink(missing_ok=True)
+                retry = subprocess.run(['bash', '-c', recipe], cwd=project, env=retry_env,
+                                       capture_output=True, text=True, timeout=15)
+                new_runs = [path for path in worker.parent.glob('run-results.*') if path != run_dir]
+                if (result.returncode or retry.returncode == 0
+                        or any((path / 'WP-1').exists() for path in new_runs)
+                        or 'same saved base commit' not in retry.stderr):
+                    failures.append(f'{tree}: {scenario} reused an unbound successful result\n'
+                                    f'{retry.stdout}{retry.stderr}')
+                continue
             if scenario == 'failed reused copy':
                 checks += 1
                 interrupted_copy = '''cp() {
@@ -1433,7 +1470,14 @@ exit 70
             env = dict(os.environ, PATH=str(binary) + ':' + os.environ['PATH'],
                        HOME=str(fixture_home), OCTO_ROOT=plugin_root,
                        WAVE_SCENARIO=scenario, WAVE_CLOCK=str(project / 'clock'),
-                       CLAUDE_PLUGIN_ROOT=plugin_root, CODEX_PLUGIN_ROOT=plugin_root)
+                       CLAUDE_PLUGIN_ROOT=plugin_root, CODEX_PLUGIN_ROOT=plugin_root,
+                       GIT_CONFIG_GLOBAL=str(fixture_home / '.gitconfig'), GIT_CONFIG_NOSYSTEM='1')
+            env.pop('PARALLEL_RETRY_FROM', None)
+            subprocess.run(['git', 'init', '-q'], cwd=project, env=env, check=True)
+            subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                            'commit', '-qm', 'base', '--allow-empty'], cwd=project, env=env, check=True)
+            env['BASE_COMMIT'] = subprocess.check_output(
+                ['git', 'rev-parse', 'HEAD'], cwd=project, env=env, text=True).strip()
             try:
                 wave_recipe = recipe
                 if scenario in ('missing invocation dependency status', 'failed invocation dependency status'):
