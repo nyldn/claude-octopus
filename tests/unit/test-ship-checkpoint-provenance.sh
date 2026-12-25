@@ -428,7 +428,10 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                     '| ID | Severity | Category | Description | Created | Resolved | Resolution |\n'
                     '|----|----------|----------|-------------|---------|----------|------------|\n'
                     '| <!-- Resolved issues moved here --> |\n'
+                    '### First phase\n'
                     '| ISS-20261225-002 | high | logic-error | Fixed | 2026-12-25 | 2026-12-25 | Verified |\n'
+                    '#### Follow-up\n'
+                    '- [x] Ignore legacy entries when canonical rows exist\n'
                     '| ISS-20261225-1000 | low | ux | Fixed | 2026-12-25 | 2026-12-25 | Verified |\n'
                     '\n## Notes\n'
                     '- [x] Unrelated checklist entry\n'
@@ -439,8 +442,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                 valid = valid and table_metrics.stdout == 'Issues resolved: 2\nLessons captured: 2\n'
                 (state.parent / 'ISSUES.md').write_text(
                     '## Open Issues\n- [ ] Pending\n'
-                    '\n## Resolved Issues\n- [x] Earlier resolved item\n'
-                    '\n## Notes\n- [x] Unrelated checklist entry\n'
+                    '\n## Resolved Issues\n### Earlier phase\n- [x] Earlier resolved item\n'
+                    '\n# Notes\n### References\n- [x] Unrelated checklist entry\n'
                 )
                 legacy_metrics = run(metrics_recipe)
                 valid = valid and legacy_metrics.returncode == 0

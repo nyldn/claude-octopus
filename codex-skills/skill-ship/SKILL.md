@@ -747,7 +747,7 @@ ISSUES_RESOLVED=0
 if [[ -f "$METRICS_STATE/ISSUES.md" ]]; then
     ISSUES_RESOLVED=$(awk '
       /^##[[:blank:]]+Resolved Issues[[:space:]]*$/ { has_section = in_resolved = 1; next }
-      /^#+[[:blank:]]/ { in_resolved = 0 }
+      /^##?[[:blank:]]/ { in_resolved = 0 }
       in_resolved && /^[[:blank:]]*\|[[:blank:]]*ISS-[0-9]+-[0-9]+[[:blank:]]*\|/ { resolved++ }
       /^- \[x\]/ {
         legacy++
