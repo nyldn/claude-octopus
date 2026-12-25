@@ -66,20 +66,13 @@ research_dispatch_command() {
 }
 
 research_dispatch_publication() {
-    if [[ -z "${OCTOPUS_ACTIVE_PROBE_TASK_GROUP:-}" ]]; then
-        if [[ -n "${OCTOPUS_ORCHESTRATOR_PID:-}" ]]; then
-            # Let the orchestrator's signal trap interrupt wait and clean up
-            # its descendants while the publishing child still owns the lock.
-            _research_dispatch_publication "$@" &
-            wait "$!"
-        else
-            _research_dispatch_publication "$@"
-        fi
+    if [[ -z "${OCTOPUS_ACTIVE_PROBE_TASK_GROUP:-}" && -z "${OCTOPUS_ORCHESTRATOR_PID:-}" ]]; then
+        _research_dispatch_publication "$@"
         return $?
     fi
 
-    # The probe's signal trap can interrupt wait. The publishing child and
-    # its descendants retain the lock descriptor until they exit.
+    # Let the caller interrupt wait. The publisher and its descendants
+    # retain the run lock until publication or rollback finishes.
     local active_research_publication_pid="" publication_launching=true
     local previous_background_pid="${!:-}"
     _research_dispatch_publication "$@" &
@@ -548,6 +541,33 @@ research_synthesis_select_draft() {
     fi
 }
 
+research_cleanup_synthesis_publication() {
+    local staged="$1" previous="$2" synthesis_file="$3" digest="$4" manifest="$5" destination_dir="$6"
+    # Complete any rollback even if the caller signals again during cleanup.
+    trap '' INT TERM
+    # The staged entry disappears at rename. The manifest can commit before
+    # research_run_update returns, so consult it before rolling anything back.
+    if [[ ! -e "$staged" ]] &&
+       ! { [[ "$(research_manifest_value "$manifest" status)" == completed ]] &&
+           [[ "$(research_manifest_value "$manifest" synthesis_name)" == "${synthesis_file##*/}" ]] &&
+           [[ "$(research_manifest_value "$manifest" synthesis_sha256)" == "$digest" ]]; }; then
+        if [[ -L "$synthesis_file" || ! -f "$synthesis_file" ||
+              "$(research_sha256 "$synthesis_file")" != "$digest" ]]; then
+            printf 'Research synthesis changed during publication: %s\n' "$synthesis_file" >&2
+        elif [[ -e "$previous" || -L "$previous" ]]; then
+            mv -f -- "$previous" "$destination_dir/" || true
+        else
+            rm -f -- "$synthesis_file" || true
+        fi
+        if [[ -e "$previous" || -L "$previous" ]]; then
+            printf 'Could not restore the previous research synthesis. Its backup is at: %s\n' "$previous" >&2
+            return
+        fi
+    fi
+    rm -f -- "$staged" "$previous"
+    rmdir -- "${previous%/*}" "${staged%/*}"
+}
+
 research_synthesis_publish() (
     local draft_file="$1" synthesis_file="$2"
     [[ -n "${RESEARCH_RUN_DIR:-}" ]] || return 0
@@ -598,7 +618,9 @@ research_synthesis_publish() (
     # Retain the old directory entry until the manifest commits the replacement.
     # Preserve symlinks as entries without reading their targets.
     # shellcheck disable=SC2064
-    trap "rm -f -- $(printf '%q' "$staged") $(printf '%q' "$previous"); rmdir -- $(printf '%q' "$previous_dir") $(printf '%q' "$staging_dir")" EXIT
+    trap "research_cleanup_synthesis_publication $(printf '%q ' "$staged" "$previous" "$synthesis_file" "$synthesis_sha256" "$RESEARCH_RUN_DIR/manifest.json" "$destination_dir")" EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     if [[ -L "$synthesis_file" || -e "$synthesis_file" ]]; then
         if [[ ! -L "$synthesis_file" && ! -f "$synthesis_file" ]] ||
            ! cp -pP -- "$synthesis_file" "$previous"; then
@@ -613,20 +635,6 @@ research_synthesis_publish() (
     if ! research_run_update "complete" "completed" "synthesis=$synthesis_file" \
         "${synthesis_file##*/}" "$synthesis_sha256"; then
         printf 'Could not record research completion for: %s\n' "$synthesis_file" >&2
-        if [[ -L "$synthesis_file" || ! -f "$synthesis_file" ||
-              "$(research_sha256 "$synthesis_file")" != "$synthesis_sha256" ]]; then
-            printf 'Research synthesis changed during publication: %s\n' "$synthesis_file" >&2
-        elif [[ -e "$previous" || -L "$previous" ]]; then
-            if mv -f -- "$previous" "$destination_dir/"; then
-                return 2
-            fi
-        elif rm -f -- "$synthesis_file"; then
-            return 2
-        fi
-        if [[ -e "$previous" || -L "$previous" ]]; then
-            trap - EXIT
-            printf 'Could not restore the previous research synthesis. Its backup is at: %s\n' "$previous" >&2
-        fi
         return 2
     fi
 )

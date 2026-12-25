@@ -1412,8 +1412,11 @@ else
     test_fail "locked research publication did not cancel cleanly"
 fi
 
-test_case "SIGTERM stops standalone research verification and resume before publication"
+test_case "SIGTERM stops standalone research verification and resume across publication boundaries"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PYTHON'
+from itertools import product
+import hashlib
+import json
 import os
 from pathlib import Path
 import signal
@@ -1424,22 +1427,42 @@ import time
 root, temp = map(Path, sys.argv[1:])
 hook = temp / "publication-fixture.sh"
 hook.write_text(r'''
+pause_publication() {
+    touch "$OCTO_TEST_PUBLICATION/started"
+    while [[ ! -f "$OCTO_TEST_PUBLICATION/release" ]]; do sleep 0.05; done
+    touch "$OCTO_TEST_PUBLICATION/finished"
+}
 source() {
     builtin source "$@" || return $?
     case "$1" in
         */lib/research-evidence.sh)
-            research_verify_synthesis() {
-                touch "$OCTO_TEST_PUBLICATION/started"
-                while [[ ! -f "$OCTO_TEST_PUBLICATION/release" ]]; do sleep 0.05; done
-                touch "$OCTO_TEST_PUBLICATION/finished"
-            }
+            case "$OCTO_TEST_PUBLICATION_PHASE" in
+                before-publish)
+                    research_verify_synthesis() { pause_publication; }
+                    ;;
+                before-commit)
+                    mv() {
+                        command mv "$@" || return $?
+                        if [[ "${3:-}" == */.synthesis.*/probe-synthesis-*.md &&
+                              "${3:-}" != */previous/* ]]; then
+                            pause_publication
+                        fi
+                    }
+                    ;;
+                after-commit)
+                    research_run_event() {
+                        if [[ "$2" == run.complete ]]; then pause_publication; fi
+                    }
+                    ;;
+            esac
             ;;
     esac
     return 0
 }
 ''')
-for command in ("research-verify", "research-resume"):
-    fixture = temp / command
+for command, phase in product(("research-verify", "research-resume"),
+                              ("before-publish", "before-commit", "after-commit")):
+    fixture = temp / f"{command}-{phase}"
     workspace = fixture / "workspace"
     session = "publication-fixture"
     results = workspace / "results" / session
@@ -1456,7 +1479,12 @@ for command in ("research-verify", "research-resume"):
     draft = workspace / "research-runs/cancel-standalone/synthesis-draft.md"
     draft.write_text("The result is provisional [inference].\n")
     result = results / "probe-synthesis-cancel-standalone.md"
-    result.write_text("Previously published synthesis.\n")
+    previous = b"Previously published synthesis.\n"
+    result.write_bytes(previous)
+    manifest_path = draft.parent / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest.update(synthesis_name=result.name, synthesis_sha256=hashlib.sha256(previous).hexdigest())
+    manifest_path.write_text(json.dumps(manifest, indent=2))
     args = ["bash", str(root / "scripts/orchestrate.sh"), command, "cancel-standalone"]
     if command == "research-verify":
         supplied_draft = fixture / "draft.md"
@@ -1464,7 +1492,8 @@ for command in ("research-verify", "research-resume"):
         args.append(str(supplied_draft))
     with (fixture / "logs").open("w+") as logs:
         with subprocess.Popen(args, cwd=fixture,
-                              env=dict(env, BASH_ENV=str(hook), OCTO_TEST_PUBLICATION=str(fixture)),
+                              env=dict(env, BASH_ENV=str(hook), OCTO_TEST_PUBLICATION=str(fixture),
+                                       OCTO_TEST_PUBLICATION_PHASE=phase),
                               stdout=logs, stderr=logs, start_new_session=True) as wrapper:
             try:
                 deadline = time.monotonic() + 12
@@ -1474,6 +1503,9 @@ for command in ("research-verify", "research-resume"):
                     time.sleep(0.02)
                 logs.seek(0)
                 assert (fixture / "started").is_file(), (command, logs.read())
+                assert result.read_bytes() == (previous if phase == "before-publish" else draft.read_bytes()), (
+                    command, phase, "wrong result at the cancellation barrier"
+                )
                 wrapper.send_signal(signal.SIGTERM)
                 try:
                     status = wrapper.wait(timeout=8)
@@ -1484,7 +1516,12 @@ for command in ("research-verify", "research-resume"):
                     raise
                 assert status == 143, (command, status)
                 assert not (fixture / "finished").exists(), command
-                assert result.read_text() == "Previously published synthesis.\n", command
+                expected = draft.read_bytes() if phase == "after-commit" else previous
+                assert result.read_bytes() == expected, (command, phase)
+                manifest = json.loads(manifest_path.read_text())
+                assert manifest["synthesis_sha256"] == hashlib.sha256(expected).hexdigest(), (command, phase)
+                assert (manifest["status"] == "completed") == (phase == "after-commit"), (command, phase)
+                assert not list(results.glob(".synthesis.*")), (command, phase)
                 # A fresh command must be able to acquire the run lock and publish.
                 retry = subprocess.run(args, cwd=fixture, env=env, capture_output=True, text=True, timeout=12)
                 assert retry.returncode == 0, (command, retry)

@@ -693,6 +693,8 @@ octopus_orchestrator_cancel_active() {
     elif [[ -n "${OCTOPUS_ACTIVE_PROBE_TASK_GROUP:-}" ]] \
          && declare -F octopus_probe_cancel_active >/dev/null 2>&1; then
         octopus_probe_cancel_active "$signal_name" || true
+    elif declare -F research_cancel_active_publication >/dev/null 2>&1; then
+        research_cancel_active_publication
     fi
 }
 
