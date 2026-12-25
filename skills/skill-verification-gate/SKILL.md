@@ -105,23 +105,13 @@ fi
 
 if ! awk '
   {
-    rest = $(0)
-    visible = ""
-    while (1) {
-      if (in_comment) {
-        close_at = index(rest, "-->")
-        if (!close_at) break
-        rest = substr(rest, close_at + 3)
-        in_comment = 0
-      }
-      open_at = index(rest, "<!--")
-      if (!open_at) {
-        visible = visible rest
-        break
-      }
-      visible = visible substr(rest, 1, open_at - 1)
-      rest = substr(rest, open_at + 4)
-      in_comment = 1
+    visible = $(0)
+    while (in_comment || visible ~ /^[[:space:]]*<!--/) {
+      if (!in_comment) sub(/^[[:space:]]*<!--/, "", visible)
+      close_at = index(visible, "-->")
+      in_comment = !close_at
+      if (in_comment) next
+      visible = substr(visible, close_at + 3)
     }
     if (visible !~ /[^[:space:]]/ || visible ~ /^[[:space:]]*#+([[:space:]]|$)/) next
     compact = visible
@@ -138,7 +128,7 @@ fi
 printf 'Synthesis has content in %s.\n' "$synthesis_file"
 ```
 
-Headings, horizontal rules, and hidden HTML comments do not count as findings.
+Headings, horizontal rules, and leading HTML comments do not count as findings.
 Read the checked file and verify its findings against the workflow's evidence
 before reporting success.
 

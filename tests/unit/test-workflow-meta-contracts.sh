@@ -561,11 +561,13 @@ headings_synthesis="$synthesis_results/probe-synthesis-headings.md"
 comment_synthesis="$synthesis_results/probe-synthesis-comment.md"
 separators_synthesis="$synthesis_results/probe-synthesis-separators.md"
 valid_synthesis="$synthesis_results/probe-synthesis-current [2].md"
+literal_comment_synthesis="$synthesis_results/probe-synthesis-literal-comment.md"
 : > "$empty_synthesis"
 printf '# Current synthesis\n\n## Findings\n' > "$headings_synthesis"
 printf '# Current synthesis\n<!-- Add findings here.\nThe template remains unfilled. -->\n## Findings <!-- heading comment -->\n' > "$comment_synthesis"
 printf '# Current synthesis\n---\n* * *\n___\n' > "$separators_synthesis"
 printf '# Current synthesis\n<!-- author note\ncontinued --> <!-- second note --> Verified finding without a trailing newline' > "$valid_synthesis"
+printf '# Handling `<!--`\nVerified finding.\n' > "$literal_comment_synthesis"
 
 verification_entries=(
     .claude/skills/skill-verification-gate
@@ -599,13 +601,15 @@ for entry in "${verification_entries[@]}"; do
             test_pass
         fi
     done
-    test_case "$entry synthesis gate accepts the specified result with findings"
-    if [[ -n "$synthesis_check" ]] &&
-       HOME="$synthesis_home" SYNTHESIS_FILE="$valid_synthesis" bash -euo pipefail -c "$synthesis_check" >/dev/null 2>&1; then
-        test_pass
-    else
-        test_fail "the synthesis check rejected the specified valid path"
-    fi
+    for accepted_path in "$valid_synthesis" "$literal_comment_synthesis"; do
+        test_case "$entry synthesis gate accepts ${accepted_path##*/} with findings"
+        if [[ -n "$synthesis_check" ]] &&
+           HOME="$synthesis_home" SYNTHESIS_FILE="$accepted_path" bash -euo pipefail -c "$synthesis_check" >/dev/null 2>&1; then
+            test_pass
+        else
+            test_fail "the synthesis check rejected the specified valid path"
+        fi
+    done
 done
 
 test_case "Enforcement pattern examples use language-tagged fences"
