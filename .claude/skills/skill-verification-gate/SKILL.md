@@ -116,16 +116,22 @@ if ! awk '
       visible = substr(visible, close_at + 3)
     }
     if (visible !~ /[^[:space:]]/ || visible ~ /^[[:space:]]*#+([[:space:]]|$)/) next
-    # Strip complete inline comments when identifying a separator.
+    # Strip inline comments when identifying a separator.
     compact = visible
     while (open_at = index(compact, "<!--")) {
       tail = substr(compact, open_at + 4)
       close_at = index(tail, "-->")
-      if (!close_at) break
+      if (!close_at) {
+        compact = substr(compact, 1, open_at - 1)
+        break
+      }
       compact = substr(compact, 1, open_at - 1) substr(tail, close_at + 3)
     }
     gsub(/[[:space:]]/, "", compact)
-    if (compact ~ /^(---+|[*][*][*]+|___+)$/) next
+    if (compact ~ /^(---+|[*][*][*]+|___+)$/) {
+      in_comment = open_at && !close_at
+      next
+    }
     found = 1
     exit
   }
