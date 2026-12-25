@@ -76,14 +76,31 @@ bridge_atomic_ledger_update() {
 # ═══════════════════════════════════════════════════════════════════════════════
 # BRIDGE: Ledger initialization
 # ═══════════════════════════════════════════════════════════════════════════════
-# Running means a live owner.
+# Start time of a process, to tell an owner from a later process with its PID.
+# Linux ticks since boot do not move when the clock is adjusted, unlike ps.
+_bridge_process_start() {
+    local stat
+    if { IFS= read -r stat < "/proc/$1/stat"; } 2>/dev/null; then
+        # Field 22, counted after the command name, which may contain spaces.
+        # shellcheck disable=SC2086
+        set -- ${stat##*) }
+        echo "${20:-}"
+    else
+        LC_ALL=C TZ=UTC ps -o lstart= -p "$1" 2>/dev/null || true
+    fi
+}
+
+# Running means a live owner. An unreadable start time counts as a match.
 _bridge_ledger_is_live() {
-    local status pid
+    local status pid recorded current
     [[ -f "$_BRIDGE_LEDGER" ]] || return 1
     status=$(jq -r '.status // "unknown"' "$_BRIDGE_LEDGER" 2>/dev/null) || return 1
     [[ "$status" == "running" ]] || return 1
     pid=$(jq -r '.owner_pid // empty' "$_BRIDGE_LEDGER" 2>/dev/null) || pid=""
-    [[ "$pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$pid" 2>/dev/null
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$pid" 2>/dev/null || return 1
+    recorded=$(jq -r '.owner_start // empty' "$_BRIDGE_LEDGER" 2>/dev/null) || recorded=""
+    current=$(_bridge_process_start "$pid")
+    [[ -z "$recorded" || -z "$current" || "$recorded" == "$current" ]]
 }
 
 bridge_init_ledger() {
@@ -111,10 +128,12 @@ bridge_init_ledger() {
         --arg group "$task_group" \
         --arg started "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
         --argjson pid "$_OCTO_EVENT_PID" \
+        --arg owner_start "$(_bridge_process_start "$_OCTO_EVENT_PID")" \
         --arg token "$token" \
         '{
             workflow: $workflow,
             owner_pid: $pid,
+            owner_start: $owner_start,
             run_token: $token,
             task_group: $group,
             started_at: $started,
@@ -366,9 +385,9 @@ bridge_get_agent_id() {
     command -v jq &>/dev/null || return 1
 
     local agent_id
-    agent_id=$(jq -r --arg id "$task_id" '.[$id].agent_id // empty' "${_BRIDGE_DIR}/agent-ids.json" 2>/dev/null)
+    agent_id=$(jq -r --arg id "$task_id" '.[$id].agent_id // empty' "${_BRIDGE_DIR}/agent-ids.json" 2>/dev/null) || agent_id=""
     # Older versions stored IDs in their ledger.
-    [[ -n "$agent_id" ]] || agent_id=$(jq -r --arg id "$task_id" '.tasks[$id].agent_id // empty' "${_BRIDGE_DIR}/task-ledger.json" 2>/dev/null)
+    [[ -n "$agent_id" ]] || agent_id=$(jq -r --arg id "$task_id" '.tasks[$id].agent_id // empty' "${_BRIDGE_DIR}/task-ledger.json" 2>/dev/null) || agent_id=""
 
     if [[ -n "$agent_id" ]]; then
         echo "$agent_id"

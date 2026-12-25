@@ -103,7 +103,11 @@ ledger_result=$(
     jq '.expired = {agent_id: "x", stored_at: (now - 2600000)}' "$ids" > "$ids.new" && mv "$ids.new" "$ids"
     bridge_store_agent_id newer agent-2
     echo "$(bridge_get_agent_id old-task) $(jq -c keys "$ids")"
+    ( set -e; echo '{' > "$ids"; bridge_get_agent_id old-task )
     cmp -s "$legacy" "$HOME/legacy.before" && echo legacy-untouched
+    # A live process that merely reused the owner's PID does not hold the ledger.
+    jq '.owner_start = "another process"' "$ledger" > "$ledger.new" && mv "$ledger.new" "$ledger"
+    bridge_init_ledger reused-pid g && jq -r .workflow "$ledger"
     # Simultaneous recoveries of one abandoned ledger and lock: exactly one wins.
     jq '.owner_pid = 99999999' "$ledger" > "$ledger.new" && mv "$ledger.new" "$ledger"
     ( _bridge_lock "$ledger" )
@@ -124,7 +128,7 @@ ledger_result=$(
     wait
     grep -c won "$HOME/won"
 )
-if [[ "$ledger_result" == $'running:first\n/tmp/synthesis.md\ncompleted\nfailed:second\nown-pid\nrunning:live\nrunning\n{}\n/tmp/refused.md\n["completed",{}]\nafter-crash\nagent-1 {}\nold-agent ["late-task","newer"]\nlegacy-untouched\n1' ]]; then
+if [[ "$ledger_result" == $'running:first\n/tmp/synthesis.md\ncompleted\nfailed:second\nown-pid\nrunning:live\nrunning\n{}\n/tmp/refused.md\n["completed",{}]\nafter-crash\nagent-1 {}\nold-agent ["late-task","newer"]\nold-agent\nlegacy-untouched\nreused-pid\n1' ]]; then
     test_pass
 else
     test_fail "unexpected ledger states: $ledger_result"
