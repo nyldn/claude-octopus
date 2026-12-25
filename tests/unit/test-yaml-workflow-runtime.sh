@@ -58,11 +58,15 @@ source "$YAML_LIB"
 
 test_case "a finished workflow releases the bridge ledger and a stale one is recovered"
 ledger_result=$(
-    export HOME="$(mktemp -d "${TMPDIR:-/tmp}/bridge.XXXXXX")" OCTOPUS_AGENT_TEAMS_BRIDGE=enabled
+    export HOME="$TEST_TMP_DIR/bridge-home" OCTOPUS_AGENT_TEAMS_BRIDGE=enabled
+    trap 'rm -rf "$HOME"' EXIT
     mkdir -p "$HOME/.claude-octopus/bridge" "$HOME/config/workflows"
     ledger="$HOME/.claude-octopus/bridge/task-ledger.json"
     printf '{"status":"running","workflow":"old"}' > "$ledger"
     source "$PROJECT_ROOT/scripts/agent-teams-bridge.sh"
+    # An ownerless ledger is kept while fresh and reclaimed once it goes quiet.
+    bridge_init_ledger early g || echo ownerless-kept
+    touch -t 202001010000 "$ledger"
     parse_yaml_workflow() { return 0; }
     yaml_get_phases() { printf 'probe\n'; }
     handle_autonomy_checkpoint() { :; }
@@ -74,10 +78,14 @@ ledger_result=$(
     execute_workflow_phase() { return 1; }
     run_yaml_workflow second prompt >/dev/null 2>&1
     jq -r '.status + ":" + .workflow' "$ledger"
+    # The owner is the workflow subshell, not the orchestrator that started it.
+    ( bridge_init_ledger child g; [[ "$(jq -r .owner_pid "$ledger")" != "$$" ]] && echo own-pid )
     bridge_init_ledger live g; bridge_init_ledger nested g || jq -r '.status + ":" + .workflow' "$ledger"
-    rm -rf "$HOME"
+    # A run must not close a ledger another run has claimed.
+    jq '.run_token = "other"' "$ledger" > "$ledger.new" && mv "$ledger.new" "$ledger"
+    bridge_mark_workflow_complete || jq -r .status "$ledger"
 )
-if [[ "$ledger_result" == $'running:first\n/tmp/synthesis.md\ncompleted\nfailed:second\nrunning:live' ]]; then
+if [[ "$ledger_result" == $'ownerless-kept\nrunning:first\n/tmp/synthesis.md\ncompleted\nfailed:second\nown-pid\nrunning:live\nrunning' ]]; then
     test_pass
 else
     test_fail "unexpected ledger states: $ledger_result"

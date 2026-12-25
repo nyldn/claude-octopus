@@ -4,26 +4,20 @@
 
 ### Added
 
-- Every MCP server tool now carries a title and safety annotations, so clients
-  can tell read-only tools from workflows that run external providers.
+- MCP clients can tell read-only tools from workflows that run external providers.
 
 ### Changed
 
-- Update the MCP SDK to 1.32.3.
-- Remove 32 shell functions and two capability flags that nothing used.
+- MCP connections use the current protocol fixes from SDK 1.32.3.
+- Less unused code to load: 32 shell functions and two capability flags are gone.
 
 ### Fixed
 
-- Provider timeouts, stalls and errors from background agents now count toward
-  the circuit breaker. Only quota and sign-in failures did before, so a failing
-  provider kept being retried. Cancelled runs do not count.
-- Context warnings appear at 65% and 75% usage, and the 80% warning no longer
-  repeats on every tool call.
-- YAML workflows release the agent-teams ledger when they finish or fail. A
-  ledger left behind by an earlier run no longer blocks the next one.
+- Providers that keep timing out, stalling or failing now go on cooldown.
+- Context warnings appear at 65% and 75%, and the 80% warning stops repeating.
+- A finished or failed YAML workflow no longer blocks the next one.
 - YAML workflows return their synthesis path on macOS's Bash 3.2.
-- Context and compression hooks no longer evaluate text from their counter files
-  in `/tmp` as shell arithmetic.
+- Hooks no longer run commands planted in their `/tmp` state files.
 - Large non-ASCII editor selections no longer make later MCP calls fail.
 
 ## [12.2.5] - 2026-12-24

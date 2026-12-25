@@ -902,9 +902,10 @@ registerTool("octopus_set_editor_context", "Inject IDE editor state (active file
         }
     }
     // Truncate oversized selections to prevent env var size exhaustion
-    // (bytes, not characters: Linux rejects a single env var over 128 KiB)
+    // (bytes, not characters: Linux rejects a single env var over 128 KiB).
+    // stream: true drops a character cut in half at the limit.
     const safeSel = selection && Buffer.byteLength(selection) > MAX_SELECTION_LENGTH
-        ? Buffer.from(selection).subarray(0, MAX_SELECTION_LENGTH).toString("utf8")
+        ? new TextDecoder("utf-8", { ignoreBOM: true }).decode(Buffer.from(selection).subarray(0, MAX_SELECTION_LENGTH), { stream: true })
         : selection;
     editorContext = {
         filename,

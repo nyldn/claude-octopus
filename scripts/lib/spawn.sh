@@ -1813,8 +1813,11 @@ ${_static_prefix}"
         local auth_attempt=0
         local exit_code=0
         local boundary_refused=false
+        # True when the failure happened before the provider ran.
+        OCTO_CAPTURE_LOCAL_FAILURE=false
         if ! octopus_tangle_apply_execution_boundary; then
             boundary_refused=true
+            OCTO_CAPTURE_LOCAL_FAILURE=true
             exit_code=125
             printf '%s\n' "Provider dispatch refused: no enforceable Tangle filesystem boundary." > "$temp_output"
             printf '%s\n' "Tangle coding dispatch has no enforceable filesystem boundary" > "$temp_errors"
@@ -1834,6 +1837,7 @@ ${_static_prefix}"
             if [[ "$_timeout_deadline" -gt 0 ]] && \
                ! _attempt_timeout=$(octopus_timeout_remaining "$_timeout_deadline"); then
                 exit_code=124
+                [[ "$auth_attempt" -gt 0 ]] || OCTO_CAPTURE_LOCAL_FAILURE=true
                 break
             fi
 
@@ -1862,6 +1866,7 @@ ${_static_prefix}"
             if [[ "$phase" == "tangle" && ( "$role" == "implementer" || "$role" == "implementer-heavy" ) ]]; then
                 if ! _capture_stall_window=$(octopus_tangle_stall_window "$role") || \
                    ! _capture_stall_poll=$(octopus_tangle_stall_poll_secs); then
+                    OCTO_CAPTURE_LOCAL_FAILURE=true
                     exit_code=2
                 else
                     _capture_stall_worktree="${OCTOPUS_TANGLE_WORKTREE:-${PROJECT_ROOT:-}}"
@@ -2340,7 +2345,7 @@ sys.stdout.buffer.write(sys.stdin.buffer.read().decode("utf-8", errors="ignore")
             # v8.20.0: Record timeout for provider intelligence
             record_outcome "$agent_type" "$agent_type" "${task_type:-unknown}" "${phase:-unknown}" "timeout" "$elapsed_ms" 2>/dev/null || true
             # v9.13: Record timeout as transient failure for circuit breaker
-            type record_provider_failure &>/dev/null && record_provider_failure "$provider_prefix" 124 >/dev/null 2>&1 || true
+            [[ "$OCTO_CAPTURE_LOCAL_FAILURE" != true ]] && type record_provider_failure &>/dev/null && record_provider_failure "$provider_prefix" 124 >/dev/null 2>&1 || true
         else
             # v7.19.0 P0.2: Other failures - still try to preserve output
             if [[ -s "$temp_output" ]]; then
@@ -2405,11 +2410,12 @@ sys.stdout.buffer.write(sys.stdin.buffer.read().decode("utf-8", errors="ignore")
             fi
             # v8.20.0: Record failure for provider intelligence
             record_outcome "$agent_type" "$agent_type" "${task_type:-unknown}" "${phase:-unknown}" "fail" "$elapsed_ms" 2>/dev/null || true
-            # v9.13: Record failure for circuit breaker. Local persistence errors (74)
-            # and cancellation signals say nothing about provider health.
-            case "$exit_code" in
-                74|129|130|137|143) ;;
-                *) type record_provider_failure &>/dev/null && record_provider_failure "$provider_prefix" "$exit_code" "$(head -c 200 "$temp_errors" 2>/dev/null)" >/dev/null 2>&1 || true ;;
+            # v9.13: Record failure for circuit breaker. Failures before launch, local
+            # persistence errors (74) and cancellation signals say nothing about
+            # provider health.
+            case "$OCTO_CAPTURE_LOCAL_FAILURE:$exit_code" in
+                true:*|*:74|*:129|*:130|*:137|*:143) ;;
+                *) type record_provider_failure &>/dev/null && record_provider_failure "$provider_prefix" "$exit_code" "$({ head -c 2048 "$temp_errors"; echo; tail -c 2048 "$temp_errors"; } 2>/dev/null)" >/dev/null 2>&1 || true ;;
             esac
         fi
 

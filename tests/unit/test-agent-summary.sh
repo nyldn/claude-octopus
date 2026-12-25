@@ -752,7 +752,7 @@ agent_teams_bridge() {
       fail "bridge_init_ledger has nested team guard" "no nested guard found"
     fi
 
-    if grep -A15 'bridge_init_ledger' "$BRIDGE" | grep -q 'running'; then
+    if grep -A15 '^_bridge_ledger_is_live()' "$BRIDGE" | grep -q 'running'; then
       pass "Guard checks for running status"
     else
       fail "Guard checks for running status" "no running check"

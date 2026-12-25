@@ -646,6 +646,13 @@ $previous_output"
 
 # Top-level YAML workflow runner
 # Loads a workflow YAML file and executes all phases in sequence
+_yaml_close_bridge() {
+    [[ "$1" == true ]] || return 0
+    bridge_mark_workflow_complete "$2" >/dev/null 2>&1 \
+        || log "WARN" "YAML Runtime: could not mark the agent-teams ledger $2"
+    return 0
+}
+
 run_yaml_workflow() {
     local workflow_name="$1"
     local prompt="$2"
@@ -732,7 +739,7 @@ run_yaml_workflow() {
                    && mv "$phase_failed_tmp" "$session_dir/session.json" 2>/dev/null || rm -f "$phase_failed_tmp"
                 fi
             fi
-            [[ "$bridge_owned" == true ]] && bridge_mark_workflow_complete failed >/dev/null 2>&1 || true
+            _yaml_close_bridge "$bridge_owned" failed
             return 1
         fi
 
@@ -761,7 +768,7 @@ run_yaml_workflow() {
         sleep 1
     done <<< "$phases"
 
-    [[ "$bridge_owned" == true ]] && bridge_mark_workflow_complete >/dev/null 2>&1 || true
+    _yaml_close_bridge "$bridge_owned" completed
 
     log "INFO" "YAML Runtime: Workflow '$workflow_name' complete ($phase_num phases executed)"
 

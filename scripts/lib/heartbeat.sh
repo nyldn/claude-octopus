@@ -712,7 +712,7 @@ _octo_capture_provider_with_stall_watchdog() {
     # the watchdog itself so direct callers cannot bypass it.
     poll_secs="$(_octo_bounded_stall_poll_secs "$stall_window" "$poll_secs")"
 
-    rc_file="$(umask 077 && mktemp "${temp_input}.rc.XXXXXX")" || return 1
+    rc_file="$(umask 077 && mktemp "${temp_input}.rc.XXXXXX")" || { OCTO_CAPTURE_LOCAL_FAILURE=true; return 1; }
     (
         local provider_rc=0
         if OCTOPUS_UNBOUNDED_EXECUTION_SUPERVISED="provider-stall-watchdog" \
@@ -808,6 +808,8 @@ octopus_capture_provider_output() {
     local temp_errors="$5"
     shift 5
 
+    # Until the provider launches, any failure is ours. spawn_agent reads this.
+    OCTO_CAPTURE_LOCAL_FAILURE=true
     temp_input="$(umask 077 && mktemp "${temp_input_hint}.XXXXXX")" || return 1
     if ! printf '%s' "$prompt" > "$temp_input"; then
         rm -f "$temp_input"
@@ -827,6 +829,7 @@ octopus_capture_provider_output() {
         return 2
     fi
     local exit_code=0
+    OCTO_CAPTURE_LOCAL_FAILURE=false
     if [[ "$stall_window" -gt 0 ]]; then
         if _octo_capture_provider_with_stall_watchdog \
             "$timeout_secs" "$stall_window" "$stall_poll_secs" \

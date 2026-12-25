@@ -1504,12 +1504,24 @@ EOF
         run_external_fixture terminated breaker-term-1 >/dev/null 2>&1
         run_external_fixture terminated breaker-term-2 >/dev/null 2>&1
         is_provider_available fake-api && printf 'cancelled:open-for-use '
+        (
+            octopus_capture_provider_output() { OCTO_CAPTURE_LOCAL_FAILURE=true; return 2; }
+            run_external_fixture success breaker-local-1 >/dev/null 2>&1
+            run_external_fixture success breaker-local-2 >/dev/null 2>&1
+        )
+        is_provider_available fake-api && printf 'local:open-for-use '
+        (
+            octopus_capture_provider_output() { { printf 'progress %.0s' {1..400}; echo '401 unauthorized'; } > "$5"; return 1; }
+            run_external_fixture success breaker-auth-1 >/dev/null 2>&1
+            run_external_fixture success breaker-auth-2 >/dev/null 2>&1
+        )
+        is_provider_available fake-api && printf 'auth:open-for-use '
         run_external_fixture timeout breaker-timeout >/dev/null 2>&1
         is_provider_available fake-api && printf 'one:open-for-use '
         run_external_fixture exit breaker-exit >/dev/null 2>&1
         is_provider_available fake-api || printf 'two:cooldown'
     )
-    if [[ "$breaker_result" == "cancelled:open-for-use one:open-for-use two:cooldown" ]]; then
+    if [[ "$breaker_result" == "cancelled:open-for-use local:open-for-use auth:open-for-use one:open-for-use two:cooldown" ]]; then
         test_pass
     else
         test_fail "unexpected breaker states: ${breaker_result:-none}"

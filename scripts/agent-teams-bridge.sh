@@ -35,38 +35,18 @@ bridge_is_enabled() {
 # ═══════════════════════════════════════════════════════════════════════════════
 # BRIDGE: Lockfile-based atomic ledger updates
 # ═══════════════════════════════════════════════════════════════════════════════
-bridge_atomic_ledger_update() {
-    local jq_expression="$1"
-    shift
+_bridge_lock() {
+    local retry=0 lock_pid
+    while [[ $retry -lt 5 ]]; do
+        # noclobber makes creating the lockfile atomic
+        (set -C; echo $$ > "$_BRIDGE_LOCKFILE") 2>/dev/null && return 0
 
-    bridge_is_enabled || return 0
-    [[ ! -f "$_BRIDGE_LEDGER" ]] && return 1
-    command -v jq &>/dev/null || return 1
-
-    local lockfile="$_BRIDGE_LOCKFILE"
-    local max_retries=5
-    local retry=0
-
-    while [[ $retry -lt $max_retries ]]; do
-        # Attempt to acquire lock (create lockfile atomically)
-        if (set -C; echo $$ > "$lockfile") 2>/dev/null; then
-            # Lock acquired - perform update
-            local tmp="${_BRIDGE_LEDGER}.tmp.$$"
-            if jq "$jq_expression" "$@" "$_BRIDGE_LEDGER" > "$tmp" 2>/dev/null; then
-                mv "$tmp" "$_BRIDGE_LEDGER"
-            else
-                rm -f "$tmp"
-            fi
-            rm -f "$lockfile"
-            return 0
-        fi
-
-        # Check for stale lock (older than 10 seconds)
-        if [[ -f "$lockfile" ]]; then
-            local lock_pid
-            lock_pid=$(cat "$lockfile" 2>/dev/null || echo "0")
+        # Clear a lock whose holder is gone
+        if [[ -f "$_BRIDGE_LOCKFILE" ]]; then
+            lock_pid=$(cat "$_BRIDGE_LOCKFILE" 2>/dev/null || echo "0")
             if ! kill -0 "$lock_pid" 2>/dev/null; then
-                rm -f "$lockfile"
+                rm -f "$_BRIDGE_LOCKFILE"
+                retry=$((retry + 1))
                 continue
             fi
         fi
@@ -75,13 +55,44 @@ bridge_atomic_ledger_update() {
         sleep 0.2
     done
 
-    log "WARN" "BRIDGE: Failed to acquire ledger lock after $max_retries retries"
+    log "WARN" "BRIDGE: Failed to acquire ledger lock after $retry retries"
     return 1
+}
+
+# Args: jq options and expression. Fails when the ledger was not updated.
+bridge_atomic_ledger_update() {
+    bridge_is_enabled || return 0
+    [[ ! -f "$_BRIDGE_LEDGER" ]] && return 1
+    command -v jq &>/dev/null || return 1
+    _bridge_lock || return 1
+
+    local tmp="${_BRIDGE_LEDGER}.tmp.$$" rc=0
+    if ! jq "$@" "$_BRIDGE_LEDGER" > "$tmp" 2>/dev/null || ! mv "$tmp" "$_BRIDGE_LEDGER"; then
+        rm -f "$tmp"
+        rc=1
+    fi
+    rm -f "$_BRIDGE_LOCKFILE"
+    return "$rc"
 }
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # BRIDGE: Ledger initialization
 # ═══════════════════════════════════════════════════════════════════════════════
+# Running means a live owner. Ledgers from versions without owner_pid cannot
+# prove either way, so only a long silence (no writes for 2 hours) frees them.
+_bridge_ledger_is_live() {
+    local status pid
+    [[ -f "$_BRIDGE_LEDGER" ]] || return 1
+    status=$(jq -r '.status // "unknown"' "$_BRIDGE_LEDGER" 2>/dev/null) || return 1
+    [[ "$status" == "running" ]] || return 1
+    pid=$(jq -r '.owner_pid // empty' "$_BRIDGE_LEDGER" 2>/dev/null) || pid=""
+    if [[ "$pid" =~ ^[1-9][0-9]*$ ]]; then
+        kill -0 "$pid" 2>/dev/null
+    else
+        [[ -z "$(find "$_BRIDGE_LEDGER" -mmin +120 2>/dev/null)" ]]
+    fi
+}
+
 bridge_init_ledger() {
     local workflow_name="${1:-embrace}"
     local task_group="${2:-$(date +%s)}"
@@ -89,29 +100,33 @@ bridge_init_ledger() {
     bridge_is_enabled || return 0
     command -v jq &>/dev/null || return 1
 
+    # The caller runs in a command substitution, where $$ is its parent. Bash 3.2
+    # has no BASHPID, so ask a direct child for its parent instead.
+    local owner_pid="${BASHPID:-}" tmp rc=0
+    [[ -n "$owner_pid" ]] || owner_pid=$(exec sh -c 'echo "$PPID"')
+    local token="${owner_pid}-$(date +%s)-${RANDOM}${RANDOM}"
+
+    mkdir -p "$_BRIDGE_DIR" || return 1
+    _bridge_lock || return 1
+
     # Nested team guard: refuse to init if a running workflow already exists
-    if [[ -f "$_BRIDGE_LEDGER" ]]; then
-        local existing_status existing_pid
-        existing_status=$(jq -r '.status // "unknown"' "$_BRIDGE_LEDGER" 2>/dev/null)
-        existing_pid=$(jq -r '.owner_pid // empty' "$_BRIDGE_LEDGER" 2>/dev/null)
-        # A ledger whose owner is gone (crash, or written before owner_pid) is stale.
-        if [[ "$existing_status" == "running" && "$existing_pid" =~ ^[1-9][0-9]*$ ]] \
-            && kill -0 "$existing_pid" 2>/dev/null; then
-            log "WARN" "BRIDGE: Cannot create nested team — active workflow already running (status=$existing_status)" 2>/dev/null || true
-            return 1
-        fi
+    if _bridge_ledger_is_live; then
+        rm -f "$_BRIDGE_LOCKFILE"
+        log "WARN" "BRIDGE: Cannot create nested team — active workflow already running" 2>/dev/null || true
+        return 1
     fi
 
-    mkdir -p "$_BRIDGE_DIR"
-
-    jq -n \
+    tmp="${_BRIDGE_LEDGER}.tmp.$$"
+    if ! jq -n \
         --arg workflow "$workflow_name" \
         --arg group "$task_group" \
         --arg started "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-        --argjson pid "$$" \
+        --argjson pid "$owner_pid" \
+        --arg token "$token" \
         '{
             workflow: $workflow,
             owner_pid: $pid,
+            run_token: $token,
             task_group: $group,
             started_at: $started,
             status: "running",
@@ -124,8 +139,14 @@ bridge_init_ledger() {
                 warm_start: {},
                 phase_summaries: {}
             }
-        }' > "$_BRIDGE_LEDGER"
+        }' > "$tmp" || ! mv "$tmp" "$_BRIDGE_LEDGER"; then
+        rm -f "$tmp"
+        rc=1
+    fi
+    rm -f "$_BRIDGE_LOCKFILE"
+    [[ "$rc" -eq 0 ]] || return 1
 
+    _BRIDGE_RUN_TOKEN="$token"
     log "INFO" "BRIDGE: Initialized task ledger for workflow=$workflow_name group=$task_group"
 }
 
@@ -308,13 +329,16 @@ bridge_update_current_phase() {
         '.current_phase = $phase'
 }
 
+# Closes only the ledger this run initialized; fails when it was not closed.
 bridge_mark_workflow_complete() {
     bridge_is_enabled || return 0
 
     bridge_atomic_ledger_update \
         --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
         --arg status "${1:-completed}" \
-        '.status = $status | .completed_at = $ts'
+        --arg token "${_BRIDGE_RUN_TOKEN:-}" \
+        'if .run_token == $token then .status = $status | .completed_at = $ts
+         else error("ledger belongs to another run") end'
 }
 
 # ═══════════════════════════════════════════════════════════════════════════════

@@ -208,12 +208,16 @@ const send = [
   { id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "annotations-test", version: "1.0.0" } } },
   { method: "notifications/initialized" },
   { id: 2, method: "tools/list" },
+  { id: 3, method: "tools/call", params: { name: "octopus_set_editor_context", arguments: { selection: "€".repeat(16667) } } },
 ];
 const result = spawnSync(process.execPath, [process.argv[2]], {
   encoding: "utf8",
   input: send.map((m) => JSON.stringify({ jsonrpc: "2.0", ...m }) + "\n").join(""),
 });
-const { tools } = result.stdout.trim().split("\n").map((l) => JSON.parse(l)).find((m) => m.id === 2).result;
+const replies = result.stdout.trim().split("\n").map((l) => JSON.parse(l));
+// 16667 three-byte characters exceed 50,000 bytes; the cut one must be dropped, not replaced.
+assert.match(replies.find((m) => m.id === 3).result.content[0].text, /selection: 16666 chars/);
+const { tools } = replies.find((m) => m.id === 2).result;
 assert.equal(tools.length, 12);
 for (const { name, annotations: a } of tools) {
   assert.ok(a?.title, `${name}: title`);
