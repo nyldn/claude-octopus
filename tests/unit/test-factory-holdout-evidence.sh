@@ -30,6 +30,7 @@ run_agent_sync() {
 
 test_case "Factory routes each operation and skips excluded providers even without health checks"
 if (
+    unset OCTO_ALLOWED_PROVIDERS
     source "$PROJECT_ROOT/scripts/lib/model-resolver.sh"
     source "$PROJECT_ROOT/scripts/lib/agent-spec.sh"
     PLUGIN_DIR="$PROJECT_ROOT"
@@ -3014,6 +3015,7 @@ nqs_cases=(
     wrapped-fallback nested-wrapper malformed-wrapper extreme-exponent
     integer-score fenced-score fenced-crlf wrapped-crlf warn-score low-score
     just-below-warn just-below-pass evidence-failure missing-validator validator-error
+    capped-primary provider-persistence-failure
 )
 for nqs_case in "${nqs_cases[@]}"; do
     test_case "Factory admits only successful complete NQS evidence: $nqs_case"
@@ -3056,6 +3058,8 @@ for nqs_case in "${nqs_cases[@]}"; do
                     partial) printf '{"completeness":1.0}\n' ;;
                     empty-primary|wrapped-fallback|wrapped-crlf|nested-wrapper|malformed-wrapper|invalid-fallback) return 0 ;;
                     empty-failed-primary) return 42 ;;
+                    capped-primary) return 65 ;;
+                    provider-persistence-failure) return 74 ;;
                     duplicate) scorecard 1 | jq -c . | sed 's/^{"completeness":1,/{"completeness":0.0,"completeness":1.0,/' ;;
                     out-of-range) scorecard 1.1 | jq -c . ;;
                     extreme-exponent) scorecard 2 | jq -c . | sed 's/:2/:1e-100000000/g' ;;
@@ -3101,6 +3105,13 @@ for nqs_case in "${nqs_cases[@]}"; do
             else
                 [[ "$(cat providers)" == claude-sonnet ]] && grep -q 'Could not validate the NQS scorecard' errors
             fi
+            exit $?
+        fi
+        if [[ "$nqs_case" == provider-persistence-failure ]]; then
+            rc=0
+            score_nlspec_quality spec.md . > summary 2> errors || rc=$?
+            [[ "$rc" == 1 && ! -e nqs-scores.json && ! -s summary &&
+               "$(cat providers)" == claude-sonnet ]]
             exit $?
         fi
         result=$(score_nlspec_quality spec.md . 2> errors) || exit 1

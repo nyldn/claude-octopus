@@ -512,7 +512,10 @@ ${spec_content}
             log ERROR "Cannot finish quality scoring without the saved Factory specification matching the original snapshot: $spec_path"
             return 1
         fi
-        if [[ "$dispatch_status" == 65 || "$dispatch_status" == 74 ]]; then return 1; fi
+        case "$dispatch_status" in
+            65) nqs_result=""; continue ;;  # A capped attempt produced no usable scorecard.
+            74) return 1 ;;  # A persistence failure must stop scoring.
+        esac
         if [[ "$dispatch_status" == 1 && "$nqs_result" == "[Provider "*" unavailable: "*"]" ]]; then continue; fi
         [[ -z "$nqs_result" ]] || break
     done
