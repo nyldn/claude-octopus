@@ -697,14 +697,27 @@ PY_AGENT_LEDGER
     fi
 
     local rows ok degraded failed timeout cancelled total selected_rows
-    local jq_input=-rs
-    [[ "$ledger_option" != --require-readable ]] || jq_input=-Rrs
+    local jq_input=-rs validate_rows=false
+    if [[ "$ledger_option" == --require-readable || "${OCTOPUS_REQUIRE_ALL:-false}" == true ]]; then
+        jq_input=-Rrs
+        validate_rows=true
+    fi
     # Process substitutions hide jq's exit status from the loop. Parse first
     # so a damaged ledger cannot turn a required failed seat into an empty table.
-    if ! selected_rows=$(jq "$jq_input" --arg filter "$filter" --arg ledger_option "$ledger_option" \
+    if ! selected_rows=$(jq "$jq_input" --arg filter "$filter" --argjson validate_rows "$validate_rows" \
         --slurpfile task_scope /dev/stdin "${_OCTO_AGENT_STATUS_LATEST_PER_SEAT}"'
-        if $ledger_option == "--require-readable" then
-            split("\n") | map(select(test("[^ \t\r]")) | fromjson)
+        # jq accepts some non-JSON numbers. Check bare tokens before fromjson
+        # normalizes them, and leave structure and decoding to fromjson.
+        def parse_ledger_row:
+            . as $row
+            | gsub("\"([^\"\\\\\\x00-\\x1F]|\\\\([\"\\\\/bfnrt]|u[0-9A-Fa-f]{4}))*\""; " ")
+            | if all(splits("[ \t\r{}\\[\\],:]+") | select(length > 0);
+                     test("^(true|false|null|-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?)$"))
+              then $row | fromjson
+              else error("invalid JSON token in agent status row")
+              end;
+        if $validate_rows then
+            split("\n") | map(select(test("[^ \t\r]")) | parse_ledger_row)
             | if length == 0 or any(.[]; type != "object" or
                  (.agent | type != "string" or length == 0) or
                  (.status | type != "string" or length == 0))

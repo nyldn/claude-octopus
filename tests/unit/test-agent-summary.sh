@@ -486,6 +486,32 @@ EOF
         [[ "$summary_rc" == 78 && "$summary" == *'cannot read agent status ledger'* ]]
     ); then test_pass; else test_fail "summary CLI conflated failed seats with a damaged ledger"; fi
 
+    test_case "required summary CLI rejects non-JSON numbers and preserves quoted values"
+    if (
+        export CLAUDE_PLUGIN_DATA="$TEST_TMP_DIR/summary-cli-number-workspace"
+        export OCTOPUS_RUN_ID=discover-summary-numbers OCTOPUS_REQUIRE_ALL=false
+        dir="$CLAUDE_PLUGIN_DATA/runs/$OCTOPUS_RUN_ID"
+        mkdir -p "$dir" || exit 1
+        ledger="$dir/agents.jsonl"
+        prefix='{"agent":"codex","status":"failed","reason":"NaN \" Infinity \\ 01","tokens_out":'
+        suffix=',"duration_ms":1.25e+3}'
+        printf '%s%s%s\n' "$prefix" 0 "$suffix" > "$ledger"
+        summary="$(bash "$PROJECT_ROOT/scripts/orchestrate.sh" agent-summary --require-readable)" || exit 1
+        [[ "$summary" == *'1 of 1 agents failed'* ]] || exit 1
+        for number in NaN nan Infinity -Infinity +Infinity 01 +1 1. .1; do
+            printf '%s%s%s\n' "$prefix" "$number" "$suffix" > "$ledger"
+            summary_rc=0
+            summary="$(bash "$PROJECT_ROOT/scripts/orchestrate.sh" agent-summary --require-readable)" || summary_rc=$?
+            [[ "$summary_rc" == 78 && "$summary" == *'cannot read agent status ledger'* ]] || exit 1
+        done
+        printf '%s\n' '{"agent":"codex","status":"ok","tokens_out":1}' > "$ledger"
+        OCTOPUS_REQUIRE_ALL=true bash "$PROJECT_ROOT/scripts/orchestrate.sh" agent-summary || exit 1
+        printf '%s\n' '{"agent":"codex","status":"ok","tokens_out":NaN}' > "$ledger"
+        summary_rc=0
+        summary="$(OCTOPUS_REQUIRE_ALL=true bash "$PROJECT_ROOT/scripts/orchestrate.sh" agent-summary)" || summary_rc=$?
+        [[ "$summary_rc" == 78 && "$summary" == *'cannot read agent status ledger'* ]]
+    ); then test_pass; else test_fail "required summary accepted a non-JSON number or rejected a healthy ledger"; fi
+
     test_case "required ledger readability needs one agent status per JSONL line"
     if (
         export OCTOPUS_RUN_ID=discover-ledger-framing OCTOPUS_REQUIRE_ALL=false
