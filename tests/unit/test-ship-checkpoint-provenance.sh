@@ -437,6 +437,14 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                 table_metrics = run(metrics_recipe)
                 valid = valid and table_metrics.returncode == 0
                 valid = valid and table_metrics.stdout == 'Issues resolved: 2\nLessons captured: 2\n'
+                (state.parent / 'ISSUES.md').write_text(
+                    '## Open Issues\n- [ ] Pending\n'
+                    '\n## Resolved Issues\n- [x] Earlier resolved item\n'
+                    '\n## Notes\n- [x] Unrelated checklist entry\n'
+                )
+                legacy_metrics = run(metrics_recipe)
+                valid = valid and legacy_metrics.returncode == 0
+                valid = valid and legacy_metrics.stdout == 'Issues resolved: 1\nLessons captured: 2\n'
                 (state.parent / 'ISSUES.md').write_text('- [ ] Pending\n')
                 (state.parent / 'LESSONS.md').unlink()
                 empty_metrics = run(metrics_recipe)
