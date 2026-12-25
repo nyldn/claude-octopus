@@ -8,6 +8,8 @@
 
 ### Changed
 
+- Three failures in a row without a success, including errors Octopus does not
+  recognize, put a provider on a five-minute cooldown.
 - MCP connections use the current protocol fixes from SDK 1.32.3.
 - Less unused code to load: 32 shell functions and two capability flags are gone.
 
@@ -20,6 +22,10 @@
 - Hooks no longer run commands planted in their `/tmp` state files.
 - Large non-ASCII editor selections no longer make later MCP calls fail.
 - Reusing a Tangle run ID no longer sends retries to the earlier run's agent.
+  ([#1809](https://github.com/nyldn/claude-octopus/pull/1809))
+
+Except where linked, these changes are in
+[#1808](https://github.com/nyldn/claude-octopus/pull/1808).
 
 ## [12.2.5] - 2026-12-24
 
