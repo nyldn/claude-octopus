@@ -244,14 +244,15 @@ _octo_timeout_supervisor() {
     local timer_enabled=true
     [[ "$timeout_secs" -eq 0 ]] && timer_enabled=false
 
+    # Setup failures return 74, not 125: the provider never ran.
     if [[ "$timer_enabled" == false ]]; then
-        _octo_timeout_status_dir="$(umask 077 && mktemp -d "${TMPDIR:-/tmp}/octo-timeout-status.XXXXXX")" || return 125
+        _octo_timeout_status_dir="$(umask 077 && mktemp -d "${TMPDIR:-/tmp}/octo-timeout-status.XXXXXX")" || return 74
         status_fifo="$_octo_timeout_status_dir/status"
         hold_fifo="$_octo_timeout_status_dir/hold"
         if ! mkfifo -m 600 "$status_fifo" "$hold_fifo"; then
             rm -f -- "$status_fifo" "$hold_fifo"
             rmdir -- "$_octo_timeout_status_dir" 2>/dev/null || true
-            return 125
+            return 74
         fi
     fi
 

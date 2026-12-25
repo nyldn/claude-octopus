@@ -11,8 +11,12 @@ OCTOPUS_AGENT_TEAMS_BRIDGE="${OCTOPUS_AGENT_TEAMS_BRIDGE:-auto}"
 # Bridge state directory
 _BRIDGE_DIR="${HOME}/.claude-octopus/bridge"
 _BRIDGE_LEDGER="${_BRIDGE_DIR}/task-ledger.json"
-_BRIDGE_LOCKFILE="${_BRIDGE_DIR}/.ledger.lock"
 _BRIDGE_RUN_TOKEN=""  # set once this shell has claimed the ledger
+
+if ! declare -f _octo_event_lock >/dev/null 2>&1; then
+    # shellcheck source=/dev/null
+    source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/lib/events.sh" || { echo "bridge: failed to load events.sh" >&2; return 1 2>/dev/null || exit 1; }
+fi
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # BRIDGE: Feature gate check
@@ -36,55 +40,35 @@ bridge_is_enabled() {
 # ═══════════════════════════════════════════════════════════════════════════════
 # BRIDGE: Lockfile-based atomic ledger updates
 # ═══════════════════════════════════════════════════════════════════════════════
-# Sets _BRIDGE_PID to this shell. Workflows run in a command substitution, where
-# $$ is the parent. Bash 3.2 has no BASHPID, so a direct child reports its parent.
-_bridge_current_pid() {
-    _BRIDGE_PID="${BASHPID:-}"
-    [[ -n "$_BRIDGE_PID" ]] || _BRIDGE_PID=$(exec sh -c 'echo "$PPID"')
+_bridge_lock() {
+    _octo_event_lock "$1" && return 0
+    log "WARN" "BRIDGE: Failed to lock $1"
+    return 1
 }
 
-_bridge_lock() {
-    local retry=0 lock_pid
-    _bridge_current_pid
-    while [[ $retry -lt 5 ]]; do
-        # noclobber makes creating the lockfile atomic
-        (set -C; echo "$_BRIDGE_PID" > "$_BRIDGE_LOCKFILE") 2>/dev/null && return 0
-
-        # Clear a lock whose holder is gone
-        if [[ -f "$_BRIDGE_LOCKFILE" ]]; then
-            lock_pid=$(cat "$_BRIDGE_LOCKFILE" 2>/dev/null || echo "0")
-            if ! kill -0 "$lock_pid" 2>/dev/null; then
-                rm -f "$_BRIDGE_LOCKFILE"
-                retry=$((retry + 1))
-                continue
-            fi
-        fi
-
-        retry=$((retry + 1))
-        sleep 0.2
-    done
-
-    log "WARN" "BRIDGE: Failed to acquire ledger lock after $retry retries"
+# Args: file, then jq options and expression. The caller holds the lock.
+_bridge_jq_replace() {
+    local file="$1" tmp="$1.tmp.$$"
+    shift
+    jq "$@" "$file" > "$tmp" 2>/dev/null && mv "$tmp" "$file" && return 0
+    rm -f "$tmp"
     return 1
 }
 
 # Args: jq options and expression. Fails when the ledger was not updated.
-# A run may write only to the ledger it claimed. Helpers outside a run, such as
-# a skill storing an agent ID, have no token and address tasks by ID.
+# Only the run that claimed the ledger may write to it.
 bridge_atomic_ledger_update() {
     bridge_is_enabled || return 0
-    [[ ! -f "$_BRIDGE_LEDGER" ]] && return 1
+    [[ -n "$_BRIDGE_RUN_TOKEN" && -f "$_BRIDGE_LEDGER" ]] || return 1
     command -v jq &>/dev/null || return 1
-    _bridge_lock || return 1
+    _bridge_lock "$_BRIDGE_LEDGER" || return 1
 
-    local tmp="${_BRIDGE_LEDGER}.tmp.$$" rc=0
-    if [[ -n "$_BRIDGE_RUN_TOKEN" && "$(jq -r '.run_token // empty' "$_BRIDGE_LEDGER" 2>/dev/null)" != "$_BRIDGE_RUN_TOKEN" ]]; then
-        rc=1
-    elif ! jq "$@" "$_BRIDGE_LEDGER" > "$tmp" 2>/dev/null || ! mv "$tmp" "$_BRIDGE_LEDGER"; then
-        rm -f "$tmp"
+    local rc=0
+    if [[ "$(jq -r '.run_token // empty' "$_BRIDGE_LEDGER" 2>/dev/null)" != "$_BRIDGE_RUN_TOKEN" ]] \
+        || ! _bridge_jq_replace "$_BRIDGE_LEDGER" "$@"; then
         rc=1
     fi
-    rm -f "$_BRIDGE_LOCKFILE"
+    _octo_event_unlock "$_BRIDGE_LEDGER"
     return "$rc"
 }
 
@@ -114,12 +98,13 @@ bridge_init_ledger() {
     command -v jq &>/dev/null || return 1
 
     mkdir -p "$_BRIDGE_DIR" || return 1
-    _bridge_lock || return 1
-    local tmp rc=0 token="${_BRIDGE_PID}-$(date +%s)-${RANDOM}${RANDOM}"
+    _bridge_lock "$_BRIDGE_LEDGER" || return 1
+    _octo_event_shell_pid
+    local tmp rc=0 token="${_OCTO_EVENT_PID}-$(date +%s)-${RANDOM}${RANDOM}"
 
     # Nested team guard: refuse to init if a running workflow already exists
     if _bridge_ledger_is_live; then
-        rm -f "$_BRIDGE_LOCKFILE"
+        _octo_event_unlock "$_BRIDGE_LEDGER"
         log "WARN" "BRIDGE: Cannot create nested team — active workflow already running" 2>/dev/null || true
         return 1
     fi
@@ -129,7 +114,7 @@ bridge_init_ledger() {
         --arg workflow "$workflow_name" \
         --arg group "$task_group" \
         --arg started "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-        --argjson pid "$_BRIDGE_PID" \
+        --argjson pid "$_OCTO_EVENT_PID" \
         --arg token "$token" \
         '{
             workflow: $workflow,
@@ -151,7 +136,7 @@ bridge_init_ledger() {
         rm -f "$tmp"
         rc=1
     fi
-    rm -f "$_BRIDGE_LOCKFILE"
+    _octo_event_unlock "$_BRIDGE_LEDGER"
     [[ "$rc" -eq 0 ]] || return 1
 
     _BRIDGE_RUN_TOKEN="$token"
@@ -340,7 +325,6 @@ bridge_update_current_phase() {
 # Closes only the ledger this run initialized; fails when it was not closed.
 bridge_mark_workflow_complete() {
     bridge_is_enabled || return 0
-    [[ -n "$_BRIDGE_RUN_TOKEN" ]] || return 1
 
     bridge_atomic_ledger_update \
         --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
@@ -352,19 +336,26 @@ bridge_mark_workflow_complete() {
 # BRIDGE: Agent ID storage for continuation/resume (v8.30)
 # ═══════════════════════════════════════════════════════════════════════════════
 
-# Store Claude Code's agentId for a given task_id in the ledger
-# Called by the flow skill after Agent tool returns an agentId
+# Store Claude Code's agentId for a given task_id.
+# Called by the flow skill after Agent tool returns an agentId. IDs live outside
+# the ledger: they outlast the run that owns it, and a late reply must not land
+# in the next run's ledger. Task IDs are unique, so the newest 500 are kept.
 bridge_store_agent_id() {
     local task_id="$1"
     local agent_id="$2"
+    local ids="${_BRIDGE_DIR}/agent-ids.json" rc=0
 
     bridge_is_enabled || return 0
     [[ -z "$task_id" || -z "$agent_id" ]] && return 1
+    command -v jq &>/dev/null || return 1
 
-    bridge_atomic_ledger_update \
-        --arg id "$task_id" \
-        --arg agent_id "$agent_id" \
-        '.tasks[$id].agent_id = $agent_id'
+    mkdir -p "$_BRIDGE_DIR" || return 1
+    _bridge_lock "$ids" || return 1
+    [[ -s "$ids" ]] || echo '{}' > "$ids"
+    _bridge_jq_replace "$ids" --arg id "$task_id" --arg agent_id "$agent_id" \
+        'del(.[$id]) | .[$id] = $agent_id | to_entries | .[-500:] | from_entries' || rc=1
+    _octo_event_unlock "$ids"
+    [[ "$rc" -eq 0 ]] || return 1
 
     log "DEBUG" "BRIDGE: Stored agent_id=$agent_id for task=$task_id"
 }
@@ -375,11 +366,10 @@ bridge_get_agent_id() {
     local task_id="$1"
 
     bridge_is_enabled || return 1
-    [[ ! -f "$_BRIDGE_LEDGER" ]] && return 1
     command -v jq &>/dev/null || return 1
 
     local agent_id
-    agent_id=$(jq -r ".tasks.\"$task_id\".agent_id // empty" "$_BRIDGE_LEDGER" 2>/dev/null)
+    agent_id=$(jq -r --arg id "$task_id" '.[$id] // empty' "${_BRIDGE_DIR}/agent-ids.json" 2>/dev/null)
 
     if [[ -n "$agent_id" ]]; then
         echo "$agent_id"
@@ -447,6 +437,4 @@ bridge_cleanup() {
         ts=$(date +%Y%m%d-%H%M%S)
         cp "$_BRIDGE_LEDGER" "${archive_dir}/ledger-${ts}.json" 2>/dev/null || true
     fi
-
-    rm -f "$_BRIDGE_LOCKFILE"
 }

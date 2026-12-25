@@ -491,6 +491,19 @@ EOF
     fi
 }
 
+test_supervisor_setup_failure_is_not_a_provider_failure() {
+    test_case "supervisor setup failure returns 74 without launching the provider"
+    local marker="$TEST_TMP_DIR/setup-failure-launched" rc=0
+    TMPDIR="$TEST_TMP_DIR/missing-tmpdir" \
+        run_with_timeout --portable-supervisor 0 touch "$marker" >/dev/null 2>&1 || rc=$?
+
+    if [[ "$rc" -eq 74 && ! -e "$marker" ]]; then
+        test_pass
+    else
+        test_fail "expected rc=74 with no launch; got rc=$rc launched=$([[ -e "$marker" ]] && echo yes || echo no)"
+    fi
+}
+
 test_timer_runtime_failure_fails_closed() {
     test_case "portable timer runtime failure cannot leave a provider unbounded"
     local original_timer rc=0 elapsed_seconds
@@ -758,6 +771,7 @@ test_malformed_timeout_fails_before_provider_launch
 test_timeout_overflow_fails_before_provider_launch
 test_timeout_decimal_normalization_is_bounded
 test_timer_failure_fails_closed_and_reaps_provider
+test_supervisor_setup_failure_is_not_a_provider_failure
 test_timer_runtime_failure_fails_closed
 test_timeout_kills_term_resistant_descendant_without_ps
 test_interruption_cleans_timeout_state_and_preserves_default_term

@@ -92,10 +92,24 @@ ledger_result=$(
     }
     run_yaml_workflow refused prompt 2>/dev/null; jq -c '[.status, .tasks]' "$ledger"
     # A lock left by a dead workflow shell is cleared although its parent lives.
-    ( _bridge_lock )
-    bridge_init_ledger after-crash g && jq -r .workflow "$ledger"
+    ( _bridge_lock "$ledger" )
+    OCTO_EVENT_LOCK_STALE_SECS=0 bridge_init_ledger after-crash g && jq -r .workflow "$ledger"
+    # Agent IDs outlive the ledger, and storing one never touches it.
+    ( _BRIDGE_RUN_TOKEN=""; bridge_store_agent_id late-task agent-1 )
+    bridge_mark_workflow_complete; bridge_init_ledger successor g
+    echo "$(bridge_get_agent_id late-task) $(jq -c .tasks "$ledger")"
+    # Simultaneous recoveries of one abandoned ledger and lock: exactly one wins.
+    jq '.owner_pid = 99999999' "$ledger" > "$ledger.new" && mv "$ledger.new" "$ledger"
+    ( _bridge_lock "$ledger" )
+    export OCTO_EVENT_LOCK_STALE_SECS=0
+    unset -f sleep
+    for i in 1 2 3 4 5 6; do
+        ( bridge_init_ledger "racer$i" g && echo won >> "$HOME/won"; command sleep 4 ) >/dev/null 2>&1 &
+    done
+    wait
+    grep -c won "$HOME/won"
 )
-if [[ "$ledger_result" == $'ownerless-kept\nrunning:first\n/tmp/synthesis.md\ncompleted\nfailed:second\nown-pid\nrunning:live\nrunning\n{}\n/tmp/refused.md\n["completed",{}]\nafter-crash' ]]; then
+if [[ "$ledger_result" == $'ownerless-kept\nrunning:first\n/tmp/synthesis.md\ncompleted\nfailed:second\nown-pid\nrunning:live\nrunning\n{}\n/tmp/refused.md\n["completed",{}]\nafter-crash\nagent-1 {}\n1' ]]; then
     test_pass
 else
     test_fail "unexpected ledger states: $ledger_result"

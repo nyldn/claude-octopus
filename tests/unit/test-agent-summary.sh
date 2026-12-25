@@ -874,7 +874,6 @@ agent_teams_bridge() {
       source "$BRIDGE"
       _BRIDGE_DIR="$BRIDGE_TEST_DIR"
       _BRIDGE_LEDGER="$BRIDGE_TEST_DIR/task-ledger.json"
-      _BRIDGE_LOCKFILE="$BRIDGE_TEST_DIR/.ledger.lock"
 
       # Test init
       bridge_init_ledger "test-workflow" "test-group"

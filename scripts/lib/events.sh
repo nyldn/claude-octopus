@@ -134,9 +134,18 @@ _octo_event_reclaim_stale_lock() (
     rmdir "$lockdir" 2>/dev/null
 )
 
+# Sets _OCTO_EVENT_PID to this shell, also inside a subshell, where $$ is the
+# parent. Bash 3.2 has no BASHPID, so a direct child reports its parent.
+_octo_event_shell_pid() {
+    _OCTO_EVENT_PID="${BASHPID:-}"
+    [[ -n "$_OCTO_EVENT_PID" ]] || _OCTO_EVENT_PID=$(exec sh -c 'echo "$PPID"')
+}
+
 _octo_event_lock() {
     local lockdir="$1.lock"
-    local tries=0 reclaim_rc claim_rc owner="${BASHPID:-$$}"
+    local tries=0 reclaim_rc claim_rc owner
+    _octo_event_shell_pid
+    owner="$_OCTO_EVENT_PID"
     case "$lockdir" in /*) ;; *) lockdir="$PWD/$lockdir" ;; esac
     # The kernel must create this directory. An exclusive PID claim additionally
     # prevents replacing metadata before the caller can enter the critical section.
@@ -186,7 +195,9 @@ _octo_event_lock() {
 }
 
 _octo_event_unlock() {
-    local lockdir="$1.lock" caller="${BASHPID:-$$}"
+    local lockdir="$1.lock" caller
+    _octo_event_shell_pid
+    caller="$_OCTO_EVENT_PID"
     case "$lockdir" in /*) ;; *) lockdir="$PWD/$lockdir" ;; esac
     (
         local owner=""
