@@ -226,9 +226,6 @@ detect_claude_code_version() {
     if [[ "$OCTOPUS_HOST" == "codex" ]]; then
         CLAUDE_CODE_VERSION=""
         log "INFO" "${OCTOPUS_HOST} host detected — skipping Claude Code version detection"
-        # Enable basic capabilities that work on any host with bash
-        SUPPORTS_BASH_TOOL=true
-        SUPPORTS_MCP=false  # MCP integration is host-specific
         return 0
     fi
     local _host_version_output=""

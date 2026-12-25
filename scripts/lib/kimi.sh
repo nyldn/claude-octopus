@@ -50,9 +50,6 @@ _kimi_handle_execute_signal(){
     return "$_kimi_interrupted_status"
 }
 
-# `kimi` is an unambiguous binary name — no identity regex needed (unlike cursor's `agent`).
-_is_kimi_binary(){ command -v kimi &>/dev/null; }
-
 kimi_data_root(){
     if [[ -n "${KIMI_CODE_HOME:-}" ]]; then
         printf '%s\n' "$KIMI_CODE_HOME"
