@@ -123,9 +123,11 @@ ledger_result=$(
                    -e "$HOME/raced.4" && -e "$HOME/raced.5" && -e "$HOME/raced.6" ]] && break
                 command sleep 0.1
             done
+            [[ "$t" -lt 600 ]] || : > "$HOME/race-timed-out"
         ) >/dev/null 2>&1 &
     done
     wait
+    [[ ! -e "$HOME/race-timed-out" ]] || echo "inconclusive: an attempt did not return within 60s"
     grep -c won "$HOME/won"
 )
 if [[ "$ledger_result" == $'running:first\n/tmp/synthesis.md\ncompleted\nfailed:second\nown-pid\nrunning:live\nrunning\n{}\n/tmp/refused.md\n["completed",{}]\nafter-crash\nagent-1 {}\nold-agent ["late-task","newer"]\nold-agent\nlegacy-untouched\nreused-pid\n1' ]]; then
