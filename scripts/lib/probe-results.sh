@@ -54,6 +54,12 @@ probe_result_file_status() {
     if type run_contract_output_file_eligible >/dev/null 2>&1; then
         local contract_rc=0
         run_contract_output_file_eligible "$file" >/dev/null 2>&1 || contract_rc=$?
+        if [[ "$contract_rc" -eq 2 && -n "${OCTO_RESEARCH_LEGACY_FALLBACK_ID:-}" &&
+              "$OCTO_RESEARCH_LEGACY_FALLBACK_ID" != "$(octo_run_contract_id)" ]]; then
+            contract_rc=0
+            OCTOPUS_RUN_ID="$OCTO_RESEARCH_LEGACY_FALLBACK_ID" \
+                run_contract_output_file_eligible "$file" >/dev/null 2>&1 || contract_rc=$?
+        fi
         if [[ "$contract_rc" -eq 1 ]]; then
             echo "failed:contract-ineligible"
             return 0
@@ -82,6 +88,8 @@ probe_result_file_status() {
         else
             echo "failed:empty-output"
         fi
+    elif [[ "$status_line" == "## Status: TIMEOUT (RESEARCH PROBE)" ]]; then
+        echo "timeout:research-probe"
     elif [[ "$status_line" == "## Status: TIMEOUT"* ]]; then
         if [[ "$output_chars" -gt 0 ]]; then
             echo "timeout:partial-output"
@@ -93,6 +101,8 @@ probe_result_file_status() {
         # Read the launcher status, never a signature in the prompt or answer.
         if [[ "$status_line" == "## Status: FAILED (Prompt rejected by provider (oversize))" ]]; then
             echo "failed:provider-rejected"
+        elif [[ "$status_line" == "## Status: FAILED (RESEARCH PROBE:"* ]]; then
+            echo "failed:research-probe"
         elif [[ "$output_chars" -gt 0 ]]; then
             echo "degraded:failed-with-output"
         else
@@ -106,12 +116,11 @@ probe_result_file_status() {
 }
 
 probe_result_file_is_usable() {
-    local classification status
+    local classification
     classification="$(probe_result_file_status "$1")"
-    status="${classification%%:*}"
 
-    case "$status" in
-        success|degraded|timeout) return 0 ;;
+    case "$classification" in
+        success:*|degraded:*|timeout:partial-output) return 0 ;;
         *) return 1 ;;
     esac
 }

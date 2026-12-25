@@ -111,7 +111,7 @@ if [[ "$_octo_orchestrator_source" == "${0}" && "$_octo_early_index" -eq 0 ]]; t
             source "${SCRIPT_DIR}/state-manager.sh"; source "${SCRIPT_DIR}/lib/validation.sh"
             WORKSPACE_DIR="$(resolve_octopus_workspace)"; [[ -z "${CLAUDE_PLUGIN_DATA:-}" && -n "${CLAUDE_OCTOPUS_WORKSPACE:-}" ]] && { WORKSPACE_DIR="$(validate_workspace_path "$WORKSPACE_DIR")" || exit 1; }
             source "${SCRIPT_DIR}/lib/session-id.sh" 2>/dev/null || true; CLAUDE_CODE_SESSION="$(octo_resolve_session_id "" 2>/dev/null || true)"; source "${SCRIPT_DIR}/lib/error-tracking.sh"
-            render_agent_summary; exit $? ;;
+            render_agent_summary_cli "${_octo_early_tail[@]}"; exit $? ;;
         cost|usage|cost-json|cost-csv)
             _octo_defer_workflow_state_paths=true; source "${SCRIPT_DIR}/state-manager.sh"; source "${SCRIPT_DIR}/lib/validation.sh"
             WORKSPACE_DIR="$(resolve_octopus_workspace)"; [[ -z "${CLAUDE_PLUGIN_DATA:-}" && -n "${CLAUDE_OCTOPUS_WORKSPACE:-}" ]] && { WORKSPACE_DIR="$(validate_workspace_path "$WORKSPACE_DIR")" || exit 1; }
@@ -3099,7 +3099,7 @@ case "$COMMAND" in
         run_contract_explain "$_explain_run_id"
         ;;
     agent-summary|summary)
-        render_agent_summary
+        render_agent_summary_cli "$@"
         ;;
     analytics)
         generate_analytics_report "${1:-30}"

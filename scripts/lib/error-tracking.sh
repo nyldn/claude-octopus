@@ -522,9 +522,16 @@ write_agent_status() {
             '{agent:$agent,role:$role,status:$status,schema_version:$schema_version,seat_id:$seat_id,transition:$transition,contribution:$contribution,tokens_in:$tokens_in,tokens_out:$tokens_out,duration_ms:$duration_ms,reason:(if ($reason|length)>0 then $reason else "" end),output_file:(if ($output_file|length)>0 then $output_file else "" end),ts:$ts}' \
             >> "$dir/agents.jsonl" 2>/dev/null || true
     else
-        printf '{"agent":"%s","role":"%s","status":"%s","schema_version":"%s","seat_id":"%s","transition":"%s","contribution":"%s","tokens_in":%d,"tokens_out":%d,"duration_ms":%d,"reason":"%s","output_file":"%s","ts":"%s"}\n' \
-            "$agent" "$role" "$status" "${OCTO_RUN_SCHEMA_VERSION:-10.0}" "$seat_id" "$transition" "$contribution" "$tokens_in" "$tokens_out" "$duration_ms" \
-            "$reason" "$output_file" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$dir/agents.jsonl"
+        local timestamp field quoted
+        local string_fields=()
+        timestamp=$(date -u +%Y-%m-%dT%H:%M:%SZ) || return 1
+        for field in "$agent" "$role" "$status" "${OCTO_RUN_SCHEMA_VERSION:-10.0}" \
+                     "$seat_id" "$transition" "$contribution" "$reason" "$output_file" "$timestamp"; do
+            quoted=$(octo_json_quote "$field") || return 1
+            string_fields+=("$quoted")
+        done
+        printf '{"agent":%s,"role":%s,"status":%s,"schema_version":%s,"seat_id":%s,"transition":%s,"contribution":%s,"reason":%s,"output_file":%s,"ts":%s,"tokens_in":%d,"tokens_out":%d,"duration_ms":%d}\n' \
+            "${string_fields[@]}" "$tokens_in" "$tokens_out" "$duration_ms" >> "$dir/agents.jsonl"
     fi
 
     write_agent_run_snapshot
@@ -618,27 +625,105 @@ agent_status_output_files() {
     done
 }
 
+# The early CLI route sees global flags that the main dispatcher strips.
+render_agent_summary_cli() {
+    local ledger_option=""
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --require-readable) ledger_option="$1" ;;
+            --tier|--provider|--intensity|--breadth|--research-run|--resume-research)
+                [[ $# -eq 1 ]] || shift ;;
+        esac
+        shift
+    done
+    render_agent_summary "" null ledger "$ledger_option"
+}
+
 # The ledger spans every command in a session, so a filter limits the table to
 # seats whose result file contains it, as agent_status_output_files does. One
 # probe then does not count the seats of an earlier probe in the same session.
 render_agent_summary() {
     local filter="${1:-}" task_scope="${2:-null}"
     local eligibility="${3:-ledger}"
+    local ledger_option="${4:-}"
     local dir jsonl
     dir=$(octo_run_dir)
     jsonl="$dir/agents.jsonl"
-    [[ -s "$jsonl" ]] || return 0
+    if [[ "$ledger_option" == --require-readable && ( ! -f "$jsonl" || ! -r "$jsonl" || ! -s "$jsonl" ) ]]; then
+        printf 'Warning: cannot read agent status ledger: %s\n' "$jsonl"
+        return 78
+    fi
+    [[ "$ledger_option" == --require-readable || -s "$jsonl" ]] || return 0
 
-    command -v jq >/dev/null 2>&1 || {
-        echo "Agent run summary: $jsonl"
+    if ! command -v jq >/dev/null 2>&1; then
+        if [[ "$ledger_option" == --require-readable ]]; then
+            # Discover checks planned seat exits separately. Here it only
+            # needs to know whether its diagnostic ledger can be read.
+            if [[ "${OCTOPUS_REQUIRE_ALL:-false}" == true ]]; then
+                printf '%s\n' 'Cannot evaluate strict provider status without jq.'
+                return 78
+            fi
+            if ! command -v python3 >/dev/null 2>&1 || ! python3 -I - "$jsonl" <<'PY_AGENT_LEDGER'
+import json
+import sys
+
+def reject_constant(value):
+    raise ValueError(value)
+
+seen = False
+try:
+    # JSON Lines records end at LF. A bare CR cannot separate records.
+    with open(sys.argv[1], encoding="utf-8", newline="\n") as ledger:
+        for line in ledger:
+            if not line.strip(" \t\r\n"):
+                continue
+            row = json.loads(line, parse_constant=reject_constant)
+            seen = True
+            if not isinstance(row, dict) or not all(
+                isinstance(row.get(key), str) and row[key] for key in ("agent", "status")
+            ):
+                sys.exit(1)
+except (OSError, ValueError, RecursionError):
+    sys.exit(1)
+sys.exit(0 if seen else 1)
+PY_AGENT_LEDGER
+            then
+                printf 'Warning: cannot read agent status ledger: %s\n' "$jsonl"
+                return 78
+            fi
+        fi
+        printf 'Agent run summary: %s\n' "$jsonl"
         return 0
-    }
+    fi
 
     local rows ok degraded failed timeout cancelled total selected_rows
+    local jq_input=-rs validate_rows=false
+    if [[ "$ledger_option" == --require-readable || "${OCTOPUS_REQUIRE_ALL:-false}" == true ]]; then
+        jq_input=-Rrs
+        validate_rows=true
+    fi
     # Process substitutions hide jq's exit status from the loop. Parse first
     # so a damaged ledger cannot turn a required failed seat into an empty table.
-    if ! selected_rows=$(jq -rs --arg filter "$filter" --slurpfile task_scope /dev/stdin "${_OCTO_AGENT_STATUS_LATEST_PER_SEAT}"'
-        (if ($task_scope | length) == 1 then $task_scope[0] else error("invalid task scope") end) as $task_scope |
+    if ! selected_rows=$(jq "$jq_input" --arg filter "$filter" --argjson validate_rows "$validate_rows" \
+        --slurpfile task_scope /dev/stdin "${_OCTO_AGENT_STATUS_LATEST_PER_SEAT}"'
+        # jq accepts some non-JSON numbers. Check bare tokens before fromjson
+        # normalizes them, and leave structure and decoding to fromjson.
+        def parse_ledger_row:
+            . as $row
+            | gsub("\"([^\"\\\\\\x00-\\x1F]|\\\\([\"\\\\/bfnrt]|u[0-9A-Fa-f]{4}))*\""; " ")
+            | if all(splits("[ \t\r{}\\[\\],:]+") | select(length > 0);
+                     test("^(true|false|null|-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?)$"))
+              then $row | fromjson
+              else error("invalid JSON token in agent status row")
+              end;
+        if $validate_rows then
+            split("\n") | map(select(test("[^ \t\r]")) | parse_ledger_row)
+            | if length == 0 or any(.[]; type != "object" or
+                 (.agent | type != "string" or length == 0) or
+                 (.status | type != "string" or length == 0))
+              then error("invalid agent status rows") else . end
+        else . end
+        | (if ($task_scope | length) == 1 then $task_scope[0] else error("invalid task scope") end) as $task_scope |
         latest_per_seat
         | .[]
         | select(in_scope($filter; $task_scope))
@@ -657,6 +742,7 @@ render_agent_summary() {
             echo "Aborting: OCTOPUS_REQUIRE_ALL=true."
             return 78
         fi
+        [[ "$ledger_option" != --require-readable ]] || return 78
         return 0
     fi
     local reconciled_rows=""

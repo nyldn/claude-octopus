@@ -49,10 +49,15 @@ RUN_TIMESTAMP="$(date +%s)"
 RUN_NONCE="$(od -An -N16 -tx1 /dev/urandom | tr -d '[:space:]')"
 RUN_ID="flow-${RUN_TIMESTAMP}-${RUN_NONCE}"
 OCTOPUS_RESEARCH_EVIDENCE="${OCTOPUS_RESEARCH_EVIDENCE:-true}"
+DISCOVER_REQUIRE_ALL=false
+if [[ "${OCTOPUS_REQUIRE_ALL:-false}" == true ]]; then
+  DISCOVER_REQUIRE_ALL=true
+fi
 HANDOFF_STATE_FILE=$("${OCTO_ROOT:?}/scripts/state-manager.sh" handoff_path) || exit 1
 python3 "$OCTO_ROOT/scripts/helpers/discovery-handoff.py" begin "$HANDOFF_STATE_FILE" "$RUN_ID" || exit 1
-printf 'OCTO_ROOT=%q\nRUN_ID=%q\nRUN_TIMESTAMP=%q\nRUN_NONCE=%q\nOCTOPUS_RESEARCH_EVIDENCE=%q\n' \
-  "$OCTO_ROOT" "$RUN_ID" "$RUN_TIMESTAMP" "$RUN_NONCE" "$OCTOPUS_RESEARCH_EVIDENCE"
+printf 'OCTO_ROOT=%q\nRUN_ID=%q\nRUN_TIMESTAMP=%q\nRUN_NONCE=%q\n' "$OCTO_ROOT" "$RUN_ID" "$RUN_TIMESTAMP" "$RUN_NONCE"
+printf 'OCTOPUS_RESEARCH_EVIDENCE=%q\n' "$OCTOPUS_RESEARCH_EVIDENCE"
+printf 'DISCOVER_REQUIRE_ALL=%s\n' "$DISCOVER_REQUIRE_ALL"
 ```
 
 Preserve these printed literal assignments in the task handoff. Include them
@@ -77,11 +82,15 @@ after compaction, reload the current phase resource before resuming execution.
 2. Read `skills/flow-discover/references/dispatch.md`. Dispatch through background
    host agents calling `scripts/orchestrate.sh probe-single`. Direct single-model
    research cannot substitute. Wait for all dispatched agents and collect outputs.
-3. Read `skills/flow-discover/references/synthesize.md`. Before synthesis run
-   `scripts/orchestrate.sh agent-summary`. Use only `ok`, `degraded`, or `timeout`
-   records with usable output. Standard/deep research needs at least two usable
-   provider outputs unless fewer providers are installed. Report failed/rejected
-   seats as gaps. Preserve provider/result identity and cite actual evidence.
+3. Apply the current invocation check from the dispatch resource before reading
+   `skills/flow-discover/references/synthesize.md`. If the bootstrap recorded strict mode,
+   stop if any planned seat lacks a recorded successful exit. Use eligible
+   `ok` and `degraded` results from this invocation. Timeouts from this run's
+   probes and execution-contract timeouts are coverage gaps even with partial
+   output. For legacy artifacts, follow the runtime classification. One usable result supports reduced-coverage
+   synthesis after warning the user when the strict policy permits it. With no
+   usable results, stop before synthesis. Report failed/rejected seats as gaps.
+   Preserve provider/result identity and cite actual evidence.
 4. Read `skills/flow-discover/references/complete.md`. Verify a nonempty synthesis,
    present complete findings, then persist completion if enabled. Do not report
    completion when dispatch, evidence, or presentation is missing.

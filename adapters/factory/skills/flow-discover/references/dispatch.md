@@ -1,10 +1,10 @@
 ### STEP 4: Launch Parallel Agent Subagents (MANDATORY - Use Agent Tool)
 
 Restore the literal `OCTO_ROOT`, `RUN_ID`, `RUN_TIMESTAMP`, `RUN_NONCE` and
-`OCTOPUS_RESEARCH_EVIDENCE` printed by the bootstrap. Set `OCTO_RESEARCH_ROOT`
-to that same root. Carry these values through every separate shell and child
-prompt, including after compaction. Do not generate or look up a newer run ID
-to replace this invocation's identity.
+`DISCOVER_REQUIRE_ALL` and `OCTOPUS_RESEARCH_EVIDENCE` printed by the bootstrap.
+Set `OCTO_RESEARCH_ROOT` to that same root. Carry these values through every
+separate shell and child prompt, including after compaction. Do not generate
+or look up a newer run ID to replace this invocation’s identity.
 
 
 **Launch each perspective as a background Agent subagent.** Each agent calls `orchestrate.sh probe-single` which handles persona application, credential isolation, result file writing, and durable evidence-run recording. Pass the nonce-bearing `$RUN_ID` to every child and include `$RUN_NONCE` in every task ID so parallel runs cannot share result filenames.
@@ -16,24 +16,54 @@ an `Agent` tool or unsupported arguments. Launch providers strictly in the runti
 `FLEET_OUTPUT` sequence.
 
 Create a private temporary directory outside the checkout for this run's input
-files. Use the host's file-writing tool to write the full original question to
-one UTF-8 file and each perspective to its own UTF-8 file. Keep the files until
-the background agents finish, then remove the temporary inputs. Stop dispatch
-for a seat if its input files could not be written.
+files. Save its absolute path as `DISCOVER_INPUT_DIR` and restore it in each
+shell that uses it. Use the host's file-writing tool to write the full original
+question to one UTF-8 file and each perspective to its own UTF-8 file. Keep the
+directory through the Step 5 result check. Stop dispatch for a seat if its input
+files could not be written.
+In strict mode, set `DISCOVER_TASK_IDS` to the complete planned task ID roster
+from `FLEET_OUTPUT`, including seats that could not launch. Run the seat receipt
+setup below before launching any workers. The roster and exit receipts live
+outside the disposable prompt directory.
 
-Give each agent the resolved `OCTO_RESEARCH_ROOT`, the original `RUN_ID` and
-`OCTOPUS_RESEARCH_EVIDENCE`, its `AGENT_TYPE` and `TASK_ID`, and the absolute
-`PERSPECTIVE_FILE` and `ORIGINAL_PROMPT_FILE` paths. Restore these as shell-escaped
-literal assignments before running this command. Pass the question and
+Give each agent the resolved `OCTO_RESEARCH_ROOT`, the original `RUN_ID`,
+the recorded `DISCOVER_REQUIRE_ALL` and `OCTOPUS_RESEARCH_EVIDENCE`, its
+`AGENT_TYPE` and `TASK_ID`, and the absolute `PERSPECTIVE_FILE` and
+`ORIGINAL_PROMPT_FILE` paths. Strict seats also need `DISCOVER_STATUS_DIR`.
+Restore these as shell-escaped literal assignments. Pass the question and
 perspective through the files.
 
 ```bash
+if [[ "${DISCOVER_REQUIRE_ALL:-false}" == true && ! -d "${DISCOVER_STATUS_DIR:-}" ]]; then
+  printf '%s\n' 'Restore the private Discover seat receipt directory before dispatch.' >&2
+  exit 78
+fi
+probe_rc=0
+OCTOPUS_RUN_ID="${RUN_ID:?}" \
 OCTOPUS_RESEARCH_EVIDENCE="${OCTOPUS_RESEARCH_EVIDENCE:-true}" \
   bash "${OCTO_RESEARCH_ROOT:?}/scripts/orchestrate.sh" \
   --research-run "${RUN_ID:?}" probe-single "${AGENT_TYPE:?}" \
   --perspective-file "${PERSPECTIVE_FILE:?}" "${TASK_ID:?}" \
-  --original-prompt-file "${ORIGINAL_PROMPT_FILE:?}"
+  --original-prompt-file "${ORIGINAL_PROMPT_FILE:?}" || probe_rc=$?
+if [[ "${DISCOVER_REQUIRE_ALL:-false}" == true ]]; then
+  printf '%s\n' "$probe_rc" > "${DISCOVER_STATUS_DIR:?}/${TASK_ID:?}.status" || exit 1
+fi
+exit "$probe_rc"
 ```
+
+Set up strict seat receipts before dispatch:
+
+```bash
+if [[ -z "${DISCOVER_TASK_IDS[0]:-}" ]]; then
+  printf '%s\n' 'Record the planned Discover seat roster before dispatch.' >&2
+  exit 78
+fi
+DISCOVER_STATUS_DIR=$(mktemp -d "${TMPDIR:-/tmp}/octo-discover-status.XXXXXX") || exit 78
+printf '%s\n' "${RUN_ID:?}" "${#DISCOVER_TASK_IDS[@]}" "${DISCOVER_TASK_IDS[@]}" > "$DISCOVER_STATUS_DIR/roster" || exit 78
+printf 'DISCOVER_STATUS_DIR=%q\n' "$DISCOVER_STATUS_DIR"
+```
+
+Save that literal assignment with the original run ID and policy.
 
 Each agent returns the complete stdout and reads the result file printed on
 success. Reuse the same installation for evidence verification.
@@ -51,18 +81,100 @@ success. Reuse the same installation for evidence verification.
 
 **Wait for all background agents to complete.** You will be automatically notified as each finishes.
 
-**Minimum 2 results required** (same threshold as synthesize_probe_results()). Graceful degradation rules:
-- 0 results -> Report error, show logs, DO NOT proceed
-- 1 result -> Warn user, proceed with reduced synthesis quality
-- 2+ results -> Proceed normally
-- If some agents fail/timeout, proceed with successful results
+Collect each completed agent’s output. Restore the recorded `DISCOVER_REQUIRE_ALL`
+and original `RUN_ID`. In strict mode, also restore `DISCOVER_STATUS_DIR` from
+Step 4. The directory holds the original planned roster.
+If the recorded strict policy is enabled,
+stop before synthesis if any planned seat failed, timed out, was cancelled, or
+has no recorded successful exit. A seat that fails before recording provider
+status still counts, because the child shell records `probe-single`'s exit code.
 
-**For each completed agent, collect its output** (the result file contents returned by the agent).
-
-Run the status table before synthesis:
+Run the current invocation check before synthesis:
 
 ```bash
-"${OCTO_ROOT:?}/scripts/orchestrate.sh" agent-summary
+if [[ "${DISCOVER_REQUIRE_ALL:-}" != true && "${DISCOVER_REQUIRE_ALL:-}" != false ]]; then
+  printf '%s\n' 'Restore the Discover policy recorded by the bootstrap before synthesis.' >&2
+  exit 78
+fi
+if [[ "$DISCOVER_REQUIRE_ALL" == true ]]; then
+  if [[ -z "${DISCOVER_STATUS_DIR:-}" ]]; then
+    printf '%s\n' 'Restore the private Discover seat receipt directory before synthesis.' >&2
+    exit 78
+  fi
+  roster="$DISCOVER_STATUS_DIR/roster"
+  if [[ ! -f "$roster" || ! -r "$roster" ]]; then
+    printf '%s\n' 'Cannot read the planned Discover seat roster.' >&2
+    exit 78
+  fi
+  {
+    if ! IFS= read -r receipt_run_id || [[ "$receipt_run_id" != "${RUN_ID:?}" ]]; then
+      printf '%s\n' 'The planned Discover seat roster belongs to a different invocation.' >&2
+      exit 78
+    fi
+    if ! IFS= read -r planned_seats || [[ ! "$planned_seats" =~ ^[1-9][0-9]*$ ]]; then
+      printf '%s\n' 'Cannot verify strict Discover results without the planned seat count.' >&2
+      exit 78
+    fi
+    checked_seats=0
+    seen_tasks=' '
+    while IFS= read -r task_id; do
+      if [[ ! "$task_id" =~ ^[[:alnum:]_-]+$ || "$seen_tasks" == *" $task_id "* ]]; then
+        printf '%s\n' 'The planned Discover seat roster contains an invalid or duplicate task ID.' >&2
+        exit 78
+      fi
+      seen_tasks+="$task_id "
+      status_file="$DISCOVER_STATUS_DIR/${task_id}.status"
+      if [[ ! -f "$status_file" ]] || ! cmp -s -- "$status_file" <(printf '0\n'); then
+        printf 'Strict Discover policy could not verify a successful exit for %s.\n' "$task_id" >&2
+        exit 78
+      fi
+      checked_seats=$((checked_seats + 1))
+    done
+    if [[ -n "$task_id" ]]; then
+      printf '%s\n' 'The planned Discover seat roster contains an unterminated task ID.' >&2
+      exit 78
+    fi
+    if [[ "$checked_seats" != "$planned_seats" ]]; then
+      printf '%s\n' 'The planned Discover seat roster is incomplete.' >&2
+      exit 78
+    fi
+  } < "$roster"
+fi
 ```
 
-Only cite providers with usable output (`ok`, `degraded`, or timeout with partial content). Failed provider output, context-limit errors, and empty outputs are evidence of coverage gaps only.
+For diagnostics scoped to this invocation, run:
+
+```bash
+OCTOPUS_RUN_ID="${RUN_ID:?}" OCTOPUS_REQUIRE_ALL=false \
+  bash "${OCTO_ROOT:?}/scripts/orchestrate.sh" agent-summary --require-readable || {
+  summary_rc=$?
+  printf '%s\n' 'Discover could not read the provider summary. See the relevant logs.' >&2
+  exit "$summary_rc"
+}
+```
+
+After the checks finish, remove this invocation's private `DISCOVER_INPUT_DIR`
+and its contents. Perform this cleanup even when either check exits nonzero.
+On a nonzero exit, stop before synthesis and show the relevant logs, even if the
+summary printed some results. Keep the probe results and logs for diagnosis.
+If the ledger check fails, retain the strict seat receipt directory for that
+invocation alongside the probe evidence. Once the original ledger is readable
+and valid again, repeat both checks with the original run ID, recorded policy
+and strict receipt directory, if used. Reuse that invocation’s probe results
+without relaunching providers or restoring deleted prompts. Remove the strict
+receipt directory after both checks succeed or when abandoning the run. Apply
+the same usable-results rule before synthesis.
+
+Base the synthesis decision on this invocation's recorded exits and usable outputs.
+
+**Two usable results are recommended**, as in `synthesize_probe_results()`.
+
+- 0 usable results: Stop before synthesis and show the relevant logs.
+- 1 usable result: Warn the user and proceed with reduced coverage. Identify the
+  sole contribution and report the missing perspectives.
+- 2 or more usable results: Proceed and report any missing perspectives.
+
+Use eligible `ok` and `degraded` results. Timeouts from this run's
+`probe-single` calls and execution-contract timeouts are coverage gaps even
+with partial output. For legacy artifacts, follow the runtime classification. Failed provider output, context-limit errors, and empty
+outputs are evidence of coverage gaps only.

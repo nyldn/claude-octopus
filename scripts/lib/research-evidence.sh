@@ -252,6 +252,30 @@ research_manifest_write() {
     research_lock_release "$lock" "$lock_token"
 }
 
+research_contract_id_is_valid() {
+    case "$1" in
+        ''|.|..|*/*|*\\*|*$'\n'*|*$'\r'*) return 1 ;;
+    esac
+}
+
+# Keep execution identity beside the manifest so older manifest writers
+# cannot drop it on a downgrade and subsequent upgrade.
+research_save_contract_binding() (
+    declare -F octo_run_contract_id >/dev/null 2>&1 || return 0
+    local run_dir="$1" contract_id
+    contract_id=$(octo_run_contract_id) || return 1
+    research_contract_id_is_valid "$contract_id" || {
+        printf '%s\n' 'Cannot save research with an invalid execution contract ID.' >&2
+        return 1
+    }
+    umask 077
+    local staged binding="$run_dir/.contract-run-id"
+    [[ ! -d "$binding" && ! -L "$binding" ]] || return 1
+    staged=$(mktemp "$run_dir/.contract-run-id.XXXXXXXX") || return 1
+    trap 'rm -f -- "$staged"' EXIT
+    printf '%s\n' "$contract_id" > "$staged" && mv -f -- "$staged" "$binding"
+)
+
 research_run_begin() {
     local task_group="$1" prompt="$2" intensity="${3:-standard}"
     local requested_id="${OCTOPUS_RESEARCH_RUN_ID:-}"
@@ -300,6 +324,7 @@ research_run_begin() {
         export RESEARCH_PROVIDER_RESULTS_DIR RESEARCH_PROJECT_ROOT
         if ! printf '%s' "$prompt" > "$run_dir/.prompt.$$" \
            || ! mv -f "$run_dir/.prompt.$$" "$run_dir/prompt.txt" \
+           || ! research_save_contract_binding "$run_dir" \
            || ! research_manifest_write "$run_dir" "$requested_id" "$task_group" "$prompt" "$intensity" "initialized" "running"; then
             rm -f "$run_dir/.prompt.$$"
             research_lock_release "$create_lock" "$create_lock_token"
@@ -1737,6 +1762,30 @@ research_verify_synthesis() {
     [[ "$failures" -eq 0 ]]
 }
 
+# Replay callers give these variables function-local scope.
+research_bind_replay_contract() {
+    local binding="$RESEARCH_RUN_DIR/.contract-run-id" saved_id
+    if [[ -e "$binding" || -L "$binding" ]]; then
+        if [[ ! -f "$binding" || ! -r "$binding" || -L "$binding" ]] ||
+           ! IFS= read -r saved_id < "$binding" || ! research_contract_id_is_valid "$saved_id"; then
+            printf '%s\n' 'Cannot read the saved research execution contract ID.' >&2
+            return 1
+        fi
+        OCTOPUS_RUN_ID="$saved_id"
+    else
+        # Legacy runs have no binding. Retain the ambient ledger, and consult
+        # the evidence-ID ledger only if the ambient ledger has no artifact owner.
+        OCTO_RESEARCH_LEGACY_FALLBACK_ID="$RESEARCH_RUN_ID"
+    fi
+}
+
+research_synthesize_saved_run() {
+    local OCTOPUS_RUN_ID="${OCTOPUS_RUN_ID:-}" OCTO_RESEARCH_LEGACY_FALLBACK_ID=""
+    research_bind_replay_contract || return 1
+    research_collect_sources "$RESEARCH_TASK_GROUP" || return 1
+    synthesize_probe_results "$RESEARCH_TASK_GROUP" "$RESEARCH_PROMPT" "0"
+}
+
 research_resume_run() {
     local run_id="$1"
     OCTOPUS_RESEARCH_RUN_ID="$run_id" OCTOPUS_RESEARCH_RESUME=true \
@@ -1748,8 +1797,7 @@ research_resume_run() {
         printf '%s\n' "$final"
         return 0
     fi
-    research_collect_sources "$RESEARCH_TASK_GROUP" || return 1
-    synthesize_probe_results "$RESEARCH_TASK_GROUP" "$RESEARCH_PROMPT" "0"
+    research_synthesize_saved_run
 }
 
 research_probe_single_begin() {
@@ -1799,6 +1847,8 @@ research_verify_run() {
     [[ -r "$draft" ]] || { printf 'Synthesis draft is not readable: %s\n' "$draft" >&2; return 2; }
     OCTOPUS_RESEARCH_RUN_ID="$run_id" OCTOPUS_RESEARCH_RESUME=true \
         research_run_begin "$run_id" "" "standard" || return $?
+    local OCTOPUS_RUN_ID="${OCTOPUS_RUN_ID:-}" OCTO_RESEARCH_LEGACY_FALLBACK_ID=""
+    research_bind_replay_contract || return 1
     research_collect_sources "$RESEARCH_TASK_GROUP" || return 1
     cp "$draft" "$RESEARCH_RUN_DIR/synthesis-draft.md" || return 1
     local final="$RESULTS_DIR/probe-synthesis-$RESEARCH_RUN_ID.md"

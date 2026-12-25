@@ -271,6 +271,44 @@ else
     test_fail "source ledger did not deduplicate and group sources as expected"
 fi
 
+test_case "failed and timed-out research probes do not contribute sources"
+if (
+    source "$PROJECT_ROOT/scripts/lib/probe-results.sh"
+    fixture="$tmp_root/research-timeout-sources"
+    RESULTS_DIR="$fixture/results"
+    WORKSPACE_DIR="$fixture/workspace"
+    mkdir -p "$RESULTS_DIR" || exit 1
+    OCTOPUS_RESEARCH_RUN_ID=timeout-sources OCTOPUS_RESEARCH_RESUME=false
+    research_run_begin 1700000009 "Compare timeout evidence" quick || exit 1
+    cat > "$RESULTS_DIR/codex-probe-1700000009-0.md" <<'EOF'
+## Output
+See https://example.com/partial.
+## Status: TIMEOUT (RESEARCH PROBE)
+EOF
+    cat > "$RESULTS_DIR/agy-probe-1700000009-1.md" <<'EOF'
+## Output
+See https://example.com/legacy.
+## Status: TIMEOUT
+EOF
+    cat > "$RESULTS_DIR/codex-probe-1700000009-2.md" <<'EOF'
+## Output
+See https://example.com/failed.
+## Status: FAILED (RESEARCH PROBE: exit code: 143)
+EOF
+    cat > "$RESULTS_DIR/claude-probe-1700000009-3.md" <<'EOF'
+## Output
+See https://example.com/degraded.
+## Status: SUCCESS (DEGRADED: partial output)
+EOF
+    research_collect_sources 1700000009 &&
+        jq -se 'map(.canonical_url) == ["https://example.com/legacy", "https://example.com/degraded"]' \
+            "$RESEARCH_RUN_DIR/sources.jsonl" >/dev/null
+); then
+    test_pass
+else
+    test_fail "source ledger mishandled unusable research results or eligible partial results"
+fi
+
 test_case "recollected unfetched sources do not inherit snapshots from recycled IDs"
 if (
     RESEARCH_RUN_DIR="$tmp_root/recollected"
@@ -479,7 +517,7 @@ for index, tree in enumerate(('skills', 'codex-skills', 'portable-skills', 'adap
         result = subprocess.run(['bash', '-eu', '-c', assignments + dispatch], text=True,
                                 env=dict(env, OCTO_RESEARCH_ROOT=str(fake_root), AGENT_TYPE='fixture',
                                          TASK_ID='fixture', PERSPECTIVE_FILE='fixture',
-                                         ORIGINAL_PROMPT_FILE='fixture'),
+                                         ORIGINAL_PROMPT_FILE='fixture', DISCOVER_INPUT_DIR=str(fixture)),
                                 capture_output=True, check=True)
         assert result.stdout.strip() == (selection or 'true'), (tree, selection, result)
 PY_DISCOVER_SETTING
@@ -506,12 +544,14 @@ previous = '# Previous verified result\n'
 handoff.write_text(previous)
 env = dict(os.environ, HOME=str(home), TMPDIR=str(home), CLAUDE_PLUGIN_DATA=str(workspace),
            WORKSPACE_DIR=str(workspace), RESULTS_DIR=str(workspace / 'results'), OCTO_RESEARCH_ROOT=str(root),
-           OCTOPUS_RESEARCH_RUN_ID='control', RUN_ID='control', OCTOPUS_RESEARCH_FETCH='false',
+           OCTOPUS_RESEARCH_RUN_ID='control', RUN_ID='control', OCTOPUS_RUN_ID='original-session',
+           OCTOPUS_RESEARCH_FETCH='false',
            OCTOPUS_RESEARCH_EVIDENCE='true', OCTOPUS_RESEARCH_RESUME='false')
 for session_var in ('CLAUDE_CODE_SESSION_ID', 'CLAUDE_SESSION_ID', 'CODEX_SESSION_ID', 'CODEX_TASK_ID'):
     env.pop(session_var, None)
 subprocess.run(['bash', '-eu', '-c', '''
 source "$OCTO_RESEARCH_ROOT/scripts/lib/research-evidence.sh"
+source "$OCTO_RESEARCH_ROOT/scripts/lib/run-contract.sh"
 mkdir -p "$RESULTS_DIR"
 research_run_begin "$RUN_ID" 'Offline handoff test' quick
 '''], env=env, cwd=home, check=True)
@@ -530,6 +570,37 @@ valid = 'Adoption may be rising [inference].'
 subprocess.run(['bash', '-eu', '-c', commands], env=dict(env, DRAFT_CONTENT=valid), cwd=home, check=True)
 published = workspace / 'results' / handoff.name
 assert handoff.read_bytes() == published.read_bytes() == (valid + '\n').encode()
+
+# Run the actual verifier from a fresh shell with a different ambient run ID.
+# A timeout in this invocation's ledger must override the legacy success marker.
+result_dir = workspace / 'results'
+for index, name in enumerate(('timed-out', 'usable')):
+    result = result_dir / f'codex-probe-control-{index}.md'
+    result.write_text(f'## Output\nSee https://example.com/{name}\n## Status: SUCCESS\n')
+    if name == 'timed-out':
+        timed_out = result
+subprocess.run(['bash', '-eu', '-c', '''
+source "$OCTO_RESEARCH_ROOT/scripts/lib/run-contract.sh"
+for state in planned starting authenticated running; do
+    run_contract_transition fixture-timeout "$state"
+done
+run_contract_transition fixture-timeout timeout "output_file=$TIMED_OUT_RESULT"
+'''], env=dict(env, TIMED_OUT_RESULT=str(timed_out)),
+               cwd=home, check=True)
+subprocess.run(['bash', '-eu', '-c', commands],
+               env=dict(env, DRAFT_CONTENT=valid, OCTOPUS_RUN_ID='unrelated-session'),
+               cwd=home, check=True)
+sources = workspace / 'research-runs/control/sources.jsonl'
+urls = [json.loads(line)['canonical_url'] for line in sources.read_text().splitlines()]
+assert urls == ['https://example.com/usable'], urls
+
+# Legacy runs have no saved binding. The shipped recipe must preserve the
+# original session so the verifier can still find the seat's terminal outcome.
+(workspace / 'research-runs/control/.contract-run-id').unlink()
+subprocess.run(['bash', '-eu', '-c', commands], env=dict(env, DRAFT_CONTENT=valid),
+               cwd=home, check=True)
+urls = [json.loads(line)['canonical_url'] for line in sources.read_text().splitlines()]
+assert urls == ['https://example.com/usable'], urls
 
 # The default workspace can put the verifier's destination at the handoff path.
 shared_workspace = home / '.claude-octopus'
@@ -550,6 +621,84 @@ then
     test_pass
 else
     test_fail "Discover handoff did not match the real verification result"
+fi
+
+test_case "standalone research verification and recovery use the saved run's seat outcomes"
+if python3 - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_RESEARCH_CONTRACT_SCOPE'
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+root = Path(sys.argv[1])
+workspace = Path(tempfile.mkdtemp(dir=sys.argv[2]))
+results = workspace / 'results'
+results.mkdir()
+draft = workspace / 'draft.md'
+draft.write_text('Adoption may be rising [inference].\n')
+orchestrator = root / 'scripts/orchestrate.sh'
+env = dict(os.environ, HOME=str(workspace), TMPDIR=str(workspace), CLAUDE_PLUGIN_DATA=str(workspace),
+           WORKSPACE_DIR=str(workspace), RESULTS_DIR=str(results), OCTO_TEST_ROOT=str(root),
+           OCTOPUS_RESEARCH_EVIDENCE='true',
+           OCTOPUS_RESEARCH_FETCH='false', OCTOPUS_RESEARCH_RESUME='false', OCTO_ALLOWED_PROVIDERS='none')
+failures = []
+for label, original_contract, ambient_contract in (
+    ('legacy-exact', 'flow-saved-legacy-exact', 'unrelated-session'),
+    ('legacy-ambient', 'original-session', 'original-session'),
+    ('round-trip', '_original-cli-session', 'unrelated-session'),
+):
+    run_id = f'flow-saved-{label}'
+    run_dir = workspace / 'research-runs' / run_id
+    timed_out = results / f'codex-probe-{run_id}-0.md'
+    timed_out.write_text('## Output\nhttps://example.com/timed-out\n## Status: SUCCESS\n')
+    subprocess.run(['bash', '-eu', '-c', '''
+source "$OCTO_TEST_ROOT/scripts/lib/research-evidence.sh"
+source "$OCTO_TEST_ROOT/scripts/lib/run-contract.sh"
+research_run_begin "$OCTOPUS_RESEARCH_RUN_ID" 'Offline saved research' quick
+for state in planned starting authenticated running; do
+    run_contract_transition fixture-timeout "$state"
+done
+run_contract_transition fixture-timeout timeout "output_file=$TIMED_OUT_RESULT"
+'''], env=dict(env, OCTOPUS_RESEARCH_RUN_ID=run_id, OCTOPUS_RUN_ID=original_contract,
+               TIMED_OUT_RESULT=str(timed_out)),
+                   cwd=workspace, capture_output=True, check=True)
+    binding = run_dir / '.contract-run-id'
+    if label.startswith('legacy-'):
+        binding.unlink(missing_ok=True)
+    if label == 'legacy-ambient':
+        (workspace / 'runs' / run_id).mkdir()
+    # Model an older writer replacing the manifest without preserving new fields.
+    manifest = run_dir / 'manifest.json'
+    fields = json.loads(manifest.read_text())
+    fields.pop('contract_run_id', None)
+    manifest.write_text(json.dumps(fields, indent=2))
+
+    resumed_env = dict(env, OCTOPUS_RUN_ID=ambient_contract)
+    verified = subprocess.run([str(orchestrator), 'research-verify', run_id, str(draft)],
+                              env=resumed_env, cwd=workspace, capture_output=True, text=True)
+    if verified.returncode != 0:
+        failures.append((label, verified.returncode, verified.stderr[-500:]))
+        continue
+    sources = run_dir / 'sources.jsonl'
+    verify_sources = sources.read_text()
+    (run_dir / 'synthesis-draft.md').unlink()
+    sources.unlink()
+    final = Path(verified.stdout.splitlines()[-1])
+    final.unlink()
+    resumed = subprocess.run([str(orchestrator), 'research-resume', run_id], env=resumed_env,
+                             cwd=workspace, capture_output=True, text=True)
+    # The one provider artifact is ineligible, so no provider can be asked to synthesize.
+    observed = (verify_sources, sources.read_text(), resumed.returncode, final.exists())
+    if observed != ('', '', 1, False):
+        failures.append((label, observed))
+assert not failures, failures
+PY_RESEARCH_CONTRACT_SCOPE
+then
+    test_pass
+else
+    test_fail "standalone research replay used the ambient execution ledger"
 fi
 
 test_case "generated synthesis footer is explicitly non-evidentiary"
