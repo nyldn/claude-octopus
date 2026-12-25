@@ -14,9 +14,6 @@ _grok_run_with_timeout(){
     "$@"
 }
 
-# `grok` is an unambiguous binary name — no identity regex needed (unlike cursor's `agent`).
-_is_grok_binary(){ command -v grok &>/dev/null; }
-
 grok_is_available(){
     command -v grok &>/dev/null || return 1
     # Recover XAI_API_KEY from the shell profile in non-interactive runs (mirrors

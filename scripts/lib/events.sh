@@ -17,10 +17,6 @@ octo_event_log_path() {
     esac
 }
 
-octo_event_enabled() {
-    octo_event_log_path >/dev/null 2>&1
-}
-
 _octo_json_string() {
     local value="$1"
 
