@@ -104,45 +104,73 @@ if [[ ! -f "$synthesis_file" || ! -r "$synthesis_file" ]]; then
 fi
 
 if ! awk '
+  { record = $(0) }
+  # Fence delimiters are structural. Nonblank lines inside them are literal.
+  fence {
+    if (match(record, /^ {0,3}(`{3,}|~{3,})/) &&
+        substr(record, RLENGTH + 1) ~ /^[[:space:]]*$/) {
+      closing = substr(record, 1, RLENGTH)
+      sub(/^ +/, "", closing)
+      if (substr(closing, 1, 1) == substr(fence, 1, 1) && length(closing) >= length(fence)) {
+        fence = ""
+        next
+      }
+    }
+    if (record ~ /[^[:space:]]/) { found = 1; exit }
+    next
+  }
   # An underline turns the preceding paragraph into a setext heading.
   paragraph && /^ {0,3}(-+|=+)[[:space:]]*$/ { paragraph = 0; next }
   # A nonblank indented code line can contain literal Markdown delimiters.
   !in_comment && /^(    | *\t)/ && /[^[:space:]]/ { found = 1; exit }
   {
-    visible = $(0)
-    if (paragraph && visible ~ /^[[:space:]]*<!--/) exit
-    while (in_comment || visible ~ /^[[:space:]]*<!--/) {
-      if (!in_comment) sub(/^[[:space:]]*<!--/, "", visible)
-      close_at = index(visible, "-->")
-      in_comment = !close_at
-      if (in_comment) next
-      visible = substr(visible, close_at + 3)
-    }
-    if (visible !~ /[^[:space:]]/ || visible ~ /^[[:space:]]*#{1,6}([[:space:]]|$)/) {
-      if (paragraph) exit
-      next
-    }
-    # Strip inline comments when identifying a separator.
-    compact = visible
-    while (open_at = index(compact, "<!--")) {
-      tail = substr(compact, open_at + 4)
-      close_at = index(tail, "-->")
-      if (!close_at) {
-        compact = substr(compact, 1, open_at - 1)
-        break
+    visible = record
+    in_container = 0
+    for (;;) {
+      if (paragraph && visible ~ /^[[:space:]]*<!--/) exit
+      while (in_comment || visible ~ /^[[:space:]]*<!--/) {
+        if (!in_comment) sub(/^[[:space:]]*<!--/, "", visible)
+        close_at = index(visible, "-->")
+        in_comment = !close_at
+        if (in_comment) next
+        visible = substr(visible, close_at + 3)
       }
-      compact = substr(compact, 1, open_at - 1) substr(tail, close_at + 3)
-    }
-    gsub(/[[:space:]]/, "", compact)
-    if (compact ~ /^(---+|[*][*][*]+|___+)$/) {
+      if (visible !~ /[^[:space:]]/ || visible ~ /^[[:space:]]*#{1,6}([[:space:]]|$)/) {
+        if (paragraph) exit
+        next
+      }
+      if (!in_container && match(visible, /^ {0,3}(`{3,}|~{3,})/)) {
+        opener = substr(visible, 1, RLENGTH)
+        info = substr(visible, RLENGTH + 1)
+        sub(/^ +/, "", opener)
+        if (substr(opener, 1, 1) == "~" || index(info, "`") == 0) {
+          if (paragraph) exit
+          fence = opener
+          next
+        }
+      }
+      # A horizontal rule takes precedence over a list marker.
+      compact = visible
+      while (open_at = index(compact, "<!--")) {
+        tail = substr(compact, open_at + 4)
+        close_at = index(tail, "-->")
+        if (!close_at) {
+          compact = substr(compact, 1, open_at - 1)
+          break
+        }
+        compact = substr(compact, 1, open_at - 1) substr(tail, close_at + 3)
+      }
+      gsub(/[[:space:]]/, "", compact)
+      if (compact ~ /^(---+|[*][*][*]+|___+)$/) {
+        if (paragraph) exit
+        in_comment = open_at && !close_at
+        next
+      }
+      if (!sub(/^[[:space:]]*(>[ \t]?|([*+-]|[0-9]{1,9}[.)])([ \t]+|$))/, "", visible)) break
       if (paragraph) exit
-      in_comment = open_at && !close_at
-      next
+      in_container = 1
     }
-    if (visible ~ /^[[:space:]]*([>*+-]|[0-9]{1,9}[.)])([[:space:]]|$)/) {
-      found = 1
-      exit
-    }
+    if (in_container) { found = 1; exit }
     paragraph = 1
   }
   END { exit !(found || paragraph) }
