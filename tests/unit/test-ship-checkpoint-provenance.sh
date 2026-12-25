@@ -285,7 +285,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
     recipe = '\n'.join(re.findall(r'```bash\n(.*?)\n```', steps, re.S))
     metrics_recipe = re.search(r'```bash\n(.*?)\n```', metrics_section, re.S)[1]
     scenarios = ['success', 'archive missing', 'tag collision', 'changed source',
-                 'retry', 'stale checkpoint object', 'tracked state retry', 'tracked state retry CRLF']
+                 'retry', 'stale checkpoint object', 'tracked state retry', 'tracked state retry CRLF',
+                 'tracked state retry CRLF under LF checkout rules', 'tracked state retry binary rules']
     # Root can read a 000-mode file, so it cannot exercise an access denial.
     if os.geteuid() != 0:
         scenarios.append('archive unreadable')
@@ -322,13 +323,20 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
 
             git('init', '-q', '-b', 'main')
             git('add', '.gitignore')
-            if scenario.endswith('CRLF'):
-                (checkout / '.gitattributes').write_text('STATE.md text eol=crlf\n')
+            if 'CRLF' in scenario:
+                eol = 'lf' if scenario.endswith('LF checkout rules') else 'crlf'
+                (checkout / '.gitattributes').write_text(f'STATE.md text eol={eol}\n')
                 state.write_bytes(ready.replace('\n', '\r\n').encode())
+                git('add', '.gitattributes')
+            elif scenario.endswith('binary rules'):
+                (checkout / '.gitattributes').write_text('STATE.md -text\n')
                 git('add', '.gitattributes')
             if tracked_retry:
                 git('add', '-f', str(state.relative_to(checkout)))
             git('commit', '-qm', 'audited revision')
+            if 'CRLF' in scenario:
+                assert b'\r\n' in state.read_bytes()
+                assert not git('status', '--porcelain')
             env.update(AUDIT_HEAD=git('rev-parse', 'HEAD'), AUDIT_REPO=git('rev-parse', '--show-toplevel'))
             archive = run(archive_recipe, project)
             assert archive.returncode == 0, archive.stderr
@@ -404,6 +412,27 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                     env['VALIDATION_FILE'] = 'different-validation.md'
                     valid = valid and run(recipe).returncode != 0 and state.read_bytes() == published
                     env['VALIDATION_FILE'] = 'validation.md'
+                    if scenario.endswith('LF checkout rules'):
+                        archived_state = project / env['ARCHIVE_DIR'] / 'STATE.md'
+                        original_bytes = archived_state.read_bytes()
+                        # Matching archive and published edits must not turn
+                        # an unrelated text change into an accepted retry.
+                        edited_archive = original_bytes.replace(b'Phase:** 4', b'Phase:** 5')
+                        edited_state = published.replace(b'Phase:** 4', b'Phase:** 5')
+                        archived_state.write_bytes(edited_archive)
+                        state.write_bytes(edited_state)
+                        valid = valid and run(recipe).returncode != 0 and state.read_bytes() == edited_state
+                        archived_state.write_bytes(original_bytes)
+                        state.write_bytes(published)
+                    if scenario.endswith('binary rules'):
+                        archived_state = project / env['ARCHIVE_DIR'] / 'STATE.md'
+                        original_bytes = archived_state.read_bytes()
+                        changed = published.replace(b'\n', b'\r\n', original_bytes.count(b'\n'))
+                        archived_state.write_bytes(original_bytes.replace(b'\n', b'\r\n'))
+                        state.write_bytes(changed)
+                        valid = valid and run(recipe).returncode != 0 and state.read_bytes() == changed
+                        archived_state.write_bytes(original_bytes)
+                        state.write_bytes(published)
                     retried = run(recipe)
                     repeated = run(recipe)
                     valid = valid and retried.returncode == repeated.returncode == 0
