@@ -6,6 +6,7 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {
+  INSTALL_SPEC,
   PACKAGE_NAME,
   SUPPORTED_HOSTS,
   detectInstalledHosts,
@@ -185,6 +186,7 @@ test('package.json defines @nyldn/octopus brand, Node bin shims, and files entri
   }
   assert.ok(Array.isArray(pkg.files), 'package.json files must be an array');
   assert.ok(pkg.files.includes('benchmarks/'), 'files[] must include benchmarks/');
+  assert.ok(pkg.files.includes('data/benchmarks/'), 'files[] must include the Council benchmark data');
   assert.ok(pkg.files.includes('i18n/'), 'files[] must include i18n/');
   assert.ok(pkg.files.includes('bin/'), 'files[] must include bin/');
   assert.ok(pkg.files.includes('runtime/'), 'files[] must include runtime/');
@@ -328,7 +330,7 @@ test('runtime/install.mjs CLI supports --help, --json, and --hook-free starter m
     stderr: () => {},
   });
   assert.equal(helpRc, 0);
-  assert.match(helpOut.join('\n'), /npx @nyldn\/octopus install/);
+  assert.match(helpOut.join('\n'), /npx "github:nyldn\/claude-octopus#semver:\*" install/);
 
   const jsonOut = [];
   const jsonRc = runInstallCli(['--host=claude', '--hook-free', '--dry-run', '--json'], env, {
@@ -410,7 +412,7 @@ test('runtime/install.mjs refuses --apply from ephemeral _npx or npm_config_cach
   assert.equal(blockedNpx.result, 'blocked');
   assert.equal(blockedNpx.applied, false);
   assert.match(blockedNpx.error || '', /ephemeral/i);
-  assert.match(blockedNpx.error || '', /npm i -g @nyldn\/octopus/);
+  assert.ok((blockedNpx.error || '').includes(`npm install -g ${INSTALL_SPEC}`));
   assert.match(blockedNpx.error || '', /octo@nyldn-plugins/);
   assert.equal(fs.existsSync(stable1), false, 'refused ephemeral apply must not create stable root');
   assert.equal(fs.existsSync(receipt1), false, 'refused ephemeral apply must not write receipt');
@@ -670,7 +672,7 @@ test('README.md meets line budget, flagship positioning, markers, and links', ()
     "Don't trust one model. Ship with consensus.",
     '![OctoBench Multi-Model Consensus Benchmark](assets/octobench-hero.svg)',
     'docs/BENCHMARKS.md',
-    'npx @nyldn/octopus install',
+    'npx "github:nyldn/claude-octopus#semver:*" install',
     'octo@nyldn-plugins',
     '/octo:review',
     '/octo:council',
@@ -717,7 +719,7 @@ test('i18n READMEs exist with idiomatic localized content and back-links', () =>
       '../docs/PR-GATE.md',
       '../docs/COMMAND-REFERENCE.md',
       '../config/starter-hook-free-manifest.json',
-      'npx @nyldn/octopus install',
+      'npx "github:nyldn/claude-octopus#semver:*" install',
       '/octo:review',
       '/octo:council',
       '/octo:embrace',
@@ -806,7 +808,7 @@ test('runtime/install.mjs multi-host validation blocks --host all when Codex man
   assert.equal(fs.existsSync(receiptFile), false, 'blocked multi-host apply must not write install-state receipt');
 });
 
-test('runtime/install.mjs dry-run next_steps never recommends npx @nyldn/octopus install ... --apply', (t) => {
+test('runtime/install.mjs dry-run next_steps never recommends npx ... install --apply', (t) => {
   const tmp = makeTempFixture(t);
   const home = path.join(tmp, 'home');
   fs.mkdirSync(home, {recursive: true});
@@ -818,7 +820,7 @@ test('runtime/install.mjs dry-run next_steps never recommends npx @nyldn/octopus
     assert.equal(res.exitCode, 0);
     const joined = res.next_steps.join('\n');
     assert.equal(
-      /npx\s+@nyldn\/octopus\s+install[^\n]*--apply/.test(joined),
+      /npx\s+\S+\s+install[^\n]*--apply/.test(joined),
       false,
       `dry-run next_steps must never recommend npx --apply: ${joined}`,
     );
@@ -914,10 +916,22 @@ test('scripts/release.sh and RELEASING.md track config/starter-hook-free-manifes
 
   const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
   assert.ok(
-    readme.includes('npm install -g @nyldn/octopus && octopus install --host auto --apply && octopus setup'),
+    readme.includes('npm install -g "github:nyldn/claude-octopus#semver:*" && octopus install --host auto --apply && octopus setup'),
     'README.md quickstart must use persistent npm install -g flow',
   );
-  assert.equal(readme.includes('npx @nyldn/octopus install --host auto --apply'), false);
+  assert.equal(readme.includes('npx "github:nyldn/claude-octopus#semver:*" install --host auto --apply'), false);
+  assert.ok(readme.includes('claude plugin marketplace add'), 'README.md must offer the plugin marketplace');
+  assert.ok(
+    readme.indexOf('claude plugin marketplace add') < readme.indexOf('npm install -g'),
+    'README.md must offer the plugin marketplace first',
+  );
+  for (const rel of ['README.md', 'i18n/README.zh-CN.md', 'i18n/README.ja.md', 'i18n/README.ko.md', 'docs/MARKETPLACE-SUBMISSIONS.md', 'runtime/install.mjs', 'runtime/setup.mjs']) {
+    assert.doesNotMatch(
+      fs.readFileSync(path.join(ROOT, rel), 'utf8'),
+      /(?:npx|npm (?:i|install)(?: -g)?) (?:@nyldn\/octopus|\$\{PACKAGE_NAME\})/,
+      `${rel} must not install from the npm registry, where the package does not exist`,
+    );
+  }
   assert.equal(readme.includes('/octo:review main..HEAD'), false, 'README.md must not use unsupported /octo:review main..HEAD');
   assert.equal(readme.includes('octopus doctor [installation|config|updates]'), false, 'README.md must not reference unsupported doctor updates');
   assert.equal(readme.includes('octopus doctor updates'), false);
@@ -925,10 +939,10 @@ test('scripts/release.sh and RELEASING.md track config/starter-hook-free-manifes
   for (const rel of ['i18n/README.zh-CN.md', 'i18n/README.ja.md', 'i18n/README.ko.md']) {
     const content = fs.readFileSync(path.join(ROOT, rel), 'utf8');
     assert.ok(
-      content.includes('npm install -g @nyldn/octopus && octopus install --host auto --apply && octopus setup'),
+      content.includes('npm install -g "github:nyldn/claude-octopus#semver:*" && octopus install --host auto --apply && octopus setup'),
       `${rel} quickstart must use persistent npm install -g flow`,
     );
-    assert.equal(content.includes('npx @nyldn/octopus install --host auto --apply'), false, `${rel} must not recommend npx --apply`);
+    assert.equal(content.includes('npx "github:nyldn/claude-octopus#semver:*" install --host auto --apply'), false, `${rel} must not recommend npx --apply`);
   }
 });
 
@@ -941,6 +955,7 @@ test('package.json prepublishOnly validates SemVer 2.0.0 including prereleases a
   const workflow = fs.readFileSync(path.join(ROOT, '.github/workflows/npm-publish.yml'), 'utf8');
   const workflowReMatch = workflow.match(/const semverRe = (\/[^\n]+\/);/);
   assert.ok(workflowReMatch, 'npm-publish.yml must define semverRe');
+  assert.doesNotMatch(workflow, /^  release:/m, 'GitHub releases must not trigger an npm upload');
   assert.ok(
     script.includes(workflowReMatch[1]),
     'package.json prepublishOnly SemVer regex must match .github/workflows/npm-publish.yml',

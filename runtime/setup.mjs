@@ -15,7 +15,7 @@ import {childPath, codexHome, homeDir, isWindows} from './platform.mjs';
 import {ensureStablePluginRoot, stableStatus, validateRootResult} from './plugin-root.mjs';
 import {inspectReceipt, record, snapshot} from './install-state.mjs';
 import {detectAllProviders, resolveExecutable} from './provider-detect.mjs';
-import {isEphemeralNpxRoot, PACKAGE_NAME} from './install.mjs';
+import {INSTALL_SPEC, isEphemeralNpxRoot} from './install.mjs';
 
 /**
  * Resolve the plugin root for `setup`, honoring explicit environment overrides
@@ -355,7 +355,7 @@ export function runSetup(options = {}) {
     } else if (ephemeralRoot && !allowEphemeral) {
       applied.errors.push(
         `Refusing to --apply from ephemeral npx/npm cache (${pluginRoot}): npm may purge this cache and break the stable plugin link. ` +
-        `Install persistently via \`npm install -g ${PACKAGE_NAME}\` or \`/plugin install octo@nyldn-plugins\`, or pass --allow-ephemeral to override.`,
+        `Install persistently via \`npm install -g ${INSTALL_SPEC}\` or \`/plugin install octo@nyldn-plugins\`, or pass --allow-ephemeral to override.`,
       );
     } else {
       if (ephemeralRoot && allowEphemeral) {
@@ -495,7 +495,7 @@ export function runSetup(options = {}) {
   if (!stableReady || !receipt.current) {
     nextCommands.push(
       ephemeralRoot
-        ? `npm install -g ${PACKAGE_NAME} && octopus install --host auto --apply && octopus setup`
+        ? `npm install -g ${INSTALL_SPEC} && octopus install --host auto --apply && octopus setup`
         : 'node runtime/setup.mjs --apply',
     );
   }

@@ -783,4 +783,16 @@ else
     test_fail "$skill description must be the exact trigger-only contract"
 fi
 
+for skill_root in skills .claude/skills codex-skills portable-skills adapters/factory/skills; do
+    test_case "$skill_root: Audit can track progress without a task tool"
+    audit_checklist=$(sed -n '/^#### Step 2: Create Audit Checklist$/,/^### Phase 3:/p' \
+        "$PROJECT_ROOT/$skill_root/skill-audit/SKILL.md")
+    if grep -q 'task tools available in this session' <<< "$audit_checklist" &&
+       grep -q 'update the checklist in the conversation' <<< "$audit_checklist"; then
+        test_pass
+    else
+        test_fail "Audit must offer a checklist fallback before execution"
+    fi
+done
+
 test_summary
