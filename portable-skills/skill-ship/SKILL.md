@@ -740,7 +740,7 @@ def matches_archived_update(state, original, content, timestamp, git, expected_b
             if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
                 return False
             raw_size = int(subprocess.check_output([*git, 'cat-file', '-s', expected_blob.decode('ascii')]))
-            limit = max(raw_size, len(original.encode('utf-8')) + original.count('\n'))
+            limit = max(raw_size, len(original) + original.count(b'\n'))
             archived_bytes = record.read(limit + 1)
             if len(archived_bytes) > limit:
                 return False
@@ -751,7 +751,7 @@ def matches_archived_update(state, original, content, timestamp, git, expected_b
         [*git, 'hash-object', '--no-filters', '--stdin'], input=archived_bytes)
     if raw_blob.strip() == expected_blob:
         return True
-    if archived.replace('\r\n', '\n') != original.replace('\r\n', '\n'):
+    if archived_bytes.replace(b'\r\n', b'\n') != original.replace(b'\r\n', b'\n'):
         return False
     archived_blob = subprocess.check_output(
         [*git, 'hash-object', f'--path={dirty_state}', '--stdin'], input=archived_bytes)
@@ -772,7 +772,7 @@ try:
             if dirty_state:
                 git = ['git', '-C', repository]
                 original = subprocess.check_output(
-                    [*git, 'cat-file', '--filters', f'{commit}:{dirty_state}']).decode('utf-8')
+                    [*git, 'cat-file', '--filters', f'{commit}:{dirty_state}'])
                 tree_env = dict(os.environ, GIT_GLOB_PATHSPECS='0', GIT_NOGLOB_PATHSPECS='0', GIT_ICASE_PATHSPECS='0')
                 tree_entry = subprocess.check_output(
                     [*git, '--literal-pathspecs', 'ls-tree', '-z', commit, '--', dirty_state], env=tree_env)

@@ -298,6 +298,7 @@ from pathlib import Path
 import itertools
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -323,6 +324,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                  'tracked state retry CRLF under LF checkout rules', 'tracked state retry binary rules',
                  'tracked state retry CRLF before auto text rules',
                  'tracked state retry with literal pathspecs', 'tracked state retry with shorter filter',
+                 'tracked state retry with Latin-1 smudge filter',
                  'tracked archive changed before checkpoint', 'tracked binary archive changed before checkpoint',
                  'tracked literal pathspec archive changed before checkpoint',
                  'tracked shorter filter archive changed before checkpoint', 'CR-only archived status']
@@ -334,8 +336,11 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
         changed_archive = scenario.endswith('archive changed before checkpoint')
         legacy_crlf = scenario.endswith('before auto text rules')
         filtered = 'shorter filter' in scenario
+        latin1_smudge = 'Latin-1 smudge filter' in scenario
         cr_only = scenario == 'CR-only archived status'
         original_state = ready + ('Audit note ' + 'x' * 64 + '\n' if filtered else '')
+        if latin1_smudge:
+            original_state += 'Audit note: café\n'
         if cr_only:
             original_state = original_state.replace('\n', '\r')
         with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
@@ -383,6 +388,11 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                 (checkout / '.gitattributes').write_text('STATE.md filter=short-state -text\n')
                 git('config', 'filter.short-state.smudge', f'head -c {size}')
                 git('add', '.gitattributes')
+            elif latin1_smudge:
+                (checkout / '.gitattributes').write_text('STATE.md filter=latin-state -text\n')
+                transcode = 'import sys; sys.stdout.buffer.write(sys.stdin.buffer.read().decode().encode("latin-1"))'
+                git('config', 'filter.latin-state.smudge', shlex.join([sys.executable, '-c', transcode]))
+                git('add', '.gitattributes')
             if tracked_retry or changed_archive:
                 git('add', '-f', str(state.relative_to(checkout)))
             git('commit', '-qm', 'audited revision')
@@ -393,6 +403,13 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                 blob = git('rev-parse', f'HEAD:{state.relative_to(checkout)}')
                 assert blob == git('hash-object', '--no-filters', str(state))
                 assert blob != git('hash-object', '--path', str(state.relative_to(checkout)), str(state))
+            if latin1_smudge:
+                filtered_state = subprocess.check_output(
+                    ['git', 'cat-file', '--filters', f'HEAD:{state.relative_to(checkout)}'],
+                    cwd=checkout, env=env)
+                assert filtered_state == original_state.encode('latin-1')
+                assert state.read_bytes() == original_state.encode('utf-8')
+                assert not git('status', '--porcelain')
             if 'CRLF' in scenario:
                 assert b'\r\n' in state.read_bytes()
                 assert not git('status', '--porcelain')
