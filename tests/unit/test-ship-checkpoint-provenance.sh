@@ -975,6 +975,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
             environment = dict(os.environ, ARCHIVE_TIMESTAMP='fixture-archive',
                                VALIDATION_FILE='literal $(touch executed) `touch executed`',
                                CLAUDE_PLUGIN_ROOT=str(root), CODEX_PLUGIN_ROOT=str(root))
+            for key in ('CHECKPOINT_CREATED', 'CHECKPOINT_DIRTY_STATE', 'CHECKPOINT_REPO', 'CHECKPOINT_COMMIT'):
+                environment.pop(key, None)
             if scenario == 'missing archive':
                 environment.pop('ARCHIVE_TIMESTAMP')
             if scenario == 'missing validation':
