@@ -79,8 +79,10 @@ host workflow state. PreCompact and SessionEnd write it automatically.
 If it is missing or unreadable, check for a readable handoff older versions
 saved under the current subdirectory's identity. For a legacy
 `.octo-continue.md`, check the checkout root first and then the invocation
-directory. If a host state path cannot be resolved, try the next location. If reading a
-candidate fails, discard its partial output and continue. Keep existing
+directory. With a relative host state path, check where the handoff writer
+saved it from the invocation directory before looking in the checkout.
+If a host state path cannot be resolved, try the next location. If reading
+a candidate fails, discard its partial output and continue. Keep existing
 handoff files in place.
 
 ```bash
@@ -96,11 +98,16 @@ show_handoff() {
 }
 
 show_host_handoff() (
-    local workflow_state_file
+    local invocation_dir="$PWD" workflow_state_file handoff_dir
     cd -- "${1}" || return 1
     workflow_state_file="$(env -u CLAUDE_PLUGIN_DATA "$OCTO_ROOT/bin/octopus" state-path)" || return 1
     [[ -n "$workflow_state_file" ]] || return 1
-    show_handoff "$(dirname -- "$workflow_state_file")/continue.md"
+    handoff_dir="$(dirname -- "$workflow_state_file")" || return 1
+    # The handoff writer resolves relative paths from its invocation directory.
+    if [[ "$handoff_dir" != /* && ! "$invocation_dir" -ef "$PWD" ]]; then
+        show_handoff "$invocation_dir/$handoff_dir/continue.md" && return 0
+    fi
+    show_handoff "$handoff_dir/continue.md"
 )
 
 show_host_handoff "$PROJECT_ROOT" && exit 0

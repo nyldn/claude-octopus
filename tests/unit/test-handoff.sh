@@ -694,8 +694,23 @@ for skill_file in "$RESUME_SKILL" "$GENERATED_RESUME_SKILL" "$CODEX_RESUME_SKILL
        cmp -s -- "$HOOK_ROOT/project/$relative_state_dir/continue.md" "$HOOK_ROOT/selected-handoff"; then
         test_pass
     else
-        test_fail "relative workflow state resolved against the invocation directory"
+        test_fail "checkout-relative handoff was not found"
     fi
+
+    written_handoff="$NESTED_HOOK_DIR/$relative_state_dir/continue.md"
+    test_case "$label prefers the handoff the writer saved with a relative override"
+    if run_as_session_shell "$NESTED_HOOK_DIR" "$HOOK_ROOT/home" \
+           env "OCTOPUS_WORKFLOW_STATE_DIR=$relative_state_dir" "$HANDOFF" &&
+       [[ -s "$written_handoff" ]] &&
+       run_as_session_shell "$NESTED_HOOK_DIR" "$HOOK_ROOT/home" \
+           env "OCTOPUS_WORKFLOW_STATE_DIR=$relative_state_dir" \
+           bash -eu -c "$handoff_step" > "$HOOK_ROOT/selected-handoff" &&
+       cmp -s -- "$written_handoff" "$HOOK_ROOT/selected-handoff"; then
+        test_pass
+    else
+        test_fail "the writer's handoff lost precedence to the checkout-relative copy"
+    fi
+    rm -f -- "$written_handoff"
 done
 
 NO_JQ_BIN="$TEST_TMP_DIR/no-jq-bin"
