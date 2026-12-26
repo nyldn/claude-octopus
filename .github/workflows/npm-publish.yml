@@ -1,8 +1,8 @@
 name: Publish npm Package
 
+# Manual only: users install from the plugin marketplace or GitHub, and the
+# package has never been on the npm registry. See RELEASING.md step 10.
 on:
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
       dry_run:
@@ -44,9 +44,7 @@ jobs:
 
       - name: Validate package identity and release tag gate
         env:
-          EVENT_NAME: ${{ github.event_name }}
           DRY_RUN: ${{ inputs.dry_run }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
           GIT_REF_TYPE: ${{ github.ref_type }}
           GIT_REF_NAME: ${{ github.ref_name }}
         run: |
@@ -71,7 +69,7 @@ jobs:
 
           expected_tag="v${pkg_version}"
           is_dry_run="false"
-          if [[ "$EVENT_NAME" == "workflow_dispatch" && "$DRY_RUN" == "true" ]]; then
+          if [[ "$DRY_RUN" == "true" ]]; then
             is_dry_run="true"
           fi
 
@@ -82,10 +80,6 @@ jobs:
             fi
             if [[ "$GIT_REF_NAME" != "$expected_tag" ]]; then
               echo "::error::Checked-out tag '${GIT_REF_NAME}' does not match package.json version '${pkg_version}' (expected '${expected_tag}')"
-              exit 1
-            fi
-            if [[ "$EVENT_NAME" == "release" && "$RELEASE_TAG" != "$expected_tag" ]]; then
-              echo "::error::Release tag '${RELEASE_TAG}' does not match package.json version '${pkg_version}' (expected '${expected_tag}')"
               exit 1
             fi
             echo "Verified ${pkg_name}@${pkg_version} matches tag ${expected_tag} for publish."
@@ -103,9 +97,7 @@ jobs:
 
       - name: Publish @nyldn/octopus to npm
         env:
-          EVENT_NAME: ${{ github.event_name }}
           DRY_RUN: ${{ inputs.dry_run }}
-          RELEASE_PRERELEASE: ${{ github.event.release.prerelease }}
           GH_TOKEN: ${{ github.token }}
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
@@ -113,12 +105,12 @@ jobs:
 
           pkg_version="$(node -p "require('./package.json').version")"
           is_dry_run="false"
-          if [[ "$EVENT_NAME" == "workflow_dispatch" && "$DRY_RUN" == "true" ]]; then
+          if [[ "$DRY_RUN" == "true" ]]; then
             is_dry_run="true"
           fi
 
-          release_prerelease="${RELEASE_PRERELEASE:-}"
-          if [[ "$EVENT_NAME" == "workflow_dispatch" && "$is_dry_run" == "false" ]]; then
+          release_prerelease=""
+          if [[ "$is_dry_run" == "false" ]]; then
             if ! release_prerelease="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${GITHUB_REF_NAME}" --jq '.prerelease')"; then
               echo "::error::Failed to query GitHub Release metadata for tag '${GITHUB_REF_NAME}' in '${GITHUB_REPOSITORY}' (a published GitHub Release is required for workflow_dispatch recovery)."
               exit 1
