@@ -13,6 +13,7 @@
 - Council uses benchmark scores again when it ranks seats, which can change the
   roster. The BullshitBench snapshot had expired, so `--benchmark auto` ignored it
   and `--benchmark on` failed. Claude models now match their benchmark entries.
+- Refreshed benchmark data keeps its publication date, so old data cannot look new.
 
 ## [12.3.0] - 2026-12-25
 

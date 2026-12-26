@@ -98,7 +98,11 @@ if [[ "$header" != "$expected" ]]; then
     exit 1
 fi
 
-generated_at="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+# Use upstream's publication time, so refetching old data cannot make it look new.
+generated_at="$(jq -er '.generated_at_utc | fromdate | todate' "$raw_manifest")" || {
+    echo "Upstream manifest has no valid generated_at_utc." >&2
+    exit 1
+}
 jq \
     --arg generated_at "$generated_at" \
     --arg source_url "$UPSTREAM_CSV_URL" \
