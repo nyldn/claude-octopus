@@ -84,7 +84,9 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                          'checkpoint clock failure', 'empty checkpoint clock',
                          'archive missing', 'archive parent link', 'archive directory link',
                          'archive state missing', 'archive state link', 'archive state fifo',
-                         'archive state hard link', 'archive state empty', 'nested project archive',
+                         'archive state hard link', 'archive state empty', 'archive state invalid UTF-8',
+                         'archive state NUL', 'archive state historical status only',
+                         'archive state canonical status', 'nested project archive',
                          'archive project outside', 'archive project link'), (False, True)):
             with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
                 physical = Path(temporary) / 'physical'
@@ -153,6 +155,16 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                         os.mkfifo(archived_state)
                     elif scenario == 'archive state hard link':
                         os.link(project / '.octo/STATE.md', archived_state)
+                    elif scenario == 'archive state invalid UTF-8':
+                        archived_state.write_bytes(b'status: delivery_pending\n\n## History\n\xff\n')
+                    elif scenario == 'archive state NUL':
+                        archived_state.write_bytes(b'status: delivery_pending\x00\n')
+                    elif scenario == 'archive state historical status only':
+                        archived_state.write_text('# State\n\n## History\nstatus: delivery_pending\n')
+                    elif scenario == 'archive state canonical status':
+                        archived_state.write_text('# State\n\n**Status:** delivery_pending\n'
+                                                  '\n## History\nEarlier checkpoint: déjà vu\n',
+                                                  encoding='utf-8')
                     elif scenario != 'archive state missing':
                         archived_state.write_text('' if scenario == 'archive state empty'
                                                   else 'status: delivery_pending\n')
@@ -231,7 +243,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                 }.get(scenario, '')
                 result = subprocess.run(command + [clock + recipe + '\nprintf done > completed'],
                                         cwd=invocation_directory, env=env, capture_output=True, text=True, timeout=10)
-                accepted = scenario in ('clean', 'submodule clean', 'nested project archive')
+                accepted = scenario in ('clean', 'submodule clean', 'nested project archive',
+                                        'archive state canonical status')
                 valid = ((result.returncode == 0) == accepted
                          and (invocation_directory / 'completed').exists() == accepted
                          and (git('rev-parse', 'HEAD') != before_head if scenario == 'concurrent commit'

@@ -434,8 +434,9 @@ Restore the exact `AUDIT_REPO` and `AUDIT_HEAD` from Phase 2 and the
 `ARCHIVE_TIMESTAMP` and `ARCHIVE_PROJECT_DIR` from Phase 4. For earlier archive
 records, supply the physical directory that created the archive. The
 repository root is the default for older root-level records. The archive must
-contain its readable, nonempty `STATE.md`. A later commit or uncommitted source requires a
-fresh audit before a shipped checkpoint.
+contain a readable UTF-8 `STATE.md` with a current status field. A later
+commit or uncommitted source requires a fresh audit before a shipped
+checkpoint.
 Restore `VALIDATION_FILE` from the successful validation. Run the entire block
 in one shell. It creates the checkpoint before marking project state as shipped.
 Use an exclusive worktree with other source and state writers stopped. Ignored
@@ -464,6 +465,7 @@ CHECKPOINT_DIRTY_STATE=$(python3 -I - "$CHECKPOINT_REPO" "$ARCHIVE_TIMESTAMP" "$
 from contextlib import ExitStack
 from pathlib import Path
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -491,8 +493,18 @@ try:
         record = os.fstat(state_file)
         if not stat.S_ISREG(record.st_mode) or record.st_nlink != 1:
             raise ValueError('expected a regular, unlinked STATE.md file')
-        if not os.read(state_file, 1):
-            raise ValueError('expected a nonempty STATE.md file')
+        has_current_status = False
+        in_history = False
+        with os.fdopen(state_file, 'r', encoding='utf-8', closefd=False) as archived_state:
+            for line in archived_state:
+                if '\0' in line:
+                    raise ValueError('unexpected NUL in archived STATE.md')
+                if re.match(r'^## History\b', line):
+                    in_history = True
+                if not in_history and line.startswith(('**Status:**', 'status:')):
+                    has_current_status = True
+        if not has_current_status:
+            raise ValueError('archived STATE.md has no current status field')
 except (OSError, ValueError) as error:
     sys.exit(f'Checkpoint pending: cannot verify state archive {archive_name!r}: {error}')
 
