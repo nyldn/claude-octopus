@@ -864,4 +864,66 @@ group_status=$?
 set -e
 record_group ship-state-boundary "$group_status"
 
+set +e
+(
+prepare_group 6 || exit 1
+set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+test_suite "Shipping summary metrics"
+test_case "shipped metrics count resolved table rows, legacy checklists, and empty files"
+if python3 -IB - "$PROJECT_ROOT" <<'PY_SHIP_METRICS'
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+root = Path(sys.argv[1])
+empty_ledger = (root / 'config/templates/ISSUES.md.template').read_text()
+populated_ledger = empty_ledger.replace(
+    '| <!-- Issues will be appended here --> |',
+    '| ISS-20261226-001 | medium | logic-error | Open issue | 2026-12-26 | Develop |',
+).replace(
+    '| <!-- Resolved issues moved here --> |',
+    '| ISS-20261226-002 | high | logic-error | Fixed | 2026-12-26 | 2026-12-26 | Reviewed |\n'
+    '| ISS-20261226-1003 | low | ux | Fixed | 2026-12-26 | 2026-12-26 | Checked |',
+) + '\n| ISS-20261226-004 | Example outside the table |\n- [x] Checklist note\n'
+legacy_ledger = '- [x] Saved old issue\n- [ ] Open old issue\n'
+cases = {
+    'missing files': (None, None, 0, 0),
+    'empty files': ('', '', 0, 0),
+    'empty tables': (empty_ledger, '# Lessons\n', 0, 0),
+    'resolved rows only': (populated_ledger, '# Lessons\n## First lesson\n## Second lesson\n', 2, 2),
+    'Windows ledger': (populated_ledger.replace('\n', '\r\n'), None, 2, 0),
+    'legacy checklist': (legacy_ledger, '## First lesson\n', 1, 1),
+}
+failures = []
+for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills'):
+    source = (root / tree / 'skill-ship/SKILL.md').read_text()
+    recipe = source.split('#### Step 3: Count Metrics', 1)[1].split('\x60\x60\x60bash\n', 1)[1]
+    recipe = recipe.split('\x60\x60\x60', 1)[0]
+    for name, (issues, lessons, resolved, captured) in cases.items():
+        with tempfile.TemporaryDirectory() as temporary:
+            state = Path(temporary) / '.octo'
+            state.mkdir()
+            for filename, content in (('ISSUES.md', issues), ('LESSONS.md', lessons)):
+                if content is not None:
+                    (state / filename).write_bytes(content.encode())
+            result = subprocess.run(['bash', '-euo', 'pipefail', '-c', recipe], cwd=temporary,
+                                    capture_output=True, text=True, timeout=5)
+            wanted = f'Issues resolved: {resolved}\nLessons captured: {captured}\n'
+            if result.returncode or result.stdout != wanted or result.stderr:
+                failures.append(f'{tree} / {name}: {result.returncode}, {result.stdout!r}, {result.stderr!r}')
+if failures:
+    sys.exit('\n'.join(failures))
+print(f'{len(cases) * 5} shipping summary controls passed')
+PY_SHIP_METRICS
+then test_pass; else test_fail "shipping metrics differ from the saved records"; fi
+test_summary
+)
+group_status=$?
+set -e
+record_group ship-summary-metrics "$group_status"
+
 (( group_failures == 0 ))

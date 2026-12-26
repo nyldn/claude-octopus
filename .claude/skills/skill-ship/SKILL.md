@@ -651,11 +651,33 @@ echo "Checkpoint created: $CHECKPOINT_TAG"
 #### Step 3: Count Metrics
 
 ```bash
-# Count resolved issues
-ISSUES_RESOLVED=$(grep -c "^\- \[x\]" .octo/ISSUES.md 2>/dev/null || echo "0")
+# Count resolved ledger rows, or checked items in an older checklist.
+ISSUES_RESOLVED=0
+if [[ -f .octo/ISSUES.md ]]; then
+  ISSUES_RESOLVED=$(awk -F '|' '
+    { sub(/\r$/, "") }
+    /^##[[:blank:]]+Resolved Issues[[:blank:]]*$/ {
+      has_resolved_section = in_resolved_section = 1
+      next
+    }
+    /^##?[[:blank:]]|^---[[:blank:]]*$/ { in_resolved_section = 0 }
+    /^- \[x\]/ { checked++ }
+    in_resolved_section && $(1) ~ /^[[:blank:]]*$/ {
+      id = $(2)
+      gsub(/^[[:blank:]]+|[[:blank:]]+$/, "", id)
+      split(id, parts, "-")
+      if (id ~ /^ISS-[0-9]+-[0-9]+$/ && length(parts[2]) == 8 && length(parts[3]) >= 3)
+        resolved++
+    }
+    END { print (has_resolved_section ? resolved : checked) + 0 }
+  ' .octo/ISSUES.md) || ISSUES_RESOLVED=unavailable
+fi
 
-# Count total lessons
-LESSONS_COUNT=$(grep -c "^## " .octo/LESSONS.md 2>/dev/null || echo "0")
+LESSONS_COUNT=0
+if [[ -f .octo/LESSONS.md ]]; then
+  LESSONS_COUNT=$(awk '/^## / { count++ } END { print count + 0 }' .octo/LESSONS.md) ||
+    LESSONS_COUNT=unavailable
+fi
 
 echo "Issues resolved: $ISSUES_RESOLVED"
 echo "Lessons captured: $LESSONS_COUNT"
