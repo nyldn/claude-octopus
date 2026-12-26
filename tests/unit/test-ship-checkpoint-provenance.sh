@@ -425,12 +425,20 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                     env['VALIDATION_FILE'] = 'different-validation.md'
                     valid = valid and run(recipe).returncode != 0 and state.read_bytes() == published
                     env['VALIDATION_FILE'] = 'validation.md'
+                    archived_state = project / env['ARCHIVE_DIR'] / 'STATE.md'
+                    original_bytes = archived_state.read_bytes()
+                    edited_archive = original_bytes.replace(b'Phase:** 4', b'Phase:** 5')
+                    assert edited_archive != original_bytes
+                    archived_state.write_bytes(edited_archive)
+                    archive_only_retry = run(recipe)
+                    valid = (valid and archive_only_retry.returncode != 0
+                             and 'tracked state differs from the audited shipment update' in archive_only_retry.stderr
+                             and state.read_bytes() == published
+                             and archived_state.read_bytes() == edited_archive)
+                    archived_state.write_bytes(original_bytes)
                     if scenario.endswith('LF checkout rules'):
-                        archived_state = project / env['ARCHIVE_DIR'] / 'STATE.md'
-                        original_bytes = archived_state.read_bytes()
                         # Matching archive and published edits must not turn
                         # an unrelated text change into an accepted retry.
-                        edited_archive = original_bytes.replace(b'Phase:** 4', b'Phase:** 5')
                         edited_state = published.replace(b'Phase:** 4', b'Phase:** 5')
                         archived_state.write_bytes(edited_archive)
                         state.write_bytes(edited_state)

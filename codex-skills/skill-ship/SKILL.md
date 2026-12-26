@@ -735,10 +735,8 @@ try:
                 tree_entry = subprocess.check_output(
                     [*git, 'ls-tree', '-z', commit, '--', f':(literal){dirty_state}'])
                 mode = b'100755' if metadata.st_mode & stat.S_IXUSR else b'100644'
-                if not tree_entry.startswith(mode + b' blob ') or (
-                    content != mark_shipped(original, timestamp)
-                    and not matches_archived_update(
-                        state, original, content, timestamp, git, tree_entry.split(b'\t', 1)[0].split()[2])
+                if not tree_entry.startswith(mode + b' blob ') or not matches_archived_update(
+                    state, original, content, timestamp, git, tree_entry.split(b'\t', 1)[0].split()[2]
                 ):
                     raise ValueError('tracked state differs from the audited shipment update; preserve local edits')
             content = mark_shipped(content, timestamp)
