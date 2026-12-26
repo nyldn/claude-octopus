@@ -300,6 +300,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
     scenarios = ['success', 'archive missing', 'tag collision', 'changed source',
                  'retry', 'stale checkpoint object', 'tracked state retry', 'tracked state retry CRLF',
                  'tracked state retry CRLF under LF checkout rules', 'tracked state retry binary rules',
+                 'tracked state retry CRLF before auto text rules',
                  'tracked archive changed before checkpoint', 'tracked binary archive changed before checkpoint']
     # Root can read a 000-mode file, so it cannot exercise an access denial.
     if os.geteuid() != 0:
@@ -307,6 +308,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
     for scenario, strict, nested in itertools.product(scenarios, (False, True), (False, True)):
         tracked_retry = scenario.startswith('tracked state retry')
         changed_archive = scenario.endswith('archive changed before checkpoint')
+        legacy_crlf = scenario.endswith('before auto text rules')
         with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
             checkout = Path(temporary)
             project = checkout / 'nested project' if nested else checkout
@@ -339,16 +341,24 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
             git('init', '-q', '-b', 'main')
             git('add', '.gitignore')
             if 'CRLF' in scenario:
-                eol = 'lf' if scenario.endswith('LF checkout rules') else 'crlf'
-                (checkout / '.gitattributes').write_text(f'STATE.md text eol={eol}\n')
                 state.write_bytes(ready.replace('\n', '\r\n').encode())
-                git('add', '.gitattributes')
+                if not legacy_crlf:
+                    eol = 'lf' if scenario.endswith('LF checkout rules') else 'crlf'
+                    (checkout / '.gitattributes').write_text(f'STATE.md text eol={eol}\n')
+                    git('add', '.gitattributes')
             elif 'binary' in scenario:
                 (checkout / '.gitattributes').write_text('STATE.md -text\n')
                 git('add', '.gitattributes')
             if tracked_retry or changed_archive:
                 git('add', '-f', str(state.relative_to(checkout)))
             git('commit', '-qm', 'audited revision')
+            if legacy_crlf:
+                (checkout / '.gitattributes').write_text('STATE.md text=auto\n')
+                git('add', '.gitattributes')
+                git('commit', '-qm', 'apply text attributes to future changes')
+                blob = git('rev-parse', f'HEAD:{state.relative_to(checkout)}')
+                assert blob == git('hash-object', '--no-filters', str(state))
+                assert blob != git('hash-object', '--path', str(state.relative_to(checkout)), str(state))
             if 'CRLF' in scenario:
                 assert b'\r\n' in state.read_bytes()
                 assert not git('status', '--porcelain')

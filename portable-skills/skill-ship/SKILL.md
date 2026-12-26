@@ -518,10 +518,14 @@ try:
             with os.fdopen(state_file, 'rb', closefd=False) as archived_state:
                 archived_state.seek(0)
                 archived = archived_state.read(len(original) + original.count(b'\n') + 1)
-            # Allow checkout line endings only when Git maps them to the audited blob.
-            if (archived.replace(b'\r\n', b'\n') != original.replace(b'\r\n', b'\n')
-                    or subprocess.check_output([*git, 'hash-object', f'--path={state_path}', '--stdin'],
-                                               input=archived).strip() != expected_blob):
+            raw_blob = subprocess.check_output([*git, 'hash-object', '--no-filters', '--stdin'],
+                                               input=archived).strip()
+            # Exact blob bytes are valid even if newer text attributes normalize them.
+            if raw_blob != expected_blob and (
+                archived.replace(b'\r\n', b'\n') != original.replace(b'\r\n', b'\n')
+                or subprocess.check_output([*git, 'hash-object', f'--path={state_path}', '--stdin'],
+                                           input=archived).strip() != expected_blob
+            ):
                 raise ValueError('tracked state differs from the audited shipment update; preserve the archive')
 except (OSError, ValueError, subprocess.CalledProcessError) as error:
     sys.exit(f'Checkpoint pending: cannot verify state archive {archive_name!r}: {error}')
@@ -702,8 +706,8 @@ def mark_shipped(content, timestamp):
 
 def matches_archived_update(state, original, content, timestamp, git, expected_blob):
     # Git can report CRLF worktree bytes as clean even when checkout would
-    # produce LF. Recover those bytes from the archive, but only accept an
-    # archive whose content differs from the audited checkout solely by EOL.
+    # produce LF. Recover those bytes from the archive and check them against
+    # the audited blob, allowing Git-equivalent line endings.
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     with ExitStack() as opened:
         archives = os.open('archive', flags, dir_fd=state)
@@ -719,8 +723,13 @@ def matches_archived_update(state, original, content, timestamp, git, expected_b
             limit = len(original.encode('utf-8')) + original.count('\n')
             archived_bytes = record.read(limit + 1)
     archived = archived_bytes.decode('utf-8')
-    if (archived.replace('\r\n', '\n') != original.replace('\r\n', '\n')
-            or content != mark_shipped(archived, timestamp)):
+    if content != mark_shipped(archived, timestamp):
+        return False
+    raw_blob = subprocess.check_output(
+        [*git, 'hash-object', '--no-filters', '--stdin'], input=archived_bytes)
+    if raw_blob.strip() == expected_blob:
+        return True
+    if archived.replace('\r\n', '\n') != original.replace('\r\n', '\n'):
         return False
     archived_blob = subprocess.check_output(
         [*git, 'hash-object', f'--path={dirty_state}', '--stdin'], input=archived_bytes)
