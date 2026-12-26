@@ -1,8 +1,8 @@
 # Frontier Model Routing
 
 Apply this policy whenever a workflow chooses models or authors prompts for
-Opus 5.6, Opus 5.5, Fable 5.1, Sonnet 5.6, the GPT-5.6 Codex family, or GPT-6
-Astra.
+Opus 5.6, Opus 5.5, Fable 5.1, Sonnet 5.6, GPT-6.2 Sol and the other Codex
+seats, or GPT-6 Astra.
 
 ## Default roster
 
@@ -11,9 +11,10 @@ Astra.
   security reasoning, product tradeoffs, and final judgment. Run at `high`
   effort by default. Raise effort only for a bounded step whose difficulty
   justifies the extra time and cost.
-- **GPT-5.6 Sol is the independent coding peer.** Use it for implementation,
-  terminal-heavy work, edge-case review, and a second opinion where vendor
-  diversity matters. Terra and Luna are balanced and budget alternatives.
+- **GPT-6.2 Sol is the independent coding peer** (Codex CLI v0.171.0+). Use it for
+  implementation, terminal-heavy work, edge-case review, and a second opinion
+  where vendor diversity matters. GPT-6.1 Terra and GPT-5.6 Luna are the balanced
+  and budget alternatives.
 - **Sonnet 5.6 is the standard Claude seat** (Sonnet 5.5 or 5 on older clients). Use it for synthesis, routine
   orchestration, and work that benefits from Claude behavior without premium
   Opus cost. Haiku 4.5 is the budget Claude seat.
@@ -22,12 +23,36 @@ Astra.
   `codex-skills/blocks/fable5-prompting.md` and never count Fable plus Opus as
   provider diversity.
 - **GPT-6 Astra is an explicit-only OpenAI escalation.** Use it for one bounded,
-  high-value pass after GPT-5.6 Sol fails a hard acceptance test. Do not use it
+  high-value pass after GPT-6.2 Sol fails a hard acceptance test. Do not use it
   for routine implementation, broad review fleets, councils, or fallbacks, and
-  do not count Astra plus GPT-5.6 as provider diversity.
+  do not count Astra plus another GPT model as provider diversity.
 - **Other providers need a distinct job.** Use Antigravity or Perplexity for
   research, local/included seats for mechanical work, and specialized models
   only when their capability changes the expected result.
+
+## When a model falls short
+
+Use these starting points only after a model has fallen short on the task, or
+when a plan needs challenging. They come from public benchmarks reviewed
+December 22 to 25, 2026, cover only the versions named, and have not been measured
+in Octopus workflows. Explicit model and effort choices, configured limits, and results from
+your own work come first. They do not change any automatic default.
+
+- **Step up a model instead of maxing out the smaller one.** Prefer Sonnet 5.6 at
+  `low` over Haiku 5.5 at `max`, Opus 5.6 at `low` over Sonnet 5.6 at `xhigh` or
+  `max`, and GPT-6.2 Sol at `low` over GPT-6 Luna at `max`.
+- **Raise Sol before moving to Astra.** Take GPT-6.2 Sol as far as `max` first. If
+  that is not enough and the user has approved Astra, use GPT-6.3 Astra at `high`,
+  not `low`. This evidence does not cover GPT-6 Astra.
+- **Challenge a plan or premise with Gemini 4 Neon** at `xhigh`, when the
+  Antigravity seat offers it. Otherwise use Opus 5.6 or Sonnet 5.6. GPT-6.2 Sol,
+  and GPT-6.3 Astra at `low`, were among the weakest at this. Check each objection before
+  acting on it, because the benchmark does not test sound plans.
+
+Sources: [CursorBench 4.1](https://cursor.com/cursorbench),
+[FrontierCode 2.0](https://cognition.com/frontiercode),
+[Artificial Analysis](https://artificialanalysis.ai/agents/coding-agents), and
+[BullshitBench V2](https://github.com/petergpt/bullshit-benchmark).
 
 ## One owner before a council
 
