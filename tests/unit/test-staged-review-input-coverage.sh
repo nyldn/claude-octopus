@@ -649,6 +649,7 @@ import tempfile
 root = Path(sys.argv[1])
 trees = ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills')
 failures = []
+total = 0
 for tree in trees:
     entry = root / tree / 'skill-staged-review/SKILL.md'
     section = entry.read_text().split('### Step 1b: Admit the Selected Snapshot', 1)[1]
@@ -682,14 +683,18 @@ for tree in trees:
         default_before = default_index.read_bytes()
         alternate_before = alternate_index.read_bytes()
 
-        for index_path in (active_env['GIT_INDEX_FILE'], str(alternate_index)):
+        def review(index_path, path=''):
+            return subprocess.run(
+                ['bash', '-eu', '-c', admission], cwd=repo,
+                env=dict(active_env, GIT_INDEX_FILE=str(index_path), OCTOPUS_STAGED_REVIEW_SCOPE='working-tree',
+                         OCTOPUS_STAGED_REVIEW_PATH=path),
+                capture_output=True, text=True, timeout=10,
+            )
+
+        for index_path in (active_env['GIT_INDEX_FILE'], alternate_index):
             for path in ('', selected):
-                result = subprocess.run(
-                    ['bash', '-eu', '-c', admission], cwd=repo,
-                    env=dict(active_env, GIT_INDEX_FILE=index_path, OCTOPUS_STAGED_REVIEW_SCOPE='working-tree',
-                             OCTOPUS_STAGED_REVIEW_PATH=path),
-                    capture_output=True, text=True, timeout=10,
-                )
+                total += 1
+                result = review(index_path, path)
                 matches = re.findall(r'^Admitted review snapshot: (.+)$', result.stdout, re.M)
                 diff = Path(matches[0]).read_text() if len(matches) == 1 else ''
                 if (result.returncode != 0 or diff.count('diff --git ') != 1
@@ -698,7 +703,31 @@ for tree in trees:
                 assert default_index.read_bytes() == default_before, 'default index changed'
                 assert alternate_index.read_bytes() == alternate_before, 'active index changed'
 
-total = len(trees) * 4
+        # A missing index admits regular worktree changes into a private index.
+        # An unreadable index cannot be treated as empty.
+        (repo / '.gitignore').write_text(f'{selected}\nunrelated-ignore-rule\n')
+        missing = repo / '.git/missing-index'
+        total += 1
+        result = review(missing)
+        if result.returncode != 0 or 'Admitted review snapshot:' not in result.stdout or missing.exists():
+            failures.append(f'{tree}: could not snapshot a worktree with a missing index')
+
+        if os.geteuid() != 0:
+            total += 1
+            guarded = repo / '.git/guarded'
+            guarded.mkdir()
+            unreadable = guarded / 'index'
+            unreadable.write_bytes(alternate_before)
+            guarded.chmod(0)
+            try:
+                result = review(unreadable)
+            finally:
+                guarded.chmod(0o700)
+            if (result.returncode == 0 or 'Admitted review snapshot:' in result.stdout
+                    or 'PermissionError' not in result.stderr):
+                failures.append(f'{tree}: admitted a snapshot with an unreadable active index')
+            assert unreadable.read_bytes() == alternate_before, 'unreadable index was changed'
+
 print(f'{total - len(failures)}/{total} alternate-index controls passed')
 for failure in failures:
     print(failure, file=sys.stderr)

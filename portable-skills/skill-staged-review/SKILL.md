@@ -116,8 +116,11 @@ elif scope == 'working-tree':
     real_index = os.fsdecode(index_path.removesuffix(b'\n'))
     with tempfile.TemporaryDirectory(prefix='octo-wt-index-') as tmpdir:
         tmp_index = os.path.join(tmpdir, 'index')
-        if os.path.exists(real_index):
-            shutil.copy2(real_index, tmp_index)
+        try:
+            shutil.copyfile(real_index, tmp_index)
+        except FileNotFoundError:
+            # Git can start with no index. Other read errors must stop review.
+            pass
         wt_env = git_env.copy()
         wt_env['GIT_INDEX_FILE'] = tmp_index
         if scope_path:
