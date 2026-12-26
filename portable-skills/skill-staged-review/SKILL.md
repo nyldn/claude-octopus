@@ -110,14 +110,17 @@ if scope == 'staged':
     staged = subprocess.check_output(['git', 'write-tree']).decode().strip()
     base = resolve_head_base()
 elif scope == 'working-tree':
-    # Freeze the full working tree via a private temporary index (never mutating .git/index).
+    # Freeze the working tree using a private copy of Git's active index.
     base = resolve_head_base()
-    git_dir = subprocess.check_output(['git', 'rev-parse', '--git-dir']).decode().strip()
-    real_index = os.path.join(git_dir, 'index')
+    index_path = subprocess.check_output(['git', 'rev-parse', '--git-path', 'index'])
+    real_index = os.fsdecode(index_path.removesuffix(b'\n'))
     with tempfile.TemporaryDirectory(prefix='octo-wt-index-') as tmpdir:
         tmp_index = os.path.join(tmpdir, 'index')
-        if os.path.exists(real_index):
-            shutil.copy2(real_index, tmp_index)
+        try:
+            shutil.copyfile(real_index, tmp_index)
+        except FileNotFoundError:
+            # Git can start with no index. Other read errors must stop review.
+            pass
         wt_env = git_env.copy()
         wt_env['GIT_INDEX_FILE'] = tmp_index
         if scope_path:
