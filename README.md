@@ -27,15 +27,15 @@ Every AI model has blind spots. Claude Octopus supports twelve external provider
 
 ## Quickstart
 
-Install persistently via npm (`@nyldn/octopus`, or preview with `npx @nyldn/octopus install --dry-run`) or directly as a Claude Code plugin:
+Install the Claude Code plugin, or install the `octopus` command from GitHub to set up several hosts. Option 2 prints the commands that turn Octopus on in each host; run those too. Run Option 2 again to update.
 
 ```bash
-# Option 1 — Persistent cross-host CLI & installer (Node 20+)
-npm install -g @nyldn/octopus && octopus install --host auto --apply && octopus setup
-# Preview first without installing: npx @nyldn/octopus install --dry-run
-
-# Option 2 — Claude Code plugin marketplace (inside Claude Code: /plugin install octo@nyldn-plugins)
+# Option 1 — Claude Code plugin marketplace (inside Claude Code: /plugin install octo@nyldn-plugins)
 claude plugin marketplace add https://github.com/nyldn/plugins.git && claude plugin install octo@nyldn-plugins
+
+# Option 2 — Cross-host CLI and installer, newest stable version from GitHub (Node 20+ and Git)
+npm install -g "github:nyldn/claude-octopus#semver:*" && octopus install --host auto --apply && octopus setup
+# Preview first without installing: npx "github:nyldn/claude-octopus#semver:*" install --dry-run
 ```
 
 You need **zero** external providers to start — Claude is built in, and each additional CLI or API key activates automatically once detected.
@@ -43,7 +43,7 @@ You need **zero** external providers to start — Claude is built in, and each a
 - **Dormant by default:** Every command and skill uses explicit manual invocation (`/octo:*`). Ordinary prompts never auto-dispatch paid providers unless you opt in to natural language routing (`OCTOPUS_AUTO_ROUTER_MODE=suggest|invoke`) or call `/octo:auto`.
 - **Visual Indicators & transparency:** Launches show a 🐙 banner and provider markers (🔴 🧭 🟣 🔵) so you always know which models ran. Flags like `--dry-run`, `--verbose`, and `--quality` keep runs auditable.
 - **Native Windows (Node 20+) & POSIX:** Linux, macOS, and native Windows (`bin/octopus.cmd`, Node 20+ `runtime/hooks/guard.mjs`) run natively — see [Using Claude Code from Windows](#using-claude-code-from-windows) for WSL setup and generated wrappers for Octopus script entry points. Verify installation health anytime with `octopus doctor`, `octopus cache-check --json`, or `octopus repair --dry-run`.
-- **Lean hook-free starter:** Need zero shell hooks for security-conscious teams or hook-free hosts? Use [`config/starter-hook-free-manifest.json`](config/starter-hook-free-manifest.json) (10 core commands, `"hooks": {}`) or run `octopus install --hook-free --apply` (preview: `npx @nyldn/octopus install --hook-free --dry-run`).
+- **Lean hook-free starter:** Need zero shell hooks for security-conscious teams or hook-free hosts? Use [`config/starter-hook-free-manifest.json`](config/starter-hook-free-manifest.json) (10 core commands, `"hooks": {}`) or run `octopus install --hook-free --apply` (preview: `npx "github:nyldn/claude-octopus#semver:*" install --hook-free --dry-run`).
 - **Runtime compatibility:** Claude Code **v2.1.346+** is the minimum supported runtime; the current plugin tracks 186 Claude Code capability flags through **Claude Code v2.1.354**.
 
 <details>
@@ -120,7 +120,7 @@ Octopus ships **31 specialized personas**, **49 commands**, and **64 skills** ([
 
 | CLI Command | Purpose |
 |-------------|---------|
-| `octopus install --host auto [--hook-free] [--apply]` | Cross-host setup planner and stable plugin-root installer (preview: `npx @nyldn/octopus install --dry-run`) |
+| `octopus install --host auto [--hook-free] [--apply]` | Cross-host setup planner and stable plugin-root installer (preview: `npx "github:nyldn/claude-octopus#semver:*" install --dry-run`) |
 | `octopus map [--budget 4000]` | Generate a compact structural codebase map for multi-model context |
 | `octopus doctor [--json]` | Offline diagnostics for plugin root, providers, and host state |
 | `octopus repair --dry-run \| --apply` | Inspect or repair the stable `~/.claude-octopus/plugin` link |

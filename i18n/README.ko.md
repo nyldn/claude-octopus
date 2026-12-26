@@ -20,22 +20,22 @@
 
 ## 빠른 시작
 
-npm으로 영구 설치(`@nyldn/octopus`, 또는 `npx @nyldn/octopus install --dry-run`으로 미리보기)하거나 Claude Code 플러그인 마켓플레이스로 설치할 수 있습니다.
+Claude Code 플러그인 마켓플레이스로 설치하거나, GitHub에서 `octopus` 명령을 설치해 여러 호스트를 설정할 수 있습니다. 방법 2는 각 호스트에서 Octopus를 활성화하는 명령을 출력하므로 해당 명령도 실행하세요. 방법 2 명령을 다시 실행하면 업데이트됩니다.
 
 ```bash
-# 방법 1 — 크로스 호스트 영구 CLI 및 인스톨러 (Node 20+)
-npm install -g @nyldn/octopus && octopus install --host auto --apply && octopus setup
-# Preview first without installing: npx @nyldn/octopus install --dry-run
-
-# 방법 2 — Claude Code 플러그인 마켓플레이스 (세션 내부: /plugin install octo@nyldn-plugins)
+# 방법 1 — Claude Code 플러그인 마켓플레이스 (세션 내부: /plugin install octo@nyldn-plugins)
 claude plugin marketplace add https://github.com/nyldn/plugins.git && claude plugin install octo@nyldn-plugins
+
+# 방법 2 — 크로스 호스트 CLI 및 인스톨러, GitHub 최신 안정 버전 (Node 20+ 및 Git 필요)
+npm install -g "github:nyldn/claude-octopus#semver:*" && octopus install --host auto --apply && octopus setup
+# Preview first without installing: npx "github:nyldn/claude-octopus#semver:*" install --dry-run
 ```
 
 시작할 때 외부 프로바이더가 **전혀** 필요하지 않습니다. Claude가 기본 내장되어 있으며 추가 CLI나 API 키가 감지되면 자동으로 활성화됩니다.
 
 - **기본 휴면(Dormant by default):** 모든 명령어와 스킬은 명시적 호출(`/octo:*`)로만 동작하며 일반 프롬프트에서 유료 외부 모델을 자동 호출하지 않습니다.
 - **네이티브 Windows(Node 20+) 및 POSIX 지원:** Linux, macOS, 네이티브 Windows(`bin/octopus.cmd`, Node 20+ 안전 가드)를 모두 지원합니다. `octopus doctor`와 `octopus repair --dry-run`으로 설치 상태를 점검하세요.
-- **훅 없는 경량 스타터:** 셸 훅이 제한된 보안 환경이나 훅 미지원 호스트는 [`config/starter-hook-free-manifest.json`](../config/starter-hook-free-manifest.json)(핵심 10개 명령어, `"hooks": {}`) 또는 `octopus install --hook-free --apply`(미리보기: `npx @nyldn/octopus install --hook-free --dry-run`)를 사용할 수 있습니다.
+- **훅 없는 경량 스타터:** 셸 훅이 제한된 보안 환경이나 훅 미지원 호스트는 [`config/starter-hook-free-manifest.json`](../config/starter-hook-free-manifest.json)(핵심 10개 명령어, `"hooks": {}`) 또는 `octopus install --hook-free --apply`(미리보기: `npx "github:nyldn/claude-octopus#semver:*" install --hook-free --dry-run`)를 사용할 수 있습니다.
 
 ---
 

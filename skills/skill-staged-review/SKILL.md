@@ -52,9 +52,9 @@ Define `octopus_staged_review_diff`, admit the diff for the resolved
 `OCTOPUS_STAGED_REVIEW_SCOPE` (`staged`, `working-tree`, or `commit`) and
 optional `OCTOPUS_STAGED_REVIEW_PATH`, create `REVIEW_DIR` with `mktemp -d`,
 write the admitted diff to `$REVIEW_DIR/staged.diff`, record the admitted tree
-OID from `Review snapshot: base tree <base>, staged tree <staged>`, and export
-`OCTOPUS_STAGED_REVIEW_DIR="$REVIEW_DIR"` so Stage 2 reuses the exact same
-snapshot.
+OID from `Review snapshot: base tree <base>, staged tree <staged>`, and save
+the printed `OCTOPUS_STAGED_REVIEW_DIR` assignment with this review. Restore it
+before running Stage 2 in a fresh shell or after resuming.
 
 ```bash
 # Admit the complete review snapshot for the selected scope before any review.
@@ -314,6 +314,7 @@ REVIEW_DIR=$(mktemp -d "${TMPDIR:-/tmp}/octopus-staged-review.XXXXXX") || exit 1
 printf '%s\n' "$DIFF_CONTENT" > "$REVIEW_DIR/staged.diff" || exit 1
 export OCTOPUS_STAGED_REVIEW_DIR="$REVIEW_DIR"
 printf 'Admitted review snapshot: %s/staged.diff\n' "$REVIEW_DIR"
+printf 'OCTOPUS_STAGED_REVIEW_DIR=%q\n' "$OCTOPUS_STAGED_REVIEW_DIR"
 ```
 
 If snapshot admission fails (empty diff, unsupported scope, unavailable parent
@@ -408,11 +409,11 @@ Runs stub detection and full code quality review.
 
 ### Step 1: Reuse or admit the review snapshot and check for stubs
 
-When `OCTOPUS_STAGED_REVIEW_DIR` is set (non-empty), Stage 2 MUST reuse
-`$OCTOPUS_STAGED_REVIEW_DIR/staged.diff` from Stage 1 Step 1b; if that file is
-missing or unreadable, stop and return **INCOMPLETE** rather than silently
-admitting a fresh snapshot. Reserve fresh snapshot admission exclusively for
-standalone Stage 2 runs when `OCTOPUS_STAGED_REVIEW_DIR` is unset or empty.
+For a two-stage review, restore the printed `OCTOPUS_STAGED_REVIEW_DIR`
+assignment from Stage 1 Step 1b. If the assignment or its `staged.diff` file
+is unavailable, stop and return **INCOMPLETE**. For an explicitly requested
+Stage 2-only review, set `OCTOPUS_STAGED_REVIEW_STANDALONE=true` and leave
+`OCTOPUS_STAGED_REVIEW_DIR` unset.
 The admission helper in Stage 1 Step 1b checks changed source files for stubs,
 placeholders and short files, then returns the complete diff for the quality
 review. Deleted files remain in the diff and have no postimage file to scan.
@@ -421,13 +422,10 @@ review. Deleted files remain in the diff and have no postimage file to scan.
 
 **After admitting and scanning the staged snapshot, dispatch its diff for parallel quality review.** A Claude-only review pipeline misses what external models catch — Codex excels at logic errors and correctness, while Antigravity provides an independent security and edge-case analysis. Using both produces higher-confidence findings.
 
-Run this entire block in one Bash call. When `OCTOPUS_STAGED_REVIEW_DIR` is
-set, it reuses `$OCTOPUS_STAGED_REVIEW_DIR/staged.diff` and stops as
-**INCOMPLETE** if that file is missing or unreadable. For standalone Stage 2
-runs (when `OCTOPUS_STAGED_REVIEW_DIR` is unset or empty), define
-`octopus_staged_review_diff` from Stage 1 Step 1b above in the same shell so
-this block admits one fresh snapshot before checking provider availability and
-sends the same diff to each available reviewer.
+Run this entire block in one Bash call. For a standalone Stage 2 review,
+define `octopus_staged_review_diff` from Stage 1 Step 1b in that shell. The
+block admits one snapshot before checking provider availability and sends the
+same diff to each available reviewer.
 
 ```bash
 if [[ -n "${OCTOPUS_STAGED_REVIEW_DIR:-}" ]]; then
@@ -440,7 +438,7 @@ if [[ -n "${OCTOPUS_STAGED_REVIEW_DIR:-}" ]]; then
     printf 'Review incomplete: failed to read admitted snapshot at %s/staged.diff.\n' "$REVIEW_DIR" >&2
     exit 1
   }
-else
+elif [[ "${OCTOPUS_STAGED_REVIEW_STANDALONE:-}" == true ]]; then
   if ! declare -F octopus_staged_review_diff >/dev/null 2>&1; then
     printf 'Review incomplete: define octopus_staged_review_diff from Stage 1 Step 1b before standalone Stage 2 admission.\n' >&2
     exit 1
@@ -448,6 +446,9 @@ else
   DIFF_CONTENT=$(octopus_staged_review_diff) || exit 1
   REVIEW_DIR=$(mktemp -d "${TMPDIR:-/tmp}/octopus-staged-review.XXXXXX") || exit 1
   printf '%s\n' "$DIFF_CONTENT" > "$REVIEW_DIR/staged.diff" || exit 1
+else
+  printf '%s\n' 'Review incomplete: restore OCTOPUS_STAGED_REVIEW_DIR from Stage 1 Step 1b before Stage 2.' >&2
+  exit 1
 fi
 printf 'Staged review input: %s/staged.diff\n' "$REVIEW_DIR"
 

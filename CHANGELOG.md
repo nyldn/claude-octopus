@@ -7,6 +7,8 @@
 - Model routing guidance names the current Codex models. Automatic defaults are unchanged.
 - The routing guide says when to step up a model, raise effort, or get a plan challenged.
 - Council can pick a different roster now that benchmark scores count again.
+- Releases finish without a failed npm upload. Publishing to npm is now a manual,
+  optional step.
 
 ### Fixed
 
@@ -14,6 +16,8 @@
 - Claude models now match their Council benchmark scores.
 - Benchmark refreshes keep upstream's publication date and leave the old data in place on failure.
 - Model cost comparisons apply long-context prices to every GPT seat, not only Astra.
+- The install instructions work. They pointed to an npm package that was never published.
+- Council's `--benchmark on` works when Octopus is installed from GitHub.
 
 ## [12.3.0] - 2026-12-25
 

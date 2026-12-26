@@ -79,7 +79,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
     step1b_code = re.search(r'```bash\n(.*?)\n```', step1b, re.S)[1]
     helper_def = re.search(r'(octopus_staged_review_diff\(\) \{.*?\nPY_STAGED_DIFF\n\})', step1b_code, re.S)[1]
     section = text.split('### Step 2: Multi-LLM Quality Review', 1)[1]
-    recipe = helper_def + '\n' + re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+    recipe = 'OCTOPUS_STAGED_REVIEW_STANDALONE=true\n' + helper_def + '\n' + re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
     for scenario in ('text', 'long text', 'unborn', 'empty', 'binary added',
                      'binary removed', 'binary attribute', 'forced text binary',
                      'gitlink added', 'gitlink removed', 'gitlink updated',
@@ -339,7 +339,7 @@ step1b = skill.split('### Step 1b: Admit the Selected Snapshot (Before Stage 1 V
 step1b_code = re.search(r'```bash\n(.*?)\n```', step1b, re.S)[1]
 helper_def = re.search(r'(octopus_staged_review_diff\(\) \{.*?\nPY_STAGED_DIFF\n\})', step1b_code, re.S)[1]
 section = skill.split('### Step 2: Multi-LLM Quality Review', 1)[1]
-recipe = helper_def + '\n' + re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+recipe = 'OCTOPUS_STAGED_REVIEW_STANDALONE=true\n' + helper_def + '\n' + re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
 for scenario in ('fitting', 'oversized', 'codex failed', 'codex empty', 'agy failed'):
     oversized = scenario == 'oversized'
     with tempfile.TemporaryDirectory(dir=sys.argv[2]) as location:
@@ -446,6 +446,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
     section = text.split('### Step 2: Multi-LLM Quality Review', 1)[1]
     stage2_code = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
     recipe = helper_def + '\n' + stage2_code
+    standalone_recipe = 'OCTOPUS_STAGED_REVIEW_STANDALONE=true\n' + recipe
 
     with tempfile.TemporaryDirectory(dir=sys.argv[2]) as tmp:
         base_dir = Path(tmp)
@@ -454,9 +455,10 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
             GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1',
             GIT_AUTHOR_NAME='Fixture', GIT_AUTHOR_EMAIL='fixture@example.invalid',
             GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.invalid',
-            TMPDIR=str(base_dir / 'tmp'),
+            TMPDIR=str(base_dir / 'tmp with spaces'),
         )
-        (base_dir / 'tmp').mkdir()
+        snapshot_temp = Path(env['TMPDIR'])
+        snapshot_temp.mkdir()
 
         def git(cwd, *args):
             return subprocess.check_output(['git', *args], cwd=cwd, env=env, stderr=subprocess.DEVNULL, text=True).strip()
@@ -472,7 +474,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
         git(repo1, 'commit', '-qm', 'baseline')
         git(repo1, 'rm', '-q', 'gone.txt')
         res1 = subprocess.run(
-            ['bash', '-c', provider_stub + recipe],
+            ['bash', '-c', provider_stub + standalone_recipe],
             cwd=repo1,
             env=dict(env, OCTOPUS_STAGED_REVIEW_SCOPE='working-tree', OCTOPUS_STAGED_REVIEW_PATH='gone.txt'),
             capture_output=True, text=True, timeout=10,
@@ -491,7 +493,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
         git(repo2, 'add', '.')
         git(repo2, 'commit', '-qm', 'root')
         res2 = subprocess.run(
-            ['bash', '-c', provider_stub + recipe],
+            ['bash', '-c', provider_stub + standalone_recipe],
             cwd=repo2,
             env=dict(env, OCTOPUS_STAGED_REVIEW_SCOPE='commit'),
             capture_output=True, text=True, timeout=10,
@@ -507,7 +509,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
         shallow = base_dir / 'repo-shallow'
         subprocess.run(['git', 'clone', '-q', '--depth', '1', f'file://{repo2}', str(shallow)], env=env, check=True)
         res3 = subprocess.run(
-            ['bash', '-c', provider_stub + recipe],
+            ['bash', '-c', provider_stub + standalone_recipe],
             cwd=shallow,
             env=dict(env, OCTOPUS_STAGED_REVIEW_SCOPE='commit'),
             capture_output=True, text=True, timeout=10,
@@ -519,24 +521,33 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
         # creates REVIEW_DIR, writes staged.diff, exports OCTOPUS_STAGED_REVIEW_DIR, and
         # Stage 2 reuses that exact diff even if live working tree later changes.
         res4_step1b = subprocess.run(
-            ['bash', '-c', step1b_code + '\nprintf "EXPORTED=%s\\n" "$OCTOPUS_STAGED_REVIEW_DIR"'],
+            ['bash', '-c', step1b_code],
             cwd=repo2,
             env=dict(env, OCTOPUS_STAGED_REVIEW_SCOPE='commit'),
             capture_output=True, text=True, timeout=10,
         )
         assert res4_step1b.returncode == 0, (tree, 'Step 1b admission failed', res4_step1b.stderr)
-        exported_dir = next(
-            line.removeprefix('EXPORTED=')
-            for line in res4_step1b.stdout.splitlines()
-            if line.startswith('EXPORTED=')
-        )
-        diff_path4 = Path(exported_dir) / 'staged.diff'
+        diff_path4 = next(Path(line.removeprefix('Admitted review snapshot: '))
+                          for line in res4_step1b.stdout.splitlines()
+                          if line.startswith('Admitted review snapshot: '))
         assert diff_path4.is_file() and '+second commit' in diff_path4.read_text(), diff_path4
         (repo2 / 'second.txt').write_text('uncommitted drift\n')
-        res4 = subprocess.run(
-            ['bash', '-c', provider_stub + stage2_code],
+        before_tmp = set(snapshot_temp.glob('octopus-staged-review.*'))
+        missing_handoff = subprocess.run(
+            ['bash', '-c', provider_stub + recipe],
             cwd=repo2,
-            env=dict(env, OCTOPUS_STAGED_REVIEW_DIR=exported_dir),
+            env=dict(env, OCTOPUS_STAGED_REVIEW_SCOPE='working-tree'),
+            capture_output=True, text=True, timeout=10,
+        )
+        assert missing_handoff.returncode != 0, (tree, 'missing handoff admitted a new diff', missing_handoff.stdout)
+        assert 'Review incomplete:' in missing_handoff.stderr, missing_handoff.stderr
+        assert set(snapshot_temp.glob('octopus-staged-review.*')) == before_tmp
+        snapshot_assignment = next(line for line in res4_step1b.stdout.splitlines()
+                                   if line.startswith('OCTOPUS_STAGED_REVIEW_DIR='))
+        res4 = subprocess.run(
+            ['bash', '-c', provider_stub + snapshot_assignment + '\n' + stage2_code],
+            cwd=repo2,
+            env=env,
             capture_output=True, text=True, timeout=10,
         )
         assert res4.returncode == 0, (tree, 'admitted snapshot reuse failed', res4.stderr)
@@ -547,14 +558,14 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
         # when OCTOPUS_STAGED_REVIEW_DIR is set but staged.diff is missing.
         missing_dir = base_dir / 'missing-snapshot-dir'
         missing_dir.mkdir(exist_ok=True)
-        before_tmp = set((base_dir / 'tmp').glob('octopus-staged-review.*'))
+        before_tmp = set(snapshot_temp.glob('octopus-staged-review.*'))
         res5 = subprocess.run(
             ['bash', '-c', provider_stub + recipe],
             cwd=repo2,
             env=dict(env, OCTOPUS_STAGED_REVIEW_SCOPE='working-tree', OCTOPUS_STAGED_REVIEW_DIR=str(missing_dir)),
             capture_output=True, text=True, timeout=10,
         )
-        after_tmp = set((base_dir / 'tmp').glob('octopus-staged-review.*'))
+        after_tmp = set(snapshot_temp.glob('octopus-staged-review.*'))
         assert res5.returncode != 0, (tree, 'Stage 2 must fail when OCTOPUS_STAGED_REVIEW_DIR/staged.diff is missing')
         assert 'Review incomplete:' in res5.stderr, res5.stderr
         assert after_tmp == before_tmp, (tree, 'Stage 2 silently created a fresh snapshot directory')
