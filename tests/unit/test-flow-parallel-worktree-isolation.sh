@@ -57,6 +57,8 @@ skill_bundle_files() {
     [[ -f "$ref" ]] && printf '%s\n' "$ref"
 }
 
+export CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" CODEX_PLUGIN_ROOT="$PROJECT_ROOT"
+
 # Run the shipped validation block in a fresh shell for each artifact.
 for skill in "${SKILL_FILES[@]}"; do
     gate="$TEST_TMP_DIR/wbs-gate.sh"
@@ -140,7 +142,7 @@ for skill in "${SKILL_FILES[@]}"; do
                 ;;
         esac
         rc=0
-        (cd "$fixture" && bash "$gate") > "$fixture/stdout" 2> "$fixture/stderr" || rc=$?
+        (cd "$fixture" && OCTO_ROOT="$PROJECT_ROOT" bash "$gate") > "$fixture/stdout" 2> "$fixture/stderr" || rc=$?
         actual_file="$fixture/stdout"
         empty_file="$fixture/stderr"
         if [[ "$expected" == 1 ]]; then
@@ -154,6 +156,556 @@ for skill in "${SKILL_FILES[@]}"; do
         fi
     done
 done
+
+# Exercise initial WBS publication independently of validation and wave assignment.
+run_limited_wbs_recipe() (
+    cd "$1" || exit 1
+    OCTO_ROOT="$PROJECT_ROOT" bash -c '
+        python3() (
+            ulimit -f 1
+            command python3 "$@"
+        )
+        source "$1"
+    ' wbs-recipe "$2"
+)
+
+for skill in "${SKILL_FILES[@]}" "$PROJECT_ROOT/portable-skills/flow-parallel/SKILL.md" \
+    "$PROJECT_ROOT/adapters/factory/skills/flow-parallel/SKILL.md"; do
+    recipe="$TEST_TMP_DIR/wbs-publish.sh"
+    awk '/^# Create parallel coordination directory$/{grab=1} grab && /^```$/{exit} grab' $(skill_bundle_files "$skill") > "$recipe"
+    fixture=$(mktemp -d "$TEST_TMP_DIR/wbs-publish.XXXXXX")
+    mkdir -p "$fixture/.octo/parallel"
+    wbs="$fixture/.octo/parallel/wbs.json"
+    printf '%s\n' '{"task":"Previous plan","work_packages":[{"id":"WP-1"}]}' > "$fixture/prior.json"
+    python3 -I - "$wbs" <<'PY_OLD_WBS'
+import json
+from pathlib import Path
+import sys
+
+Path(sys.argv[1]).write_text(json.dumps({"task": "old" * 8192, "work_packages": [{"id": "WP-1"}]}))
+PY_OLD_WBS
+    chmod 640 "$wbs"
+    test_case "${skill#"$PROJECT_ROOT"/} can replace a saved plan larger than the current file-size limit"
+    if run_limited_wbs_recipe "$fixture" "$recipe" > "$fixture/stdout" 2> "$fixture/stderr" &&
+        jq -e '.task == "<compound task description>"' "$wbs" >/dev/null &&
+        [[ -n "$(find "$wbs" -perm 640 -print)" ]]; then
+        test_pass
+    else
+        test_fail "the publisher could not save the smaller plan: $(cat "$fixture/stderr")"
+    fi
+    cp "$fixture/prior.json" "$wbs"
+    chmod 640 "$wbs"
+    python3 -I - "$recipe" <<'PY_LARGE_WBS'
+from pathlib import Path
+import sys
+
+recipe = Path(sys.argv[1])
+recipe.write_text(recipe.read_text().replace("<compound task description>", "a" * 16384))
+PY_LARGE_WBS
+
+    test_case "${skill#"$PROJECT_ROOT"/} preserves the saved WBS after an interrupted initial write"
+    if run_limited_wbs_recipe "$fixture" "$recipe" > "$fixture/stdout" 2> "$fixture/stderr"; then
+        test_fail "WBS publication returned success after a partial write"
+    elif ! grep -Fq 'WBS publication: FAILED' "$fixture/stderr"; then
+        test_fail "the file-size limit did not reach the WBS publisher"
+    elif ! cmp -s "$fixture/prior.json" "$wbs"; then
+        test_fail "the failed WBS publication damaged the previous plan"
+    elif [[ -n "$(find "$fixture/.octo/parallel" -name '.wbs.*' -print)" ]]; then
+        test_fail "the failed WBS publication left an incomplete staged file"
+    else
+        test_pass
+    fi
+
+    for invalid_plan in '{malformed' '{"work_packages":[]}'; do
+        test_case "${skill#"$PROJECT_ROOT"/} preserves the saved WBS when a replacement is invalid"
+        awk -v plan="$invalid_plan" '
+            /<<.WBSEOF./ { print; print plan; heredoc = 1; next }
+            /^WBSEOF$/ { print; exit }
+            !heredoc { print }
+        ' "$recipe" > "$fixture/invalid-recipe.sh"
+        if (cd "$fixture" && OCTO_ROOT="$PROJECT_ROOT" bash "$fixture/invalid-recipe.sh") > "$fixture/stdout" 2> "$fixture/stderr"; then
+            test_fail "invalid WBS publication returned success"
+        elif ! cmp -s "$fixture/prior.json" "$wbs"; then
+            test_fail "invalid WBS publication replaced the previous plan"
+        elif ! grep -Fq 'WBS validation: FAILED' "$fixture/stderr"; then
+            test_fail "invalid WBS publication did not explain the validation failure"
+        else
+            test_pass
+        fi
+        cp "$fixture/prior.json" "$wbs"
+        chmod 640 "$wbs"
+    done
+
+    test_case "${skill#"$PROJECT_ROOT"/} preserves a symlinked plan after an interrupted save"
+    mv "$wbs" "$fixture/saved-plan.json"
+    ln -s "$fixture/saved-plan.json" "$wbs"
+    if run_limited_wbs_recipe "$fixture" "$recipe" \
+        > "$fixture/stdout" 2> "$fixture/stderr"; then
+        test_fail "WBS publication falsely succeeded after an interrupted save through a symlink"
+    elif ! grep -Fq 'WBS publication: FAILED' "$fixture/stderr"; then
+        test_fail "the file-size limit did not reach the symlinked WBS publisher"
+    elif [[ -L "$wbs" ]] && cmp -s "$fixture/prior.json" "$fixture/saved-plan.json"; then
+        test_pass
+    else
+        test_fail "the interrupted save damaged the symlink or its saved target"
+    fi
+
+    test_case "${skill#"$PROJECT_ROOT"/} publishes a complete replacement WBS on retry"
+    if (cd "$fixture" && OCTO_ROOT="$PROJECT_ROOT" bash "$recipe") > "$fixture/stdout" 2> "$fixture/stderr" &&
+        jq -e '(.task | length) == 16384 and .work_packages[0].id == "WP-1"' "$wbs" >/dev/null &&
+        [[ -L "$wbs" && -n "$(find "$fixture/saved-plan.json" -perm 640 -print)" ]]; then
+        test_pass
+    else
+        test_fail "WBS retry did not publish the complete plan with the original permissions"
+    fi
+
+    test_case "${skill#"$PROJECT_ROOT"/} publishes a fresh WBS with the runtime used for readiness"
+    fresh=$(mktemp -d "$TEST_TMP_DIR/wbs-fresh.XXXXXX")
+    wbs_octo_root="$PROJECT_ROOT"
+    wbs_claude_root="$PROJECT_ROOT"
+    case "${skill#"$PROJECT_ROOT"/}" in
+        .claude/skills/*|skills/*) wbs_octo_root="$TEST_TMP_DIR/old-installation" ;;
+        portable-skills/*|adapters/factory/skills/*) wbs_claude_root="$TEST_TMP_DIR/old-installation" ;;
+    esac
+    if (cd "$fresh" && OCTO_ROOT="$wbs_octo_root" CLAUDE_PLUGIN_ROOT="$wbs_claude_root" bash "$recipe") \
+        > "$fixture/stdout" 2> "$fixture/stderr" &&
+        jq -e '(.task | length) == 16384 and .work_packages[0].id == "WP-1"' "$fresh/.octo/parallel/wbs.json" >/dev/null; then
+        test_pass
+    else
+        test_fail "WBS publication did not create a fresh plan using the ready runtime: $(cat "$fixture/stderr")"
+    fi
+done
+
+export OCTO_ROOT="$PROJECT_ROOT"
+
+test_case "WBS validation immediately rejects an unwritten pipe"
+if python3 -I - "$PROJECT_ROOT/scripts/helpers/publish-parallel-wbs.py" "$TEST_TMP_DIR" <<'PY_WBS_PIPE'
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+pipe = Path(sys.argv[2]) / 'wbs-pipe'
+os.mkfifo(pipe)
+run = subprocess.run([sys.executable, '-I', sys.argv[1], '--check', pipe],
+                     capture_output=True, text=True, timeout=5)
+assert run.returncode == 1 and 'plan must be a regular file' in run.stderr, run
+PY_WBS_PIPE
+then
+    test_pass
+else
+    test_fail "checking a non-regular plan must fail without waiting for data"
+fi
+
+test_case "WBS publication serializes writers and publishes fresh plans with a single link"
+if python3 -I - "$PROJECT_ROOT/scripts/helpers/publish-parallel-wbs.py" "$TEST_TMP_DIR" <<'PY_WBS_PUBLICATION'
+from contextlib import redirect_stderr
+import ctypes
+import errno
+import io
+import os
+from pathlib import Path
+import pwd
+from runpy import run_path
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+publish = run_path(sys.argv[1])['publish_wbs']
+fixture_root = sys.argv[2]
+sys.argv = sys.argv[:1]
+
+
+class PublicationTests(unittest.TestCase):
+    def setUp(self):
+        fixture = tempfile.TemporaryDirectory(dir=fixture_root)
+        self.addCleanup(fixture.cleanup)
+        self.root = Path(fixture.name)
+        self.plan = self.root / 'wbs.json'
+
+    def test_overlapping_publication(self):
+        self.plan.write_text('original')
+        original = self.plan.stat()
+        replace = os.replace
+
+        def publish_with_competitor(staged, destination):
+            if staged.read_text() == 'first update':
+                with self.assertRaises(BlockingIOError):
+                    publish(self.plan, original, lambda path: path.write_text('second update'))
+            replace(staged, destination)
+
+        with patch.object(os, 'replace', publish_with_competitor):
+            publish(self.plan, original, lambda path: path.write_text('first update'))
+        self.assertEqual(self.plan.read_text(), 'first update')
+        with self.assertRaisesRegex(OSError, 'saved WBS changed'):
+            publish(self.plan, original, lambda path: path.write_text('stale update'))
+        publish(self.plan, self.plan.stat(), lambda path: path.write_text('retried update'))
+        self.assertEqual(self.plan.read_text(), 'retried update')
+
+    def test_replacement_preserves_access_acl(self):
+        self.plan.write_text('original')
+        if sys.platform == 'darwin':
+            owner = pwd.getpwuid(os.getuid()).pw_name
+            subprocess.run(['chmod', '+a', f'{owner} allow read', self.plan], check=True)
+
+            def read_acl():
+                listing = subprocess.check_output(['ls', '-lde', self.plan], text=True)
+                return listing.splitlines()[1:]
+        elif shutil.which('setfacl') and shutil.which('getfacl'):
+            subprocess.run(['setfacl', '-m', f'u:{os.getuid()}:r--', self.plan], check=True)
+
+            def read_acl():
+                return subprocess.check_output(['getfacl', '-c', self.plan], text=True)
+        else:
+            self.skipTest('access ACL fixture needs the host ACL tools')
+
+        original_acl = read_acl()
+        self.assertTrue(original_acl)
+        publish(self.plan, self.plan.stat(), lambda path: path.write_text('updated plan'))
+        self.assertEqual(read_acl(), original_acl)
+        self.assertEqual(self.plan.read_text(), 'updated plan')
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'requires Darwin ACL inheritance')
+    def test_replacement_discards_inherited_staging_acl(self):
+        def read_acl(path):
+            listing = subprocess.check_output(['ls', '-lde', path], text=True)
+            return listing.splitlines()[1:]
+
+        for explicit_acl in (False, True):
+            with self.subTest(explicit_acl=explicit_acl):
+                parent = self.root / str(explicit_acl)
+                parent.mkdir()
+                plan = parent / 'wbs.json'
+                plan.write_text('original')
+                if explicit_acl:
+                    owner = pwd.getpwuid(os.getuid()).pw_name
+                    subprocess.run(['chmod', '+a', f'{owner} allow read', plan], check=True)
+                original_acl = read_acl(plan)
+                subprocess.run(
+                    ['chmod', '+a', 'everyone allow read,file_inherit,directory_inherit', parent],
+                    check=True,
+                )
+
+                def write(staged):
+                    staged.write_text('updated plan')
+                    self.assertTrue(any('inherited' in entry for entry in read_acl(staged)))
+
+                publish(plan, plan.stat(), write)
+                self.assertEqual(read_acl(plan), original_acl)
+                self.assertEqual(plan.read_text(), 'updated plan')
+
+    def test_darwin_copy_replaces_and_checks_staging_acl(self):
+        inherited = b'inherited staging entry'
+        for original_acl in (b'', b'original inherited entry'):
+            for can_set_acl in (False, True):
+                with self.subTest(original_acl=original_acl, can_set_acl=can_set_acl):
+                    plan = self.root / f'{bool(original_acl)}-{can_set_acl}.json'
+                    plan.write_text('original')
+                    plan.chmod(0o640)
+                    original = plan.stat()
+                    entries = {original.st_ino: original_acl}
+                    buffers = {}
+                    empty = b'empty ACL handle'
+
+                    def copyfile(source, destination, state, flags):
+                        # Model copyfile retaining inherited entries on the draft.
+                        self.assertEqual(flags, 7)
+                        shutil.copymode(source, destination)
+                        entries[Path(os.fsdecode(destination)).stat().st_ino] = inherited
+                        return 0
+
+                    def read_acl(fd):
+                        value = entries[os.fstat(fd).st_ino]
+                        if not value:
+                            ctypes.set_errno(errno.ENOENT)
+                            return None
+                        return value
+
+                    def empty_acl(count):
+                        return empty
+
+                    def set_acl(fd, acl):
+                        if can_set_acl:
+                            entries[os.fstat(fd).st_ino] = b'' if acl == empty else acl
+                        return 0
+
+                    def acl_to_text(acl, length):
+                        if acl == empty:
+                            acl = b''
+                        buffer = ctypes.create_string_buffer(acl)
+                        pointer = ctypes.addressof(buffer)
+                        buffers[pointer] = buffer
+                        length._obj.value = len(acl)
+                        return pointer
+
+                    def free_acl(acl):
+                        buffers.pop(acl, None)
+                        return 0
+
+                    library = SimpleNamespace(copyfile=copyfile, acl_get_fd=read_acl, acl_init=empty_acl,
+                                              acl_set_fd=set_acl, acl_to_text=acl_to_text, acl_free=free_acl)
+                    preserve_metadata = publish.__globals__['preserve_metadata']
+
+                    def emulate_darwin_metadata(*args):
+                        with patch.object(sys, 'platform', 'darwin'), patch.object(
+                            ctypes, 'CDLL', return_value=library,
+                        ):
+                            preserve_metadata(*args)
+
+                    def write(staged):
+                        staged.write_text('updated plan')
+
+                    with patch.dict(publish.__globals__, preserve_metadata=emulate_darwin_metadata):
+                        if can_set_acl:
+                            publish(plan, original, write)
+                            self.assertEqual(entries[plan.stat().st_ino], original_acl)
+                            self.assertEqual(plan.read_text(), 'updated plan')
+                        else:
+                            with self.assertRaisesRegex(OSError, 'ACL differs'):
+                                publish(plan, original, write)
+                            self.assertTrue(os.path.samestat(plan.stat(), original))
+                            self.assertEqual(plan.read_text(), 'original')
+                    self.assertFalse(buffers)
+
+    def test_darwin_metadata_copy_observes_changed_plan_mode(self):
+        self.plan.write_text('original')
+        self.plan.chmod(0o640)
+        original = self.plan.stat()
+
+        def copyfile(source, destination, state, flags):
+            self.plan.chmod(0o600)
+            shutil.copymode(source, destination)
+            return 0
+
+        preserve_metadata = publish.__globals__['preserve_metadata']
+
+        def emulate_darwin_metadata(*args):
+            # Exercise the Darwin metadata path with the host's real lock.
+            library = SimpleNamespace(copyfile=copyfile)
+            with patch.object(sys, 'platform', 'darwin'), patch.object(ctypes, 'CDLL', return_value=library):
+                preserve_metadata(*args)
+
+        with patch.dict(publish.__globals__, preserve_metadata=emulate_darwin_metadata,
+                        copy_darwin_acl=lambda *args: None):
+            with self.assertRaisesRegex(OSError, 'saved WBS changed during publication'):
+                publish(self.plan, original, lambda path: path.write_text('new plan'))
+        self.assertEqual(self.plan.read_text(), 'original')
+        self.assertEqual(stat.S_IMODE(self.plan.stat().st_mode), 0o600)
+        self.assertEqual(list(self.root.glob('.wbs.*')), [])
+
+    def test_first_publication_before_cleanup(self):
+        plan = self.plan
+
+        class InspectPublication(tempfile.TemporaryDirectory):
+            def __exit__(self, *exc):
+                try:
+                    if plan.exists():
+                        self.link_count = plan.stat().st_nlink
+                finally:
+                    super().__exit__(*exc)
+
+        staging = InspectPublication(dir=self.root)
+        with patch.object(tempfile, 'TemporaryDirectory', return_value=staging):
+            publish(plan, None, lambda path: path.write_text('first plan'))
+        self.assertEqual(staging.link_count, 1)
+        self.assertEqual(plan.read_text(), 'first plan')
+
+    def test_stale_first_publication(self):
+        self.plan.write_text('other plan')
+        with self.assertRaises(FileExistsError):
+            publish(self.plan, None, lambda path: path.write_text('stale plan'))
+        self.assertEqual(self.plan.read_text(), 'other plan')
+
+    def test_write_and_search_only_directory(self):
+        if os.geteuid() == 0:
+            self.skipTest('root bypasses directory permissions')
+        self.root.chmod(0o300)
+        try:
+            publish(self.plan, None, lambda path: path.write_text('first plan'))
+            publish(self.plan, self.plan.stat(), lambda path: path.write_text('updated plan'))
+            self.assertEqual(self.plan.read_text(), 'updated plan')
+        finally:
+            self.root.chmod(0o700)
+
+    def test_elevated_save_does_not_transfer_an_existing_lock(self):
+        self.plan.write_text('original')
+        original = self.plan.stat()
+        lock_path = self.root / '.publish-wbs.json.lock'
+        lock_path.touch()
+        lock_path.chmod(0o640)
+        original_lock = lock_path.stat()
+        publisher_uid = original.st_uid + 1
+        fstat = os.fstat
+
+        def elevated_lock_stat(fd):
+            info = fstat(fd)
+            if not os.path.samestat(info, original_lock):
+                return info
+            return SimpleNamespace(st_dev=info.st_dev, st_ino=info.st_ino,
+                                   st_uid=publisher_uid, st_mode=info.st_mode,
+                                   st_nlink=info.st_nlink, st_size=info.st_size)
+
+        with patch.object(os, 'fstat', side_effect=elevated_lock_stat), \
+             patch.object(os, 'geteuid', return_value=publisher_uid), \
+             patch.object(os, 'fchown', wraps=os.fchown) as chown:
+            publish(self.plan, original, lambda path: path.write_text('updated plan'))
+
+        chown.assert_not_called()
+        self.assertEqual(self.plan.read_text(), 'updated plan')
+        self.assertTrue(os.path.samestat(original_lock, lock_path.stat()))
+        mode = stat.S_IMODE(lock_path.stat().st_mode)
+        self.assertEqual(mode, 0o640)
+
+    def test_new_lock_preserves_group_access_in_shared_directory(self):
+        self.root.chmod(0o2770)
+        lock_path = self.root / '.publish-wbs.json.lock'
+        previous_umask = os.umask(0o022)
+        try:
+            publish(self.plan, None, lambda path: path.write_text('first plan'))
+            original_lock = lock_path.stat()
+            self.assertEqual(stat.S_IMODE(original_lock.st_mode), 0o660)
+            self.assertEqual(original_lock.st_gid, self.root.stat().st_gid)
+            publish(self.plan, self.plan.stat(), lambda path: path.write_text('updated plan'))
+        finally:
+            os.umask(previous_umask)
+        self.assertTrue(os.path.samestat(original_lock, lock_path.stat()))
+        self.assertEqual(self.plan.read_text(), 'updated plan')
+
+    def test_existing_sibling_keeps_its_permissions(self):
+        self.root.chmod(0o2770)
+        lock_path = self.root / '.publish-wbs.json.lock'
+        lock_path.write_text('keep private')
+        lock_path.chmod(0o600)
+        original_lock = lock_path.stat()
+
+        with self.assertRaisesRegex(OSError, 'empty regular file'):
+            publish(self.plan, None, lambda path: path.write_text('first plan'))
+
+        current_lock = lock_path.stat()
+        self.assertTrue(os.path.samestat(original_lock, current_lock))
+        self.assertEqual(stat.S_IMODE(current_lock.st_mode), 0o600)
+        self.assertEqual(lock_path.read_text(), 'keep private')
+        self.assertFalse(self.plan.exists())
+
+    def test_lock_owner_can_retry_interrupted_shared_initialization(self):
+        self.root.chmod(0o2770)
+        lock_path = self.root / '.publish-wbs.json.lock'
+        with patch.object(os, 'fchmod', side_effect=OSError('interrupted initialization')):
+            with self.assertRaisesRegex(OSError, 'interrupted initialization'):
+                publish(self.plan, None, lambda path: path.write_text('unused plan'))
+        self.assertFalse(lock_path.exists())
+        self.assertFalse(self.plan.exists())
+
+        publish(self.plan, None, lambda path: path.write_text('retried plan'))
+
+        retried_lock = lock_path.stat()
+        self.assertEqual(stat.S_IMODE(retried_lock.st_mode), 0o660)
+        self.assertEqual(self.plan.read_text(), 'retried plan')
+
+    def test_competing_lock_install_keeps_the_first_inode(self):
+        lock_path = self.root / '.publish-wbs.json.lock'
+        installed = None
+        load_helper = publish.__globals__['run_path']
+
+        def load_with_competitor(helper_path):
+            install = load_helper(helper_path)['publish']
+
+            def competing_install(candidate, destination):
+                nonlocal installed
+                lock_path.touch(mode=0o600, exist_ok=False)
+                installed = lock_path.stat()
+                install(candidate, destination)
+
+            return {'publish': competing_install}
+
+        with patch.dict(publish.__globals__, run_path=load_with_competitor):
+            publish(self.plan, None, lambda path: path.write_text('first plan'))
+
+        self.assertTrue(os.path.samestat(installed, lock_path.stat()))
+        self.assertEqual(self.plan.read_text(), 'first plan')
+
+    def test_unsupported_exclusive_rename_preserves_saved_plan(self):
+        self.plan.write_text('original plan')
+        lock_path = self.root / '.publish-wbs.json.lock'
+
+        def unsupported(*args):
+            raise OSError(errno.ENOTSUP, 'unsupported rename')
+
+        with patch.dict(publish.__globals__, run_path=lambda _: {'publish': unsupported}):
+            with self.assertRaisesRegex(OSError, 'filesystem does not support exclusive lock installation') as failure:
+                publish(self.plan, self.plan.stat(), lambda path: path.write_text('unused plan'))
+
+        self.assertEqual(failure.exception.filename, lock_path)
+        self.assertEqual(self.plan.read_text(), 'original plan')
+        self.assertFalse(lock_path.exists())
+
+    def test_failed_elevated_save_prepares_lock_for_plan_owner(self):
+        self.plan.write_text('original plan')
+        original = self.plan.stat()
+        lock_path = self.root / '.publish-wbs.json.lock'
+        publisher_uid = original.st_uid + 1
+
+        def fail_metadata(*args):
+            raise OSError('injected metadata failure')
+
+        with patch.object(os, 'geteuid', return_value=publisher_uid), \
+             patch.object(os, 'fchown', wraps=os.fchown) as chown, \
+             patch.dict(publish.__globals__, preserve_metadata=fail_metadata):
+            with self.assertRaisesRegex(OSError, 'injected metadata failure'):
+                publish(self.plan, original, lambda path: path.write_text('unused plan'))
+        self.assertEqual(chown.call_count, 1)
+        self.assertEqual(chown.call_args.args[1:], (original.st_uid, -1))
+        self.assertEqual(self.plan.read_text(), 'original plan')
+        self.assertTrue(stat.S_IMODE(lock_path.stat().st_mode) & stat.S_IWUSR)
+
+    def test_interrupted_ownership_handoff_leaves_no_public_lock(self):
+        self.plan.write_text('original plan')
+        original = self.plan.stat()
+        lock_path = self.root / '.publish-wbs.json.lock'
+        with patch.object(os, 'geteuid', return_value=original.st_uid + 1), \
+             patch.object(os, 'fchown', side_effect=OSError('interrupted ownership handoff')):
+            with self.assertRaisesRegex(OSError, 'interrupted ownership handoff'):
+                publish(self.plan, original, lambda path: path.write_text('unused plan'))
+
+        self.assertFalse(lock_path.exists())
+        self.assertEqual(self.plan.read_text(), 'original plan')
+        publish(self.plan, original, lambda path: path.write_text('retried by the plan owner'))
+        self.assertEqual(self.plan.read_text(), 'retried by the plan owner')
+
+    def test_close_failure_reports_committed_plan(self):
+        close = os.close
+        replace = os.replace
+        warning = io.StringIO()
+
+        def replace_then_fail_close(staged, destination):
+            replace(staged, destination)
+            close_patch.start()
+
+        def fail_close_once(descriptor):
+            close_patch.stop()
+            close(descriptor)
+            raise OSError('injected close error')
+
+        close_patch = patch.object(os, 'close', fail_close_once)
+        self.addCleanup(close_patch.stop)
+        with patch.object(os, 'replace', replace_then_fail_close), redirect_stderr(warning):
+            publish(self.plan, None, lambda path: path.write_text('saved plan'))
+        self.assertEqual(self.plan.read_text(), 'saved plan')
+        self.assertIn('injected close error', warning.getvalue())
+
+
+unittest.main()
+PY_WBS_PUBLICATION
+then
+    test_pass
+else
+    test_fail "WBS publisher did not preserve its publication guarantees"
+fi
 
 # Run the shipped wave assignment with a serializer that writes part of the
 # plan before the output fails, independently of platform file-limit signals.
@@ -211,6 +763,29 @@ PY_PARTIAL_WRITE
     else
         test_fail "wave assignment did not publish both dependency waves"
     fi
+
+    test_case "${skill#"$PROJECT_ROOT"/} rejects a non-regular plan before wave assignment"
+    rm -- "$wbs"
+    mkfifo "$fixture/plan-pipe"
+    ln -s "$fixture/plan-pipe" "$wbs"
+    if python3 -I - "$fixture" "$gate" <<'PY_WBS_WAVE_PIPE'
+from pathlib import Path
+import subprocess
+import sys
+
+fixture, gate = map(Path, sys.argv[1:])
+result = subprocess.run(["bash", gate], cwd=fixture,
+                        capture_output=True, text=True, timeout=5)
+assert result.returncode == 1 and "plan must be a regular file" in result.stderr, result
+assert (fixture / ".octo/parallel/wbs.json").is_symlink()
+assert (fixture / "plan-pipe").is_fifo()
+PY_WBS_WAVE_PIPE
+    then
+        test_pass
+    else
+        test_fail "wave assignment did not reject a non-regular plan promptly"
+    fi
+    rm -- "$wbs" "$fixture/plan-pipe"
 
     test_case "${skill#"$PROJECT_ROOT"/} preserves both names of a linked WBS"
     cp "$fixture/original.json" "$wbs"
@@ -272,7 +847,7 @@ PY_CHANGE_PLAN
             source "$gate"
         ) > "$fixture/stdout" 2> "$fixture/stderr"; then
             test_fail "wave assignment returned success after a concurrent $change change"
-        elif grep -Fq 'saved WBS changed during wave assignment' "$fixture/stderr" &&
+        elif grep -Fq 'saved WBS changed during publication' "$fixture/stderr" &&
             cmp -s "$expected_plan" "$wbs" &&
             [[ -n "$(find "$wbs" -perm "$expected_mode" -print)" ]] &&
             [[ -z "$(find "$fixture/.octo/parallel" -name '.wbs.*' -print)" ]]; then
@@ -282,7 +857,11 @@ PY_CHANGE_PLAN
         fi
     done
 
-    for failure in no-xattrs denied-xattrs cleanup; do
+    metadata_failures=(denied-darwin-metadata cleanup)
+    if [[ "$(uname -s)" != Darwin ]]; then
+        metadata_failures+=(no-xattrs denied-xattrs)
+    fi
+    for failure in "${metadata_failures[@]}"; do
         cp "$fixture/original.json" "$wbs"
         test_case "${skill#"$PROJECT_ROOT"/} reports the WBS save accurately ($failure)"
         if (
@@ -291,9 +870,15 @@ PY_CHANGE_PLAN
             python3() {
                 {
                     cat <<'PY_SAVE_FAILURE'
+import ctypes
 import errno
 import os
+from pathlib import Path
+import runpy
+import sys
 import tempfile
+from types import SimpleNamespace
+from unittest.mock import patch
 
 failure = os.environ['WBS_TEST_FAILURE']
 if failure == 'cleanup':
@@ -302,6 +887,32 @@ if failure == 'cleanup':
         cleanup(directory)
         raise OSError('injected cleanup failure')
     tempfile.TemporaryDirectory.cleanup = fail_cleanup
+elif failure == 'denied-darwin-metadata':
+    def fail_copyfile(source, destination, state, flags):
+        assert Path(os.fsdecode(destination)).is_file()
+        assert flags == 7
+        print('injected Darwin metadata copy failure', file=sys.stderr)
+        ctypes.set_errno(errno.EACCES)
+        return -1
+
+    load_script = runpy.run_path
+
+    def load_with_darwin_metadata(*args, **kwargs):
+        script = load_script(*args, **kwargs)
+        if 'publish_wbs' in script:
+            publisher = script['publish_wbs'].__globals__
+            preserve_metadata = publisher['preserve_metadata']
+
+            def preserve_darwin_metadata(*args):
+                library = SimpleNamespace(copyfile=fail_copyfile)
+                # Leave locking on the real host and exercise Darwin's metadata branch.
+                with patch.object(sys, 'platform', 'darwin'), patch.object(ctypes, 'CDLL', return_value=library):
+                    preserve_metadata(*args)
+
+            publisher['preserve_metadata'] = preserve_darwin_metadata
+        return script
+
+    runpy.run_path = load_with_darwin_metadata
 else:
     def list_attributes(path):
         code = errno.ENOTSUP if failure == 'no-xattrs' else errno.EACCES
@@ -314,15 +925,19 @@ PY_SAVE_FAILURE
             # shellcheck source=/dev/null
             source "$gate"
         ) > "$fixture/stdout" 2> "$fixture/stderr"; then
-            if [[ "$failure" != denied-xattrs ]] &&
+            if [[ "$failure" != denied-* ]] &&
                 jq -e '[.work_packages[].wave] == [1, 2]' "$wbs" >/dev/null &&
-                { [[ "$failure" != cleanup ]] || grep -Fq 'saved wave assignments but could not clean up' "$fixture/stderr"; }; then
+                { [[ "$failure" != cleanup ]] || grep -Fq 'saved WBS but could not clean up' "$fixture/stderr"; }; then
                 test_pass
             else
                 test_fail "wave assignment reported success without the expected saved plan and diagnostics"
             fi
         elif [[ "$failure" == denied-xattrs ]] && cmp -s "$fixture/original.json" "$wbs" &&
             grep -Eq 'could not save wave assignments: .*injected xattr listing failure' "$fixture/stderr"; then
+            test_pass
+        elif [[ "$failure" == denied-darwin-metadata ]] && cmp -s "$fixture/original.json" "$wbs" &&
+            grep -Fq 'injected Darwin metadata copy failure' "$fixture/stderr" &&
+            grep -Fq 'could not save wave assignments:' "$fixture/stderr"; then
             test_pass
         else
             test_fail "unexpected wave assignment failure: $(cat "$fixture/stderr")"
