@@ -285,7 +285,7 @@ and [Agent SDK thinking types](https://code.claude.com/docs/en/agent-sdk/python#
 | Claude Fable 5.1 | opt-in judgment-class escalation, at most one automatic escalation per run | $10 / $50 |
 | GPT-6 Astra | opt-in OpenAI-family escalation after Sol fails a hard acceptance test | $10 / $50 |
 
-Opus 5 and Fable 5.1 are both Anthropic-family models. GPT-5.6 and Astra are
+Opus 5 and Fable 5.1 are both Anthropic-family models. GPT-6.2 Sol and Astra are
 both OpenAI-family models. Agreement within either pair does not count as
 independent provider diversity.
 
