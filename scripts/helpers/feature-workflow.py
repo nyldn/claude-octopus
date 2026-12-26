@@ -39,6 +39,7 @@ def main():
     p.add_argument('--label')
     p.add_argument('--root')
     p.add_argument('--path')
+    p.add_argument('--allow-unsaved-legacy-spec', action='store_true')
     p.add_argument('--baseline')
     p.add_argument('--completion')
     p.add_argument('--report')
@@ -53,7 +54,17 @@ def main():
                     if not path.startswith(prefix):
                         raise ValueError('plan leaves its approved root')
                     path = path[len(prefix):]
-                data = root.read(path)
+                try:
+                    data = root.read(path)
+                except FileNotFoundError:
+                    if not args.allow_unsaved_legacy_spec or path != 'spec.md':
+                        raise
+                    _, manifest = storage.manifest(root, '')
+                    if 'spec' in manifest['artifacts']:
+                        raise
+                    # The caller holds the feature lock while distinguishing a
+                    # never-published root Spec from a disappeared publication.
+                    return 3
             data.decode('utf-8', errors='strict')
             sys.stdout.buffer.write(data)
             return 0

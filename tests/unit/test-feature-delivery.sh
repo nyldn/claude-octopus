@@ -130,7 +130,8 @@ import sys
 import tempfile
 
 root = Path(sys.argv[1])
-operations = ["save:spec", "update_context:spec", "update_metrics:phases_completed",
+spec_path = "specs/001-fixture/Custom Spec.md"
+operations = [f"save:spec:{spec_path}", "update_context:spec", "update_metrics:phases_completed",
               "update_metrics:provider:codex", "update_metrics:provider:claude"]
 required = operations[:3]
 failures = []
@@ -144,6 +145,8 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2]) as directory:
 operation="$1:$2"
 if [[ "$operation" == update_metrics:provider ]]; then
     operation="$operation:$3"
+elif [[ "$operation" == save:spec ]]; then
+    operation="$operation:$7"
 fi
 printf '%s\\n' "$operation" >> "$OCTO_TEST_CALLS"
 [[ "$operation" != "$OCTO_TEST_FAILURE" ]]
@@ -153,7 +156,8 @@ printf '%s\\n' "$operation" >> "$OCTO_TEST_CALLS"
         helper.chmod(0o755)
     (helpers / "check-providers.sh").write_text("printf 'codex:available\\n'\n")
 
-    for tree in (".claude/skills", "skills", "codex-skills"):
+    for tree in (".claude/skills", "skills", "codex-skills", "portable-skills",
+                 "adapters/factory/skills"):
         entry = root / tree / "flow-spec/SKILL.md"
         step = entry.read_text().split("### STEP 8: Save & Update State", 1)[1]
         step = step.split("**Present final summary to user:**", 1)[0]
@@ -165,7 +169,8 @@ printf '%s\\n' "$operation" >> "$OCTO_TEST_CALLS"
                     calls.write_text("")
                     env = dict(os.environ, OCTO_ROOT=str(plugin), CLAUDE_PLUGIN_ROOT=str(plugin),
                                CODEX_PLUGIN_ROOT=str(plugin), FEATURE_RUNTIME_DIR=str(plugin),
-                               SPEC_RESEARCH_RUN="fixture-run", FEATURE_SELECTOR="fixture",
+                               SPEC_RESEARCH_RUN="fixture-run", SPEC_PATH=spec_path,
+                               FEATURE_SELECTOR="specs/001-fixture",
                                OCTO_TEST_CALLS=str(calls), OCTO_TEST_FAILURE=failing)
                     program = save + "\n" + update + "\nprintf 'Spec completion reached\\n'\n"
                     if conditional:
