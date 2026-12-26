@@ -491,7 +491,9 @@ try:
     state_path = '/'.join((*project_parts, '.octo', 'STATE.md'))
     git = ['git', '-C', sys.argv[1]]
     commit = sys.argv[5]
-    tree_entry = subprocess.check_output([*git, 'ls-tree', '-z', commit, '--', f':(literal){state_path}'])
+    tree_env = dict(os.environ, GIT_GLOB_PATHSPECS='0', GIT_NOGLOB_PATHSPECS='0', GIT_ICASE_PATHSPECS='0')
+    tree_entry = subprocess.check_output(
+        [*git, '--literal-pathspecs', 'ls-tree', '-z', commit, '--', state_path], env=tree_env)
     with ExitStack() as opened:
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
         directory = os.open(repository, flags)
@@ -507,7 +509,8 @@ try:
             raise ValueError('expected a regular, unlinked STATE.md file')
         has_current_status = False
         in_history = False
-        with os.fdopen(state_file, 'r', encoding='utf-8', closefd=False) as archived_state:
+        # The state publisher treats LF as the boundary, including CRLF lines.
+        with os.fdopen(state_file, 'r', encoding='utf-8', newline='\n', closefd=False) as archived_state:
             for line in archived_state:
                 if '\0' in line:
                     raise ValueError('unexpected NUL in archived STATE.md')
@@ -522,9 +525,13 @@ try:
             if kind != b'blob' or mode not in (b'100644', b'100755'):
                 raise ValueError('expected the audited STATE.md to be a regular file')
             original = subprocess.check_output([*git, 'cat-file', '--filters', f'{commit}:{state_path}'])
+            raw_size = int(subprocess.check_output([*git, 'cat-file', '-s', expected_blob.decode('ascii')]))
+            limit = max(raw_size, len(original) + original.count(b'\n'))
             with os.fdopen(state_file, 'rb', closefd=False) as archived_state:
                 archived_state.seek(0)
-                archived = archived_state.read(len(original) + original.count(b'\n') + 1)
+                archived = archived_state.read(limit + 1)
+            if len(archived) > limit:
+                raise ValueError('tracked state differs from the audited shipment update; preserve the archive')
             raw_blob = subprocess.check_output([*git, 'hash-object', '--no-filters', '--stdin'],
                                                input=archived).strip()
             # Exact blob bytes are valid even if newer text attributes normalize them.
@@ -727,8 +734,11 @@ def matches_archived_update(state, original, content, timestamp, git, expected_b
             metadata = os.fstat(record.fileno())
             if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
                 return False
-            limit = len(original.encode('utf-8')) + original.count('\n')
+            raw_size = int(subprocess.check_output([*git, 'cat-file', '-s', expected_blob.decode('ascii')]))
+            limit = max(raw_size, len(original.encode('utf-8')) + original.count('\n'))
             archived_bytes = record.read(limit + 1)
+            if len(archived_bytes) > limit:
+                return False
     archived = archived_bytes.decode('utf-8')
     if content != mark_shipped(archived, timestamp):
         return False
@@ -758,8 +768,9 @@ try:
                 git = ['git', '-C', repository]
                 original = subprocess.check_output(
                     [*git, 'cat-file', '--filters', f'{commit}:{dirty_state}']).decode('utf-8')
+                tree_env = dict(os.environ, GIT_GLOB_PATHSPECS='0', GIT_NOGLOB_PATHSPECS='0', GIT_ICASE_PATHSPECS='0')
                 tree_entry = subprocess.check_output(
-                    [*git, 'ls-tree', '-z', commit, '--', f':(literal){dirty_state}'])
+                    [*git, '--literal-pathspecs', 'ls-tree', '-z', commit, '--', dirty_state], env=tree_env)
                 mode = b'100755' if metadata.st_mode & stat.S_IXUSR else b'100644'
                 if not tree_entry.startswith(mode + b' blob ') or not matches_archived_update(
                     state, original, content, timestamp, git, tree_entry.split(b'\t', 1)[0].split()[2]

@@ -301,7 +301,10 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                  'retry', 'stale checkpoint object', 'tracked state retry', 'tracked state retry CRLF',
                  'tracked state retry CRLF under LF checkout rules', 'tracked state retry binary rules',
                  'tracked state retry CRLF before auto text rules',
-                 'tracked archive changed before checkpoint', 'tracked binary archive changed before checkpoint']
+                 'tracked state retry with literal pathspecs', 'tracked state retry with shorter filter',
+                 'tracked archive changed before checkpoint', 'tracked binary archive changed before checkpoint',
+                 'tracked literal pathspec archive changed before checkpoint',
+                 'tracked shorter filter archive changed before checkpoint', 'CR-only archived status']
     # Root can read a 000-mode file, so it cannot exercise an access denial.
     if os.geteuid() != 0:
         scenarios.append('archive unreadable')
@@ -309,13 +312,18 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
         tracked_retry = scenario.startswith('tracked state retry')
         changed_archive = scenario.endswith('archive changed before checkpoint')
         legacy_crlf = scenario.endswith('before auto text rules')
+        filtered = 'shorter filter' in scenario
+        cr_only = scenario == 'CR-only archived status'
+        original_state = ready + ('Audit note ' + 'x' * 64 + '\n' if filtered else '')
+        if cr_only:
+            original_state = original_state.replace('\n', '\r')
         with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
             checkout = Path(temporary)
-            project = checkout / 'nested project' if nested else checkout
+            project = checkout / 'nested [project]' if nested else checkout
             project.mkdir(exist_ok=True)
             state = project / '.octo/STATE.md'
             state.parent.mkdir()
-            state.write_text(ready)
+            state.write_bytes(original_state.encode())
             (state.parent / 'ISSUES.md').write_text('- [x] Resolved\n- [ ] Pending\n')
             (state.parent / 'LESSONS.md').write_text('## First\n\n## Second\n')
             if nested:
@@ -349,6 +357,11 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
             elif 'binary' in scenario:
                 (checkout / '.gitattributes').write_text('STATE.md -text\n')
                 git('add', '.gitattributes')
+            elif filtered:
+                size = len(original_state.encode()) - original_state.count('\n')
+                (checkout / '.gitattributes').write_text('STATE.md filter=short-state -text\n')
+                git('config', 'filter.short-state.smudge', f'head -c {size}')
+                git('add', '.gitattributes')
             if tracked_retry or changed_archive:
                 git('add', '-f', str(state.relative_to(checkout)))
             git('commit', '-qm', 'audited revision')
@@ -366,6 +379,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
             archive = run(archive_recipe, project)
             assert archive.returncode == 0, archive.stderr
             env.update(line.split('=', 1) for line in archive.stdout.splitlines())
+            if 'literal pathspec' in scenario:
+                env['GIT_LITERAL_PATHSPECS'] = '1'
             tag = 'octo-checkpoint-shipped-' + env['ARCHIVE_TIMESTAMP']
             if scenario == 'archive missing':
                 shutil.rmtree(project / env['ARCHIVE_DIR'])
@@ -388,6 +403,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                 original = archived_state.read_bytes()
                 if 'binary' in scenario:
                     altered = original.replace(b'\n', b'\r\n')
+                elif filtered:
+                    altered = original + b'additional notes\n'
                 else:
                     altered = original.replace(b'Phase:** 4', b'Phase:** 5')
                 assert original != altered
@@ -402,6 +419,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
             valid = (result.returncode == 0) == (scenario == 'success')
             if scenario == 'archive unreadable':
                 valid = valid and 'cannot verify state archive' in result.stderr
+            if cr_only:
+                valid = valid and 'archived STATE.md has no current status field' in result.stderr
             if changed_archive:
                 valid = (valid and 'tracked state differs from the audited shipment update' in result.stderr
                          and archived_state.read_bytes() == altered)
@@ -461,6 +480,13 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                              and state.read_bytes() == published
                              and archived_state.read_bytes() == edited_archive)
                     archived_state.write_bytes(original_bytes)
+                    if filtered:
+                        archived_state.write_bytes(original_bytes + b'additional notes\n')
+                        extra_archive = run(recipe)
+                        valid = (valid and extra_archive.returncode != 0
+                                 and 'tracked state differs from the audited shipment update' in extra_archive.stderr
+                                 and state.read_bytes() == published)
+                        archived_state.write_bytes(original_bytes)
                     if scenario.endswith('LF checkout rules'):
                         # Matching archive and published edits must not turn
                         # an unrelated text change into an accepted retry.
@@ -490,7 +516,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                 valid = valid and git('rev-parse', f'refs/tags/{tag}^{{commit}}') == env['AUDIT_HEAD']
                 valid = valid and '**Status:** shipped\n' in updated
                 valid = valid and updated.count('- **Event:** Project shipped\n') == 1
-                valid = valid and (project / env['ARCHIVE_DIR'] / 'STATE.md').read_text() == ready
+                valid = valid and (project / env['ARCHIVE_DIR'] / 'STATE.md').read_text() == original_state
                 if not nested:
                     env.pop('ARCHIVE_PROJECT_DIR')
                 metrics = run(metrics_recipe)
@@ -529,7 +555,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                 valid = valid and empty_metrics.returncode == 0
                 valid = valid and empty_metrics.stdout == 'Issues resolved: 0\nLessons captured: 0\n'
             else:
-                valid = valid and state.read_text() == ready
+                valid = valid and state.read_bytes() == original_state.encode()
                 valid = valid and git('tag', '--format=%(objectname) %(refname)') == tags_before
             if not valid:
                 failures.append(f'{tree}: {scenario}, nested={nested}, strict={strict}, exit={result.returncode}')
