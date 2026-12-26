@@ -572,6 +572,70 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
 print('staged review edge controls passed')
 PY_SCOPE_EDGE
 then test_pass; else test_fail "staged review git-rm, shallow-clone, or snapshot-reuse check failed"; fi
+
+test_case "review path whitespace is literal in staged, working-tree, and commit scopes"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_LITERAL_PATH'
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+root = Path(sys.argv[1])
+trees = ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills')
+cases = {' target.txt ': '+selected trailing whitespace', ' ': '+selected space-only path',
+         'target.txt ': None}
+failures = []
+for tree in trees:
+    entry = root / tree / 'skill-staged-review/SKILL.md'
+    section = entry.read_text().split('### Step 1b: Admit the Selected Snapshot', 1)[1]
+    admission = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+    with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
+        repo = Path(temporary) / 'repo'
+        repo.mkdir()
+        snapshots = Path(temporary) / 'snapshots'
+        snapshots.mkdir()
+        env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1',
+                   GIT_AUTHOR_NAME='Fixture', GIT_AUTHOR_EMAIL='fixture@example.invalid',
+                   GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.invalid',
+                   TMPDIR=str(snapshots))
+
+        def git(*args):
+            subprocess.run(['git', *args], cwd=repo, env=env, check=True, capture_output=True)
+
+        git('init', '-q', '-b', 'main')
+        git('commit', '--allow-empty', '-qm', 'baseline')
+        (repo / 'target.txt').write_text('unrelated sibling\n')
+        for name, expected in cases.items():
+            if expected is not None:
+                (repo / name).write_text(expected[1:] + '\n')
+        git('add', '.')
+        for scope in ('staged', 'working-tree', 'commit'):
+            if scope == 'commit':
+                git('commit', '-qm', 'change fixture paths')
+            for name, expected in cases.items():
+                result = subprocess.run(
+                    ['bash', '-eu', '-c', admission], cwd=repo,
+                    env=dict(env, OCTOPUS_STAGED_REVIEW_SCOPE=scope, OCTOPUS_STAGED_REVIEW_PATH=name),
+                    capture_output=True, text=True, timeout=10,
+                )
+                matches = re.findall(r'^Admitted review snapshot: (.+)$', result.stdout, re.M)
+                if expected is None:
+                    passed = result.returncode != 0 and not matches and 'Review incomplete:' in result.stderr
+                else:
+                    diff = Path(matches[0]).read_text() if len(matches) == 1 else ''
+                    passed = result.returncode == 0 and diff.count('diff --git ') == 1 and expected in diff
+                if not passed:
+                    failures.append(f'{tree}: {scope} selected {name!r} incorrectly')
+total = len(trees) * 3 * len(cases)
+print(f'{total - len(failures)}/{total} literal review-path controls passed')
+for failure in failures:
+    print(failure, file=sys.stderr)
+sys.exit(bool(failures))
+PY_LITERAL_PATH
+then test_pass; else test_fail "requested Git path was changed or expanded during admission"; fi
     ;;
 
 command-staged-review)

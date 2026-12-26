@@ -77,7 +77,8 @@ import sys
 import tempfile
 
 scope = os.environ.get('OCTOPUS_STAGED_REVIEW_SCOPE', 'staged').strip() or 'staged'
-scope_path = os.environ.get('OCTOPUS_STAGED_REVIEW_PATH', '').strip()
+# A Git path can contain leading, trailing, or only whitespace.
+scope_path = os.environ.get('OCTOPUS_STAGED_REVIEW_PATH', '')
 if scope not in ('staged', 'working-tree', 'commit'):
     sys.exit(f'Review incomplete: unsupported review scope {scope!r} (supported: staged, working-tree, commit).')
 
