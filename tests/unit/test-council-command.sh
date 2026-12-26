@@ -505,7 +505,12 @@ case "$2" in
     *) printf '%s\n' "$STUB_MANIFEST" > "$4" ;;
 esac
 EOF
-    chmod +x "$bin/git" "$bin/curl"
+    cat > "$bin/mv" <<'EOF'
+#!/bin/sh
+case "$3" in *manifest.json) [ -z "$STUB_MV_FAIL" ] || exit 1 ;; esac
+exec /bin/mv "$@"
+EOF
+    chmod +x "$bin/git" "$bin/curl" "$bin/mv"
     before="$(cat "$root"/data/benchmarks/*)"
     # A read-only manifest must not leave new rows beside the old date.
     chmod 444 "$root/data/benchmarks/bullshitbench-v2-manifest.json"
@@ -515,6 +520,11 @@ EOF
         failed="accepted a manifest without a date"
     elif [[ "$(cat "$root"/data/benchmarks/*)" != "$before" ]]; then
         failed="a rejected refresh changed the snapshot"
+    elif STUB_MV_FAIL=1 STUB_LOG="$root/log" STUB_MANIFEST='{"generated_at_utc":"2026-12-01T00:00:00Z"}' PATH="$bin:$PATH" \
+        bash "$root/scripts/refresh-benchmarks.sh" >/dev/null 2>&1; then
+        failed="ignored a failed manifest replacement"
+    elif [[ "$(cat "$root"/data/benchmarks/*)" != "$before" ]]; then
+        failed="a failed manifest replacement split the snapshot"
     elif ! STUB_LOG="$root/log" STUB_MANIFEST='{"generated_at_utc":"2026-12-01T00:00:00Z"}' PATH="$bin:$PATH" \
         bash "$root/scripts/refresh-benchmarks.sh" >/dev/null 2>&1; then
         failed="rejected a valid snapshot"

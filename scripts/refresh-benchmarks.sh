@@ -124,11 +124,16 @@ jq \
     "$MANIFEST_PATH" > "$new_manifest"
 
 # Write both files beside their targets first, so a failed write leaves the old
-# pair alone. Renames need only directory access, which both files share.
+# pair alone. If only the second rename fails, put the old rows back.
 cp "$new_csv" "$CSV_PATH.tmp"
 cp "$new_manifest" "$MANIFEST_PATH.tmp"
+cp "$CSV_PATH" "$tmp_dir/old.csv"
 mv -f "$CSV_PATH.tmp" "$CSV_PATH"
-mv -f "$MANIFEST_PATH.tmp" "$MANIFEST_PATH"
+if ! mv -f "$MANIFEST_PATH.tmp" "$MANIFEST_PATH"; then
+    cp "$tmp_dir/old.csv" "$CSV_PATH"
+    echo "Could not replace the benchmark manifest; restored the previous data." >&2
+    exit 1
+fi
 
 echo "Updated $CSV_PATH"
 echo "Updated $MANIFEST_PATH"
