@@ -96,18 +96,46 @@ if [[ ! -f "$synthesis_file" || ! -r "$synthesis_file" ]]; then
   exit 1
 fi
 
-if ! awk '
+if ! LC_ALL=C awk '
+  # Container steps are a quote marker (0) or a list indentation width.
+  # Strip them in opening order so a nested block ends with its container.
+  function strip_containers(line, scope,    steps, depth, i, width, column, char) {
+    depth = split(scope, steps)
+    for (i = 1; i <= depth; i++) {
+      width = steps[i] + 0
+      if (!width) {
+        if (!sub(/^ ? ? ?>[ \t]?/, "", line)) return 0
+      } else if (line ~ /[^[:space:]]/) {
+        for (column = 0; column < width;) {
+          char = substr(line, 1, 1)
+          if (char == " ") column++
+          else if (char == "\t") column += 4 - column % 4
+          else return 0
+          line = substr(line, 2)
+        }
+        if (column > width) line = substr("   ", 1, column - width) line
+      }
+    }
+    scoped_line = line
+    return 1
+  }
+  # Only HTML blocks that can interrupt a paragraph affect setext lookback.
+  function interrupts_paragraph(line,    tag) {
+    if (line ~ /^ ? ? ?<(\?|![A-Za-z]|!\[CDATA\[|!--)/) return 1
+    if (tolower(line) ~ /^ ? ? ?<(pre|script|style|textarea)([ \t>]|$)/) return 1
+    if (!match(tolower(line), /^ ? ? ?<\/?[a-z][a-z0-9]*([ \t]|\/?>|$)/)) return 0
+    tag = tolower(substr(line, 1, RLENGTH))
+    sub(/^ *<\/?/, "", tag)
+    sub(/[^a-z0-9].*$/, "", tag)
+    return tag ~ /^(address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)$/
+  }
   { record = $(0) }
   # Fence delimiters are structural. Nonblank lines inside them are literal.
   fence {
-    fenced_record = record
-    for (remaining_quotes = fence_quote_depth; remaining_quotes > 0; remaining_quotes--) {
-      if (!sub(/^ ? ? ?>[ \t]?/, "", fenced_record)) break
-    }
-    if (remaining_quotes) {
-      # The blockquote ended. Interpret this record outside its fence.
+    if (!strip_containers(record, fence_scope)) {
       fence = ""
     } else {
+      fenced_record = scoped_line
       if (match(fenced_record, /^ ? ? ?(```+|~~~+)/) &&
           substr(fenced_record, RLENGTH + 1) ~ /^[[:space:]]*$/) {
         closing = substr(fenced_record, 1, RLENGTH)
@@ -121,26 +149,39 @@ if ! awk '
       next
     }
   }
+  {
+    visible = record
+    scope = ""
+    if (in_comment) {
+      if (strip_containers(record, comment_scope)) {
+        visible = scoped_line
+        scope = comment_scope
+      } else in_comment = 0
+    } else if (pending_list_scope != "") {
+      if (strip_containers(record, pending_list_scope)) {
+        visible = scoped_line
+        scope = pending_list_scope
+      }
+      if (scope == "" || visible ~ /[^[:space:]]/) pending_list_scope = ""
+    }
+  }
   # An underline turns the preceding paragraph into a setext heading.
   paragraph && /^ ? ? ?(-+|=+)[[:space:]]*$/ { paragraph = 0; next }
+  paragraph && interrupts_paragraph(record) { exit }
   # Indented code cannot interrupt a paragraph. Keep its continuation pending
   # so a subsequent setext underline can classify the whole heading.
-  !in_comment && /^(    | *\t)/ && /[^[:space:]]/ {
+  !in_comment && scope == "" && /^(    | *\t)/ && /[^[:space:]]/ {
     if (paragraph) next
     found = 1
     exit
   }
   {
-    visible = record
-    quote_depth = 0
-    # An open HTML comment cannot extend beyond its blockquote.
-    while (in_comment && quote_depth < comment_quote_depth) {
-      if (sub(/^ ? ? ?>[ \t]?/, "", visible)) quote_depth++
-      else in_comment = 0
-    }
-    in_container = quote_depth > 0
     in_list = 0
     for (;;) {
+      if (!in_comment && scope != "" && visible ~ /^(    | *\t)/ && visible ~ /[^[:space:]]/) {
+        found = 1
+        exit
+      }
       comment_closed = 0
       if (paragraph && visible ~ /^[[:space:]]*<!--/) exit
       while (in_comment || visible ~ /^[[:space:]]*<!--/) {
@@ -148,7 +189,7 @@ if ! awk '
         close_at = index(visible, "-->")
         in_comment = !close_at
         if (in_comment) {
-          comment_quote_depth = quote_depth
+          comment_scope = scope
           next
         }
         visible = substr(visible, close_at + 3)
@@ -156,7 +197,13 @@ if ! awk '
       }
       # Text after a block comment stays text, even if it starts with hashes.
       if (comment_closed && visible ~ /[^[:space:]]/) { found = 1; exit }
-      if (visible !~ /[^[:space:]]/ || visible ~ /^[[:space:]]*##?#?#?#?#?([[:space:]]|$)/) {
+      if (visible !~ /[^[:space:]]/) {
+        # An empty list marker can be followed by an indented block.
+        if (in_list) pending_list_scope = scope
+        if (paragraph) exit
+        next
+      }
+      if (visible ~ /^[[:space:]]*##?#?#?#?#?([[:space:]]|$)/) {
         if (paragraph) exit
         next
       }
@@ -166,20 +213,24 @@ if ! awk '
         destination = substr(visible, RLENGTH + 1)
         sub(/^ *\[/, "", label)
         sub(/\]:[ \t]*$/, "", label)
-        if (label ~ /[^[:space:]]/ && match(destination, /^(<([^<>\\]|\\.)*>|[^[:space:]<>()]+)/)) {
+        # In the C locale, omit UTF-8 continuation bytes to count characters.
+        label_length = length(label)
+        label_length -= gsub(/[\200-\277]/, "", label)
+        if (label_length <= 999 && label ~ /[^[:space:]]/ &&
+            match(destination, /^(<([^<>\\]|\\.)*>|[^[:space:]<>()]+)/)) {
           title = substr(destination, RLENGTH + 1)
           if (title ~ /^[[:space:]]*$/ ||
               title ~ /^[ \t]+("([^"\\]|\\.)*"|\047([^\047\\]|\\.)*\047|\(([^()\\]|\\.)*\))[[:space:]]*$/) next
         }
       }
-      if (!in_list && match(visible, /^ ? ? ?(```+|~~~+)/)) {
+      if (match(visible, /^ ? ? ?(```+|~~~+)/)) {
         opener = substr(visible, 1, RLENGTH)
         info = substr(visible, RLENGTH + 1)
         sub(/^ +/, "", opener)
         if (substr(opener, 1, 1) == "~" || index(info, "`") == 0) {
           if (paragraph) exit
           fence = opener
-          fence_quote_depth = quote_depth
+          fence_scope = scope
           next
         }
       }
@@ -193,7 +244,7 @@ if ! awk '
           close_at = index(tail, "-->")
           if (!close_at) {
             in_comment = 1
-            comment_quote_depth = quote_depth
+            comment_scope = scope
             tail = ""
             break
           }
@@ -205,22 +256,36 @@ if ! awk '
         }
       }
       if (sub(/^ ? ? ?>[ \t]?/, "", visible)) {
-        quote_depth++
-      } else if (match(visible, /^[[:space:]]*[0-9]+[.)]([ \t]+|$)/)) {
+        scope = scope " 0"
+      } else if (match(visible, /^ ? ? ?([*+-]|[0-9]+[.)])([ \t]|$)/)) {
+        # One to four padding columns belong to the list marker. More than
+        # four leave an indented code block after one column of padding.
         marker = substr(visible, 1, RLENGTH)
-        gsub(/[^0-9]/, "", marker)
-        if (length(marker) > 9) break
-        visible = substr(visible, RLENGTH + 1)
-        in_list = 1
-      } else if (sub(/^[[:space:]]*[*+-]([ \t]+|$)/, "", visible)) {
+        sub(/[ \t]$/, "", marker)
+        digits = marker
+        gsub(/[^0-9]/, "", digits)
+        if (length(digits) > 9) break
+        content = substr(visible, length(marker) + 1)
+        column = length(marker)
+        while (content ~ /^[ \t]/) {
+          column += substr(content, 1, 1) == "\t" ? 4 - column % 4 : 1
+          content = substr(content, 2)
+        }
+        if (column - length(marker) > 4 && content != "") {
+          # The actual indentation is immaterial after the code threshold.
+          content = "    " content
+          column = length(marker) + 1
+        }
+        if (column == length(marker)) column++
+        visible = content
+        scope = scope " " column
         in_list = 1
       } else break
       if (paragraph) exit
-      in_container = 1
     }
     # A checkbox without task text does not supply a finding.
     if (in_list && visible ~ /^\[[[:blank:]xX]\][[:space:]]*$/) next
-    if (in_container) { found = 1; exit }
+    if (scope != "") { found = 1; exit }
     paragraph = 1
   }
   END { exit !(found || paragraph) }
