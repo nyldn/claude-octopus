@@ -351,7 +351,7 @@ for recovered_snapshot in unchanged replaced missing; do
     fi
 done
 
-for marker_case in named mismatched; do
+for marker_case in named mismatched other-session unrecorded; do
     test_case "standalone synthesis binds recovery to its named run ($marker_case)"
     if (
         RESULTS_DIR="$TEST_ROOT/marker-$marker_case"
@@ -364,25 +364,32 @@ for marker_case in named mismatched; do
         run_id="run-$marker_case"
         saved_group="$group"
         if [[ "$marker_case" == mismatched ]]; then saved_group=other-group; fi
+        saved_results="$RESULTS_DIR"
+        if [[ "$marker_case" == other-session || "$marker_case" == unrecorded ]]; then
+            saved_results="$TEST_ROOT/saved-$marker_case"
+            mkdir -p "$saved_results" || exit 1
+        fi
         OCTOPUS_RESEARCH_EVIDENCE=true
-        OCTOPUS_RESEARCH_RUN_ID="$run_id" OCTOPUS_RESEARCH_RESUME=false \
+        RESULTS_DIR="$saved_results" OCTOPUS_RESEARCH_RUN_ID="$run_id" OCTOPUS_RESEARCH_RESUME=false \
             research_run_begin "$saved_group" 'Resume named research' quick || exit 1
         manifest="$RESEARCH_RUN_DIR/manifest.json"
         unset RESEARCH_RUN_DIR RESEARCH_RUN_ID RESEARCH_TASK_GROUP RESEARCH_PROMPT RESEARCH_INTENSITY
         marker="$RESULTS_DIR/probe-needs-synthesis-$group.marker"
         printf 'task_group=%q\nprompt=%q\ndurable_research_run_id=%q\n' \
             "$group" 'Resume named research' "$run_id" > "$marker"
+        fixture_results="$saved_results"
+        if [[ "$marker_case" == unrecorded ]]; then fixture_results="$RESULTS_DIR"; fi
         printf '%s\n' '## Output' 'A collected result.' '## Status: SUCCESS' \
-            > "$RESULTS_DIR/codex-probe-$group-0.md"
-        probe_result_file_is_usable() { return 0; }
+            > "$fixture_results/codex-probe-$group-0.md"
+        probe_result_file_is_usable() { [[ -s "$1" ]]; }
         _synthesize_probe_results() {
-            [[ "${RESEARCH_RUN_ID:-}" == "$run_id" &&
+            [[ "${RESEARCH_RUN_ID:-}" == "$run_id" && "$3" == 1 &&
                 "$(research_manifest_value "$manifest" stage)" == evidence_ready ]]
         }
         GREEN='' NC='' MAGENTA='' _BOX_TOP='' _BOX_BOT=''
         status=0
         (source "$recovery_command" "$group" 'Explicit recovery prompt') || status=$?
-        if [[ "$marker_case" == named ]]; then
+        if [[ "$marker_case" == named || "$marker_case" == other-session ]]; then
             [[ "$status" == 0 && ! -e "$marker" &&
                 "$(research_manifest_value "$manifest" stage)" == evidence_ready ]]
         else

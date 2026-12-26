@@ -2684,16 +2684,16 @@ case "$COMMAND" in
             research_synthesis_prepare "$synth_task_group" "$synth_prompt" "$durable_research_run_id" || exit 1
         fi
 
-        # Count available results for this task group
+        synth_provider_results_dir="${RESEARCH_PROVIDER_RESULTS_DIR:-$RESULTS_DIR}"
         synth_result_count=0
-        for result in "$RESULTS_DIR"/*-probe-${synth_task_group}-*.md; do
+        for result in "$synth_provider_results_dir"/*-probe-${synth_task_group}-*.md; do
             [[ -f "$result" ]] || continue
             probe_result_file_is_usable "$result" && ((synth_result_count++)) || true
         done
 
         if [[ $synth_result_count -eq 0 ]]; then
             log ERROR "No usable probe results found for task group: $synth_task_group"
-            echo "Results directory: $RESULTS_DIR"
+            echo "Results directory: $synth_provider_results_dir"
             echo "Expected files matching: *-probe-${synth_task_group}-*.md"
             exit 1
         fi
