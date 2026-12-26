@@ -582,8 +582,9 @@ PY_STATE
 
 #### Step 2: Create Shipped Checkpoint
 
-Restore the exact `AUDIT_REPO` and `AUDIT_HEAD` retained from Phase 2. A later
-commit or uncommitted source requires a fresh audit before a shipped checkpoint.
+Restore the exact `AUDIT_REPO` and `AUDIT_HEAD` retained from Phase 2 and the
+`ARCHIVE_TIMESTAMP` printed by the successful Phase 4 archive. A later commit
+or uncommitted source requires a fresh audit before a shipped checkpoint.
 Ignored local delivery records are not included in a Git tag; report them
 separately. Stop finalization if checkpoint creation fails. Use an exclusive
 worktree for finalization, with other source writers stopped. Concurrent edits
@@ -593,6 +594,7 @@ and commits during checkpoint creation are unsupported.
 # Bind the checkpoint to the source revision that actually passed the audit.
 : "${AUDIT_REPO:?Restore the audited repository from Phase 2}"
 : "${AUDIT_HEAD:?Restore the audited commit from Phase 2}"
+: "${ARCHIVE_TIMESTAMP:?Restore the successful archive timestamp from Phase 4}"
 CHECKPOINT_REPO=$(git rev-parse --show-toplevel) || exit 1
 CHECKPOINT_COMMIT=$(git rev-parse --verify HEAD^{commit}) || exit 1
 python3 -I - "$CHECKPOINT_REPO" <<'PY_CHECKPOINT_INDEX' || exit 1
@@ -629,6 +631,10 @@ while pending:
             pending.append(child)
 
 PY_CHECKPOINT_INDEX
+if ! CHECKPOINT_CREATED=$(date '+%Y-%m-%d %H:%M:%S') || [[ -z "$CHECKPOINT_CREATED" ]]; then
+  echo "Checkpoint pending: could not determine the creation time." >&2
+  exit 1
+fi
 CHECKPOINT_STATUS=$(git status --porcelain=v1 --untracked-files=all --ignore-submodules=none) || exit 1
 CHECKPOINT_FINAL_COMMIT=$(git rev-parse --verify HEAD^{commit}) || exit 1
 if [[ "$CHECKPOINT_FINAL_COMMIT" != "$CHECKPOINT_COMMIT" || "$CHECKPOINT_REPO" != "$AUDIT_REPO" || "$CHECKPOINT_COMMIT" != "$AUDIT_HEAD" || -n "$CHECKPOINT_STATUS" ]]; then
@@ -637,7 +643,7 @@ if [[ "$CHECKPOINT_FINAL_COMMIT" != "$CHECKPOINT_COMMIT" || "$CHECKPOINT_REPO" !
 fi
 CHECKPOINT_TAG="octo-checkpoint-shipped-${ARCHIVE_TIMESTAMP}"
 
-git tag -a "$CHECKPOINT_TAG" "$CHECKPOINT_COMMIT" -m "Project shipped - $(date '+%Y-%m-%d %H:%M:%S')" || exit 1
+git tag -a "$CHECKPOINT_TAG" "$CHECKPOINT_COMMIT" -m "Project shipped - $CHECKPOINT_CREATED" || exit 1
 
 echo "Checkpoint created: $CHECKPOINT_TAG"
 ```

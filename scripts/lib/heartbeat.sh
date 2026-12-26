@@ -231,6 +231,12 @@ _octo_timeout_timer() {
     /bin/sleep "$1"
 }
 
+# octopus_capture_provider_output creates this file before launch. While it
+# exists, a failure is ours and not the provider's, whatever the exit status.
+_octo_timeout_mark_local_failure() {
+    [[ -z "${_octo_local_failure_marker:-}" ]] || : > "$_octo_local_failure_marker"
+}
+
 # Bash 3.2/macOS-compatible timeout supervisor. Monitor mode gives the provider
 # wrapper a private process group; monitor mode is disabled again inside that
 # wrapper so its full descendant tree remains in the same group. The wrapper PID
@@ -254,6 +260,7 @@ _octo_timeout_supervisor() {
             return 125
         fi
     fi
+    [[ -z "${_octo_local_failure_marker:-}" ]] || rm -f -- "$_octo_local_failure_marker"
 
     set -m
     trap '_octo_timeout_supervisor_handle_signal TERM' TERM
@@ -291,10 +298,11 @@ _octo_timeout_supervisor() {
     set +m
 
     if [[ "$timer_enabled" == false ]]; then
-        if ! IFS= read -r provider_status < "$status_fifo"; then
+        IFS= read -r provider_status < "$status_fifo" || provider_status=""
+        if [[ ! "$provider_status" =~ ^[0-9]+$ ]]; then
+            _octo_timeout_mark_local_failure
             provider_status=125
         fi
-        [[ "$provider_status" =~ ^[0-9]+$ ]] || provider_status=125
         trap '' TERM INT HUP
         kill -KILL -- "-$provider_pid" 2>/dev/null || true
         wait "$provider_pid" 2>/dev/null || true
@@ -344,6 +352,7 @@ _octo_timeout_supervisor() {
                 else
                     printf 'ERROR: portable timeout timer failed with status %s\n' "$timer_status" >&2
                 fi
+                _octo_timeout_mark_local_failure
                 return 125
             fi
             return "$provider_status"
@@ -374,6 +383,7 @@ _octo_timeout_supervisor() {
             wait "$provider_pid" 2>/dev/null || true
             trap - TERM INT HUP
             set +m
+            _octo_timeout_mark_local_failure
             return 125
         fi
         /bin/sleep 0.02
@@ -704,7 +714,7 @@ _octo_capture_provider_with_stall_watchdog() {
     local timeout_secs="$1" stall_window="$2" poll_secs="$3"
     local temp_input="$4" raw_output="$5" temp_errors="$6" worktree="${7:-}"
     shift 7
-    local rc_file capture_pid child_rc=125
+    local rc_file capture_pid child_rc=""
     local last_signature current_signature last_progress now next_probe
     local stalled=false grace_deadline
 
@@ -788,10 +798,13 @@ _octo_capture_provider_with_stall_watchdog() {
         return 76
     fi
     if [[ -s "$rc_file" ]]; then
-        child_rc="$(cat "$rc_file" 2>/dev/null || echo 125)"
+        child_rc="$(cat "$rc_file" 2>/dev/null)" || child_rc=""
     fi
     rm -f "$rc_file"
-    [[ "$child_rc" =~ ^[0-9]+$ ]] || child_rc=125
+    if [[ ! "$child_rc" =~ ^[0-9]+$ ]]; then
+        _octo_timeout_mark_local_failure
+        child_rc=125
+    fi
     return "$child_rc"
 }
 
@@ -808,6 +821,8 @@ octopus_capture_provider_output() {
     local temp_errors="$5"
     shift 5
 
+    # True when the failure was ours, not the provider's. spawn_agent reads this.
+    OCTO_CAPTURE_LOCAL_FAILURE=true
     temp_input="$(umask 077 && mktemp "${temp_input_hint}.XXXXXX")" || return 1
     if ! printf '%s' "$prompt" > "$temp_input"; then
         rm -f "$temp_input"
@@ -827,6 +842,12 @@ octopus_capture_provider_output() {
         return 2
     fi
     local exit_code=0
+    # Not exported, so the provider never learns the path.
+    local _octo_local_failure_marker="${temp_input}.local"
+    if ! : > "$_octo_local_failure_marker"; then
+        rm -f "$temp_input"
+        return 1
+    fi
     if [[ "$stall_window" -gt 0 ]]; then
         if _octo_capture_provider_with_stall_watchdog \
             "$timeout_secs" "$stall_window" "$stall_poll_secs" \
@@ -843,6 +864,7 @@ octopus_capture_provider_output() {
         exit_code=$?
     fi
 
-    rm -f "$temp_input"
+    [[ -e "$_octo_local_failure_marker" ]] || OCTO_CAPTURE_LOCAL_FAILURE=false
+    rm -f "$temp_input" "$_octo_local_failure_marker"
     return "$exit_code"
 }

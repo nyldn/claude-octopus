@@ -5351,6 +5351,8 @@ _tangle_develop_in_workspace() {
         return 0
     fi
     [[ -n "$task_group" ]] || task_group=$(tangle_next_run_id) || return 1
+    # shellcheck disable=SC2034  # bridge_get_agent_id skips agents an earlier run with this ID stored.
+    local _BRIDGE_IDS_SINCE; _BRIDGE_IDS_SINCE=$(jq -n now 2>/dev/null) || _BRIDGE_IDS_SINCE=""
 
     if [[ -n "${FEATURE_TASK_CONTRACT:-}" && "${OCTOPUS_FEATURE_WAVE_ACTIVE:-false}" != true ]]; then
         feature_tasks_tangle_execute "$prompt" "$grasp_file" "$task_group" "$pre_resolved_plan_file" "$grasp_results_root"
@@ -5388,9 +5390,7 @@ _tangle_develop_in_workspace() {
     mkdir -p "$RESULTS_DIR"
     local worktree_before_file="${RESULTS_DIR}/.tangle-${task_group}-worktree-before.txt"
     local worktree_before_state_file="${RESULTS_DIR}/.tangle-${task_group}-worktree-before-state.txt"
-    local tangle_start_head=""
-    local tangle_scope_manifest=""
-    local tangle_repo_root=""
+    local tangle_start_head="" tangle_scope_manifest="" tangle_repo_root=""
     tangle_repo_root=$(git -C "${PROJECT_ROOT:-$PWD}" rev-parse --show-toplevel 2>/dev/null) || {
         log ERROR "Tangle requires a Git worktree so the parent can seal the starting commit"
         return 1

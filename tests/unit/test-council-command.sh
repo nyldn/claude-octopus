@@ -467,6 +467,79 @@ test_council_scores_roster_with_benchmark_signal() {
     fi
 }
 
+test_council_benchmark_matches_claude_model_ids() {
+    test_case "Benchmark scores match hyphenated Claude IDs and dotted GPT IDs"
+    load_council_lib || return 1
+
+    local claude gpt
+    COUNCIL_BENCHMARK_USED=true COUNCIL_BENCHMARK_FRESHNESS_WEIGHT=1
+    claude="$(council_benchmark_signal anthropic claude-opus-5-6)"
+    gpt="$(council_benchmark_signal openai gpt-6.2-sol)"
+
+    if [[ "$claude" != "0.0000" && "$gpt" != "0.0000" ]] &&
+       [[ "$(council_benchmark_signal openai claude-opus-5-6)" == "0.0000" ]] &&
+       [[ "$(council_benchmark_signal anthropic claude-opus-9-9)" == "0.0000" ]]; then
+        test_pass
+    else
+        test_fail "claude=$claude gpt=$gpt"
+        return 1
+    fi
+}
+
+test_council_refresh_benchmarks_replaces_a_complete_pair() {
+    test_case "Benchmark refresh pins one revision and keeps the old pair on failure"
+
+    local root bin sha before failed=""
+    root="$(mktemp -d "$TEST_TMP_DIR/refresh.XXXXXX")"
+    bin="$root/bin"
+    sha="0123456789abcdef0123456789abcdef01234567"
+    mkdir -p "$bin" "$root/scripts" "$root/data"
+    cp "$PROJECT_ROOT/scripts/refresh-benchmarks.sh" "$root/scripts/"
+    cp -R "$PROJECT_ROOT/data/benchmarks" "$root/data/"
+    printf '#!/bin/sh\nprintf "%s\\trefs/heads/main\\n"\n' "$sha" > "$bin/git"
+    cat > "$bin/curl" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$2" >> "$STUB_LOG"
+case "$2" in
+    *.csv) printf 'model,org,reasoning,green_rate,red_rate\nopenai/new,openai,low,0.5,0.1\n' > "$4" ;;
+    *) printf '%s\n' "$STUB_MANIFEST" > "$4" ;;
+esac
+EOF
+    cat > "$bin/mv" <<'EOF'
+#!/bin/sh
+case "$3" in *manifest.json) [ -z "$STUB_MV_FAIL" ] || exit 1 ;; esac
+exec /bin/mv "$@"
+EOF
+    chmod +x "$bin/git" "$bin/curl" "$bin/mv"
+    before="$(cat "$root"/data/benchmarks/*)"
+    # A read-only manifest must not leave new rows beside the old date.
+    chmod 444 "$root/data/benchmarks/bullshitbench-v2-manifest.json"
+
+    if STUB_LOG="$root/log" STUB_MANIFEST='{}' PATH="$bin:$PATH" \
+        bash "$root/scripts/refresh-benchmarks.sh" >/dev/null 2>&1; then
+        failed="accepted a manifest without a date"
+    elif [[ "$(cat "$root"/data/benchmarks/*)" != "$before" ]]; then
+        failed="a rejected refresh changed the snapshot"
+    elif STUB_MV_FAIL=1 STUB_LOG="$root/log" STUB_MANIFEST='{"generated_at_utc":"2026-12-01T00:00:00Z"}' PATH="$bin:$PATH" \
+        bash "$root/scripts/refresh-benchmarks.sh" >/dev/null 2>&1; then
+        failed="ignored a failed manifest replacement"
+    elif [[ "$(cat "$root"/data/benchmarks/*)" != "$before" ]]; then
+        failed="a failed manifest replacement split the snapshot"
+    elif ! STUB_LOG="$root/log" STUB_MANIFEST='{"generated_at_utc":"2026-12-01T00:00:00Z"}' PATH="$bin:$PATH" \
+        bash "$root/scripts/refresh-benchmarks.sh" >/dev/null 2>&1; then
+        failed="rejected a valid snapshot"
+    elif [[ "$(jq -r .snapshot_generated_at "$root/data/benchmarks/bullshitbench-v2-manifest.json")" != "2026-12-01T00:00:00Z" ]] ||
+         ! grep -q '^openai,new,low,0.5,0.1,' "$root/data/benchmarks/bullshitbench-v2-leaderboard.csv"; then
+        failed="the new rows and date were not both written"
+    elif [[ "$(ls -A "$root/data/benchmarks" | wc -l | tr -d ' ')" != "2" ]]; then
+        failed="a refresh left temporary files behind"
+    elif grep -qv "/$sha/" "$root/log"; then
+        failed="a file was not fetched from the pinned revision"
+    fi
+
+    if [[ -z "$failed" ]]; then test_pass; else test_fail "$failed"; return 1; fi
+}
+
 test_council_role_fit_uses_agent_capability_tags() {
     test_case "Council role fit uses agents/config.yaml capability tags"
     load_council_lib || return 1
@@ -4130,8 +4203,10 @@ _ct_case test_council_persona_pin_affects_roster
 _ct_case test_council_enforces_provider_diversity_when_available
 _ct_case test_council_scores_roster_with_benchmark_signal
 _ct_case test_council_role_fit_uses_agent_capability_tags
+_ct_case test_council_benchmark_matches_claude_model_ids
 _ct_case test_council_benchmark_freshness_decays
 _ct_case test_council_refresh_benchmarks_fetches_upstream_sources
+_ct_case test_council_refresh_benchmarks_replaces_a_complete_pair
 _ct_case test_council_skill_documents_gates
 _ct_case test_council_command_requires_real_runner_by_default
 _ct_case test_council_skill_requires_interactive_choices_for_clarification

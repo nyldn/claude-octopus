@@ -217,6 +217,207 @@ design_recipe() {
     ' "$1"
 }
 
+for tree in skills .claude/skills codex-skills portable-skills adapters/factory/skills; do
+    test_case "$tree reports non-regular designs without blocking or showing partial matches"
+    if (
+        export HOME="$fixture/$tree-keyword-nonregular-home"
+        search=$(design_recipe "$PROJECT_ROOT/$tree/skill-design-lineage/SKILL.md" 2) || exit 1
+        cd "$fixture/project" || exit 1
+        keyword_store=$(design_store "$PWD" "$HOME") || exit 1
+        mkdir -p "$keyword_store" || exit 1
+        printf '%s\n' 'auth refactor' > "$keyword_store/a-match.md" || exit 1
+        mkfifo "$keyword_store/z-pending.md" || exit 1
+        python3 -I - "$search" "$keyword_store/z-pending.md" <<'PY_DESIGN_SEARCH'
+import os
+import signal
+import subprocess
+import sys
+
+search, fifo = sys.argv[1:]
+with subprocess.Popen(
+    ['bash', '-e', '-o', 'pipefail', '-c', search],
+    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+) as process:
+    try:
+        output, diagnostics = process.communicate(timeout=3)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.communicate()
+        sys.exit('Design search blocked on a named pipe')
+    if process.returncode != 1 or output or f'Cannot search a non-regular design file: {fifo}' not in diagnostics:
+        sys.exit(f'Unexpected search result: {process.returncode}, {output!r}, {diagnostics!r}')
+PY_DESIGN_SEARCH
+    ); then
+        test_pass
+    else
+        test_fail "expected the search to reject the named pipe before returning any matches"
+    fi
+done
+
+test_case "Factory saves with a legacy runtime and asks for an upgrade only when a design is found"
+if (
+    export HOME="$fixture/factory-legacy-runtime-home"
+    export OCTO_ROOT="$PROJECT_ROOT"
+    skill="$PROJECT_ROOT/adapters/factory/skills/skill-design-lineage/SKILL.md"
+    lookup=$(design_recipe "$skill" 3) || exit 1
+    save=$(design_recipe "$skill" 1) || exit 1
+    discovery=$(design_recipe "$skill" 4) || exit 1
+    cd "$fixture/project" || exit 1
+    store=$(design_store "$PWD" "$HOME") || exit 1
+    mkdir -p "$store" || exit 1
+
+    # The v12.2.5 runtime accepts the branch lookup and history commands.
+    python3() {
+        local arg
+        for arg in "$@"; do
+            case "$arg" in
+                --help)
+                    printf '%s\n' 'usage: design-revisions.py [--branch-designs BRANCH] [--history-from HISTORY_FROM] [--branch BRANCH] directory'
+                    return 0
+                    ;;
+                --with-identity|--identity=*|--read-design=*)
+                    printf 'Legacy runtime: unrecognized argument: %s\n' "$arg" >&2
+                    return 2
+                    ;;
+            esac
+        done
+        command python3 "$@"
+    }
+    export -f python3
+    bash -c "$discovery" > "$HOME/discovery.out" 2> "$HOME/discovery.err" || exit 1
+    [[ ! -s "$HOME/discovery.out" && ! -s "$HOME/discovery.err" ]] || exit 1
+    cp "$designs_dir/$older" "$store/" || exit 1
+    output=$(bash -c "$lookup"$'\n'"$save") || exit 1
+    saved=$(sed -n 's/^Design saved to //p' <<< "$output")
+    [[ -f "$saved" && "$saved" != "$store/$older" ]] || exit 1
+    grep -Fxq "supersedes: $older" "$saved" || exit 1
+    status=0
+    bash -c "$discovery" > "$HOME/discovery.out" 2> "$HOME/discovery.err" || status=$?
+    [[ "$status" == 1 && ! -s "$HOME/discovery.out" &&
+       $(cat "$HOME/discovery.err") == "Design discovery needs a newer Octopus runtime at $OCTO_ROOT. Update it and retry." ]]
+); then
+    test_pass
+else
+    test_fail "Factory must save the linked revision and explain how to enable discovery"
+fi
+
+for tree in skills .claude/skills codex-skills portable-skills adapters/factory/skills; do
+    test_case "$tree cross-session discovery rejects an unreadable selected design before reporting it"
+    if (
+        export HOME="$fixture/$tree-discovery-read-home"
+        skill="$PROJECT_ROOT/$tree/skill-design-lineage/SKILL.md"
+        discovery=$(design_recipe "$skill" 4) || exit 1
+        cd "$fixture/project" || exit 1
+        store=$(design_store "$PWD" "$HOME") || exit 1
+        mkdir -p "$store" || exit 1
+        python3 -I - "$discovery" "$store" <<'PY_DESIGN_DISCOVERY'
+from pathlib import Path
+import os
+import signal
+import subprocess
+import sys
+
+discovery, store = sys.argv[1:]
+lookup, boundary, read = discovery.partition('\nif [[ -n "$BRANCH_SELECTION" ]]; then\n')
+assert boundary, "Expected to find the read following revision selection"
+store = Path(store)
+empty = subprocess.run(
+    ["bash", "-eu", "-c", discovery + """
+[[ -z "$SUPERSEDES" && -z "$BRANCH_DESIGNS" && -z "$DESIGN_IDENTITY" && -z "$DESIGN_CONTEXT" ]]
+"""],
+    env=dict(os.environ, SUPERSEDES="old-design.md", BRANCH_DESIGNS="old-design.md",
+             DESIGN_IDENTITY="old-identity", DESIGN_CONTEXT="old context"),
+    capture_output=True, text=True, timeout=3,
+)
+assert empty.returncode == 0 and not empty.stdout and not empty.stderr, empty
+design = store / "saved-feature-auth-design-20260101-000000.md"
+foreign = store / "unrelated.md"
+foreign.write_text("unrelated context\n", encoding="utf-8")
+valid = "---\nbranch: feature/auth\n---\nsaved context\n"
+failures = []
+for kind in (
+    "valid", "missing", "directory", "symlink", "invalid-utf8", "fifo",
+    "same-branch-replacement", "same-branch-edit",
+):
+    if kind == "invalid-utf8":
+        # Keep the selected file's identity so only decoding can reject it.
+        design.write_bytes(valid.encode("utf-8") + b"\xff\n")
+    else:
+        design.write_text(valid, encoding="utf-8")
+    swap = {
+        "valid": ":",
+        "missing": 'rm -- "$1"',
+        "directory": 'rm -- "$1" && mkdir -- "$1"',
+        "symlink": 'rm -- "$1" && ln -s unrelated.md "$1"',
+        "invalid-utf8": ":",
+        "fifo": 'rm -- "$1" && mkfifo "$1"',
+        "same-branch-replacement": """printf '%s\\n' '---' 'branch: feature/auth' '---' 'another design' > "$1.new"
+mv -- "$1.new" "$1" """,
+        "same-branch-edit": """printf '%s\\n' '---' 'branch: feature/auth' '---' 'edited design context' > "$1" """,
+    }[kind]
+    recipe = lookup + '\n' + swap + boundary + read + '\nprintf "%s\\n" "$DESIGN_CONTEXT"\n'
+    with subprocess.Popen(
+        ["bash", "-c", recipe, "design-discovery", str(design)],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="replace",
+        start_new_session=True,
+    ) as process:
+        try:
+            output, diagnostics = process.communicate(timeout=3)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.communicate()
+            failures.append(f"Design discovery blocked on {kind}")
+        else:
+            if kind == "valid":
+                assert process.returncode == 0 and valid in output, (output, diagnostics)
+            elif process.returncode != 1 or output or "Cannot read saved design" not in diagnostics:
+                failures.append(f"Unexpected discovery result for {kind}: {process.returncode}, "
+                                f"{output!r}, {diagnostics!r}")
+            elif kind == "invalid-utf8" and "utf-8" not in diagnostics:
+                failures.append(f"Invalid UTF-8 was rejected for the wrong reason: {diagnostics!r}")
+    if design.is_dir():
+        design.rmdir()
+    else:
+        design.unlink(missing_ok=True)
+if failures:
+    sys.exit("\n".join(failures))
+PY_DESIGN_DISCOVERY
+    ); then
+        test_pass
+    else
+        test_fail "expected an unreadable design to stop cross-session discovery"
+    fi
+done
+
+test_case "The design reader checks frontmatter and branch even when the file identity matches"
+if python3 -I - "$PROJECT_ROOT/scripts/helpers/design-revisions.py" "$fixture" <<'PY_DESIGN_METADATA'
+from pathlib import Path
+import subprocess
+import sys
+
+helper, fixture = sys.argv[1:]
+design = Path(fixture, "saved-feature-auth-design-20260101-000000.md")
+for content, expected in (
+    ("Unrelated context\n", "missing frontmatter"),
+    ("---\nbranch: feature-auth\n---\nUnrelated context\n", "does not match"),
+):
+    design.write_text(content, encoding="utf-8")
+    info = design.stat()
+    identity = f"{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}"
+    result = subprocess.run(
+        [sys.executable, "-I", helper, fixture, f"--read-design={design.name}",
+         "--branch=feature/auth", f"--identity={identity}"],
+        capture_output=True, text=True, timeout=3,
+    )
+    assert result.returncode == 1 and not result.stdout, result
+    assert "Cannot read saved design" in result.stderr and expected in result.stderr, result
+PY_DESIGN_METADATA
+then
+    test_pass
+else
+    test_fail "expected the reader to reject bad metadata with the file's current identity"
+fi
+
 for tree in skills .claude/skills codex-skills; do
     skill="$PROJECT_ROOT/$tree/skill-design-lineage/SKILL.md"
     save=$(design_recipe "$skill" 1)
@@ -557,7 +758,7 @@ for tree in skills .claude/skills codex-skills; do
         cp -p "$designs_dir/$older" "$designs_dir/$current" "$designs_dir/$other" "$scoped_dir/" || exit 1
         touch -t 202605020101 "$scoped_dir/$older" || exit 1
         cd "$fixture/project" || exit 1
-        discovered=$(bash -c "$lookup"$'\n'"$discovery"$'\nprintf "Chosen: %s\\n%s" "$SUPERSEDES" "$DESIGN_CONTEXT"') || exit 1
+        discovered=$(bash -c "$discovery"$'\nprintf "Chosen: %s\\n%s" "$SUPERSEDES" "$DESIGN_CONTEXT"') || exit 1
         [[ "$discovered" == *"$current"*"$older"*"Chosen: $current"*'Latest matching design'* &&
            "$discovered" != *"$other"* ]]
     ); then

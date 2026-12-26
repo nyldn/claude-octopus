@@ -64,7 +64,7 @@ import tempfile
 root = Path(sys.argv[1])
 failures = []
 checked = 0
-for tree in ('.claude/skills', 'skills', 'codex-skills'):
+for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills'):
     entry = root / tree / 'skill-ship/SKILL.md'
     if not entry.exists():
         continue
@@ -76,7 +76,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                          'assume modified', 'assume deleted', 'skip modified',
                          'skip deleted', 'sparse config', 'submodule clean', 'submodule hidden',
                          'submodule nested hidden', 'submodule skip', 'submodule dirty',
-                         'concurrent commit'), (False, True)):
+                         'concurrent commit', 'missing archive timestamp', 'empty archive timestamp',
+                         'checkpoint clock failure', 'empty checkpoint clock'), (False, True)):
             with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
                 physical = Path(temporary) / 'physical'
                 physical.mkdir()
@@ -128,6 +129,10 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                         git('commit', '-qm', 'unaudited revision')
                 elif scenario == 'untracked':
                     (project / 'new-source.txt').write_text('unreviewed new source\n')
+                elif scenario == 'missing archive timestamp':
+                    env.pop('ARCHIVE_TIMESTAMP')
+                elif scenario == 'empty archive timestamp':
+                    env['ARCHIVE_TIMESTAMP'] = ''
                 elif scenario == 'wrong root':
                     env['AUDIT_REPO'] = str(Path(temporary) / 'different-checkout')
                 elif scenario == 'tag exists':
@@ -173,7 +178,11 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                     wrapper.chmod(0o755)
                     env.update(CHECKPOINT_TEST_GIT=real_git, RACE_MARKER=str(Path(temporary) / 'raced'),
                                PATH=str(wrapper_dir) + os.pathsep + env['PATH'])
-                result = subprocess.run(command + [recipe + '\nprintf done > completed'],
+                clock = {
+                    'checkpoint clock failure': "date() { printf '%s\\n' 'partial date'; return 7; }\n",
+                    'empty checkpoint clock': 'date() { return 0; }\n',
+                }.get(scenario, '')
+                result = subprocess.run(command + [clock + recipe + '\nprintf done > completed'],
                                         cwd=invocation_directory, env=env, capture_output=True, text=True, timeout=10)
                 accepted = scenario in ('clean', 'submodule clean')
                 valid = ((result.returncode == 0) == accepted

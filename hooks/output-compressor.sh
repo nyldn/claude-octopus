@@ -42,6 +42,8 @@ SESSION="${CLAUDE_SESSION_ID:-unknown}"
 DEBOUNCE_FILE="/tmp/octopus-compress-debounce-${SESSION}.count"
 count=0
 [[ -f "$DEBOUNCE_FILE" ]] && count=$(cat "$DEBOUNCE_FILE" 2>/dev/null || echo 0)
+# The counter lives in shared /tmp; arithmetic on unchecked text can run commands.
+[[ "$count" =~ ^[1-9][0-9]{0,8}$ ]] || count=0
 count=$((count + 1))
 echo "$count" > "$DEBOUNCE_FILE" 2>/dev/null || true
 [[ $((count % 3)) -eq 0 ]] || exit 0

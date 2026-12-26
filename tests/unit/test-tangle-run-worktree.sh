@@ -41,6 +41,32 @@ SEEN_PLAN_FILE=""
 SEEN_PLAN_CONTENT=""
 
 log() { :; }
+
+test_case "a reused run ID resumes only agents stored since the run started"
+agent_ids=$(
+    export HOME="$TEST_ROOT/bridge-home" OCTOPUS_AGENT_TEAMS_BRIDGE=enabled
+    mkdir -p "$HOME/.claude-octopus/bridge"
+    printf '{"tasks":{"tangle-reused-2":{"agent_id":"older-version"}}}' > "$HOME/.claude-octopus/bridge/task-ledger.json"
+    source "$SCRIPT_DIR/../../scripts/agent-teams-bridge.sh"
+    octopus_phase_banner() { :; }; MAGENTA=""
+    # Stands in for the run's dispatch and retries.
+    feature_tasks_tangle_execute() {
+        echo "$(bridge_get_agent_id tangle-reused-1),$(bridge_get_agent_id tangle-reused-2)"
+        # The host stores IDs from its own shell.
+        ( unset _BRIDGE_IDS_SINCE; bridge_store_agent_id tangle-reused-1 this-run )
+        bridge_get_agent_id tangle-reused-1
+    }
+    bridge_store_agent_id tangle-reused-1 earlier-run
+    DRY_RUN=false FEATURE_TASK_CONTRACT=x _tangle_develop_in_workspace prompt "" reused | grep -v '^$'
+    # Outside a run every stored ID still resolves.
+    bridge_get_agent_id tangle-reused-2
+) || true
+if [[ "$agent_ids" == $',\nthis-run\nolder-version' ]]; then
+    test_pass
+else
+    test_fail "unexpected agent IDs: $agent_ids"
+fi
+
 _tangle_develop_in_workspace() {
     SEEN_PROJECT_ROOT="$PROJECT_ROOT"
     SEEN_GRASP_FILE="${2:-}"
