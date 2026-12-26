@@ -96,9 +96,215 @@ if [[ ! -f "$synthesis_file" || ! -r "$synthesis_file" ]]; then
   exit 1
 fi
 
-if ! awk '
-  /[^[:space:]]/ && !/^[[:space:]]*#+([[:space:]]|$)/ { found = 1; exit }
-  END { exit !found }
+if ! LC_ALL=C awk '
+  # Container steps are a quote marker (0) or a list indentation width.
+  # Strip them in opening order so a nested block ends with its container.
+  function strip_containers(line, scope,    steps, depth, i, width, column, char) {
+    depth = split(scope, steps)
+    for (i = 1; i <= depth; i++) {
+      width = steps[i] + 0
+      if (!width) {
+        if (!sub(/^ ? ? ?>[ \t]?/, "", line)) return 0
+      } else if (line ~ /[^[:space:]]/) {
+        for (column = 0; column < width;) {
+          char = substr(line, 1, 1)
+          if (char == " ") column++
+          else if (char == "\t") column += 4 - column % 4
+          else return 0
+          line = substr(line, 2)
+        }
+        if (column > width) line = substr("   ", 1, column - width) line
+      }
+    }
+    scoped_line = line
+    return 1
+  }
+  # Only HTML blocks that can interrupt a paragraph affect setext lookback.
+  function interrupts_paragraph(line,    tag) {
+    if (line ~ /^ ? ? ?<(\?|![A-Za-z]|!\[CDATA\[|!--)/) return 1
+    if (tolower(line) ~ /^ ? ? ?<(pre|script|style|textarea)([ \t>]|$)/) return 1
+    if (!match(tolower(line), /^ ? ? ?<\/?[a-z][a-z0-9]*([ \t]|\/?>|$)/)) return 0
+    tag = tolower(substr(line, 1, RLENGTH))
+    sub(/^ *<\/?/, "", tag)
+    sub(/[^a-z0-9].*$/, "", tag)
+    return tag ~ /^(address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)$/
+  }
+  { record = $(0) }
+  # Fence delimiters are structural. Nonblank lines inside them are literal.
+  fence {
+    if (!strip_containers(record, fence_scope)) {
+      fence = ""
+    } else {
+      fenced_record = scoped_line
+      if (match(fenced_record, /^ ? ? ?(```+|~~~+)/) &&
+          substr(fenced_record, RLENGTH + 1) ~ /^[[:space:]]*$/) {
+        closing = substr(fenced_record, 1, RLENGTH)
+        sub(/^ +/, "", closing)
+        if (substr(closing, 1, 1) == substr(fence, 1, 1) && length(closing) >= length(fence)) {
+          fence = ""
+          next
+        }
+      }
+      if (fenced_record ~ /[^[:space:]]/) { found = 1; exit }
+      next
+    }
+  }
+  {
+    visible = record
+    scope = ""
+    if (html_block) {
+      if (strip_containers(record, html_scope) && scoped_line ~ /[^[:space:]]/) {
+        visible = scoped_line
+        scope = html_scope
+      } else html_block = 0
+    }
+    if (in_comment) {
+      if (strip_containers(record, comment_scope)) {
+        visible = scoped_line
+        scope = comment_scope
+      } else in_comment = 0
+    } else if (!html_block && pending_list_scope != "") {
+      if (strip_containers(record, pending_list_scope)) {
+        visible = scoped_line
+        scope = pending_list_scope
+      }
+      if (scope == "" || visible ~ /[^[:space:]]/) pending_list_scope = ""
+    }
+  }
+  # An underline turns the preceding paragraph into a setext heading.
+  paragraph && /^ ? ? ?(-+|=+)[[:space:]]*$/ { paragraph = 0; next }
+  paragraph && interrupts_paragraph(record) { exit }
+  # Indented code cannot interrupt a paragraph. Keep its continuation pending
+  # so a subsequent setext underline can classify the whole heading.
+  !html_block && !in_comment && scope == "" && /^(    | *\t)/ && /[^[:space:]]/ {
+    if (paragraph) next
+    found = 1
+    exit
+  }
+  {
+    in_list = 0
+    for (;;) {
+      if (!html_block && !in_comment && scope != "" && visible ~ /^(    | *\t)/ && visible ~ /[^[:space:]]/) {
+        found = 1
+        exit
+      }
+      leading_markup = 0
+      if (paragraph && visible ~ /^[[:space:]]*<!--/) exit
+      for (;;) {
+        if (in_comment || sub(/^[[:space:]]*<!--/, "", visible)) {
+          close_at = index(visible, "-->")
+          in_comment = !close_at
+          if (in_comment) {
+            comment_scope = scope
+            next
+          }
+          visible = substr(visible, close_at + 3)
+        } else if (match(visible, /^[[:space:]]*<\/?[A-Za-z][A-Za-z0-9-]*([[:space:]]+[A-Za-z_:][A-Za-z0-9_.:-]*([[:space:]]*=[[:space:]]*("[^"]*"|\047[^\047]*\047|[^[:space:]"<>=\047`]+))?)*[[:space:]]*\/?>/)) {
+          tag_end = RLENGTH
+          if (interrupts_paragraph(substr(visible, 1, tag_end))) {
+            html_block = 1
+            html_scope = scope
+          }
+          visible = substr(visible, tag_end + 1)
+        } else {
+          break
+        }
+        leading_markup = 1
+      }
+      # Inside an HTML block, Markdown-looking text still renders as text.
+      if ((leading_markup || html_block) && visible ~ /[^[:space:]]/) { found = 1; exit }
+      if (visible !~ /[^[:space:]]/) {
+        # An empty list marker can be followed by an indented block.
+        if (in_list) pending_list_scope = scope
+        if (paragraph) exit
+        next
+      }
+      if (visible ~ /^[[:space:]]*##?#?#?#?#?([[:space:]]|$)/) {
+        if (paragraph) exit
+        next
+      }
+      # Common single-line link definitions do not render finding text.
+      if (!paragraph && match(visible, /^ ? ? ?\[([^][\\]|\\.)+\]:[ \t]*/)) {
+        label = substr(visible, 1, RLENGTH)
+        destination = substr(visible, RLENGTH + 1)
+        sub(/^ *\[/, "", label)
+        sub(/\]:[ \t]*$/, "", label)
+        # In the C locale, omit UTF-8 continuation bytes to count characters.
+        label_length = length(label)
+        label_length -= gsub(/[\200-\277]/, "", label)
+        if (label_length <= 999 && label ~ /[^[:space:]]/ &&
+            match(destination, /^(<([^<>\\]|\\.)*>|[^[:space:]<>()]+)/)) {
+          title = substr(destination, RLENGTH + 1)
+          if (title ~ /^[[:space:]]*$/ ||
+              title ~ /^[ \t]+("([^"\\]|\\.)*"|\047([^\047\\]|\\.)*\047|\(([^()\\]|\\.)*\))[[:space:]]*$/) next
+        }
+      }
+      if (match(visible, /^ ? ? ?(```+|~~~+)/)) {
+        opener = substr(visible, 1, RLENGTH)
+        info = substr(visible, RLENGTH + 1)
+        sub(/^ +/, "", opener)
+        if (substr(opener, 1, 1) == "~" || index(info, "`") == 0) {
+          if (paragraph) exit
+          fence = opener
+          fence_scope = scope
+          next
+        }
+      }
+      # Check the rule before any trailing comments without joining markers.
+      open_at = index(visible, "<!--")
+      compact = open_at ? substr(visible, 1, open_at - 1) : visible
+      gsub(/[[:space:]]/, "", compact)
+      if (compact ~ /^(---+|[*][*][*]+|___+)$/) {
+        tail = open_at ? substr(visible, open_at) : ""
+        while (sub(/^[[:space:]]*<!--/, "", tail)) {
+          close_at = index(tail, "-->")
+          if (!close_at) {
+            in_comment = 1
+            comment_scope = scope
+            tail = ""
+            break
+          }
+          tail = substr(tail, close_at + 3)
+        }
+        if (tail !~ /[^[:space:]]/) {
+          if (paragraph) exit
+          next
+        }
+      }
+      if (sub(/^ ? ? ?>[ \t]?/, "", visible)) {
+        scope = scope " 0"
+      } else if (match(visible, /^ ? ? ?([*+-]|[0-9]+[.)])([ \t]|$)/)) {
+        # One to four padding columns belong to the list marker. More than
+        # four leave an indented code block after one column of padding.
+        marker = substr(visible, 1, RLENGTH)
+        sub(/[ \t]$/, "", marker)
+        digits = marker
+        gsub(/[^0-9]/, "", digits)
+        if (length(digits) > 9) break
+        content = substr(visible, length(marker) + 1)
+        column = length(marker)
+        while (content ~ /^[ \t]/) {
+          column += substr(content, 1, 1) == "\t" ? 4 - column % 4 : 1
+          content = substr(content, 2)
+        }
+        if (column - length(marker) > 4 && content != "") {
+          # The actual indentation is immaterial after the code threshold.
+          content = "    " content
+          column = length(marker) + 1
+        }
+        if (column == length(marker)) column++
+        visible = content
+        scope = scope " " column
+        in_list = 1
+      } else break
+      if (paragraph) exit
+    }
+    # A checkbox without task text does not supply a finding.
+    if (in_list && visible ~ /^\[[[:blank:]xX]\][[:space:]]*$/) next
+    if (scope != "") { found = 1; exit }
+    paragraph = 1
+  }
+  END { exit !(found || paragraph) }
 ' < "$synthesis_file"; then
   printf 'Verification failed. The synthesis has no findings to review in %s.\n' "$synthesis_file" >&2
   exit 1
@@ -106,6 +312,9 @@ fi
 printf 'Synthesis has content in %s.\n' "$synthesis_file"
 ```
 
+Headings, horizontal rules, empty task-list items, HTML tags without visible
+text, leading HTML comments, and ordinary single-line link definitions do not
+count as findings.
 Read the checked file and verify its findings against the workflow's evidence
 before reporting success.
 
