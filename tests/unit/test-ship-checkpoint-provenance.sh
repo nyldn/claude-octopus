@@ -1265,11 +1265,14 @@ test_suite "Shipping summary metrics"
 test_case "shipped metrics count resolved table rows, legacy checklists, and empty files"
 if python3 -IB - "$PROJECT_ROOT" <<'PY_SHIP_METRICS'
 from pathlib import Path
+import os
 import subprocess
 import sys
 import tempfile
 
 root = Path(sys.argv[1])
+fixture_env = os.environ.copy()
+fixture_env.pop('ARCHIVE_PROJECT_DIR', None)
 empty_ledger = (root / 'config/templates/ISSUES.md.template').read_text()
 empty_with_example = empty_ledger.replace(
     '| <!-- Resolved issues moved here --> |',
@@ -1311,7 +1314,7 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
                 if content is not None:
                     (state / filename).write_bytes(content.encode())
             result = subprocess.run(['bash', '-euo', 'pipefail', '-c', recipe], cwd=temporary,
-                                    capture_output=True, text=True, timeout=5)
+                                    env=fixture_env, capture_output=True, text=True, timeout=5)
             wanted = f'Issues resolved: {resolved}\nLessons captured: {captured}\n'
             if result.returncode or result.stdout != wanted or result.stderr:
                 failures.append(f'{tree} / {name}: {result.returncode}, {result.stdout!r}, {result.stderr!r}')
