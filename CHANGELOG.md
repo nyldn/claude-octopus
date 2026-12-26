@@ -6,7 +6,7 @@
 
 - Model routing guidance names the current Codex models. Automatic defaults are unchanged.
 - The routing guide says when to step up a model, raise effort, or get a plan challenged.
-- Council can pick a different roster now that benchmark scores count again.
+- Council can pick a different roster now that benchmark scores count again ([#1813](https://github.com/nyldn/claude-octopus/pull/1813)).
 - Releases finish without a failed npm upload. Publishing to npm is now a manual,
   optional step.
 
@@ -16,8 +16,12 @@
 - Claude models now match their Council benchmark scores.
 - Benchmark refreshes keep upstream's publication date and leave the old data in place on failure.
 - Model cost comparisons apply long-context prices to every GPT seat, not only Astra.
-- The install instructions work. They pointed to an npm package that was never published.
-- Council's `--benchmark on` works when Octopus is installed from GitHub.
+- The npm and npx install instructions use the published GitHub tags ([#1814](https://github.com/nyldn/claude-octopus/pull/1814)).
+- Council's `--benchmark on` works when Octopus is installed from GitHub ([#1816](https://github.com/nyldn/claude-octopus/pull/1816)).
+- Staged Review keeps both stages on the snapshot admitted at the start of the review.
+  Restoring a review in a new shell requires that original snapshot ([#1815](https://github.com/nyldn/claude-octopus/pull/1815)).
+- The OrcaRouter model picker drops the unverified Opus 4.8 pin ([#1812](https://github.com/nyldn/claude-octopus/pull/1812)).
+- Staged Review preserves spaces in Git paths and stops when the requested path has no changes ([#1817](https://github.com/nyldn/claude-octopus/pull/1817)).
 
 ## [12.3.0] - 2026-12-25
 
