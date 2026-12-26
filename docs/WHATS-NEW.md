@@ -10,6 +10,7 @@ This page archives the detailed release highlights moved out of the top of `READ
 
 | Version | Highlights |
 |---------|------------|
+| **v12.3.2** | Audit works on hosts without task tools. Rollback stops before saving a checkpoint if the clock read fails. Ship summaries count resolved issues from the saved issue table. |
 | **v12.3.1** | Council's refreshed benchmark data ships with GitHub installs. The npm and npx setup commands use GitHub tags. Staged Review uses one snapshot across both stages and keeps requested Git paths literal. |
 | **v12.3.0** | Providers that keep timing out, stalling or hitting temporary errors go on a five-minute cooldown. A finished or crashed YAML workflow no longer blocks the next one. MCP clients can tell read-only tools from workflows that run external providers. Optional context warnings now cover 65% and 75% as well as 80%. |
 | **v12.2.5** | Resume keeps looking after a handoff read fails. Design Lineage reports files it cannot search without stalling. Factory keeps satisfaction scores tied to the saved holdout evaluation. |
