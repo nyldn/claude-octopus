@@ -297,6 +297,27 @@ sys.exit(1 if mode == "failed" else 0)
                         self.assertNotEqual(result.returncode, 0, result.stdout)
                         self.assertNotIn('VALIDATION PASSED', result.stdout)
 
+    def test_research_stops_if_the_validated_synthesis_changes_before_display(self):
+        helper = self.engine.parent / 'helpers/workflow-result.sh'
+        validator = helper.with_name('original-workflow-result.sh')
+        helper.rename(validator)
+        helper.write_text('''#!/usr/bin/env bash
+set -euo pipefail
+validated=$("$(dirname "$0")/original-workflow-result.sh" "$@")
+if [[ "$1" == probe ]]; then
+    printf 'Different synthesis bytes\\n' > "$FIXTURE_RESULTS/probe-synthesis-current.md"
+fi
+printf '%s\\n' "$validated"
+''')
+        helper.chmod(0o755)
+        for generated in (False, True):
+            with self.subTest(generated=generated):
+                result = self.run_skill('probe', generated=generated)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn('report bytes changed', result.stderr)
+                self.assertNotIn('VALIDATION PASSED', result.stdout)
+                self.assertNotIn('Different synthesis bytes', result.stdout)
+
     def test_delivery_displays_the_digest_of_the_validated_bytes(self):
         for generated in (False, True):
             with self.subTest(generated=generated):
