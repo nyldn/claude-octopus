@@ -21,8 +21,9 @@ EOF
     exit 0
 fi
 
-tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/octopus-benchmarks.XXXXXX")"
-trap 'rm -rf "$tmp_dir" "$CSV_PATH.tmp" "$MANIFEST_PATH.tmp"' EXIT
+# Beside the snapshot, so the final renames stay on one filesystem.
+tmp_dir="$(mktemp -d "$BENCHMARK_DIR/.refresh.XXXXXX")"
+trap 'rm -rf "$tmp_dir"' EXIT
 
 raw_csv="$tmp_dir/leaderboard_with_launch.csv"
 raw_manifest="$tmp_dir/manifest.json"
@@ -123,13 +124,11 @@ jq \
      | .manifest_url = $manifest_url' \
     "$MANIFEST_PATH" > "$new_manifest"
 
-# Write both files beside their targets first, so a failed write leaves the old
-# pair alone. If only the second rename fails, put the old rows back.
-cp "$new_csv" "$CSV_PATH.tmp"
-cp "$new_manifest" "$MANIFEST_PATH.tmp"
+# Both new files are complete by now, so a failed write leaves the old pair
+# alone. If only the second rename fails, put the old rows back.
 cp "$CSV_PATH" "$tmp_dir/old.csv"
-mv -f "$CSV_PATH.tmp" "$CSV_PATH"
-if ! mv -f "$MANIFEST_PATH.tmp" "$MANIFEST_PATH"; then
+mv -f "$new_csv" "$CSV_PATH"
+if ! mv -f "$new_manifest" "$MANIFEST_PATH"; then
     cp "$tmp_dir/old.csv" "$CSV_PATH"
     echo "Could not replace the benchmark manifest; restored the previous data." >&2
     exit 1

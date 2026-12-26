@@ -531,6 +531,8 @@ EOF
     elif [[ "$(jq -r .snapshot_generated_at "$root/data/benchmarks/bullshitbench-v2-manifest.json")" != "2026-12-01T00:00:00Z" ]] ||
          ! grep -q '^openai,new,low,0.5,0.1,' "$root/data/benchmarks/bullshitbench-v2-leaderboard.csv"; then
         failed="the new rows and date were not both written"
+    elif [[ "$(ls -A "$root/data/benchmarks" | wc -l | tr -d ' ')" != "2" ]]; then
+        failed="a refresh left temporary files behind"
     elif grep -qv "/$sha/" "$root/log"; then
         failed="a file was not fetched from the pinned revision"
     fi
