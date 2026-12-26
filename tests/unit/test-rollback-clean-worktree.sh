@@ -184,6 +184,36 @@ with tempfile.TemporaryDirectory() as temporary:
         collision.unlink()
         if collision.parent == removed:
             removed.rmdir()
+    timestamp_cases = (
+        ('failed clock', 'return 73', False),
+        ('failed clock with output', 'echo 20261226-131700; return 73', False),
+        ('empty timestamp', 'return 0', False),
+        ('malformed timestamp', 'echo broken-clock', False),
+        ('valid timestamp', 'echo 20261226-131700', True),
+    )
+    timestamp_failures = []
+    for skill_dir in ('skills', '.claude/skills', 'codex-skills',
+                      'portable-skills', 'adapters/factory/skills'):
+        skill = root / skill_dir / 'skill-rollback/SKILL.md'
+        section = skill.read_text().split('### Step 4: Create Safety Checkpoint', 1)[1]
+        checkpoint = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+        for name, date_body, valid in timestamp_cases:
+            result = subprocess.run(['bash', '-c', 'date() { ' + date_body + '; }\n' + checkpoint],
+                                    cwd=repo, env=env, capture_output=True, timeout=5)
+            tags = git('tag', '-l', 'octo-checkpoint-pre-rollback-*').decode().splitlines()
+            if valid:
+                tag = 'octo-checkpoint-pre-rollback-20261226-131700'
+                assert result.returncode == 0 and tags == [tag], (skill_dir, name, result.stderr)
+                assert git('rev-parse', tag + '^{commit}') == head, (skill_dir, name)
+                assert b'Safety checkpoint: ' + tag.encode() in result.stdout, (skill_dir, name)
+            elif (result.returncode == 0 or tags or b'Safety checkpoint:' in result.stdout or
+                  b'could not determine the safety checkpoint timestamp' not in result.stderr):
+                timestamp_failures.append((skill_dir, name, result.returncode, tags))
+            for tag in tags:
+                git('tag', '-d', tag)
+            assert git('rev-parse', 'HEAD') == head and git('tag', '-l') == clean_tags
+            checks += 1
+    assert not timestamp_failures, timestamp_failures
     for step in (2, 4, 6):
         result = subprocess.run(['bash', '-c', recipe(step)], cwd=nested if step == 6 else repo, env=env,
                                 capture_output=True, timeout=5)

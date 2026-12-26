@@ -835,23 +835,34 @@ METRICS_STATE="${ARCHIVE_PROJECT_DIR:-$METRICS_REPO}/.octo"
 # Count rows from the current issue ledger, with support for legacy checklists.
 ISSUES_RESOLVED=0
 if [[ -f "$METRICS_STATE/ISSUES.md" ]]; then
-    ISSUES_RESOLVED=$(awk '
-      /^##[[:blank:]]+Resolved Issues[[:space:]]*$/ { has_section = in_resolved = 1; next }
-      /^##?[[:blank:]]/ { in_resolved = 0 }
-      in_resolved && /^[[:blank:]]*\|[[:blank:]]*ISS-[0-9]+-[0-9]+[[:blank:]]*\|/ { resolved++ }
+    ISSUES_RESOLVED=$(awk -F '|' '
+      { sub(/\r$/, "") }
+      /^##[[:blank:]]+Resolved Issues[[:blank:]]*$/ { has_section = in_resolved = 1; next }
+      /^##?[[:blank:]]|^---[[:blank:]]*$/ { in_resolved = 0 }
+      in_resolved && $(1) ~ /^[[:blank:]]*$/ {
+        id = $(2)
+        gsub(/^[[:blank:]]+|[[:blank:]]+$/, "", id)
+        if (id == "ID") has_table = 1
+        split(id, parts, "-")
+        if (id ~ /^ISS-[0-9]+-[0-9]+$/ && length(parts[2]) == 8 && length(parts[3]) >= 3)
+          resolved++
+      }
       /^- \[x\]/ {
         legacy++
         if (in_resolved) section_legacy++
       }
       END {
-        if (resolved) print resolved
+        if (has_table || resolved) print resolved + 0
         else print (has_section ? section_legacy : legacy) + 0
       }
-    ' "$METRICS_STATE/ISSUES.md" 2>/dev/null) || ISSUES_RESOLVED=0
+    ' "$METRICS_STATE/ISSUES.md") || ISSUES_RESOLVED=unavailable
 fi
 
-# Count total lessons
-LESSONS_COUNT=$(grep -c '^## ' "$METRICS_STATE/LESSONS.md" 2>/dev/null) || LESSONS_COUNT=${LESSONS_COUNT:-0}
+LESSONS_COUNT=0
+if [[ -f "$METRICS_STATE/LESSONS.md" ]]; then
+  LESSONS_COUNT=$(awk '/^## / { count++ } END { print count + 0 }' "$METRICS_STATE/LESSONS.md") ||
+    LESSONS_COUNT=unavailable
+fi
 
 echo "Issues resolved: $ISSUES_RESOLVED"
 echo "Lessons captured: $LESSONS_COUNT"
