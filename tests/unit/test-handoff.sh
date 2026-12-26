@@ -687,14 +687,14 @@ for skill_file in "$RESUME_SKILL" "$GENERATED_RESUME_SKILL" "$CODEX_RESUME_SKILL
         [[ "$expected" == /dev/null ]] || rm -f -- "$expected"
     done
 
-    test_case "$label reads relative checkout workflow state from the checkout"
+    test_case "$label keeps relative host handoffs scoped to the invocation directory"
     if run_as_session_shell "$NESTED_HOOK_DIR" "$HOOK_ROOT/home" \
            env "OCTOPUS_WORKFLOW_STATE_DIR=$relative_state_dir" \
            bash -eu -c "$handoff_step" > "$HOOK_ROOT/selected-handoff" &&
-       cmp -s -- "$HOOK_ROOT/project/$relative_state_dir/continue.md" "$HOOK_ROOT/selected-handoff"; then
+       [[ ! -s "$HOOK_ROOT/selected-handoff" ]]; then
         test_pass
     else
-        test_fail "checkout-relative handoff was not found"
+        test_fail "Resume read a handoff outside the configured relative state directory"
     fi
 
     written_handoff="$NESTED_HOOK_DIR/$relative_state_dir/continue.md"
