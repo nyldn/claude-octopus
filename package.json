@@ -57,6 +57,7 @@
     "mcp-server/package.json",
     "mcp-server/tsconfig.json",
     "managed-settings.d/",
+    "data/benchmarks/",
     "data/evals/",
     "evals/",
     "vendors/ui-ux-pro-max-skill/src/ui-ux-pro-max/",

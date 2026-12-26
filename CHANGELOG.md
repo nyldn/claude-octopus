@@ -16,9 +16,8 @@
 - Claude models now match their Council benchmark scores.
 - Benchmark refreshes keep upstream's publication date and leave the old data in place on failure.
 - Model cost comparisons apply long-context prices to every GPT seat, not only Astra.
-- The install instructions work. The README and the installer's own messages
-  pointed to an npm package that was never published. Install the Claude Code
-  plugin from the marketplace, or the `octopus` command from GitHub.
+- The install instructions work. They pointed to an npm package that was never published.
+- Council's `--benchmark on` works when Octopus is installed from GitHub.
 
 ## [12.3.0] - 2026-12-25
 

@@ -186,6 +186,7 @@ test('package.json defines @nyldn/octopus brand, Node bin shims, and files entri
   }
   assert.ok(Array.isArray(pkg.files), 'package.json files must be an array');
   assert.ok(pkg.files.includes('benchmarks/'), 'files[] must include benchmarks/');
+  assert.ok(pkg.files.includes('data/benchmarks/'), 'files[] must include the Council benchmark data');
   assert.ok(pkg.files.includes('i18n/'), 'files[] must include i18n/');
   assert.ok(pkg.files.includes('bin/'), 'files[] must include bin/');
   assert.ok(pkg.files.includes('runtime/'), 'files[] must include runtime/');
