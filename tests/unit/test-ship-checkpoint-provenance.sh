@@ -325,6 +325,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                  'tracked state retry CRLF before auto text rules',
                  'tracked state retry with literal pathspecs', 'tracked state retry with shorter filter',
                  'tracked state retry with Latin-1 smudge filter',
+                 'tracked state retry with failed smudge filter',
+                 'tracked state retry with ignored mode', 'exact archive with failed smudge filter',
                  'tracked archive changed before checkpoint', 'tracked binary archive changed before checkpoint',
                  'tracked literal pathspec archive changed before checkpoint',
                  'tracked shorter filter archive changed before checkpoint', 'CR-only archived status']
@@ -337,6 +339,9 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
         legacy_crlf = scenario.endswith('before auto text rules')
         filtered = 'shorter filter' in scenario
         latin1_smudge = 'Latin-1 smudge filter' in scenario
+        failed_smudge = scenario.endswith('failed smudge filter')
+        ignored_mode = scenario.endswith('ignored mode')
+        checkpoint_succeeds = scenario in ('success', 'exact archive with failed smudge filter')
         cr_only = scenario == 'CR-only archived status'
         original_state = ready + ('Audit note ' + 'x' * 64 + '\n' if filtered else '')
         if latin1_smudge:
@@ -393,9 +398,20 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                 transcode = 'import sys; sys.stdout.buffer.write(sys.stdin.buffer.read().decode().encode("latin-1"))'
                 git('config', 'filter.latin-state.smudge', shlex.join([sys.executable, '-c', transcode]))
                 git('add', '.gitattributes')
-            if tracked_retry or changed_archive:
+            elif failed_smudge:
+                (checkout / '.gitattributes').write_text('STATE.md filter=state -text\n')
+                git('config', 'filter.state.clean', 'cat')
+                git('config', 'filter.state.smudge', 'cat')
+                git('config', 'filter.state.required', 'true')
+                git('add', '.gitattributes')
+            if tracked_retry or changed_archive or failed_smudge:
                 git('add', '-f', str(state.relative_to(checkout)))
             git('commit', '-qm', 'audited revision')
+            if ignored_mode:
+                assert not state.stat().st_mode & 0o100
+                git('config', 'core.filemode', 'false')
+                state.chmod(0o755)
+                assert not git('status', '--porcelain')
             if legacy_crlf:
                 (checkout / '.gitattributes').write_text('STATE.md text=auto\n')
                 git('add', '.gitattributes')
@@ -436,6 +452,9 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                 (checkout / 'unreviewed').write_text('changed after audit\n')
             elif scenario == 'retry':
                 state.unlink()
+            elif failed_smudge and checkpoint_succeeds:
+                git('config', 'filter.state.smudge', 'false')
+                assert not git('status', '--porcelain')
             elif changed_archive:
                 archived_state = project / env['ARCHIVE_DIR'] / 'STATE.md'
                 original = archived_state.read_bytes()
@@ -454,7 +473,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                 result = run(recipe.replace('os.fsync(state)', "raise OSError('injected directory sync failure')"))
             else:
                 result = run(recipe)
-            valid = (result.returncode == 0) == (scenario == 'success')
+            valid = (result.returncode == 0) == checkpoint_succeeds
             if scenario == 'archive unreadable':
                 valid = valid and 'cannot verify state archive' in result.stderr
             if cr_only:
@@ -495,11 +514,12 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                     git('add', '-f', relative)
                     valid = valid and run(recipe).returncode != 0 and state.read_bytes() == published
                     git('restore', '--staged', relative)
-                    original_mode = state.stat().st_mode & 0o777
-                    state.chmod(original_mode | 0o100)
-                    valid = (valid and run(recipe).returncode != 0
-                             and state.stat().st_mode & 0o777 == original_mode | 0o100)
-                    state.chmod(original_mode)
+                    if not ignored_mode:
+                        original_mode = state.stat().st_mode & 0o777
+                        state.chmod(original_mode | 0o100)
+                        valid = (valid and run(recipe).returncode != 0
+                                 and state.stat().st_mode & 0o777 == original_mode | 0o100)
+                        state.chmod(original_mode)
                     changed = published + b'separate local edit\n'
                     state.write_bytes(changed)
                     valid = valid and run(recipe).returncode != 0 and state.read_bytes() == changed
@@ -543,12 +563,16 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                         valid = valid and run(recipe).returncode != 0 and state.read_bytes() == changed
                         archived_state.write_bytes(original_bytes)
                         state.write_bytes(published)
+                    if failed_smudge:
+                        git('config', 'filter.state.smudge', 'false')
                     retried = run(recipe)
                     repeated = run(recipe)
                     valid = valid and retried.returncode == repeated.returncode == 0
                     valid = valid and state.read_bytes() == published
                     valid = valid and git('rev-parse', f'refs/tags/{tag}^{{tag}}') == saved[1]
-            if tracked_retry or scenario in ('success', 'retry'):
+                    if ignored_mode:
+                        valid = valid and state.stat().st_mode & 0o777 == 0o755
+            if tracked_retry or checkpoint_succeeds or scenario == 'retry':
                 updated = state.read_text() if state.exists() else ''
                 valid = valid and git('tag') == tag
                 valid = valid and git('rev-parse', f'refs/tags/{tag}^{{commit}}') == env['AUDIT_HEAD']

@@ -456,7 +456,7 @@ archive. Inspect the state error, then rerun the block with the same inputs
 and the printed `CHECKPOINT_TAG_OBJECT`. The retry verifies the original
 annotated tag and reruns the state update without duplicating shipment history.
 If the update already replaced tracked state, the retry checks its complete
-contents and Git file mode against the shipment update for the audited revision.
+contents and respects Git's `core.filemode` setting when checking its mode.
 If the checkout preserved different line endings, the verified archive supplies
 the original line endings for that comparison.
 Any separate source or state edit still requires a clean, audited revision.
@@ -535,23 +535,23 @@ try:
             mode, kind, expected_blob = tree_entry.split(b'\t', 1)[0].split()
             if kind != b'blob' or mode not in (b'100644', b'100755'):
                 raise ValueError('expected the audited STATE.md to be a regular file')
-            original = subprocess.check_output([*git, 'cat-file', '--filters', f'{commit}:{state_path}'])
             raw_size = int(subprocess.check_output([*git, 'cat-file', '-s', expected_blob.decode('ascii')]))
-            limit = max(raw_size, len(original) + original.count(b'\n'))
             with os.fdopen(state_file, 'rb', closefd=False) as archived_state:
                 archived_state.seek(0)
-                archived = archived_state.read(limit + 1)
-            if len(archived) > limit:
-                raise ValueError('tracked state differs from the audited shipment update; preserve the archive')
-            raw_blob = subprocess.check_output([*git, 'hash-object', '--no-filters', '--stdin'],
-                                               input=archived).strip()
-            # Exact blob bytes are valid even if newer text attributes normalize them.
-            if raw_blob != expected_blob and (
-                archived.replace(b'\r\n', b'\n') != original.replace(b'\r\n', b'\n')
-                or subprocess.check_output([*git, 'hash-object', f'--path={state_path}', '--stdin'],
-                                           input=archived).strip() != expected_blob
-            ):
-                raise ValueError('tracked state differs from the audited shipment update; preserve the archive')
+                archived = archived_state.read(raw_size + 1)
+                raw_blob = subprocess.check_output([*git, 'hash-object', '--no-filters', '--stdin'],
+                                                   input=archived).strip()
+                # Exact archived bytes need no checkout or clean filter.
+                if raw_blob != expected_blob:
+                    original = subprocess.check_output([*git, 'cat-file', '--filters', f'{commit}:{state_path}'])
+                    limit = max(raw_size, len(original) + original.count(b'\n'))
+                    archived_state.seek(0)
+                    archived = archived_state.read(limit + 1)
+                    if (len(archived) > limit
+                        or archived.replace(b'\r\n', b'\n') != original.replace(b'\r\n', b'\n')
+                        or subprocess.check_output([*git, 'hash-object', f'--path={state_path}', '--stdin'],
+                                                   input=archived).strip() != expected_blob):
+                        raise ValueError('tracked state differs from the audited shipment update; preserve the archive')
 except (OSError, ValueError, subprocess.CalledProcessError) as error:
     sys.exit(f'Checkpoint pending: cannot verify state archive {archive_name!r}: {error}')
 
@@ -729,7 +729,7 @@ def mark_shipped(content, timestamp):
                  f"- **Validation:** {validation}\n\n")
     return current + past
 
-def matches_archived_update(state, original, content, timestamp, git, expected_blob):
+def matches_archived_update(state, content, timestamp, git, expected_blob):
     # Git can report CRLF worktree bytes as clean even when checkout would
     # produce LF. Recover those bytes from the archive and check them against
     # the audited blob, allowing Git-equivalent line endings.
@@ -746,22 +746,23 @@ def matches_archived_update(state, original, content, timestamp, git, expected_b
             if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
                 return False
             raw_size = int(subprocess.check_output([*git, 'cat-file', '-s', expected_blob.decode('ascii')]))
-            limit = max(raw_size, len(original) + original.count(b'\n'))
-            archived_bytes = record.read(limit + 1)
-            if len(archived_bytes) > limit:
-                return False
+            archived_bytes = record.read(raw_size + 1)
+            raw_blob = subprocess.check_output(
+                [*git, 'hash-object', '--no-filters', '--stdin'], input=archived_bytes)
+            if raw_blob.strip() != expected_blob:
+                original = subprocess.check_output([*git, 'cat-file', '--filters', f'{commit}:{dirty_state}'])
+                limit = max(raw_size, len(original) + original.count(b'\n'))
+                record.seek(0)
+                archived_bytes = record.read(limit + 1)
+                if (len(archived_bytes) > limit
+                    or archived_bytes.replace(b'\r\n', b'\n') != original.replace(b'\r\n', b'\n')):
+                    return False
+                archived_blob = subprocess.check_output(
+                    [*git, 'hash-object', f'--path={dirty_state}', '--stdin'], input=archived_bytes)
+                if archived_blob.strip() != expected_blob:
+                    return False
     archived = archived_bytes.decode('utf-8')
-    if content != mark_shipped(archived, timestamp):
-        return False
-    raw_blob = subprocess.check_output(
-        [*git, 'hash-object', '--no-filters', '--stdin'], input=archived_bytes)
-    if raw_blob.strip() == expected_blob:
-        return True
-    if archived_bytes.replace(b'\r\n', b'\n') != original.replace(b'\r\n', b'\n'):
-        return False
-    archived_blob = subprocess.check_output(
-        [*git, 'hash-object', f'--path={dirty_state}', '--stdin'], input=archived_bytes)
-    return archived_blob.strip() == expected_blob
+    return content == mark_shipped(archived, timestamp)
 
 try:
     timestamp = datetime.strptime(created, '%Y-%m-%d %H:%M:%S') if created else datetime.now()
@@ -777,15 +778,15 @@ try:
             content = record.read()
             if dirty_state:
                 git = ['git', '-C', repository]
-                original = subprocess.check_output(
-                    [*git, 'cat-file', '--filters', f'{commit}:{dirty_state}'])
                 tree_env = dict(os.environ, GIT_GLOB_PATHSPECS='0', GIT_NOGLOB_PATHSPECS='0', GIT_ICASE_PATHSPECS='0')
                 tree_entry = subprocess.check_output(
                     [*git, '--literal-pathspecs', 'ls-tree', '-z', commit, '--', dirty_state], env=tree_env)
+                audited_mode, kind, expected_blob = tree_entry.split(b'\t', 1)[0].split()
                 mode = b'100755' if metadata.st_mode & stat.S_IXUSR else b'100644'
-                if not tree_entry.startswith(mode + b' blob ') or not matches_archived_update(
-                    state, original, content, timestamp, git, tree_entry.split(b'\t', 1)[0].split()[2]
-                ):
+                mode_matches = (mode == audited_mode or subprocess.check_output(
+                    [*git, 'config', '--bool', '--default', 'true', 'core.filemode']).strip() == b'false')
+                if (kind != b'blob' or audited_mode not in (b'100644', b'100755') or not mode_matches
+                    or not matches_archived_update(state, content, timestamp, git, expected_blob)):
                     raise ValueError('tracked state differs from the audited shipment update; preserve local edits')
             content = mark_shipped(content, timestamp)
             temporary = '.STATE.md.ship-' + secrets.token_hex(8)
