@@ -693,6 +693,8 @@ octopus_orchestrator_cancel_active() {
     elif [[ -n "${OCTOPUS_ACTIVE_PROBE_TASK_GROUP:-}" ]] \
          && declare -F octopus_probe_cancel_active >/dev/null 2>&1; then
         octopus_probe_cancel_active "$signal_name" || true
+    elif declare -F research_cancel_active_publication >/dev/null 2>&1; then
+        research_cancel_active_publication
     fi
 }
 
@@ -2639,37 +2641,26 @@ case "$COMMAND" in
 
         synth_task_group="${1:-}"
         synth_prompt="${2:-}"
+        durable_research_run_id=""
 
-        # Auto-detect task group and prompt from marker files if not provided
         if [[ -z "$synth_task_group" ]]; then
-            # Find the most recent marker file
-            latest_marker=$(octopus_latest_probe_file "$RESULTS_DIR" 'probe-needs-synthesis-*.marker')
-
-            if [[ -n "$latest_marker" && -f "$latest_marker" ]]; then
-                # shellcheck disable=SC1090
-                source "$latest_marker"
-                synth_task_group="${task_group:-}"
-                synth_prompt="${prompt:-}"
-                log INFO "Auto-detected from marker: task_group=$synth_task_group"
+            marker_file=$(octopus_latest_probe_file "$RESULTS_DIR" 'probe-needs-synthesis-*.marker')
+        else
+            if ! research_safe_id "$synth_task_group"; then
+                log ERROR "Invalid probe task group: $synth_task_group"
+                exit 1
             fi
-
-            # If still no task group, find most recent probe results
-            if [[ -z "$synth_task_group" ]]; then
-                latest_result=$(octopus_latest_probe_file "$RESULTS_DIR" '*-probe-*-*.md')
-                if [[ -n "$latest_result" ]]; then
-                    # Extract task_group from filename pattern: agent-probe-TASKGROUP-N.md
-                    synth_task_group=$(basename "$latest_result" | sed -E 's/.*-probe-([0-9]+)-.*/\1/')
-                    log INFO "Auto-detected from results: task_group=$synth_task_group"
-                fi
-            fi
-        elif [[ -z "$synth_prompt" ]]; then
-            # Task group provided but no prompt — try marker file
             marker_file="${RESULTS_DIR}/probe-needs-synthesis-${synth_task_group}.marker"
-            if [[ -f "$marker_file" ]]; then
-                # shellcheck disable=SC1090
-                source "$marker_file"
-                synth_prompt="${prompt:-}"
-                log INFO "Prompt recovered from marker file"
+        fi
+        if [[ -n "$marker_file" && -f "$marker_file" ]]; then
+            research_read_synthesis_marker "$marker_file" || exit 1
+        fi
+        if [[ -z "$synth_task_group" ]]; then
+            latest_result=$(octopus_latest_probe_file "$RESULTS_DIR" '*-probe-*-*.md')
+            if [[ -n "$latest_result" ]]; then
+                # Extract task_group from filename pattern: agent-probe-TASKGROUP-N.md
+                synth_task_group=$(basename "$latest_result" | sed -E 's/.*-probe-([0-9]+)-.*/\1/')
+                log INFO "Auto-detected from results: task_group=$synth_task_group"
             fi
         fi
 
@@ -2682,6 +2673,15 @@ case "$COMMAND" in
             echo "Then if it times out, run:"
             echo "  $(basename "$0") synthesize-probe"
             exit 1
+        fi
+
+        if [[ -n "$durable_research_run_id" && -n "${OCTOPUS_RESEARCH_RUN_ID:-}" &&
+              "$durable_research_run_id" != "$OCTOPUS_RESEARCH_RUN_ID" ]]; then
+            log ERROR "Requested research run does not match the synthesis marker"
+            exit 1
+        fi
+        if [[ -n "$durable_research_run_id" || "${OCTOPUS_RESEARCH_EVIDENCE:-true}" == true ]]; then
+            research_synthesis_prepare "$synth_task_group" "$synth_prompt" "$durable_research_run_id" || exit 1
         fi
 
         # Count available results for this task group
@@ -2698,9 +2698,9 @@ case "$COMMAND" in
             exit 1
         fi
 
-        # Check if synthesis already exists
+        # Legacy results have no manifest to confirm completion.
         existing_synthesis="${RESULTS_DIR}/probe-synthesis-${synth_task_group}.md"
-        if [[ -f "$existing_synthesis" ]]; then
+        if [[ -z "${RESEARCH_RUN_DIR:-}" && -f "$existing_synthesis" ]]; then
             existing_size=$(wc -c < "$existing_synthesis" 2>/dev/null || echo "0")
             if [[ $existing_size -gt 500 ]]; then
                 echo ""
@@ -2724,7 +2724,7 @@ case "$COMMAND" in
         fi
 
         log INFO "Synthesizing probe results: task_group=$synth_task_group, results=$synth_result_count"
-        synthesize_probe_results "$synth_task_group" "$synth_prompt" "$synth_result_count"
+        synthesize_probe_results "$synth_task_group" "$synth_prompt" "$synth_result_count" || exit $?
 
         # Clean up marker file on success
         rm -f "${RESULTS_DIR}/probe-needs-synthesis-${synth_task_group}.marker"

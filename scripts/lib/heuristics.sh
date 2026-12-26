@@ -553,16 +553,24 @@ $(<"$raw_concat")"
 
 # Synthesize probe results into insights
 synthesize_probe_results() {
+    if [[ "${OCTOPUS_RESEARCH_EVIDENCE:-false}" == true ]] &&
+       declare -F research_synthesis_prepare >/dev/null 2>&1; then
+        research_synthesis_prepare "$1" "$2" || return 1
+    fi
+    if [[ -n "${RESEARCH_RUN_DIR:-}" ]]; then
+        research_dispatch_publication research_synthesize_probe "$RESEARCH_RUN_ID" "$@"
+    else
+        _synthesize_probe_results "$@"
+    fi
+}
+
+_synthesize_probe_results() {
     local task_group="$1"
     local original_prompt="$2"
     local prompt_summary="${original_prompt//$'\n'/ }"
     local usable_results="${3:-0}"  # v7.19.0 P1.1: Accept usable result count
     local synthesis_file="${RESULTS_DIR}/probe-synthesis-${task_group}.md"
 
-    if [[ "${OCTOPUS_RESEARCH_EVIDENCE:-false}" == "true" ]] \
-       && declare -F research_synthesis_prepare >/dev/null 2>&1; then
-        research_synthesis_prepare "$task_group" "$original_prompt" || return 1
-    fi
     local provider_results_dir="${RESEARCH_PROVIDER_RESULTS_DIR:-$RESULTS_DIR}"
 
     log INFO "Synthesizing research findings..."
@@ -695,7 +703,7 @@ $results"
         draft_file="$RESEARCH_SYNTHESIS_DRAFT_FILE"
     fi
 
-    cat > "$draft_file" << EOF
+    if ! cat > "$draft_file" << EOF
 # PROBE Phase Synthesis
 <!-- octopus-workflow-invocation: ${OCTOPUS_WORKFLOW_INVOCATION_ID:-} -->
 ## Discovery Summary - $(date)
@@ -706,6 +714,10 @@ $synthesis
 ---
 *Synthesized from $result_count research threads (task group: $task_group)* [inference]
 EOF
+    then
+        log ERROR "Could not write probe synthesis draft: $draft_file"
+        return 1
+    fi
 
     if declare -F research_synthesis_publish >/dev/null 2>&1; then
         local publish_status=0

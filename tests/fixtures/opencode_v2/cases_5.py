@@ -540,6 +540,7 @@ squeeze_test fixture
             results = self.base / "results"
             results.mkdir()
             synthesis = results / "probe-synthesis-saved.md"
+            saved_content = "# Saved verified synthesis\n"
             self.env.update(OCTOPUS_RESEARCH_ROOT=str(run.parent), OCTOPUS_RESEARCH_RUN_ID="saved",
                             DRY_RUN="false", SAVED_RESULTS=str(results))
             script = r"""
@@ -556,8 +557,12 @@ probe_discover fixture
                 with self.subTest(resume=resume, completed=completed, saved=saved):
                     self.marker.unlink(missing_ok=True)
                     synthesis.unlink(missing_ok=True)
+                    (run / "synthesis-draft.md").write_text(saved_content)
+                    (run / "events.jsonl").write_text(json.dumps({
+                        "event": "run.complete", "detail": f"synthesis={synthesis}"
+                    }, separators=(",", ":")) + "\n")
                     if saved:
-                        synthesis.write_text("# Saved verified synthesis\n")
+                        synthesis.write_text(saved_content)
                     (run / "manifest.json").write_text(json.dumps({
                         "task_group": "saved", "prompt": "saved question", "intensity": "standard",
                         "provider_results_dir": str(results), "project_root": str(ROOT),

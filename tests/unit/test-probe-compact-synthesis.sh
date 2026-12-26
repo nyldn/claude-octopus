@@ -141,6 +141,29 @@ else
     test_fail "synthesize_probe_results returned non-zero in compact fallback scenario"
 fi
 
+test_case "a failed legacy draft write does not report or cache the old synthesis"
+if (
+    OCTOPUS_RESEARCH_EVIDENCE=false
+    CACHE_WRITES="$TEST_ROOT/rejected-draft-cache-writes"
+    legacy_draft="$RESULTS_DIR/probe-synthesis-${task_group}.md"
+    printf '%s\n' 'previous synthesis' > "$legacy_draft"
+    _aggregate_pick_synth_agent() { printf '%s\n' 'claude-sonnet'; }
+    run_agent_sync() { printf '%s\n' 'new synthesis'; }
+    log() { printf '%s\n' "$*"; }
+    set -o noclobber
+    status=0
+    output=$(synthesize_probe_results "$task_group" "Audit local templates" 2 2>&1) || status=$?
+    [[ "$status" -ne 0 &&
+       "$output" != *"Synthesis complete"* &&
+       "$output" != *"Probe synthesis saved"* &&
+       "$(<"$legacy_draft")" == 'previous synthesis' &&
+       ! -e "$CACHE_WRITES" ]]
+); then
+    test_pass
+else
+    test_fail "synthesis reported success or cached an unchanged draft after the write failed"
+fi
+
 test_case "compact fallback synthesis is never written to the probe cache"
 if [[ ! -s "$CACHE_WRITES" ]]; then
     test_pass
@@ -215,6 +238,163 @@ else
     test_fail "resumed synthesis did not find the recorded provider artifacts"
 fi
 unset RESEARCH_PROVIDER_RESULTS_DIR
+
+for completion in resume-group resume-run recover-run; do
+    test_case "synthesis preserves a result published before it acquired the lock ($completion)"
+    if (
+        RESULTS_DIR="$TEST_ROOT/completed-resume"
+        mkdir -p "$RESULTS_DIR" || exit 1
+        OCTOPUS_RESEARCH_EVIDENCE=true
+        OCTOPUS_RESEARCH_RUN_ID="completed-$completion"
+        OCTOPUS_RESEARCH_RESUME=false
+        completed_group="$OCTOPUS_RESEARCH_RUN_ID"
+        if [[ "$completion" != resume-group ]]; then completed_group=original-group; fi
+        research_run_begin "$completed_group" 'Recover a completed result' quick || exit 1
+        draft="$RESEARCH_RUN_DIR/synthesis-draft.md"
+        printf '%s\n' '# Published by direct verification' > "$draft" || exit 1
+        final=$(research_dispatch_command research-verify "$OCTOPUS_RESEARCH_RUN_ID" "$draft") || exit 1
+        research_collect_sources() { return 79; }
+        _synthesize_probe_results() { return 78; }
+        synthesize_probe_results "$completed_group" 'Recover a completed result' 1 "${completion%%-*}" &&
+            cmp -s "$draft" "$final" &&
+            [[ "$(research_manifest_value "$RESEARCH_RUN_DIR/manifest.json" status)" == completed ]]
+    ); then
+        test_pass
+    else
+        test_fail "synthesis restarted a completed run"
+    fi
+done
+
+test_case "standalone synthesis recovery completes the interrupted evidence collection"
+if (
+    RESULTS_DIR="$TEST_ROOT/interrupted-collection"
+    mkdir -p "$RESULTS_DIR" || exit 1
+    OCTOPUS_RESEARCH_EVIDENCE=true
+    OCTOPUS_RESEARCH_RUN_ID=interrupted-collection
+    OCTOPUS_RESEARCH_RESUME=false
+    OCTOPUS_RESEARCH_FETCH=false
+    research_run_begin interrupted-collection 'Recover after failed collection' standard || exit 1
+    research_run_update providers_complete running || exit 1
+    unset OCTOPUS_RESEARCH_FETCH
+    printf '%s\n' '## Output' 'See https://example.com/research' '## Status: SUCCESS' \
+        > "$RESULTS_DIR/codex-probe-interrupted-collection-0.md"
+    probe_result_file_is_usable() { return 0; }
+    research_fetch_url() { touch "$RESULTS_DIR/fetch-attempted"; return 1; }
+    _synthesize_probe_results() {
+        [[ -s "$RESEARCH_RUN_DIR/source-catalog.md" &&
+           ! -e "$RESULTS_DIR/fetch-attempted" &&
+           "$(research_source_field "$RESEARCH_RUN_DIR/sources.jsonl" S001 fetch_status)" == not_fetched &&
+           "$(research_manifest_value "$RESEARCH_RUN_DIR/manifest.json" stage)" == evidence_ready ]]
+    }
+    synthesize_probe_results interrupted-collection 'Recover after failed collection' 1
+); then
+    test_pass
+else
+    test_fail "standalone synthesis skipped evidence collection"
+fi
+
+for recovered_snapshot in unchanged replaced missing; do
+    test_case "offline recovery checks retained evidence before reusing the ledger ($recovered_snapshot)"
+    if (
+        RESULTS_DIR="$TEST_ROOT/committed-evidence-$recovered_snapshot"
+        OCTOPUS_RESEARCH_ROOT="$RESULTS_DIR/research"
+        mkdir -p "$RESULTS_DIR" || exit 1
+        OCTOPUS_RESEARCH_EVIDENCE=true
+        OCTOPUS_RESEARCH_RUN_ID=committed-evidence
+        OCTOPUS_RESEARCH_RESUME=false
+        OCTOPUS_RESEARCH_FETCH=true
+        research_run_begin committed-evidence 'Recover committed evidence' standard || exit 1
+        research_run_update providers_complete running || exit 1
+        printf '%s\n' 'See https://example.com/research' > "$RESULTS_DIR/codex-probe-committed-evidence-0.md"
+        probe_result_file_is_usable() { return 0; }
+        research_fetch_url() { printf '%s\n' 'Adoption reached 41%.' > "$2"; }
+        (
+            research_run_update() { return 73; }
+            research_collect_sources committed-evidence
+        ) && exit 1
+        ledger="$RESEARCH_RUN_DIR/sources.jsonl"
+        cp "$ledger" "$RESULTS_DIR/original-ledger" || exit 1
+        [[ "$(research_source_field "$ledger" S001 fetch_status)" == fetched ]] || exit 1
+        rm "$RESEARCH_RUN_DIR/source-catalog.md" || exit 1
+        snapshot="$RESEARCH_RUN_DIR/snapshots/S001.body"
+        case "$recovered_snapshot" in
+            replaced) printf '%s\n' 'Adoption reached 42%.' > "$snapshot" || exit 1 ;;
+            missing) rm "$snapshot" || exit 1 ;;
+        esac
+
+        draft="$RESULTS_DIR/draft.md"
+        printf '%s\n' 'Adoption reached 42% [source:S001].' > "$draft"
+        _synthesize_probe_results() {
+            touch "$RESULTS_DIR/synthesis-started" || return 1
+            local status=0
+            research_verify_synthesis "$draft" || status=$?
+            [[ "$status" == 1 ]] &&
+                grep -q '"kind":"number_mismatch"' "$RESEARCH_RUN_DIR/verification.json"
+        }
+        result=0
+        synthesize_probe_results committed-evidence 'Recover committed evidence' 1 \
+            > "$RESULTS_DIR/recovery.log" 2>&1 || result=$?
+        cmp -s "$ledger" "$RESULTS_DIR/original-ledger" || exit 1
+        stage=$(research_manifest_value "$RESEARCH_RUN_DIR/manifest.json" stage) || exit 1
+        if [[ "$recovered_snapshot" == unchanged ]]; then
+            [[ "$result" == 0 && "$stage" == evidence_ready && -f "$RESULTS_DIR/synthesis-started" ]] &&
+                grep -Fq 'snapshot: fetched' "$RESEARCH_RUN_DIR/source-catalog.md"
+        else
+            [[ "$result" == 1 && "$stage" == providers_complete && ! -e "$RESULTS_DIR/synthesis-started" &&
+               ! -e "$RESEARCH_RUN_DIR/source-catalog.md" ]] &&
+                grep -Fq 'Fetched research snapshot does not match the source ledger: S001' "$RESULTS_DIR/recovery.log"
+        fi
+    ); then
+        test_pass
+    else
+        test_fail "offline recovery did not preserve ledger and snapshot consistency"
+    fi
+done
+
+for marker_case in named mismatched; do
+    test_case "standalone synthesis binds recovery to its named run ($marker_case)"
+    if (
+        RESULTS_DIR="$TEST_ROOT/marker-$marker_case"
+        LOGS_DIR="$RESULTS_DIR/logs"
+        mkdir -p "$LOGS_DIR" || exit 1
+        recovery_command="$RESULTS_DIR/recover.sh"
+        sed -n '/^    synthesize-probe)/,/^        ;;$/p' "$PROJECT_ROOT/scripts/orchestrate.sh" |
+            sed '1d;$d' > "$recovery_command"
+        group="group-$marker_case"
+        run_id="run-$marker_case"
+        saved_group="$group"
+        if [[ "$marker_case" == mismatched ]]; then saved_group=other-group; fi
+        OCTOPUS_RESEARCH_EVIDENCE=true
+        OCTOPUS_RESEARCH_RUN_ID="$run_id" OCTOPUS_RESEARCH_RESUME=false \
+            research_run_begin "$saved_group" 'Resume named research' quick || exit 1
+        manifest="$RESEARCH_RUN_DIR/manifest.json"
+        unset RESEARCH_RUN_DIR RESEARCH_RUN_ID RESEARCH_TASK_GROUP RESEARCH_PROMPT RESEARCH_INTENSITY
+        marker="$RESULTS_DIR/probe-needs-synthesis-$group.marker"
+        printf 'task_group=%q\nprompt=%q\ndurable_research_run_id=%q\n' \
+            "$group" 'Resume named research' "$run_id" > "$marker"
+        printf '%s\n' '## Output' 'A collected result.' '## Status: SUCCESS' \
+            > "$RESULTS_DIR/codex-probe-$group-0.md"
+        probe_result_file_is_usable() { return 0; }
+        _synthesize_probe_results() {
+            [[ "${RESEARCH_RUN_ID:-}" == "$run_id" &&
+                "$(research_manifest_value "$manifest" stage)" == evidence_ready ]]
+        }
+        GREEN='' NC='' MAGENTA='' _BOX_TOP='' _BOX_BOT=''
+        status=0
+        (source "$recovery_command" "$group" 'Explicit recovery prompt') || status=$?
+        if [[ "$marker_case" == named ]]; then
+            [[ "$status" == 0 && ! -e "$marker" &&
+                "$(research_manifest_value "$manifest" stage)" == evidence_ready ]]
+        else
+            [[ "$status" != 0 && -f "$marker" &&
+                "$(research_manifest_value "$manifest" stage)" == initialized ]]
+        fi
+    ); then
+        test_pass
+    else
+        test_fail "standalone command did not validate the marker's named run"
+    fi
+done
 
 test_case "synthesis context follows the synthesizer's configured context budget"
 budget_verdict=$(
@@ -306,7 +486,15 @@ REPAIR_PROMPT="$TEST_ROOT/repair-prompt"
 FIRST_REPLY="$TEST_ROOT/first-reply"
 REPAIR_REPLY="$TEST_ROOT/repair-reply"
 
-log() { :; }
+log() {
+    if [[ "${name:-}" == overlapping-verify &&
+          "$*" == 'ERROR Research synthesis failed mechanical evidence verification:'* ]]; then
+        (
+            log() { :; }
+            research_dispatch_command research-verify "$RESEARCH_RUN_ID" "$FIRST_REPLY.passing"
+        ) > "$TEST_ROOT/overlap.log" 2>&1 || true
+    fi
+}
 enhanced_error() { return 1; }
 get_cache_key() { echo "cache-key"; }
 save_to_cache() { :; }
@@ -397,6 +585,18 @@ if [[ "$repair_prompt" == *"[missing_citation]: $ELIDED_LINE"* ]] \
     test_pass
 else
     test_fail "repair prompt did not include the finding, numbered draft, workspace root and quote rule"
+fi
+
+printf '%s\n' '# A different passing draft' > "$FIRST_REPLY.passing"
+run_scenario "overlapping-verify" "$ELIDED_LINE" "$GOOD_LINE"
+test_case "an overlapping direct verification cannot replace native repair findings"
+if [[ "$scenario_status" -eq 0 && "$agent_calls" -eq 2 ]] &&
+   grep -Fq 'publication already in progress' "$TEST_ROOT/overlap.log" &&
+   grep -Fq "[missing_citation]: $ELIDED_LINE" "$REPAIR_PROMPT" &&
+   grep -Fq "$GOOD_LINE" "$synthesis_file"; then
+    test_pass
+else
+    test_fail "native repair lost its verification findings (status=$scenario_status calls=$agent_calls)"
 fi
 
 run_scenario "still-bad" "$ELIDED_LINE" "$ELIDED_LINE"

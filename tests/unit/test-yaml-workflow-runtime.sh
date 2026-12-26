@@ -1251,12 +1251,18 @@ save_session_checkpoint() {
 
 probe_discover() {
     PHASE_CALLS+="probe "
+    printf '%s\n' "# unrelated probe synthesis" > "$RESULTS_DIR/probe-synthesis-other.md"
+    touch -t 209912310000 "$RESULTS_DIR/probe-synthesis-other.md"
     [[ "$CASE_NAME" == "missing_probe_output" ]] && return 0
     printf '%s\n' "# probe synthesis" > "$RESULTS_DIR/probe-synthesis-test.md"
+    if [[ -n "${2:-}" ]]; then
+        printf -v "$2" '%s' "$RESULTS_DIR/probe-synthesis-test.md"
+    fi
 }
 
 grasp_define() {
     PHASE_CALLS+="grasp "
+    GRASP_INPUT="$2"
     printf '%s\n' "# grasp consensus" > "$RESULTS_DIR/grasp-consensus-test.md"
     printf '%s\n' "# unrelated consensus" > "$RESULTS_DIR/grasp-consensus-other.md"
     touch -t 209912310000 "$RESULTS_DIR/grasp-consensus-other.md"
@@ -1315,6 +1321,16 @@ else
     test_fail "embrace ran debate gates even though none were requested"
 fi
 
+test_case "Embrace checkpoints and passes only the Discover result returned by this run"
+run_embrace_case "all_ok" || true
+if [[ "$EMBRACE_STATUS" -eq 0 &&
+      "$GRASP_INPUT" == "$RESULTS_DIR/probe-synthesis-test.md" &&
+      "$CHECKPOINTS" == *"probe:completed:$GRASP_INPUT"* ]]; then
+    test_pass
+else
+    test_fail "Embrace used a newer synthesis from another run"
+fi
+
 test_case "requested debate gates run before develop and deliver"
 run_embrace_case "all_ok" "both" || true
 if [[ "$EMBRACE_STATUS" -eq 0 ]] && \
@@ -1341,7 +1357,7 @@ else
     test_fail "embrace continued after requested debate gate failure"
 fi
 
-test_case "missing probe synthesis stops before grasp"
+test_case "missing probe synthesis stops before Grasp even if another result exists"
 run_embrace_case "missing_probe_output" || true
 if [[ "$EMBRACE_STATUS" -ne 0 ]] && \
    [[ "$PHASE_CALLS" == "probe " ]] && \
@@ -1412,6 +1428,25 @@ else
     test_fail "resume substituted an unrelated Grasp artifact for the missing checkpoint"
 fi
 RESUME_SESSION=false
+
+test_case "Embrace refuses to resume an absent Discover checkpoint"
+if (
+    RESUME_SESSION=true
+    get_resume_phase() { printf '%s\n' probe; }
+    get_phase_output() { return 0; }
+    PHASE_CALLS=""
+    CHECKPOINTS=""
+    # The unrelated result is still available in the results directory.
+    [[ -f "$RESULTS_DIR/probe-synthesis-other.md" ]] || exit 1
+    if embrace_full_workflow "Resume the requested feature" >/dev/null 2>&1; then
+        exit 1
+    fi
+    [[ -z "$PHASE_CALLS" && "$CHECKPOINTS" == *"probe:failed:"* ]]
+); then
+    test_pass
+else
+    test_fail "Embrace substituted an unrelated synthesis for the missing checkpoint"
+fi
 
 test_case "resume uses the results root recorded with Grasp in the prior session"
 if (

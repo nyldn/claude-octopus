@@ -52,30 +52,94 @@ research_dispatch_command() {
                 printf 'Usage: %s research-resume <run-id>\n' "$(basename "$0")" >&2
                 return 2
             }
-            research_resume_run "$1"
+            research_dispatch_publication research_resume_run "$1"
             ;;
         research-verify)
             [[ $# -eq 2 ]] || {
                 printf 'Usage: %s research-verify <run-id> <synthesis-file>\n' "$(basename "$0")" >&2
                 return 2
             }
-            research_verify_run "$1" "$2"
+            research_dispatch_publication research_verify_run "$1" "$2"
             ;;
         *) return 2 ;;
     esac
 }
 
+research_dispatch_publication() {
+    if [[ -z "${OCTOPUS_ACTIVE_PROBE_TASK_GROUP:-}" && -z "${OCTOPUS_ORCHESTRATOR_PID:-}" ]]; then
+        _research_dispatch_publication "$@"
+        return $?
+    fi
+
+    # Let the caller interrupt wait. The publisher and its descendants
+    # retain the run lock until publication or rollback finishes.
+    local active_research_publication_pid="" publication_launching=true
+    local previous_background_pid="${!:-}"
+    _research_dispatch_publication "$@" &
+    active_research_publication_pid=$!
+    publication_launching=false
+    wait "$active_research_publication_pid"
+}
+
+research_cancel_active_publication() {
+    local pid="${active_research_publication_pid:-}"
+    # A trap can run between the background launch and the PID assignment.
+    if [[ -z "$pid" && "${publication_launching:-false}" == true &&
+          "${!:-}" != "${previous_background_pid:-}" ]]; then
+        pid="${!:-}"
+    fi
+    if [[ "$pid" =~ ^[0-9]+$ ]]; then
+        if octo_terminate_process_tree "$pid" 1; then
+            wait "$pid" 2>/dev/null || true
+        else
+            log ERROR "Could not terminate research publication; the run lock remains held while publishing processes are active"
+        fi
+    fi
+}
+
+_research_dispatch_publication() (
+    local handler="$1" run_id="$2"
+    shift 2
+    local run_dir
+    run_dir=$(research_run_dir "$run_id") || return $?
+    if [[ ! -r "$run_dir/manifest.json" ]]; then
+        printf 'Research run not found: %s\n' "$run_id" >&2
+        return 1
+    fi
+    # The run directory is stable across publication attempts. The lock
+    # belongs to this open descriptor and remains held by publishing children
+    # even if this shell exits before them.
+    if ! { exec 9< "$run_dir"; } 2>/dev/null || ! research_hold_publication_lock; then
+        printf 'Could not lock research run %s; publication already in progress or lock unavailable.\n' "$run_id" >&2
+        return 1
+    fi
+    "$handler" "$run_id" "$@"
+)
+
+research_hold_publication_lock() {
+    if command -v flock >/dev/null 2>&1; then
+        flock -n 9
+    elif command -v perl >/dev/null 2>&1; then
+        # macOS provides Perl's flock but does not ship the flock utility.
+        perl -MFcntl=:flock -e 'open(my $lock, "<&=9") or exit 1; flock($lock, LOCK_EX | LOCK_NB) or exit 1'
+    else
+        printf 'Research publication requires flock or Perl.\n' >&2
+        return 1
+    fi
+}
+
 research_sha256() {
-    local file="$1"
+    local file="$1" digest
     if command -v shasum >/dev/null 2>&1; then
-        shasum -a 256 "$file" | awk '{print $1}'
+        digest=$(shasum -a 256 < "$file") || return 1
     elif command -v sha256sum >/dev/null 2>&1; then
-        sha256sum "$file" | awk '{print $1}'
+        digest=$(sha256sum < "$file") || return 1
     elif command -v openssl >/dev/null 2>&1; then
-        openssl dgst -sha256 "$file" | awk '{print $NF}'
+        digest=$(openssl dgst -sha256 -r < "$file") || return 1
     else
         return 1
     fi
+    printf '%s\n' "${digest%% *}"
 }
 
 research_json_string() {
@@ -197,6 +261,7 @@ research_run_event() {
 research_manifest_write() {
     local run_dir="$1" run_id="$2" task_group="$3" prompt="$4"
     local intensity="$5" stage="$6" status="$7"
+    local synthesis_name="${8:-}" synthesis_sha256="${9:-}"
     local manifest="$run_dir/manifest.json" tmp="$run_dir/.manifest.$$" lock="$run_dir/.manifest.lock"
     local created_at updated_at fetch_max provider_results_dir
     provider_results_dir="${RESEARCH_PROVIDER_RESULTS_DIR:-${RESULTS_DIR:-}}"
@@ -212,6 +277,11 @@ research_manifest_write() {
     [[ "$fetch_max" =~ ^[0-9]+$ ]] || fetch_max=0
     local lock_token
     lock_token=$(research_lock_acquire "$lock") || return 1
+    if [[ -z "$synthesis_name" ]]; then
+        # A failed attempt must not erase the last verified publication.
+        synthesis_name=$(research_manifest_value "$manifest" synthesis_name 2>/dev/null || true)
+        synthesis_sha256=$(research_manifest_value "$manifest" synthesis_sha256 2>/dev/null || true)
+    fi
     if ! (
         umask 077
         {
@@ -223,6 +293,10 @@ research_manifest_write() {
             printf '  "intensity": %s,\n' "$(research_json_string "$intensity")"
             printf '  "stage": %s,\n' "$(research_json_string "$stage")"
             printf '  "status": %s,\n' "$(research_json_string "$status")"
+            if [[ -n "$synthesis_name" ]]; then
+                printf '  "synthesis_name": %s,\n' "$(research_json_string "$synthesis_name")"
+                printf '  "synthesis_sha256": %s,\n' "$(research_json_string "$synthesis_sha256")"
+            fi
             printf '  "created_at": %s,\n' "$(research_json_string "$created_at")"
             printf '  "updated_at": %s,\n' "$(research_json_string "$updated_at")"
             printf '  "provider_results_dir": %s,\n' "$(research_json_string "$provider_results_dir")"
@@ -318,21 +392,53 @@ research_run_update() {
     [[ -n "${RESEARCH_RUN_DIR:-}" ]] || return 0
     research_manifest_write "$RESEARCH_RUN_DIR" "$RESEARCH_RUN_ID" \
         "$RESEARCH_TASK_GROUP" "$RESEARCH_PROMPT" "$RESEARCH_INTENSITY" \
-        "$stage" "$status" || return 1
+        "$stage" "$status" "${4:-}" "${5:-}" || return 1
     research_run_event "$RESEARCH_RUN_DIR" "run.$stage" "$detail" || true
+}
+
+# Restore the marker binding and use its saved prompt when the caller omitted one.
+research_read_synthesis_marker() {
+    local marker_file="$1" marker_task_group marker_run_id
+    local task_group="" prompt=""
+    marker_task_group=$(sed -n 's/^task_group=//p' "$marker_file")
+    marker_run_id=$(sed -n 's/^durable_research_run_id=//p' "$marker_file")
+    if ! research_safe_id "$marker_task_group" ||
+        [[ -n "$synth_task_group" && "$synth_task_group" != "$marker_task_group" ]] ||
+        { [[ -n "$marker_run_id" ]] && ! research_safe_id "$marker_run_id"; }; then
+        log ERROR "Probe synthesis marker does not match the requested task group"
+        return 1
+    fi
+    if [[ -z "$synth_prompt" ]]; then
+        # Older markers encode the saved prompt with Bash printf %q.
+        # shellcheck disable=SC1090
+        source "$marker_file" || return 1
+        synth_prompt="${prompt:-}"
+    fi
+    synth_task_group="$marker_task_group"
+    durable_research_run_id="$marker_run_id"
 }
 
 research_synthesis_prepare() {
     local task_group="$1" original_prompt="$2"
     [[ -z "${RESEARCH_RUN_DIR:-}" ]] || return 0
 
-    local existing_research_dir=""
-    existing_research_dir=$(research_run_dir "$task_group" 2>/dev/null || true)
+    local named_run="${3:-${OCTOPUS_RESEARCH_RUN_ID:-}}"
+    local run_id="${named_run:-$task_group}" existing_research_dir
+    existing_research_dir=$(research_run_dir "$run_id") || return 1
     if [[ -r "$existing_research_dir/manifest.json" ]]; then
-        OCTOPUS_RESEARCH_RUN_ID="$task_group" OCTOPUS_RESEARCH_RESUME=true \
+        if [[ "$(research_manifest_value "$existing_research_dir/manifest.json" run_id)" != "$run_id" ||
+            "$(research_manifest_value "$existing_research_dir/manifest.json" task_group)" != "$task_group" ]]; then
+            printf 'Research run %s does not belong to task group %s.\n' "$run_id" "$task_group" >&2
+            return 1
+        fi
+        OCTOPUS_RESEARCH_RUN_ID="$run_id" OCTOPUS_RESEARCH_RESUME=true \
             research_run_begin "$task_group" "$original_prompt" \
                 "${OCTOPUS_RESEARCH_INTENSITY:-standard}" || return 1
         return 0
+    fi
+    if [[ -n "$named_run" ]]; then
+        printf 'Research run not found: %s\n' "$run_id" >&2
+        return 1
     fi
 
     # Standalone recovery also calls the synthesis function for legacy probe
@@ -340,6 +446,90 @@ research_synthesis_prepare() {
     # Live durable workflows begin their run before synthesis, and interrupted
     # durable workflows resume through the existing manifest above.
     return 0
+}
+
+research_synthesis_already_complete() {
+    local task_group="$1" keep_previous="${2:-false}" result_var="${3:-}"
+    local manifest="$RESEARCH_RUN_DIR/manifest.json" status name expected_sha completed_file actual_sha
+    status=$(research_manifest_value "$manifest" status) || return 1
+    [[ "$status" == completed || "$keep_previous" == true ]] || return 1
+    name=$(research_manifest_value "$manifest" synthesis_name) || return 1
+    expected_sha=$(research_manifest_value "$manifest" synthesis_sha256) || return 1
+    if [[ -z "$name" && -z "$expected_sha" && "$status" == completed ]]; then
+        # The earlier writer recorded the path in the completion event. Match
+        # the last event and the saved draft before trusting a legacy result.
+        local last_completion expected_event
+        last_completion=$(grep -F '"event":"run.complete","detail":' "$RESEARCH_RUN_DIR/events.jsonl" | tail -n 1) || return 1
+        for completed_file in "$RESULTS_DIR/probe-synthesis-$task_group.md" \
+            "$RESULTS_DIR/probe-synthesis-$RESEARCH_RUN_ID.md"; do
+            expected_event='"event":"run.complete","detail":'$(research_json_string "synthesis=$completed_file")'}'
+            [[ "$last_completion" == *"$expected_event" ]] && break
+        done
+        [[ "$last_completion" == *"$expected_event" && -f "$completed_file" &&
+            -s "$completed_file" && ! -L "$completed_file" &&
+            -f "$RESEARCH_RUN_DIR/synthesis-draft.md" ]] || return 1
+        cmp -s "$completed_file" "$RESEARCH_RUN_DIR/synthesis-draft.md" || return 1
+    else
+        [[ "$name" != */* && "$expected_sha" =~ ^[0-9a-f]{64}$ ]] || return 1
+        [[ "$name" == "probe-synthesis-$RESEARCH_RUN_ID.md" || "$name" == "probe-synthesis-$task_group.md" ]] || return 1
+        completed_file="$RESULTS_DIR/$name"
+        [[ -f "$completed_file" && -s "$completed_file" && ! -L "$completed_file" ]] || return 1
+        actual_sha=$(research_sha256 "$completed_file") || return 1
+        [[ "$actual_sha" == "$expected_sha" ]] || return 1
+    fi
+    if [[ -n "$result_var" ]]; then
+        printf -v "$result_var" '%s' "$completed_file" || return 1
+    fi
+    log INFO "✓ Research run already complete: $completed_file" || true
+}
+
+# Return the recorded result for durable runs and the task-group path for
+# synthesis that ran with durable evidence disabled.
+research_synthesis_result() {
+    local group="$1" output_var="$2"
+    if [[ -n "${RESEARCH_RUN_DIR:-}" ]]; then
+        research_synthesis_already_complete "$group" false "$output_var"
+    else
+        printf -v "$output_var" '%s' "$RESULTS_DIR/probe-synthesis-$group.md"
+    fi
+}
+
+# The caller holds the run's publication lock across collection, drafting,
+# verification and the optional repair, which reads the verification report.
+research_synthesize_probe() {
+    local task_group="$2" prompt="$3" usable="${4:-0}"
+    local mode="${5:-recover}" failed_providers="${6:-}" collect_sources=false
+    case "$mode" in
+        resume)
+            # A direct verification could have completed between the workflow's
+            # initial check and lock acquisition.
+            if research_synthesis_already_complete "$task_group"; then return 0; fi
+            collect_sources=true
+            ;;
+        collect) collect_sources=true ;;
+        recover)
+            if research_synthesis_already_complete "$task_group" true; then return 0; fi
+            case "$(research_manifest_value "$RESEARCH_RUN_DIR/manifest.json" stage)" in
+                initialized|providers_complete)
+                    # Collection publishes the ledger before advancing the manifest.
+                    # Preserve any fetched evidence even if catalog publication stopped.
+                    if [[ -f "$RESEARCH_RUN_DIR/sources.jsonl" ]]; then
+                        research_publish_source_catalog "$RESEARCH_RUN_DIR" || return 1
+                    else
+                        # Standalone recovery does not fetch new evidence.
+                        OCTOPUS_RESEARCH_FETCH=false research_collect_sources "$task_group" || return 1
+                    fi
+                    ;;
+            esac
+            ;;
+    esac
+    if [[ -n "$failed_providers" ]]; then
+        research_run_update "providers_complete" "running" "usable=$usable failed=$failed_providers" || return 1
+    fi
+    if [[ "$collect_sources" == true ]]; then
+        research_collect_sources "$task_group" || return 1
+    fi
+    _synthesize_probe_results "$task_group" "$prompt" "$usable"
 }
 
 research_synthesis_select_draft() {
@@ -351,10 +541,37 @@ research_synthesis_select_draft() {
     fi
 }
 
+research_cleanup_synthesis_publication() {
+    local staged="$1" previous="$2" synthesis_file="$3" digest="$4" manifest="$5" destination_dir="$6"
+    # Complete any rollback even if the caller signals again during cleanup.
+    trap '' INT TERM
+    # The staged entry disappears at rename. The manifest can commit before
+    # research_run_update returns, so consult it before rolling anything back.
+    if [[ ! -e "$staged" ]] &&
+       ! { [[ "$(research_manifest_value "$manifest" status)" == completed ]] &&
+           [[ "$(research_manifest_value "$manifest" synthesis_name)" == "${synthesis_file##*/}" ]] &&
+           [[ "$(research_manifest_value "$manifest" synthesis_sha256)" == "$digest" ]]; }; then
+        if [[ -L "$synthesis_file" || ! -f "$synthesis_file" ||
+              "$(research_sha256 "$synthesis_file")" != "$digest" ]]; then
+            printf 'Research synthesis changed during publication: %s\n' "$synthesis_file" >&2
+        elif [[ -e "$previous" || -L "$previous" ]]; then
+            mv -f -- "$previous" "$destination_dir/" || true
+        else
+            rm -f -- "$synthesis_file" || true
+        fi
+        if [[ -e "$previous" || -L "$previous" ]]; then
+            printf 'Could not restore the previous research synthesis. Its backup is at: %s\n' "$previous" >&2
+            return
+        fi
+    fi
+    rm -f -- "$staged" "$previous"
+    rmdir -- "${previous%/*}" "${staged%/*}"
+}
+
 research_synthesis_publish() (
     local draft_file="$1" synthesis_file="$2"
     [[ -n "${RESEARCH_RUN_DIR:-}" ]] || return 0
-    local destination_dir staging_dir staged
+    local destination_dir staging_dir staged synthesis_sha256 previous_dir previous
     destination_dir=$(dirname -- "$synthesis_file") || return 2
     if ! staging_dir=$(mktemp -d "$destination_dir/.synthesis.XXXXXX"); then
         printf 'Could not stage research synthesis: %s\n' "$synthesis_file" >&2
@@ -364,11 +581,13 @@ research_synthesis_publish() (
     # Bash 3.2 can drop function locals before the subshell's EXIT trap.
     # shellcheck disable=SC2064
     trap "rm -f -- $(printf '%q' "$staged"); rmdir -- $(printf '%q' "$staging_dir")" EXIT
-    if ! (umask 077; cat -- "$draft_file" > "$staged"); then
+    # Enter EXIT cleanup even when cancellation arrives during verification.
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    if ! (umask 077; cat < "$draft_file" > "$staged"); then
         printf 'Could not stage research synthesis: %s\n' "$synthesis_file" >&2
         return 2
     fi
-
     # Verify the private copy that will be published. The draft may be replaced
     # while verification is running or as a later attempt rewrites the draft.
     if [[ ! -s "$staged" ]]; then
@@ -391,13 +610,31 @@ research_synthesis_publish() (
     fi
     # Passing the parent to mv makes it rename the staged basename directly.
     # A directory at the final path causes the rename to fail on GNU and BSD mv.
+    if ! synthesis_sha256=$(research_sha256 "$staged") ||
+        [[ ! "$synthesis_sha256" =~ ^[0-9a-f]{64}$ ]]; then
+        printf 'Could not hash verified research synthesis: %s\n' "$synthesis_file" >&2
+        return 2
+    fi
+    previous_dir="$staging_dir/previous"
+    previous="$previous_dir/${synthesis_file##*/}"
+    mkdir -- "$previous_dir" || return 2
+    # Retain the old directory entry until the manifest commits the replacement.
+    # Preserve symlinks as entries without reading their targets.
+    # shellcheck disable=SC2064
+    trap "research_cleanup_synthesis_publication $(printf '%q ' "$staged" "$previous" "$synthesis_file" "$synthesis_sha256" "$RESEARCH_RUN_DIR/manifest.json" "$destination_dir")" EXIT
+    if [[ -L "$synthesis_file" || -e "$synthesis_file" ]]; then
+        if [[ ! -L "$synthesis_file" && ! -f "$synthesis_file" ]] ||
+           ! cp -pP -- "$synthesis_file" "$previous"; then
+            printf 'Could not preserve the previous research synthesis: %s\n' "$synthesis_file" >&2
+            return 2
+        fi
+    fi
     if ! mv -f -- "$staged" "$destination_dir/"; then
         printf 'Could not publish research synthesis: %s\n' "$synthesis_file" >&2
         return 2
     fi
-    rmdir -- "$staging_dir" || return 2
-    trap - EXIT
-    if ! research_run_update "complete" "completed" "synthesis=$synthesis_file"; then
+    if ! research_run_update "complete" "completed" "synthesis=$synthesis_file" \
+        "${synthesis_file##*/}" "$synthesis_sha256"; then
         printf 'Could not record research completion for: %s\n' "$synthesis_file" >&2
         return 2
     fi
@@ -906,7 +1143,7 @@ research_number_in_snapshot() {
 research_collect_sources() {
     local task_group="$1" run_dir="${RESEARCH_RUN_DIR:?}"
     local sources="$run_dir/sources.jsonl" tmp="$run_dir/.sources.$$"
-    local catalog="$run_dir/source-catalog.md" seen="$run_dir/.source-urls.$$"
+    local seen="$run_dir/.source-urls.$$"
     : > "$tmp"; : > "$seen"
     local fetch_max
     case "${RESEARCH_INTENSITY:-standard}" in quick) fetch_max=0 ;; deep) fetch_max=20 ;; *) fetch_max=8 ;; esac
@@ -951,26 +1188,54 @@ research_collect_sources() {
                 "$(research_json_string "$sha")" "$(research_json_string "$independence")" >> "$tmp"
         done < <(research_extract_urls "$result")
     done
-    mv -f "$tmp" "$sources"; rm -f "$seen"
+    rm -f "$seen"
+    if [[ -d "$sources" ]] || ! mv -f "$tmp" "$sources"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    research_publish_source_catalog "$run_dir"
+}
+
+research_publish_source_catalog() (
+    local run_dir="$1" sources="$1/sources.jsonl" catalog="$1/source-catalog.md"
+    local staged source_ids sid surl spub sind sstatus snapshot expected_sha actual_sha index=0 fetched=0
+    [[ -f "$sources" && -r "$sources" && ! -d "$catalog" ]] || return 1
+    source_ids=$(sed -n 's/.*"source_id":"\([^"]*\)".*/\1/p' "$sources") || return 1
+    staged=$(mktemp "$run_dir/.source-catalog.XXXXXXXX") || return 1
+    # Bash 3.2 can drop function locals before running the EXIT trap.
+    # shellcheck disable=SC2064
+    trap "rm -f -- $(printf '%q' "$staged")" EXIT
     {
-        echo "# Research Source Catalog"
-        echo
-        if [[ "$index" -eq 0 ]]; then
+        printf '%s\n\n' '# Research Source Catalog' || return 1
+        if [[ -z "$source_ids" ]]; then
             echo "No external source URLs were found. Treat provider conclusions as analysis, not independent evidence."
         else
-            local sid surl spub sind sstatus
             while IFS= read -r sid; do
-                surl=$(research_source_field "$sources" "$sid" canonical_url)
-                spub=$(research_source_field "$sources" "$sid" publisher)
-                sind=$(research_source_field "$sources" "$sid" independence_key)
-                sstatus=$(research_source_field "$sources" "$sid" fetch_status)
+                surl=$(research_source_field "$sources" "$sid" canonical_url) || return 1
+                spub=$(research_source_field "$sources" "$sid" publisher) || return 1
+                sind=$(research_source_field "$sources" "$sid" independence_key) || return 1
+                sstatus=$(research_source_field "$sources" "$sid" fetch_status) || return 1
+                if [[ "$sstatus" == fetched ]]; then
+                    # An interrupted collection may have replaced a body before committing its ledger.
+                    snapshot="$run_dir/snapshots/${sid}.body"
+                    expected_sha=$(research_source_field "$sources" "$sid" content_sha256) || return 1
+                    if [[ ! "$sid" =~ ^S[0-9]{3,}$ || ! "$expected_sha" =~ ^[0-9a-f]{64}$ ||
+                          ! -f "$snapshot" || -L "$snapshot" ]] ||
+                       ! actual_sha=$(research_sha256 "$snapshot") || [[ "$actual_sha" != "$expected_sha" ]]; then
+                        printf 'Fetched research snapshot does not match the source ledger: %s\n' "$sid" >&2
+                        return 1
+                    fi
+                    fetched=$((fetched + 1))
+                fi
                 printf -- '- [source:%s] %s (publisher: %s; independence: %s; snapshot: %s)\n' \
-                    "$sid" "$surl" "${spub:-unknown}" "$sind" "$sstatus"
-            done < <(sed -n 's/.*"source_id":"\([^"]*\)".*/\1/p' "$sources")
+                    "$sid" "$surl" "${spub:-unknown}" "$sind" "$sstatus" || return 1
+                index=$((index + 1))
+            done <<< "$source_ids"
         fi
-    } > "$catalog"
+    } > "$staged" || return 1
+    mv -f "$staged" "$catalog" || return 1
     research_run_update "evidence_ready" "running" "sources=$index fetched=$fetched"
-}
+)
 
 research_source_catalog() {
     [[ -r "${RESEARCH_RUN_DIR:-}/source-catalog.md" ]] && cat "$RESEARCH_RUN_DIR/source-catalog.md"
@@ -1741,15 +2006,19 @@ research_resume_run() {
     local run_id="$1"
     OCTOPUS_RESEARCH_RUN_ID="$run_id" OCTOPUS_RESEARCH_RESUME=true \
         research_run_begin "$run_id" "" "standard" || return $?
-    local final="$RESULTS_DIR/probe-synthesis-${RESEARCH_RUN_ID}.md"
+    local final
+    if research_synthesis_already_complete "$RESEARCH_TASK_GROUP" false final; then
+        printf '%s\n' "$final"
+        return
+    fi
+    final="$RESULTS_DIR/probe-synthesis-${RESEARCH_RUN_ID}.md"
     local draft="$RESEARCH_RUN_DIR/synthesis-draft.md"
     if [[ -r "$draft" ]]; then
         research_synthesis_publish "$draft" "$final" || return 1
         printf '%s\n' "$final"
         return 0
     fi
-    research_collect_sources "$RESEARCH_TASK_GROUP" || return 1
-    synthesize_probe_results "$RESEARCH_TASK_GROUP" "$RESEARCH_PROMPT" "0"
+    research_synthesize_probe "$run_id" "$RESEARCH_TASK_GROUP" "$RESEARCH_PROMPT" "0" collect
 }
 
 research_probe_single_begin() {
@@ -1794,14 +2063,37 @@ research_probe_single_record() {
         "task_id=$task_id provider=$agent_type status=$status" || true
 }
 
-research_verify_run() {
+research_save_verification_draft() (
+    local draft="$1" run_dir="$2" staging_dir staged
+    staging_dir=$(mktemp -d "$run_dir/.synthesis.XXXXXX") || return 1
+    staged="$staging_dir/synthesis-draft.md"
+    # Bash 3.2 can drop function locals before running the EXIT trap.
+    # shellcheck disable=SC2064
+    trap "rm -f -- $(printf '%q' "$staged"); rmdir -- $(printf '%q' "$staging_dir")" EXIT
+    (umask 077; cat < "$draft" > "$staged") || return 1
+    # Rename onto the saved basename, even when the input was the saved draft.
+    mv -f -- "$staged" "$run_dir/"
+)
+
+research_verify_run() (
     local run_id="$1" draft="$2"
     [[ -r "$draft" ]] || { printf 'Synthesis draft is not readable: %s\n' "$draft" >&2; return 2; }
     OCTOPUS_RESEARCH_RUN_ID="$run_id" OCTOPUS_RESEARCH_RESUME=true \
         research_run_begin "$run_id" "" "standard" || return $?
     research_collect_sources "$RESEARCH_TASK_GROUP" || return 1
-    cp "$draft" "$RESEARCH_RUN_DIR/synthesis-draft.md" || return 1
-    local final="$RESULTS_DIR/probe-synthesis-$RESEARCH_RUN_ID.md"
-    research_synthesis_publish "$RESEARCH_RUN_DIR/synthesis-draft.md" "$final" || return 1
+    local staging_dir snapshot final
+    staging_dir=$(mktemp -d "$RESEARCH_RUN_DIR/.synthesis.XXXXXX") || return 1
+    snapshot="$staging_dir/input.md"
+    # shellcheck disable=SC2064
+    trap "rm -f -- $(printf '%q' "$snapshot"); rmdir -- $(printf '%q' "$staging_dir")" EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    if ! (umask 077; cat < "$draft" > "$snapshot") ||
+        ! research_save_verification_draft "$snapshot" "$RESEARCH_RUN_DIR"; then
+        printf 'Could not save research synthesis draft in: %s\n' "$RESEARCH_RUN_DIR" >&2
+        return 1
+    fi
+    final="$RESULTS_DIR/probe-synthesis-$RESEARCH_RUN_ID.md"
+    research_synthesis_publish "$snapshot" "$final" || return 1
     printf '%s\n' "$final"
-}
+)
