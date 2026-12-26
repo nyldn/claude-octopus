@@ -159,12 +159,18 @@ if ! LC_ALL=C awk '
   {
     visible = record
     scope = ""
+    if (html_block) {
+      if (strip_containers(record, html_scope) && scoped_line ~ /[^[:space:]]/) {
+        visible = scoped_line
+        scope = html_scope
+      } else html_block = 0
+    }
     if (in_comment) {
       if (strip_containers(record, comment_scope)) {
         visible = scoped_line
         scope = comment_scope
       } else in_comment = 0
-    } else if (pending_list_scope != "") {
+    } else if (!html_block && pending_list_scope != "") {
       if (strip_containers(record, pending_list_scope)) {
         visible = scoped_line
         scope = pending_list_scope
@@ -177,7 +183,7 @@ if ! LC_ALL=C awk '
   paragraph && interrupts_paragraph(record) { exit }
   # Indented code cannot interrupt a paragraph. Keep its continuation pending
   # so a subsequent setext underline can classify the whole heading.
-  !in_comment && scope == "" && /^(    | *\t)/ && /[^[:space:]]/ {
+  !html_block && !in_comment && scope == "" && /^(    | *\t)/ && /[^[:space:]]/ {
     if (paragraph) next
     found = 1
     exit
@@ -185,7 +191,7 @@ if ! LC_ALL=C awk '
   {
     in_list = 0
     for (;;) {
-      if (!in_comment && scope != "" && visible ~ /^(    | *\t)/ && visible ~ /[^[:space:]]/) {
+      if (!html_block && !in_comment && scope != "" && visible ~ /^(    | *\t)/ && visible ~ /[^[:space:]]/) {
         found = 1
         exit
       }
@@ -200,13 +206,20 @@ if ! LC_ALL=C awk '
             next
           }
           visible = substr(visible, close_at + 3)
-        } else if (!sub(/^[[:space:]]*<\/?[A-Za-z][A-Za-z0-9-]*([[:space:]]+[A-Za-z_:][A-Za-z0-9_.:-]*([[:space:]]*=[[:space:]]*("[^"]*"|\047[^\047]*\047|[^[:space:]"<>=\047`]+))?)*[[:space:]]*\/?>/, "", visible)) {
+        } else if (match(visible, /^[[:space:]]*<\/?[A-Za-z][A-Za-z0-9-]*([[:space:]]+[A-Za-z_:][A-Za-z0-9_.:-]*([[:space:]]*=[[:space:]]*("[^"]*"|\047[^\047]*\047|[^[:space:]"<>=\047`]+))?)*[[:space:]]*\/?>/)) {
+          tag_end = RLENGTH
+          if (interrupts_paragraph(substr(visible, 1, tag_end))) {
+            html_block = 1
+            html_scope = scope
+          }
+          visible = substr(visible, tag_end + 1)
+        } else {
           break
         }
         leading_markup = 1
       }
-      # Raw HTML tags are structure. Text after them or a block comment stays text.
-      if (leading_markup && visible ~ /[^[:space:]]/) { found = 1; exit }
+      # Inside an HTML block, Markdown-looking text still renders as text.
+      if ((leading_markup || html_block) && visible ~ /[^[:space:]]/) { found = 1; exit }
       if (visible !~ /[^[:space:]]/) {
         # An empty list marker can be followed by an indented block.
         if (in_list) pending_list_scope = scope
