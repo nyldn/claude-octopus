@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "12.3.0",
-  "description": "v12.3.0 \u2014 Providers with repeated temporary failures go on cooldown, a finished YAML workflow no longer blocks the next, and MCP clients can see which tools are read-only. Run /octo:setup.",
+  "version": "12.3.1",
+  "description": "v12.3.1 \u2014 GitHub installs include Council benchmarks, setup commands use release tags, and Staged Review preserves its snapshot and file paths. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"

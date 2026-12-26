@@ -1,6 +1,6 @@
 {
   "name": "@nyldn/octopus",
-  "version": "12.3.0",
+  "version": "12.3.1",
   "description": "Claude Octopus - Multi-AI orchestration plugin for Claude Code. Three brains, one workflow.",
   "main": "scripts/orchestrate.sh",
   "bin": {
@@ -57,6 +57,7 @@
     "mcp-server/package.json",
     "mcp-server/tsconfig.json",
     "managed-settings.d/",
+    "data/benchmarks/",
     "data/evals/",
     "evals/",
     "vendors/ui-ux-pro-max-skill/src/ui-ux-pro-max/",

@@ -592,16 +592,24 @@ group_orcarouter_provider() {
         test_fail "suffixed OrcaRouter agent fell through to another provider default"
     fi
 
-    test_case "model catalog includes the orcarouter fallback models"
+    test_case "model catalog lists supported OrcaRouter fallbacks and preserves native Opus"
     if is_known_model "anthropic/claude-sonnet-4.6" &&
-        is_known_model "anthropic/claude-opus-4.8" &&
         is_known_model "anthropic/claude-haiku-4.5" &&
         [[ "$(get_model_capability "anthropic/claude-sonnet-4.6" provider)" == "orcarouter" ]] &&
         [[ "$(get_model_capability "anthropic/claude-sonnet-4.6" context_k)" == "1000" ]] &&
-        [[ "$(get_model_capability "anthropic/claude-opus-4.8" context_k)" == "1000" ]]; then
+        [[ "$(_octo_get_model_catalog_raw "anthropic/claude-opus-4.8")" == *"|unknown" ]] &&
+        [[ "$(get_model_capability "claude-opus-4.8" provider)" == "claude" ]]; then
         test_pass
     else
         test_fail "orcarouter models missing or mislabeled in catalog"
+    fi
+
+    source "$PROJECT_ROOT/scripts/lib/providers.sh"
+    test_case "complex OrcaRouter reviews use the standard Sonnet route"
+    if [[ "$(get_orcarouter_model review 3)" == "anthropic/claude-sonnet-4.6" ]]; then
+        test_pass
+    else
+        test_fail "expected complex reviews to use anthropic/claude-sonnet-4.6"
     fi
 
     # Dispatch: the command builder must emit the shell-function executor for the

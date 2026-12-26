@@ -10,6 +10,7 @@ This page archives the detailed release highlights moved out of the top of `READ
 
 | Version | Highlights |
 |---------|------------|
+| **v12.3.1** | Council's refreshed benchmark data ships with GitHub installs. The npm and npx setup commands use GitHub tags. Staged Review uses one snapshot across both stages and keeps requested Git paths literal. |
 | **v12.3.0** | Providers that keep timing out, stalling or hitting temporary errors go on a five-minute cooldown. A finished or crashed YAML workflow no longer blocks the next one. MCP clients can tell read-only tools from workflows that run external providers. Optional context warnings now cover 65% and 75% as well as 80%. |
 | **v12.2.5** | Resume keeps looking after a handoff read fails. Design Lineage reports files it cannot search without stalling. Factory keeps satisfaction scores tied to the saved holdout evaluation. |
 | **v12.2.4** | Careful mode detects destructive commands in long input. Define keeps project state and the roadmap tied to its validated report. The UberLLM seat uses the current MartLLM endpoint. Local issue IDs stay unique past 999. |

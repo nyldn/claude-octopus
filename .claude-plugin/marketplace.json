@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "nyldn plugins for Claude Code workflows.",
-    "version": "12.3.0"
+    "version": "12.3.1"
   },
   "plugins": [
     {
@@ -15,8 +15,8 @@
         "source": "url",
         "url": "https://github.com/nyldn/claude-octopus.git"
       },
-      "description": "v12.3.0 - Providers with repeated temporary failures go on cooldown, a finished YAML workflow no longer blocks the next, and MCP clients can see which tools are read-only. 31 personas, 49 commands, 64 skills. Run /octo:setup.",
-      "version": "12.3.0",
+      "description": "v12.3.1 - GitHub installs include Council benchmarks, setup commands use release tags, and Staged Review preserves its snapshot and file paths. 31 personas, 49 commands, 64 skills. Run /octo:setup.",
+      "version": "12.3.1",
       "author": {
         "name": "nyldn",
         "url": "https://github.com/nyldn"
