@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Changed
+
+- GitHub releases no longer try to publish to npm. The upload had always failed.
+
+### Fixed
+
+- The install instructions work. The README and the installer's own messages
+  pointed to an npm package that was never published. Install the Claude Code
+  plugin from the marketplace, or the `octopus` command from GitHub.
+
 ## [12.3.0] - 2026-12-25
 
 ### Added
