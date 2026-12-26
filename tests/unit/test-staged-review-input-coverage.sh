@@ -636,6 +636,75 @@ for failure in failures:
 sys.exit(bool(failures))
 PY_LITERAL_PATH
 then test_pass; else test_fail "requested Git path was changed or expanded during admission"; fi
+
+test_case "working-tree review snapshots the active Git index without changing it"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_ACTIVE_INDEX'
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+root = Path(sys.argv[1])
+trees = ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills')
+failures = []
+for tree in trees:
+    entry = root / tree / 'skill-staged-review/SKILL.md'
+    section = entry.read_text().split('### Step 1b: Admit the Selected Snapshot', 1)[1]
+    admission = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+    with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
+        repo = Path(temporary) / 'repo'
+        repo.mkdir()
+        snapshots = Path(temporary) / 'snapshots'
+        snapshots.mkdir()
+        env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1',
+                   GIT_AUTHOR_NAME='Fixture', GIT_AUTHOR_EMAIL='fixture@example.invalid',
+                   GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.invalid',
+                   TMPDIR=str(snapshots))
+
+        def git(*args, git_env=env):
+            subprocess.run(['git', *args], cwd=repo, env=git_env, check=True, capture_output=True)
+
+        git('init', '-q', '-b', 'main')
+        selected = 'local-result.txt'
+        (repo / '.gitignore').write_text(f'{selected}\n')
+        git('add', '.gitignore')
+        git('commit', '-qm', 'baseline')
+        default_index = repo / '.git/index'
+        alternate_index = repo / '.git/alternate index \n'
+        active_env = dict(env, GIT_INDEX_FILE=str(alternate_index.relative_to(repo)))
+        git('read-tree', 'HEAD', git_env=active_env)
+        (repo / selected).write_text('index version\n')
+        git('add', '-f', '--', selected, git_env=active_env)
+        (repo / selected).write_text('current working-tree version\n')
+        default_before = default_index.read_bytes()
+        alternate_before = alternate_index.read_bytes()
+
+        for index_path in (active_env['GIT_INDEX_FILE'], str(alternate_index)):
+            for path in ('', selected):
+                result = subprocess.run(
+                    ['bash', '-eu', '-c', admission], cwd=repo,
+                    env=dict(active_env, GIT_INDEX_FILE=index_path, OCTOPUS_STAGED_REVIEW_SCOPE='working-tree',
+                             OCTOPUS_STAGED_REVIEW_PATH=path),
+                    capture_output=True, text=True, timeout=10,
+                )
+                matches = re.findall(r'^Admitted review snapshot: (.+)$', result.stdout, re.M)
+                diff = Path(matches[0]).read_text() if len(matches) == 1 else ''
+                if (result.returncode != 0 or diff.count('diff --git ') != 1
+                        or '+current working-tree version\n' not in diff):
+                    failures.append(f'{tree}: working-tree scope {path!r} omitted {selected} using {index_path!r}')
+                assert default_index.read_bytes() == default_before, 'default index changed'
+                assert alternate_index.read_bytes() == alternate_before, 'active index changed'
+
+total = len(trees) * 4
+print(f'{total - len(failures)}/{total} alternate-index controls passed')
+for failure in failures:
+    print(failure, file=sys.stderr)
+sys.exit(bool(failures))
+PY_ACTIVE_INDEX
+then test_pass; else test_fail "working-tree review did not preserve the active Git index"; fi
     ;;
 
 command-staged-review)
