@@ -28,6 +28,54 @@ run_agent_sync() {
     echo 'Score: 1.00'
 }
 
+test_case "Factory routes each operation and skips excluded providers even without health checks"
+if (
+    unset OCTO_ALLOWED_PROVIDERS
+    source "$PROJECT_ROOT/scripts/lib/model-resolver.sh"
+    source "$PROJECT_ROOT/scripts/lib/agent-spec.sh"
+    PLUGIN_DIR="$PROJECT_ROOT"
+    run_dir="$TEST_TMP_DIR/routing"
+    mkdir -p "$run_dir"
+    OCTOPUS_PROVIDERS_CONFIG="$run_dir/providers.json"
+    printf 'Check the invoice total.\n' > "$run_dir/spec.md"
+    printf '### Scenario 1: total\nCheck the sum.\n' > "$run_dir/scenarios-holdout.md"
+    cat > "$OCTOPUS_PROVIDERS_CONFIG" <<'JSON'
+{"routing":{"roles":{"spec-quality-analyst":{"provider":"openrouter","model":"openai/gpt-5.3"}},
+            "phases":{"factory":"commandcode:research"},
+            "fallbackChains":{"factory":[{"provider":"openai-compatible","model":"fixture-model"},
+                                         {"provider":"codex"}]}},
+ "providers":{"commandcode":{"research":"deepseek/deepseek-v4-pro"}}}
+JSON
+    run_agent_sync() {
+        printf '%s %s\n' "$4" "$1" >> "$run_dir/calls"
+        case "$4" in
+            spec-quality-analyst) echo '{"completeness":1,"clarity":1,"testability":1,"feasibility":1,"specificity":1,"structure":1,"consistency":1,"behavioral_coverage":1,"constraint_clarity":1,"dependency_completeness":1,"acceptance_criteria":1,"complexity_match":1}' ;;
+            qa-engineer) printf '### Scenario 1: invoice\nCheck the total.\n' ;;
+            qa-reviewer) printf '### Scenario 1: total\n**Verdict:** PASS\nScore: 1.00\n' ;;
+            evaluator) printf 'behavior_coverage: 1\nconstraint_adherence: 1\nquality: 1\n' ;;
+        esac
+    }
+    OCTOPUS_OPENROUTER_MODEL=openai/gpt-5.4 score_nlspec_quality "$run_dir/spec.md" "$run_dir" || exit 1
+    generate_factory_scenarios "$run_dir/spec.md" "$run_dir" || exit 1
+    OCTOPUS_FACTORY_AGENT=agy
+    OCTOPUS_FACTORY_QUALITY_AGENT=codex score_nlspec_quality "$run_dir/spec.md" "$run_dir" || exit 1
+    OCTOPUS_FACTORY_SCENARIOS_AGENT=codex generate_factory_scenarios "$run_dir/spec.md" "$run_dir" || exit 1
+    OCTO_ALLOWED_PROVIDERS=codex,agy
+    run_holdout_tests "$run_dir" || exit 1
+    OCTOPUS_FACTORY_HOLDOUT_AGENT=openai-tools:fixture-model run_holdout_tests "$run_dir" || exit 1
+    OCTOPUS_FACTORY_SATISFACTION_AGENT=openai-compatible-agent:fixture-model score_satisfaction "$run_dir" 0.9 1 || exit 1
+    diff -u - "$run_dir/calls" <<'EXPECTED'
+spec-quality-analyst openrouter:openai/gpt-5.4
+qa-engineer commandcode:deepseek/deepseek-v4-pro
+spec-quality-analyst codex
+qa-engineer codex
+qa-reviewer agy
+qa-reviewer codex
+evaluator codex
+EXPECTED
+); then test_pass
+else test_fail "Unexpected Factory provider or model"; fi
+
 for input in missing empty unstructured header headings single; do
     test_case "holdout rejects $input evidence before calling a provider"
     case_dir="$TEST_TMP_DIR/$input"
@@ -607,7 +655,7 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
             format_review_scorecard() { :; }
             write_structured_decision() { :; }
             octopus_complete() { :; }
-            octo_provider_allowed() { return 1; }
+            OCTO_ALLOWED_PROVIDERS=codex
             run_agent_sync() {
                 if [[ "$5" == ink ]]; then
                     if [[ "$pipeline_case" == ink-review-unavailable ]]; then return 42; fi
@@ -3108,6 +3156,7 @@ nqs_cases=(
     wrapped-fallback nested-wrapper malformed-wrapper extreme-exponent
     integer-score fenced-score fenced-crlf wrapped-crlf warn-score low-score
     just-below-warn just-below-pass evidence-failure missing-validator validator-error
+    capped-primary capped-configured-primary provider-persistence-failure
 )
 for nqs_case in "${nqs_cases[@]}"; do
     test_case "Factory admits only successful complete NQS evidence: $nqs_case"
@@ -3117,6 +3166,12 @@ for nqs_case in "${nqs_cases[@]}"; do
         mkdir -p "$TEST_TMP_DIR/nqs-$nqs_case"
         cd "$TEST_TMP_DIR/nqs-$nqs_case" || exit 1
         printf '# Fixture spec\n' > spec.md
+        OCTOPUS_PROVIDERS_CONFIG="$PWD/providers.json"
+        unset OCTOPUS_FACTORY_QUALITY_AGENT OCTOPUS_FACTORY_AGENT OCTOPUS_QUALITY_AGENT
+        if [[ "$nqs_case" == capped-configured-primary ]]; then
+            OCTOPUS_FACTORY_QUALITY_AGENT=claude-sonnet
+            printf '%s\n' '{"routing":{"fallbackChains":{"factory":[{"provider":"agy"}]}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+        fi
         scorecard() {
             jq -n --argjson score "$1" '
                 ["completeness", "clarity", "testability", "feasibility", "specificity",
@@ -3150,6 +3205,8 @@ for nqs_case in "${nqs_cases[@]}"; do
                     partial) printf '{"completeness":1.0}\n' ;;
                     empty-primary|wrapped-fallback|wrapped-crlf|nested-wrapper|malformed-wrapper|invalid-fallback) return 0 ;;
                     empty-failed-primary) return 42 ;;
+                    capped-primary|capped-configured-primary) return 65 ;;
+                    provider-persistence-failure) return 74 ;;
                     duplicate) scorecard 1 | jq -c . | sed 's/^{"completeness":1,/{"completeness":0.0,"completeness":1.0,/' ;;
                     out-of-range) scorecard 1.1 | jq -c . ;;
                     extreme-exponent) scorecard 2 | jq -c . | sed 's/:2/:1e-100000000/g' ;;
@@ -3197,9 +3254,16 @@ for nqs_case in "${nqs_cases[@]}"; do
             fi
             exit $?
         fi
+        if [[ "$nqs_case" == provider-persistence-failure ]]; then
+            rc=0
+            score_nlspec_quality spec.md . > summary 2> errors || rc=$?
+            [[ "$rc" == 1 && ! -e nqs-scores.json && ! -s summary &&
+               "$(cat providers)" == claude-sonnet ]]
+            exit $?
+        fi
         result=$(score_nlspec_quality spec.md . 2> errors) || exit 1
         case "$nqs_case" in
-            failed-provider|partial|duplicate|out-of-range|boolean|invalid-json|extreme-exponent)
+            failed-provider|partial|duplicate|out-of-range|boolean|invalid-json|extreme-exponent|capped-primary)
                 [[ "$result" == '0|FAIL' && ! -e nqs-scores.json &&
                    "$(cat providers)" == claude-sonnet ]]
                 exit $?
