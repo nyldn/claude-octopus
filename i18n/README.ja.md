@@ -20,13 +20,13 @@
 
 ## クイックスタート
 
-Claude Code プラグインマーケットプレイスから導入するか、GitHub から `octopus` コマンドをインストールして複数のホストを設定できます。方法 2 のコマンドを再実行すると更新されます。
+Claude Code プラグインマーケットプレイスから導入するか、GitHub から `octopus` コマンドをインストールして複数のホストを設定できます。方法 2 では、各ホストで Octopus を有効にするコマンドが表示されるので、それも実行してください。方法 2 のコマンドを再実行すると更新されます。
 
 ```bash
 # 方法 1 — Claude Code プラグインマーケットプレイス（セッション内: /plugin install octo@nyldn-plugins）
 claude plugin marketplace add https://github.com/nyldn/plugins.git && claude plugin install octo@nyldn-plugins
 
-# 方法 2 — クロスホスト対応 CLI ＆インストーラー、GitHub の最新リリース（Node 20+ と Git が必要）
+# 方法 2 — クロスホスト対応 CLI ＆インストーラー、GitHub の最新バージョンタグ（Node 20+ と Git が必要）
 npm install -g "github:nyldn/claude-octopus#semver:*" && octopus install --host auto --apply && octopus setup
 # Preview first without installing: npx "github:nyldn/claude-octopus#semver:*" install --dry-run
 ```

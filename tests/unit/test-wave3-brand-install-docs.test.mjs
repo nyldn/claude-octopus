@@ -919,6 +919,7 @@ test('scripts/release.sh and RELEASING.md track config/starter-hook-free-manifes
     'README.md quickstart must use persistent npm install -g flow',
   );
   assert.equal(readme.includes('npx "github:nyldn/claude-octopus#semver:*" install --host auto --apply'), false);
+  assert.ok(readme.includes('claude plugin marketplace add'), 'README.md must offer the plugin marketplace');
   assert.ok(
     readme.indexOf('claude plugin marketplace add') < readme.indexOf('npm install -g'),
     'README.md must offer the plugin marketplace first',

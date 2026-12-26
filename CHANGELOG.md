@@ -4,7 +4,8 @@
 
 ### Changed
 
-- GitHub releases no longer try to publish to npm. The upload had always failed.
+- Releases finish without a failed npm upload. Publishing to npm is now a manual,
+  optional step.
 
 ### Fixed
 

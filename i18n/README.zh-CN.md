@@ -20,13 +20,13 @@
 
 ## 快速开始
 
-通过 Claude Code 插件市场安装，或从 GitHub 安装 `octopus` 命令以配置多个宿主。再次运行方式二的命令即可更新。
+通过 Claude Code 插件市场安装，或从 GitHub 安装 `octopus` 命令以配置多个宿主。方式二会列出在各宿主中启用 Octopus 的命令，请一并执行。再次运行方式二的命令即可更新。
 
 ```bash
 # 方式一 — Claude Code 插件市场（或在会话中执行 /plugin install octo@nyldn-plugins）
 claude plugin marketplace add https://github.com/nyldn/plugins.git && claude plugin install octo@nyldn-plugins
 
-# 方式二 — 跨宿主 CLI 与安装器，从 GitHub 获取最新发布版（需要 Node 20+ 与 Git）
+# 方式二 — 跨宿主 CLI 与安装器，从 GitHub 获取最新版本标签（需要 Node 20+ 与 Git）
 npm install -g "github:nyldn/claude-octopus#semver:*" && octopus install --host auto --apply && octopus setup
 # Preview first without installing: npx "github:nyldn/claude-octopus#semver:*" install --dry-run
 ```

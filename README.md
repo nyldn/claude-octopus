@@ -27,13 +27,13 @@ Every AI model has blind spots. Claude Octopus supports twelve external provider
 
 ## Quickstart
 
-Install the Claude Code plugin, or install the `octopus` command from GitHub to set up several hosts. Run the Option 2 command again to update it.
+Install the Claude Code plugin, or install the `octopus` command from GitHub to set up several hosts. Option 2 prints the commands that turn Octopus on in each host; run those too. Run Option 2 again to update.
 
 ```bash
 # Option 1 — Claude Code plugin marketplace (inside Claude Code: /plugin install octo@nyldn-plugins)
 claude plugin marketplace add https://github.com/nyldn/plugins.git && claude plugin install octo@nyldn-plugins
 
-# Option 2 — Cross-host CLI and installer, latest release from GitHub (Node 20+ and Git)
+# Option 2 — Cross-host CLI and installer, newest version tag from GitHub (Node 20+ and Git)
 npm install -g "github:nyldn/claude-octopus#semver:*" && octopus install --host auto --apply && octopus setup
 # Preview first without installing: npx "github:nyldn/claude-octopus#semver:*" install --dry-run
 ```
