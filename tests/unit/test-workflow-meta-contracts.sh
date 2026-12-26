@@ -647,6 +647,11 @@ after_list_comment="$synthesis_results/after-list-comment.md"
 after_quoted_list_comment="$synthesis_results/after-quoted-list-comment.md"
 after_quote_code="$synthesis_results/after-quote-code.md"
 html_after_finding="$synthesis_results/html-after-finding.md"
+empty_html_synthesis="$synthesis_results/empty-html.md"
+commented_html_synthesis="$synthesis_results/commented-html.md"
+inline_html_synthesis="$synthesis_results/inline-html.md"
+finding_after_html_synthesis="$synthesis_results/finding-after-html.md"
+html_literal_synthesis="$synthesis_results/html-literal.md"
 longest_reference="$synthesis_results/longest-reference.md"
 overlong_reference="$synthesis_results/overlong-reference.md"
 unicode_reference="$synthesis_results/unicode-reference.md"
@@ -660,6 +665,11 @@ printf '# Findings\n- <!-- draft\n\nVerified finding.\n' > "$after_list_comment"
 printf '# Findings\n> 10. <!-- draft\n>     Hidden note.\n>\n> Verified finding.\n' > "$after_quoted_list_comment"
 printf '# Findings\n> <!-- draft\n    # Verified finding.\n' > "$after_quote_code"
 printf 'Verified finding.\n<div>\n---\n' > "$html_after_finding"
+printf '# Findings\n<div></div>\n' > "$empty_html_synthesis"
+printf '%s\n' '# Findings' '<div data-note="a > b">' '<!-- internal draft' 'notes -->' '</div>' > "$commented_html_synthesis"
+printf '# Findings\n<div>Verified finding</div>\n' > "$inline_html_synthesis"
+printf '# Findings\n<div><!-- note --></div>\n\nVerified finding.\n' > "$finding_after_html_synthesis"
+printf '# Findings\n~~~html\n<div></div>\n~~~\n' > "$html_literal_synthesis"
 printf '# Findings\n- ~~~\n  ~~~\n' > "$empty_list_fence"
 printf '# Findings\n1. ~~~\n   # Verified finding.\n   ~~~\n' > "$list_fence_finding"
 printf '# Findings\n-     # Verified finding.\n' > "$list_indented_finding"
@@ -711,7 +721,7 @@ for entry in "${verification_entries[@]}"; do
         "$empty_quoted_fence_synthesis" "$closed_quote_synthesis" "$reference_only_synthesis" \
         "$escaped_reference_synthesis" "$escaped_reference_destination" "$escaped_reference_title" \
         "$list_comment" "$longest_reference" "$unicode_reference" "$empty_list_fence" \
-        "$indented_list_comment"; do
+        "$indented_list_comment" "$empty_html_synthesis" "$commented_html_synthesis"; do
         rejected_name="${rejected_path##*/}"
         test_case "$entry synthesis gate rejects ${rejected_name:-an unspecified path}"
         if [[ -z "$synthesis_check" ]] ||
@@ -731,7 +741,8 @@ for entry in "${verification_entries[@]}"; do
         "$closed_quote_comment_synthesis" "$nested_quote_comment_synthesis" "$quoted_rule_comment_synthesis" \
         "$after_list_comment" "$after_quoted_list_comment" "$after_quote_code" "$html_after_finding" \
         "$overlong_reference" "$list_fence_finding" "$list_indented_finding" \
-        "$list_continuation_code"; do
+        "$list_continuation_code" "$inline_html_synthesis" "$finding_after_html_synthesis" \
+        "$html_literal_synthesis"; do
         test_case "$entry synthesis gate accepts ${accepted_path##*/} with findings"
         if [[ -n "$synthesis_check" ]] &&
            HOME="$synthesis_home" SYNTHESIS_FILE="$accepted_path" bash -euo pipefail -c "$synthesis_check" >/dev/null 2>&1; then

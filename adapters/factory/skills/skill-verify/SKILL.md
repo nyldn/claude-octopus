@@ -182,21 +182,24 @@ if ! LC_ALL=C awk '
         found = 1
         exit
       }
-      comment_closed = 0
+      leading_markup = 0
       if (paragraph && visible ~ /^[[:space:]]*<!--/) exit
-      while (in_comment || visible ~ /^[[:space:]]*<!--/) {
-        if (!in_comment) sub(/^[[:space:]]*<!--/, "", visible)
-        close_at = index(visible, "-->")
-        in_comment = !close_at
-        if (in_comment) {
-          comment_scope = scope
-          next
+      for (;;) {
+        if (in_comment || sub(/^[[:space:]]*<!--/, "", visible)) {
+          close_at = index(visible, "-->")
+          in_comment = !close_at
+          if (in_comment) {
+            comment_scope = scope
+            next
+          }
+          visible = substr(visible, close_at + 3)
+        } else if (!sub(/^[[:space:]]*<\/?[A-Za-z][A-Za-z0-9-]*([[:space:]]+[A-Za-z_:][A-Za-z0-9_.:-]*([[:space:]]*=[[:space:]]*("[^"]*"|\047[^\047]*\047|[^[:space:]"<>=\047`]+))?)*[[:space:]]*\/?>/, "", visible)) {
+          break
         }
-        visible = substr(visible, close_at + 3)
-        comment_closed = 1
+        leading_markup = 1
       }
-      # Text after a block comment stays text, even if it starts with hashes.
-      if (comment_closed && visible ~ /[^[:space:]]/) { found = 1; exit }
+      # Raw HTML tags are structure. Text after them or a block comment stays text.
+      if (leading_markup && visible ~ /[^[:space:]]/) { found = 1; exit }
       if (visible !~ /[^[:space:]]/) {
         # An empty list marker can be followed by an indented block.
         if (in_list) pending_list_scope = scope
@@ -296,8 +299,9 @@ fi
 printf 'Synthesis has content in %s.\n' "$synthesis_file"
 ```
 
-Headings, horizontal rules, empty task-list items, leading HTML comments, and
-ordinary single-line link definitions do not count as findings.
+Headings, horizontal rules, empty task-list items, HTML tags without visible
+text, leading HTML comments, and ordinary single-line link definitions do not
+count as findings.
 Read the checked file and verify its findings against the workflow's evidence
 before reporting success.
 
