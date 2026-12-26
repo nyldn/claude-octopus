@@ -393,6 +393,9 @@ if ! { exec 9>>"$SCRIPT_DIR/.launch.lock"; } ||
     exit 1
 fi
 
+# Bash saves the locked descriptor privately while this group runs in the
+# launcher shell. Git, the worker, and the registry cannot inherit the lock.
+{
 # A retry must not inherit the previous run's completion status.
 if [[ "$MODE" != --cleanup ]]; then
     rm -f "$SCRIPT_DIR/.done" "$SCRIPT_DIR/exit-code" || fail "ERROR: cannot clear completion markers"
@@ -522,7 +525,7 @@ printf '%s\n' "$EXIT_CODE" > "$SCRIPT_DIR/exit-code" ||
     fail "ERROR: cannot write exit-code; retained $WORKTREE_DIR"
 PENDING_DONE="$(mktemp "$SCRIPT_DIR/.done.XXXXXX")" ||
     fail "ERROR: cannot stage .done; retained $WORKTREE_DIR"
-trap 'rm -f -- "$PENDING_DONE"' EXIT
+trap 'rm -f -- "$PENDING_DONE" 9>&-' EXIT
 
 WORKTREE_REMOVED=0
 if [[ "$HIDDEN_INDEX" == 1 ]]; then
@@ -572,6 +575,7 @@ if [[ -x "$REGISTRY" ]]; then
         "$REGISTRY" update "$WP_ID" --status failed --error "Exit code $EXIT_CODE" 2>/dev/null || true
     fi
 fi
+} 9>&-
 LAUNCHEOF
 
 chmod +x ".octo/parallel/WP-N/launch.sh"

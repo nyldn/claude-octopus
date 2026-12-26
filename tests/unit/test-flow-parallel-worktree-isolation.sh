@@ -927,6 +927,8 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -954,7 +956,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
     summary = re.search(r'```bash\n(.*?)\n```', text.split('### STEP 7: Aggregate & Present', 1)[1], re.S)[1]
     launcher = re.search(r"<< 'LAUNCHEOF'\n(.*?)\nLAUNCHEOF", text, re.S)[1]
-    for scenario in ('write failure', 'success', 'concurrent retry', 'retry pending cleanup',
+    for scenario in ('write failure', 'success', 'private launch lock', 'concurrent retry', 'retry pending cleanup',
                      'stale diagnostics', 'dirty deferred cleanup', 'unreadable cleanup marker',
                      'marker lost before monitoring', 'stalled deferred cleanup',
                      'failed reused copy', 'changed retry base', 'missing retry base',
@@ -1012,6 +1014,45 @@ git commit -qm worker --allow-empty
                        CLAUDE_PLUGIN_ROOT=str(plugin), CODEX_PLUGIN_ROOT=str(plugin), OCTO_ROOT=str(plugin),
                        BASE_COMMIT=base)
             env.pop('PARALLEL_RETRY_FROM', None)
+            if scenario == 'private launch lock':
+                lock_probe = binary / 'lock-probe'
+                lock_probe.write_text('''#!/usr/bin/env python3
+import fcntl
+import os
+import sys
+
+try:
+    os.fstat(9)
+except OSError:
+    inherited = False
+else:
+    inherited = True
+with open(os.environ['LAUNCH_LOCK'], 'r+b') as lock:
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        held = True
+    else:
+        held = False
+with open(os.environ['LOCK_OBSERVATIONS'], 'a') as observations:
+    print(sys.argv[1], inherited, held, file=observations)
+''')
+                lock_probe.chmod(0o755)
+                real_git = shlex.quote(shutil.which('git'))
+                git = binary / 'git'
+                git.write_text(f'''#!/bin/bash
+if [[ "$3" == status ]]; then lock-probe git; fi
+exec {real_git} "$@"
+''')
+                git.chmod(0o755)
+                for cli in ('claude', 'codex', 'droid'):
+                    (binary / cli).write_text(provider.replace('git commit', 'lock-probe provider\ngit commit'))
+                registry = plugin / 'scripts/agent-registry.sh'
+                registry.parent.mkdir()
+                registry.write_text('#!/bin/bash\nexec lock-probe registry\n')
+                registry.chmod(0o755)
+                observations = project / 'lock-observations'
+                env.update(LAUNCH_LOCK=str(worker / '.launch.lock'), LOCK_OBSERVATIONS=str(observations))
             if scenario == 'launcher base mismatch':
                 subprocess.run(['git', 'commit', '-qm', 'new base', '--allow-empty'],
                                cwd=project, env=env, check=True)
@@ -1119,6 +1160,13 @@ git commit -qm worker --allow-empty
             (binary / 'bash').unlink(missing_ok=True)
             worktree = project.parent / '.octo-worktree-repo-WP-1'
             run_dir = next(worker.parent.glob('run-results.*'))
+            if scenario == 'private launch lock':
+                checks += 1
+                seen = set(observations.read_text().splitlines()) if observations.is_file() else set()
+                if result.returncode or seen != {'git False True', 'provider False True', 'registry False True'}:
+                    failures.append(f'{tree}: launch children saw the wrong lock state: {sorted(seen)}\n'
+                                    f'{result.stdout}{result.stderr}')
+                continue
             if scenario == 'launcher base mismatch':
                 checks += 1
                 if (result.returncode == 0 or worktree.exists()
