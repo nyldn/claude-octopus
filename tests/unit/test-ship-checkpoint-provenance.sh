@@ -299,12 +299,14 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
     metrics_recipe = re.search(r'```bash\n(.*?)\n```', metrics_section, re.S)[1]
     scenarios = ['success', 'archive missing', 'tag collision', 'changed source',
                  'retry', 'stale checkpoint object', 'tracked state retry', 'tracked state retry CRLF',
-                 'tracked state retry CRLF under LF checkout rules', 'tracked state retry binary rules']
+                 'tracked state retry CRLF under LF checkout rules', 'tracked state retry binary rules',
+                 'tracked archive changed before checkpoint', 'tracked binary archive changed before checkpoint']
     # Root can read a 000-mode file, so it cannot exercise an access denial.
     if os.geteuid() != 0:
         scenarios.append('archive unreadable')
     for scenario, strict, nested in itertools.product(scenarios, (False, True), (False, True)):
         tracked_retry = scenario.startswith('tracked state retry')
+        changed_archive = scenario.endswith('archive changed before checkpoint')
         with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
             checkout = Path(temporary)
             project = checkout / 'nested project' if nested else checkout
@@ -341,10 +343,10 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                 (checkout / '.gitattributes').write_text(f'STATE.md text eol={eol}\n')
                 state.write_bytes(ready.replace('\n', '\r\n').encode())
                 git('add', '.gitattributes')
-            elif scenario.endswith('binary rules'):
+            elif 'binary' in scenario:
                 (checkout / '.gitattributes').write_text('STATE.md -text\n')
                 git('add', '.gitattributes')
-            if tracked_retry:
+            if tracked_retry or changed_archive:
                 git('add', '-f', str(state.relative_to(checkout)))
             git('commit', '-qm', 'audited revision')
             if 'CRLF' in scenario:
@@ -371,6 +373,16 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                 (checkout / 'unreviewed').write_text('changed after audit\n')
             elif scenario == 'retry':
                 state.unlink()
+            elif changed_archive:
+                archived_state = project / env['ARCHIVE_DIR'] / 'STATE.md'
+                original = archived_state.read_bytes()
+                if 'binary' in scenario:
+                    altered = original.replace(b'\n', b'\r\n')
+                else:
+                    altered = original.replace(b'Phase:** 4', b'Phase:** 5')
+                assert original != altered
+                archived_state.write_bytes(altered)
+                assert not git('status', '--porcelain')
             tags_before = git('tag', '--format=%(objectname) %(refname)')
             if tracked_retry:
                 assert recipe.count('os.fsync(state)') == 1
@@ -380,6 +392,9 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
             valid = (result.returncode == 0) == (scenario == 'success')
             if scenario == 'archive unreadable':
                 valid = valid and 'cannot verify state archive' in result.stderr
+            if changed_archive:
+                valid = (valid and 'tracked state differs from the audited shipment update' in result.stderr
+                         and archived_state.read_bytes() == altered)
             if scenario == 'stale checkpoint object':
                 valid = valid and 'the saved checkpoint does not match this audited shipment' in result.stderr
             if scenario == 'retry':

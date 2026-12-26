@@ -440,7 +440,8 @@ Restore the exact `AUDIT_REPO` and `AUDIT_HEAD` from Phase 2 and the
 `ARCHIVE_TIMESTAMP` and `ARCHIVE_PROJECT_DIR` from Phase 4. For earlier archive
 records, supply the physical directory that created the archive. The
 repository root is the default for older root-level records. The archive must
-contain a readable UTF-8 `STATE.md` with a current status field. A later
+contain a readable UTF-8 `STATE.md` with a current status field. If Git tracks
+the state file, its archived contents must match the audited version. A later
 commit or uncommitted source requires a fresh audit before a shipped
 checkpoint.
 Restore `VALIDATION_FILE` from the successful validation. Run the entire block
@@ -467,7 +468,7 @@ Any separate source or state edit still requires a clean, audited revision.
 CHECKPOINT_REPO=$(git rev-parse --show-toplevel) || exit 1
 CHECKPOINT_COMMIT=$(git rev-parse --verify HEAD^{commit}) || exit 1
 CHECKPOINT_STATUS=$(git status --porcelain=v1 --untracked-files=all --ignore-submodules=none) || exit 1
-CHECKPOINT_DIRTY_STATE=$(python3 -I - "$CHECKPOINT_REPO" "$ARCHIVE_TIMESTAMP" "${ARCHIVE_PROJECT_DIR:-}" "${CHECKPOINT_TAG_OBJECT:-}" <<'PY_CHECKPOINT_INDEX'
+CHECKPOINT_DIRTY_STATE=$(python3 -I - "$CHECKPOINT_REPO" "$ARCHIVE_TIMESTAMP" "${ARCHIVE_PROJECT_DIR:-}" "${CHECKPOINT_TAG_OBJECT:-}" "$CHECKPOINT_COMMIT" <<'PY_CHECKPOINT_INDEX'
 from contextlib import ExitStack
 from pathlib import Path
 import os
@@ -486,6 +487,10 @@ try:
     project_parts = project.relative_to(repository).parts
     if '..' in project_parts:
         raise ValueError('expected an archive project inside the audited checkout')
+    state_path = '/'.join((*project_parts, '.octo', 'STATE.md'))
+    git = ['git', '-C', sys.argv[1]]
+    commit = sys.argv[5]
+    tree_entry = subprocess.check_output([*git, 'ls-tree', '-z', commit, '--', f':(literal){state_path}'])
     with ExitStack() as opened:
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
         directory = os.open(repository, flags)
@@ -511,14 +516,26 @@ try:
                     has_current_status = True
         if not has_current_status:
             raise ValueError('archived STATE.md has no current status field')
-except (OSError, ValueError) as error:
+        if tree_entry:
+            mode, kind, expected_blob = tree_entry.split(b'\t', 1)[0].split()
+            if kind != b'blob' or mode not in (b'100644', b'100755'):
+                raise ValueError('expected the audited STATE.md to be a regular file')
+            original = subprocess.check_output([*git, 'cat-file', '--filters', f'{commit}:{state_path}'])
+            with os.fdopen(state_file, 'rb', closefd=False) as archived_state:
+                archived_state.seek(0)
+                archived = archived_state.read(len(original) + original.count(b'\n') + 1)
+            # Allow checkout line endings only when Git maps them to the audited blob.
+            if (archived.replace(b'\r\n', b'\n') != original.replace(b'\r\n', b'\n')
+                    or subprocess.check_output([*git, 'hash-object', f'--path={state_path}', '--stdin'],
+                                               input=archived).strip() != expected_blob):
+                raise ValueError('tracked state differs from the audited shipment update; preserve the archive')
+except (OSError, ValueError, subprocess.CalledProcessError) as error:
     sys.exit(f'Checkpoint pending: cannot verify state archive {archive_name!r}: {error}')
 
 # Check each initialized submodule too: parent status can hide child index flags.
 
 pending = [sys.argv[1]]
 seen = set()
-state_path = '/'.join((*project_parts, '.octo', 'STATE.md'))
 dirty_state = ''
 while pending:
     root = pending.pop()
