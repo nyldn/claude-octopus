@@ -608,6 +608,110 @@ else
     test_fail "retry discarded or rejected existing work after the shared base"
 fi
 
+mkdir -p "$PLUGIN_DIR/scripts"
+cat > "$PLUGIN_DIR/scripts/agent-registry.sh" <<'REGISTRY_STUB'
+#!/bin/bash
+printf '%s\n' "$*" >> "$REGISTRY_LOG"
+REGISTRY_STUB
+chmod +x "$PLUGIN_DIR/scripts/agent-registry.sh"
+for skill in "${SKILL_FILES[@]}" "$PROJECT_ROOT/portable-skills/flow-parallel/SKILL.md" \
+    "$PROJECT_ROOT/adapters/factory/skills/flow-parallel/SKILL.md"; do
+    for blocked_file in commit-count exit-code .done existing-marker; do
+        test_case "${skill#"$PROJECT_ROOT"/} keeps committed work when $blocked_file cannot be written"
+        dir=$(mktemp -d "$TEST_TMP_DIR/completion.XXXXXX")
+        wp="WP-${dir##*.}"
+        printf 'do the thing\n' > "$dir/instructions.md"
+        render_launch "$skill" "$FIXTURE" "$wp" "octo/$wp" main "$dir/launch.sh"
+        expected_path="$dir/$blocked_file"
+        obstruct="mkdir -- '$expected_path'"
+        if [[ "$blocked_file" == existing-marker ]]; then
+            expected_path="$dir/.done"
+            obstruct="printf 'preserve me\\n' > '$expected_path'"
+        fi
+        make_stub "printf 'committed\\n' > wp.txt && git add wp.txt && git commit --quiet -m 'worker commit' && $obstruct"
+        rc=0
+        PATH="$STUB_BIN:$PATH" HOME="$TEST_TMP_DIR/home" OCTO_ROOT="$PLUGIN_DIR" \
+            REGISTRY_LOG="$dir/registry.log" \
+            bash "$dir/launch.sh" > "$dir/stdout" 2> "$dir/stderr" || rc=$?
+        retained="$TEST_TMP_DIR/.octo-worktree-repo-$wp"
+        if [[ "$rc" == 1 && -f "$retained/wp.txt" ]] &&
+            { [[ -d "$expected_path" ]] || [[ "$(cat "$expected_path")" == 'preserve me' ]]; } &&
+            [[ "$(git -C "$retained" rev-list --count main..HEAD)" == 1 ]] &&
+            grep -Fq "cannot write ${expected_path##*/}" "$dir/stderr" &&
+            grep -Fq "update $wp --status failed" "$dir/registry.log" &&
+            ! grep -Fq -- '--status done' "$dir/registry.log"; then
+            test_pass
+        else
+            test_fail "completion write failure returned $rc or lost its worktree or failure status"
+        fi
+    done
+done
+rm "$PLUGIN_DIR/scripts/agent-registry.sh"
+
+# Observe the launcher evidence while Git cleanup is still running.
+TEST_REAL_GIT="$(command -v git)"
+export TEST_REAL_GIT
+cat > "$STUB_BIN/git" <<'GITSTUB'
+#!/usr/bin/env bash
+if [[ "$*" == "worktree remove "* ]]; then
+    if [[ -f .octo/parallel/WP-1/.done ]]; then : > "$EARLY_MARKER"; fi
+    if [[ "$CLEANUP_RESULT" == fail ]]; then exit 77; fi
+    if [[ "$CLEANUP_RESULT" == block-* ]]; then
+        "$TEST_REAL_GIT" "$@" &&
+            rm -- .octo/parallel/WP-1/agent.log &&
+            mkdir -- .octo/parallel/WP-1/.done .octo/parallel/WP-1/agent.log
+        exit $?
+    fi
+fi
+if [[ "$*" == "worktree add "* && "$CLEANUP_RESULT" == block-reattachment && -d .octo/parallel/WP-1/.done ]]; then
+    exit 77
+fi
+exec "$TEST_REAL_GIT" "$@"
+GITSTUB
+chmod +x "$STUB_BIN/git"
+for skill in "${SKILL_FILES[@]}" "$PROJECT_ROOT/portable-skills/flow-parallel/SKILL.md" \
+    "$PROJECT_ROOT/adapters/factory/skills/flow-parallel/SKILL.md"; do
+    for cleanup_result in success fail block-publication block-reattachment; do
+        test_case "${skill#"$PROJECT_ROOT"/} waits for $cleanup_result cleanup before reporting completion"
+        dir="$FIXTURE/.octo/parallel/WP-1"
+        mkdir -p "$dir"
+        printf '{"work_packages":[{"id":"WP-1"}]}\n' > "$dir/../wbs.json"
+        printf 'do the thing\n' > "$dir/instructions.md"
+        run_dir=$(mktemp -d "$TEST_TMP_DIR/cleanup.XXXXXX")
+        branch="octo/${run_dir##*/}"
+        render_launch "$skill" "$FIXTURE" WP-1 "$branch" main "$dir/launch.sh"
+        make_stub 'printf "committed\n" > wp.txt && git add wp.txt && git commit --quiet -m "worker commit"'
+        rc=0
+        PATH="$STUB_BIN:$PATH" HOME="$TEST_TMP_DIR/home" OCTO_ROOT="$PLUGIN_DIR" \
+            EARLY_MARKER="$run_dir/early-marker" CLEANUP_RESULT="$cleanup_result" \
+            bash "$dir/launch.sh" > "$dir/stdout" 2> "$dir/stderr" || rc=$?
+        retained="$TEST_TMP_DIR/.octo-worktree-repo-WP-1"
+        case "$cleanup_result" in
+            success) [[ "$rc" == 0 && ! -d "$retained" && -f "$dir/.done" ]] ;;
+            fail) [[ "$rc" == 1 && -f "$retained/wp.txt" && -f "$dir/.done" ]] ;;
+            block-publication) [[ "$rc" == 1 && -f "$retained/wp.txt" && -d "$dir/.done" ]] ;;
+            block-reattachment) [[ "$rc" == 1 && ! -d "$retained" && -d "$dir/.done" ]] &&
+                git -C "$FIXTURE" show "$branch:wp.txt" >/dev/null &&
+                grep -Fq "recover commits from $branch" "$dir/stderr" ;;
+        esac && state_matches=1 || state_matches=0
+        case "$cleanup_result" in
+            success) expected_rc=0 ;;
+            *) expected_rc=1 ;;
+        esac
+        if [[ "$state_matches" == 1 && ! -e "$run_dir/early-marker" && "$(cat "$dir/exit-code")" == "$expected_rc" ]]; then
+            test_pass
+        else
+            test_fail "cleanup $cleanup_result (exit $rc): $(cat "$dir/stderr")"
+        fi
+        if [[ -d "$retained" ]]; then
+            "$TEST_REAL_GIT" -C "$FIXTURE" worktree remove "$retained"
+        fi
+        if [[ -d "$dir/.done" ]]; then rmdir -- "$dir/.done"; fi
+        if [[ -d "$dir/agent.log" ]]; then rmdir -- "$dir/agent.log"; fi
+    done
+done
+rm "$STUB_BIN/git"
+
 test_case "uncommitted work is kept, not force-removed"
 make_stub 'printf "unsaved\n" > stranded.txt; echo done'
 run_package WP-3 octo/wp-3
@@ -814,6 +918,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd -P "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
+while IFS= read -r git_var; do unset "$git_var"; done < <(git rev-parse --local-env-vars)
+unset "${!GIT_CONFIG_KEY_@}" "${!GIT_CONFIG_VALUE_@}"
 test_suite "Parallel wave success gates"
 test_case "invalid plans stop launch and unsuccessful prerequisites stop dependent waves"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY'
@@ -821,6 +927,8 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -836,7 +944,8 @@ bad_plans = ('missing WBS', 'malformed WBS', 'empty WBS', 'invalid wave',
              'unknown dependency', *conflicting_outputs, *file_directory_conflicts)
 successful_plans = ('success', 'late success', 'legacy wave default', 'plan replaced after admission',
                     'ordered shared output', 'transitively ordered shared output',
-                    'ordered file replacement', 'similar output names')
+                    'ordered file replacement', 'similar output names',
+                    'missing live dependency marker', 'changed live dependency status')
 worker_exit_cases = ('worker exits without marker', 'worker fails after marker')
 sibling_cases = ('launcher failure cancels sibling', 'reported failure cancels sibling')
 for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills'):
@@ -845,8 +954,361 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
     text = (ref_file if ref_file.is_file() else skill_dir / 'SKILL.md').read_text()
     section = text.split('**Wave-based launch sequence:**', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+    summary = re.search(r'```bash\n(.*?)\n```', text.split('### STEP 7: Aggregate & Present', 1)[1], re.S)[1]
+    launcher = re.search(r"<< 'LAUNCHEOF'\n(.*?)\nLAUNCHEOF", text, re.S)[1]
+    for scenario in ('write failure', 'success', 'private launch lock', 'concurrent retry', 'retry pending cleanup',
+                     'stale diagnostics', 'dirty deferred cleanup', 'unreadable cleanup marker',
+                     'marker lost before monitoring', 'stalled deferred cleanup',
+                     'failed reused copy', 'changed retry base', 'missing retry base',
+                     'launcher base mismatch'):
+        write_fails = scenario == 'write failure'
+        concurrent = scenario == 'concurrent retry'
+        pending = scenario == 'retry pending cleanup'
+        with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
+            project = Path(temporary) / 'repo'
+            project.mkdir()
+            home = Path(temporary) / 'home'
+            home.mkdir()
+            env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / '.config'),
+                       GIT_CONFIG_GLOBAL=str(home / '.gitconfig'), GIT_CONFIG_NOSYSTEM='1')
+            for args in (('init', '-q'), ('config', 'user.name', 'Fixture'),
+                         ('config', 'user.email', 'fixture@example.invalid'),
+                         ('commit', '-qm', 'base', '--allow-empty')):
+                subprocess.run(['git', *args], cwd=project, env=env, check=True)
+            base = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=project, env=env, text=True).strip()
+            worker = project / '.octo/parallel/WP-1'
+            worker.mkdir(parents=True)
+            (worker.parent / 'wbs.json').write_text(json.dumps({'work_packages': [{'id': 'WP-1'}]}))
+            (worker / 'instructions.md').touch()
+            (worker / 'launch.sh').write_text(launcher.replace('<absolute-project-root-path>', str(project))
+                                            .replace('WP-N', 'WP-1').replace('<wp-branch-name>', 'octo/wp-1')
+                                            .replace('<base-ref>', base))
+            binary = Path(temporary) / 'bin'
+            binary.mkdir()
+            provider = """#!/bin/bash
+if [[ -n "${RETRY_SIGNAL_DIR:-}" ]]; then
+    : > "$RETRY_SIGNAL_DIR/retry-ready"
+    for ((i=0; i<500; i++)); do
+        if [[ -e "$RETRY_SIGNAL_DIR/release-retry" ]]; then
+            [[ -d "$PWD" ]] || exit 71
+            exit 7
+        fi
+        /bin/sleep 0.01
+    done
+    exit 70
+fi
+git commit -qm worker --allow-empty
+"""
+            for cli in ('claude', 'codex', 'droid'):
+                path = binary / cli
+                path.write_text(provider)
+                path.chmod(0o755)
+            sleep = binary / 'sleep'
+            sleep.write_text('#!/bin/bash\nexec /bin/sleep 0.05\n')
+            sleep.chmod(0o755)
+            plugin = Path(temporary) / 'plugin'
+            manifest = plugin / '.claude-plugin/plugin.json'
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text('{"name":"octo"}')
+            env.update(PATH=str(binary) + ':' + os.environ['PATH'],
+                       CLAUDE_PLUGIN_ROOT=str(plugin), CODEX_PLUGIN_ROOT=str(plugin), OCTO_ROOT=str(plugin),
+                       BASE_COMMIT=base)
+            env.pop('PARALLEL_RETRY_FROM', None)
+            if scenario == 'private launch lock':
+                lock_probe = binary / 'lock-probe'
+                lock_probe.write_text('''#!/usr/bin/env python3
+import fcntl
+import os
+import sys
+
+try:
+    os.fstat(9)
+except OSError:
+    inherited = False
+else:
+    inherited = True
+with open(os.environ['LAUNCH_LOCK'], 'r+b') as lock:
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        held = True
+    else:
+        held = False
+with open(os.environ['LOCK_OBSERVATIONS'], 'a') as observations:
+    print(sys.argv[1], inherited, held, file=observations)
+''')
+                lock_probe.chmod(0o755)
+                real_git = shlex.quote(shutil.which('git'))
+                git = binary / 'git'
+                git.write_text(f'''#!/bin/bash
+if [[ "$3" == status ]]; then lock-probe git; fi
+exec {real_git} "$@"
+''')
+                git.chmod(0o755)
+                for cli in ('claude', 'codex', 'droid'):
+                    (binary / cli).write_text(provider.replace('git commit', 'lock-probe provider\ngit commit'))
+                registry = plugin / 'scripts/agent-registry.sh'
+                registry.parent.mkdir()
+                registry.write_text('#!/bin/bash\nexec lock-probe registry\n')
+                registry.chmod(0o755)
+                observations = project / 'lock-observations'
+                env.update(LAUNCH_LOCK=str(worker / '.launch.lock'), LOCK_OBSERVATIONS=str(observations))
+            if scenario == 'launcher base mismatch':
+                subprocess.run(['git', 'commit', '-qm', 'new base', '--allow-empty'],
+                               cwd=project, env=env, check=True)
+                env['BASE_COMMIT'] = subprocess.check_output(
+                    ['git', 'rev-parse', 'HEAD'], cwd=project, env=env, text=True).strip()
+            wave_recipe = recipe
+            if scenario == 'stale diagnostics':
+                (worker / 'output.md').write_text('previous output\n')
+                (worker / 'agent.log').write_text('previous log\n')
+                bad_plugin = str(Path(temporary) / 'missing-plugin')
+                env.update(CLAUDE_PLUGIN_ROOT=bad_plugin, CODEX_PLUGIN_ROOT=bad_plugin, OCTO_ROOT=bad_plugin)
+            if scenario == 'dirty deferred cleanup':
+                wave_recipe = '''bash() {
+  if [[ "$2" == --cleanup ]]; then
+    : > ../.octo-worktree-repo-WP-1/retain-during-cleanup
+  fi
+  command bash "$@"
+}
+''' + recipe
+            if scenario == 'stalled deferred cleanup':
+                hook = project / 'stall-status'
+                hook.write_text('#!/bin/bash\n: > "$STALL_STARTED"\nexec /bin/sleep 2\n')
+                hook.chmod(0o755)
+                subprocess.run(['git', 'config', 'extensions.worktreeConfig', 'true'],
+                               cwd=project, env=env, check=True)
+                env.update(STALL_STARTED=str(project / 'stall-started'), STALL_HOOK=str(hook))
+                wave_recipe = '''bash() {
+  if [[ "$1" == */WP-1/launch.sh && "$2" == --cleanup ]]; then
+    compgen -G ".octo/parallel/run-results.*/WP-2/exit-code" >/dev/null || : > cleaned-before-sibling
+    git -C ../.octo-worktree-repo-WP-1 config --worktree core.fsmonitor "$STALL_HOOK" || return 74
+  fi
+  command bash "$@"
+}
+''' + recipe.replace('CLEANUP_TIMEOUT=10', 'CLEANUP_TIMEOUT=1')
+                sibling = worker.parent / 'WP-2'
+                sibling.mkdir()
+                (sibling / 'instructions.md').touch()
+                (sibling / 'launch.sh').write_text((worker / 'launch.sh').read_text()
+                                                   .replace('WP-1', 'WP-2')
+                                                   .replace('octo/wp-1', 'octo/wp-2'))
+                (worker.parent / 'wbs.json').write_text(json.dumps({
+                    'work_packages': [
+                        {'id': 'WP-1', 'wave': 1},
+                        {'id': 'WP-2', 'wave': 2, 'dependencies': ['WP-1']},
+                    ],
+                }))
+            if scenario == 'unreadable cleanup marker':
+                wave_recipe = '''bash() {
+  if [[ "$2" != --cleanup ]]; then command bash "$@"; return $?; fi
+  local marker="${1%/*}/.done" status=0
+  mv "$marker" "$marker.saved" || return 74
+  command bash "$@" || status=$?
+  mv "$marker.saved" "$marker" || return 74
+  return "$status"
+}
+''' + recipe
+            if scenario == 'marker lost before monitoring':
+                wave_recipe = '''cat() {
+  if [[ "$1" == */.pending-WP-1/worker-exit-code ]]; then
+    mv .octo/parallel/WP-1/.done .octo/parallel/WP-1/.done.saved || return 74
+  fi
+  command cat "$@"
+}
+''' + recipe
+            if write_fails:
+                wave_recipe = '''python3() {
+  if [[ "$3" == */.pending-WP-1 && "$4" == */WP-1 ]]; then return 1; fi
+  command python3 "$@"
+}
+''' + recipe
+            if concurrent:
+                wave_recipe = '''bash() {
+  if [[ "$2" != --cleanup ]]; then command bash "$@"; return $?; fi
+  RETRY_SIGNAL_DIR="$PWD" command bash "$1" > retry.log 2>&1 &
+  local retry_pid=$! cleanup_status=0
+  for ((i=0; i<300; i++)); do
+    [[ ! -e retry-ready ]] || break
+    /bin/sleep 0.01
+  done
+  if [[ ! -e retry-ready ]]; then
+    wait "$retry_pid"
+    return 72
+  fi
+  command bash "$@" || cleanup_status=$?
+  [[ ! -d ../.octo-worktree-repo-WP-1 ]] || : > checkout-retained
+  : > release-retry
+  wait "$retry_pid"
+  return "$cleanup_status"
+}
+''' + recipe
+            if pending:
+                wave_recipe = '''bash() {
+  if [[ "$2" == --cleanup ]]; then exit 73; fi
+  command bash "$@"
+}
+''' + recipe
+            if wave_recipe.startswith('bash()'):
+                bash_wrapper, wave_recipe = wave_recipe.split('}\n', 1)
+                wrapped_bash = binary / 'bash'
+                wrapped_bash.write_text('#!/bin/bash\n' + bash_wrapper.replace('command bash', '/bin/bash')
+                                        + '}\nbash "$@"\n')
+                wrapped_bash.chmod(0o755)
+            result = subprocess.run(['bash', '-c', wave_recipe], cwd=project, env=env,
+                                    capture_output=True, text=True, timeout=15)
+            (binary / 'bash').unlink(missing_ok=True)
+            worktree = project.parent / '.octo-worktree-repo-WP-1'
+            run_dir = next(worker.parent.glob('run-results.*'))
+            if scenario == 'private launch lock':
+                checks += 1
+                seen = set(observations.read_text().splitlines()) if observations.is_file() else set()
+                if result.returncode or seen != {'git False True', 'provider False True', 'registry False True'}:
+                    failures.append(f'{tree}: launch children saw the wrong lock state: {sorted(seen)}\n'
+                                    f'{result.stdout}{result.stderr}')
+                continue
+            if scenario == 'launcher base mismatch':
+                checks += 1
+                if (result.returncode == 0 or worktree.exists()
+                        or 'launcher base does not match the wave base' not in result.stderr):
+                    failures.append(f'{tree}: worker ran with a different base than its wave\n'
+                                    f'{result.stdout}{result.stderr}')
+                continue
+            if scenario == 'stalled deferred cleanup':
+                checks += 1
+                request = run_dir / 'WP-1/cleanup-request'
+                sibling_status = run_dir / 'WP-2/exit-code'
+                if (result.returncode or not (project / 'stall-started').is_file()
+                        or (project / 'cleaned-before-sibling').exists()
+                        or not request.is_file() or not worktree.is_dir()
+                        or not sibling_status.is_file() or sibling_status.read_text().strip() != '0'
+                        or 'did not finish' not in result.stderr):
+                    failures.append(f'{tree}: stalled cleanup lost its request or blocked another worker\n'
+                                    f'{result.stdout}{result.stderr}')
+                    continue
+                subprocess.run(['git', 'config', '--worktree', '--unset', 'core.fsmonitor'],
+                               cwd=worktree, env=env, check=True)
+                retry = subprocess.run(['bash', '-c', recipe], cwd=project,
+                                       env=dict(env, PARALLEL_RETRY_FROM=str(run_dir)),
+                                       capture_output=True, text=True, timeout=15)
+                retry_dir = next(path for path in worker.parent.glob('run-results.*') if path != run_dir)
+                if retry.returncode or worktree.exists() or (retry_dir / 'WP-1/cleanup-request').exists():
+                    failures.append(f'{tree}: retry did not finish timed-out cleanup\n'
+                                    f'{retry.stdout}{retry.stderr}')
+                continue
+            if scenario == 'stale diagnostics':
+                checks += 1
+                record = run_dir / 'WP-1'
+                if (result.returncode == 0 or not (record / 'exit-code').is_file()
+                        or (record / 'exit-code').read_text().strip() != '1'
+                        or (record / 'output.md').exists() or (record / 'agent.log').exists()
+                        or (worker / 'agent.log').read_text() != 'previous log\n'):
+                    failures.append(f'{tree}: failed launch did not isolate earlier diagnostics\n'
+                                    f'{result.stdout}{result.stderr}')
+                continue
+            branch_commit = subprocess.check_output(['git', 'rev-parse', 'octo/wp-1'], cwd=project, env=env, text=True).strip()
+            if scenario in ('changed retry base', 'missing retry base'):
+                checks += 1
+                retry_env = dict(env, PARALLEL_RETRY_FROM=str(run_dir))
+                if scenario == 'changed retry base':
+                    subprocess.run(['git', 'commit', '-qm', 'new base', '--allow-empty'],
+                                   cwd=project, env=env, check=True)
+                    new_base = subprocess.check_output(
+                        ['git', 'rev-parse', 'HEAD'], cwd=project, env=env, text=True).strip()
+                    retry_env['BASE_COMMIT'] = new_base
+                    launch = worker / 'launch.sh'
+                    launch.write_text(launch.read_text().replace(base, new_base))
+                else:
+                    (run_dir / 'base-commit').unlink(missing_ok=True)
+                retry = subprocess.run(['bash', '-c', recipe], cwd=project, env=retry_env,
+                                       capture_output=True, text=True, timeout=15)
+                new_runs = [path for path in worker.parent.glob('run-results.*') if path != run_dir]
+                if (result.returncode or retry.returncode == 0
+                        or any((path / 'WP-1').exists() for path in new_runs)
+                        or 'same saved base commit' not in retry.stderr):
+                    failures.append(f'{tree}: {scenario} reused an unbound successful result\n'
+                                    f'{retry.stdout}{retry.stderr}')
+                continue
+            if scenario == 'failed reused copy':
+                checks += 1
+                interrupted_copy = '''cp() {
+  if [[ "$1" == -R && "$3" == */WP-1 ]]; then
+    mkdir -- "$4" || return 74
+    printf '0\\n' > "$4/exit-code"
+    printf 'partial output\\n' > "$4/output.md"
+    return 74
+  fi
+  command cp "$@"
+}
+''' + recipe
+                retry_env = dict(env, PARALLEL_RETRY_FROM=str(run_dir))
+                failed_retry = subprocess.run(['bash', '-c', interrupted_copy], cwd=project,
+                                              env=retry_env, capture_output=True, text=True, timeout=15)
+                failed_dir = next(path for path in worker.parent.glob('run-results.*') if path != run_dir)
+                failed_summary = subprocess.run(['bash', '-c', summary], cwd=project,
+                                                env=dict(env, PARALLEL_RESULTS_DIR=str(failed_dir)),
+                                                capture_output=True, text=True, timeout=15)
+                retry = subprocess.run(['bash', '-c', recipe], cwd=project, env=retry_env,
+                                       capture_output=True, text=True, timeout=15)
+                recovered_dir = next(path for path in worker.parent.glob('run-results.*')
+                                     if path not in (run_dir, failed_dir))
+                if (result.returncode or not failed_retry.returncode or (failed_dir / 'WP-1').exists()
+                        or 'INCOMPLETE' not in failed_summary.stdout
+                        or retry.returncode or not (recovered_dir / 'WP-1/.reused').is_file()
+                        or (recovered_dir / 'WP-1/output.md').read_bytes() != (run_dir / 'WP-1/output.md').read_bytes()):
+                    failures.append(f'{tree}: a failed copy published incomplete reused evidence or prevented retry\n'
+                                    f'{failed_retry.stdout}{failed_retry.stderr}{retry.stdout}{retry.stderr}')
+                continue
+            if scenario in ('dirty deferred cleanup', 'unreadable cleanup marker', 'marker lost before monitoring'):
+                checks += 1
+                request = run_dir / 'WP-1/cleanup-request'
+                if result.returncode or not worktree.exists() or not request.is_file():
+                    failures.append(f'{tree}: skipped cleanup did not preserve the request\n'
+                                    f'{result.stdout}{result.stderr}')
+                    continue
+                if scenario == 'dirty deferred cleanup':
+                    (worktree / 'retain-during-cleanup').unlink()
+                elif scenario == 'marker lost before monitoring':
+                    (worker / '.done.saved').rename(worker / '.done')
+                retry = subprocess.run(['bash', '-c', recipe], cwd=project,
+                                       env=dict(env, PARALLEL_RETRY_FROM=str(run_dir)),
+                                       capture_output=True, text=True, timeout=15)
+                if retry.returncode or worktree.exists():
+                    failures.append(f'{tree}: clean retry did not finish deferred cleanup\n'
+                                    f'{retry.stdout}{retry.stderr}')
+                continue
+            if pending:
+                request_retained = (run_dir / 'WP-1/cleanup-request').is_file() and worktree.is_dir()
+                retry = subprocess.run(['bash', '-c', recipe], cwd=project,
+                                       env=dict(env, PARALLEL_RETRY_FROM=str(run_dir)),
+                                       capture_output=True, text=True, timeout=15)
+                checks += 1
+                if (result.returncode or 'did not finish' not in result.stderr or not request_retained
+                        or retry.returncode or worktree.exists() or branch_commit == base):
+                    failures.append(f'{tree}: retry did not reconcile deferred cleanup\n'
+                                    f'{result.stdout}{result.stderr}{retry.stdout}{retry.stderr}')
+                continue
+            if concurrent:
+                checks += 1
+                retry_status = worker / 'exit-code'
+                if (result.returncode or not (project / 'checkout-retained').exists()
+                        or not retry_status.is_file() or retry_status.read_text().strip() != '7'
+                        or branch_commit == base):
+                    failures.append(f'{tree}: previous monitor removed the concurrent retry worktree\n'
+                                    f'{result.stdout}{result.stderr}')
+                continue
+            checks += 1
+            evidence_dir = run_dir / ('.pending-WP-1' if write_fails else 'WP-1')
+            if (not (evidence_dir / 'output.md').is_file() or not (evidence_dir / 'agent.log').is_file()
+                    or branch_commit == base or worktree.exists() != write_fails
+                    or (run_dir / 'WP-1/exit-code').exists() == write_fails
+                    or (result.returncode == 0) == write_fails):
+                failures.append(f'{tree}: monitor evidence write failure={write_fails}: '
+                                f'worktree={worktree.exists()}\n{result.stdout}{result.stderr}')
     for scenario in ('success', 'failed', 'missing status', 'invalid status',
-                     'timeout', 'missing dependency', 'failed dependency', 'instruction write failure',
+                     'timeout', 'missing invocation dependency status',
+                     'failed invocation dependency status', 'instruction write failure',
+                     'unclearable stale evidence', 'partial result write', 'partial status read',
                      'final failed', 'final missing status', 'final invalid status',
                      *worker_exit_cases, *sibling_cases, *successful_plans[1:], *bad_plans):
         with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
@@ -900,18 +1362,21 @@ exec /bin/sleep 0.01
             sleep.chmod(0o755)
             cat = binary / 'cat'
             cat.write_text('''#!/bin/bash
-if [[ "$1" == .octo/parallel/WP-1/exit-code && ! -e "$WAVE_CLOCK.prerequisite-changed" ]]; then
-  # Return the real terminal code to Wave 1, then change its retained evidence.
+if [[ "$1" == */.pending-WP-1/worker-exit-code && ! -e "$WAVE_CLOCK.prerequisite-changed" ]]; then
+  # Return the terminal code to Wave 1, then mutate the shared evidence.
   case "${WAVE_SCENARIO:-}" in
-    "missing dependency")
+    "partial status read")
       /bin/cat "$@" || exit $?
-      rm -f .octo/parallel/WP-1/.done || exit $?
-      : > "$WAVE_CLOCK.prerequisite-changed"
-      exit
+      exit 74
       ;;
-    "failed dependency")
+    "missing live dependency marker"|"changed live dependency status")
       /bin/cat "$@" || exit $?
-      printf '9\n' > "$1" || exit $?
+      if [[ "$WAVE_SCENARIO" == "missing live dependency marker" ]]; then
+        rm -f .octo/parallel/WP-1/.done || exit $?
+      else
+        printf '9\n' > .octo/parallel/WP-1/exit-code || exit $?
+      fi
+      printf 'later attempt output\n' > .octo/parallel/WP-1/output.md || exit $?
       : > "$WAVE_CLOCK.prerequisite-changed"
       exit
       ;;
@@ -920,6 +1385,10 @@ fi
 exec /bin/cat "$@"
 ''')
             cat.chmod(0o755)
+            if scenario == 'unclearable stale evidence':
+                remove = binary / 'rm'
+                remove.write_text('#!/bin/bash\nif [[ "$*" == *WP-1/.done* ]]; then exit 1; fi\nexec /bin/rm "$@"\n')
+                remove.chmod(0o755)
             dependency = 'WP-0' if scenario == 'unknown dependency' else 'WP-1'
             packages = [dict(id='WP-1', wave=1, dependencies=[]),
                         dict(id='WP-2', wave=2, dependencies=[dependency])]
@@ -957,10 +1426,14 @@ exec /bin/cat "$@"
                 status_case = scenario.removeprefix('final ')
                 affected = number == (2 if scenario.startswith('final ') else 1)
                 code = '7' if status_case == 'failed' else 'invalid' if status_case == 'invalid status' else '0'
-                script = 'cd "$(dirname "$0")" || exit 1\nprintf "launched\\n" > launched\n'
+                script = 'cd "$(dirname "$0")" || exit 1\n'
+                if scenario == 'unclearable stale evidence':
+                    script += 'rm -f -- "$PWD/.done" "$PWD/exit-code" || exit 1\n'
+                script += 'printf "launched\\n" >> launched\n'
                 if scenario == 'late success':
                     script += '/bin/sleep 0.05\n'
-                script += 'printf "retained worker evidence\\n" > output.md\n'
+                script += ('printf "retained worker evidence\\n" '
+                           '> "../$2/.pending-WP-' + str(number) + '/output.md"\n')
                 if number == 3 and scenario in sibling_cases:
                     # Run an actual descendant and close its capture pipes so
                     # an early monitor exit remains visible to the fixture.
@@ -1006,7 +1479,15 @@ exit 70
                     script += 'touch .done\n'
                     if affected and scenario == 'worker fails after marker':
                         script += 'exit 19\n'
+                script = script.replace('touch .done\n', (
+                    'touch .done\n'
+                    'if [[ -f exit-code ]]; then cat exit-code > "../$2/.pending-WP-'
+                    + str(number) + '/worker-exit-code"; fi\n'
+                ))
                 (directory / 'launch.sh').write_text(script)
+            if scenario == 'unclearable stale evidence':
+                (parallel / 'WP-1/.done').touch()
+                (parallel / 'WP-1/exit-code').write_text('0\n')
             if scenario == 'instruction write failure':
                 instructions = parallel / 'WP-2/instructions.md'
                 instructions.unlink()
@@ -1037,9 +1518,40 @@ exit 70
             env = dict(os.environ, PATH=str(binary) + ':' + os.environ['PATH'],
                        HOME=str(fixture_home), OCTO_ROOT=plugin_root,
                        WAVE_SCENARIO=scenario, WAVE_CLOCK=str(project / 'clock'),
-                       CLAUDE_PLUGIN_ROOT=plugin_root, CODEX_PLUGIN_ROOT=plugin_root)
+                       CLAUDE_PLUGIN_ROOT=plugin_root, CODEX_PLUGIN_ROOT=plugin_root,
+                       GIT_CONFIG_GLOBAL=str(fixture_home / '.gitconfig'), GIT_CONFIG_NOSYSTEM='1')
+            env.pop('PARALLEL_RETRY_FROM', None)
+            subprocess.run(['git', 'init', '-q'], cwd=project, env=env, check=True)
+            subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                            'commit', '-qm', 'base', '--allow-empty'], cwd=project, env=env, check=True)
+            env['BASE_COMMIT'] = subprocess.check_output(
+                ['git', 'rev-parse', 'HEAD'], cwd=project, env=env, text=True).strip()
             try:
-                result = subprocess.run(['bash', '-c', recipe], cwd=project, env=env,
+                wave_recipe = recipe
+                if scenario in ('missing invocation dependency status', 'failed invocation dependency status'):
+                    wave_recipe = '''echo() {
+  if [[ "$1" == "Wave 1 complete:"* ]]; then
+    local status="$PARALLEL_RESULTS_DIR/WP-1/exit-code"
+    if [[ "$WAVE_SCENARIO" == "missing invocation dependency status" ]]; then
+      rm -- "$status" || exit 74
+    else
+      printf '9\\n' > "$status" || exit 74
+    fi
+    : > "$WAVE_CLOCK.invocation-prerequisite-changed"
+  fi
+  builtin echo "$@"
+}
+''' + recipe
+                if scenario == 'partial result write':
+                    wave_recipe = '''printf() {
+  if [[ "$#" == 2 && "$1" == '%s\\n' && "$2" == 0 ]]; then
+    builtin printf '%s' "$2"
+    return 1
+  fi
+  builtin printf "$@"
+}
+''' + recipe
+                result = subprocess.run(['bash', '-c', wave_recipe], cwd=project, env=env,
                                         capture_output=True, text=True, timeout=10)
             finally:
                 if scenario in sibling_cases:
@@ -1063,6 +1575,23 @@ exit 70
             if scenario.startswith('final '):
                 valid = (result.returncode != 0 and (second / 'launched').exists()
                          and 'All waves executed.' not in result.stdout)
+                if scenario == 'final failed':
+                    prior = next(parallel.glob('run-results.*'))
+                    launcher = second / 'launch.sh'
+                    launcher.write_text(launcher.read_text().replace('"7" > exit-code', '"0" > exit-code'))
+                    retry = subprocess.run(['bash', '-c', recipe], cwd=project,
+                                           env=dict(env, PARALLEL_RETRY_FROM=str(prior)),
+                                           capture_output=True, text=True, timeout=10)
+                    new_run = next(path for path in parallel.glob('run-results.*') if path != prior)
+                    report = subprocess.run(['bash', '-c', summary], cwd=project,
+                                            env=dict(env, PARALLEL_RESULTS_DIR=str(new_run)),
+                                            capture_output=True, text=True, timeout=5)
+                    valid = (valid and retry.returncode == report.returncode == 0
+                             and (parallel / 'WP-1/launched').read_text() == 'launched\n'
+                             and (second / 'launched').read_text() == 'launched\nlaunched\n'
+                             and 'Total: 2 | Succeeded: 2 | Failed: 0 | Incomplete: 0' in report.stdout)
+                    if not valid:
+                        failures.append(f'{tree}: selective retry: {retry.stdout}{retry.stderr}{report.stdout}{report.stderr}')
             elif scenario == 'instruction write failure':
                 valid = (result.returncode != 0 and not (second / 'launched').exists()
                          and (second / 'instructions.md').is_dir()
@@ -1080,17 +1609,41 @@ exit 70
             if scenario in sibling_cases:
                 valid = (valid and (sibling / 'provider-ready').exists()
                          and (sibling / 'provider-stopped').exists()
-                         and (sibling / 'pid').exists() and (sibling / 'output.md').exists()
+                         and (sibling / 'pid').exists()
+                         and any(parallel.glob('run-results.*/.pending-WP-3/output.md'))
                          and 'TIMEOUT' not in result.stderr)
             if scenario == 'timeout':
                 valid = valid and 'TIMEOUT: Wave 1' in result.stderr
+            if scenario in ('success', 'plan replaced after admission', 'unclearable stale evidence',
+                            'partial result write', 'partial status read', 'worker fails after marker'):
+                run_dirs = list(parallel.glob('run-results.*'))
+                summary_env = dict(env, PARALLEL_RESULTS_DIR=str(run_dirs[0]) if run_dirs else '')
+                if scenario == 'success':
+                    (parallel / 'WP-1/output.md').write_text('overwritten by a later attempt\n')
+                report = subprocess.run(['bash', '-c', summary], cwd=project, env=summary_env,
+                                        capture_output=True, text=True, timeout=5)
+                expected = ('WP-1: SUCCESS' if scenario in successful_plans else
+                            'WP-1: FAILED (exit code: 19)' if scenario == 'worker fails after marker' else
+                            'WP-1: FAILED (exit code: 1)' if scenario == 'unclearable stale evidence' else
+                            'WP-1: INCOMPLETE')
+                valid = valid and report.returncode == 0 and expected in report.stdout
+                if scenario == 'success':
+                    valid = (valid and 'Output: 25 bytes' in report.stdout
+                             and 'Output: 31 bytes' not in report.stdout)
+                if not valid:
+                    failures.append(f'{tree}: {scenario} summary: {report.stdout}{report.stderr}')
             if scenario in bad_plans:
                 valid = (valid and not (parallel / 'WP-1/launched').exists()
                          and not (parallel / 'WP-1/pid').exists())
-            if scenario in ('missing dependency', 'failed dependency'):
-                valid = (valid and (parallel / 'WP-1/launched').exists()
+            if scenario in ('missing invocation dependency status', 'failed invocation dependency status'):
+                valid = (valid and (project / 'clock.invocation-prerequisite-changed').exists()
                          and 'Wave 1 complete' in result.stdout
                          and 'Wave 2 blocked: dependency WP-1 of WP-2' in result.stderr)
+            if scenario in ('missing live dependency marker', 'changed live dependency status'):
+                dependent_instructions = (second / 'instructions.md').read_text()
+                valid = (valid and (project / 'clock.prerequisite-changed').exists()
+                         and 'retained worker evidence' in dependent_instructions
+                         and 'later attempt output' not in dependent_instructions)
             if scenario in conflicting_outputs:
                 valid = valid and 'src/shared.py' in result.stderr and 'WP-1' in result.stderr and 'WP-2' in result.stderr
             if scenario in file_directory_conflicts:
