@@ -51,10 +51,11 @@ target's directory. An existing plan must have a single hard link, and the
 runner must be able to preserve its owner, group, and permissions. If the
 runner lacks those permissions, ask the plan owner or an authorized project
 writer to save it. A smaller replacement can be saved when it fits the
-current file-size limit. In a group-writable setgid plan directory,
-a new lock inherits the directory group and grants it read and write access.
-Its ownership and permissions are set before it becomes visible. If an
-earlier lock lacks the required access, ask its owner to verify that it is a
+current file-size limit. A new lock grants group read and write access when
+its group matches the writable plan directory's group. An elevated writer
+uses the saved plan's owner and group. The lock's ownership and permissions
+are set before it becomes visible. If an earlier lock lacks the required
+access, ask its owner to verify that it is a
 Parallel lock and correct its permissions while publishers are idle.
 The first save needs a filesystem that supports renaming a staged file into
 place only when the destination is absent. If that operation is unavailable,

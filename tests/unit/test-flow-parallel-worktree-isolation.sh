@@ -576,6 +576,40 @@ class PublicationTests(unittest.TestCase):
         self.assertTrue(os.path.samestat(original_lock, lock_path.stat()))
         self.assertEqual(self.plan.read_text(), 'updated plan')
 
+    def test_elevated_new_lock_uses_the_saved_plan_group_before_setting_mode(self):
+        # Model a temporary file created with a different publisher group.
+        # The real chown uses the current test user's UID and GID.
+        self.root.chmod(0o770)
+        self.plan.write_text('original plan')
+        original = self.plan.stat()
+        fstat = os.fstat
+        fchown = os.fchown
+        handoff_done = False
+        group_applied = False
+
+        def publisher_group_before_handoff(fd):
+            info = fstat(fd)
+            if not handoff_done and info.st_size == 0 and stat.S_ISREG(info.st_mode):
+                return SimpleNamespace(st_gid=original.st_gid + 1)
+            return info
+
+        def apply_group(fd, uid, gid):
+            nonlocal handoff_done, group_applied
+            fchown(fd, uid, gid)
+            handoff_done = True
+            group_applied = gid == original.st_gid
+
+        with patch.object(os, 'geteuid', return_value=original.st_uid + 1), \
+             patch.object(os, 'fstat', side_effect=publisher_group_before_handoff), \
+             patch.object(os, 'fchown', side_effect=apply_group):
+            publish(self.plan, original, lambda path: path.write_text('updated plan'))
+
+        lock = (self.root / '.publish-wbs.json.lock').stat()
+        self.assertTrue(group_applied)
+        self.assertEqual(lock.st_gid, original.st_gid)
+        self.assertEqual(stat.S_IMODE(lock.st_mode), 0o660)
+        self.assertEqual(self.plan.read_text(), 'updated plan')
+
     def test_existing_sibling_keeps_its_permissions(self):
         self.root.chmod(0o2770)
         lock_path = self.root / '.publish-wbs.json.lock'
@@ -659,7 +693,7 @@ class PublicationTests(unittest.TestCase):
             with self.assertRaisesRegex(OSError, 'injected metadata failure'):
                 publish(self.plan, original, lambda path: path.write_text('unused plan'))
         self.assertEqual(chown.call_count, 1)
-        self.assertEqual(chown.call_args.args[1:], (original.st_uid, -1))
+        self.assertEqual(chown.call_args.args[1:], (original.st_uid, original.st_gid))
         self.assertEqual(self.plan.read_text(), 'original plan')
         self.assertTrue(stat.S_IMODE(lock_path.stat().st_mode) & stat.S_IWUSR)
 

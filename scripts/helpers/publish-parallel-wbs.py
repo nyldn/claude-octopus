@@ -52,14 +52,15 @@ def open_publication_lock(lock_path, staging_dir, original):
     # interrupted or competing writer must not leave a half-initialized lock.
     descriptor, candidate = tempfile.mkstemp(dir=staging_dir, prefix='.publish-')
     try:
+        if original is not None and original.st_uid != os.geteuid():
+            os.fchown(descriptor, original.st_uid, original.st_gid)
+
         owner_mode = stat.S_IRUSR | stat.S_IWUSR
         parent = lock_path.parent.stat()
         shared_access = stat.S_IWGRP | stat.S_IXGRP
         if os.fstat(descriptor).st_gid == parent.st_gid and parent.st_mode & shared_access == shared_access:
             owner_mode |= stat.S_IRGRP | stat.S_IWGRP
         os.fchmod(descriptor, owner_mode)
-        if original is not None and original.st_uid != os.geteuid():
-            os.fchown(descriptor, original.st_uid, -1)
 
         publish_exclusive = run_path(str(Path(__file__).with_name('publish-receipt-lock.py')))['publish']
         try:
