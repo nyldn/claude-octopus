@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [12.3.2] - 2026-12-26
+
 ### Fixed
 
 - Audit uses the available task tools or keeps its checklist in the conversation when the host does not provide them. ([#1819](https://github.com/nyldn/claude-octopus/pull/1819))
