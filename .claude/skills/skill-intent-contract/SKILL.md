@@ -241,6 +241,13 @@ After capturing intent in Step 1, populate the `TASK_*` values from Step 0 and
 save them in the current plan run's `session-intent.md`. For allocation-only
 updates, edit the Task Allocation section. `TASK_ALLOCATION_MODE` records the
 decision in the contract.
+The writer preserves the saved contract’s mode, ownership and access control list and replaces it
+only after the complete draft is written.
+If the saved contract is read-only or a symbolic link, preserve it and report the failed save.
+The caller must be able to preserve the existing owner and group. After an interruption, check the
+saved contract before retrying because the writer may have finished publishing the complete draft.
+The writer checks for changes before publishing. Coordinate saves if another process can edit the
+same contract, since the file can still change between that check and publication.
 Pass a mode to the workflow engine only after validating an AI-assisted allocation.
 
 ```bash
@@ -252,12 +259,68 @@ if [[ "$TASK_EXECUTION_DISPOSITION" == pending-user-decision ]]; then
     printf '%s\n' 'Update only the Task Allocation section while the decision is pending.' >&2
     exit 1
 fi
+if ! contract_created_at=$(date -u +"%Y-%m-%dT%H:%M:%SZ") || [[ -z "$contract_created_at" ]]; then
+    printf '%s\n' 'Could not generate the intent contract timestamp.' >&2
+    exit 1
+fi
 PLAN_STORAGE="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/plan-storage.sh"
 OCTO_PLAN_DIR="$("$PLAN_STORAGE" current "$PWD" 2>/dev/null || "$PLAN_STORAGE" create "$PWD")" || exit 1
-cat > "${OCTO_PLAN_DIR}/session-intent.md" <<EOF
+(
+    contract_stage=''
+    trap 'if [[ -n "$contract_stage" ]]; then
+        if [[ "$OSTYPE" == darwin* && -f "$contract_stage/session-intent.md" ]]; then
+            chmod -N "$contract_stage/session-intent.md" || true
+        fi
+        rm -f -- "$contract_stage/session-intent.md"
+        rmdir -- "$contract_stage"
+    fi' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    contract_stage=$(mktemp -d "${OCTO_PLAN_DIR}/.session-intent.md.tmp.XXXXXX") || exit 1
+    contract_tmp="$contract_stage/session-intent.md"
+    contract_path="${OCTO_PLAN_DIR}/session-intent.md"
+    check_contract_destination() {
+        contract_metadata=''
+        contract_acl=''
+        if [[ -L "$contract_path" ]]; then
+            printf '%s\n' 'The saved intent contract is a symbolic link.' >&2
+            exit 1
+        fi
+        if [[ -e "$contract_path" && ! -f "$contract_path" ]]; then
+            printf '%s\n' 'The saved intent contract must be a regular file.' >&2
+            exit 1
+        fi
+        if [[ -f "$contract_path" ]]; then
+            if [[ "$OSTYPE" == darwin* ]]; then
+                # Keep the full mode and subsecond change time for the comparison.
+                contract_metadata=$(stat -f '%p %u %g %d:%i %.9Fc' "$contract_path") || exit 1
+                # Long listings print the ACL. chmod expects inheritance as a flag.
+                contract_acl=$(set -o pipefail; LC_ALL=C ls -bdel "$contract_path" |
+                    sed -En '/^ *[0-9]+: / {
+                        s/^ *[0-9]+: //
+                        s/ inherited (allow|deny) (.*)$/ \1 \2,inherited/
+                        s/^(.*) (allow|deny) (.*)$/\1:\2:\3/p
+                    }') || exit 1
+            else
+                # GNU stat's ctime includes subsecond ACL and other metadata changes.
+                contract_metadata=$(stat -c '%a %u %g %d:%i %z' "$contract_path") || exit 1
+            fi
+            read -r contract_mode contract_uid contract_gid _ <<< "$contract_metadata" || exit 1
+            if [[ ! -w "$contract_path" ]] || (( (8#$contract_mode & 0222) == 0 )); then
+                printf '%s\n' 'The saved intent contract is read-only.' >&2
+                exit 1
+            fi
+        fi
+    }
+    check_contract_destination
+    contract_saved_metadata="$contract_metadata"
+    contract_saved_acl="$contract_acl"
+    (umask 077; : > "$contract_tmp") || exit 1
+    cat >| "$contract_tmp" <<EOF || exit 1
 # Intent Contract
 
-**Created**: $(date -u +"%Y-%m-%dT%H:%M:%SZ")
+**Created**: ${contract_created_at}
 **Workflow**: ${WORKFLOW_NAME}
 **Status**: active
 
@@ -299,6 +362,32 @@ ${THREE_QUESTION_ANSWERS}
 - [ ] Respects all boundaries
 - [ ] Works for all stakeholders
 EOF
+    if [[ -n "$contract_saved_metadata" ]]; then
+        chown "$contract_uid:$contract_gid" "$contract_tmp" || exit 1
+        if [[ "$OSTYPE" == darwin* ]]; then
+            # Strip the file type bits from the full mode returned by BSD stat.
+            printf -v contract_mode '%04o' "$((8#$contract_mode & 07777))" || exit 1
+            chmod "$contract_mode" "$contract_tmp" || exit 1
+            if [[ -n "$contract_saved_acl" ]]; then
+                chmod -E "$contract_tmp" <<< "$contract_saved_acl" || exit 1
+            else
+                chmod -N "$contract_tmp" || exit 1
+            fi
+        elif [[ -r "$contract_path" ]]; then
+            cp --attributes-only --preserve=mode -- "$contract_path" "$contract_tmp" || exit 1
+        else
+            # GNU cp opens its source for reading even when copying only metadata.
+            chmod "$contract_mode" "$contract_tmp" || exit 1
+            (set -o pipefail; getfacl -cnp -- "$contract_path" | setfacl --set-file=- -- "$contract_tmp") || exit 1
+        fi
+    fi
+    check_contract_destination
+    if [[ "$contract_metadata" != "$contract_saved_metadata" || "$contract_acl" != "$contract_saved_acl" ]]; then
+        printf '%s\n' 'The saved intent contract changed during staging.' >&2
+        exit 1
+    fi
+    mv -f -- "$contract_tmp" "${OCTO_PLAN_DIR}/"
+) || exit 1
 ```
 
 ### Step 3: Reference During Execution

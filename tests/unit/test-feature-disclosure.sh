@@ -799,13 +799,66 @@ printf '%s\n' "$INTENT_TEST_PLAN_DIR"
 STUB
 chmod +x "$TEST_TMP_DIR/plugin/scripts/plan-storage.sh"
 export CLAUDE_PLUGIN_ROOT="$TEST_TMP_DIR/plugin"
+export OCTO_ROOT="$CLAUDE_PLUGIN_ROOT"
 export INTENT_TEST_PLAN_DIR="$TEST_TMP_DIR/plan"
 export TASK_RISK=intermediate TASK_INITIATIVE=human TASK_CONTROL=human
 export TASK_DECISION_RIGHTS=human TASK_AI_ROLE=none
 export TASK_EXECUTION_DISPOSITION=human-only TASK_ESCALATION_DECISION='User chose human-only handling'
 export TASK_ALLOCATION_MODE=not-applicable
 
-for intent_skill in "${INTENT_SKILLS[@]}" "$PROJECT_ROOT/codex-skills/skill-intent-contract/SKILL.md"; do
+mkdir -p "$TEST_TMP_DIR/intent-bin"
+for program in bash cat chmod chown cp date ls mktemp mv rm rmdir sed stat; do
+    ln -s "$(command -v "$program")" "$TEST_TMP_DIR/intent-bin/$program"
+done
+mkdir -p "$TEST_TMP_DIR/intent-interrupt"
+cat > "$TEST_TMP_DIR/intent-interrupt/cat" <<'STUB'
+#!/usr/bin/env bash
+kill -TERM "$PPID"
+STUB
+chmod +x "$TEST_TMP_DIR/intent-interrupt/cat"
+
+mkdir -p "$TEST_TMP_DIR/intent-no-date"
+cat > "$TEST_TMP_DIR/intent-no-date/date" <<'STUB'
+#!/bin/sh
+exit 23
+STUB
+chmod +x "$TEST_TMP_DIR/intent-no-date/date"
+
+mkdir -p "$TEST_TMP_DIR/intent-no-publish"
+cat > "$TEST_TMP_DIR/intent-no-publish/mv" <<'STUB'
+#!/bin/sh
+if [ "$#" -eq 4 ] && grep -Fxq 'Unpublished replacement' "$3"; then
+    printf '%s\n' 'Injected intent contract publication failure' >&2
+fi
+exit 23
+STUB
+chmod +x "$TEST_TMP_DIR/intent-no-publish/mv"
+
+mkdir -p "$TEST_TMP_DIR/intent-permission-change"
+export INTENT_TEST_CHOWN
+INTENT_TEST_CHOWN=$(command -v chown)
+cat > "$TEST_TMP_DIR/intent-permission-change/chown" <<'STUB'
+#!/bin/sh
+"$INTENT_TEST_CHOWN" "$@" || exit 1
+chmod 400 "$INTENT_TEST_SAVED_CONTRACT"
+STUB
+chmod +x "$TEST_TMP_DIR/intent-permission-change/chown"
+
+mkdir -p "$TEST_TMP_DIR/intent-acl-change"
+export INTENT_TEST_CP
+INTENT_TEST_CP=$(command -v cp)
+cat > "$TEST_TMP_DIR/intent-acl-change/cp" <<'STUB'
+#!/bin/sh
+"$INTENT_TEST_CP" "$@" || exit 1
+setfacl -n -m "u:$(id -u):---" "$INTENT_TEST_SAVED_CONTRACT" || exit 1
+getfacl -cnp "$INTENT_TEST_SAVED_CONTRACT" > "$INTENT_TEST_UPDATED_ACL"
+STUB
+chmod +x "$TEST_TMP_DIR/intent-acl-change/cp"
+
+for intent_skill in "${INTENT_SKILLS[@]}" \
+        "$PROJECT_ROOT/codex-skills/skill-intent-contract/SKILL.md" \
+        "$PROJECT_ROOT/portable-skills/skill-intent-contract/SKILL.md" \
+        "$PROJECT_ROOT/adapters/factory/skills/skill-intent-contract/SKILL.md"; do
     test_case "${intent_skill#"$PROJECT_ROOT/"} writes the recorded human-only allocation"
     sed -n '/^### Step 2: Write Intent Contract File/,/^### Step 3:/p' "$intent_skill" |
         awk '/^\140\140\140bash$/ { active = 1; next } /^\140\140\140$/ { active = 0 } active' \
@@ -839,6 +892,223 @@ EXPECTED
         test_pass
     else
         test_fail "a missing allocation mode must stop before rewriting the contract"
+    fi
+
+    test_case "${intent_skill#"$PROJECT_ROOT/"} preserves the contract after a partial write"
+    oversized_goal=$(printf '%4096s' 'replacement')
+    if ! (
+            ulimit -f 1
+            trap '' XFSZ
+            USER_GOAL="$oversized_goal" bash -e "$TEST_TMP_DIR/write-intent.sh"
+        ) 2> "$TEST_TMP_DIR/write-error" &&
+        cmp -s "$INTENT_TEST_PLAN_DIR/session-intent.md" "$TEST_TMP_DIR/previous-intent.md" &&
+        [[ -z "$(find "$INTENT_TEST_PLAN_DIR" -name '.session-intent.md.tmp.*' -print)" ]]; then
+        test_pass
+    else
+        test_fail "an interrupted replacement must leave the previous contract intact"
+    fi
+
+    test_case "${intent_skill#"$PROJECT_ROOT/"} publishes a small replacement under the same limit without Python"
+    if (
+            ulimit -f 1
+            trap '' XFSZ
+            PATH="$TEST_TMP_DIR/intent-bin" USER_GOAL='Small replacement' bash -e "$TEST_TMP_DIR/write-intent.sh"
+        ) 2> "$TEST_TMP_DIR/write-error" &&
+        grep -Fxq 'Small replacement' "$INTENT_TEST_PLAN_DIR/session-intent.md" &&
+        [[ -z "$(find "$INTENT_TEST_PLAN_DIR" -name '.session-intent.md.tmp.*' -print)" ]]; then
+        test_pass
+    else
+        test_fail "a contract below the limit must publish with the shell tools alone"
+    fi
+
+    test_case "${intent_skill#"$PROJECT_ROOT/"} preserves permissions when replacing a writable contract"
+    contract="$INTENT_TEST_PLAN_DIR/session-intent.md"
+    chmod 2640 "$contract" || exit 1
+    if USER_GOAL='Shared contract replacement' bash -e "$TEST_TMP_DIR/write-intent.sh" &&
+        grep -Fxq 'Shared contract replacement' "$contract" &&
+        [[ -n "$(find "$contract" -perm 2640 -print)" ]]; then
+        test_pass
+    else
+        test_fail "replacing a writable contract must keep its permissions, including special bits"
+    fi
+    chmod 640 "$contract" || exit 1
+
+    test_case "${intent_skill#"$PROJECT_ROOT/"} creates and replaces a contract under noclobber"
+    noclobber_plan=$(mktemp -d "$TEST_TMP_DIR/intent-noclobber.XXXXXX")
+    if INTENT_TEST_PLAN_DIR="$noclobber_plan" USER_GOAL='First contract' bash -eC "$TEST_TMP_DIR/write-intent.sh" &&
+        grep -Fxq 'First contract' "$noclobber_plan/session-intent.md" &&
+        INTENT_TEST_PLAN_DIR="$noclobber_plan" USER_GOAL='Second contract' bash -eC "$TEST_TMP_DIR/write-intent.sh" &&
+        grep -Fxq 'Second contract' "$noclobber_plan/session-intent.md" &&
+        [[ -z "$(find "$noclobber_plan" -name '.session-intent.md.tmp.*' -print)" ]]; then
+        test_pass
+    else
+        test_fail "noclobber must permit writing the private stage on creation and replacement"
+    fi
+    rm -rf -- "$noclobber_plan"
+
+    acl_plan=$(mktemp -d "$TEST_TMP_DIR/intent-acl.XXXXXX")
+    acl_contract="$acl_plan/session-intent.md"
+    printf '%s\n' 'Previous ACL contract' > "$acl_contract"
+    if [[ "$OSTYPE" == darwin* ]] &&
+        chmod +a "everyone deny execute" "$acl_contract" &&
+        chmod +a "staff allow read,inherited" "$acl_contract"; then
+        test_case "${intent_skill#"$PROJECT_ROOT/"} preserves the macOS access control list"
+        prior_acl=$(LC_ALL=C ls -bdel "$acl_contract" | sed -n '2,$p')
+        if INTENT_TEST_PLAN_DIR="$acl_plan" USER_GOAL='ACL replacement' bash -e "$TEST_TMP_DIR/write-intent.sh" &&
+            grep -Fxq 'ACL replacement' "$acl_contract" &&
+            [[ -n "$prior_acl" && "$prior_acl" == "$(LC_ALL=C ls -bdel "$acl_contract" | sed -n '2,$p')" ]]; then
+            test_pass
+        else
+            printf 'Original ACL:\n%s\nSaved ACL:\n' "$prior_acl"
+            LC_ALL=C ls -bdel "$acl_contract"
+            test_fail "replacing a contract must preserve its macOS ACL"
+        fi
+        test_case "${intent_skill#"$PROJECT_ROOT/"} removes a staged draft whose copied ACL denies deletion"
+        chmod +a "everyone deny delete" "$acl_contract" || exit 1
+        if ! PATH="$TEST_TMP_DIR/intent-no-publish:$PATH" INTENT_TEST_PLAN_DIR="$acl_plan" \
+            USER_GOAL='Unpublished replacement' bash -e "$TEST_TMP_DIR/write-intent.sh" 2> "$TEST_TMP_DIR/write-error" &&
+            grep -Fq 'Injected intent contract publication failure' "$TEST_TMP_DIR/write-error" &&
+            grep -Fxq 'ACL replacement' "$acl_contract" &&
+            [[ -z "$(find "$acl_plan" -name '.session-intent.md.tmp.*' -print)" ]]; then
+            test_pass
+        else
+            test_fail "a copied delete denial must not strand a failed draft"
+        fi
+        chmod -N "$acl_contract" || exit 1
+    elif command -v setfacl >/dev/null && command -v getfacl >/dev/null &&
+        setfacl -m "u:$(id -u):r--" "$acl_contract"; then
+        test_case "${intent_skill#"$PROJECT_ROOT/"} preserves the POSIX access control list"
+        prior_acl=$(getfacl -cnp "$acl_contract")
+        if INTENT_TEST_PLAN_DIR="$acl_plan" USER_GOAL='ACL replacement' bash -e "$TEST_TMP_DIR/write-intent.sh" &&
+            grep -Fxq 'ACL replacement' "$acl_contract" &&
+            [[ "$prior_acl" == "$(getfacl -cnp "$acl_contract")" ]]; then
+            test_pass
+        else
+            test_fail "replacing a contract must preserve its POSIX ACL"
+        fi
+        test_case "${intent_skill#"$PROJECT_ROOT/"} keeps an ACL-only change made during staging"
+        mode_before_acl_update=$(stat -c '%a %u %g' "$acl_contract")
+        updated_acl="$acl_plan/updated-acl"
+        if ! PATH="$TEST_TMP_DIR/intent-acl-change:$PATH" INTENT_TEST_PLAN_DIR="$acl_plan" \
+            INTENT_TEST_SAVED_CONTRACT="$acl_contract" INTENT_TEST_UPDATED_ACL="$updated_acl" \
+            USER_GOAL='Staged replacement' bash -e "$TEST_TMP_DIR/write-intent.sh" 2> "$TEST_TMP_DIR/write-error" &&
+            grep -Fq 'The saved intent contract changed during staging.' "$TEST_TMP_DIR/write-error" &&
+            grep -Fxq 'ACL replacement' "$acl_contract" &&
+            [[ -s "$updated_acl" && "$prior_acl" != "$(cat "$updated_acl")" &&
+                "$(cat "$updated_acl")" == "$(getfacl -cnp "$acl_contract")" &&
+                "$mode_before_acl_update" == "$(stat -c '%a %u %g' "$acl_contract")" &&
+                -z "$(find "$acl_plan" -name '.session-intent.md.tmp.*' -print)" ]]; then
+            test_pass
+        else
+            test_fail "an ACL-only change during staging must survive with the saved contract"
+        fi
+    fi
+    rm -rf -- "$acl_plan"
+
+    test_case "${intent_skill#"$PROJECT_ROOT/"} replaces a large contract under a smaller file-size limit"
+    printf '%4096s\n' 'Previous contract' > "$contract"
+    if (
+            ulimit -f 1
+            trap '' XFSZ
+            PATH="$TEST_TMP_DIR/intent-bin" USER_GOAL='Short replacement' bash -e "$TEST_TMP_DIR/write-intent.sh"
+        ) 2> "$TEST_TMP_DIR/write-error" &&
+        grep -Fxq 'Short replacement' "$contract" &&
+        [[ -n "$(find "$contract" -perm 640 -print)" ]] &&
+        [[ -z "$(find "$INTENT_TEST_PLAN_DIR" -name '.session-intent.md.tmp.*' -print)" ]]; then
+        test_pass
+    else
+        test_fail "the size of the previous contract must not prevent publishing a smaller replacement"
+        # Restore a small contract to keep later failure controls independent.
+        bash -e "$TEST_TMP_DIR/write-intent.sh" || exit 1
+    fi
+
+    test_case "${intent_skill#"$PROJECT_ROOT/"} preserves the contract when publication fails"
+    cp "$INTENT_TEST_PLAN_DIR/session-intent.md" "$TEST_TMP_DIR/previous-intent.md"
+    if ! PATH="$TEST_TMP_DIR/intent-no-publish:$PATH" USER_GOAL='Unpublished replacement' \
+        bash -e "$TEST_TMP_DIR/write-intent.sh" 2> "$TEST_TMP_DIR/write-error" &&
+        grep -Fq 'Injected intent contract publication failure' "$TEST_TMP_DIR/write-error" &&
+        cmp -s "$INTENT_TEST_PLAN_DIR/session-intent.md" "$TEST_TMP_DIR/previous-intent.md" &&
+        [[ -z "$(find "$INTENT_TEST_PLAN_DIR" -name '.session-intent.md.tmp.*' -print)" ]]; then
+        test_pass
+    else
+        test_fail "a failed publication must return failure, remove the draft, and preserve the previous contract"
+    fi
+
+    test_case "${intent_skill#"$PROJECT_ROOT"/} preserves a read-only saved contract"
+    contract="$INTENT_TEST_PLAN_DIR/session-intent.md"
+    chmod 400 "$contract"
+    if ! USER_GOAL='Replacement for a read-only contract' bash -e "$TEST_TMP_DIR/write-intent.sh" 2> "$TEST_TMP_DIR/write-error" &&
+        grep -Fq 'The saved intent contract is read-only.' "$TEST_TMP_DIR/write-error" &&
+        cmp -s "$contract" "$TEST_TMP_DIR/previous-intent.md" &&
+        [[ -n "$(find "$contract" -perm 400 -print)" ]] &&
+        [[ -z "$(find "$INTENT_TEST_PLAN_DIR" -name '.session-intent.md.tmp.*' -print)" ]]; then
+        test_pass
+    else
+        test_fail "the writer must preserve a read-only contract and return failure"
+    fi
+    chmod 600 "$contract"
+
+    test_case "${intent_skill#"$PROJECT_ROOT/"} preserves a contract made read-only during staging"
+    if ! PATH="$TEST_TMP_DIR/intent-permission-change:$PATH" INTENT_TEST_SAVED_CONTRACT="$contract" \
+        USER_GOAL='Concurrent permission change' bash -e "$TEST_TMP_DIR/write-intent.sh" 2> "$TEST_TMP_DIR/write-error" &&
+        grep -Fq 'The saved intent contract is read-only.' "$TEST_TMP_DIR/write-error" &&
+        cmp -s "$contract" "$TEST_TMP_DIR/previous-intent.md" &&
+        [[ -n "$(find "$contract" -perm 400 -print)" ]] &&
+        [[ -z "$(find "$INTENT_TEST_PLAN_DIR" -name '.session-intent.md.tmp.*' -print)" ]]; then
+        test_pass
+    else
+        test_fail "a permission change during staging must survive with the original contract"
+    fi
+    chmod 600 "$contract"
+
+    test_case "${intent_skill#"$PROJECT_ROOT/"} preserves a linked contract and its backing file"
+    linked_plan=$(mktemp -d "$TEST_TMP_DIR/intent-linked.XXXXXX")
+    printf '%s\n' 'Saved intent' > "$linked_plan/backing.md"
+    ln -s backing.md "$linked_plan/session-intent.md"
+    if ! INTENT_TEST_PLAN_DIR="$linked_plan" bash -e "$TEST_TMP_DIR/write-intent.sh" 2> "$TEST_TMP_DIR/write-error" &&
+        grep -Fq 'The saved intent contract is a symbolic link.' "$TEST_TMP_DIR/write-error" &&
+        [[ -L "$linked_plan/session-intent.md" ]] &&
+        grep -Fxq 'Saved intent' "$linked_plan/session-intent.md" &&
+        grep -Fxq 'Saved intent' "$linked_plan/backing.md" &&
+        [[ -z "$(find "$linked_plan" -name '.session-intent.md.tmp.*' -print)" ]]; then
+        test_pass
+    else
+        test_fail "a save must preserve a linked contract and its backing file"
+    fi
+
+    test_case "${intent_skill#"$PROJECT_ROOT/"} preserves a dangling contract link"
+    ln -s absent.md "$linked_plan/dangling.md"
+    mv -f -- "$linked_plan/dangling.md" "$linked_plan/session-intent.md"
+    if ! INTENT_TEST_PLAN_DIR="$linked_plan" bash -e "$TEST_TMP_DIR/write-intent.sh" 2> "$TEST_TMP_DIR/write-error" &&
+        grep -Fq 'The saved intent contract is a symbolic link.' "$TEST_TMP_DIR/write-error" &&
+        [[ -L "$linked_plan/session-intent.md" && ! -e "$linked_plan/absent.md" ]] &&
+        [[ -z "$(find "$linked_plan" -name '.session-intent.md.tmp.*' -print)" ]]; then
+        test_pass
+    else
+        test_fail "a save must preserve a dangling contract link"
+    fi
+
+    test_case "${intent_skill#"$PROJECT_ROOT/"} preserves the contract if its timestamp cannot be generated"
+    cp "$INTENT_TEST_PLAN_DIR/session-intent.md" "$TEST_TMP_DIR/previous-intent.md"
+    if ! PATH="$TEST_TMP_DIR/intent-no-date:$PATH" USER_GOAL='Replacement missing a timestamp' \
+        bash -e "$TEST_TMP_DIR/write-intent.sh" 2> "$TEST_TMP_DIR/write-error" &&
+        grep -Fq 'Could not generate the intent contract timestamp' "$TEST_TMP_DIR/write-error" &&
+        cmp -s "$INTENT_TEST_PLAN_DIR/session-intent.md" "$TEST_TMP_DIR/previous-intent.md" &&
+        [[ -z "$(find "$INTENT_TEST_PLAN_DIR" -name '.session-intent.md.tmp.*' -print)" ]]; then
+        test_pass
+    else
+        test_fail "timestamp failure must stop before replacing the saved contract"
+    fi
+
+    test_case "${intent_skill#"$PROJECT_ROOT/"} removes the staged contract on termination"
+    cp "$INTENT_TEST_PLAN_DIR/session-intent.md" "$TEST_TMP_DIR/previous-intent.md"
+    if ! PATH="$TEST_TMP_DIR/intent-interrupt:$PATH" USER_GOAL='Interrupted replacement' \
+        bash -e "$TEST_TMP_DIR/write-intent.sh" 2> "$TEST_TMP_DIR/write-error" &&
+        cmp -s "$INTENT_TEST_PLAN_DIR/session-intent.md" "$TEST_TMP_DIR/previous-intent.md" &&
+        [[ -z "$(find "$INTENT_TEST_PLAN_DIR" -name '.session-intent.md.tmp.*' -print)" ]]; then
+        test_pass
+    else
+        test_fail "termination during rendering must remove the draft and preserve the contract"
     fi
 
     test_case "${intent_skill#"$PROJECT_ROOT/"} never replaces captured intent with a pending allocation"
