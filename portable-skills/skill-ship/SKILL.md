@@ -370,10 +370,12 @@ echo "Total lessons captured: $LESSON_COUNT"
 
 Run this entire block in one shell. Reject linked state paths and nonregular
 files before reading them. A failed copy stops delivery. Retain the exact
-printed `ARCHIVE_DIR` and `ARCHIVE_TIMESTAMP` in the host context and restate
-them in every later shell that uses them. Never infer another run's archive.
+printed `ARCHIVE_DIR`, `ARCHIVE_TIMESTAMP`, and `ARCHIVE_PROJECT_DIR` in the
+host context and restate them in every later shell that uses them. Never
+infer another run's archive.
 
 ```bash
+ARCHIVE_PROJECT_DIR=$(pwd -P) || exit 1
 ARCHIVE_DIR=$(python3 -I - <<'PY_ARCHIVE'
 from contextlib import ExitStack
 from datetime import datetime, timezone
@@ -415,7 +417,8 @@ except OSError as error:
 PY_ARCHIVE
 ) || exit 1
 ARCHIVE_TIMESTAMP=${ARCHIVE_DIR##*/}
-printf 'ARCHIVE_DIR=%s\nARCHIVE_TIMESTAMP=%s\n' "$ARCHIVE_DIR" "$ARCHIVE_TIMESTAMP"
+printf 'ARCHIVE_DIR=%s\nARCHIVE_TIMESTAMP=%s\nARCHIVE_PROJECT_DIR=%s\n' \
+  "$ARCHIVE_DIR" "$ARCHIVE_TIMESTAMP" "$ARCHIVE_PROJECT_DIR"
 ```
 
 Only a successful exit verifies the archive. Failed attempts may leave a private
@@ -425,24 +428,211 @@ partial directory for inspection; never use it as a completed archive.
 
 ### Phase 5: Create Delivery Summary
 
-#### Step 1: Update STATE.md
+#### Step 1: Create Shipped Checkpoint and Update STATE.md
 
-Restore the exact archive timestamp and validation report retained from the
-successful earlier phases. Run this whole block in one shell. A failed update
-stops delivery. Linked state paths and nonregular files are refused before any
-write; preserve them and inspect the project state before retrying. The complete
-replacement is prepared in the opened state directory before atomic publication.
-Preserve the original owner, group, mode, ACL and extended attributes. Stop before
-publication if the access metadata cannot be retained.
+Restore the exact `AUDIT_REPO` and `AUDIT_HEAD` from Phase 2 and the
+`ARCHIVE_TIMESTAMP` and `ARCHIVE_PROJECT_DIR` from Phase 4. For earlier archive
+records, supply the physical directory that created the archive. The
+repository root is the default for older root-level records. The archive must
+contain a readable UTF-8 `STATE.md` with a current status field. If Git tracks
+the state file, its archived contents must match the audited version. A later
+commit or uncommitted source requires a fresh audit before a shipped
+checkpoint.
+If the archive belongs to a submodule or another nested Git checkout, audit
+and finalize from that checkout.
+Restore `VALIDATION_FILE` from the successful validation. Run the entire block
+in one shell. It creates the checkpoint before marking project state as shipped.
+Use an exclusive worktree with other source and state writers stopped. Ignored
+local delivery records are outside the Git tag and should be reported separately.
+
+If writing project state fails after the checkpoint succeeds, keep the tag and
+archive. Inspect the state error, then rerun the block with the same inputs
+and the printed `CHECKPOINT_TAG_OBJECT`. The retry verifies the original
+annotated tag and reruns the state update without duplicating shipment history.
+If the update already replaced tracked state, the retry checks its complete
+contents and Git file mode against the shipment update for the audited revision.
+If the checkout preserved different line endings, the verified archive supplies
+the original line endings for that comparison.
+Any separate source or state edit still requires a clean, audited revision.
 
 ```bash
-python3 -I - "${ARCHIVE_TIMESTAMP:?Restore the completed archive timestamp}" "${VALIDATION_FILE:?Restore the completed validation report}" <<'PY_STATE' || exit 1
+# Bind the checkpoint to the source revision that actually passed the audit.
+: "${AUDIT_REPO:?Restore the audited repository from Phase 2}"
+: "${AUDIT_HEAD:?Restore the audited commit from Phase 2}"
+: "${ARCHIVE_TIMESTAMP:?Restore the successful archive timestamp from Phase 4}"
+: "${VALIDATION_FILE:?Restore the completed validation report}"
+CHECKPOINT_REPO=$(git rev-parse --show-toplevel) || exit 1
+CHECKPOINT_COMMIT=$(git rev-parse --verify HEAD^{commit}) || exit 1
+CHECKPOINT_STATUS=$(git status --porcelain=v1 --untracked-files=all --ignore-submodules=none) || exit 1
+CHECKPOINT_DIRTY_STATE=$(python3 -I - "$CHECKPOINT_REPO" "$ARCHIVE_TIMESTAMP" "${ARCHIVE_PROJECT_DIR:-}" "${CHECKPOINT_TAG_OBJECT:-}" "$CHECKPOINT_COMMIT" <<'PY_CHECKPOINT_INDEX'
+from contextlib import ExitStack
+from pathlib import Path
+import os
+import re
+import stat
+import subprocess
+import sys
+
+# Resolve the archive inside the audited checkout without following linked paths.
+archive_name = sys.argv[2]
+try:
+    if archive_name in ('.', '..') or os.path.basename(archive_name) != archive_name:
+        raise ValueError('expected an archive name from the archive step')
+    repository = Path(sys.argv[1]).resolve(strict=True)
+    project = Path(sys.argv[3]) if sys.argv[3] else repository
+    project_parts = project.relative_to(repository).parts
+    if '..' in project_parts:
+        raise ValueError('expected an archive project inside the audited checkout')
+    state_path = '/'.join((*project_parts, '.octo', 'STATE.md'))
+    git = ['git', '-C', sys.argv[1]]
+    commit = sys.argv[5]
+    tree_env = dict(os.environ, GIT_GLOB_PATHSPECS='0', GIT_NOGLOB_PATHSPECS='0', GIT_ICASE_PATHSPECS='0')
+    tree_entry = subprocess.check_output(
+        [*git, '--literal-pathspecs', 'ls-tree', '-z', commit, '--', state_path], env=tree_env)
+    with ExitStack() as opened:
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        directory = os.open(repository, flags)
+        opened.callback(os.close, directory)
+        for part in project_parts:
+            directory = os.open(part, flags, dir_fd=directory)
+            opened.callback(os.close, directory)
+            # A parent tree cannot supply the tracked state of a nested checkout.
+            try:
+                os.stat('.git', dir_fd=directory, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                raise ValueError('archive project belongs to a different Git checkout')
+        for part in ('.octo', 'archive', archive_name):
+            directory = os.open(part, flags, dir_fd=directory)
+            opened.callback(os.close, directory)
+        state_file = os.open('STATE.md', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                             dir_fd=directory)
+        opened.callback(os.close, state_file)
+        record = os.fstat(state_file)
+        if not stat.S_ISREG(record.st_mode) or record.st_nlink != 1:
+            raise ValueError('expected a regular, unlinked STATE.md file')
+        has_current_status = False
+        in_history = False
+        # The state publisher treats LF as the boundary, including CRLF lines.
+        with os.fdopen(state_file, 'r', encoding='utf-8', newline='\n', closefd=False) as archived_state:
+            for line in archived_state:
+                if '\0' in line:
+                    raise ValueError('unexpected NUL in archived STATE.md')
+                if re.match(r'^## History\b', line):
+                    in_history = True
+                if not in_history and line.startswith(('**Status:**', 'status:')):
+                    has_current_status = True
+        if not has_current_status:
+            raise ValueError('archived STATE.md has no current status field')
+        if tree_entry:
+            mode, kind, expected_blob = tree_entry.split(b'\t', 1)[0].split()
+            if kind != b'blob' or mode not in (b'100644', b'100755'):
+                raise ValueError('expected the audited STATE.md to be a regular file')
+            original = subprocess.check_output([*git, 'cat-file', '--filters', f'{commit}:{state_path}'])
+            raw_size = int(subprocess.check_output([*git, 'cat-file', '-s', expected_blob.decode('ascii')]))
+            limit = max(raw_size, len(original) + original.count(b'\n'))
+            with os.fdopen(state_file, 'rb', closefd=False) as archived_state:
+                archived_state.seek(0)
+                archived = archived_state.read(limit + 1)
+            if len(archived) > limit:
+                raise ValueError('tracked state differs from the audited shipment update; preserve the archive')
+            raw_blob = subprocess.check_output([*git, 'hash-object', '--no-filters', '--stdin'],
+                                               input=archived).strip()
+            # Exact blob bytes are valid even if newer text attributes normalize them.
+            if raw_blob != expected_blob and (
+                archived.replace(b'\r\n', b'\n') != original.replace(b'\r\n', b'\n')
+                or subprocess.check_output([*git, 'hash-object', f'--path={state_path}', '--stdin'],
+                                           input=archived).strip() != expected_blob
+            ):
+                raise ValueError('tracked state differs from the audited shipment update; preserve the archive')
+except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    sys.exit(f'Checkpoint pending: cannot verify state archive {archive_name!r}: {error}')
+
+# Check each initialized submodule too: parent status can hide child index flags.
+
+pending = [sys.argv[1]]
+seen = set()
+dirty_state = ''
+while pending:
+    root = pending.pop()
+    canonical = os.path.realpath(root)
+    if canonical in seen:
+        sys.exit('Checkpoint pending: repeated submodule worktree; inspect it before auditing again.')
+    seen.add(canonical)
+    sparse = subprocess.run(['git', '-C', root, 'config', '--bool', 'core.sparseCheckout'],
+                            capture_output=True)
+    entries = subprocess.check_output(['git', '-C', root, 'ls-files', '-v', '-z']).split(b'\0')
+    if sparse.returncode not in (0, 1) or sparse.stdout.strip() == b'true' or any(
+        entry[:1].upper() == b'S' or entry[:1].islower() for entry in entries
+    ):
+        sys.exit('Checkpoint pending: preserve local work and clear sparse, skip-worktree or assume-unchanged exclusions before auditing again.')
+    status = subprocess.check_output(['git', '-C', root, 'status', '--porcelain=v1', '-z',
+                                      '--untracked-files=all', '--ignore-submodules=none'])
+    if status:
+        if sys.argv[4] and root == sys.argv[1] and status == b' M ' + os.fsencode(state_path) + b'\0':
+            dirty_state = state_path
+        else:
+            sys.exit('Checkpoint pending: source or submodule changed; audit the current clean revision.')
+    staged = subprocess.check_output(['git', '-C', root, 'ls-files', '--stage', '-z'])
+    for entry in staged.split(b'\0'):
+        if not entry.startswith(b'160000 '):
+            continue
+        child = os.path.join(root, os.fsdecode(entry.split(b'\t', 1)[1]))
+        if os.path.exists(os.path.join(child, '.git')):
+            pending.append(child)
+
+print(dirty_state)
+PY_CHECKPOINT_INDEX
+) || exit 1
+if [[ -z "${CHECKPOINT_TAG_OBJECT:-}" ]]; then
+  if ! CHECKPOINT_CREATED=$(date '+%Y-%m-%d %H:%M:%S') || [[ -z "$CHECKPOINT_CREATED" ]]; then
+    echo "Checkpoint pending: could not determine the creation time." >&2
+    exit 1
+  fi
+fi
+CHECKPOINT_FINAL_STATUS=$(git status --porcelain=v1 --untracked-files=all --ignore-submodules=none) || exit 1
+CHECKPOINT_FINAL_COMMIT=$(git rev-parse --verify HEAD^{commit}) || exit 1
+if [[ "$CHECKPOINT_FINAL_COMMIT" != "$CHECKPOINT_COMMIT" || "$CHECKPOINT_REPO" != "$AUDIT_REPO" || "$CHECKPOINT_COMMIT" != "$AUDIT_HEAD" || "$CHECKPOINT_FINAL_STATUS" != "$CHECKPOINT_STATUS" ]]; then
+  echo "Checkpoint pending: source changed after the audit; audit the current clean revision." >&2
+  exit 1
+fi
+CHECKPOINT_TAG="octo-checkpoint-shipped-${ARCHIVE_TIMESTAMP}"
+
+CHECKPOINT_REF="refs/tags/$CHECKPOINT_TAG"
+
+if [[ -n "${CHECKPOINT_TAG_OBJECT:-}" ]]; then
+  if ! existing_tag=$(git rev-parse --verify --quiet "$CHECKPOINT_REF^{tag}") ||
+     [[ "$existing_tag" != "$CHECKPOINT_TAG_OBJECT" ]] ||
+     ! existing_commit=$(git rev-parse --verify --quiet "$existing_tag^{commit}") ||
+     [[ "$existing_commit" != "$CHECKPOINT_COMMIT" ]]; then
+    echo "Checkpoint pending: the saved checkpoint does not match this audited shipment." >&2
+    exit 1
+  fi
+  checkpoint_note=$(git cat-file tag "$existing_tag") || exit 1
+  CHECKPOINT_CREATED=${checkpoint_note#*$'\n\n'}
+  CHECKPOINT_CREATED=${CHECKPOINT_CREATED%%$'\n'*}
+  CHECKPOINT_CREATED=${CHECKPOINT_CREATED#Project shipped - }
+  echo "Checkpoint verified: $CHECKPOINT_TAG"
+else
+  git tag -a "$CHECKPOINT_TAG" "$CHECKPOINT_COMMIT" -m "Project shipped - $CHECKPOINT_CREATED" || exit 1
+  CHECKPOINT_TAG_OBJECT=$(git rev-parse --verify "$CHECKPOINT_REF^{tag}") || exit 1
+  echo "Checkpoint created: $CHECKPOINT_TAG"
+fi
+printf 'CHECKPOINT_TAG_OBJECT=%s\n' "$CHECKPOINT_TAG_OBJECT"
+
+# Publish shipment state in the project that produced the verified archive.
+(
+cd -- "${ARCHIVE_PROJECT_DIR:-$CHECKPOINT_REPO}" || exit 1
+python3 -I - "${ARCHIVE_TIMESTAMP:?Restore the completed archive timestamp}" "${VALIDATION_FILE:?Restore the completed validation report}" \
+    "${CHECKPOINT_CREATED:-}" "${CHECKPOINT_DIRTY_STATE:-}" "${CHECKPOINT_REPO:-}" "${CHECKPOINT_COMMIT:-}" <<'PY_STATE' || exit 1
 from contextlib import ExitStack
 from datetime import datetime
 import os
 import re
 import secrets
 import stat
+import subprocess
 import sys
 
 def sync_state_file(descriptor):
@@ -512,8 +702,63 @@ def copy_access_metadata(source, destination):
     else:
         raise ValueError('state access metadata preservation is unsupported on this platform')
 
-archive, validation = sys.argv[1:]
+archive, validation = sys.argv[1:3]
+created, dirty_state, repository, commit = sys.argv[3:] or ('', '', '', '')
+
+def mark_shipped(content, timestamp):
+    history = re.search(r'^## History\b', content, flags=re.M)
+    boundary = history.start() if history else len(content)
+    current, past = content[:boundary], content[boundary:]
+    status_field = (r'\*\*Status:\*\*' if re.search(r'^\*\*Status:\*\*', current, flags=re.M)
+                    else 'status:')
+    current, updated = re.subn(r'^(' + status_field + r')[^\r\n]*',
+                               r'\1 shipped', current, count=1, flags=re.M)
+    if not updated:
+        raise ValueError('shipping state has no recognized status field')
+    archive_entry = f"- **Archive:** .octo/archive/{archive}/"
+    if archive_entry not in past.splitlines():
+        past += (f"\n## History - {timestamp:%Y-%m-%d %H:%M}\n\n"
+                 "- **Event:** Project shipped\n"
+                 f"{archive_entry}\n"
+                 f"- **Validation:** {validation}\n\n")
+    return current + past
+
+def matches_archived_update(state, original, content, timestamp, git, expected_blob):
+    # Git can report CRLF worktree bytes as clean even when checkout would
+    # produce LF. Recover those bytes from the archive and check them against
+    # the audited blob, allowing Git-equivalent line endings.
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    with ExitStack() as opened:
+        archives = os.open('archive', flags, dir_fd=state)
+        opened.callback(os.close, archives)
+        directory = os.open(archive, flags, dir_fd=archives)
+        opened.callback(os.close, directory)
+        descriptor = os.open('STATE.md', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                             dir_fd=directory)
+        with os.fdopen(descriptor, 'rb') as record:
+            metadata = os.fstat(record.fileno())
+            if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+                return False
+            raw_size = int(subprocess.check_output([*git, 'cat-file', '-s', expected_blob.decode('ascii')]))
+            limit = max(raw_size, len(original.encode('utf-8')) + original.count('\n'))
+            archived_bytes = record.read(limit + 1)
+            if len(archived_bytes) > limit:
+                return False
+    archived = archived_bytes.decode('utf-8')
+    if content != mark_shipped(archived, timestamp):
+        return False
+    raw_blob = subprocess.check_output(
+        [*git, 'hash-object', '--no-filters', '--stdin'], input=archived_bytes)
+    if raw_blob.strip() == expected_blob:
+        return True
+    if archived.replace('\r\n', '\n') != original.replace('\r\n', '\n'):
+        return False
+    archived_blob = subprocess.check_output(
+        [*git, 'hash-object', f'--path={dirty_state}', '--stdin'], input=archived_bytes)
+    return archived_blob.strip() == expected_blob
+
 try:
+    timestamp = datetime.strptime(created, '%Y-%m-%d %H:%M:%S') if created else datetime.now()
     with ExitStack() as opened:
         state = os.open('.octo', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         opened.callback(os.close, state)
@@ -524,22 +769,19 @@ try:
             if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
                 raise ValueError('shipping state must be a regular, unlinked file')
             content = record.read()
-            history = re.search(r'^## History\b', content, flags=re.M)
-            boundary = history.start() if history else len(content)
-            current, past = content[:boundary], content[boundary:]
-            status_field = (r'\*\*Status:\*\*' if re.search(r'^\*\*Status:\*\*', current, flags=re.M)
-                            else 'status:')
-            current, updated = re.subn(r'^(' + status_field + r')[^\r\n]*',
-                                       r'\1 shipped', current, count=1, flags=re.M)
-            if not updated:
-                raise ValueError('shipping state has no recognized status field')
-            content = current + past
-            archive_entry = f"- **Archive:** .octo/archive/{archive}/"
-            if archive_entry not in past.splitlines():
-                content += (f"\n## History - {datetime.now():%Y-%m-%d %H:%M}\n\n"
-                            "- **Event:** Project shipped\n"
-                            f"{archive_entry}\n"
-                            f"- **Validation:** {validation}\n\n")
+            if dirty_state:
+                git = ['git', '-C', repository]
+                original = subprocess.check_output(
+                    [*git, 'cat-file', '--filters', f'{commit}:{dirty_state}']).decode('utf-8')
+                tree_env = dict(os.environ, GIT_GLOB_PATHSPECS='0', GIT_NOGLOB_PATHSPECS='0', GIT_ICASE_PATHSPECS='0')
+                tree_entry = subprocess.check_output(
+                    [*git, '--literal-pathspecs', 'ls-tree', '-z', commit, '--', dirty_state], env=tree_env)
+                mode = b'100755' if metadata.st_mode & stat.S_IXUSR else b'100644'
+                if not tree_entry.startswith(mode + b' blob ') or not matches_archived_update(
+                    state, original, content, timestamp, git, tree_entry.split(b'\t', 1)[0].split()[2]
+                ):
+                    raise ValueError('tracked state differs from the audited shipment update; preserve local edits')
+            content = mark_shipped(content, timestamp)
             temporary = '.STATE.md.ship-' + secrets.token_hex(8)
             output = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                              0o600, dir_fd=state)
@@ -569,87 +811,41 @@ try:
                     os.unlink(temporary, dir_fd=state)
                 except FileNotFoundError:
                     pass
-except (OSError, ValueError) as error:
+except (OSError, ValueError, subprocess.CalledProcessError) as error:
     sys.exit(f'Shipping state update failed; stop delivery and inspect the state paths: {error}')
 PY_STATE
+) || exit 1
 ```
 
-#### Step 2: Create Shipped Checkpoint
+#### Step 2: Count Metrics
 
-Restore the exact `AUDIT_REPO` and `AUDIT_HEAD` retained from Phase 2 and the
-`ARCHIVE_TIMESTAMP` printed by the successful Phase 4 archive. A later commit
-or uncommitted source requires a fresh audit before a shipped checkpoint.
-Ignored local delivery records are not included in a Git tag; report them
-separately. Stop finalization if checkpoint creation fails. Use an exclusive
-worktree for finalization, with other source writers stopped. Concurrent edits
-and commits during checkpoint creation are unsupported.
+Restore `ARCHIVE_PROJECT_DIR` from Phase 4. For older root-level archive
+records, count metrics from the audited repository root.
 
 ```bash
-# Bind the checkpoint to the source revision that actually passed the audit.
-: "${AUDIT_REPO:?Restore the audited repository from Phase 2}"
-: "${AUDIT_HEAD:?Restore the audited commit from Phase 2}"
-: "${ARCHIVE_TIMESTAMP:?Restore the successful archive timestamp from Phase 4}"
-CHECKPOINT_REPO=$(git rev-parse --show-toplevel) || exit 1
-CHECKPOINT_COMMIT=$(git rev-parse --verify HEAD^{commit}) || exit 1
-python3 -I - "$CHECKPOINT_REPO" <<'PY_CHECKPOINT_INDEX' || exit 1
-import subprocess
-import sys
+METRICS_REPO=$(git rev-parse --show-toplevel) || exit 1
+METRICS_STATE="${ARCHIVE_PROJECT_DIR:-$METRICS_REPO}/.octo"
 
-# Check each initialized submodule too: parent status can hide child index flags.
-import os
-
-pending = [sys.argv[1]]
-seen = set()
-while pending:
-    root = pending.pop()
-    canonical = os.path.realpath(root)
-    if canonical in seen:
-        sys.exit('Checkpoint pending: repeated submodule worktree; inspect it before auditing again.')
-    seen.add(canonical)
-    sparse = subprocess.run(['git', '-C', root, 'config', '--bool', 'core.sparseCheckout'],
-                            capture_output=True)
-    entries = subprocess.check_output(['git', '-C', root, 'ls-files', '-v', '-z']).split(b'\0')
-    if sparse.returncode not in (0, 1) or sparse.stdout.strip() == b'true' or any(
-        entry[:1].upper() == b'S' or entry[:1].islower() for entry in entries
-    ):
-        sys.exit('Checkpoint pending: preserve local work and clear sparse, skip-worktree or assume-unchanged exclusions before auditing again.')
-    if subprocess.check_output(['git', '-C', root, 'status', '--porcelain=v1',
-                                '--untracked-files=all', '--ignore-submodules=none']):
-        sys.exit('Checkpoint pending: source or submodule changed; audit the current clean revision.')
-    staged = subprocess.check_output(['git', '-C', root, 'ls-files', '--stage', '-z'])
-    for entry in staged.split(b'\0'):
-        if not entry.startswith(b'160000 '):
-            continue
-        child = os.path.join(root, os.fsdecode(entry.split(b'\t', 1)[1]))
-        if os.path.exists(os.path.join(child, '.git')):
-            pending.append(child)
-
-PY_CHECKPOINT_INDEX
-if ! CHECKPOINT_CREATED=$(date '+%Y-%m-%d %H:%M:%S') || [[ -z "$CHECKPOINT_CREATED" ]]; then
-  echo "Checkpoint pending: could not determine the creation time." >&2
-  exit 1
+# Count rows from the current issue ledger, with support for legacy checklists.
+ISSUES_RESOLVED=0
+if [[ -f "$METRICS_STATE/ISSUES.md" ]]; then
+    ISSUES_RESOLVED=$(awk '
+      /^##[[:blank:]]+Resolved Issues[[:space:]]*$/ { has_section = in_resolved = 1; next }
+      /^##?[[:blank:]]/ { in_resolved = 0 }
+      in_resolved && /^[[:blank:]]*\|[[:blank:]]*ISS-[0-9]+-[0-9]+[[:blank:]]*\|/ { resolved++ }
+      /^- \[x\]/ {
+        legacy++
+        if (in_resolved) section_legacy++
+      }
+      END {
+        if (resolved) print resolved
+        else print (has_section ? section_legacy : legacy) + 0
+      }
+    ' "$METRICS_STATE/ISSUES.md" 2>/dev/null) || ISSUES_RESOLVED=0
 fi
-CHECKPOINT_STATUS=$(git status --porcelain=v1 --untracked-files=all --ignore-submodules=none) || exit 1
-CHECKPOINT_FINAL_COMMIT=$(git rev-parse --verify HEAD^{commit}) || exit 1
-if [[ "$CHECKPOINT_FINAL_COMMIT" != "$CHECKPOINT_COMMIT" || "$CHECKPOINT_REPO" != "$AUDIT_REPO" || "$CHECKPOINT_COMMIT" != "$AUDIT_HEAD" || -n "$CHECKPOINT_STATUS" ]]; then
-  echo "Checkpoint pending: source changed after the audit; audit the current clean revision." >&2
-  exit 1
-fi
-CHECKPOINT_TAG="octo-checkpoint-shipped-${ARCHIVE_TIMESTAMP}"
-
-git tag -a "$CHECKPOINT_TAG" "$CHECKPOINT_COMMIT" -m "Project shipped - $CHECKPOINT_CREATED" || exit 1
-
-echo "Checkpoint created: $CHECKPOINT_TAG"
-```
-
-#### Step 3: Count Metrics
-
-```bash
-# Count resolved issues
-ISSUES_RESOLVED=$(grep -c "^\- \[x\]" .octo/ISSUES.md 2>/dev/null || echo "0")
 
 # Count total lessons
-LESSONS_COUNT=$(grep -c "^## " .octo/LESSONS.md 2>/dev/null || echo "0")
+LESSONS_COUNT=$(grep -c '^## ' "$METRICS_STATE/LESSONS.md" 2>/dev/null) || LESSONS_COUNT=${LESSONS_COUNT:-0}
 
 echo "Issues resolved: $ISSUES_RESOLVED"
 echo "Lessons captured: $LESSONS_COUNT"
@@ -708,6 +904,7 @@ Restore with: `skill-rollback {CHECKPOINT_TAG}`
 | Critical audit issues | Block ship, show issues |
 | Source changed after audit | Stop and audit the current clean revision |
 | Git tag fails | Stop finalization; preserve the existing tag and delivery records |
+| State update fails | Inspect the state error and retry with the saved checkpoint object |
 
 
 ## Safety Measures
@@ -766,14 +963,14 @@ After ship: status shows "shipped"
 | 2 | orchestrate.sh ink | Multi-AI security audit |
 | 3 | Ask user | Capture lessons learned |
 | 4 | mkdir + cp | Archive state files |
-| 5 | Update STATE.md | Mark as shipped |
-| 6 | git tag | Create shipped checkpoint |
+| 5 | git tag | Create shipped checkpoint |
+| 6 | Update STATE.md | Mark as shipped |
 
 
 ## The Bottom Line
 
 ```
-Ship → Ready + Audit passed + Lessons captured + Archived + Checkpoint created
+Ship → Ready + Audit passed + Lessons captured + Archived + Checkpoint created + State updated
 Otherwise → Not shipped
 ```
 

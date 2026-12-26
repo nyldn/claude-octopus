@@ -66,10 +66,14 @@ failures = []
 checked = 0
 for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills'):
     entry = root / tree / 'skill-ship/SKILL.md'
-    if not entry.exists():
+    if not entry.is_file():
+        failures.append(f'{tree}: missing Ship skill')
         continue
-    section = entry.read_text().split('#### Step 2: Create Shipped Checkpoint', 1)[1]
+    section = entry.read_text().split('#### Step 1: Create Shipped Checkpoint and Update STATE.md', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+    recipe = recipe.split('# Publish shipment state', 1)[0]
+    archive_section = entry.read_text().split('### Phase 4: Archive Project State', 1)[1]
+    archive_recipe = re.search(r'```bash\n(.*?)\n```', archive_section, re.S)[1]
     for strict in (False, True):
         for scenario, nested in itertools.product(('clean', 'missing head', 'missing root', 'advanced head',
                          'unstaged', 'staged', 'untracked', 'wrong root', 'tag exists',
@@ -77,7 +81,14 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                          'skip deleted', 'sparse config', 'submodule clean', 'submodule hidden',
                          'submodule nested hidden', 'submodule skip', 'submodule dirty',
                          'concurrent commit', 'missing archive timestamp', 'empty archive timestamp',
-                         'checkpoint clock failure', 'empty checkpoint clock'), (False, True)):
+                         'checkpoint clock failure', 'empty checkpoint clock',
+                         'archive missing', 'archive parent link', 'archive directory link',
+                         'archive state missing', 'archive state link', 'archive state fifo',
+                         'archive state hard link', 'archive state empty', 'archive state invalid UTF-8',
+                         'archive state NUL', 'archive state historical status only',
+                         'archive state canonical status', 'nested project archive',
+                         'archive project outside', 'archive project link',
+                         'archive project submodule', 'archive project below submodule'), (False, True)):
             with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
                 physical = Path(temporary) / 'physical'
                 physical.mkdir()
@@ -89,22 +100,30 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                 env.update(GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1',
                            GIT_AUTHOR_NAME='Fixture', GIT_AUTHOR_EMAIL='fixture@example.invalid',
                            GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.invalid',
-                           ARCHIVE_TIMESTAMP='fixture')
+                           ARCHIVE_TIMESTAMP='fixture', VALIDATION_FILE='validation.md')
+                env.pop('ARCHIVE_PROJECT_DIR', None)
+                env.pop('CHECKPOINT_TAG_OBJECT', None)
 
                 def git(*args):
                     return subprocess.check_output(['git', *args], cwd=project, env=env,
                                                    stderr=subprocess.DEVNULL, text=True).strip()
 
                 git('init', '-q', '-b', 'main')
-                (project / '.gitignore').write_text('.octo/\ncompleted\n')
+                (project / '.gitignore').write_text('.octo/\ncompleted\n/linked-project\n')
                 (project / 'source.txt').write_text('audited source\n')
                 git('add', '.')
                 git('commit', '-qm', 'audited revision')
-                if scenario.startswith('submodule '):
+                submodule_archive = scenario in ('archive project submodule', 'archive project below submodule')
+                if scenario.startswith('submodule ') or submodule_archive:
                     child = Path(temporary) / 'child'
                     child.mkdir()
                     subprocess.run(['git', 'init', '-q', str(child)], env=env, check=True)
                     (child / 'child.txt').write_text('audited child\n')
+                    if submodule_archive:
+                        (child / '.gitignore').write_text('**/.octo/archive/\n')
+                        state_project = child / 'nested app' if scenario.endswith('below submodule') else child
+                        (state_project / '.octo').mkdir(parents=True)
+                        (state_project / '.octo/STATE.md').write_text('status: delivery_pending\nphase: audit\n')
                     subprocess.run(['git', '-C', str(child), 'add', '.'], env=env, check=True)
                     subprocess.run(['git', '-C', str(child), 'commit', '-qm', 'child'], env=env, check=True)
                     git('-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', str(child), 'sub')
@@ -117,6 +136,63 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                 env.update(AUDIT_HEAD=audited, AUDIT_REPO=git('rev-parse', '--show-toplevel'))
                 (project / '.octo').mkdir()
                 (project / '.octo/STATE.md').write_text('status: delivery_pending\n')
+                archive_parent = project / '.octo/archive'
+                archive = archive_parent / 'fixture'
+                archived_state = archive / 'STATE.md'
+                if submodule_archive or scenario in ('nested project archive', 'archive project outside', 'archive project link'):
+                    if submodule_archive:
+                        archive_project = project / 'sub' / state_project.relative_to(child)
+                    else:
+                        archive_project = (Path(temporary) / 'external-project' if scenario == 'archive project outside'
+                                           else project / 'packages' / 'nested app')
+                        (archive_project / '.octo').mkdir(parents=True)
+                        (archive_project / '.octo/STATE.md').write_text('status: delivery_pending\n')
+                    archive_result = subprocess.run(['bash', '-eu', '-c', archive_recipe], cwd=archive_project,
+                                                    env=env, capture_output=True, text=True, check=True, timeout=10)
+                    archive_fields = dict(line.split('=', 1) for line in archive_result.stdout.splitlines())
+                    assert archive_fields['ARCHIVE_PROJECT_DIR'] == str(archive_project.resolve()), archive_result
+                    assert (archive_project / archive_fields['ARCHIVE_DIR'] / 'STATE.md').is_file(), archive_result
+                    env.update(archive_fields)
+                    if submodule_archive:
+                        child_state = archive_project / '.octo/STATE.md'
+                        audited_state = child_state.read_bytes()
+                        archived_state = archive_project / archive_fields['ARCHIVE_DIR'] / 'STATE.md'
+                        archived_state.write_text('status: delivery_pending\nphase: deliver\n')
+                        archive_before = archived_state.read_bytes()
+                        assert git('status', '--porcelain=v1', '--ignore-submodules=none') == ''
+                    if scenario == 'archive project link':
+                        linked_project = project / 'linked-project'
+                        linked_project.symlink_to(archive_project.resolve(), target_is_directory=True)
+                        env['ARCHIVE_PROJECT_DIR'] = str(project.resolve() / linked_project.name)
+                elif scenario != 'archive missing':
+                    archive.mkdir(parents=True)
+                    if scenario == 'archive state link':
+                        archived_state.symlink_to(project / '.octo/STATE.md')
+                    elif scenario == 'archive state fifo':
+                        os.mkfifo(archived_state)
+                    elif scenario == 'archive state hard link':
+                        os.link(project / '.octo/STATE.md', archived_state)
+                    elif scenario == 'archive state invalid UTF-8':
+                        archived_state.write_bytes(b'status: delivery_pending\n\n## History\n\xff\n')
+                    elif scenario == 'archive state NUL':
+                        archived_state.write_bytes(b'status: delivery_pending\x00\n')
+                    elif scenario == 'archive state historical status only':
+                        archived_state.write_text('# State\n\n## History\nstatus: delivery_pending\n')
+                    elif scenario == 'archive state canonical status':
+                        archived_state.write_text('# State\n\n**Status:** delivery_pending\n'
+                                                  '\n## History\nEarlier checkpoint: déjà vu\n',
+                                                  encoding='utf-8')
+                    elif scenario != 'archive state missing':
+                        archived_state.write_text('' if scenario == 'archive state empty'
+                                                  else 'status: delivery_pending\n')
+                    if scenario == 'archive parent link':
+                        outside = Path(temporary) / 'external-archives'
+                        archive_parent.rename(outside)
+                        archive_parent.symlink_to(outside, target_is_directory=True)
+                    elif scenario == 'archive directory link':
+                        outside = Path(temporary) / 'external-archive'
+                        archive.rename(outside)
+                        archive.symlink_to(outside, target_is_directory=True)
                 if scenario == 'missing head':
                     env.pop('AUDIT_HEAD')
                 elif scenario == 'missing root':
@@ -184,7 +260,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                 }.get(scenario, '')
                 result = subprocess.run(command + [clock + recipe + '\nprintf done > completed'],
                                         cwd=invocation_directory, env=env, capture_output=True, text=True, timeout=10)
-                accepted = scenario in ('clean', 'submodule clean')
+                accepted = scenario in ('clean', 'submodule clean', 'nested project archive',
+                                        'archive state canonical status')
                 valid = ((result.returncode == 0) == accepted
                          and (invocation_directory / 'completed').exists() == accepted
                          and (git('rev-parse', 'HEAD') != before_head if scenario == 'concurrent commit'
@@ -193,7 +270,15 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                          and git('ls-files', '-v') == before_flags
                          and git('status', '--porcelain=v1') == before_status)
                 if accepted:
-                    valid = valid and git('rev-parse', 'octo-checkpoint-shipped-fixture^{}') == audited
+                    checkpoint = 'octo-checkpoint-shipped-' + env['ARCHIVE_TIMESTAMP']
+                    valid = valid and git('rev-parse', checkpoint + '^{}') == audited
+                elif scenario.startswith('archive '):
+                    valid = (valid and git('tag') == '' and 'Checkpoint pending:' in result.stderr
+                             and 'state archive' in result.stderr and 'Checkpoint created:' not in result.stdout)
+                    if submodule_archive:
+                        valid = (valid and 'different Git checkout' in result.stderr
+                                 and child_state.read_bytes() == audited_state
+                                 and archived_state.read_bytes() == archive_before)
                 elif scenario == 'tag exists':
                     valid = valid and git('show-ref', '--tags') == before_tags
                 else:
@@ -207,6 +292,301 @@ for failure in failures:
 sys.exit(bool(failures))
 PY_CONTROLS
 then test_pass; else test_fail "checkpoint accepted unaudited source or continued after failure"; fi
+test_case "shipment state follows the checkpoint and a saved checkpoint can be retried"
+if python3 -IB - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_FINALIZATION'
+from pathlib import Path
+import itertools
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+root = Path(sys.argv[1])
+failures = []
+checked = 0
+ready = '**Current Phase:** 4\n**Status:** ready\n'
+for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills'):
+    entry = root / tree / 'skill-ship/SKILL.md'
+    if not entry.is_file():
+        failures.append(f'{tree}: missing Ship skill')
+        continue
+    archive_section, finalization = entry.read_text().split('### Phase 5: Create Delivery Summary', 1)
+    archive_section = archive_section.split('### Phase 4: Archive Project State', 1)[1]
+    archive_recipe = re.search(r'```bash\n(.*?)\n```', archive_section, re.S)[1]
+    steps, metrics_section = re.split(r'^#### Step \d+: Count Metrics$', finalization, maxsplit=1, flags=re.M)
+    recipe = '\n'.join(re.findall(r'```bash\n(.*?)\n```', steps, re.S))
+    metrics_recipe = re.search(r'```bash\n(.*?)\n```', metrics_section, re.S)[1]
+    scenarios = ['success', 'archive missing', 'tag collision', 'changed source',
+                 'retry', 'stale checkpoint object', 'tracked state retry', 'tracked state retry CRLF',
+                 'tracked state retry CRLF under LF checkout rules', 'tracked state retry binary rules',
+                 'tracked state retry CRLF before auto text rules',
+                 'tracked state retry with literal pathspecs', 'tracked state retry with shorter filter',
+                 'tracked archive changed before checkpoint', 'tracked binary archive changed before checkpoint',
+                 'tracked literal pathspec archive changed before checkpoint',
+                 'tracked shorter filter archive changed before checkpoint', 'CR-only archived status']
+    # Root can read a 000-mode file, so it cannot exercise an access denial.
+    if os.geteuid() != 0:
+        scenarios.append('archive unreadable')
+    for scenario, strict, nested in itertools.product(scenarios, (False, True), (False, True)):
+        tracked_retry = scenario.startswith('tracked state retry')
+        changed_archive = scenario.endswith('archive changed before checkpoint')
+        legacy_crlf = scenario.endswith('before auto text rules')
+        filtered = 'shorter filter' in scenario
+        cr_only = scenario == 'CR-only archived status'
+        original_state = ready + ('Audit note ' + 'x' * 64 + '\n' if filtered else '')
+        if cr_only:
+            original_state = original_state.replace('\n', '\r')
+        with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
+            checkout = Path(temporary)
+            project = checkout / 'nested [project]' if nested else checkout
+            project.mkdir(exist_ok=True)
+            state = project / '.octo/STATE.md'
+            state.parent.mkdir()
+            state.write_bytes(original_state.encode())
+            (state.parent / 'ISSUES.md').write_text('- [x] Resolved\n- [ ] Pending\n')
+            (state.parent / 'LESSONS.md').write_text('## First\n\n## Second\n')
+            if nested:
+                root_state = checkout / '.octo'
+                root_state.mkdir()
+                (root_state / 'ISSUES.md').write_text('- [x] Unrelated\n- [x] Also unrelated\n')
+                (root_state / 'LESSONS.md').write_text('## Unrelated\n')
+            (checkout / '.gitignore').write_text('.octo/\n')
+            env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+            env.update(GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1',
+                       GIT_AUTHOR_NAME='Fixture', GIT_AUTHOR_EMAIL='fixture@example.invalid',
+                       GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.invalid',
+                       VALIDATION_FILE='validation.md')
+            env.pop('CHECKPOINT_TAG_OBJECT', None)
+
+            def git(*args):
+                return subprocess.check_output(['git', *args], cwd=checkout, env=env, text=True).strip()
+
+            def run(shell, directory=checkout):
+                return subprocess.run(['bash', *(['-eu'] if strict else []), '-c', shell],
+                                      cwd=directory, env=env, text=True, capture_output=True, timeout=10)
+
+            git('init', '-q', '-b', 'main')
+            git('add', '.gitignore')
+            if 'CRLF' in scenario:
+                state.write_bytes(ready.replace('\n', '\r\n').encode())
+                if not legacy_crlf:
+                    eol = 'lf' if scenario.endswith('LF checkout rules') else 'crlf'
+                    (checkout / '.gitattributes').write_text(f'STATE.md text eol={eol}\n')
+                    git('add', '.gitattributes')
+            elif 'binary' in scenario:
+                (checkout / '.gitattributes').write_text('STATE.md -text\n')
+                git('add', '.gitattributes')
+            elif filtered:
+                size = len(original_state.encode()) - original_state.count('\n')
+                (checkout / '.gitattributes').write_text('STATE.md filter=short-state -text\n')
+                git('config', 'filter.short-state.smudge', f'head -c {size}')
+                git('add', '.gitattributes')
+            if tracked_retry or changed_archive:
+                git('add', '-f', str(state.relative_to(checkout)))
+            git('commit', '-qm', 'audited revision')
+            if legacy_crlf:
+                (checkout / '.gitattributes').write_text('STATE.md text=auto\n')
+                git('add', '.gitattributes')
+                git('commit', '-qm', 'apply text attributes to future changes')
+                blob = git('rev-parse', f'HEAD:{state.relative_to(checkout)}')
+                assert blob == git('hash-object', '--no-filters', str(state))
+                assert blob != git('hash-object', '--path', str(state.relative_to(checkout)), str(state))
+            if 'CRLF' in scenario:
+                assert b'\r\n' in state.read_bytes()
+                assert not git('status', '--porcelain')
+            env.update(AUDIT_HEAD=git('rev-parse', 'HEAD'), AUDIT_REPO=git('rev-parse', '--show-toplevel'))
+            archive = run(archive_recipe, project)
+            assert archive.returncode == 0, archive.stderr
+            env.update(line.split('=', 1) for line in archive.stdout.splitlines())
+            if 'literal pathspec' in scenario:
+                env['GIT_LITERAL_PATHSPECS'] = '1'
+            tag = 'octo-checkpoint-shipped-' + env['ARCHIVE_TIMESTAMP']
+            if scenario == 'archive missing':
+                shutil.rmtree(project / env['ARCHIVE_DIR'])
+            elif scenario == 'archive unreadable':
+                archived_state = project / env['ARCHIVE_DIR'] / 'STATE.md'
+                archived_state.chmod(0)
+                assert not os.access(archived_state, os.R_OK), archived_state
+            elif scenario == 'tag collision':
+                git('tag', '-a', tag, '-m', 'existing unrelated checkpoint')
+            elif scenario == 'stale checkpoint object':
+                previous = 'octo-checkpoint-shipped-previous'
+                git('tag', '-a', previous, '-m', 'previous checkpoint')
+                env['CHECKPOINT_TAG_OBJECT'] = git('rev-parse', f'refs/tags/{previous}^{{tag}}')
+            elif scenario == 'changed source':
+                (checkout / 'unreviewed').write_text('changed after audit\n')
+            elif scenario == 'retry':
+                state.unlink()
+            elif changed_archive:
+                archived_state = project / env['ARCHIVE_DIR'] / 'STATE.md'
+                original = archived_state.read_bytes()
+                if 'binary' in scenario:
+                    altered = original.replace(b'\n', b'\r\n')
+                elif filtered:
+                    altered = original + b'additional notes\n'
+                else:
+                    altered = original.replace(b'Phase:** 4', b'Phase:** 5')
+                assert original != altered
+                archived_state.write_bytes(altered)
+                assert not git('status', '--porcelain')
+            tags_before = git('tag', '--format=%(objectname) %(refname)')
+            if tracked_retry:
+                assert recipe.count('os.fsync(state)') == 1
+                result = run(recipe.replace('os.fsync(state)', "raise OSError('injected directory sync failure')"))
+            else:
+                result = run(recipe)
+            valid = (result.returncode == 0) == (scenario == 'success')
+            if scenario == 'archive unreadable':
+                valid = valid and 'cannot verify state archive' in result.stderr
+            if cr_only:
+                valid = valid and 'archived STATE.md has no current status field' in result.stderr
+            if changed_archive:
+                valid = (valid and 'tracked state differs from the audited shipment update' in result.stderr
+                         and archived_state.read_bytes() == altered)
+            if scenario == 'stale checkpoint object':
+                valid = valid and 'the saved checkpoint does not match this audited shipment' in result.stderr
+            if scenario == 'retry':
+                saved = re.search(r'^CHECKPOINT_TAG_OBJECT=(\S+)$', result.stdout, re.M)
+                valid = valid and saved is not None and not state.exists()
+                if saved:
+                    valid = valid and saved[1] == git('rev-parse', f'refs/tags/{tag}^{{tag}}')
+                    state.write_text(ready)
+                    env['CHECKPOINT_TAG_OBJECT'] = env['AUDIT_HEAD']
+                    different_object = run(recipe)
+                    valid = valid and different_object.returncode != 0 and state.read_text() == ready
+                    env['CHECKPOINT_TAG_OBJECT'] = saved[1]
+                    retried = run(recipe)
+                    repeated = run(recipe)
+                    valid = valid and retried.returncode == repeated.returncode == 0
+                    valid = valid and git('rev-parse', f'refs/tags/{tag}^{{tag}}') == saved[1]
+            if tracked_retry:
+                saved = re.search(r'^CHECKPOINT_TAG_OBJECT=(\S+)$', result.stdout, re.M)
+                published = state.read_bytes()
+                valid = (valid and saved is not None and b'**Status:** shipped' in published
+                         and 'injected directory sync failure' in result.stderr)
+                if saved:
+                    env['CHECKPOINT_TAG_OBJECT'] = saved[1]
+                    # An unrelated edit, a staged state, a changed mode or a
+                    # different payload must stop the retry without a rewrite.
+                    unrelated = checkout / 'unreviewed'
+                    unrelated.write_text('changed after audit\n')
+                    valid = valid and run(recipe).returncode != 0 and state.read_bytes() == published
+                    unrelated.unlink()
+                    relative = str(state.relative_to(checkout))
+                    git('add', '-f', relative)
+                    valid = valid and run(recipe).returncode != 0 and state.read_bytes() == published
+                    git('restore', '--staged', relative)
+                    original_mode = state.stat().st_mode & 0o777
+                    state.chmod(original_mode | 0o100)
+                    valid = (valid and run(recipe).returncode != 0
+                             and state.stat().st_mode & 0o777 == original_mode | 0o100)
+                    state.chmod(original_mode)
+                    changed = published + b'separate local edit\n'
+                    state.write_bytes(changed)
+                    valid = valid and run(recipe).returncode != 0 and state.read_bytes() == changed
+                    state.write_bytes(published)
+                    env['VALIDATION_FILE'] = 'different-validation.md'
+                    valid = valid and run(recipe).returncode != 0 and state.read_bytes() == published
+                    env['VALIDATION_FILE'] = 'validation.md'
+                    archived_state = project / env['ARCHIVE_DIR'] / 'STATE.md'
+                    original_bytes = archived_state.read_bytes()
+                    edited_archive = original_bytes.replace(b'Phase:** 4', b'Phase:** 5')
+                    assert edited_archive != original_bytes
+                    archived_state.write_bytes(edited_archive)
+                    archive_only_retry = run(recipe)
+                    valid = (valid and archive_only_retry.returncode != 0
+                             and 'tracked state differs from the audited shipment update' in archive_only_retry.stderr
+                             and state.read_bytes() == published
+                             and archived_state.read_bytes() == edited_archive)
+                    archived_state.write_bytes(original_bytes)
+                    if filtered:
+                        archived_state.write_bytes(original_bytes + b'additional notes\n')
+                        extra_archive = run(recipe)
+                        valid = (valid and extra_archive.returncode != 0
+                                 and 'tracked state differs from the audited shipment update' in extra_archive.stderr
+                                 and state.read_bytes() == published)
+                        archived_state.write_bytes(original_bytes)
+                    if scenario.endswith('LF checkout rules'):
+                        # Matching archive and published edits must not turn
+                        # an unrelated text change into an accepted retry.
+                        edited_state = published.replace(b'Phase:** 4', b'Phase:** 5')
+                        archived_state.write_bytes(edited_archive)
+                        state.write_bytes(edited_state)
+                        valid = valid and run(recipe).returncode != 0 and state.read_bytes() == edited_state
+                        archived_state.write_bytes(original_bytes)
+                        state.write_bytes(published)
+                    if scenario.endswith('binary rules'):
+                        archived_state = project / env['ARCHIVE_DIR'] / 'STATE.md'
+                        original_bytes = archived_state.read_bytes()
+                        changed = published.replace(b'\n', b'\r\n', original_bytes.count(b'\n'))
+                        archived_state.write_bytes(original_bytes.replace(b'\n', b'\r\n'))
+                        state.write_bytes(changed)
+                        valid = valid and run(recipe).returncode != 0 and state.read_bytes() == changed
+                        archived_state.write_bytes(original_bytes)
+                        state.write_bytes(published)
+                    retried = run(recipe)
+                    repeated = run(recipe)
+                    valid = valid and retried.returncode == repeated.returncode == 0
+                    valid = valid and state.read_bytes() == published
+                    valid = valid and git('rev-parse', f'refs/tags/{tag}^{{tag}}') == saved[1]
+            if tracked_retry or scenario in ('success', 'retry'):
+                updated = state.read_text() if state.exists() else ''
+                valid = valid and git('tag') == tag
+                valid = valid and git('rev-parse', f'refs/tags/{tag}^{{commit}}') == env['AUDIT_HEAD']
+                valid = valid and '**Status:** shipped\n' in updated
+                valid = valid and updated.count('- **Event:** Project shipped\n') == 1
+                valid = valid and (project / env['ARCHIVE_DIR'] / 'STATE.md').read_text() == original_state
+                if not nested:
+                    env.pop('ARCHIVE_PROJECT_DIR')
+                metrics = run(metrics_recipe)
+                valid = valid and metrics.returncode == 0
+                valid = valid and metrics.stdout == 'Issues resolved: 1\nLessons captured: 2\n'
+                (state.parent / 'ISSUES.md').write_text(
+                    '## Open Issues\n'
+                    '| ISS-20261225-001 | high | logic-error | Pending | 2026-12-25 | Deliver |\n'
+                    '\n## Resolved Issues\n'
+                    '| ID | Severity | Category | Description | Created | Resolved | Resolution |\n'
+                    '|----|----------|----------|-------------|---------|----------|------------|\n'
+                    '| <!-- Resolved issues moved here --> |\n'
+                    '### First phase\n'
+                    '| ISS-20261225-002 | high | logic-error | Fixed | 2026-12-25 | 2026-12-25 | Verified |\n'
+                    '#### Follow-up\n'
+                    '- [x] Ignore legacy entries when canonical rows exist\n'
+                    '| ISS-20261225-1000 | low | ux | Fixed | 2026-12-25 | 2026-12-25 | Verified |\n'
+                    '\n## Notes\n'
+                    '- [x] Unrelated checklist entry\n'
+                    '| ISS-20261225-003 | Reference only |\n'
+                )
+                table_metrics = run(metrics_recipe)
+                valid = valid and table_metrics.returncode == 0
+                valid = valid and table_metrics.stdout == 'Issues resolved: 2\nLessons captured: 2\n'
+                (state.parent / 'ISSUES.md').write_text(
+                    '## Open Issues\n- [ ] Pending\n'
+                    '\n## Resolved Issues\n### Earlier phase\n- [x] Earlier resolved item\n'
+                    '\n# Notes\n### References\n- [x] Unrelated checklist entry\n'
+                )
+                legacy_metrics = run(metrics_recipe)
+                valid = valid and legacy_metrics.returncode == 0
+                valid = valid and legacy_metrics.stdout == 'Issues resolved: 1\nLessons captured: 2\n'
+                (state.parent / 'ISSUES.md').write_text('- [ ] Pending\n')
+                (state.parent / 'LESSONS.md').unlink()
+                empty_metrics = run(metrics_recipe)
+                valid = valid and empty_metrics.returncode == 0
+                valid = valid and empty_metrics.stdout == 'Issues resolved: 0\nLessons captured: 0\n'
+            else:
+                valid = valid and state.read_bytes() == original_state.encode()
+                valid = valid and git('tag', '--format=%(objectname) %(refname)') == tags_before
+            if not valid:
+                failures.append(f'{tree}: {scenario}, nested={nested}, strict={strict}, exit={result.returncode}')
+            checked += 1
+print(f'{checked - len(failures)}/{checked} shipment finalization controls passed')
+for failure in failures:
+    print(failure, file=sys.stderr)
+sys.exit(bool(failures))
+PY_FINALIZATION
+then test_pass; else test_fail "shipment state changed before the checkpoint or retry failed"; fi
 test_summary
 )
 group_status=$?
@@ -467,8 +847,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
             failures.append(f'{tree}: missing skill-ship entry')
             controls += 1
         continue
-    section = entry.read_text().split('#### Step 1: Update STATE.md', 1)[1]
-    recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+    section = entry.read_text().split('# Publish shipment state', 1)[1]
+    recipe = 'python3 -I - ' + section.split('python3 -I - ', 1)[1].split('\nPY_STATE\n', 1)[0] + '\nPY_STATE'
     reader_section = entry.read_text().split('#### Step 2: Read STATE.md Status', 1)[1]
     reader = re.search(r'```bash\n(.*?)\n```', reader_section, re.S)[1]
     for scenario in ('regular', 'other group', 'ownership failure', 'metadata failure', 'acl', 'inherited acl', 'private preparation', 'permission race', 'partial write', 'legacy status', 'historical status', 'historical legacy status',
@@ -559,6 +939,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
             if scenario == 'missing validation':
                 environment.pop('VALIDATION_FILE')
             executed_recipe = recipe
+            instrumentation = ''
             if scenario == 'private preparation':
                 target.chmod(0o640)
                 expected_mode = 0o640
@@ -572,16 +953,12 @@ def private_copy_access_metadata(source, destination):
     original_copy_access_metadata(source, destination)
 copy_access_metadata = private_copy_access_metadata
 '''
-                executed_recipe = recipe.replace('archive, validation = sys.argv[1:]',
-                                                 instrumentation + '\narchive, validation = sys.argv[1:]')
             if scenario == 'metadata failure':
                 instrumentation = '''
 def denied_metadata(*args):
     raise PermissionError('injected access metadata preservation failure')
 copy_access_metadata = denied_metadata
 '''
-                executed_recipe = recipe.replace('archive, validation = sys.argv[1:]',
-                                                 instrumentation + '\narchive, validation = sys.argv[1:]')
             if scenario == 'permission race':
                 instrumentation = '''
 real_stat = os.stat
@@ -591,16 +968,12 @@ def revoking_stat(path, *args, **kwargs):
     return real_stat(path, *args, **kwargs)
 os.stat = revoking_stat
 '''
-                executed_recipe = recipe.replace('archive, validation = sys.argv[1:]',
-                                                 instrumentation + '\narchive, validation = sys.argv[1:]')
             if scenario == 'ownership failure':
                 instrumentation = '''
 def denied_fchown(*args):
     raise PermissionError('injected ownership preservation failure')
 os.fchown = denied_fchown
 '''
-                executed_recipe = recipe.replace('archive, validation = sys.argv[1:]',
-                                                 instrumentation + '\narchive, validation = sys.argv[1:]')
             if scenario in ('file sync failure', 'publication sync failure'):
                 instrumentation = '''
 original_sync_state_file = sync_state_file
@@ -613,8 +986,6 @@ def failing_sync(descriptor):
         raise OSError('injected file persistence failure')
 sync_state_file = failing_sync
 '''
-                executed_recipe = recipe.replace('archive, validation = sys.argv[1:]',
-                                                 instrumentation + '\narchive, validation = sys.argv[1:]')
                 environment['FAIL_FILE_SYNC_AT'] = '1' if scenario == 'file sync failure' else '2'
             if scenario.startswith('directory sync'):
                 # Instrument only fsync; execute the otherwise unchanged recipe.
@@ -631,9 +1002,11 @@ def checked_fsync(fd):
     real_fsync(fd)
 os.fsync = checked_fsync
 '''
-                executed_recipe = recipe.replace('archive, validation = sys.argv[1:]',
-                                                 instrumentation + '\narchive, validation = sys.argv[1:]')
                 environment['FAIL_DIRECTORY_SYNC'] = '1' if scenario.endswith(('failure', 'retry')) else '0'
+            if instrumentation:
+                anchor = '\narchive, validation = '
+                assert recipe.count(anchor) == 1, 'state instrumentation anchor changed'
+                executed_recipe = recipe.replace(anchor, instrumentation + anchor)
             def limit_write():
                 signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
                 limit = original.index('**Status:**') + 64
