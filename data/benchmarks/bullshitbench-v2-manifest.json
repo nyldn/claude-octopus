@@ -1,6 +1,6 @@
 {
   "name": "BullshitBench v2 Leaderboard",
-  "source_url": "https://raw.githubusercontent.com/petergpt/bullshit-benchmark/main/data/v2/latest/leaderboard_with_launch.csv",
+  "source_url": "https://raw.githubusercontent.com/petergpt/bullshit-benchmark/2c095e3b62a047655a19218d98e3ba4f45b7fe7e/data/v2/latest/leaderboard_with_launch.csv",
   "snapshot_generated_at": "2026-12-24T19:30:48Z",
   "csv": "bullshitbench-v2-leaderboard.csv",
   "columns": [
@@ -11,5 +11,5 @@
     "accepted_nonsense_rate",
     "source"
   ],
-  "manifest_url": "https://raw.githubusercontent.com/petergpt/bullshit-benchmark/main/data/v2/latest/manifest.json"
+  "manifest_url": "https://raw.githubusercontent.com/petergpt/bullshit-benchmark/2c095e3b62a047655a19218d98e3ba4f45b7fe7e/data/v2/latest/manifest.json"
 }

@@ -313,12 +313,15 @@ model_label() {
     }' <<< "$1"
 }
 roster="$(awk '/^## /{p = ($0 == "## Default roster")} p' "$PROJECT_ROOT/skills/blocks/frontier-model-routing.md" | tr '\n' ' ')"
-cli_help="$(cat "$PROJECT_ROOT/scripts/lib/usage-help.sh")"
+full_help="$(sed -n '/^usage_full() {/,/^}/p' "$PROJECT_ROOT/scripts/lib/usage-help.sh")"
+completion="$(sed -n '/^generate_zsh_completion() {/,/^}/p' "$PROJECT_ROOT/scripts/lib/usage-help.sh")"
 stale=""
 for seat in codex:premium codex:balanced codex:mechanical claude:premium claude:balanced claude:mechanical; do
-    label="$(model_label "$(OCTOPUS_OPUS_MODEL="" HOME="$empty_home" SUPPORTS_CLAUDE_5_6=true _octo_eval_model_for_class "${seat%%:*}" "${seat#*:}")")"
+    label="$(model_label "$(OCTOPUS_OPUS_MODEL="" OCTOPUS_PROVIDERS_CONFIG="" HOME="$empty_home" SUPPORTS_CLAUDE_5_6=true _octo_eval_model_for_class "${seat%%:*}" "${seat#*:}")")"
     [[ "$roster" == *"$label"* ]] || stale="$stale guide:$label"
-    [[ "$seat" != codex:* || "$cli_help" == *"$label"* ]] || stale="$stale help:$label"
+    [[ "$seat" == codex:* ]] || continue
+    [[ "$full_help" == *"$label"* ]] || stale="$stale help:$label"
+    [[ "$completion" == *"$label"* ]] || stale="$stale completion:$label"
 done
 if [[ -n "$roster" && -z "$stale" ]]; then
     test_pass

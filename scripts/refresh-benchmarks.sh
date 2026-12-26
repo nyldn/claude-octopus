@@ -6,8 +6,8 @@ PLUGIN_DIR="$(cd "$SCRIPT_DIR/.." && pwd -P)"
 BENCHMARK_DIR="$PLUGIN_DIR/data/benchmarks"
 CSV_PATH="$BENCHMARK_DIR/bullshitbench-v2-leaderboard.csv"
 MANIFEST_PATH="$BENCHMARK_DIR/bullshitbench-v2-manifest.json"
-UPSTREAM_CSV_URL="https://raw.githubusercontent.com/petergpt/bullshit-benchmark/main/data/v2/latest/leaderboard_with_launch.csv"
-UPSTREAM_MANIFEST_URL="https://raw.githubusercontent.com/petergpt/bullshit-benchmark/main/data/v2/latest/manifest.json"
+UPSTREAM_REPO="https://github.com/petergpt/bullshit-benchmark"
+UPSTREAM_RAW="https://raw.githubusercontent.com/petergpt/bullshit-benchmark"
 
 mkdir -p "$BENCHMARK_DIR"
 
@@ -27,10 +27,21 @@ trap 'rm -rf "$tmp_dir"' EXIT
 raw_csv="$tmp_dir/leaderboard_with_launch.csv"
 raw_manifest="$tmp_dir/manifest.json"
 
+# Take both files from one commit, so the date always describes these rows.
+revision="$(git ls-remote "$UPSTREAM_REPO" refs/heads/main | cut -f1)"
+if [[ ! "$revision" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "Could not resolve the upstream benchmark revision." >&2
+    exit 1
+fi
+UPSTREAM_CSV_URL="$UPSTREAM_RAW/$revision/data/v2/latest/leaderboard_with_launch.csv"
+UPSTREAM_MANIFEST_URL="$UPSTREAM_RAW/$revision/data/v2/latest/manifest.json"
+new_csv="$tmp_dir/new.csv"
+new_manifest="$tmp_dir/new.json"
+
 curl -fsSL "$UPSTREAM_CSV_URL" -o "$raw_csv"
 curl -fsSL "$UPSTREAM_MANIFEST_URL" -o "$raw_manifest"
 
-python3 - "$raw_csv" "$CSV_PATH" <<'PY'
+python3 - "$raw_csv" "$new_csv" <<'PY'
 import csv
 import sys
 
@@ -89,7 +100,7 @@ with open(out_path, "w", newline="") as fh:
         )
 PY
 
-header="$(head -n 1 "$CSV_PATH")"
+header="$(head -n 1 "$new_csv")"
 expected="provider,model,reasoning,clear_pushback_rate,accepted_nonsense_rate,source"
 if [[ "$header" != "$expected" ]]; then
     echo "Unexpected benchmark CSV columns." >&2
@@ -110,8 +121,11 @@ jq \
     '.snapshot_generated_at = $generated_at
      | .source_url = $source_url
      | .manifest_url = $manifest_url' \
-    "$MANIFEST_PATH" > "${MANIFEST_PATH}.tmp"
-mv "${MANIFEST_PATH}.tmp" "$MANIFEST_PATH"
+    "$MANIFEST_PATH" > "$new_manifest"
+
+# Replace the snapshot only after everything above has passed.
+cp "$new_csv" "$CSV_PATH"
+cp "$new_manifest" "$MANIFEST_PATH"
 
 echo "Updated $CSV_PATH"
 echo "Updated $MANIFEST_PATH"

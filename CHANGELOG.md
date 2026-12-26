@@ -4,16 +4,16 @@
 
 ### Changed
 
-- Model routing guidance names the current Codex models and says when to step up
-  a model, when to raise Sol's effort before using Astra, and which model to use
-  to challenge a plan. Automatic model defaults are unchanged.
+- Model routing guidance names the current Codex models. Automatic defaults are unchanged.
+- The routing guide says when to step up a model, raise effort, or get a plan challenged.
+- Council can pick a different roster now that benchmark scores count again.
 
 ### Fixed
 
-- Council uses benchmark scores again when it ranks seats, which can change the
-  roster. The BullshitBench snapshot had expired, so `--benchmark auto` ignored it
-  and `--benchmark on` failed. Claude models now match their benchmark entries.
-- Refreshed benchmark data keeps its publication date, so old data cannot look new.
+- Council's benchmark data had expired, which made `--benchmark on` fail. It is current again.
+- Claude models now match their Council benchmark scores.
+- Benchmark refreshes keep upstream's publication date and leave the old data in place on failure.
+- Model cost comparisons apply long-context prices to every GPT seat, not only Astra.
 
 ## [12.3.0] - 2026-12-25
 
