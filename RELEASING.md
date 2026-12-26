@@ -199,11 +199,12 @@ before publishing.
 npm is not part of a release. `@nyldn/octopus` has never been on the npm
 registry; users install from the plugin marketplace or from GitHub with
 `npm install -g "github:nyldn/claude-octopus#semver:*"`, which picks the newest
-`vX.Y.Z` tag. That command reads tags, not GitHub's prerelease flag, so give a
-prerelease a hyphenated version such as `13.0.0-rc.1`, and push a tag only after
-main CI passes on its commit. To start using the registry, complete the one-time setup below and
-run [`.github/workflows/npm-publish.yml`](.github/workflows/npm-publish.yml) by
-hand. It publishes from the `npm-publish` GitHub Environment with provenance
+stable `vX.Y.Z` tag. That command reads tags, not GitHub release metadata, so
+push a `vX.Y.Z` tag only for a stable release whose commit passed main CI. The
+release scripts do not support prereleases.
+
+To start using the registry, complete the one-time setup below and run
+[`.github/workflows/npm-publish.yml`](.github/workflows/npm-publish.yml) by hand. It publishes from the `npm-publish` GitHub Environment with provenance
 attestation (`npm publish --provenance --access public`):
 
 1. **Package identity, tag, and prerelease gates:** On every run, dry-run or

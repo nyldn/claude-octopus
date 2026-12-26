@@ -33,7 +33,7 @@ Install the Claude Code plugin, or install the `octopus` command from GitHub to 
 # Option 1 — Claude Code plugin marketplace (inside Claude Code: /plugin install octo@nyldn-plugins)
 claude plugin marketplace add https://github.com/nyldn/plugins.git && claude plugin install octo@nyldn-plugins
 
-# Option 2 — Cross-host CLI and installer, newest version tag from GitHub (Node 20+ and Git)
+# Option 2 — Cross-host CLI and installer, newest stable version from GitHub (Node 20+ and Git)
 npm install -g "github:nyldn/claude-octopus#semver:*" && octopus install --host auto --apply && octopus setup
 # Preview first without installing: npx "github:nyldn/claude-octopus#semver:*" install --dry-run
 ```
