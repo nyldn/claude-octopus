@@ -141,6 +141,29 @@ else
     test_fail "synthesize_probe_results returned non-zero in compact fallback scenario"
 fi
 
+test_case "a failed legacy draft write does not report or cache the old synthesis"
+if (
+    OCTOPUS_RESEARCH_EVIDENCE=false
+    CACHE_WRITES="$TEST_ROOT/rejected-draft-cache-writes"
+    legacy_draft="$RESULTS_DIR/probe-synthesis-${task_group}.md"
+    printf '%s\n' 'previous synthesis' > "$legacy_draft"
+    _aggregate_pick_synth_agent() { printf '%s\n' 'claude-sonnet'; }
+    run_agent_sync() { printf '%s\n' 'new synthesis'; }
+    log() { printf '%s\n' "$*"; }
+    set -o noclobber
+    status=0
+    output=$(synthesize_probe_results "$task_group" "Audit local templates" 2 2>&1) || status=$?
+    [[ "$status" -ne 0 &&
+       "$output" != *"Synthesis complete"* &&
+       "$output" != *"Probe synthesis saved"* &&
+       "$(<"$legacy_draft")" == 'previous synthesis' &&
+       ! -e "$CACHE_WRITES" ]]
+); then
+    test_pass
+else
+    test_fail "synthesis reported success or cached an unchanged draft after the write failed"
+fi
+
 test_case "compact fallback synthesis is never written to the probe cache"
 if [[ ! -s "$CACHE_WRITES" ]]; then
     test_pass

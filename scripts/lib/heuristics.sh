@@ -703,7 +703,7 @@ $results"
         draft_file="$RESEARCH_SYNTHESIS_DRAFT_FILE"
     fi
 
-    cat > "$draft_file" << EOF
+    if ! cat > "$draft_file" << EOF
 # PROBE Phase Synthesis
 <!-- octopus-workflow-invocation: ${OCTOPUS_WORKFLOW_INVOCATION_ID:-} -->
 ## Discovery Summary - $(date)
@@ -714,6 +714,10 @@ $synthesis
 ---
 *Synthesized from $result_count research threads (task group: $task_group)* [inference]
 EOF
+    then
+        log ERROR "Could not write probe synthesis draft: $draft_file"
+        return 1
+    fi
 
     if declare -F research_synthesis_publish >/dev/null 2>&1; then
         local publish_status=0
