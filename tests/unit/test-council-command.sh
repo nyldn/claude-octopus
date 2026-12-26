@@ -507,6 +507,8 @@ esac
 EOF
     chmod +x "$bin/git" "$bin/curl"
     before="$(cat "$root"/data/benchmarks/*)"
+    # A read-only manifest must not leave new rows beside the old date.
+    chmod 444 "$root/data/benchmarks/bullshitbench-v2-manifest.json"
 
     if STUB_LOG="$root/log" STUB_MANIFEST='{}' PATH="$bin:$PATH" \
         bash "$root/scripts/refresh-benchmarks.sh" >/dev/null 2>&1; then

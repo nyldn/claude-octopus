@@ -22,7 +22,7 @@ EOF
 fi
 
 tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/octopus-benchmarks.XXXXXX")"
-trap 'rm -rf "$tmp_dir"' EXIT
+trap 'rm -rf "$tmp_dir" "$CSV_PATH.tmp" "$MANIFEST_PATH.tmp"' EXIT
 
 raw_csv="$tmp_dir/leaderboard_with_launch.csv"
 raw_manifest="$tmp_dir/manifest.json"
@@ -123,9 +123,12 @@ jq \
      | .manifest_url = $manifest_url' \
     "$MANIFEST_PATH" > "$new_manifest"
 
-# Replace the snapshot only after everything above has passed.
-cp "$new_csv" "$CSV_PATH"
-cp "$new_manifest" "$MANIFEST_PATH"
+# Write both files beside their targets first, so a failed write leaves the old
+# pair alone. Renames need only directory access, which both files share.
+cp "$new_csv" "$CSV_PATH.tmp"
+cp "$new_manifest" "$MANIFEST_PATH.tmp"
+mv -f "$CSV_PATH.tmp" "$CSV_PATH"
+mv -f "$MANIFEST_PATH.tmp" "$MANIFEST_PATH"
 
 echo "Updated $CSV_PATH"
 echo "Updated $MANIFEST_PATH"
