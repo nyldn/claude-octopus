@@ -42,6 +42,7 @@ octo_agent_spec_provider() {
         atlascloud|atlascloud-*) echo atlascloud ;;
         cheaperinference|cheaperinference-*) echo cheaperinference ;;
         uberllm|uberllm-*) echo uberllm ;;
+        trustedrouter|trustedrouter-*) echo trustedrouter ;;
         api-route|api-route-*) echo api-route ;;
         litellm|litellm-*) echo litellm ;;
         qwen|qwen-*) echo qwen ;;
@@ -127,6 +128,7 @@ octo_agent_spec_canonicalize_exact() {
         atlascloud) canonical_executor="atlascloud-agent" ;;
         cheaperinference) canonical_executor="cheaperinference-agent" ;;
         uberllm) canonical_executor="uberllm-agent" ;;
+        trustedrouter) canonical_executor="trustedrouter-agent" ;;
         api-route) canonical_executor="api-route-agent" ;;
         litellm) canonical_executor="litellm-agent" ;;
         *) canonical_executor="$provider" ;;
@@ -164,6 +166,7 @@ octo_provider_model_allowlist_var() {
         atlascloud|atlascloud-agent) echo "ATLASCLOUD_ALLOWED_MODELS" ;;
         cheaperinference|cheaperinference-agent) echo "CHEAPER_INFERENCE_ALLOWED_MODELS" ;;
         uberllm|uberllm-agent) echo "UBERLLM_ALLOWED_MODELS" ;;
+        trustedrouter|trustedrouter-agent) echo "TRUSTEDROUTER_ALLOWED_MODELS" ;;
         api-route|api-route-agent) echo "API_ROUTE_ALLOWED_MODELS" ;;
         litellm|litellm-agent) echo "LITELLM_ALLOWED_MODELS" ;;
         openai-compatible|openai-tools|openai-compatible-agent) echo "OPENAI_COMPAT_ALLOWED_MODELS" ;;
@@ -284,6 +287,22 @@ octo_agent_spec_model_family() {
                     [[ "$model" == "$pinned_model" ]] || model=""
                 else
                     model="$(octo_uberllm_effective_model)" || model=""
+                fi
+            fi
+            octo_model_family "$model"
+            return
+            ;;
+        trustedrouter|trustedrouter-*)
+            if [[ -z "$effective_model" ]]; then
+                if ! declare -f octo_trustedrouter_effective_model >/dev/null 2>&1; then
+                    source "${_octo_agent_spec_lib_dir}/trustedrouter.sh" || { echo unknown; return; }
+                fi
+                if [[ -n "$model" ]]; then
+                    local pinned_model="$model"
+                    model="$(octo_trustedrouter_effective_model "$pinned_model")" || model=""
+                    [[ "$model" == "$pinned_model" ]] || model=""
+                else
+                    model="$(octo_trustedrouter_effective_model)" || model=""
                 fi
             fi
             octo_model_family "$model"

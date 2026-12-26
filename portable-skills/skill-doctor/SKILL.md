@@ -92,7 +92,7 @@ _octo_doc_root_ok() {
     scripts/lib/pid-ledger.sh scripts/lib/provider-allowlist.sh \
     scripts/lib/provider-failure.sh scripts/lib/provider-policy.sh \
     scripts/lib/provider-registry.sh scripts/lib/result-file.sh \
-    scripts/lib/run-contract.sh scripts/lib/secure.sh scripts/lib/uberllm.sh \
+    scripts/lib/run-contract.sh scripts/lib/secure.sh scripts/lib/trustedrouter.sh scripts/lib/uberllm.sh \
     scripts/lib/usage-help.sh scripts/lib/utils.sh; do
     [[ -f "$d/$c" && -r "$d/$c" ]] || return 1
   done

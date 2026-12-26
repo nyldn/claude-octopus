@@ -35,6 +35,7 @@ OCTOPUS_AUTO_ROUTER_MODE	covered-by	test-explicit-activation.sh
 OCTOPUS_CHEAPERINFERENCE_MODEL	covered-by	test-cheaperinference-config-parity.sh
 OCTOPUS_SPAWN_ROLE	covered-by	test-consultative-advisor-launch.sh
 OCTOPUS_UBERLLM_MODEL	covered-by	test-api-route-provider.sh
+OCTOPUS_TRUSTEDROUTER_MODEL	covered-by	test-agent-summary.sh
 OCTOPUS_CLAUDE_ADVISOR	covered-by	test-claude-native-integrations.sh
 OCTOPUS_CLAUDE_BIN	covered-by	test-agent-command-validation.sh
 OCTOPUS_CLAUDE_CONTEXT_BUDGET	covered-by	test-probe-compact-synthesis.sh

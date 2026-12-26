@@ -690,6 +690,29 @@ agent_predicates() {
         test_fail "UberLLM was rejected despite API key and model"
     fi
 
+    trustedrouter_fixture_available() (
+        resolve_provider_env() { return 1; }
+        unset TRUSTEDROUTER_API_KEY TRUSTEDROUTER_MODEL OCTOPUS_TRUSTEDROUTER_MODEL OPENAI_COMPAT_MODEL
+        octo_fixture_value="fixture-value"
+        export "TRUSTEDROUTER_API_KEY=${octo_fixture_value}"
+        [[ "${1:-missing}" == "configured" ]] && export OCTOPUS_TRUSTEDROUTER_MODEL="deepseek/deepseek-v4-flash"
+        is_agent_available_v2 "trustedrouter"
+    )
+
+    test_case "is_agent_available_v2 rejects TrustedRouter without a model"
+    if ! trustedrouter_fixture_available; then
+        test_pass
+    else
+        test_fail "TrustedRouter was accepted without a dispatchable model"
+    fi
+
+    test_case "is_agent_available_v2 accepts TrustedRouter with API key and model"
+    if trustedrouter_fixture_available "configured"; then
+        test_pass
+    else
+        test_fail "TrustedRouter was rejected despite API key and model"
+    fi
+
     test_case "standalone resolver availability does not invoke an undefined loader"
     octo_fixture_value="fixture-value"
     standalone_rc=0

@@ -975,6 +975,7 @@ _octo_refine_root_ok() {
     scripts/lib/preflight.sh scripts/lib/provider-policy.sh \
     scripts/lib/provider-registry.sh scripts/lib/atlascloud.sh \
     scripts/lib/cheaperinference.sh scripts/lib/uberllm.sh \
+    scripts/lib/trustedrouter.sh \
     scripts/lib/api-route.sh scripts/lib/litellm.sh \
     scripts/lib/claude-native.sh scripts/lib/models.sh \
     scripts/lib/provider-versions.sh scripts/lib/command-argv.sh \
@@ -1085,6 +1086,7 @@ _octo_discover_root_ok() {
     scripts/lib/provider-policy.sh scripts/lib/agent-spec.sh \
     scripts/lib/model-resolver.sh scripts/lib/review.sh scripts/lib/result-file.sh \
     scripts/lib/atlascloud.sh scripts/lib/cheaperinference.sh scripts/lib/uberllm.sh \
+    scripts/lib/trustedrouter.sh \
     scripts/lib/api-route.sh scripts/lib/litellm.sh scripts/lib/kimi-model-name.sh \
     scripts/lib/models.sh scripts/lib/pid-ledger.sh scripts/lib/spawn.sh \
     scripts/lib/host-runtime.sh scripts/metrics-tracker.sh \
@@ -1257,7 +1259,7 @@ if flow_dev.is_file():
         '    scripts/lib/kimi-model-name.sh scripts/lib/litellm.sh scripts/lib/models.sh \\\n'
         '    scripts/lib/pid-ledger.sh scripts/lib/provider-allowlist.sh scripts/lib/provider-failure.sh \\\n'
         '    scripts/lib/provider-registry.sh scripts/lib/result-file.sh scripts/lib/run-contract.sh \\\n'
-        '    scripts/lib/secure.sh scripts/lib/uberllm.sh scripts/lib/usage-help.sh \\\n'
+        '    scripts/lib/secure.sh scripts/lib/trustedrouter.sh scripts/lib/uberllm.sh scripts/lib/usage-help.sh \\\n'
         '    scripts/lib/utils.sh scripts/lib/feature-scheduler.sh scripts/lib/feature-tasks.sh \\\n'
         '    scripts/lib/feature-workflow.sh scripts/lib/feature-contract.sh \\\n'
         '    scripts/lib/feature-policy.sh scripts/lib/preflight.sh \\\n'
@@ -1439,7 +1441,7 @@ if doc_path.is_file():
         '    scripts/lib/pid-ledger.sh scripts/lib/provider-allowlist.sh \\\n'
         '    scripts/lib/provider-failure.sh scripts/lib/provider-policy.sh \\\n'
         '    scripts/lib/provider-registry.sh scripts/lib/result-file.sh \\\n'
-        '    scripts/lib/run-contract.sh scripts/lib/secure.sh scripts/lib/uberllm.sh \\\n'
+        '    scripts/lib/run-contract.sh scripts/lib/secure.sh scripts/lib/trustedrouter.sh scripts/lib/uberllm.sh \\\n'
         '    scripts/lib/usage-help.sh scripts/lib/utils.sh; do\n'
         '    [[ -f "$d/$c" && -r "$d/$c" ]] || return 1\n'
         '  done\n'

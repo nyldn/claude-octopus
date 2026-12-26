@@ -25,6 +25,7 @@ source "${_model_resolver_lib_dir}/provider-registry.sh" || { _model_resolver_lo
 source "${_model_resolver_lib_dir}/atlascloud.sh" || return 1
 source "${_model_resolver_lib_dir}/cheaperinference.sh" || return 1
 source "${_model_resolver_lib_dir}/uberllm.sh" || return 1
+source "${_model_resolver_lib_dir}/trustedrouter.sh" || return 1
 source "${_model_resolver_lib_dir}/api-route.sh" || return 1
 source "${_model_resolver_lib_dir}/litellm.sh" || return 1
 if ! declare -f octo_agent_spec_exact_model_allowed >/dev/null 2>&1; then
@@ -285,6 +286,9 @@ validate_model_name_for_provider() {
         uberllm)
             octo_uberllm_model "$model" >/dev/null
             ;;
+        trustedrouter)
+            octo_trustedrouter_model "$model" >/dev/null
+            ;;
         api-route)
             octo_api_route_model "$model" >/dev/null
             ;;
@@ -461,6 +465,10 @@ resolve_octopus_model() {
     fi
     if [[ "$canonical_provider" == uberllm ]]; then
         octo_uberllm_effective_model
+        return $?
+    fi
+    if [[ "$canonical_provider" == trustedrouter ]]; then
+        octo_trustedrouter_effective_model
         return $?
     fi
     if [[ "$canonical_provider" == api-route ]]; then
@@ -967,6 +975,7 @@ resolve_octopus_model() {
             atlascloud*)     resolved_model="" ;; # No safe universal default; atlascloud-agent dispatch already requires an explicit model pin (#797)
             cheaperinference*) resolved_model="" ;; # Like atlascloud: cheaperinference-agent dispatch requires an explicit model pin
             uberllm*) resolved_model="" ;; # Like atlascloud: uberllm-agent dispatch requires an explicit model pin
+            trustedrouter*) resolved_model="" ;; # Like atlascloud: trustedrouter-agent dispatch requires an explicit model pin
             api-route*) resolved_model="" ;; # Like atlascloud: api-route-agent dispatch requires an explicit model pin
             litellm*) resolved_model="" ;; # A proxy model name is operator-defined, so litellm-agent dispatch requires an explicit model pin
             *)              resolved_model="$(codex_default_model)" ;; # Safest universal fallback
@@ -1169,6 +1178,18 @@ is_agent_available_v2() {
                 octo_uberllm_model "${agent#*:}" >/dev/null
             else
                 octo_uberllm_effective_model >/dev/null
+            fi
+            ;;
+        trustedrouter|trustedrouter-*)
+            if [[ -z "${TRUSTEDROUTER_API_KEY:-}" ]] && declare -f resolve_provider_env >/dev/null 2>&1; then
+                resolve_provider_env "TRUSTEDROUTER_API_KEY" 2>/dev/null || true
+            fi
+            [[ "${TRUSTEDROUTER_API_KEY:-}" =~ [^[:space:]] ]] || return 1
+            if [[ "$agent" == *:* ]]; then
+                octo_agent_spec_exact_model_allowed "$agent" || return 1
+                octo_trustedrouter_model "${agent#*:}" >/dev/null
+            else
+                octo_trustedrouter_effective_model >/dev/null
             fi
             ;;
         api-route|api-route-*)

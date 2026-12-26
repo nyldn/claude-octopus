@@ -289,6 +289,36 @@ Cost reports use shared model estimates. DeepSeek Flash uses its published
 [peak, uncached input and output rates](https://api-docs.deepseek.com/quick_start/pricing/)
 as a fallback; UberLLM's live price can differ.
 
+## TrustedRouter setup
+
+`trustedrouter-agent` uses the same OpenAI-compatible tool-loop helper at
+`https://api.trustedrouter.com/v1`. Get a key from
+[TrustedRouter](https://trustedrouter.com/console/api-keys?utm_source=claude-octopus), set
+`TRUSTEDROUTER_API_KEY`, and choose a `vendor/model` id. Any chat model listed by
+`GET https://api.trustedrouter.com/v1/models` (no key needed) works, for example
+`deepseek/deepseek-v4-flash`, `anthropic/claude-sonnet-5.6` or
+`google/gemini-4-neon`. No model is selected automatically. The same list
+carries per-model prices. See the [API documentation](https://trustedrouter.com/docs?utm_source=claude-octopus).
+
+Model selection uses `TRUSTEDROUTER_MODEL`, then `OCTOPUS_TRUSTEDROUTER_MODEL`,
+then the string `providers.trustedrouter.default` in
+`~/.claude-octopus/config/providers.json`. `OCTOPUS_PROVIDERS_CONFIG` can select
+another file. Detection, health, readiness and dispatch share this resolution.
+An exact seat such as `trustedrouter-agent:deepseek/deepseek-v4-flash` uses its
+model pin without requiring a default. `TRUSTEDROUTER_ALLOWED_MODELS` restricts
+dispatch models; missing models, unsafe pins and invalid fallbacks fail closed.
+Bare selections may use the first allowed model when their configured model is
+excluded. Exact seat pins are never replaced. Configured defaults and automatic
+fallbacks reject explicit-only models; select those with an environment override
+or a qualified seat pin.
+
+Read-only roles disable local tools. The isolated child receives only
+`TRUSTEDROUTER_API_KEY` and the helper's approved runtime settings. This provider
+is excluded from Council, and gateway identity does not establish independent
+model-family diversity. Local readiness does not prove entitlement, quota, tool
+support or billed cost. Cost reports use shared model estimates, so the billed
+price can differ.
+
 ## Perplexity Agent API
 
 Perplexity requests use `POST /v1/agent`. Legacy Sonar model names map to
@@ -488,7 +518,7 @@ Use `VERTEXAI_API_KEY` or `GOOGLE_API_KEY` inside the selected provider's
 
 codex, commandcode, claude, claude-sdk (Agent SDK seat), anthropic-api (text-only Messages seat), agy (Antigravity,
 Google seat), perplexity, opencode, openrouter, orcarouter, atlascloud,
-cheaperinference, api-route, litellm, uberllm, openai-compatible, openai-tools, openai-compatible-agent, cursor-agent, grok,
+cheaperinference, api-route, litellm, uberllm, trustedrouter, openai-compatible, openai-tools, openai-compatible-agent, cursor-agent, grok,
 qwen, ollama, copilot, vibe, and kimi.
 
 An explicit `vibe` readiness or health check accepts `MISTRAL_API_KEY`,

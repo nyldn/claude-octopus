@@ -229,6 +229,53 @@ PY
         test_fail "generic endpoint or credential selector redirected named-provider dispatch"
     fi
 
+    test_case "TrustedRouter review dispatch disables model tools"
+    cmd=$(HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="tr-review-no-tools" PWD="/tmp/octo-cwd" TRUSTEDROUTER_MODEL="deepseek/deepseek-v4-flash" get_agent_command trustedrouter-agent review code-reviewer 2>/dev/null)
+    if assert_contains "$cmd" "--provider trustedrouter" "TrustedRouter provider" &&
+        assert_contains "$cmd" "--model deepseek/deepseek-v4-flash" "TrustedRouter model" &&
+        assert_contains "$cmd" "--tool-policy none" "TrustedRouter review tool policy"; then
+        test_pass
+    fi
+
+    test_case "TrustedRouter dispatch fails closed without a model"
+    if HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="tr-no-model" PWD="/tmp/octo-cwd" TRUSTEDROUTER_MODEL="" OCTOPUS_TRUSTEDROUTER_MODEL="" OPENAI_COMPAT_MODEL="" get_agent_command trustedrouter-agent implementation implementer >/dev/null 2>&1; then
+        test_fail "expected trustedrouter-agent without a model to be rejected"
+    else
+        test_pass
+    fi
+
+    test_case "TrustedRouter dispatch binds endpoint and credential despite generic overrides"
+    cmd=$(HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="tr-bound-endpoint" \
+        PWD="/tmp/octo-cwd" TRUSTEDROUTER_MODEL="vendor/model" OCTOPUS_SECURITY_V870=false \
+        get_agent_command trustedrouter-agent review code-reviewer 2>/dev/null)
+    if python3 -I -B - "$HELPER" "$cmd" <<'PY'
+import importlib.util
+import os
+import shlex
+import sys
+
+spec = importlib.util.spec_from_file_location("compat_agent", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+command = shlex.split(sys.argv[2])
+os.environ.update(OPENAI_COMPAT_BASE_URL="https://other-service.invalid/v1",
+                  OPENAI_COMPAT_API_KEY_ENV="OTHER_SERVICE_KEY",
+                  OTHER_SERVICE_KEY="other-fixture", TRUSTEDROUTER_API_KEY="trustedrouter-fixture")
+seen = []
+def transport(url, key, model, headers, messages, **kwargs):
+    seen.append((url, key, model, headers.get("X-Title"), kwargs["tool_policy"]))
+    return {"choices": [{"message": {"content": "fixture complete"}}]}
+module.api_call = transport
+sys.argv = command + ["--prompt", "inert fixture"]
+assert module.main() == 0
+assert seen == [("https://api.trustedrouter.com/v1", "trustedrouter-fixture", "vendor/model", "Claude Octopus", "none")], seen
+PY
+    then
+        test_pass
+    else
+        test_fail "generic endpoint or credential selector redirected named-provider dispatch"
+    fi
+
     test_case "write-capable tool-loop roles retain tools"
     generic_cmd=$(HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="compat-write-tools" PWD="/tmp/octo-cwd" OPENAI_COMPAT_MODEL="vendor/model-fast" get_agent_command openai-compatible-agent implementation implementer 2>/dev/null)
     atlas_cmd=$(HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="atlas-write-tools" PWD="/tmp/octo-cwd" ATLASCLOUD_MODEL="qwen/model" get_agent_command atlascloud-agent implementation implementer 2>/dev/null)
