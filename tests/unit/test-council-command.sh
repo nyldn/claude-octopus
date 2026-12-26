@@ -467,6 +467,25 @@ test_council_scores_roster_with_benchmark_signal() {
     fi
 }
 
+test_council_benchmark_matches_claude_model_ids() {
+    test_case "Benchmark scores match hyphenated Claude IDs and dotted GPT IDs"
+    load_council_lib || return 1
+
+    local claude gpt
+    COUNCIL_BENCHMARK_USED=true COUNCIL_BENCHMARK_FRESHNESS_WEIGHT=1
+    claude="$(council_benchmark_signal anthropic claude-opus-5-6)"
+    gpt="$(council_benchmark_signal openai gpt-6.2-sol)"
+
+    if [[ "$claude" != "0.0000" && "$gpt" != "0.0000" ]] &&
+       [[ "$(council_benchmark_signal openai claude-opus-5-6)" == "0.0000" ]] &&
+       [[ "$(council_benchmark_signal anthropic claude-opus-9-9)" == "0.0000" ]]; then
+        test_pass
+    else
+        test_fail "claude=$claude gpt=$gpt"
+        return 1
+    fi
+}
+
 test_council_role_fit_uses_agent_capability_tags() {
     test_case "Council role fit uses agents/config.yaml capability tags"
     load_council_lib || return 1
@@ -4130,6 +4149,7 @@ _ct_case test_council_persona_pin_affects_roster
 _ct_case test_council_enforces_provider_diversity_when_available
 _ct_case test_council_scores_roster_with_benchmark_signal
 _ct_case test_council_role_fit_uses_agent_capability_tags
+_ct_case test_council_benchmark_matches_claude_model_ids
 _ct_case test_council_benchmark_freshness_decays
 _ct_case test_council_refresh_benchmarks_fetches_upstream_sources
 _ct_case test_council_skill_documents_gates

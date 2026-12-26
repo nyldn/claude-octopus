@@ -1,7 +1,7 @@
 {
   "name": "BullshitBench v2 Leaderboard",
   "source_url": "https://raw.githubusercontent.com/petergpt/bullshit-benchmark/main/data/v2/latest/leaderboard_with_launch.csv",
-  "snapshot_generated_at": "2026-05-23T22:42:48Z",
+  "snapshot_generated_at": "2026-12-26T02:22:40Z",
   "csv": "bullshitbench-v2-leaderboard.csv",
   "columns": [
     "provider",

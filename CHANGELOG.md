@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Model routing guidance names the current Codex models and says when to step up
+  a model, when to raise Sol's effort before using Astra, and which model to use
+  to challenge a plan. Automatic model defaults are unchanged.
+
+### Fixed
+
+- Council uses benchmark scores again when it ranks seats, which can change the
+  roster. The BullshitBench snapshot had expired, so `--benchmark auto` ignored it
+  and `--benchmark on` failed. Claude models now match their benchmark entries.
+
 ## [12.3.0] - 2026-12-25
 
 ### Added
