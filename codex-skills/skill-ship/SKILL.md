@@ -445,6 +445,8 @@ contain a readable UTF-8 `STATE.md` with a current status field. If Git tracks
 the state file, its archived contents must match the audited version. A later
 commit or uncommitted source requires a fresh audit before a shipped
 checkpoint.
+If the archive belongs to a submodule or another nested Git checkout, audit
+and finalize from that checkout.
 Restore `VALIDATION_FILE` from the successful validation. Run the entire block
 in one shell. It creates the checkpoint before marking project state as shipped.
 Use an exclusive worktree with other source and state writers stopped. Ignored
@@ -498,7 +500,17 @@ try:
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
         directory = os.open(repository, flags)
         opened.callback(os.close, directory)
-        for part in (*project_parts, '.octo', 'archive', archive_name):
+        for part in project_parts:
+            directory = os.open(part, flags, dir_fd=directory)
+            opened.callback(os.close, directory)
+            # A parent tree cannot supply the tracked state of a nested checkout.
+            try:
+                os.stat('.git', dir_fd=directory, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                raise ValueError('archive project belongs to a different Git checkout')
+        for part in ('.octo', 'archive', archive_name):
             directory = os.open(part, flags, dir_fd=directory)
             opened.callback(os.close, directory)
         state_file = os.open('STATE.md', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,

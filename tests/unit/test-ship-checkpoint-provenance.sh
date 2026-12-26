@@ -87,7 +87,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                          'archive state hard link', 'archive state empty', 'archive state invalid UTF-8',
                          'archive state NUL', 'archive state historical status only',
                          'archive state canonical status', 'nested project archive',
-                         'archive project outside', 'archive project link'), (False, True)):
+                         'archive project outside', 'archive project link',
+                         'archive project submodule', 'archive project below submodule'), (False, True)):
             with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
                 physical = Path(temporary) / 'physical'
                 physical.mkdir()
@@ -112,11 +113,17 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                 (project / 'source.txt').write_text('audited source\n')
                 git('add', '.')
                 git('commit', '-qm', 'audited revision')
-                if scenario.startswith('submodule '):
+                submodule_archive = scenario in ('archive project submodule', 'archive project below submodule')
+                if scenario.startswith('submodule ') or submodule_archive:
                     child = Path(temporary) / 'child'
                     child.mkdir()
                     subprocess.run(['git', 'init', '-q', str(child)], env=env, check=True)
                     (child / 'child.txt').write_text('audited child\n')
+                    if submodule_archive:
+                        (child / '.gitignore').write_text('**/.octo/archive/\n')
+                        state_project = child / 'nested app' if scenario.endswith('below submodule') else child
+                        (state_project / '.octo').mkdir(parents=True)
+                        (state_project / '.octo/STATE.md').write_text('status: delivery_pending\nphase: audit\n')
                     subprocess.run(['git', '-C', str(child), 'add', '.'], env=env, check=True)
                     subprocess.run(['git', '-C', str(child), 'commit', '-qm', 'child'], env=env, check=True)
                     git('-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', str(child), 'sub')
@@ -132,17 +139,27 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                 archive_parent = project / '.octo/archive'
                 archive = archive_parent / 'fixture'
                 archived_state = archive / 'STATE.md'
-                if scenario in ('nested project archive', 'archive project outside', 'archive project link'):
-                    archive_project = (Path(temporary) / 'external-project' if scenario == 'archive project outside'
-                                       else project / 'packages' / 'nested app')
-                    (archive_project / '.octo').mkdir(parents=True)
-                    (archive_project / '.octo/STATE.md').write_text('status: delivery_pending\n')
+                if submodule_archive or scenario in ('nested project archive', 'archive project outside', 'archive project link'):
+                    if submodule_archive:
+                        archive_project = project / 'sub' / state_project.relative_to(child)
+                    else:
+                        archive_project = (Path(temporary) / 'external-project' if scenario == 'archive project outside'
+                                           else project / 'packages' / 'nested app')
+                        (archive_project / '.octo').mkdir(parents=True)
+                        (archive_project / '.octo/STATE.md').write_text('status: delivery_pending\n')
                     archive_result = subprocess.run(['bash', '-eu', '-c', archive_recipe], cwd=archive_project,
                                                     env=env, capture_output=True, text=True, check=True, timeout=10)
                     archive_fields = dict(line.split('=', 1) for line in archive_result.stdout.splitlines())
                     assert archive_fields['ARCHIVE_PROJECT_DIR'] == str(archive_project.resolve()), archive_result
                     assert (archive_project / archive_fields['ARCHIVE_DIR'] / 'STATE.md').is_file(), archive_result
                     env.update(archive_fields)
+                    if submodule_archive:
+                        child_state = archive_project / '.octo/STATE.md'
+                        audited_state = child_state.read_bytes()
+                        archived_state = archive_project / archive_fields['ARCHIVE_DIR'] / 'STATE.md'
+                        archived_state.write_text('status: delivery_pending\nphase: deliver\n')
+                        archive_before = archived_state.read_bytes()
+                        assert git('status', '--porcelain=v1', '--ignore-submodules=none') == ''
                     if scenario == 'archive project link':
                         linked_project = project / 'linked-project'
                         linked_project.symlink_to(archive_project.resolve(), target_is_directory=True)
@@ -258,6 +275,10 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                 elif scenario.startswith('archive '):
                     valid = (valid and git('tag') == '' and 'Checkpoint pending:' in result.stderr
                              and 'state archive' in result.stderr and 'Checkpoint created:' not in result.stdout)
+                    if submodule_archive:
+                        valid = (valid and 'different Git checkout' in result.stderr
+                                 and child_state.read_bytes() == audited_state
+                                 and archived_state.read_bytes() == archive_before)
                 elif scenario == 'tag exists':
                     valid = valid and git('show-ref', '--tags') == before_tags
                 else:
