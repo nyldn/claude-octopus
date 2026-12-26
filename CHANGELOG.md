@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [12.3.1] - 2026-12-26
+
 ### Changed
 
 - Model routing guidance names the current Codex models. Automatic defaults are unchanged.
