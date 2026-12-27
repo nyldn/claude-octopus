@@ -296,8 +296,9 @@ Would you like to review any of these before creating a new design?
 ## Step 3: Link Revision Chain
 
 If a prior design exists for the same branch, use its current revision as
-`SUPERSEDES` before saving the next revision. When the branch has multiple
-independent chains, use the most recently updated chain head. Compare the
+`SUPERSEDES` before saving the next revision. Concurrent saves can create
+separate revisions from the same predecessor. When the branch has multiple
+chain heads, use the most recently updated one. Compare the
 original branch in the frontmatter because different branch names can share a
 filename slug. Existing designs keep their original filenames.
 If a design file's metadata cannot be read, fix it before choosing a
@@ -388,6 +389,11 @@ Run this block to select and read the current revision. The lookup provides up
 to three filenames for the current branch and captures the selected revision's
 file identity before reading its context. Update the Octopus runtime if it
 does not support identity-checked discovery.
+
+An older Octopus version can look up `no-branch` before the first commit and
+miss newer revisions saved under the actual branch name. If you roll back to
+that version, find those designs with keyword search and supply the saved file
+directly as context. Keep the saved branch metadata intact.
 
 ```bash
 OCTO_ROOT="${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}"

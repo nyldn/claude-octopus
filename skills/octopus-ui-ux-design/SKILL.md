@@ -519,8 +519,8 @@ if [[ -z "${DESIGN_BODY:-}" ]]; then
   exit 1
 fi
 
-# Serialize revision allocation per branch with an OS-managed lock. Closing the
-# descriptor releases the lock even after SIGKILL or a process/host crash.
+# Serialize UI saves per branch with an OS-managed lock. Closing the descriptor
+# releases the lock even after SIGKILL or a process/host crash.
 LOCK_DIGEST=""
 if command -v sha256sum >/dev/null 2>&1; then
   LOCK_DIGEST=$(printf '%s' "$RAW_BRANCH" | sha256sum | awk '{print $(1)}') || LOCK_DIGEST=""
