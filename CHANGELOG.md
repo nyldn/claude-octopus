@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Design Lineage keeps saved designs on the exact Git branch that created them, including branch names with non-breaking spaces. The recovery guide explains how to separate revisions that an older version linked across branches. ([#1833](https://github.com/nyldn/claude-octopus/pull/1833), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+- Quick Mode can commit task files already staged for deletion or rename while preserving unrelated staged and unstaged edits. ([#1835](https://github.com/nyldn/claude-octopus/pull/1835), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+
+### Tests
+
+- Split the slowest Ship tests across CI shards and refreshed shard weights using measured run times. ([#1832](https://github.com/nyldn/claude-octopus/pull/1832), [#1834](https://github.com/nyldn/claude-octopus/pull/1834))
+
 ## [12.3.4] - 2026-12-27
 
 ### Fixed
