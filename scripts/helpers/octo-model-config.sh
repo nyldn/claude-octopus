@@ -225,7 +225,11 @@ validate_model() {
     # In a negated ERE class, ] must come first to be treated literally.
     # Require a successful match so compilation errors also reject the input.
     local safe_model='^[^][[:space:];|&$`'"'"'"()<>!*?{}\\]+$'
-    [[ "$model" =~ $safe_model ]]
+    [[ "$model" =~ $safe_model ]] || return 1
+    if [[ "$provider" == trustedrouter ]]; then
+        source "${SCRIPT_DIR}/../lib/trustedrouter.sh" || return 1
+        octo_trustedrouter_model "$model" >/dev/null
+    fi
 }
 
 validate_role_name() {

@@ -725,8 +725,14 @@ agent_predicates() {
         export TRUSTEDROUTER_API_KEY=fixture-value
         unset TRUSTEDROUTER_MODEL OCTOPUS_TRUSTEDROUTER_MODEL TRUSTEDROUTER_ALLOWED_MODELS
         model=deepseek/deepseek-v4-flash
-        octo_fallback_agent_available "trustedrouter-agent:$model" &&
-            octo_fallback_agent_available "trustedrouter:$model" &&
+        export PLUGIN_DIR="$PROJECT_ROOT"
+        source "$PROJECT_ROOT/scripts/lib/dispatch.sh"
+        printf '%s\n' '{"routing":{"fallbackChains":{"default":[{"provider":"trustedrouter","model":"deepseek/deepseek-v4-flash"}]}}}' \
+            > "$OCTOPUS_PROVIDERS_CONFIG" || exit 1
+        selected=$(octo_fallback_first_available default codex) || exit 1
+        command=$(get_agent_command "$selected" review code-reviewer) || exit 1
+        [[ "$selected" == "trustedrouter-agent:$model" && "$command" == *" --model $model "* ]] &&
+            octo_fallback_agent_available "$selected" &&
             ! octo_fallback_agent_available trustedrouter-agent &&
             ! TRUSTEDROUTER_ALLOWED_MODELS=vendor/other octo_fallback_agent_available "trustedrouter-agent:$model" &&
             ! TRUSTEDROUTER_API_KEY= octo_fallback_agent_available "trustedrouter-agent:$model" &&

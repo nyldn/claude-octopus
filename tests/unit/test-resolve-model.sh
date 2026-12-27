@@ -1177,6 +1177,18 @@ else
     test_fail "invalid role error message missing"
 fi
 
+test_case "TrustedRouter rejects a comma-delimited model before changing the saved override"
+trustedrouter_config="$TMP_HOME/.claude-octopus/config/providers.json"
+if run_helper set trustedrouter deepseek/deepseek-v4-flash --session >"$TMP_OUT" &&
+   cp "$trustedrouter_config" "$TMP_HOME/trustedrouter-config-before.json" &&
+   ! run_helper set trustedrouter vendor/one,vendor/two --session >"$TMP_ERR" 2>&1 &&
+   ! run_helper set trustedrouter vendor/one,vendor/two >"$TMP_ERR" 2>&1 &&
+   cmp -s "$trustedrouter_config" "$TMP_HOME/trustedrouter-config-before.json"; then
+    test_pass
+else
+    test_fail "invalid TrustedRouter model changed the saved configuration"
+fi
+
 test_case "model syntax rejection leaves configuration unchanged across commands"
 cp "$TMP_HOME/.claude-octopus/config/providers.json" "$TMP_HOME/config-before.json"
 unsafe_models=(

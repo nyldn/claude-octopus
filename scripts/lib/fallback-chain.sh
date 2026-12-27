@@ -180,10 +180,14 @@ octo_fallback_canonical_agent_spec() {
     provider="$(octo_provider_canonical "$executor" 2>/dev/null)" || return 1
 
     canonical_executor="$executor"
-    case "$executor" in
-        "$provider"|"$provider"-*) ;;
-        *) canonical_executor="$provider" ;;
-    esac
+    if [[ "$provider" == trustedrouter ]]; then
+        canonical_executor=trustedrouter-agent
+    else
+        case "$executor" in
+            "$provider"|"$provider"-*) ;;
+            *) canonical_executor="$provider" ;;
+        esac
+    fi
 
     if [[ "$spec" == *:* ]]; then
         model="${spec#*:}"
@@ -314,8 +318,8 @@ octo_fallback_agent_available() {
 
     if declare -f is_agent_available_v2 >/dev/null 2>&1; then
         # TrustedRouter can dispatch an exact pin without a configured default.
-        if [[ "$provider" == trustedrouter ]]; then
-            is_agent_available_v2 "trustedrouter-agent:$model"
+        if [[ "$executor" == trustedrouter-agent && -n "$model" ]]; then
+            is_agent_available_v2 "$spec"
         else
             is_agent_available_v2 "$executor"
         fi
