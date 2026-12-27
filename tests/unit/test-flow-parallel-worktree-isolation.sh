@@ -576,6 +576,41 @@ class PublicationTests(unittest.TestCase):
         self.assertTrue(os.path.samestat(original_lock, lock_path.stat()))
         self.assertEqual(self.plan.read_text(), 'updated plan')
 
+    def test_new_lock_uses_writable_directory_group_without_setgid(self):
+        self.root.chmod(0o770)
+        directory_group = self.root.stat().st_gid
+        fstat = os.fstat
+        fchown = os.fchown
+        staging_checked = False
+        assigned = False
+
+        def staging_group(fd):
+            nonlocal staging_checked
+            info = fstat(fd)
+            if not staging_checked:
+                staging_checked = True
+                return SimpleNamespace(st_gid=directory_group + 1)
+            return info
+
+        def assign_directory_group(fd, uid, gid):
+            nonlocal assigned
+            fchown(fd, uid, gid)
+            assigned = gid == directory_group
+
+        with patch.object(os, 'fstat', side_effect=staging_group), \
+             patch.object(os, 'getgroups', return_value=[directory_group]), \
+             patch.object(os, 'fchown', side_effect=assign_directory_group):
+            publish(self.plan, None, lambda path: path.write_text('first plan'))
+
+        lock = self.root / '.publish-wbs.json.lock'
+        original_lock = lock.stat()
+        self.assertTrue(assigned)
+        self.assertEqual(original_lock.st_gid, directory_group)
+        self.assertEqual(stat.S_IMODE(original_lock.st_mode), 0o660)
+        publish(self.plan, self.plan.stat(), lambda path: path.write_text('updated plan'))
+        self.assertTrue(os.path.samestat(original_lock, lock.stat()))
+        self.assertEqual(self.plan.read_text(), 'updated plan')
+
     def test_elevated_new_lock_uses_the_saved_plan_group_before_setting_mode(self):
         # Model a temporary file created with a different publisher group.
         # The real chown uses the current test user's UID and GID.
