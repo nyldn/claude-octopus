@@ -473,8 +473,10 @@ Format the final design system as a structured document with:
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
 DESIGNS_DIR=$(bash "$OCTO_ROOT/scripts/helpers/design-storage-path.sh") || exit 1
 RAW_BRANCH=$(git branch --show-current 2>/dev/null || true)
-REVISION=$(git rev-parse HEAD 2>/dev/null || printf 'unborn')
+REVISION=$(git rev-parse --verify HEAD 2>/dev/null) || REVISION=unborn
+BRANCH_REF=
 if [[ -n "$RAW_BRANCH" ]]; then
+  BRANCH_REF="refs/heads/$RAW_BRANCH"
   BRANCH_KEY=$(printf '%s' "$RAW_BRANCH" | tr '/' '-')
 else
   RAW_BRANCH="detached:${REVISION}"
@@ -540,15 +542,14 @@ fi
 LOCK_HELD=true
 
 # Discover the newest prior document for this exact branch or detached revision.
-PRIOR=""
-for candidate in "$DESIGNS_DIR"/*.md; do
-  [[ -f "$candidate" ]] || continue
-  candidate_branch=$(awk -F ': ' '$(1) == "branch" { print $(2); exit }' "$candidate")
-  [[ "$candidate_branch" == "$RAW_BRANCH" ]] || continue
-  [[ -z "$PRIOR" || "$candidate" -nt "$PRIOR" ]] && PRIOR="$candidate"
-done
-SUPERSEDES=""
-[[ -n "$PRIOR" ]] && SUPERSEDES=$(basename "$PRIOR")
+BRANCH_ARG=
+case "$BRANCH_REF" in
+  refs/heads/heads/*|refs/heads/no-branch|refs/heads/HEAD)
+    BRANCH_ARG="--symbolic-ref=$BRANCH_REF" ;;
+esac
+PRIOR_DESIGNS=$(python3 -I "$OCTO_ROOT/scripts/helpers/design-revisions.py" "$DESIGNS_DIR" \
+  --branch-designs="$RAW_BRANCH" ${BRANCH_ARG:+"$BRANCH_ARG"}) || exit 1
+SUPERSEDES=${PRIOR_DESIGNS%%$'\n'*}
 
 USER_NAME="${USER:-$(whoami)}"
 REVISION_ID="${DATETIME}-$$-${RANDOM}"
@@ -575,6 +576,7 @@ fi
 if ! {
   printf '%s\n' '---'
   printf 'branch: %s\n' "$RAW_BRANCH"
+  [[ -n "$BRANCH_REF" ]] && printf 'branch_ref: %s\n' "$BRANCH_REF"
   printf 'user: %s\n' "$USER_NAME"
   printf 'created: %s\n' "$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
   printf 'git_revision: %s\n' "$REVISION"

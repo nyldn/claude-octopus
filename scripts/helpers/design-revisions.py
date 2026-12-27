@@ -22,6 +22,22 @@ def open_design(design):
         yield document, opened
 
 
+def branch_identity(branch, symbolic_ref=None):
+    if symbolic_ref is not None and (not branch or symbolic_ref != f"refs/heads/{branch}"):
+        raise ValueError("symbolic ref does not match the recorded branch")
+    if not branch:
+        return None
+    try:
+        branch.encode("utf-8")
+    except UnicodeEncodeError as error:
+        raise ValueError("Git branch name is not valid UTF-8") from error
+    # Older records cannot tell an abbreviated ref or a fallback label from
+    # these literal branch names. Keep their history separate.
+    if branch.startswith("heads/") or branch in ("no-branch", "HEAD"):
+        return branch, symbolic_ref
+    return branch, None
+
+
 def read_frontmatter(document):
     fields = {}
     if document.readline().rstrip(b"\r\n") != b"---":
@@ -29,9 +45,11 @@ def read_frontmatter(document):
     for raw_line in document:
         line = raw_line.decode("utf-8").rstrip("\r\n")
         if line == "---":
-            return fields.get("supersedes", ""), fields.get("branch", "")
+            return fields.get("supersedes", ""), branch_identity(
+                fields.get("branch"), fields.get("branch_ref"),
+            )
         key, separator, value = line.partition(":")
-        if not separator or key not in ("supersedes", "branch"):
+        if not separator or key not in ("supersedes", "branch", "branch_ref"):
             continue
         if key in fields:
             raise ValueError(f"multiple {key} fields")
@@ -204,19 +222,24 @@ def main():
     operation.add_argument("--branch-designs")
     operation.add_argument("--read-design")
     parser.add_argument("--branch")
+    parser.add_argument("--symbolic-ref")
     parser.add_argument("--with-identity", action="store_true")
     parser.add_argument("--identity")
     options = parser.parse_args()
+    try:
+        branch = branch_identity(options.branch_designs or options.branch, options.symbolic_ref)
+    except ValueError as error:
+        parser.error(str(error))
     if options.publish_to is not None:
         publish(options.directory, options.publish_to)
     elif options.history_from is not None:
-        print_history(options.directory, options.history_from, options.branch)
+        print_history(options.directory, options.history_from, branch)
     elif options.branch_designs is not None:
-        print_branch_designs(options.directory, options.branch_designs, options.with_identity)
+        print_branch_designs(options.directory, branch, options.with_identity)
     elif options.read_design is not None:
         if options.branch is None or options.identity is None:
             parser.error("--read-design requires --branch and --identity")
-        print_design(options.directory, options.read_design, options.branch, options.identity)
+        print_design(options.directory, options.read_design, branch, options.identity)
     else:
         print_heads(options.directory)
 

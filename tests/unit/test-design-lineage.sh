@@ -735,6 +735,69 @@ for tree in skills .claude/skills codex-skills; do
         test_fail "save, revision linking, and discovery must use the exact symbolic branch name"
     fi
 
+    test_case "$tree keeps legacy ambiguous labels separate from literal Git branches"
+    if (
+        project_dir="$fixture/$tree-branch-alias-project"
+        mkdir -p "$project_dir" || exit 1
+        cd "$project_dir" || exit 1
+        git init -q || exit 1
+        export HOME="$fixture/$tree-branch-alias-home" USER=reviewer DESIGN_BODY='Verified UI design'
+        store=$(design_store "$PWD" "$HOME") || exit 1
+        mkdir -p "$store" || exit 1
+        for branch in heads/topic no-branch; do
+            git symbolic-ref HEAD "refs/heads/$branch" || exit 1
+            legacy="legacy-${branch//\//-}-design-1.md"
+            printf '%s\n' '---' "branch: $branch" '---' 'Legacy design' > "$store/$legacy"
+            chosen=$(bash -c "$lookup"$'\nprintf "%s" "$SUPERSEDES"') || exit 1
+            context=$(bash -c "$discovery"$'\nprintf "%s" "$DESIGN_CONTEXT"') || exit 1
+            [[ -z "$chosen" && -z "$context" ]] || exit 1
+            if SUPERSEDES="$legacy" bash -c "$save" > "$HOME/wrong-link.out" 2> "$HOME/wrong-link.err"; then
+                exit 1
+            fi
+            grep -Fq 'name different branches' "$HOME/wrong-link.err" || exit 1
+            output=$(bash -c "$ui_save") || exit 1
+            saved_path=${output#Persisted design: }
+            grep -Fxq "branch_ref: refs/heads/$branch" "$saved_path" || exit 1
+            ! grep -q '^supersedes:' "$saved_path" || exit 1
+            chosen=$(bash -c "$lookup"$'\nprintf "%s" "$SUPERSEDES"') || exit 1
+            [[ "$chosen" == "${saved_path##*/}" ]] || exit 1
+            context=$(bash -c "$discovery"$'\nprintf "%s" "$DESIGN_CONTEXT"') || exit 1
+            [[ "$context" == *'Verified UI design'* && "$context" != *'Legacy design'* ]] || exit 1
+        done
+    ); then
+        test_pass
+    else
+        test_fail "an ambiguous legacy label must never be selected as the exact symbolic branch"
+    fi
+
+    test_case "$tree refuses to publish an invalid UTF-8 branch name"
+    if (
+        project_dir="$fixture/$tree-invalid-branch-project"
+        mkdir -p "$project_dir" || exit 1
+        cd "$project_dir" || exit 1
+        git init -q || exit 1
+        export HOME="$fixture/$tree-invalid-branch-home" USER=reviewer DESIGN_BODY='UI design fixture'
+        git symbolic-ref HEAD $'refs/heads/draft-\377' || exit 1
+        mkdir -p "$HOME" || exit 1
+        for recipe in "$save" "$ui_save"; do
+            if bash -c "$recipe" > "$HOME/invalid.out" 2> "$HOME/invalid.err"; then
+                exit 1
+            fi
+            [[ ! -s "$HOME/invalid.out" ]] || exit 1
+            grep -Fq 'branch name is not valid UTF-8' "$HOME/invalid.err" || exit 1
+        done
+        git symbolic-ref HEAD refs/heads/normal || exit 1
+        chosen=$(bash -c "$lookup"$'\nprintf "%s" "$SUPERSEDES"') || exit 1
+        [[ -z "$chosen" ]] || exit 1
+        store=$(design_store "$PWD" "$HOME") || exit 1
+        set -- "$store/"*.md
+        [[ ! -e "$1" ]]
+    ); then
+        test_pass
+    else
+        test_fail "reject the invalid branch and keep later revision lookup usable"
+    fi
+
     test_case "$tree keeps non-ASCII whitespace in the exact Git branch name"
     if (
         unicode_project="$fixture/$tree-unicode-branch-project"

@@ -82,9 +82,12 @@ chris-feature-auth-refactor-design-20260321-143022.md
 
 Resolution:
 ```bash
-BRANCH=$(git symbolic-ref --quiet HEAD 2>/dev/null ||
-    git rev-parse --abbrev-ref HEAD 2>/dev/null) || BRANCH=no-branch
-BRANCH=${BRANCH#refs/heads/}
+BRANCH_REF=$(git symbolic-ref --quiet HEAD 2>/dev/null) || BRANCH_REF=
+if [[ -n "$BRANCH_REF" ]]; then
+    BRANCH=${BRANCH_REF#refs/heads/}
+else
+    BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || BRANCH=no-branch
+fi
 BRANCH_SLUG=${BRANCH//\//-}
 DATETIME=$(date -u +"%Y%m%d-%H%M%S") || exit 1
 FILENAME="${USER}-${BRANCH_SLUG}-design-${DATETIME}.md"
@@ -99,6 +102,7 @@ Each design document contains YAML frontmatter followed by structured sections.
 
     ---
     branch: feature/auth-refactor
+    branch_ref: refs/heads/feature/auth-refactor
     user: chris
     created: 2026-03-21T14:30:22Z
     supersedes: chris-feature-auth-refactor-design-20260320-091500.md
@@ -106,6 +110,7 @@ Each design document contains YAML frontmatter followed by structured sections.
 
 Fields:
 - `branch` -- the git branch at time of creation
+- `branch_ref` -- the full symbolic Git ref, when available
 - `user` -- the OS username who created the document
 - `created` -- ISO 8601 timestamp of creation
 - `supersedes` -- filename of the prior design document this revision replaces (omitted if this is the first design for the branch)
@@ -148,12 +153,20 @@ After a brainstorm, planning, or define workflow produces design output, save it
 OCTO_ROOT="${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}"
 DESIGNS_DIR=$(bash "$OCTO_ROOT/scripts/helpers/design-storage-path.sh") || exit 1
 
-BRANCH=$(git symbolic-ref --quiet HEAD 2>/dev/null ||
-    git rev-parse --abbrev-ref HEAD 2>/dev/null) || BRANCH=no-branch
-BRANCH=${BRANCH#refs/heads/}
+BRANCH_REF=$(git symbolic-ref --quiet HEAD 2>/dev/null) || BRANCH_REF=
+if [[ -n "$BRANCH_REF" ]]; then
+    BRANCH=${BRANCH_REF#refs/heads/}
+else
+    BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || BRANCH=no-branch
+fi
+BRANCH_ARG=
+case "$BRANCH_REF" in
+    refs/heads/heads/*|refs/heads/no-branch|refs/heads/HEAD)
+        BRANCH_ARG="--symbolic-ref=$BRANCH_REF" ;;
+esac
 if [[ -n "${SUPERSEDES:-}" ]]; then
     python3 -I "$OCTO_ROOT/scripts/helpers/design-revisions.py" "$DESIGNS_DIR" \
-        --history-from="$SUPERSEDES" --branch="$BRANCH" >/dev/null || exit 1
+        --history-from="$SUPERSEDES" --branch="$BRANCH" ${BRANCH_ARG:+"$BRANCH_ARG"} >/dev/null || exit 1
 fi
 BRANCH_SLUG=${BRANCH//\//-}
 timestamps=$(date -u "+%Y%m%d-%H%M%S %Y-%m-%dT%H:%M:%SZ") || exit 1
@@ -169,6 +182,10 @@ import shutil
 import sys
 import tempfile
 
+try:
+    sys.argv[2].encode("utf-8")
+except UnicodeEncodeError:
+    sys.exit("Design save failed: Git branch name is not valid UTF-8.")
 destination = Path(sys.argv[1])
 with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=".design-") as draft:
     shutil.copyfileobj(sys.stdin.buffer, draft)
@@ -181,9 +198,10 @@ with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=".design-") as d
         destination = destination.with_name(f"{destination.stem}-{suffix}.md")
         os.link(draft.name, destination)
 print(destination)
-' "$DESIGNS_DIR/$FILENAME" <<EOF
+' "$DESIGNS_DIR/$FILENAME" "$BRANCH" <<EOF
 ${FRONTMATTER_DELIMITER}
 branch: ${BRANCH}
+${BRANCH_REF:+branch_ref: ${BRANCH_REF}}
 user: ${USER}
 created: ${CREATED}
 ${SUPERSEDES:+supersedes: ${SUPERSEDES}}
@@ -286,11 +304,19 @@ predecessor. That file could be the current revision.
 ```bash
 OCTO_ROOT="${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}"
 DESIGNS_DIR=$(bash "$OCTO_ROOT/scripts/helpers/design-storage-path.sh") || exit 1
-BRANCH=$(git symbolic-ref --quiet HEAD 2>/dev/null ||
-    git rev-parse --abbrev-ref HEAD 2>/dev/null) || BRANCH=no-branch
-BRANCH=${BRANCH#refs/heads/}
+BRANCH_REF=$(git symbolic-ref --quiet HEAD 2>/dev/null) || BRANCH_REF=
+if [[ -n "$BRANCH_REF" ]]; then
+    BRANCH=${BRANCH_REF#refs/heads/}
+else
+    BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || BRANCH=no-branch
+fi
+BRANCH_ARG=
+case "$BRANCH_REF" in
+    refs/heads/heads/*|refs/heads/no-branch|refs/heads/HEAD)
+        BRANCH_ARG="--symbolic-ref=$BRANCH_REF" ;;
+esac
 BRANCH_DESIGNS=$(python3 -I "$OCTO_ROOT/scripts/helpers/design-revisions.py" "$DESIGNS_DIR" \
-    --branch-designs="$BRANCH") || exit 1
+    --branch-designs="$BRANCH" ${BRANCH_ARG:+"$BRANCH_ARG"}) || exit 1
 SUPERSEDES=${BRANCH_DESIGNS%%$'\n'*}
 ```
 
@@ -318,7 +344,10 @@ python3 -I "$OCTO_ROOT/scripts/helpers/design-revisions.py" "${DESIGNS_DIR:?}" -
 Older versions could save a link between branch names that differed only by
 leading or trailing non-ASCII whitespace. They could also record `no-branch`
 before a branch's first commit or a `heads/` prefix when a tag matched the
-branch's name. Affected designs remain available through keyword search.
+branch's name. A legacy `heads/` value cannot distinguish those cases. Octopus
+keeps it separate from an exact symbolic branch. Keyword search still finds
+these designs. Confirm their original branch before adding a `branch_ref` to
+a corrected copy.
 
 If validation reports that two revisions name different branches, pause design
 writes and keep a complete
@@ -347,9 +376,17 @@ does not support identity-checked discovery.
 ```bash
 OCTO_ROOT="${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}"
 DESIGNS_DIR=$(bash "$OCTO_ROOT/scripts/helpers/design-storage-path.sh") || exit 1
-BRANCH=$(git symbolic-ref --quiet HEAD 2>/dev/null ||
-    git rev-parse --abbrev-ref HEAD 2>/dev/null) || BRANCH=no-branch
-BRANCH=${BRANCH#refs/heads/}
+BRANCH_REF=$(git symbolic-ref --quiet HEAD 2>/dev/null) || BRANCH_REF=
+if [[ -n "$BRANCH_REF" ]]; then
+    BRANCH=${BRANCH_REF#refs/heads/}
+else
+    BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || BRANCH=no-branch
+fi
+BRANCH_ARG=
+case "$BRANCH_REF" in
+    refs/heads/heads/*|refs/heads/no-branch|refs/heads/HEAD)
+        BRANCH_ARG="--symbolic-ref=$BRANCH_REF" ;;
+esac
 
 BRANCH_DESIGNS=
 SUPERSEDES=
@@ -362,14 +399,14 @@ if [[ "$DESIGN_REVISIONS_HELP" != *--with-identity* ||
       "$DESIGN_REVISIONS_HELP" != *--identity* ]]; then
   # The legacy lookup can tell us whether there is any context to load.
   BRANCH_SELECTION=$(python3 -I "$DESIGN_REVISIONS" "$DESIGNS_DIR" \
-    --branch-designs="$BRANCH") || exit 1
+    --branch-designs="$BRANCH" ${BRANCH_ARG:+"$BRANCH_ARG"}) || exit 1
   if [[ -n "$BRANCH_SELECTION" ]]; then
     printf 'Design discovery needs a newer Octopus runtime at %s. Update it and retry.\n' "$OCTO_ROOT" >&2
     exit 1
   fi
 else
   BRANCH_SELECTION=$(python3 -I "$DESIGN_REVISIONS" "$DESIGNS_DIR" \
-    --branch-designs="$BRANCH" --with-identity) || exit 1
+    --branch-designs="$BRANCH" ${BRANCH_ARG:+"$BRANCH_ARG"} --with-identity) || exit 1
 fi
 
 if [[ -n "$BRANCH_SELECTION" ]]; then
@@ -377,7 +414,7 @@ if [[ -n "$BRANCH_SELECTION" ]]; then
   BRANCH_DESIGNS=${BRANCH_SELECTION#*$'\n'}
   SUPERSEDES=${BRANCH_DESIGNS%%$'\n'*}
   DESIGN_CONTEXT=$(python3 -I "$DESIGN_REVISIONS" "${DESIGNS_DIR:?}" \
-    --read-design="${SUPERSEDES:?}" --branch="${BRANCH:?}" --identity="${DESIGN_IDENTITY:?}") || exit 1
+    --read-design="${SUPERSEDES:?}" --branch="${BRANCH:?}" ${BRANCH_ARG:+"$BRANCH_ARG"} --identity="${DESIGN_IDENTITY:?}") || exit 1
   echo "Design context found for branch ${BRANCH}:"
   while IFS= read -r design; do
     printf '  - %s\n' "$design"
