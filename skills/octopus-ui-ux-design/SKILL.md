@@ -564,7 +564,15 @@ case "$BRANCH_REF" in
   refs/heads/heads/*|refs/heads/no-branch|refs/heads/HEAD)
     BRANCH_ARG="--symbolic-ref=$BRANCH_REF" ;;
 esac
-PRIOR_DESIGNS=$(python3 -I "$OCTO_ROOT/scripts/helpers/design-revisions.py" "$DESIGNS_DIR" \
+DESIGN_REVISIONS="$OCTO_ROOT/scripts/helpers/design-revisions.py"
+if [[ -n "$BRANCH_ARG" ]]; then
+  DESIGN_REVISIONS_HELP=$(python3 -I "$DESIGN_REVISIONS" --help) || exit 1
+  if [[ "$DESIGN_REVISIONS_HELP" != *--symbolic-ref* ]]; then
+    printf 'This branch needs a newer Octopus runtime at %s. Update it and retry.\n' "$OCTO_ROOT" >&2
+    exit 1
+  fi
+fi
+PRIOR_DESIGNS=$(python3 -I "$DESIGN_REVISIONS" "$DESIGNS_DIR" \
   --branch-designs="$RAW_BRANCH" ${BRANCH_ARG:+"$BRANCH_ARG"}) || exit 1
 SUPERSEDES=${PRIOR_DESIGNS%%$'\n'*}
 

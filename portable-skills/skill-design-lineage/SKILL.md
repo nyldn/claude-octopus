@@ -164,6 +164,13 @@ case "$BRANCH_REF" in
     refs/heads/heads/*|refs/heads/no-branch|refs/heads/HEAD)
         BRANCH_ARG="--symbolic-ref=$BRANCH_REF" ;;
 esac
+if [[ -n "$BRANCH_ARG" ]]; then
+    DESIGN_REVISIONS_HELP=$(python3 -I "$OCTO_ROOT/scripts/helpers/design-revisions.py" --help) || exit 1
+    if [[ "$DESIGN_REVISIONS_HELP" != *--symbolic-ref* ]]; then
+        printf 'This branch needs a newer Octopus runtime at %s. Update it and retry.\n' "$OCTO_ROOT" >&2
+        exit 1
+    fi
+fi
 if [[ -n "${SUPERSEDES:-}" ]]; then
     python3 -I "$OCTO_ROOT/scripts/helpers/design-revisions.py" "$DESIGNS_DIR" \
         --history-from="$SUPERSEDES" --branch="$BRANCH" ${BRANCH_ARG:+"$BRANCH_ARG"} >/dev/null || exit 1
@@ -315,6 +322,13 @@ case "$BRANCH_REF" in
     refs/heads/heads/*|refs/heads/no-branch|refs/heads/HEAD)
         BRANCH_ARG="--symbolic-ref=$BRANCH_REF" ;;
 esac
+if [[ -n "$BRANCH_ARG" ]]; then
+    DESIGN_REVISIONS_HELP=$(python3 -I "$OCTO_ROOT/scripts/helpers/design-revisions.py" --help) || exit 1
+    if [[ "$DESIGN_REVISIONS_HELP" != *--symbolic-ref* ]]; then
+        printf 'This branch needs a newer Octopus runtime at %s. Update it and retry.\n' "$OCTO_ROOT" >&2
+        exit 1
+    fi
+fi
 BRANCH_DESIGNS=$(python3 -I "$OCTO_ROOT/scripts/helpers/design-revisions.py" "$DESIGNS_DIR" \
     --branch-designs="$BRANCH" ${BRANCH_ARG:+"$BRANCH_ARG"}) || exit 1
 SUPERSEDES=${BRANCH_DESIGNS%%$'\n'*}
@@ -395,6 +409,10 @@ DESIGN_IDENTITY=
 DESIGN_CONTEXT=
 DESIGN_REVISIONS="$OCTO_ROOT/scripts/helpers/design-revisions.py"
 DESIGN_REVISIONS_HELP=$(python3 -I "$DESIGN_REVISIONS" --help) || exit 1
+if [[ -n "$BRANCH_ARG" && "$DESIGN_REVISIONS_HELP" != *--symbolic-ref* ]]; then
+    printf 'This branch needs a newer Octopus runtime at %s. Update it and retry.\n' "$OCTO_ROOT" >&2
+    exit 1
+fi
 if [[ "$DESIGN_REVISIONS_HELP" != *--with-identity* ||
       "$DESIGN_REVISIONS_HELP" != *--read-design* ||
       "$DESIGN_REVISIONS_HELP" != *--identity* ]]; then

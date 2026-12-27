@@ -770,6 +770,38 @@ for tree in skills .claude/skills codex-skills; do
         test_fail "an ambiguous legacy label must never be selected as the exact symbolic branch"
     fi
 
+    test_case "$tree asks for a runtime update before using an ambiguous ref"
+    if (
+        project_dir="$fixture/$tree-legacy-symbolic-project"
+        mkdir -p "$project_dir" || exit 1
+        cd "$project_dir" || exit 1
+        git init -q || exit 1
+        git symbolic-ref HEAD refs/heads/heads/topic || exit 1
+        export HOME="$fixture/$tree-legacy-symbolic-home" USER=reviewer DESIGN_BODY='UI design fixture'
+        mkdir -p "$HOME" || exit 1
+        python3() {
+            case "$*" in
+                *design-revisions.py*" --help")
+                    printf '%s\n' 'usage: design-revisions.py [--branch-designs BRANCH] directory'
+                    return 0 ;;
+                *--symbolic-ref=*) return 2 ;;
+            esac
+            command python3 "$@"
+        }
+        export -f python3
+        for recipe in "$save" "$lookup" "$discovery" "$ui_save"; do
+            if bash -c "$recipe" > "$HOME/legacy.out" 2> "$HOME/legacy.err"; then
+                exit 1
+            fi
+            [[ ! -s "$HOME/legacy.out" ]] || exit 1
+            grep -Fq 'needs a newer Octopus runtime' "$HOME/legacy.err" || exit 1
+        done
+    ); then
+        test_pass
+    else
+        test_fail "require a capable runtime before selecting or writing an ambiguous ref"
+    fi
+
     test_case "$tree refuses to publish an invalid UTF-8 branch name"
     if (
         project_dir="$fixture/$tree-invalid-branch-project"
