@@ -722,7 +722,7 @@ get_agent_command() {
                 [[ "$model" == "$tr_exact_model" ]] || return 1
             else
                 if ! model="$(octo_trustedrouter_effective_model)"; then
-                    log ERROR "TRUSTEDROUTER_MODEL, OCTOPUS_TRUSTEDROUTER_MODEL, or providers.json trustedrouter.default is required"
+                    log ERROR "Set a TrustedRouter session model, environment pin, or providers.json default"
                     return 1
                 fi
             fi
@@ -730,9 +730,12 @@ get_agent_command() {
                 log ERROR "Invalid TrustedRouter cwd: ${PWD}"
                 return 1
             fi
-            local tr_tool_fragment=""
-            octo_tool_loop_requires_no_tools "$phase" "$role" && tr_tool_fragment="--tool-policy none"
-            echo "${PLUGIN_DIR}/scripts/helpers/openai-compatible-agent.py --provider trustedrouter --base-url https://api.trustedrouter.com/v1 --api-key-env TRUSTEDROUTER_API_KEY --model ${model} ${tr_tool_fragment} --cwd ${PWD}"
+            local reasoning_level reasoning_policy reasoning_fragment tool_fragment=""
+            reasoning_level="$(octopus_resolve_reasoning_level trustedrouter "$phase" "$role" "$agent_type" "$model")" || return 1
+            reasoning_policy="$(octopus_resolve_reasoning_policy trustedrouter "$phase" "$role")" || return 1
+            reasoning_fragment="$(octopus_reasoning_cli_fragment trustedrouter "$reasoning_level" "$reasoning_policy")" || return 1
+            octo_tool_loop_requires_no_tools "$phase" "$role" && tool_fragment="--tool-policy none"
+            echo "${PLUGIN_DIR}/scripts/helpers/openai-compatible-agent.py --provider trustedrouter --base-url https://api.trustedrouter.com/v1 --api-key-env TRUSTEDROUTER_API_KEY --model ${model} ${reasoning_fragment} ${tool_fragment} --cwd ${PWD}"
             ;;
         api-route-agent)  # API Route via the OpenAI-compatible tool-loop agent
             if [[ "$agent_type" == *:* ]]; then

@@ -294,13 +294,14 @@ as a fallback; UberLLM's live price can differ.
 `trustedrouter-agent` uses the same OpenAI-compatible tool-loop helper at
 `https://api.trustedrouter.com/v1`. Get a key from
 [TrustedRouter](https://trustedrouter.com/console/api-keys?utm_source=claude-octopus), set
-`TRUSTEDROUTER_API_KEY`, and choose a `vendor/model` id. Any chat model listed by
-`GET https://api.trustedrouter.com/v1/models` (no key needed) works, for example
+`TRUSTEDROUTER_API_KEY`, and choose a `vendor/model` id from
+`GET https://api.trustedrouter.com/v1/models` (no key needed), for example
 `deepseek/deepseek-v4-flash`, `anthropic/claude-sonnet-5.6` or
 `google/gemini-4-neon`. No model is selected automatically. The same list
 carries per-model prices. See the [API documentation](https://trustedrouter.com/docs?utm_source=claude-octopus).
 
 Model selection uses `TRUSTEDROUTER_MODEL`, then `OCTOPUS_TRUSTEDROUTER_MODEL`,
+then the session override set by `/octo:model-config set trustedrouter MODEL --session`,
 then the string `providers.trustedrouter.default` in
 `~/.claude-octopus/config/providers.json`. `OCTOPUS_PROVIDERS_CONFIG` can select
 another file. Detection, health, readiness and dispatch share this resolution.
@@ -309,8 +310,12 @@ model pin without requiring a default. `TRUSTEDROUTER_ALLOWED_MODELS` restricts
 dispatch models; missing models, unsafe pins and invalid fallbacks fail closed.
 Bare selections may use the first allowed model when their configured model is
 excluded. Exact seat pins are never replaced. Configured defaults and automatic
-fallbacks reject explicit-only models; select those with an environment override
+fallbacks and session overrides reject explicit-only models. Select those with an environment override
 or a qualified seat pin.
+
+Set `OCTOPUS_TRUSTEDROUTER_REASONING` for a model that accepts reasoning effort.
+The tool loop requires an explicit `none` for `openai/gpt-6-sol` and
+`openai/gpt-6-luna` when local tools are enabled.
 
 Read-only roles disable local tools. The isolated child receives only
 `TRUSTEDROUTER_API_KEY` and the helper's approved runtime settings. This provider
@@ -318,6 +323,10 @@ is excluded from Council, and gateway identity does not establish independent
 model-family diversity. Local readiness does not prove entitlement, quota, tool
 support or billed cost. Cost reports use shared model estimates, so the billed
 price can differ.
+
+Octopus sends prompts and tool results over HTTPS and verifies the TLS
+connection. Confidential-computing attestation is a TrustedRouter assurance
+that Octopus does not verify.
 
 ## Perplexity Agent API
 

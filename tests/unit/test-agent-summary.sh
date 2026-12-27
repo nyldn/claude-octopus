@@ -692,6 +692,9 @@ agent_predicates() {
 
     trustedrouter_fixture_available() (
         resolve_provider_env() { return 1; }
+        HOME="$TEST_TMP_DIR/trustedrouter-home"
+        mkdir -p "$HOME" || return 1
+        unset OCTOPUS_PROVIDERS_CONFIG TRUSTEDROUTER_ALLOWED_MODELS
         unset TRUSTEDROUTER_API_KEY TRUSTEDROUTER_MODEL OCTOPUS_TRUSTEDROUTER_MODEL OPENAI_COMPAT_MODEL
         octo_fixture_value="fixture-value"
         export "TRUSTEDROUTER_API_KEY=${octo_fixture_value}"

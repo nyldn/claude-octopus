@@ -53,7 +53,7 @@ _resolve_in_empty_home() {
     provider_model_env="OCTOPUS_$(printf '%s' "$provider" | tr '[:lower:]' '[:upper:]' | tr '-' '_')_MODEL"
     (
         HOME="$empty_home"
-        unset "$provider_model_env"
+        unset "$provider_model_env" OCTOPUS_PROVIDERS_CONFIG TRUSTEDROUTER_MODEL
         resolve_octopus_model "$provider" "$agent_type" "" ""
     )
 }

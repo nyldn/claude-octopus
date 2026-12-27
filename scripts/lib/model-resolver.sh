@@ -463,6 +463,7 @@ resolve_octopus_model() {
         return $?
     fi
     if [[ "$canonical_provider" == trustedrouter ]]; then
+        [[ "$resolution_field" == model ]] || return 0
         octo_trustedrouter_effective_model
         return $?
     fi

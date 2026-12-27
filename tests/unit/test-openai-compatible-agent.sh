@@ -238,10 +238,77 @@ PY
     fi
 
     test_case "TrustedRouter dispatch fails closed without a model"
-    if HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="tr-no-model" PWD="/tmp/octo-cwd" TRUSTEDROUTER_MODEL="" OCTOPUS_TRUSTEDROUTER_MODEL="" OPENAI_COMPAT_MODEL="" get_agent_command trustedrouter-agent implementation implementer >/dev/null 2>&1; then
+    if HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="tr-no-model" PWD="/tmp/octo-cwd" OCTOPUS_PROVIDERS_CONFIG="$TEST_HOME/missing.json" TRUSTEDROUTER_MODEL="" OCTOPUS_TRUSTEDROUTER_MODEL="" OPENAI_COMPAT_MODEL="" get_agent_command trustedrouter-agent implementation implementer >/dev/null 2>&1; then
         test_fail "expected trustedrouter-agent without a model to be rejected"
     else
         test_pass
+    fi
+
+    test_case "TrustedRouter dispatch honors session model and keeps environment pins first"
+    cat > "$TEST_HOME/trustedrouter.json" <<'JSON'
+{"providers":{"trustedrouter":{"default":"deepseek/deepseek-v4-flash"}},"overrides":{"trustedrouter":"anthropic/claude-sonnet-5.6"}}
+JSON
+    if (
+        unset TRUSTEDROUTER_MODEL OCTOPUS_TRUSTEDROUTER_MODEL TRUSTEDROUTER_ALLOWED_MODELS
+        export OCTOPUS_PROVIDERS_CONFIG="$TEST_HOME/trustedrouter.json"
+        session_cmd=$(get_agent_command trustedrouter-agent review code-reviewer) || exit 1
+        pinned_cmd=$(TRUSTEDROUTER_MODEL=deepseek/deepseek-v4-flash \
+            get_agent_command trustedrouter-agent review code-reviewer) || exit 1
+        allowed_cmd=$(TRUSTEDROUTER_ALLOWED_MODELS=deepseek/deepseek-v4-flash \
+            get_agent_command trustedrouter-agent review code-reviewer) || exit 1
+        [[ "$session_cmd" == *" --model anthropic/claude-sonnet-5.6 "* &&
+           "$pinned_cmd" == *" --model deepseek/deepseek-v4-flash "* &&
+           "$allowed_cmd" == *" --model deepseek/deepseek-v4-flash "* ]]
+    ); then
+        test_pass
+    else
+        test_fail "TrustedRouter session, environment or allowlist precedence changed"
+    fi
+
+    test_case "TrustedRouter dispatch preserves explicit none and the tool ceiling"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/utils.sh"
+        export OCTOPUS_PROVIDERS_CONFIG="$TEST_HOME/missing.json" TRUSTEDROUTER_ALLOWED_MODELS=
+        export PWD=/tmp/octo-cwd OCTOPUS_TRUSTEDROUTER_REASONING=none
+        sol_cmd=$(TRUSTEDROUTER_MODEL=openai/gpt-6-sol \
+            get_agent_command trustedrouter-agent implementation implementer) || exit 1
+        luna_cmd=$(TRUSTEDROUTER_MODEL=openai/gpt-6-luna \
+            get_agent_command trustedrouter-agent implementation implementer) || exit 1
+        review_cmd=$(OCTOPUS_TRUSTEDROUTER_REASONING=high OCTOPUS_REASONING_POLICY=strict \
+            TRUSTEDROUTER_MODEL=openai/gpt-6-sol get_agent_command trustedrouter-agent review code-reviewer) || exit 1
+        for command in "$sol_cmd" "$luna_cmd" "$review_cmd"; do
+            _validate_openai_compatible_agent_command "$command" || exit 1
+        done
+        python3 -I -B - "$HELPER" "$sol_cmd" "$luna_cmd" "$review_cmd" <<'PY'
+import importlib.util
+import os
+import shlex
+import sys
+
+spec = importlib.util.spec_from_file_location("compat_agent", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+os.environ["TRUSTEDROUTER_API_KEY"] = "fixture-key"
+seen = []
+
+def transport(url, key, model, headers, messages, **options):
+    seen.append((model, options["reasoning_effort"], options["reasoning_policy"], options["tool_policy"]))
+    return {"choices": [{"message": {"content": "fixture complete"}}]}
+
+module.api_call = transport
+for command in sys.argv[2:]:
+    sys.argv = shlex.split(command) + ["--prompt", "inert fixture"]
+    assert module.main() == 0
+assert seen == [
+    ("openai/gpt-6-sol", "none", "best_effort", "auto"),
+    ("openai/gpt-6-luna", "none", "best_effort", "auto"),
+    ("openai/gpt-6-sol", "high", "strict", "none"),
+], seen
+PY
+    ); then
+        test_pass
+    else
+        test_fail "TrustedRouter lost the configured effort, policy or role tool restriction"
     fi
 
     test_case "TrustedRouter dispatch binds endpoint and credential despite generic overrides"

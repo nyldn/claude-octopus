@@ -336,12 +336,13 @@ octopus_resolve_reasoning_policy() {
 }
 
 octopus_provider_supports_reasoning() {
-  case "$1" in codex|claude|claude-sdk|anthropic-api|openai-compatible-agent|openai-compatible|openai-tools) return 0 ;; *) return 1 ;; esac
+  case "$1" in codex|claude|claude-sdk|anthropic-api|openai-compatible-agent|openai-compatible|openai-tools|trustedrouter) return 0 ;; *) return 1 ;; esac
 }
 
 octopus_reasoning_cli_fragment() {
   local provider="$1" level="$2" policy="${3:-best_effort}"
-  [[ -z "$level" || "$level" == "none" ]] && return 0
+  # An explicit none is required for some TrustedRouter chat models with tools.
+  [[ -z "$level" || ( "$level" == "none" && "$provider" != trustedrouter ) ]] && return 0
   if ! octopus_provider_supports_reasoning "$provider"; then
     [[ "$policy" == strict ]] && return 2
     return 0
@@ -352,7 +353,7 @@ octopus_reasoning_cli_fragment() {
       # ultra is a Codex-only level (GPT-6 Astra and Sol); Claude effort stops at max.
       case "$level" in ultra) level="max" ;; esac
       printf "%s\n" "--effort ${level}" ;;
-    openai-compatible-agent|openai-compatible|openai-tools)
+    openai-compatible-agent|openai-compatible|openai-tools|trustedrouter)
       # The OpenAI reasoning_effort domain is low|medium|high; xhigh/max are
       # Claude-side levels and ultra is Codex-only; all would fail command
       # validation downstream.
