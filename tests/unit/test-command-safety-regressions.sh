@@ -297,7 +297,10 @@ class QuickCommit(unittest.TestCase):
                                              ('brackets', primary, 'file[1].txt'),
                                              ('pathspec magic', primary, ':(glob)*.txt'),
                                              ('example', example, 'README.md')]:
-                for scenario in ('modified', 'new', 'deleted', 'rejected'):
+                scenarios = ('modified', 'new', 'deleted', 'rejected')
+                if label != 'example':
+                    scenarios += ('staged deletion', 'staged rename', 'missing')
+                for scenario in scenarios:
                     with self.subTest(entry=str(entry), recipe=label, scenario=scenario):
                         self.check_recipe(recipe, filename, scenario)
 
@@ -316,7 +319,7 @@ class QuickCommit(unittest.TestCase):
             task = repo / filename
             other = repo / 'file1.txt'
             other.write_text('original\n')
-            if scenario != 'new':
+            if scenario not in ('new', 'missing'):
                 task.write_text('original\n')
             git('add', '.')
             git('commit', '-qm', 'base')
@@ -327,6 +330,12 @@ class QuickCommit(unittest.TestCase):
             other.write_text('user unstaged bytes\n')
             if scenario == 'deleted':
                 task.unlink()
+            elif scenario == 'staged deletion':
+                git('--literal-pathspecs', 'rm', '--', filename)
+            elif scenario == 'staged rename':
+                git('mv', '--', filename, 'renamed task.txt')
+            elif scenario == 'missing':
+                pass
             else:
                 task.write_text('quick task\n')
             if scenario == 'rejected':
@@ -334,17 +343,22 @@ class QuickCommit(unittest.TestCase):
                 hook.write_text('#!/bin/sh\nexit 1\n')
                 hook.chmod(0o755)
             recipe = recipe.replace('"path/to/task-file"', shlex.quote(filename))
+            if scenario == 'staged rename':
+                recipe = recipe.replace(f'QUICK_FILES=({shlex.quote(filename)})',
+                                        f'QUICK_FILES=({shlex.quote(filename)} "renamed task.txt")')
             result = subprocess.run(['bash', '-c', recipe + '\nprintf done > reached-state'],
                                     cwd=repo, env=env, capture_output=True, text=True, timeout=10)
             self.assertEqual(git('show', ':file1.txt'), staged)
             self.assertEqual(other.read_text(), 'user unstaged bytes\n')
-            if scenario == 'rejected':
+            if scenario in ('rejected', 'missing'):
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertEqual(git('rev-parse', 'HEAD'), before)
                 self.assertFalse((repo / 'reached-state').exists())
             else:
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(git('diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD'), filename)
+                changed = git('diff-tree', '--no-commit-id', '--no-renames', '--name-only', '-r', 'HEAD')
+                expected = [filename, 'renamed task.txt'] if scenario == 'staged rename' else [filename]
+                self.assertCountEqual(changed.splitlines(), expected)
                 self.assertTrue((repo / 'reached-state').exists())
                 if 'git rev-parse --verify HEAD' in recipe:
                     self.assertEqual(result.stdout.splitlines()[-1], git('rev-parse', 'HEAD'))
