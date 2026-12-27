@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [12.3.6] - 2026-12-27
+
 ### Fixed
 
 - Doc Sync lists regular Markdown files in a consistent order and warns only when its 30-file limit leaves files unscanned. It preserves unusual filenames and stops before editing if discovery fails. ([#1839](https://github.com/nyldn/claude-octopus/pull/1839))
