@@ -199,7 +199,8 @@ if ! LC_ALL=C awk '
             next
           }
           visible = substr(visible, close_at + 3)
-        } else if (match(visible, /^[[:space:]]*<\/?[A-Za-z][A-Za-z0-9-]*([[:space:]]+[A-Za-z_:][A-Za-z0-9_.:-]*([[:space:]]*=[[:space:]]*("[^"]*"|\047[^\047]*\047|[^[:space:]"<>=\047`]+))?)*[[:space:]]*\/?>/)) {
+        } else if (match(visible, /^[[:space:]]*<\/[A-Za-z][A-Za-z0-9-]*[[:space:]]*>/) ||
+                   match(visible, /^[[:space:]]*<[A-Za-z][A-Za-z0-9-]*([[:space:]]+[A-Za-z_:][A-Za-z0-9_.:-]*([[:space:]]*=[[:space:]]*("[^"]*"|\047[^\047]*\047|[^[:space:]"<>=\047`]+))?)*[[:space:]]*\/?>/)) {
           tag_end = RLENGTH
           if (interrupts_paragraph(substr(visible, 1, tag_end))) {
             html_block = 1
