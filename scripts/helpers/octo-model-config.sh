@@ -776,7 +776,7 @@ cmd_set() {
         jq -e --arg p "$provider" --arg m "$model" '.overrides[$p] = $m' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp.$$" && mv "${CONFIG_FILE}.tmp.$$" "$CONFIG_FILE" || save_failed
         if [[ "$provider" == trustedrouter ]]; then
             log_info "Saved TrustedRouter override in the home config: $model"
-            echo "Sessions that use this configuration read the override until it is changed or removed."
+            log_info "Sessions that use this configuration read the override until it is changed or removed."
             if [[ -n "${OCTOPUS_PROVIDERS_CONFIG:-}" && "$OCTOPUS_PROVIDERS_CONFIG" != "$CONFIG_FILE" ]]; then
                 log_warn "Set overrides.trustedrouter in the file selected by OCTOPUS_PROVIDERS_CONFIG to use it there."
             fi
