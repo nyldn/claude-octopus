@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "12.3.4",
-  "description": "v12.3.4 \u2014 Staged Review flags uncommitted submodule changes and Ship shows zero when there are no saved lessons. Run /octo:setup.",
+  "version": "12.3.5",
+  "description": "v12.3.5 \u2014 Design Lineage keeps saved designs on their exact Git branches and Quick Mode commits staged deletions and renames. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"

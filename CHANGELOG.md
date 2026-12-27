@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [12.3.5] - 2026-12-27
+
 ### Fixed
 
 - Design Lineage keeps saved designs on the exact Git branch that created them, including branch names with non-breaking spaces. The recovery guide explains how to separate revisions that an older version linked across branches. ([#1833](https://github.com/nyldn/claude-octopus/pull/1833), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
