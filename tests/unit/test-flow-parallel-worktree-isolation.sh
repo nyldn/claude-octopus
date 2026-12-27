@@ -616,8 +616,17 @@ REGISTRY_STUB
 chmod +x "$PLUGIN_DIR/scripts/agent-registry.sh"
 for skill in "${SKILL_FILES[@]}" "$PROJECT_ROOT/portable-skills/flow-parallel/SKILL.md" \
     "$PROJECT_ROOT/adapters/factory/skills/flow-parallel/SKILL.md"; do
-    for blocked_file in commit-count exit-code .done existing-marker; do
-        test_case "${skill#"$PROJECT_ROOT"/} keeps committed work when $blocked_file cannot be written"
+    for scenario in commit-count exit-code .done existing-marker failed-worker-commit-count failed-worker-exit-code failed-worker-marker; do
+        worker_status=0
+        blocked_file="$scenario"
+        case "$scenario" in
+            failed-worker-commit-count) worker_status=42; blocked_file=commit-count ;;
+            failed-worker-exit-code) worker_status=42; blocked_file=exit-code ;;
+            failed-worker-marker) worker_status=42; blocked_file=existing-marker ;;
+        esac
+        expected_status=${worker_status}
+        if [[ "$expected_status" == 0 ]]; then expected_status=1; fi
+        test_case "${skill#"$PROJECT_ROOT"/} keeps committed work and status for $scenario"
         dir=$(mktemp -d "$TEST_TMP_DIR/completion.XXXXXX")
         wp="WP-${dir##*.}"
         printf 'do the thing\n' > "$dir/instructions.md"
@@ -628,14 +637,16 @@ for skill in "${SKILL_FILES[@]}" "$PROJECT_ROOT/portable-skills/flow-parallel/SK
             expected_path="$dir/.done"
             obstruct="printf 'preserve me\\n' > '$expected_path'"
         fi
-        make_stub "printf 'committed\\n' > wp.txt && git add wp.txt && git commit --quiet -m 'worker commit' && $obstruct"
+        make_stub "printf 'committed\\n' > wp.txt && git add wp.txt && git commit --quiet -m 'worker commit' && $obstruct || exit 97
+exit $worker_status"
         rc=0
         PATH="$STUB_BIN:$PATH" HOME="$TEST_TMP_DIR/home" OCTO_ROOT="$PLUGIN_DIR" \
             REGISTRY_LOG="$dir/registry.log" \
             bash "$dir/launch.sh" > "$dir/stdout" 2> "$dir/stderr" || rc=$?
         retained="$TEST_TMP_DIR/.octo-worktree-repo-$wp"
-        if [[ "$rc" == 1 && -f "$retained/wp.txt" ]] &&
+        if [[ "$rc" == "$expected_status" && -f "$retained/wp.txt" ]] &&
             { [[ -d "$expected_path" ]] || [[ "$(cat "$expected_path")" == 'preserve me' ]]; } &&
+            { [[ "$blocked_file" == exit-code ]] || [[ "$(cat "$dir/exit-code")" == "$expected_status" ]]; } &&
             [[ "$(git -C "$retained" rev-list --count main..HEAD)" == 1 ]] &&
             grep -Fq "cannot write ${expected_path##*/}" "$dir/stderr" &&
             grep -Fq "update $wp --status failed" "$dir/registry.log" &&
