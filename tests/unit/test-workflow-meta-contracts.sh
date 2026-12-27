@@ -422,7 +422,7 @@ for ui_skill in "${UI_UX_DESIGNS[@]}"; do
     lock_line=$(grep -nF 'exec 9>"$LOCK_FILE"' <<< "$persistence" | head -1 | cut -d: -f1 || true)
     prior_line=$(grep -nF -- '--branch-designs="$RAW_BRANCH"' <<< "$persistence" | head -1 | cut -d: -f1 || true)
     temp_line=$(grep -n 'TEMP_PATH=.*mktemp' <<< "$persistence" | head -1 | cut -d: -f1 || true)
-    write_guard_line=$(grep -n '^if ! {$' <<< "$persistence" | head -1 | cut -d: -f1 || true)
+    write_guard_line=$(grep -nFx 'if ! (' <<< "$persistence" | head -1 | cut -d: -f1 || true)
     temp_check_line=$(grep -nF '[[ ! -s "$TEMP_PATH" ]]' <<< "$persistence" | head -1 | cut -d: -f1 || true)
     publish_line=$(grep -nF 'os.link(sys.argv[1], sys.argv[2])' <<< "$persistence" | head -1 | cut -d: -f1 || true)
     cleanup_line=$(grep -nFx 'cleanup_design_persistence' <<< "$persistence" | head -1 | cut -d: -f1 || true)
@@ -446,7 +446,7 @@ for ui_skill in "${UI_UX_DESIGNS[@]}"; do
        ! grep -Fq 'mktemp "$DESIGNS_DIR/.design-XXXXXXXX"' <<< "$persistence" ||
        grep -Fq '> "$FILEPATH"' <<< "$persistence" ||
        ! grep -q 'identity-checked discovery recipe' <<< "$persistence" ||
-       ! grep -q 'detached HEAD' <<< "$persistence"; then
+       ! grep -Fq 'detached:<full-commit>' <<< "$persistence"; then
         persistence_contract_ok=false
         break
     fi

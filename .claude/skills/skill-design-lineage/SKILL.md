@@ -81,8 +81,11 @@ Design documents follow a strict naming convention:
 Where:
 - `{user}` -- the current OS username (`$USER` or `whoami`)
 - `{branch}` -- the current Git branch, including before the first commit,
-  with slashes replaced with dashes. Detached checkouts use `HEAD`, and
-  directories without a resolvable Git branch or commit use `no-branch`.
+  with slashes replaced with dashes. Detached checkouts use
+  `detached-<full-commit>` in the filename and `detached:<full-commit>` in the
+  metadata. Directories without a resolvable Git branch or commit use
+  `no-branch`. Use keyword search for older detached designs recorded as
+  `HEAD`.
 - `{datetime}` -- ISO 8601 compact timestamp (`YYYYMMDD-HHmmss`)
 
 If that filename already exists, the new design adds a unique suffix before
@@ -161,8 +164,10 @@ DESIGNS_DIR=$(bash "$OCTO_ROOT/scripts/helpers/design-storage-path.sh") || exit 
 BRANCH_REF=$(git symbolic-ref --quiet HEAD 2>/dev/null) || BRANCH_REF=
 if [[ -n "$BRANCH_REF" ]]; then
     BRANCH=${BRANCH_REF#refs/heads/}
+elif REVISION=$(git rev-parse --verify HEAD 2>/dev/null); then
+    BRANCH="detached:$REVISION"
 else
-    BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || BRANCH=no-branch
+    BRANCH=no-branch
 fi
 BRANCH_ARG=
 case "$BRANCH_REF" in
@@ -194,7 +199,7 @@ import tempfile
 
 directory, user, branch, timestamp = sys.argv[1:]
 try:
-    slug = branch.replace("/", "-").encode("utf-8")
+    slug = branch.replace("/", "-").replace(":", "-").encode("utf-8")
 except UnicodeEncodeError:
     sys.exit("Design save failed: Git branch name is not valid UTF-8.")
 slug = slug[:120].decode("utf-8", errors="ignore")
@@ -321,8 +326,10 @@ DESIGNS_DIR=$(bash "$OCTO_ROOT/scripts/helpers/design-storage-path.sh") || exit 
 BRANCH_REF=$(git symbolic-ref --quiet HEAD 2>/dev/null) || BRANCH_REF=
 if [[ -n "$BRANCH_REF" ]]; then
     BRANCH=${BRANCH_REF#refs/heads/}
+elif REVISION=$(git rev-parse --verify HEAD 2>/dev/null); then
+    BRANCH="detached:$REVISION"
 else
-    BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || BRANCH=no-branch
+    BRANCH=no-branch
 fi
 BRANCH_ARG=
 case "$BRANCH_REF" in
@@ -407,8 +414,10 @@ DESIGNS_DIR=$(bash "$OCTO_ROOT/scripts/helpers/design-storage-path.sh") || exit 
 BRANCH_REF=$(git symbolic-ref --quiet HEAD 2>/dev/null) || BRANCH_REF=
 if [[ -n "$BRANCH_REF" ]]; then
     BRANCH=${BRANCH_REF#refs/heads/}
+elif REVISION=$(git rev-parse --verify HEAD 2>/dev/null); then
+    BRANCH="detached:$REVISION"
 else
-    BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || BRANCH=no-branch
+    BRANCH=no-branch
 fi
 BRANCH_ARG=
 case "$BRANCH_REF" in

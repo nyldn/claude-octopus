@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from io import BytesIO
 import os
 from pathlib import Path
+import re
 import stat
 import sys
 
@@ -65,6 +66,13 @@ def design_identity(info):
 def read_metadata(design):
     # Read only frontmatter so an unreadable body cannot hide revision links.
     with open_design(design) as (document, info):
+        if info.st_size == 0 and re.search(
+            r"-design-[0-9]{8}-[0-9]{6}-[0-9]+-[0-9]+\.md\Z", design.name
+        ):
+            raise ValueError(
+                "empty file from a possible interrupted UI design save; pause design writes "
+                "and, if confirmed abandoned, move this file out of the design store before retrying"
+            )
         predecessor, branch = read_frontmatter(document)
         if design_identity(os.fstat(document.fileno())) != design_identity(info):
             raise ValueError("design file changed while reading its metadata")

@@ -478,11 +478,15 @@ except UnicodeEncodeError:
     sys.exit("Design persistence failed: Git branch name is not valid UTF-8.")
 print(slug[:120].decode("utf-8", errors="ignore"))
 ' "$RAW_BRANCH") || exit 1
-else
+elif [[ "$REVISION" != unborn ]]; then
   RAW_BRANCH="detached:${REVISION}"
   BRANCH_KEY="detached-${REVISION}"
+else
+  RAW_BRANCH=no-branch
+  BRANCH_KEY=no-branch
 fi
-DATETIME=$(date -u +"%Y%m%d-%H%M%S")
+timestamps=$(date -u "+%Y%m%d-%H%M%S %Y-%m-%dT%H:%M:%SZ") || exit 1
+IFS=' ' read -r DATETIME CREATED <<< "$timestamps"
 mkdir -p "$DESIGNS_DIR" || exit 1
 
 # DESIGN_BODY must contain the complete structured design system from this step.
@@ -567,17 +571,21 @@ if ! TEMP_PATH=$(mktemp "$DESIGNS_DIR/.design-XXXXXXXX"); then
   exit 1
 fi
 
-if ! {
-  printf '%s\n' '---'
-  printf 'branch: %s\n' "$RAW_BRANCH"
-  [[ -n "$BRANCH_REF" ]] && printf 'branch_ref: %s\n' "$BRANCH_REF"
-  printf 'user: %s\n' "$USER_NAME"
-  printf 'created: %s\n' "$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
-  printf 'git_revision: %s\n' "$REVISION"
-  [[ -n "$SUPERSEDES" ]] && printf 'supersedes: %s\n' "$SUPERSEDES"
-  printf '%s\n\n' '---'
+if ! (
+  printf '%s\n' '---' || exit 1
+  printf 'branch: %s\n' "$RAW_BRANCH" || exit 1
+  if [[ -n "$BRANCH_REF" ]]; then
+    printf 'branch_ref: %s\n' "$BRANCH_REF" || exit 1
+  fi
+  printf 'user: %s\n' "$USER_NAME" || exit 1
+  printf 'created: %s\n' "$CREATED" || exit 1
+  printf 'git_revision: %s\n' "$REVISION" || exit 1
+  if [[ -n "$SUPERSEDES" ]]; then
+    printf 'supersedes: %s\n' "$SUPERSEDES" || exit 1
+  fi
+  printf '%s\n\n' '---' || exit 1
   printf '%s\n' "$DESIGN_BODY"
-} > "$TEMP_PATH"; then
+) > "$TEMP_PATH"; then
   echo "Design persistence failed: could not write complete temporary document." >&2
   exit 1
 fi
@@ -603,9 +611,13 @@ printf 'Persisted design: %s\n' "$FILEPATH"
 
 Pass the saved document to `flow-develop` or `frontend-developer`. In a later
 session, use the identity-checked discovery recipe from `skill-design-lineage`
-against the same design store. Under detached HEAD, pass `detached:<full-commit>`
-as the branch value for UI/UX designs. Use the discovery result only after its
-read succeeds.
+against the same design store. In a detached checkout, both recipes use
+`detached:<full-commit>` as the branch value. Outside Git, both save recipes use
+`no-branch`. Use keyword search to find older UI designs saved as
+`detached:unborn`. Use the discovery result only after its read succeeds.
+If an empty file from an interrupted older save blocks discovery, pause design
+writes and confirm the file is an abandoned reservation before moving it
+outside the store for safekeeping. Then retry the save.
 Follow `supersedes` only within the filtered set. A revision supersedes rather than edits
 the prior document.
 

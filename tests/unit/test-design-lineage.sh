@@ -831,6 +831,109 @@ for tree in skills .claude/skills codex-skills; do
         test_fail "an interrupted UI save must not expose an empty revision or block a retry"
     fi
 
+    test_case "$tree links a UI revision to a lineage design outside Git"
+    if (
+        cd "$fixture/plain" || exit 1
+        export HOME="$fixture/$tree-plain-ui-home" USER=reviewer DESIGN_BODY='Plain-directory UI fixture'
+        export GIT_CEILING_DIRECTORIES="$fixture"
+        first=$(bash -c "$save") || exit 1
+        saved_path=${first#Design saved to }
+        output=$(bash -c "$ui_save") || exit 1
+        ui_path=${output#Persisted design: }
+        grep -Fxq 'branch: no-branch' "$ui_path" || exit 1
+        grep -Fxq 'git_revision: unborn' "$ui_path" || exit 1
+        grep -Fxq "supersedes: ${saved_path##*/}" "$ui_path" || exit 1
+        chosen=$(bash -c "$lookup"$'\nprintf "%s" "$SUPERSEDES"') || exit 1
+        [[ "$chosen" == "${ui_path##*/}" ]]
+    ); then
+        test_pass
+    else
+        test_fail "both recipes must use the same history outside a Git checkout"
+    fi
+
+    test_case "$tree shares detached design history only at the same commit"
+    if (
+        project_dir="$fixture/$tree-detached-ui-project"
+        git clone -q "$fixture/project" "$project_dir" || exit 1
+        cd "$project_dir" || exit 1
+        export HOME="$fixture/$tree-detached-ui-home" USER=reviewer DESIGN_BODY='Detached UI fixture'
+        git checkout -q --detach HEAD || exit 1
+        revision=$(git rev-parse HEAD) || exit 1
+        first=$(bash -c "$save") || exit 1
+        saved_path=${first#Design saved to }
+        grep -Fxq "branch: detached:$revision" "$saved_path" || exit 1
+        [[ "${saved_path##*/}" == "reviewer-detached-$revision-design-"* ]] || exit 1
+        output=$(bash -c "$ui_save") || exit 1
+        ui_path=${output#Persisted design: }
+        grep -Fxq "supersedes: ${saved_path##*/}" "$ui_path" || exit 1
+        chosen=$(bash -c "$lookup"$'\nprintf "%s" "$SUPERSEDES"') || exit 1
+        [[ "$chosen" == "${ui_path##*/}" ]] || exit 1
+        context=$(bash -c "$discovery"$'\nprintf "%s" "$DESIGN_CONTEXT"') || exit 1
+        [[ "$context" == *"$DESIGN_BODY"* ]] || exit 1
+
+        git -c user.name=Test -c user.email=test@example.invalid \
+            -c commit.gpgsign=false -c core.hooksPath=/dev/null \
+            commit -q --allow-empty -m 'Second commit' || exit 1
+        chosen=$(bash -c "$lookup"$'\nprintf "%s" "$SUPERSEDES"') || exit 1
+        context=$(bash -c "$discovery"$'\nprintf "%s" "$DESIGN_CONTEXT"') || exit 1
+        [[ -z "$chosen" && -z "$context" ]]
+    ); then
+        test_pass
+    else
+        test_fail "the two recipes must link detached designs by exact commit"
+    fi
+
+    test_case "$tree recovers after quarantining a confirmed old UI save reservation"
+    if (
+        cd "$fixture/project" || exit 1
+        export HOME="$fixture/$tree-legacy-reservation-home" USER=reviewer DESIGN_BODY='UI design fixture'
+        store=$(design_store "$PWD" "$HOME") || exit 1
+        mkdir -p "$store" || exit 1
+        reservation=reviewer-other-branch-design-20261227-150000-123-456.md
+        : > "$store/$reservation" || exit 1
+        if bash -c "$ui_save" > "$HOME/upgrade.out" 2> "$HOME/upgrade.err"; then
+            exit 1
+        fi
+        [[ -f "$store/$reservation" && ! -s "$store/$reservation" && ! -s "$HOME/upgrade.out" ]] || exit 1
+        grep -Fq "$reservation" "$HOME/upgrade.err" || exit 1
+        grep -Fq 'possible interrupted UI design save' "$HOME/upgrade.err" || exit 1
+        grep -Fq 'move this file out of the design store' "$HOME/upgrade.err" || exit 1
+        mv -- "$store/$reservation" "$HOME/" || exit 1
+        output=$(bash -c "$ui_save") || exit 1
+        grep -Fxq 'branch: feature/auth' "${output#Persisted design: }" || exit 1
+        [[ -f "$HOME/$reservation" && ! -s "$HOME/$reservation" ]]
+    ); then
+        test_pass
+    else
+        test_fail "identify and preserve the empty reservation, then allow retry after recovery"
+    fi
+
+    test_case "$tree leaves no UI revision when a staged metadata write fails"
+    if (
+        cd "$fixture/project" || exit 1
+        export HOME="$fixture/$tree-ui-write-failure-home" USER=reviewer DESIGN_BODY='UI design fixture'
+        store=$(design_store "$PWD" "$HOME") || exit 1
+        mkdir -p "$HOME" || exit 1
+        printf() {
+            if [[ "$1" == 'git_revision: %s\n' ]]; then
+                return 1
+            fi
+            builtin printf "$@"
+        }
+        export -f printf
+        if bash -e -c "$ui_save" > "$HOME/write.out" 2> "$HOME/write.err"; then
+            exit 1
+        fi
+        unset -f printf
+        [[ ! -s "$HOME/write.out" && -z "$(find "$store" -maxdepth 1 -name '*.md' -print)" ]] || exit 1
+        output=$(bash -c "$ui_save") || exit 1
+        grep -Fq 'git_revision: ' "${output#Persisted design: }"
+    ); then
+        test_pass
+    else
+        test_fail "a transient field write error must prevent publication and allow a clean retry"
+    fi
+
     test_case "$tree preserves full identity when saving long Git branch names"
     if (
         project_dir="$fixture/$tree-long-branch-project"
