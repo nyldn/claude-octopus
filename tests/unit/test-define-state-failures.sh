@@ -617,7 +617,7 @@ deliver-state-failures)
 # Execute the delivered skill recipes with failing persistence helpers.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-test_case "failed state operations stop completion and shipping guidance"
+test_case "failed state operations stop validation, completion, and shipping guidance"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_CONTROLS'
 import hashlib
 import os
@@ -630,14 +630,12 @@ import tempfile
 root = Path(sys.argv[1])
 failures = []
 checked = 0
-for tree in ('.claude/skills', 'skills', 'codex-skills'):
+for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills'):
     entry = root / tree / 'flow-deliver/SKILL.md'
-    if not entry.exists():
-        if tree == 'codex-skills':
-            continue
-        raise AssertionError(f'Missing maintained skill entry: {entry}')
     text = entry.read_text()
     for section, operations in (
+        ('### STEP 3: Read Prior State', ['init_state', 'set_current_workflow', 'get_decisions',
+                                         'get_context discover', 'get_context define', 'get_context develop']),
         ('### STEP 6: Update State', ['update_context', 'update_metrics', 'show_summary']),
         ('## Post-Delivery: Route to Ship', ['update_state']),
     ):
@@ -656,17 +654,25 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                         # Record only successful writes as durable state. A failure
                         # must retain those writes and prevent subsequent operations.
                         saved = temporary / 'saved'
-                        helper_text = ('#!/bin/sh\n'
-                                       'printf "%s\\n" "$1" >> "$STATE_CALLS"\n'
-                                       '[ "$1" != "$FAIL_OPERATION" ] || exit 23\n'
-                                       'printf "%s\\n" "$1" >> "$SAVED_STATE"\n')
+                        helper_text = r"""#!/bin/sh
+operation=$1
+if [ "$operation" = get_context ]; then operation="$1 $2"; fi
+printf '%s\n' "$operation" >> "$STATE_CALLS"
+[ "$operation" != "$FAIL_OPERATION" ] || exit 23
+printf '%s\n' "$operation" >> "$SAVED_STATE"
+case "$operation" in
+    get_decisions) printf '%s\n' '[{"decision":"Saved decision","phase":"develop"}]' ;;
+    get_context*) printf '%s\n' "Saved $2 context" ;;
+esac
+"""
                         for name in ('state-manager.sh', 'octo-state.sh'):
                             helper = plugin / 'scripts' / name
                             helper.write_text(helper_text)
                             helper.chmod(0o755)
                         validation = temporary / 'validation.md'
                         validation.write_text('## Summary\nPass\nreview accepted\n')
-                        env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(plugin), CODEX_PLUGIN_ROOT=str(plugin),
+                        env = dict(os.environ, OCTO_ROOT=str(plugin),
+                                   CLAUDE_PLUGIN_ROOT=str(plugin), CODEX_PLUGIN_ROOT=str(plugin),
                                    VALIDATION_PLUGIN_ROOT=str(plugin),
                                    VALIDATION_FILE=str(validation),
                                    VALIDATION_SHA256=hashlib.sha256(validation.read_bytes()).hexdigest(), STATE_CALLS=str(calls),
@@ -680,10 +686,16 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                         persisted = saved.read_text().splitlines() if saved.exists() else []
                         expected = operations if failing == 'none' else operations[:operations.index(failing) + 1]
                         expected_saved = operations if failing == 'none' else expected[:-1]
+                        context_markers = ('Validation Context Summary:', 'Saved decision',
+                                           'Saved discover context', 'Saved define context', 'Saved develop context')
+                        expected_context = section.startswith('### STEP 3') and failing == 'none'
+                        context_matches = all((marker in result.stdout) == expected_context
+                                              for marker in context_markers)
                         completion = any(marker in result.stdout for marker in
                                          ('completion reached', 'Session Complete', 'WORKFLOW COMPLETE', 'Project ready!'))
                         valid = ((result.returncode == 0) == (failing == 'none') and
                                  observed == expected and persisted == expected_saved and
+                                 context_matches and
                                  completion == (failing == 'none'))
                         if not valid:
                             failures.append(f'{tree}: {section}, fail={failing}, strict={strict}, '
