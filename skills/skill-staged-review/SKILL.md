@@ -58,7 +58,8 @@ before running Stage 2 in a fresh shell or after resuming.
 
 Working-tree review stops if the selected scope includes paths marked
 `skip-worktree` or `assume-unchanged`, since Git can omit their current contents.
-Use a complete checkout for the intended scope before retrying.
+Use a complete checkout for the intended scope before retrying. Review
+uncommitted submodule changes separately inside the submodule.
 
 ```bash
 # Admit the complete review snapshot for the selected scope before any review.
@@ -126,9 +127,10 @@ elif scope == 'working-tree':
         wt_env['GIT_INDEX_FILE'] = tmp_index
         # Without an explicit path, git add -A covers the whole checkout even
         # when called from a subdirectory. Use a top-level pathspec for that case.
-        flag_command = (['git', 'ls-files', '-v', '-z', *pathspec] if scope_path else
-                        ['git', '--no-literal-pathspecs', 'ls-files', '-v', '-z', '--', ':/'])
-        index_entries = subprocess.check_output(flag_command, env=wt_env).split(b'\0')
+        scope_git = ['git'] if scope_path else ['git', '--no-literal-pathspecs']
+        worktree_pathspec = pathspec if scope_path else ['--', ':/']
+        index_entries = subprocess.check_output(
+            scope_git + ['ls-files', '-v', '-z'] + worktree_pathspec, env=wt_env).split(b'\0')
         if any(entry[:1].upper() == b'S' or entry[:1].islower() for entry in index_entries):
             sys.exit('Review incomplete: the selected working-tree scope contains skip-worktree or assume-unchanged paths. '
                      'Preserve local changes and make the selected scope complete before retrying.')
@@ -150,6 +152,15 @@ elif scope == 'working-tree':
                 subprocess.check_call(['git', 'add', '-A', '--', scope_path], env=wt_env)
         else:
             subprocess.check_call(['git', 'add', '-A'], env=wt_env)
+        # A tree can record a submodule commit ID but cannot record pending
+        # changes inside it. Inspect the live checkout before admitting the tree.
+        raw_worktree = subprocess.check_output(
+            scope_git + ['diff-files', '--raw', '-z', '--no-renames', '--ignore-submodules=none']
+            + worktree_pathspec, env=wt_env).split(b'\0')
+        for header, path in zip(raw_worktree[::2], raw_worktree[1::2]):
+            if header.startswith(b':160000 '):
+                sys.exit(f'Review incomplete: working-tree submodule {os.fsdecode(path)!r} has changes '
+                         'that need separate source review inside the submodule.')
         staged = subprocess.check_output(['git', 'write-tree'], env=wt_env).decode().strip()
 else:  # commit (HEAD~1..HEAD)
     head_tree = subprocess.run(['git', 'rev-parse', '--verify', '--quiet', 'HEAD^{tree}'],

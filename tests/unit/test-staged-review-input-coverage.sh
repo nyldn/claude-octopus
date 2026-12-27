@@ -765,6 +765,99 @@ for failure in failures:
 sys.exit(bool(failures))
 PY_ACTIVE_INDEX
 then test_pass; else test_fail "working-tree review did not preserve the active Git index"; fi
+
+test_case "working-tree review refuses uncommitted submodule changes in scope"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_SUBMODULE'
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+root = Path(sys.argv[1])
+trees = ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills')
+failures = []
+total = 0
+for tree in trees:
+    entry = root / tree / 'skill-staged-review/SKILL.md'
+    section = entry.read_text().split('### Step 1b: Admit the Selected Snapshot', 1)[1]
+    admission = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+    with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
+        fixture = Path(temporary)
+        repo = fixture / 'repo'
+        submodule = repo / 'sub[1]'
+        upstream = fixture / 'upstream'
+        env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1',
+                   GIT_AUTHOR_NAME='Fixture', GIT_AUTHOR_EMAIL='fixture@example.invalid',
+                   GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.invalid',
+                   TMPDIR=temporary)
+
+        def git(directory, *args):
+            return subprocess.check_output(['git', '-C', str(directory), *args], env=env,
+                                           stderr=subprocess.PIPE)
+
+        for repository in (repo, upstream):
+            repository.mkdir()
+            git(repository, 'init', '-q', '-b', 'main')
+        upstream_file = upstream / 'contents.txt'
+        upstream_file.write_text('original submodule source\n')
+        git(upstream, 'add', 'contents.txt')
+        git(upstream, 'commit', '-qm', 'submodule baseline')
+        git(repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', str(upstream), submodule.name)
+        git(repo, 'config', f'submodule.{submodule.name}.ignore', 'all')
+        (repo / 'src').mkdir()
+        tracked = repo / 'src/top.txt'
+        tracked.write_text('original parent source\n')
+        git(repo, 'add', 'src/top.txt')
+        git(repo, 'commit', '-qm', 'parent baseline')
+        tracked.write_text('changed parent source\n')
+        git(repo, 'add', 'src/top.txt')
+        index = repo / '.git/index'
+
+        def review(description, should_pass, *, scope='working-tree', path='', cwd=repo):
+            before = index.read_bytes()
+            result = subprocess.run(
+                ['bash', '-eu', '-c', admission], cwd=cwd,
+                env=dict(env, OCTOPUS_STAGED_REVIEW_SCOPE=scope, OCTOPUS_STAGED_REVIEW_PATH=path),
+                capture_output=True, text=True, timeout=10,
+            )
+            admitted = 'Admitted review snapshot:' in result.stdout
+            if should_pass:
+                success = result.returncode == 0 and admitted
+            else:
+                success = result.returncode != 0 and not admitted and 'working-tree submodule' in result.stderr
+            if not success:
+                failures.append(f'{tree}: {description} (exit {result.returncode}, admitted={admitted})')
+            if scope == 'working-tree':
+                assert index.read_bytes() == before, 'parent index changed'
+
+        review('clean submodule', True)
+        total += 1
+        for change in ('unstaged', 'staged', 'untracked'):
+            subfile = submodule / 'contents.txt'
+            if change == 'untracked':
+                (submodule / 'new.txt').write_text('new submodule source\n')
+            else:
+                subfile.write_text(f'{change} submodule source\n')
+                if change == 'staged':
+                    git(submodule, 'add', 'contents.txt')
+            review(f'{change} from repository root', False)
+            review(f'{change} from subdirectory', False, cwd=repo / 'src')
+            review(f'{change} in a literal submodule path', False, path=submodule.name)
+            review(f'{change} outside selected parent path', True, path='src/top.txt')
+            review(f'{change} during an index-only review', True, scope='staged')
+            total += 5
+            git(submodule, 'reset', '--hard', 'HEAD')
+            (submodule / 'new.txt').unlink(missing_ok=True)
+
+print(f'{total - len(failures)}/{total} working-tree submodule controls passed')
+for failure in failures:
+    print(failure, file=sys.stderr)
+sys.exit(bool(failures))
+PY_SUBMODULE
+then test_pass; else test_fail "working-tree review lost or overreached its selected submodule scope"; fi
     ;;
 
 command-staged-review)
