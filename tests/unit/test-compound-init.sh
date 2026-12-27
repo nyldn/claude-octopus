@@ -172,6 +172,29 @@ if (
     done
 ); then test_pass; else test_fail "a Develop command ignored the state error or blocked a dry run"; fi
 
+test_case "Deliver commands stop before dispatch when workflow state cannot be initialized"
+if (
+    export HOME="$TEST_TMP_DIR/blocked-deliver"
+    export CLAUDE_PLUGIN_DATA="$HOME/plugin-data"
+    export OCTOPUS_WORKFLOW_STATE_DIR="$HOME/workflow"
+    export OCTO_ALLOWED_PROVIDERS=fixture-disabled
+    saved="$OCTOPUS_WORKFLOW_STATE_DIR/state.json"
+    mkdir -p "$saved" || exit 1
+    printf '%s\n' 'keep this file' > "$saved/sentinel" || exit 1
+    for phase in deliver ink; do
+        if "$BASH" "$PROJECT_ROOT/scripts/orchestrate.sh" --dir "$HOME" "$phase" 'state check' \
+            > "$HOME/$phase.out" 2>&1; then
+            exit 1
+        fi
+        grep -Fq 'State destination is not a regular file:' "$HOME/$phase.out" &&
+            ! grep -Fq 'Phase 4: Finalizing delivery' "$HOME/$phase.out" &&
+            grep -Fxq 'keep this file' "$saved/sentinel" || exit 1
+        "$BASH" "$PROJECT_ROOT/scripts/orchestrate.sh" --dry-run --dir "$HOME" "$phase" 'state check' \
+            > "$HOME/$phase.preview" 2>&1 &&
+            grep -Fq '[DRY-RUN] Would ink:' "$HOME/$phase.preview" || exit 1
+    done
+); then test_pass; else test_fail "a Deliver command ignored the state error or blocked a dry run"; fi
+
 test_case "the init-workflow command emits one JSON bundle for new and existing state"
 if (
     export HOME="$TEST_TMP_DIR/"'working "home"\path'
