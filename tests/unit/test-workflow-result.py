@@ -104,6 +104,15 @@ sys.exit(1 if mode == "failed" else 0)
     def test_embrace_deliver_requires_its_own_completed_report(self):
         self.engine.rename(self.engine.with_suffix('.py'))
         self.engine.write_text('#!/usr/bin/env bash\nexec "${BASH_SOURCE[0]%.sh}.py" "$@"\n')
+        self.engine.chmod(0o755)
+        runtime_root = str(self.engine.parents[1])
+        fixture_bin = self.home / 'bin'
+        fixture_bin.mkdir()
+        octopus = fixture_bin / 'octopus'
+        octopus.write_text('#!/usr/bin/env bash\nexit 1\n')
+        octopus.chmod(0o755)
+        self.env.update(OCTO_ROOT=runtime_root, OCTOPUS_PLUGIN_ROOT=runtime_root,
+                        PATH=f"{fixture_bin}{os.pathsep}{self.env['PATH']}")
         develop_report = self.results / 'tangle-validation-current.md'
         develop_report.write_text('completed development')
         delivery_report = self.results / 'delivery-current.md'
