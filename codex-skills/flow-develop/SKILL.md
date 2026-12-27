@@ -179,21 +179,24 @@ Provider Availability:
 
 ### STEP 3: Read Prior State (MANDATORY - State Management)
 
-**Before executing the workflow, read any prior context:**
+Read prior workflow state before starting development. If a state operation
+fails, report the error and stop before dispatch.
 
 ```bash
+state_manager="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh"
+
 # Initialize state if needed
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" init_state
+"$state_manager" init_state || exit 1
 
 # Set current workflow
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" set_current_workflow "flow-develop" "develop"
+"$state_manager" set_current_workflow "flow-develop" "develop" || exit 1
 
 # Get prior decisions (critical for implementation)
-prior_decisions=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" get_decisions "all")
+prior_decisions=$("$state_manager" get_decisions "all") || exit 1
 
 # Get context from discover and define phases
-discover_context=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" get_context "discover") || exit 1
-define_context=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" get_context "define") || exit 1
+discover_context=$("$state_manager" get_context "discover") || exit 1
+define_context=$("$state_manager" get_context "define") || exit 1
 
 # Display what you found (if any)
 if [[ "$discover_context" != "null" ]]; then

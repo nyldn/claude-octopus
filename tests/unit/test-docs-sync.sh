@@ -728,6 +728,77 @@ else
   fail "flow-deliver references doc-sync step" "flow-deliver SKILL.md not found"
 fi
 
+test_case "Doc Sync lists up to 30 regular Markdown files without losing filenames"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_DISCOVERY'
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+root, scratch = map(Path, sys.argv[1:])
+trees = ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills')
+for tree in trees:
+    skill = (root / tree / 'skill-doc-sync/SKILL.md').read_text()
+    recipe = re.search(r'```bash\n(.*?)\n```', skill.split('## Step 1:', 1)[1], re.S)[1]
+    with tempfile.TemporaryDirectory(dir=scratch) as directory:
+        project = Path(directory)
+
+        def discover():
+            return subprocess.run(['bash', '-euo', 'pipefail', '-c', recipe],
+                                  cwd=project, capture_output=True, text=True, timeout=10)
+
+        def listing(result, count, capped=False):
+            assert result.returncode == 0, (tree, result.stderr)
+            summary, *entries = result.stdout.splitlines()
+            assert summary == f'Found {count} doc files to scan (cap: 30)', (tree, summary)
+            if capped:
+                assert entries.pop(0).startswith('WARNING: Doc file cap reached'), tree
+            assert len(entries) == count, (tree, entries)
+            return [json.loads(entry) for entry in entries]
+
+        assert listing(discover(), 0) == []
+        paths = {'./ordinary.md', './docs/example space.md', './docs/line\nbreak.md'}
+        for path in paths:
+            target = project / path
+            target.parent.mkdir(exist_ok=True)
+            target.touch()
+        for path in ('vendor/skipped.md', 'node_modules/skipped.md', '.git/skipped.md',
+                     '.claude/skipped.md', 'docs/deeper/skipped.md'):
+            target = project / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.touch()
+        (project / 'directory.md').mkdir()
+        (project / 'link.md').symlink_to('ordinary.md')
+        assert set(listing(discover(), 3)) == paths, tree
+
+        for index in range(27):
+            (project / f'{index:04d}.md').touch()
+        listing(discover(), 30)
+        for index in range(27, 600):
+            (project / f'{index:04d}-{"x" * 80}.md').touch()
+        a = listing(discover(), 30, capped=True)
+        assert a == listing(discover(), 30, capped=True) and len(set(a)) == 30, tree
+
+        if os.geteuid() != 0:
+            # This directory sorts before the first match and must be readable.
+            unreadable = project / '!unreadable'
+            unreadable.mkdir()
+            unreadable.chmod(0)
+            try:
+                failed = discover()
+                assert failed.returncode != 0 and not failed.stdout, (tree, failed)
+            finally:
+                unreadable.chmod(0o700)
+PY_DISCOVERY
+then
+  test_pass
+else
+  test_fail "Doc Sync discovery returned an incorrect, incomplete, or unusable file list"
+fi
+
 test_case "Doc Sync compares with a fetched default branch and stops without a base"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_DIFF'
 import os

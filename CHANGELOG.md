@@ -6,6 +6,29 @@
 
 - Added the `trustedrouter-agent` provider. Set `TRUSTEDROUTER_API_KEY` and choose a model.
 
+## [12.3.5] - 2026-12-27
+
+### Fixed
+
+- Design Lineage keeps saved designs on the exact Git branch that created them, including branch names with non-breaking spaces. The recovery guide explains how to separate revisions that an older version linked across branches. ([#1833](https://github.com/nyldn/claude-octopus/pull/1833), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+- Quick Mode can commit task files already staged for deletion or rename while preserving unrelated staged and unstaged edits. ([#1835](https://github.com/nyldn/claude-octopus/pull/1835), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+
+### Tests
+
+- Split the slowest Ship tests across CI shards and refreshed shard weights using measured run times. ([#1832](https://github.com/nyldn/claude-octopus/pull/1832), [#1834](https://github.com/nyldn/claude-octopus/pull/1834))
+- Run the Council evidence tests in isolation to keep their time-sensitive checks reliable. ([#1836](https://github.com/nyldn/claude-octopus/pull/1836))
+
+## [12.3.4] - 2026-12-27
+
+### Fixed
+
+- Staged Review stops when a working-tree review would omit uncommitted changes inside a selected submodule. ([#1828](https://github.com/nyldn/claude-octopus/pull/1828), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+- Ship reports a single zero when there are no saved lesson headings. ([#1830](https://github.com/nyldn/claude-octopus/pull/1830), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+
+### Tests
+
+- The macOS test runner comparison ignores a transient Bash process-group notice. ([#1829](https://github.com/nyldn/claude-octopus/pull/1829))
+
 ## [12.3.3] - 2026-12-26
 
 ### Fixed
