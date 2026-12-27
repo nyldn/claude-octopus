@@ -353,12 +353,13 @@ leading or trailing non-ASCII whitespace. They could also record `no-branch`
 before a branch's first commit or a `heads/` prefix when a tag matched the
 branch's name. A legacy `heads/` value cannot distinguish those cases. Octopus
 keeps it separate from an exact symbolic branch. Keyword search still finds
-these designs. Confirm their original branch before adding a `branch_ref` to
-a corrected copy.
+these designs. Preserve the original record in a backup and confirm its
+branch. In a corrected copy, set `branch` to the confirmed name and
+`branch_ref` to the corresponding full ref. For a design confirmed to belong
+to `topic`, use `branch: topic` and `branch_ref: refs/heads/topic`.
 
 If validation reports that two revisions name different branches, pause design
-writes and keep a complete
-backup outside the live design store. In a separate copy, check the stored
+writes and keep a complete backup outside the live design store. In a separate copy, check the stored
 branch names and ask the user which history the affected design belongs to.
 Update its `supersedes` entry to a verified same-branch predecessor, or remove
 that entry if it begins a separate chain. Keep both designs and their branch
