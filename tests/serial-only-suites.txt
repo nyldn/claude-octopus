@@ -6,6 +6,7 @@
 # Serial-only and live/ suites keep the caller's HOME and XDG roots; they still
 # get a private TMPDIR and TEST_TMP_DIR. Parallel suites also get private HOME
 # and XDG_{CONFIG,CACHE,STATE}_HOME roots.
+unit/test-council-evidence-and-claims.sh
 unit/test-runner-instrumentation.sh
 unit/test-runner-parallel.sh
 unit/test-runner-sharding.sh

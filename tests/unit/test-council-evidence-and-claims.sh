@@ -317,7 +317,7 @@ council_diff_short_circuit_cases() {
     # Keep source lookup independent of any ancestor repository on the test host.
     git -C "$evidence" init -q
     git -C "$evidence" add src/pricing.ts
-    git -C "$evidence" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm baseline
+    git -C "$evidence" -c core.hooksPath=/dev/null -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm baseline
 
     python3 - "$TEST_TMP_DIR" <<'PY'
 import sys
