@@ -669,9 +669,22 @@ fi
 exec "$TEST_REAL_GIT" "$@"
 GITSTUB
 chmod +x "$STUB_BIN/git"
+TEST_REAL_MKTEMP="$(command -v mktemp)"
+export TEST_REAL_MKTEMP
+cat > "$STUB_BIN/mktemp" <<'MKTEMPSTUB'
+#!/usr/bin/env bash
+if [[ "${CLEANUP_RESULT:-}" == worker-failed-publication && "${1:-}" == */.done.XXXXXX ]]; then
+    marker=$("$TEST_REAL_MKTEMP" "$@") || exit 1
+    mkdir -- "${1%.XXXXXX}" || exit 1
+    printf '%s\n' "$marker"
+else
+    exec "$TEST_REAL_MKTEMP" "$@"
+fi
+MKTEMPSTUB
+chmod +x "$STUB_BIN/mktemp"
 for skill in "${SKILL_FILES[@]}" "$PROJECT_ROOT/portable-skills/flow-parallel/SKILL.md" \
     "$PROJECT_ROOT/adapters/factory/skills/flow-parallel/SKILL.md"; do
-    for cleanup_result in success fail block-publication block-reattachment worker-failed; do
+    for cleanup_result in success fail block-publication block-reattachment worker-failed worker-failed-publication; do
         test_case "${skill#"$PROJECT_ROOT"/} waits for $cleanup_result cleanup before reporting completion"
         dir="$FIXTURE/.octo/parallel/WP-1"
         mkdir -p "$dir"
@@ -681,7 +694,7 @@ for skill in "${SKILL_FILES[@]}" "$PROJECT_ROOT/portable-skills/flow-parallel/SK
         branch="octo/${run_dir##*/}"
         render_launch "$skill" "$FIXTURE" WP-1 "$branch" main "$dir/launch.sh"
         make_stub 'printf "committed\n" > wp.txt && git add wp.txt && git commit --quiet -m "worker commit" || exit 1
-if [[ "$CLEANUP_RESULT" == worker-failed ]]; then exit 42; fi'
+if [[ "$CLEANUP_RESULT" == worker-failed* ]]; then exit 42; fi'
         rc=0
         PATH="$STUB_BIN:$PATH" HOME="$TEST_TMP_DIR/home" OCTO_ROOT="$PLUGIN_DIR" \
             EARLY_MARKER="$run_dir/early-marker" CLEANUP_RESULT="$cleanup_result" \
@@ -695,10 +708,12 @@ if [[ "$CLEANUP_RESULT" == worker-failed ]]; then exit 42; fi'
                 git -C "$FIXTURE" show "$branch:wp.txt" >/dev/null &&
                 grep -Fq "recover commits from $branch" "$dir/stderr" ;;
             worker-failed) [[ "$rc" == 42 && -f "$retained/wp.txt" && -f "$dir/.done" ]] ;;
+            worker-failed-publication) [[ "$rc" == 42 && -f "$retained/wp.txt" && -d "$dir/.done" ]] &&
+                grep -Fq 'cannot publish .done' "$dir/stderr" ;;
         esac && state_matches=1 || state_matches=0
         case "$cleanup_result" in
             success) expected_rc=0 ;;
-            worker-failed) expected_rc=42 ;;
+            worker-failed*) expected_rc=42 ;;
             *) expected_rc=1 ;;
         esac
         if [[ "$state_matches" == 1 && ! -e "$run_dir/early-marker" && "$(cat "$dir/exit-code")" == "$expected_rc" ]]; then
@@ -713,7 +728,7 @@ if [[ "$CLEANUP_RESULT" == worker-failed ]]; then exit 42; fi'
         if [[ -d "$dir/agent.log" ]]; then rmdir -- "$dir/agent.log"; fi
     done
 done
-rm "$STUB_BIN/git"
+rm "$STUB_BIN/git" "$STUB_BIN/mktemp"
 
 test_case "uncommitted work is kept, not force-removed"
 make_stub 'printf "unsaved\n" > stranded.txt; echo done'
