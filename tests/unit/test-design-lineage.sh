@@ -934,13 +934,47 @@ for tree in skills .claude/skills codex-skills; do
         test_fail "a transient field write error must prevent publication and allow a clean retry"
     fi
 
-    test_case "$tree preserves full identity when saving long Git branch names"
+    test_case "$tree keeps a complete UI draft when publication fails"
+    if (
+        cd "$fixture/project" || exit 1
+        export HOME="$fixture/$tree-ui-link-failure-home" USER=reviewer DESIGN_BODY='UI design fixture'
+        store=$(design_store "$PWD" "$HOME") || exit 1
+        mkdir -p "$HOME" || exit 1
+        python3() {
+            if [[ "${3:-}" == *'os.link(sys.argv[1], sys.argv[2])'* ]]; then
+                return 1
+            fi
+            command python3 "$@"
+        }
+        export -f python3
+        if bash -c "$ui_save" > "$HOME/link.out" 2> "$HOME/link.err"; then
+            exit 1
+        fi
+        unset -f python3
+        drafts=("$store"/.design-*)
+        [[ ${#drafts[@]} -eq 1 && -f "${drafts[0]}" && ! -s "$HOME/link.out" ]] || exit 1
+        grep -Fq "${drafts[0]}" "$HOME/link.err" || exit 1
+        grep -Fxq 'branch: feature/auth' "${drafts[0]}" || exit 1
+        grep -Fxq "$DESIGN_BODY" "${drafts[0]}" || exit 1
+        [[ -z "$(find "$store" -maxdepth 1 -name '*.md' -print)" ]] || exit 1
+        output=$(bash -c "$ui_save") || exit 1
+        grep -Fxq "$DESIGN_BODY" "${output#Persisted design: }" &&
+            grep -Fxq "$DESIGN_BODY" "${drafts[0]}"
+    ); then
+        test_pass
+    else
+        test_fail "publication failure must preserve the complete draft and allow retry"
+    fi
+
+    test_case "$tree preserves full metadata when saving long Git branch and user names"
     if (
         project_dir="$fixture/$tree-long-branch-project"
         mkdir -p "$project_dir" || exit 1
         cd "$project_dir" || exit 1
         git init -q || exit 1
-        export HOME="$fixture/$tree-long-branch-home" USER=reviewer DESIGN_BODY='UI design fixture'
+        export HOME="$fixture/$tree-long-branch-home" DESIGN_BODY='UI design fixture'
+        USER=$(printf 'reviewer-%0140d' 0)
+        export USER
         ascii_branch=$(printf '%0230d' 0)
         unicode_branch=$(python3 -I -c 'print("café" * 45)') || exit 1
         for branch in "$ascii_branch" "$unicode_branch"; do
@@ -948,14 +982,16 @@ for tree in skills .claude/skills codex-skills; do
             output=$(bash -c "$save") || exit 1
             path=${output#Design saved to }
             grep -Fxq "branch_ref: refs/heads/$branch" "$path" || exit 1
+            grep -Fxq "user: $USER" "$path" || exit 1
             output=$(bash -c "$ui_save") || exit 1
             grep -Fxq "branch_ref: refs/heads/$branch" "${output#Persisted design: }" || exit 1
+            grep -Fxq "user: $USER" "${output#Persisted design: }" || exit 1
             grep -Fxq "supersedes: ${path##*/}" "${output#Persisted design: }" || exit 1
         done
     ); then
         test_pass
     else
-        test_fail "the filename must fit without shortening saved branch identity or breaking revision links"
+        test_fail "the filename must fit without shortening saved metadata or breaking revision links"
     fi
 
     test_case "$tree refuses to publish an invalid UTF-8 branch name"

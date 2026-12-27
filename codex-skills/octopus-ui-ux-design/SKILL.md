@@ -569,8 +569,9 @@ PRIOR_DESIGNS=$(python3 -I "$DESIGN_REVISIONS" "$DESIGNS_DIR" \
 SUPERSEDES=${PRIOR_DESIGNS%%$'\n'*}
 
 USER_NAME="${USER:-$(whoami)}"
+USER_SLUG=$(printf '%s' "$USER_NAME" | LC_ALL=C tr -c 'A-Za-z0-9_.-' '-') || exit 1
 REVISION_ID="${DATETIME}-$$-${RANDOM}"
-FILEPATH="${DESIGNS_DIR}/${USER_NAME}-${BRANCH_KEY}-design-${REVISION_ID}.md"
+FILEPATH="${DESIGNS_DIR}/${USER_SLUG:0:64}-${BRANCH_KEY}-design-${REVISION_ID}.md"
 
 # Stage beside the final file under a name the design reader never selects.
 if ! TEMP_PATH=$(mktemp "$DESIGNS_DIR/.design-XXXXXXXX"); then
@@ -608,7 +609,10 @@ import os
 import sys
 os.link(sys.argv[1], sys.argv[2])
 ' "$TEMP_PATH" "$FILEPATH"; then
-  echo "Design persistence failed: could not publish $FILEPATH." >&2
+  RECOVERY_PATH=$TEMP_PATH
+  TEMP_PATH=
+  printf 'Design persistence failed: could not publish %s. Complete draft kept at %s.\n' \
+    "$FILEPATH" "$RECOVERY_PATH" >&2
   exit 1
 fi
 cleanup_design_persistence
@@ -625,6 +629,8 @@ against the same design store. In a detached checkout, both recipes use
 If an empty file from an interrupted older save blocks discovery, pause design
 writes and confirm the file is an abandoned reservation before moving it
 outside the store for safekeeping. Then retry the save.
+If publication fails after staging, use the reported draft path to recover the
+complete document. Keep it until a retry publishes successfully.
 Follow `supersedes` only within the filtered set. A revision supersedes rather than edits
 the prior document.
 

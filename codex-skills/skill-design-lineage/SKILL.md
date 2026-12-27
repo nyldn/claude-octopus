@@ -90,8 +90,9 @@ Example:
 chris-feature-auth-refactor-design-20260321-143022.md
 ```
 
-The save recipe limits the filename slug to 120 UTF-8 bytes. The frontmatter
-preserves the full branch name and symbolic ref.
+The save recipe limits the username to 64 bytes and the branch slug to 120
+UTF-8 bytes in the filename. The frontmatter preserves the full username,
+branch name, and symbolic ref.
 
 
 ## Design Document Template
@@ -185,17 +186,19 @@ FRONTMATTER_DELIMITER=---
 FILEPATH=$(python3 -I -c '
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 import tempfile
 
 directory, user, branch, timestamp = sys.argv[1:]
+user_slug = re.sub(r"[^A-Za-z0-9_.-]", "-", user)[:64]
 try:
     slug = branch.replace("/", "-").replace(":", "-").encode("utf-8")
 except UnicodeEncodeError:
     sys.exit("Design save failed: Git branch name is not valid UTF-8.")
 slug = slug[:120].decode("utf-8", errors="ignore")
-destination = Path(directory) / f"{user}-{slug}-design-{timestamp}.md"
+destination = Path(directory) / f"{user_slug}-{slug}-design-{timestamp}.md"
 with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=".design-") as draft:
     shutil.copyfileobj(sys.stdin.buffer, draft)
     draft.flush()
