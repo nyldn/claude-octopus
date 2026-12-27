@@ -636,6 +636,10 @@ Development phase — Multi-AI implementation with quality gates.
 - Applies 75% quality gate threshold
 - Shows visual indicator: 🐙 🛠️
 
+Develop stops before implementation if it cannot initialize workflow state,
+select the active phase, or load prior decisions and context. Retry after
+resolving the state error.
+
 **Natural language triggers:**
 - `octo build X`
 - `octo implement Y`
@@ -660,6 +664,9 @@ Delivery phase — Validation, quality assurance, and PR comment posting.
 - **Auto-posts review findings as PR comments** when an open PR is detected (v8.44.0+)
 - Shows visual indicator: 🐙 ✅
 
+Deliver stops before validation if it cannot initialize workflow state, select
+the active phase, or read saved decisions. Retry after resolving the state error.
+
 Deliver records a SHA-256 digest when it validates the report. It checks the
 report again before saving completion or preparing a PR summary. If the report
 changed or became unavailable, restore the original report and validating
@@ -672,8 +679,10 @@ Deleting the branch from `origin` requires separate confirmation.
 
 When delivery runs documentation sync, the doc-sync commit contains only the
 files changed during that run. Files with pre-existing edits are skipped.
-Unrelated staged changes stay in the index. Doc Sync stops before editing if
-Git cannot determine which files changed.
+Unrelated staged changes stay in the index. Doc Sync scans up to 30 regular
+Markdown files in the project root and one level of subdirectories. It reports
+when eligible files were skipped and stops before editing if discovery fails
+or Git cannot determine which files changed.
 If the current branch has an open pull request, Doc Sync adds a documentation
 summary to the description. A repeat run updates the same section. If Doc Sync
 detects that the description changed while it was working, it asks you to retry.
