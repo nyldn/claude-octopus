@@ -66,6 +66,10 @@ OID from `Review snapshot: base tree <base>, staged tree <staged>`, and save
 the printed `OCTOPUS_STAGED_REVIEW_DIR` assignment with this review. Restore it
 before running Stage 2 in a fresh shell or after resuming.
 
+Working-tree review stops if the selected scope includes paths marked
+`skip-worktree` or `assume-unchanged`, since Git can omit their current contents.
+Use a complete checkout for the intended scope before retrying.
+
 ```bash
 # Admit the complete review snapshot for the selected scope before any review.
 # Supported scopes via OCTOPUS_STAGED_REVIEW_SCOPE:
@@ -130,6 +134,14 @@ elif scope == 'working-tree':
             pass
         wt_env = git_env.copy()
         wt_env['GIT_INDEX_FILE'] = tmp_index
+        # Without an explicit path, git add -A covers the whole checkout even
+        # when called from a subdirectory. Use a top-level pathspec for that case.
+        flag_command = (['git', 'ls-files', '-v', '-z', *pathspec] if scope_path else
+                        ['git', '--no-literal-pathspecs', 'ls-files', '-v', '-z', '--', ':/'])
+        index_entries = subprocess.check_output(flag_command, env=wt_env).split(b'\0')
+        if any(entry[:1].upper() == b'S' or entry[:1].islower() for entry in index_entries):
+            sys.exit('Review incomplete: the selected working-tree scope contains skip-worktree or assume-unchanged paths. '
+                     'Preserve local changes and make the selected scope complete before retrying.')
         if scope_path:
             # A path already removed via `git rm` is absent from both the copied
             # index and the worktree, so `git add -A -- <path>` would fail with
