@@ -324,6 +324,26 @@ python3 -I "$OCTO_ROOT/scripts/helpers/design-revisions.py" "${DESIGNS_DIR:?}" -
 
 ---
 
+### Recover a cross-branch link from an older Octopus version
+
+Older versions could save a link between branch names that differed only by
+leading or trailing non-ASCII whitespace. If validation reports that two
+revisions name different branches, pause design writes and keep a complete
+backup outside the live design store. In a separate copy, check the stored
+branch names and ask the user which history the affected design belongs to.
+Update its `supersedes` entry to a verified same-branch predecessor, or remove
+that entry if it begins a separate chain. Keep both designs and their branch
+names. Set `CORRECTED_STORE` to the path of the corrected copy. Validate every
+chain before replacing the affected record with the corrected copy. Keep the
+backup and get the user's approval before replacing the live record.
+
+```bash
+OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+python3 -I "$OCTO_ROOT/scripts/helpers/design-revisions.py" "${CORRECTED_STORE:?}"
+```
+
+---
+
 ## Step 4: Cross-Session Discovery
 
 Downstream commands (deliver, review, develop) can auto-discover design context.
