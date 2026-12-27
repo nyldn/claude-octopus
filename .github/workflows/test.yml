@@ -317,6 +317,8 @@ jobs:
           fi
 
       - name: Run changed-surface unit tests
+        env:
+          OCTO_TEST_JOBS: 2 # the macOS value in unit-full
         run: python3 tests/helpers/run-ci-step.py --timeout=1200 --log "$RUNNER_TEMP/octopus-ci-output/unit.log" -- ./scripts/ci-changed.sh --execute-plan "$RUNNER_TEMP/changed-scope-plan.json" --unit-only --skip-smoke --skip-sync-check
 
       - name: Upload logs on failure
