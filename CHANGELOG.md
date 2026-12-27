@@ -2,6 +2,40 @@
 
 ## [Unreleased]
 
+## [12.3.4] - 2026-12-27
+
+### Fixed
+
+- Staged Review stops when a working-tree review would omit uncommitted changes inside a selected submodule. ([#1828](https://github.com/nyldn/claude-octopus/pull/1828), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+- Ship reports a single zero when there are no saved lesson headings. ([#1830](https://github.com/nyldn/claude-octopus/pull/1830), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+
+### Tests
+
+- The macOS test runner comparison ignores a transient Bash process-group notice. ([#1829](https://github.com/nyldn/claude-octopus/pull/1829))
+
+## [12.3.3] - 2026-12-26
+
+### Fixed
+
+- Research stops if its validated synthesis changes before display. ([#1824][v12.3.3-1824])
+- Staged Review snapshots the working tree using Git's active index. ([#1825][v12.3.3-1825])
+- Staged Review stops for selected paths with index flags that hide edits. ([#1826][v12.3.3-1826])
+- Ship checks archives and submodules before tagging and supports state retries. ([#1806][v12.3.3-1806])
+
+[v12.3.3-1824]: https://github.com/nyldn/claude-octopus/pull/1824
+[v12.3.3-1825]: https://github.com/nyldn/claude-octopus/pull/1825
+[v12.3.3-1826]: https://github.com/nyldn/claude-octopus/pull/1826
+[v12.3.3-1806]: https://github.com/nyldn/claude-octopus/pull/1806
+
+## [12.3.2] - 2026-12-26
+
+### Fixed
+
+- Audit uses the available task tools or keeps its checklist in the conversation when the host does not provide them. ([#1819](https://github.com/nyldn/claude-octopus/pull/1819))
+- Rollback stops before creating a safety checkpoint when it cannot read a valid timestamp. ([#1820](https://github.com/nyldn/claude-octopus/pull/1820))
+- Ship summaries count resolved issues from the saved issue table, still support older checklists, and display a single zero when there are no entries. ([#1821](https://github.com/nyldn/claude-octopus/pull/1821))
+- Resume keeps looking for a saved handoff when it cannot resolve the host state path. ([#1822](https://github.com/nyldn/claude-octopus/pull/1822))
+
 ## [12.3.1] - 2026-12-26
 
 ### Changed

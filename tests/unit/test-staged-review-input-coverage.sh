@@ -636,6 +636,228 @@ for failure in failures:
 sys.exit(bool(failures))
 PY_LITERAL_PATH
 then test_pass; else test_fail "requested Git path was changed or expanded during admission"; fi
+
+test_case "working-tree review snapshots the active Git index without changing it"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_ACTIVE_INDEX'
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+root = Path(sys.argv[1])
+trees = ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills')
+failures = []
+total = 0
+for tree in trees:
+    entry = root / tree / 'skill-staged-review/SKILL.md'
+    section = entry.read_text().split('### Step 1b: Admit the Selected Snapshot', 1)[1]
+    admission = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+    with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
+        repo = Path(temporary) / 'repo'
+        repo.mkdir()
+        snapshots = Path(temporary) / 'snapshots'
+        snapshots.mkdir()
+        env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1',
+                   GIT_AUTHOR_NAME='Fixture', GIT_AUTHOR_EMAIL='fixture@example.invalid',
+                   GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.invalid',
+                   TMPDIR=str(snapshots))
+
+        def git(*args, git_env=env):
+            subprocess.run(['git', *args], cwd=repo, env=git_env, check=True, capture_output=True)
+
+        git('init', '-q', '-b', 'main')
+        selected = 'local-result.txt'
+        (repo / '.gitignore').write_text(f'{selected}\n')
+        git('add', '.gitignore')
+        git('commit', '-qm', 'baseline')
+        default_index = repo / '.git/index'
+        alternate_index = repo / '.git/alternate index \n'
+        active_env = dict(env, GIT_INDEX_FILE=str(alternate_index.relative_to(repo)))
+        git('read-tree', 'HEAD', git_env=active_env)
+        (repo / selected).write_text('index version\n')
+        git('add', '-f', '--', selected, git_env=active_env)
+        (repo / selected).write_text('current working-tree version\n')
+        default_before = default_index.read_bytes()
+        alternate_before = alternate_index.read_bytes()
+
+        def review(index_path, path='', *, cwd=repo, scope='working-tree'):
+            return subprocess.run(
+                ['bash', '-eu', '-c', admission], cwd=cwd,
+                env=dict(active_env, GIT_INDEX_FILE=str(index_path), OCTOPUS_STAGED_REVIEW_SCOPE=scope,
+                         OCTOPUS_STAGED_REVIEW_PATH=path, GIT_LITERAL_PATHSPECS='1'),
+                capture_output=True, text=True, timeout=10,
+            )
+
+        for index_path in (active_env['GIT_INDEX_FILE'], alternate_index):
+            for path in ('', selected):
+                total += 1
+                result = review(index_path, path)
+                matches = re.findall(r'^Admitted review snapshot: (.+)$', result.stdout, re.M)
+                diff = Path(matches[0]).read_text() if len(matches) == 1 else ''
+                if (result.returncode != 0 or diff.count('diff --git ') != 1
+                        or '+current working-tree version\n' not in diff):
+                    failures.append(f'{tree}: working-tree scope {path!r} omitted {selected} using {index_path!r}')
+                assert default_index.read_bytes() == default_before, 'default index changed'
+                assert alternate_index.read_bytes() == alternate_before, 'active index changed'
+
+        # A missing index admits regular worktree changes into a private index.
+        # An unreadable index cannot be treated as empty.
+        (repo / '.gitignore').write_text(f'{selected}\nunrelated-ignore-rule\n')
+        missing = repo / '.git/missing-index'
+        total += 1
+        result = review(missing)
+        if result.returncode != 0 or 'Admitted review snapshot:' not in result.stdout or missing.exists():
+            failures.append(f'{tree}: could not snapshot a worktree with a missing index')
+
+        if os.geteuid() != 0:
+            total += 1
+            guarded = repo / '.git/guarded'
+            guarded.mkdir()
+            unreadable = guarded / 'index'
+            unreadable.write_bytes(alternate_before)
+            guarded.chmod(0)
+            try:
+                result = review(unreadable)
+            finally:
+                guarded.chmod(0o700)
+            if (result.returncode == 0 or 'Admitted review snapshot:' in result.stdout
+                    or 'PermissionError' not in result.stderr):
+                failures.append(f'{tree}: admitted a snapshot with an unreadable active index')
+            assert unreadable.read_bytes() == alternate_before, 'unreadable index was changed'
+
+        # Working-tree scope must not substitute old index content for a hidden
+        # change, even if an unrelated change makes the review diff nonempty.
+        nested = repo / 'nested'
+        nested.mkdir()
+        for flag in ('assume-unchanged', 'skip-worktree'):
+            alternate_index.write_bytes(alternate_before)
+            git('update-index', f'--{flag}', '--', selected, git_env=active_env)
+            flagged = alternate_index.read_bytes()
+            for cwd, path in ((repo, ''), (repo, selected), (nested, '')):
+                total += 1
+                result = review(alternate_index, path, cwd=cwd)
+                if (result.returncode == 0 or 'Admitted review snapshot:' in result.stdout
+                        or flag not in result.stderr):
+                    failures.append(f'{tree}: did not reject {flag} from {cwd.name}, path={path!r}')
+
+            total += 1
+            result = review(alternate_index, '.gitignore')
+            matches = re.findall(r'^Admitted review snapshot: (.+)$', result.stdout, re.M)
+            diff = Path(matches[0]).read_text() if len(matches) == 1 else ''
+            if result.returncode != 0 or diff.count('diff --git ') != 1 or '+unrelated-ignore-rule\n' not in diff:
+                failures.append(f'{tree}: rejected unrelated working-tree path with {flag}')
+            assert default_index.read_bytes() == default_before, 'default index changed'
+            assert alternate_index.read_bytes() == flagged, 'flagged active index changed'
+
+            total += 1
+            result = review(alternate_index, selected, scope='staged')
+            matches = re.findall(r'^Admitted review snapshot: (.+)$', result.stdout, re.M)
+            diff = Path(matches[0]).read_text() if len(matches) == 1 else ''
+            if result.returncode != 0 or diff.count('diff --git ') != 1 or '+index version\n' not in diff:
+                failures.append(f'{tree}: rejected valid staged review of {selected!r} with {flag}')
+
+print(f'{total - len(failures)}/{total} active-index controls passed')
+for failure in failures:
+    print(failure, file=sys.stderr)
+sys.exit(bool(failures))
+PY_ACTIVE_INDEX
+then test_pass; else test_fail "working-tree review did not preserve the active Git index"; fi
+
+test_case "working-tree review refuses uncommitted submodule changes in scope"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_SUBMODULE'
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+root = Path(sys.argv[1])
+trees = ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills')
+failures = []
+total = 0
+for tree in trees:
+    entry = root / tree / 'skill-staged-review/SKILL.md'
+    section = entry.read_text().split('### Step 1b: Admit the Selected Snapshot', 1)[1]
+    admission = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+    with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
+        fixture = Path(temporary)
+        repo = fixture / 'repo'
+        submodule = repo / 'sub[1]'
+        upstream = fixture / 'upstream'
+        env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1',
+                   GIT_AUTHOR_NAME='Fixture', GIT_AUTHOR_EMAIL='fixture@example.invalid',
+                   GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.invalid',
+                   TMPDIR=temporary)
+
+        def git(directory, *args):
+            return subprocess.check_output(['git', '-C', str(directory), *args], env=env,
+                                           stderr=subprocess.PIPE)
+
+        for repository in (repo, upstream):
+            repository.mkdir()
+            git(repository, 'init', '-q', '-b', 'main')
+        upstream_file = upstream / 'contents.txt'
+        upstream_file.write_text('original submodule source\n')
+        git(upstream, 'add', 'contents.txt')
+        git(upstream, 'commit', '-qm', 'submodule baseline')
+        git(repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', str(upstream), submodule.name)
+        git(repo, 'config', f'submodule.{submodule.name}.ignore', 'all')
+        (repo / 'src').mkdir()
+        tracked = repo / 'src/top.txt'
+        tracked.write_text('original parent source\n')
+        git(repo, 'add', 'src/top.txt')
+        git(repo, 'commit', '-qm', 'parent baseline')
+        tracked.write_text('changed parent source\n')
+        git(repo, 'add', 'src/top.txt')
+        index = repo / '.git/index'
+
+        def review(description, should_pass, *, scope='working-tree', path='', cwd=repo):
+            before = index.read_bytes()
+            result = subprocess.run(
+                ['bash', '-eu', '-c', admission], cwd=cwd,
+                env=dict(env, OCTOPUS_STAGED_REVIEW_SCOPE=scope, OCTOPUS_STAGED_REVIEW_PATH=path),
+                capture_output=True, text=True, timeout=10,
+            )
+            admitted = 'Admitted review snapshot:' in result.stdout
+            if should_pass:
+                success = result.returncode == 0 and admitted
+            else:
+                success = result.returncode != 0 and not admitted and 'working-tree submodule' in result.stderr
+            if not success:
+                failures.append(f'{tree}: {description} (exit {result.returncode}, admitted={admitted})')
+            if scope == 'working-tree':
+                assert index.read_bytes() == before, 'parent index changed'
+
+        review('clean submodule', True)
+        total += 1
+        for change in ('unstaged', 'staged', 'untracked'):
+            subfile = submodule / 'contents.txt'
+            if change == 'untracked':
+                (submodule / 'new.txt').write_text('new submodule source\n')
+            else:
+                subfile.write_text(f'{change} submodule source\n')
+                if change == 'staged':
+                    git(submodule, 'add', 'contents.txt')
+            review(f'{change} from repository root', False)
+            review(f'{change} from subdirectory', False, cwd=repo / 'src')
+            review(f'{change} in a literal submodule path', False, path=submodule.name)
+            review(f'{change} outside selected parent path', True, path='src/top.txt')
+            review(f'{change} during an index-only review', True, scope='staged')
+            total += 5
+            git(submodule, 'reset', '--hard', 'HEAD')
+            (submodule / 'new.txt').unlink(missing_ok=True)
+
+print(f'{total - len(failures)}/{total} working-tree submodule controls passed')
+for failure in failures:
+    print(failure, file=sys.stderr)
+sys.exit(bool(failures))
+PY_SUBMODULE
+then test_pass; else test_fail "working-tree review lost or overreached its selected submodule scope"; fi
     ;;
 
 command-staged-review)
