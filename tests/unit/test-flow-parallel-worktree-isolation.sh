@@ -671,7 +671,7 @@ GITSTUB
 chmod +x "$STUB_BIN/git"
 for skill in "${SKILL_FILES[@]}" "$PROJECT_ROOT/portable-skills/flow-parallel/SKILL.md" \
     "$PROJECT_ROOT/adapters/factory/skills/flow-parallel/SKILL.md"; do
-    for cleanup_result in success fail block-publication block-reattachment; do
+    for cleanup_result in success fail block-publication block-reattachment worker-failed; do
         test_case "${skill#"$PROJECT_ROOT"/} waits for $cleanup_result cleanup before reporting completion"
         dir="$FIXTURE/.octo/parallel/WP-1"
         mkdir -p "$dir"
@@ -680,7 +680,8 @@ for skill in "${SKILL_FILES[@]}" "$PROJECT_ROOT/portable-skills/flow-parallel/SK
         run_dir=$(mktemp -d "$TEST_TMP_DIR/cleanup.XXXXXX")
         branch="octo/${run_dir##*/}"
         render_launch "$skill" "$FIXTURE" WP-1 "$branch" main "$dir/launch.sh"
-        make_stub 'printf "committed\n" > wp.txt && git add wp.txt && git commit --quiet -m "worker commit"'
+        make_stub 'printf "committed\n" > wp.txt && git add wp.txt && git commit --quiet -m "worker commit" || exit 1
+if [[ "$CLEANUP_RESULT" == worker-failed ]]; then exit 42; fi'
         rc=0
         PATH="$STUB_BIN:$PATH" HOME="$TEST_TMP_DIR/home" OCTO_ROOT="$PLUGIN_DIR" \
             EARLY_MARKER="$run_dir/early-marker" CLEANUP_RESULT="$cleanup_result" \
@@ -693,9 +694,11 @@ for skill in "${SKILL_FILES[@]}" "$PROJECT_ROOT/portable-skills/flow-parallel/SK
             block-reattachment) [[ "$rc" == 1 && ! -d "$retained" && -d "$dir/.done" ]] &&
                 git -C "$FIXTURE" show "$branch:wp.txt" >/dev/null &&
                 grep -Fq "recover commits from $branch" "$dir/stderr" ;;
+            worker-failed) [[ "$rc" == 42 && -f "$retained/wp.txt" && -f "$dir/.done" ]] ;;
         esac && state_matches=1 || state_matches=0
         case "$cleanup_result" in
             success) expected_rc=0 ;;
+            worker-failed) expected_rc=42 ;;
             *) expected_rc=1 ;;
         esac
         if [[ "$state_matches" == 1 && ! -e "$run_dir/early-marker" && "$(cat "$dir/exit-code")" == "$expected_rc" ]]; then

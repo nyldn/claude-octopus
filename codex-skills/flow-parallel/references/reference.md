@@ -528,19 +528,19 @@ PENDING_DONE="$(mktemp "$SCRIPT_DIR/.done.XXXXXX")" ||
 trap 'rm -f -- "$PENDING_DONE" 9>&-' EXIT
 
 WORKTREE_REMOVED=0
-if [[ "$HIDDEN_INDEX" == 1 ]]; then
+if [[ "$EXIT_CODE" != 0 ]]; then
+    echo "KEPT $WORKTREE_DIR: worker exited with status $EXIT_CODE" >&2
+elif [[ "$HIDDEN_INDEX" == 1 ]]; then
     echo "KEPT $WORKTREE_DIR: index flags may hide uncommitted work on $WP_BRANCH" \
         >> "$EVIDENCE_DIR/agent.log"
 elif [[ -z "$LOCAL_FILES" && "$COMMITS" -gt 0 ]]; then
     if [[ "$MODE" == --defer-cleanup ]]; then
-        if [[ "$EXIT_CODE" == 0 ]]; then
-            printf 'cleanup %s %s\n' "$WORKTREE_HEAD" "${2:?missing Parallel invocation}" > "$PENDING_DONE" ||
-                fail "ERROR: cannot write cleanup request; retained $WORKTREE_DIR"
-            # Capture the request under the launch lock. A later launcher
-            # may clear the shared .done marker before this monitor reads it.
-            printf '%s %s\n' "$WORKTREE_HEAD" "$2" > "$EVIDENCE_DIR/cleanup-request" ||
-                fail "ERROR: cannot record invocation cleanup; retained $WORKTREE_DIR"
-        fi
+        printf 'cleanup %s %s\n' "$WORKTREE_HEAD" "${2:?missing Parallel invocation}" > "$PENDING_DONE" ||
+            fail "ERROR: cannot write cleanup request; retained $WORKTREE_DIR"
+        # Capture the request under the launch lock. A later launcher
+        # may clear the shared .done marker before this monitor reads it.
+        printf '%s %s\n' "$WORKTREE_HEAD" "$2" > "$EVIDENCE_DIR/cleanup-request" ||
+            fail "ERROR: cannot record invocation cleanup; retained $WORKTREE_DIR"
     else
         git worktree remove "$WORKTREE_DIR" 2>/dev/null ||
             fail "ERROR: cannot remove worktree; retained $WORKTREE_DIR"
@@ -575,6 +575,10 @@ if [[ -x "$REGISTRY" ]]; then
         "$REGISTRY" update "$WP_ID" --status failed --error "Exit code $EXIT_CODE" 2>/dev/null || true
     fi
 fi
+# The wave monitor reads the saved worker status after a successful handoff.
+if [[ "$MODE" != --defer-cleanup ]]; then
+    exit "$EXIT_CODE"
+fi
 } 9>&-
 LAUNCHEOF
 
@@ -592,6 +596,8 @@ instead of hanging. A worktree that still holds uncommitted changes or ignored f
 reason is appended to `agent.log`.
 Worktrees with skip-worktree or assume-unchanged index flags are also retained,
 because Git status can hide local edits or deletions under those flags.
+A failed worker keeps its worktree for inspection. A direct launch returns
+the worker's failure status after saving its completion evidence.
 If a completion write fails before removal, the wave stops with the worktree
 still available for inspection. After collecting the wave results, the monitor
 rechecks each successful package's commit and worktree before deferred removal.
