@@ -636,10 +636,10 @@ Development phase — Multi-AI implementation with quality gates.
 - Applies 75% quality gate threshold
 - Shows visual indicator: 🐙 🛠️
 
-The command calls the orchestrator directly. When a host runs the
-`flow-develop` skill, the skill stops before implementation if it cannot
-initialize workflow state, select the active phase, or load prior decisions
-and context. Retry after resolving the state error.
+The command calls the orchestrator directly. The separate `flow-develop`
+skill stops before implementation when workflow state initialization, phase
+selection, or reading prior decisions or context reports an error. Retry after
+resolving the state error.
 
 **Natural language triggers:**
 - `octo build X`
@@ -665,8 +665,9 @@ Delivery phase — Validation, quality assurance, and PR comment posting.
 - **Auto-posts review findings as PR comments** when an open PR is detected (v8.44.0+)
 - Shows visual indicator: 🐙 ✅
 
-The `flow-deliver` skill stops before validation if it cannot initialize workflow
-state, select the active phase, or read saved decisions. Retry after resolving the state error.
+The `flow-deliver` skill stops before validation when workflow state
+initialization, phase selection, or reading saved decisions or context reports
+an error. Retry after resolving the state error.
 
 Deliver records a SHA-256 digest when it validates the report. It checks the
 report again before saving completion or preparing a PR summary. If the report

@@ -7,8 +7,8 @@
 ### Fixed
 
 - Doc Sync preserves unusual filenames and warns when its 30-file limit skips Markdown files. ([#1839])
-- The Develop skill stops if workflow state cannot be initialized, selected, or read. ([#1840], [#1304])
-- The Deliver skill stops when workflow state or saved decisions cannot be loaded. ([#1841], [#1304])
+- The Develop skill stops before implementation when a workflow state check reports an error. ([#1840], [#1304])
+- The Deliver skill stops before validation when a workflow state check reports an error. ([#1841], [#1304])
 
 [#1839]: https://github.com/nyldn/claude-octopus/pull/1839
 [#1840]: https://github.com/nyldn/claude-octopus/pull/1840
