@@ -183,8 +183,9 @@ unset OCTO_TEST_JOBS
 # two runs compare byte for byte. Also drop the harmless notice macOS Bash prints
 # when a job-control child exits before its parent sets the process group.
 normalize() {
-    sed -E '/run-all-tests\.sh: child setpgid \(([0-9]+) to \1\): Operation not permitted$/d
-        /^  [0-9]+s /d; s/\([0-9]+s\)/(Ns)/; s/^Duration: [0-9]+s/Duration: Ns/'
+    # Basic syntax here: BSD sed has no backreferences under -E.
+    sed '/run-all-tests\.sh: child setpgid (\([0-9][0-9]*\) to \1): Operation not permitted$/d' |
+        sed -E '/^  [0-9]+s /d; s/\([0-9]+s\)/(Ns)/; s/^Duration: [0-9]+s/Duration: Ns/'
 }
 
 REPORT="$TEST_TMP_DIR/report.jsonl"
