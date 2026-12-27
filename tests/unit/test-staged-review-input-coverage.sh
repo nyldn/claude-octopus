@@ -683,11 +683,11 @@ for tree in trees:
         default_before = default_index.read_bytes()
         alternate_before = alternate_index.read_bytes()
 
-        def review(index_path, path=''):
+        def review(index_path, path='', *, cwd=repo, scope='working-tree'):
             return subprocess.run(
-                ['bash', '-eu', '-c', admission], cwd=repo,
-                env=dict(active_env, GIT_INDEX_FILE=str(index_path), OCTOPUS_STAGED_REVIEW_SCOPE='working-tree',
-                         OCTOPUS_STAGED_REVIEW_PATH=path),
+                ['bash', '-eu', '-c', admission], cwd=cwd,
+                env=dict(active_env, GIT_INDEX_FILE=str(index_path), OCTOPUS_STAGED_REVIEW_SCOPE=scope,
+                         OCTOPUS_STAGED_REVIEW_PATH=path, GIT_LITERAL_PATHSPECS='1'),
                 capture_output=True, text=True, timeout=10,
             )
 
@@ -728,7 +728,38 @@ for tree in trees:
                 failures.append(f'{tree}: admitted a snapshot with an unreadable active index')
             assert unreadable.read_bytes() == alternate_before, 'unreadable index was changed'
 
-print(f'{total - len(failures)}/{total} alternate-index controls passed')
+        # Working-tree scope must not substitute old index content for a hidden
+        # change, even if an unrelated change makes the review diff nonempty.
+        nested = repo / 'nested'
+        nested.mkdir()
+        for flag in ('assume-unchanged', 'skip-worktree'):
+            alternate_index.write_bytes(alternate_before)
+            git('update-index', f'--{flag}', '--', selected, git_env=active_env)
+            flagged = alternate_index.read_bytes()
+            for cwd, path in ((repo, ''), (repo, selected), (nested, '')):
+                total += 1
+                result = review(alternate_index, path, cwd=cwd)
+                if (result.returncode == 0 or 'Admitted review snapshot:' in result.stdout
+                        or flag not in result.stderr):
+                    failures.append(f'{tree}: did not reject {flag} from {cwd.name}, path={path!r}')
+
+            total += 1
+            result = review(alternate_index, '.gitignore')
+            matches = re.findall(r'^Admitted review snapshot: (.+)$', result.stdout, re.M)
+            diff = Path(matches[0]).read_text() if len(matches) == 1 else ''
+            if result.returncode != 0 or diff.count('diff --git ') != 1 or '+unrelated-ignore-rule\n' not in diff:
+                failures.append(f'{tree}: rejected unrelated working-tree path with {flag}')
+            assert default_index.read_bytes() == default_before, 'default index changed'
+            assert alternate_index.read_bytes() == flagged, 'flagged active index changed'
+
+            total += 1
+            result = review(alternate_index, selected, scope='staged')
+            matches = re.findall(r'^Admitted review snapshot: (.+)$', result.stdout, re.M)
+            diff = Path(matches[0]).read_text() if len(matches) == 1 else ''
+            if result.returncode != 0 or diff.count('diff --git ') != 1 or '+index version\n' not in diff:
+                failures.append(f'{tree}: rejected valid staged review of {selected!r} with {flag}')
+
+print(f'{total - len(failures)}/{total} active-index controls passed')
 for failure in failures:
     print(failure, file=sys.stderr)
 sys.exit(bool(failures))
