@@ -670,6 +670,34 @@ for tree in skills .claude/skills codex-skills; do
         fi
     done
 
+    test_case "$tree keeps non-ASCII whitespace in the exact Git branch name"
+    if (
+        unicode_project="$fixture/$tree-unicode-branch-project"
+        mkdir -p "$unicode_project" || exit 1
+        cd "$unicode_project" || exit 1
+        git init -q || exit 1
+        branch=$'\302\240feature/auth\302\240'
+        git symbolic-ref HEAD "refs/heads/$branch" || exit 1
+        git -c user.name=Test -c user.email=test@example.invalid \
+            -c commit.gpgsign=false -c core.hooksPath=/dev/null \
+            commit -q --allow-empty -m 'Initial commit' || exit 1
+        export HOME="$fixture/$tree-unicode-branch-home" USER=reviewer
+        output=$(bash -c "$save") || exit 1
+        saved_path=${output#Design saved to }
+        grep -Fxq "branch: $branch" "$saved_path" || exit 1
+        chosen=$(bash -c "$lookup"$'\nprintf "%s" "$SUPERSEDES"') || exit 1
+        [[ "$chosen" == "${saved_path##*/}" ]] || exit 1
+        context=$(bash -c "$discovery"$'\nprintf "%s" "$DESIGN_CONTEXT"') || exit 1
+        [[ "$context" == *'# Design: [Title]'* ]] || exit 1
+        git -c core.hooksPath=/dev/null checkout -qb feature/auth || exit 1
+        chosen=$(bash -c "$lookup"$'\nprintf "%s" "$SUPERSEDES"') || exit 1
+        [[ -z "$chosen" ]]
+    ); then
+        test_pass
+    else
+        test_fail "a saved design must belong to the exact branch used at save time"
+    fi
+
     test_case "$tree stops before publishing when the design clock fails"
     if (
         cd "$fixture/project" || exit 1
