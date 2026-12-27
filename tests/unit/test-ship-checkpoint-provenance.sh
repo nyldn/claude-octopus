@@ -80,6 +80,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                          'assume modified', 'assume deleted', 'skip modified',
                          'skip deleted', 'sparse config', 'submodule clean', 'submodule hidden',
                          'submodule nested hidden', 'submodule skip', 'submodule dirty',
+                         'submodule clean parent context', 'submodule nested hidden parent context',
                          'concurrent commit', 'missing archive timestamp', 'empty archive timestamp',
                          'checkpoint clock failure', 'empty checkpoint clock',
                          'archive missing', 'archive parent link', 'archive directory link',
@@ -127,7 +128,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                     subprocess.run(['git', '-C', str(child), 'add', '.'], env=env, check=True)
                     subprocess.run(['git', '-C', str(child), 'commit', '-qm', 'child'], env=env, check=True)
                     git('-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', str(child), 'sub')
-                    if scenario == 'submodule nested hidden':
+                    if scenario.startswith('submodule nested hidden'):
                         git('-C', 'sub', '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', str(child), 'nested')
                         git('-C', 'sub', 'commit', '-qam', 'nested child')
                     git('add', '.')
@@ -223,8 +224,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                     assert git('status', '--porcelain=v1') == ''
                 elif scenario == 'sparse config':
                     git('config', 'core.sparseCheckout', 'true')
-                if scenario.startswith('submodule ') and scenario != 'submodule clean':
-                    sub = 'sub/nested' if scenario == 'submodule nested hidden' else 'sub'
+                if scenario.startswith('submodule ') and not scenario.startswith('submodule clean'):
+                    sub = 'sub/nested' if scenario.startswith('submodule nested hidden') else 'sub'
                     if scenario != 'submodule dirty':
                         flag = '--skip-worktree' if scenario == 'submodule skip' else '--assume-unchanged'
                         git('-C', sub, 'update-index', flag, 'child.txt')
@@ -258,9 +259,15 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                     'checkpoint clock failure': "date() { printf '%s\\n' 'partial date'; return 7; }\n",
                     'empty checkpoint clock': 'date() { return 0; }\n',
                 }.get(scenario, '')
+                recipe_env = env.copy()
+                if scenario.endswith('parent context'):
+                    recipe_env.update(GIT_DIR=git('rev-parse', '--absolute-git-dir'),
+                                      GIT_WORK_TREE=str(project.resolve()),
+                                      GIT_INDEX_FILE=str(project.resolve() / '.git/index'))
                 result = subprocess.run(command + [clock + recipe + '\nprintf done > completed'],
-                                        cwd=invocation_directory, env=env, capture_output=True, text=True, timeout=10)
-                accepted = scenario in ('clean', 'submodule clean', 'nested project archive',
+                                        cwd=invocation_directory, env=recipe_env, capture_output=True,
+                                        text=True, timeout=10)
+                accepted = scenario in ('clean', 'submodule clean', 'submodule clean parent context', 'nested project archive',
                                         'archive state canonical status')
                 valid = ((result.returncode == 0) == accepted
                          and (invocation_directory / 'completed').exists() == accepted
@@ -281,6 +288,9 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                                  and archived_state.read_bytes() == archive_before)
                 elif scenario == 'tag exists':
                     valid = valid and git('show-ref', '--tags') == before_tags
+                elif scenario == 'submodule nested hidden parent context':
+                    valid = (valid and git('tag') == ''
+                             and 'assume-unchanged exclusions' in result.stderr)
                 else:
                     valid = valid and git('tag') == ''
                 if not valid:

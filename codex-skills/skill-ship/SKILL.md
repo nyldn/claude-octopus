@@ -557,7 +557,10 @@ except (OSError, ValueError, subprocess.CalledProcessError) as error:
     sys.exit(f'Checkpoint pending: cannot verify state archive {archive_name!r}: {error}')
 
 # Check each initialized submodule too: parent status can hide child index flags.
-
+# Keep the caller's Git context for the audited checkout only.
+child_env = os.environ.copy()
+for name in subprocess.check_output(['git', 'rev-parse', '--local-env-vars'], text=True).splitlines():
+    child_env.pop(name, None)
 pending = [sys.argv[1]]
 seen = set()
 dirty_state = ''
@@ -567,21 +570,23 @@ while pending:
     if canonical in seen:
         sys.exit('Checkpoint pending: repeated submodule worktree; inspect it before auditing again.')
     seen.add(canonical)
-    sparse = subprocess.run(['git', '-C', root, 'config', '--bool', 'core.sparseCheckout'],
-                            capture_output=True)
-    entries = subprocess.check_output(['git', '-C', root, 'ls-files', '-v', '-z']).split(b'\0')
+    git = ['git', '-C', root]
+    env = None if root == sys.argv[1] else child_env
+    sparse = subprocess.run([*git, 'config', '--bool', 'core.sparseCheckout'],
+                            capture_output=True, env=env)
+    entries = subprocess.check_output([*git, 'ls-files', '-v', '-z'], env=env).split(b'\0')
     if sparse.returncode not in (0, 1) or sparse.stdout.strip() == b'true' or any(
         entry[:1].upper() == b'S' or entry[:1].islower() for entry in entries
     ):
         sys.exit('Checkpoint pending: preserve local work and clear sparse, skip-worktree or assume-unchanged exclusions before auditing again.')
-    status = subprocess.check_output(['git', '-C', root, 'status', '--porcelain=v1', '-z',
-                                      '--untracked-files=all', '--ignore-submodules=none'])
+    status = subprocess.check_output([*git, 'status', '--porcelain=v1', '-z',
+                                      '--untracked-files=all', '--ignore-submodules=none'], env=env)
     if status:
         if sys.argv[4] and root == sys.argv[1] and status == b' M ' + os.fsencode(state_path) + b'\0':
             dirty_state = state_path
         else:
             sys.exit('Checkpoint pending: source or submodule changed; audit the current clean revision.')
-    staged = subprocess.check_output(['git', '-C', root, 'ls-files', '--stage', '-z'])
+    staged = subprocess.check_output([*git, 'ls-files', '--stage', '-z'], env=env)
     for entry in staged.split(b'\0'):
         if not entry.startswith(b'160000 '):
             continue
