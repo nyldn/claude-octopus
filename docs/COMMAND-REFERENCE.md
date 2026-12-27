@@ -636,9 +636,10 @@ Development phase — Multi-AI implementation with quality gates.
 - Applies 75% quality gate threshold
 - Shows visual indicator: 🐙 🛠️
 
-The `flow-develop` skill stops before implementation if it cannot initialize
-workflow state, select the active phase, or load prior decisions and context. Retry after
-resolving the state error.
+The command calls the orchestrator directly. When a host runs the
+`flow-develop` skill, the skill stops before implementation if it cannot
+initialize workflow state, select the active phase, or load prior decisions
+and context. Retry after resolving the state error.
 
 **Natural language triggers:**
 - `octo build X`
