@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [12.3.3] - 2026-12-26
+
+### Fixed
+
+- Research stops if its validated synthesis changes before display. ([#1824][v12.3.3-1824])
+- Staged Review snapshots the working tree using Git's active index. ([#1825][v12.3.3-1825])
+- Staged Review stops for selected paths with index flags that hide edits. ([#1826][v12.3.3-1826])
+- Ship checks archives and submodules before tagging and supports state retries. ([#1806][v12.3.3-1806])
+
+[v12.3.3-1824]: https://github.com/nyldn/claude-octopus/pull/1824
+[v12.3.3-1825]: https://github.com/nyldn/claude-octopus/pull/1825
+[v12.3.3-1826]: https://github.com/nyldn/claude-octopus/pull/1826
+[v12.3.3-1806]: https://github.com/nyldn/claude-octopus/pull/1806
+
 ## [12.3.2] - 2026-12-26
 
 ### Fixed
