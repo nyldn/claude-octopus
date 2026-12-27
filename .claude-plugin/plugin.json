@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "12.3.3",
-  "description": "v12.3.3 \u2014 Research presents its validated synthesis, Staged Review checks Git's active index, and Ship verifies saved archives before tagging. Run /octo:setup.",
+  "version": "12.3.4",
+  "description": "v12.3.4 \u2014 Staged Review flags uncommitted submodule changes and Ship shows zero when there are no saved lessons. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"

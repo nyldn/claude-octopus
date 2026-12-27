@@ -995,6 +995,10 @@ first. If you use sparse checkout, bring the selected paths into the working
 tree. Clear any remaining flags in the same active index as the review, then
 retry. Use the command that matches the flag on each affected path.
 
+Working-tree review also stops when a submodule in the selected scope has
+uncommitted changes. Review those changes inside the submodule. An explicit
+path limits the check to the paths in scope.
+
 ```bash
 git update-index --no-skip-worktree -- path/to/file
 git update-index --no-assume-unchanged -- path/to/file
@@ -1879,7 +1883,7 @@ Package and finalize completed work for delivery.
 **Behavior:**
 1. Verifies project is ready (all phases complete)
 2. Runs Multi-AI security audit with Claude plus available external providers
-3. Captures lessons learned
+3. Captures lessons learned and reports zero if there are no saved lesson headings
 4. Archives project state
 5. Verifies the saved state archive and creates the shipped checkpoint
 6. Marks the project state as shipped
