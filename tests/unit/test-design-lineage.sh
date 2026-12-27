@@ -802,6 +802,59 @@ for tree in skills .claude/skills codex-skills; do
         test_fail "require a capable runtime before selecting or writing an ambiguous ref"
     fi
 
+    test_case "$tree UI save leaves no visible reservation when interrupted before staging"
+    if (
+        project_dir="$fixture/$tree-interrupted-ui-project"
+        mkdir -p "$project_dir" || exit 1
+        cd "$project_dir" || exit 1
+        git init -q || exit 1
+        git symbolic-ref HEAD refs/heads/interrupted || exit 1
+        export HOME="$fixture/$tree-interrupted-ui-home" USER=reviewer DESIGN_BODY='UI design fixture'
+        store=$(design_store "$PWD" "$HOME") || exit 1
+        mkdir -p "$HOME" || exit 1
+        mktemp() {
+            printf '%s\n' reached > "$HOME/staging-started"
+            kill -KILL "$$"
+        }
+        export -f mktemp
+        status=0
+        bash -c "$ui_save" > "$HOME/interrupted.out" 2> "$HOME/interrupted.err" || status=$?
+        unset -f mktemp
+        [[ "$status" -eq 137 && -f "$HOME/staging-started" ]] || exit 1
+        [[ -z "$(find "$store" -maxdepth 1 -name '*.md' -print)" ]] || exit 1
+        git symbolic-ref HEAD refs/heads/retry || exit 1
+        output=$(bash -c "$ui_save") || exit 1
+        grep -Fxq 'branch: retry' "${output#Persisted design: }"
+    ); then
+        test_pass
+    else
+        test_fail "an interrupted UI save must not expose an empty revision or block a retry"
+    fi
+
+    test_case "$tree preserves full identity when saving long Git branch names"
+    if (
+        project_dir="$fixture/$tree-long-branch-project"
+        mkdir -p "$project_dir" || exit 1
+        cd "$project_dir" || exit 1
+        git init -q || exit 1
+        export HOME="$fixture/$tree-long-branch-home" USER=reviewer DESIGN_BODY='UI design fixture'
+        ascii_branch=$(printf '%0230d' 0)
+        unicode_branch=$(python3 -I -c 'print("café" * 45)') || exit 1
+        for branch in "$ascii_branch" "$unicode_branch"; do
+            git symbolic-ref HEAD "refs/heads/$branch" || exit 1
+            output=$(bash -c "$save") || exit 1
+            path=${output#Design saved to }
+            grep -Fxq "branch_ref: refs/heads/$branch" "$path" || exit 1
+            output=$(bash -c "$ui_save") || exit 1
+            grep -Fxq "branch_ref: refs/heads/$branch" "${output#Persisted design: }" || exit 1
+            grep -Fxq "supersedes: ${path##*/}" "${output#Persisted design: }" || exit 1
+        done
+    ); then
+        test_pass
+    else
+        test_fail "the filename must fit without shortening saved branch identity or breaking revision links"
+    fi
+
     test_case "$tree refuses to publish an invalid UTF-8 branch name"
     if (
         project_dir="$fixture/$tree-invalid-branch-project"
@@ -818,6 +871,18 @@ for tree in skills .claude/skills codex-skills; do
             [[ ! -s "$HOME/invalid.out" ]] || exit 1
             grep -Fq 'branch name is not valid UTF-8' "$HOME/invalid.err" || exit 1
         done
+        python3() {
+            case "$*" in
+                *design-revisions.py*--branch-designs=*) return 0 ;;
+            esac
+            command python3 "$@"
+        }
+        export -f python3
+        if bash -c "$ui_save" > "$HOME/legacy-invalid.out" 2> "$HOME/legacy-invalid.err"; then
+            exit 1
+        fi
+        grep -Fq 'branch name is not valid UTF-8' "$HOME/legacy-invalid.err" || exit 1
+        unset -f python3
         git symbolic-ref HEAD refs/heads/normal || exit 1
         chosen=$(bash -c "$lookup"$'\nprintf "%s" "$SUPERSEDES"') || exit 1
         [[ -z "$chosen" ]] || exit 1

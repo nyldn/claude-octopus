@@ -87,18 +87,8 @@ Example:
 chris-feature-auth-refactor-design-20260321-143022.md
 ```
 
-Resolution:
-```bash
-BRANCH_REF=$(git symbolic-ref --quiet HEAD 2>/dev/null) || BRANCH_REF=
-if [[ -n "$BRANCH_REF" ]]; then
-    BRANCH=${BRANCH_REF#refs/heads/}
-else
-    BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || BRANCH=no-branch
-fi
-BRANCH_SLUG=${BRANCH//\//-}
-DATETIME=$(date -u +"%Y%m%d-%H%M%S") || exit 1
-FILENAME="${USER}-${BRANCH_SLUG}-design-${DATETIME}.md"
-```
+The save recipe limits the filename slug to 120 UTF-8 bytes. The frontmatter
+preserves the full branch name and symbolic ref.
 
 
 ## Design Document Template
@@ -182,11 +172,9 @@ if [[ -n "${SUPERSEDES:-}" ]]; then
     python3 -I "$OCTO_ROOT/scripts/helpers/design-revisions.py" "$DESIGNS_DIR" \
         --history-from="$SUPERSEDES" --branch="$BRANCH" ${BRANCH_ARG:+"$BRANCH_ARG"} >/dev/null || exit 1
 fi
-BRANCH_SLUG=${BRANCH//\//-}
 timestamps=$(date -u "+%Y%m%d-%H%M%S %Y-%m-%dT%H:%M:%SZ") || exit 1
 IFS=' ' read -r DATETIME CREATED <<< "$timestamps"
 mkdir -p "$DESIGNS_DIR" || exit 1
-FILENAME="${USER}-${BRANCH_SLUG}-design-${DATETIME}.md"
 FRONTMATTER_DELIMITER=---
 
 FILEPATH=$(python3 -I -c '
@@ -196,11 +184,13 @@ import shutil
 import sys
 import tempfile
 
+directory, user, branch, timestamp = sys.argv[1:]
 try:
-    sys.argv[2].encode("utf-8")
+    slug = branch.replace("/", "-").encode("utf-8")
 except UnicodeEncodeError:
     sys.exit("Design save failed: Git branch name is not valid UTF-8.")
-destination = Path(sys.argv[1])
+slug = slug[:120].decode("utf-8", errors="ignore")
+destination = Path(directory) / f"{user}-{slug}-design-{timestamp}.md"
 with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=".design-") as draft:
     shutil.copyfileobj(sys.stdin.buffer, draft)
     draft.flush()
@@ -212,7 +202,7 @@ with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=".design-") as d
         destination = destination.with_name(f"{destination.stem}-{suffix}.md")
         os.link(draft.name, destination)
 print(destination)
-' "$DESIGNS_DIR/$FILENAME" "$BRANCH" <<EOF
+' "$DESIGNS_DIR" "$USER" "$BRANCH" "$DATETIME" <<EOF
 ${FRONTMATTER_DELIMITER}
 branch: ${BRANCH}
 ${BRANCH_REF:+branch_ref: ${BRANCH_REF}}
@@ -367,10 +357,14 @@ leading or trailing non-ASCII whitespace. They could also record `no-branch`
 before a branch's first commit or a `heads/` prefix when a tag matched the
 branch's name. A legacy `heads/` value cannot distinguish those cases. Octopus
 keeps it separate from an exact symbolic branch. Keyword search still finds
-these designs. Preserve the original record in a backup and confirm its
-branch. In a corrected copy, set `branch` to the confirmed name and
-`branch_ref` to the corresponding full ref. For a design confirmed to belong
-to `topic`, use `branch: topic` and `branch_ref: refs/heads/topic`.
+these designs. Pause design writes and back up the complete store outside the
+live location. Confirm the branch of each affected record in the revision
+chain. In a separate copy, set `branch` and `branch_ref` for all confirmed
+records before validating the chain. For a record confirmed to belong to
+`topic`, use `branch: topic` and `branch_ref: refs/heads/topic`. Preserve
+`supersedes` links between records confirmed to be on the same branch. Keep
+the original backup and validate the corrected chain before replacing the
+affected records. Resume writes with the updated recipes.
 
 If validation reports that two revisions name different branches, pause design
 writes and keep a complete backup outside the live design store. In a separate copy, check the stored

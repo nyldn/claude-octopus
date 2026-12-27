@@ -477,7 +477,14 @@ REVISION=$(git rev-parse --verify HEAD 2>/dev/null) || REVISION=unborn
 BRANCH_REF=
 if [[ -n "$RAW_BRANCH" ]]; then
   BRANCH_REF="refs/heads/$RAW_BRANCH"
-  BRANCH_KEY=$(printf '%s' "$RAW_BRANCH" | tr '/' '-')
+  BRANCH_KEY=$(python3 -I -c '
+import sys
+try:
+    slug = sys.argv[1].replace("/", "-").encode("utf-8")
+except UnicodeEncodeError:
+    sys.exit("Design persistence failed: Git branch name is not valid UTF-8.")
+print(slug[:120].decode("utf-8", errors="ignore"))
+' "$RAW_BRANCH") || exit 1
 else
   RAW_BRANCH="detached:${REVISION}"
   BRANCH_KEY="detached-${REVISION}"
@@ -508,11 +515,9 @@ if [[ ! "$LOCK_DIGEST" =~ ^[[:xdigit:]]{64}$ ]]; then
 fi
 LOCK_FILE="${DESIGNS_DIR}/.${LOCK_DIGEST}.lineage.lock"
 LOCK_HELD=false
-FILEPATH=""
 TEMP_PATH=""
 cleanup_design_persistence() {
   [[ -n "${TEMP_PATH:-}" && -f "$TEMP_PATH" ]] && rm -f "$TEMP_PATH"
-  [[ -n "${FILEPATH:-}" && -f "$FILEPATH" && ! -s "$FILEPATH" ]] && rm -f "$FILEPATH"
   if [[ "$LOCK_HELD" == true ]]; then
     exec 9>&-
     LOCK_HELD=false
@@ -563,20 +568,8 @@ USER_NAME="${USER:-$(whoami)}"
 REVISION_ID="${DATETIME}-$$-${RANDOM}"
 FILEPATH="${DESIGNS_DIR}/${USER_NAME}-${BRANCH_KEY}-design-${REVISION_ID}.md"
 
-# Reserve the final name atomically. The timestamp is readable; PID + RANDOM
-# prevents same-second runs from choosing the same immutable revision.
-if [[ -e "$FILEPATH" ]] || ! (set -o noclobber; : > "$FILEPATH") 2>/dev/null; then
-  echo "Design persistence failed: revision target already exists: $FILEPATH" >&2
-  exit 1
-fi
-
-if [[ -n "$SUPERSEDES" && "$SUPERSEDES" == "$(basename "$FILEPATH")" ]]; then
-  rm -f "$FILEPATH"
-  echo "Design persistence failed: a revision must not supersede itself." >&2
-  exit 1
-fi
-
-if ! TEMP_PATH=$(mktemp "${FILEPATH}.tmp.XXXXXX"); then
+# Stage beside the final file under a name the design reader never selects.
+if ! TEMP_PATH=$(mktemp "$DESIGNS_DIR/.design-XXXXXXXX"); then
   echo "Design persistence failed: could not allocate a temporary file." >&2
   exit 1
 fi
@@ -601,24 +594,25 @@ if [[ ! -s "$TEMP_PATH" ]]; then
   exit 1
 fi
 
-PUBLISHED_PATH="$FILEPATH"
-if ! mv "$TEMP_PATH" "$FILEPATH"; then
+# Publish the completed document without replacing an existing revision.
+if ! python3 -I -c '
+import os
+import sys
+os.link(sys.argv[1], sys.argv[2])
+' "$TEMP_PATH" "$FILEPATH"; then
   echo "Design persistence failed: could not publish $FILEPATH." >&2
   exit 1
 fi
-TEMP_PATH=""
-FILEPATH=""
-exec 9>&-
-LOCK_HELD=false
+cleanup_design_persistence
 trap - EXIT HUP INT TERM
-printf 'Persisted design: %s\n' "$PUBLISHED_PATH"
+printf 'Persisted design: %s\n' "$FILEPATH"
 ```
 
-Later sessions and `flow-develop` or `frontend-developer` handoffs use the same
-path helper from the checkout. Filter that store to documents whose `branch:`
-matches the current Git branch before selecting the newest revision. Under
-detached HEAD, use the `detached:<full-commit>` branch value and select documents
-for that exact revision.
+Pass the saved document to `flow-develop` or `frontend-developer`. In a later
+session, use the identity-checked discovery recipe from `skill-design-lineage`
+against the same design store. Under detached HEAD, pass `detached:<full-commit>`
+as the branch value for UI/UX designs. Use the discovery result only after its
+read succeeds.
 Follow `supersedes` only within the filtered set. A revision supersedes rather than edits
 the prior document.
 

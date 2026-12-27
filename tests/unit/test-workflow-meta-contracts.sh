@@ -424,10 +424,10 @@ for ui_skill in "${UI_UX_DESIGNS[@]}"; do
     temp_line=$(grep -n 'TEMP_PATH=.*mktemp' <<< "$persistence" | head -1 | cut -d: -f1 || true)
     write_guard_line=$(grep -n '^if ! {$' <<< "$persistence" | head -1 | cut -d: -f1 || true)
     temp_check_line=$(grep -nF '[[ ! -s "$TEMP_PATH" ]]' <<< "$persistence" | head -1 | cut -d: -f1 || true)
-    move_line=$(grep -nF 'mv "$TEMP_PATH" "$FILEPATH"' <<< "$persistence" | head -1 | cut -d: -f1 || true)
-    unlock_line=$(grep -nF 'exec 9>&-' <<< "$persistence" | tail -1 | cut -d: -f1 || true)
-    if [[ -z "$lock_line" || -z "$prior_line" || -z "$temp_line" || -z "$write_guard_line" || -z "$temp_check_line" || -z "$move_line" || -z "$unlock_line" ]] ||
-       ! (( lock_line < prior_line && prior_line < temp_line && temp_line < write_guard_line && write_guard_line < temp_check_line && temp_check_line < move_line && move_line < unlock_line )) ||
+    publish_line=$(grep -nF 'os.link(sys.argv[1], sys.argv[2])' <<< "$persistence" | head -1 | cut -d: -f1 || true)
+    cleanup_line=$(grep -nFx 'cleanup_design_persistence' <<< "$persistence" | head -1 | cut -d: -f1 || true)
+    if [[ -z "$lock_line" || -z "$prior_line" || -z "$temp_line" || -z "$write_guard_line" || -z "$temp_check_line" || -z "$publish_line" || -z "$cleanup_line" ]] ||
+       ! (( lock_line < prior_line && prior_line < temp_line && temp_line < write_guard_line && write_guard_line < temp_check_line && temp_check_line < publish_line && publish_line < cleanup_line )) ||
        ! grep -Fq 'sha256sum' <<< "$persistence" ||
        ! grep -Fq 'shasum -a 256' <<< "$persistence" ||
        ! grep -Fq 'printf '\''%s'\'' "$RAW_BRANCH" | sha256sum' <<< "$persistence" ||
@@ -443,11 +443,9 @@ for ui_skill in "${UI_UX_DESIGNS[@]}"; do
        ! grep -q 'git_revision:' <<< "$persistence" ||
        ! grep -q 'supersedes:' <<< "$persistence" ||
        ! grep -q 'DESIGN_BODY' <<< "$persistence" ||
-       ! grep -q 'XXXXXX' <<< "$persistence" ||
-       ! grep -Fq '[[ -e "$FILEPATH" ]]' <<< "$persistence" ||
-       ! grep -q 'must not supersede itself' <<< "$persistence" ||
-       grep -Fq '} > "$FILEPATH"' <<< "$persistence" ||
-       ! grep -q 'matches the current Git branch' <<< "$(tr '\n' ' ' <<< "$persistence")" ||
+       ! grep -Fq 'mktemp "$DESIGNS_DIR/.design-XXXXXXXX"' <<< "$persistence" ||
+       grep -Fq '> "$FILEPATH"' <<< "$persistence" ||
+       ! grep -q 'identity-checked discovery recipe' <<< "$persistence" ||
        ! grep -q 'detached HEAD' <<< "$persistence"; then
         persistence_contract_ok=false
         break
