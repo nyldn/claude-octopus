@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "nyldn plugins for Claude Code workflows.",
-    "version": "12.3.2"
+    "version": "12.3.3"
   },
   "plugins": [
     {
@@ -15,8 +15,8 @@
         "source": "url",
         "url": "https://github.com/nyldn/claude-octopus.git"
       },
-      "description": "v12.3.2 - Audit works without task tools, Rollback checks checkpoint time, Ship counts resolved issues, and Resume keeps looking for handoffs. 31 personas, 49 commands, 64 skills. Run /octo:setup.",
-      "version": "12.3.2",
+      "description": "v12.3.3 - Research presents its validated synthesis, Staged Review checks Git's active index, and Ship verifies saved archives before tagging. 31 personas, 49 commands, 64 skills. Run /octo:setup.",
+      "version": "12.3.3",
       "author": {
         "name": "nyldn",
         "url": "https://github.com/nyldn"

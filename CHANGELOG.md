@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [12.3.3] - 2026-12-26
+
 ### Fixed
 
 - Research presents the synthesis it validated and stops if that report changes before it can be read. ([#1824](https://github.com/nyldn/claude-octopus/pull/1824))

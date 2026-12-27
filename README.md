@@ -7,7 +7,7 @@
 
 <p align="center">
   <a href="https://github.com/nyldn/claude-octopus/actions/workflows/test.yml"><img src="https://github.com/nyldn/claude-octopus/actions/workflows/test.yml/badge.svg" alt="Tests"></a>
-  <img src="https://img.shields.io/badge/Version-12.3.2-blue" alt="Version 12.3.2">
+  <img src="https://img.shields.io/badge/Version-12.3.3-blue" alt="Version 12.3.3">
   <img src="https://img.shields.io/badge/Claude_Code-v2.1.346+_required-blueviolet" alt="Requires Claude Code v2.1.346+">
   <img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License">
 </p>
@@ -175,7 +175,7 @@ Octopus aligns with the **Agent Plugins v1.0.0** open `plugin.json` specificatio
 <summary>Release roster, model defaults, pricing assumptions, and comparison</summary>
 
 <!-- BEGIN CURRENT RELEASE -->
-> 🆕 **v12.3.2 — Audit works without task tools, Rollback checks checkpoint time, Ship counts resolved issues, and Resume keeps looking for handoffs.**
+> 🆕 **v12.3.3 — Research presents its validated synthesis, Staged Review checks Git's active index, and Ship verifies saved archives before tagging.**
 >
 > **Default roster:** Claude Opus 5.6 leads architecture, planning, security reasoning, and final judgment; GPT-6.2 Sol is the independent implementation/review peer; Claude Sonnet 5.6 is the standard Claude seat; Claude Code before v2.1.354, detected Amazon Bedrock setups and Codex hosts use earlier Claude defaults; Fable 5.1 remains an opt-in judgment escalation. Existing model pins and provider configuration still win, except for `providers.claude.opus` saved as `claude-opus-5`, which setup wrote (pin it with `OCTOPUS_OPUS_MODEL`) and the saved Codex model migration that `/octo:model-config` describes; it also lists the settings and files you must update yourself. See [the routing strategy](docs/MODEL-ROUTING-STRATEGY.md).
 <!-- END CURRENT RELEASE -->
@@ -189,7 +189,7 @@ Octopus aligns with the **Agent Plugins v1.0.0** open `plugin.json` specificatio
 
 | Version | Best Features |
 |---------|--------------|
-| **v12.3.2** (new) | Audit works without task tools, Rollback checks checkpoint time, Ship counts resolved issues, and Resume keeps looking for handoffs. |
+| **v12.3.3** (new) | Research presents its validated synthesis, Staged Review checks Git's active index, and Ship verifies saved archives before tagging. |
 | **v9** | Up to 10 external provider integrations (Codex, Antigravity CLI, Copilot, Qwen, Ollama, Perplexity, OpenRouter, OrcaRouter, OpenCode, and Grok) — expanded to 12 in v11. See [What's New](docs/WHATS-NEW.md). |
 
 | | Claude Code alone | [Superpowers](https://github.com/obra/superpowers) | Claude Octopus |
