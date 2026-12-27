@@ -86,14 +86,15 @@ host workflow state. PreCompact and SessionEnd write it automatically.
 If it is missing or unreadable, check for a readable handoff older versions
 saved under the current subdirectory's identity. For a legacy
 `.octo-continue.md`, check the checkout root first and then the invocation
-directory. If reading a candidate fails, discard its partial output and try
-the next location. Keep existing handoff files in place.
+directory. Resolve relative host state paths from the invocation directory,
+where the handoff writer saves them.
+If a host state path cannot be resolved, try the next location. If reading
+a candidate fails, discard its partial output and continue. Keep existing
+handoff files in place.
 
 ```bash
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
 PROJECT_ROOT="$(bash "$OCTO_ROOT/scripts/octo-state.sh" project_root)" || exit 1
-WORKFLOW_STATE_FILE="$(cd -- "$PROJECT_ROOT" &&
-    env -u CLAUDE_PLUGIN_DATA "$OCTO_ROOT/bin/octopus" state-path)" || exit 1
 
 show_handoff() {
     local handoff_path="${1}" handoff_text
@@ -103,10 +104,19 @@ show_handoff() {
     printf '%s' "${handoff_text%.}"
 }
 
-show_handoff "$(dirname "$WORKFLOW_STATE_FILE")/continue.md" && exit 0
+show_host_handoff() {
+    local lookup_dir="${1}" workflow_state_file handoff_dir
+    workflow_state_file="$(cd -- "$lookup_dir" &&
+        env -u CLAUDE_PLUGIN_DATA "$OCTO_ROOT/bin/octopus" state-path)" || return 1
+    [[ -n "$workflow_state_file" ]] || return 1
+    handoff_dir="$(dirname -- "$workflow_state_file")" || return 1
+    # Read relative paths from the invocation directory, as the writer does.
+    show_handoff "$handoff_dir/continue.md"
+}
+
+show_host_handoff "$PROJECT_ROOT" && exit 0
 if [[ ! "$PWD" -ef "$PROJECT_ROOT" ]]; then
-    WORKFLOW_STATE_FILE="$(env -u CLAUDE_PLUGIN_DATA "$OCTO_ROOT/bin/octopus" state-path)" || exit 1
-    show_handoff "$(dirname "$WORKFLOW_STATE_FILE")/continue.md" && exit 0
+    show_host_handoff "$PWD" && exit 0
 fi
 show_handoff "$PROJECT_ROOT/.octo-continue.md" && exit 0
 if [[ ! "$PWD" -ef "$PROJECT_ROOT" ]]; then

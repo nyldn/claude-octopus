@@ -1557,7 +1557,6 @@ get_orcarouter_model() {
     case "$task_type" in
         coding|review)
             case "$complexity" in
-                3) echo "anthropic/claude-opus-4.8" ;;   # premium tier
                 1) echo "anthropic/claude-haiku-4.5" ;;
                 *) echo "anthropic/claude-sonnet-4.6" ;;
             esac

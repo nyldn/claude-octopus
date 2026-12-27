@@ -142,7 +142,8 @@ Total instances: [N]
 Total items to audit: [N]
 ```
 
-Use task plan tool to track audit progress.
+Track audit progress with the task tools available in this session.
+If none are available, update the checklist in the conversation as you audit.
 
 
 ### Phase 3: Systematic Execution

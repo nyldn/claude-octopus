@@ -2,6 +2,54 @@
 
 ## [Unreleased]
 
+## [12.3.3] - 2026-12-26
+
+### Fixed
+
+- Research stops if its validated synthesis changes before display. ([#1824][v12.3.3-1824])
+- Staged Review snapshots the working tree using Git's active index. ([#1825][v12.3.3-1825])
+- Staged Review stops for selected paths with index flags that hide edits. ([#1826][v12.3.3-1826])
+- Ship checks archives and submodules before tagging and supports state retries. ([#1806][v12.3.3-1806])
+
+[v12.3.3-1824]: https://github.com/nyldn/claude-octopus/pull/1824
+[v12.3.3-1825]: https://github.com/nyldn/claude-octopus/pull/1825
+[v12.3.3-1826]: https://github.com/nyldn/claude-octopus/pull/1826
+[v12.3.3-1806]: https://github.com/nyldn/claude-octopus/pull/1806
+
+## [12.3.2] - 2026-12-26
+
+### Fixed
+
+- Audit uses the available task tools or keeps its checklist in the conversation when the host does not provide them. ([#1819](https://github.com/nyldn/claude-octopus/pull/1819))
+- Rollback stops before creating a safety checkpoint when it cannot read a valid timestamp. ([#1820](https://github.com/nyldn/claude-octopus/pull/1820))
+- Ship summaries count resolved issues from the saved issue table, still support older checklists, and display a single zero when there are no entries. ([#1821](https://github.com/nyldn/claude-octopus/pull/1821))
+- Resume keeps looking for a saved handoff when it cannot resolve the host state path. ([#1822](https://github.com/nyldn/claude-octopus/pull/1822))
+
+## [12.3.1] - 2026-12-26
+
+### Changed
+
+- Model routing guidance names the current Codex models. Automatic defaults are unchanged.
+- The routing guide says when to step up a model, raise effort, or get a plan challenged.
+- Council can pick a different roster now that benchmark scores count again ([#1813](https://github.com/nyldn/claude-octopus/pull/1813)).
+- Releases finish without a failed npm upload. Publishing to npm is now a manual,
+  optional step.
+
+### Fixed
+
+- Council's benchmark data had expired, which made `--benchmark on` fail. It is current again.
+- Claude models now match their Council benchmark scores.
+- Benchmark refreshes keep upstream's publication date and leave the old data in place on failure.
+- Model cost comparisons apply long-context prices to every GPT seat, not only Astra.
+- The npm and npx install instructions use the published GitHub tags ([#1814](https://github.com/nyldn/claude-octopus/pull/1814)).
+- Council's `--benchmark on` works when Octopus is installed from GitHub ([#1816](https://github.com/nyldn/claude-octopus/pull/1816)).
+- Staged Review keeps both stages on the snapshot admitted at the start of the review.
+  Restoring a review in a new shell requires that original snapshot ([#1815](https://github.com/nyldn/claude-octopus/pull/1815)).
+- The OrcaRouter model picker drops the unverified Opus 4.8 pin ([#1812](https://github.com/nyldn/claude-octopus/pull/1812)).
+- Staged Review preserves spaces in Git paths and stops when the requested path has no changes ([#1817](https://github.com/nyldn/claude-octopus/pull/1817)).
+
+## [12.3.0] - 2026-12-25
+
 ### Added
 
 - MCP clients can tell read-only tools from workflows that run external providers.
@@ -10,18 +58,29 @@
 
 ### Changed
 
+- Three temporary failures without a success in between put a provider on a
+  five-minute cooldown. Errors Octopus does not recognize count as temporary.
+  Set `OCTO_CB_FAILURE_THRESHOLD` (20 at most) and `OCTO_CB_COOLDOWN_SECS` to
+  change the limits.
 - MCP connections use the current protocol fixes from SDK 1.32.3.
 - Less unused code to load: 32 shell functions and two capability flags are gone.
 
 ### Fixed
 
-- Providers that keep timing out, stalling or failing now go on cooldown.
-- Context warnings appear at 65% and 75%, and the 80% warning stops repeating.
+- Background agents that keep timing out, stalling or hitting temporary errors
+  now put their provider on cooldown.
+- Context warnings, which are off by default, now cover 65% and 75% as well as
+  80%, and the 80% warning no longer repeats after every tool call. Set
+  `OCTOPUS_CONTEXT_AWARENESS=on` to turn them on.
 - A finished or failed YAML workflow no longer blocks the next one.
 - YAML workflows return their synthesis path on macOS's Bash 3.2.
 - Hooks no longer run commands planted in their `/tmp` state files.
 - Large non-ASCII editor selections no longer make later MCP calls fail.
 - Reusing a Tangle run ID no longer sends retries to the earlier run's agent.
+  ([#1809](https://github.com/nyldn/claude-octopus/pull/1809))
+
+Except where linked, these changes are in
+[#1808](https://github.com/nyldn/claude-octopus/pull/1808).
 
 ## [12.2.5] - 2026-12-24
 
