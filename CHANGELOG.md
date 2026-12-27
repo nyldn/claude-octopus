@@ -12,6 +12,7 @@
 ### Tests
 
 - Split the slowest Ship tests across CI shards and refreshed shard weights using measured run times. ([#1832](https://github.com/nyldn/claude-octopus/pull/1832), [#1834](https://github.com/nyldn/claude-octopus/pull/1834))
+- Run the Council evidence tests in isolation to keep their time-sensitive checks reliable. ([#1836](https://github.com/nyldn/claude-octopus/pull/1836))
 
 ## [12.3.4] - 2026-12-27
 
