@@ -469,7 +469,13 @@ resolve_octopus_model() {
     fi
     if [[ "$canonical_provider" == trustedrouter ]]; then
         [[ "$resolution_field" == model ]] || return 0
-        octo_trustedrouter_effective_model
+        local trustedrouter_route_model
+        trustedrouter_route_model="$(octo_trustedrouter_route_model "$agent_type" "$phase" "$role")"
+        if [[ -n "$trustedrouter_route_model" ]]; then
+            octo_trustedrouter_effective_model "$trustedrouter_route_model"
+        else
+            octo_trustedrouter_effective_model
+        fi
         return $?
     fi
     if [[ "$canonical_provider" == api-route ]]; then

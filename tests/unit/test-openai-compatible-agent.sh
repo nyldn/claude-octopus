@@ -265,6 +265,44 @@ JSON
         test_fail "TrustedRouter session, environment or allowlist precedence changed"
     fi
 
+    test_case "TrustedRouter dispatch honors role and phase routes below session and environment choices"
+    if (
+        unset TRUSTEDROUTER_MODEL OCTOPUS_TRUSTEDROUTER_MODEL TRUSTEDROUTER_ALLOWED_MODELS
+        export OCTOPUS_PROVIDERS_CONFIG="$TEST_HOME/trustedrouter-routes.json"
+        dispatched_model() {
+            local command
+            command="$(get_agent_command trustedrouter-agent "$1" "$2")" || return 1
+            command="${command#* --model }"
+            printf '%s\n' "${command%% *}"
+        }
+        write_routes() {
+            jq -n --argjson overrides "$1" '{
+              providers:{trustedrouter:{default:"vendor/default"}},overrides:$overrides,
+              routing:{
+                roles:{"code-reviewer":{provider:"trustedrouter",model:"vendor/role"},
+                       implementer:{provider:"codex",model:"vendor/other"},
+                       researcher:"trustedrouter",
+                       strategist:{provider:"trustedrouter",model:"openai/gpt-6.3-astra"}},
+                phases:{review:{provider:"trustedrouter",model:"vendor/phase"},
+                        plan:"trustedrouter:vendor/text-route"}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+        }
+        write_routes '{}' || exit 1
+        [[ "$(dispatched_model review code-reviewer)" == vendor/role ]] || exit 1
+        [[ "$(dispatched_model review implementer)" == vendor/phase ]] || exit 1
+        [[ "$(dispatched_model review researcher)" == vendor/default ]] || exit 1
+        [[ "$(dispatched_model plan implementer)" == vendor/text-route ]] || exit 1
+        [[ "$(dispatched_model build strategist)" == vendor/default ]] || exit 1
+        [[ "$(dispatched_model build implementer)" == vendor/default ]] || exit 1
+        [[ "$(TRUSTEDROUTER_MODEL=vendor/pinned dispatched_model review code-reviewer)" == vendor/pinned ]] || exit 1
+        [[ "$(TRUSTEDROUTER_ALLOWED_MODELS=vendor/allowed dispatched_model review code-reviewer)" == vendor/allowed ]] || exit 1
+        write_routes '{"trustedrouter":"vendor/session"}' || exit 1
+        [[ "$(dispatched_model review code-reviewer)" == vendor/session ]]
+    ); then
+        test_pass
+    else
+        test_fail "TrustedRouter dispatch ignored a route or its precedence"
+    fi
+
     test_case "TrustedRouter dispatch preserves explicit none and the tool ceiling"
     if (
         source "$PROJECT_ROOT/scripts/lib/utils.sh"

@@ -721,7 +721,7 @@ get_agent_command() {
                 model="$(octo_trustedrouter_effective_model "$tr_exact_model")" || return 1
                 [[ "$model" == "$tr_exact_model" ]] || return 1
             else
-                if ! model="$(octo_trustedrouter_effective_model)"; then
+                if ! model="$(resolve_octopus_model trustedrouter "$agent_type" "$phase" "$role")"; then
                     log ERROR "Set a TrustedRouter session model, environment pin, or providers.json default"
                     return 1
                 fi

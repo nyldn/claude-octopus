@@ -770,6 +770,31 @@ agent_predicates() {
         test_fail "TrustedRouter fallback disagrees with runtime model-pin precedence"
     fi
 
+    test_case "TrustedRouter role fallback keeps the model its route names"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/fallback-chain.sh"
+        export OCTOPUS_PROVIDERS_CONFIG="$TEST_TMP_DIR/trustedrouter-role-config.json"
+        unset TRUSTEDROUTER_MODEL OCTOPUS_TRUSTEDROUTER_MODEL TRUSTEDROUTER_ALLOWED_MODELS
+        default_model=deepseek/deepseek-v4-flash
+        role_model=anthropic/claude-sonnet-5.6
+        role_specs() {
+            jq -n --arg default "$default_model" --argjson route "$1" '{
+              providers:{trustedrouter:{default:$default}},
+              routing:{roles:{"code-reviewer":$route},fallbackChains:{default:[{role:"code-reviewer"}]}}}' \
+                > "$OCTOPUS_PROVIDERS_CONFIG" || return 1
+            octo_fallback_chain_agent_specs default review
+        }
+        object=$(role_specs "{\"provider\":\"trustedrouter\",\"model\":\"$role_model\"}") || exit 1
+        string=$(role_specs "\"trustedrouter:$role_model\"") || exit 1
+        pinned=$(TRUSTEDROUTER_MODEL=vendor/pinned role_specs "{\"provider\":\"trustedrouter\",\"model\":\"$role_model\"}") || exit 1
+        [[ "$object" == "trustedrouter-agent:$role_model" && "$string" == "$object" &&
+           "$pinned" == "trustedrouter-agent:vendor/pinned" ]]
+    ); then
+        test_pass
+    else
+        test_fail "TrustedRouter role fallback replaced the configured model"
+    fi
+
     test_case "standalone resolver availability does not invoke an undefined loader"
     octo_fixture_value="fixture-value"
     standalone_rc=0

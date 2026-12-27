@@ -28,6 +28,35 @@ octo_trustedrouter_model() {
     printf '%s\n' "$model"
 }
 
+# Print the model a role or phase route names for TrustedRouter, or nothing.
+# A "provider:model" route passes its model as the agent type. Environment pins
+# and session overrides win over routes. Saved routes cannot select a model that
+# requires an explicit choice.
+octo_trustedrouter_route_model() {
+    local agent_type="${1:-}" phase="${2:-}" role="${3:-}" config_file model
+    config_file="${OCTOPUS_PROVIDERS_CONFIG:-${HOME}/.claude-octopus/config/providers.json}"
+    [[ -z "${TRUSTEDROUTER_MODEL:-${OCTOPUS_TRUSTEDROUTER_MODEL:-}}" && -f "$config_file" ]] || return 0
+    command -v jq >/dev/null 2>&1 || return 0
+    model="$(jq -r --arg agent "$agent_type" --arg phase "$phase" --arg role "$role" '
+        def ours: . == "trustedrouter" or . == "trustedrouter-agent";
+        # null: the route is for another provider. "": it is ours but names no model.
+        def route_model:
+            if type == "object" then
+                if ((.provider // "") | . == "" or ours) then (.model // "") else null end
+            elif type == "string" then
+                if ours then ""
+                elif (split(":")[0] | ours) then (split(":")[1:] | join(":"))
+                else null end
+            else null end;
+        if (.overrides.trustedrouter // "") != "" then ""
+        elif ($agent | contains("/")) then $agent
+        else ((.routing.roles[$role] | route_model) // (.routing.phases[$phase] | route_model) // "")
+        end' "$config_file" 2>/dev/null)" || return 0
+    [[ -n "$model" ]] || return 0
+    octo_model_automatic_target_allowed "$model" trustedrouter || return 0
+    printf '%s\n' "$model"
+}
+
 octo_trustedrouter_effective_model() {
     local model fallback allowlist="${TRUSTEDROUTER_ALLOWED_MODELS:-}"
     model="$(octo_trustedrouter_model "$@")" || return 1
