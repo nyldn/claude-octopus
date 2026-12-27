@@ -264,15 +264,27 @@ Verify the gate logged `Debate gate completed:` with an `embrace-gate-develop-de
 
 ### Phase 4 — Deliver
 
-Run the deliver phase via orchestrate.sh:
+Pass the file that Develop last logged as `Validation complete:`. If it logged
+no such line, stop and report that Develop did not finish its validation.
 
 ```bash
-bash "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/orchestrate.sh" ink "<user's prompt>" "<tangle-validation file>"
+OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+RUN_MARKER=$(mktemp) || exit 1
+RUN_STATUS=0
+OCTOPUS_WORKFLOW_INVOCATION_ID="${RUN_MARKER##*/}" bash "$OCTO_ROOT/scripts/orchestrate.sh" ink "<user's prompt>" "<tangle-validation file>" || RUN_STATUS=$?
+REPORT_STATUS=0
+DELIVERY_REPORT=$("$OCTO_ROOT/scripts/helpers/workflow-result.sh" ink "$RUN_MARKER" "$RUN_STATUS") || REPORT_STATUS=$?
+rm -f -- "$RUN_MARKER"
+if [[ "$REPORT_STATUS" != 0 ]]; then
+  printf '%s\n' 'Deliver is incomplete. Earlier phase reports are available for review and retry.' >&2
+  exit 1
+fi
+printf 'Delivery complete: %s\n' "$DELIVERY_REPORT"
 ```
 
-Pass the file that Develop last logged as `Validation complete:`. If it logged no such line, STOP: Develop did not finish its validation.
-
-This runs multi-provider validation. Results saved to `delivery-*.md` in the session results directory.
+Continue only after a successful exit and a validated delivery report from this
+invocation. If either is missing, report Deliver as incomplete and keep the
+earlier phase outputs for retry. Skip the four-phase completion summary.
 
 ### Auto Code Review (MANDATORY)
 
@@ -292,9 +304,9 @@ Include findings in final results.
 
 ## Step 4: Present Results & Next Steps
 
-**MANDATORY: Present results AND ask what to do next.**
-
-Read the phase documents whose paths orchestrate.sh logged during this run and present a concise synthesis. Then:
+After all four phases finish successfully, read the phase documents from this
+run, including the verified Deliver report. Present a concise synthesis and ask
+what to do next:
 
 ```javascript
 AskUserQuestion({
@@ -312,8 +324,6 @@ AskUserQuestion({
   }]
 })
 ```
-
-**PROHIBITED: Ending the session without asking this question.**
 
 ---
 

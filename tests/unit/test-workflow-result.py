@@ -101,6 +101,35 @@ sys.exit(1 if mode == "failed" else 0)
                     or 'orchestrate.sh ' + phase + ' ' in block
                     or phase == 'probe' and 'orchestrate.sh' in block and '--intensity=' in block)
 
+    def test_embrace_deliver_requires_its_own_completed_report(self):
+        self.engine.rename(self.engine.with_suffix('.py'))
+        self.engine.write_text('#!/usr/bin/env bash\nexec "${BASH_SOURCE[0]%.sh}.py" "$@"\n')
+        develop_report = self.results / 'tangle-validation-current.md'
+        develop_report.write_text('completed development')
+        delivery_report = self.results / 'delivery-current.md'
+        for command in ('commands/embrace.md', '.cursor-plugin/commands/octo-embrace.md',
+                        'adapters/factory/commands/octo-embrace.md'):
+            documentation = (ROOT / command).read_text()
+            blocks = re.findall(r'```bash\n(.*?)\n```', documentation, re.S)
+            recipe = next(block for block in blocks if ' ink "<user' in block)
+            recipe = recipe.replace('<tangle-validation file>', str(develop_report))
+            for mode in ('complete', 'failed', 'missing', 'foreign', 'invalid'):
+                with self.subTest(command=command, mode=mode):
+                    result = subprocess.run(
+                        ['bash', '-c', recipe + "\nprintf 'Continue to results\\n'"],
+                        cwd=self.home, env={**self.env, 'FIXTURE_MODE': mode},
+                        capture_output=True, text=True, timeout=15,
+                    )
+                    if mode == 'complete':
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertIn(str(delivery_report), result.stdout)
+                        self.assertIn('Continue to results', result.stdout)
+                    else:
+                        self.assertNotEqual(result.returncode, 0, result.stdout)
+                        self.assertIn('Deliver is incomplete', result.stderr)
+                        self.assertNotIn('Continue to results', result.stdout)
+                    self.assertEqual(develop_report.read_text(), 'completed development')
+
     def audit_git(self, *args):
         env = {key: value for key, value in self.env.items() if not key.startswith('GIT_')}
         env.update(GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1',
