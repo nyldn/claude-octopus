@@ -301,17 +301,19 @@ as a fallback; UberLLM's live price can differ.
 carries per-model prices. See the [API documentation](https://trustedrouter.com/docs?utm_source=claude-octopus).
 
 Model selection uses `TRUSTEDROUTER_MODEL`, then `OCTOPUS_TRUSTEDROUTER_MODEL`,
-then the session override set by `/octo:model-config set trustedrouter MODEL --session`,
-then the string `providers.trustedrouter.default` in
-`~/.claude-octopus/config/providers.json`. `OCTOPUS_PROVIDERS_CONFIG` can select
-another file. Detection, health, readiness and dispatch share this resolution.
+then `overrides.trustedrouter`, then `providers.trustedrouter.default`.
+Use `/octo:model-config trustedrouter MODEL --session` to save the override in
+`~/.claude-octopus/config/providers.json`. The override persists until it is
+changed or removed. When `OCTOPUS_PROVIDERS_CONFIG` selects another file, set
+`overrides.trustedrouter` in that file. Detection, health, readiness and
+dispatch read the selected file.
 An exact seat such as `trustedrouter-agent:deepseek/deepseek-v4-flash` uses its
 model pin without requiring a default. `TRUSTEDROUTER_ALLOWED_MODELS` restricts
 dispatch models; missing models, unsafe pins and invalid fallbacks fail closed.
 Bare selections may use the first allowed model when their configured model is
-excluded. Exact seat pins are never replaced. Configured defaults and automatic
-fallbacks and session overrides reject explicit-only models. Select those with an environment override
-or a qualified seat pin.
+excluded. Exact seat pins are never replaced. Configured defaults, automatic
+fallbacks and session overrides reject explicit-only models. Select those with
+an environment override or a qualified seat pin.
 
 Set `OCTOPUS_TRUSTEDROUTER_REASONING` for a model that accepts reasoning effort.
 The tool loop requires an explicit `none` for `openai/gpt-6-sol` and
