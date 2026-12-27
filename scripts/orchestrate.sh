@@ -2446,7 +2446,7 @@ if [[ "$OCTOPUS_ARTIFACT_READ_ONLY" != "true" && "$COMMAND" != "help" && "$COMMA
     export OCTOPUS_STATE_PROJECT_ROOT OCTOPUS_WORKFLOW_STATE_DIR
     if [[ "${1:-}" != --help && "${1:-}" != -h &&
           ( "$COMMAND" == init-workflow ||
-            ( "$COMMAND" =~ ^(discover|research|probe)$ && "${DRY_RUN:-false}" != true && $# -gt 0 ) ) ]]; then
+            ( "$COMMAND" =~ ^(discover|research|probe|develop|tangle)$ && "${DRY_RUN:-false}" != true && $# -gt 0 ) ) ]]; then
         state_init_status=0
         init_state >/dev/null || state_init_status=$?
         if [[ "$COMMAND" == init-workflow ]]; then
