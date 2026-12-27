@@ -15,7 +15,7 @@
         "source": "url",
         "url": "https://github.com/nyldn/claude-octopus.git"
       },
-      "description": "v12.3.6 - Doc Sync reports skipped files accurately, and Develop and Deliver stop when workflow state cannot be loaded. 31 personas, 49 commands, 64 skills. Run /octo:setup.",
+      "description": "v12.3.6 - Doc Sync reports skipped files accurately, and the Develop and Deliver skills stop when workflow state cannot be loaded. 31 personas, 49 commands, 64 skills. Run /octo:setup.",
       "version": "12.3.6",
       "author": {
         "name": "nyldn",

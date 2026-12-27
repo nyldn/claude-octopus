@@ -6,9 +6,9 @@
 
 ### Fixed
 
-- Doc Sync lists regular Markdown files in a consistent order and warns only when its 30-file limit leaves files unscanned. It preserves unusual filenames and stops before editing if discovery fails. ([#1839](https://github.com/nyldn/claude-octopus/pull/1839))
-- Develop stops before implementation if it cannot initialize workflow state, select the active phase, or load earlier decisions and context. ([#1840](https://github.com/nyldn/claude-octopus/pull/1840), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
-- Deliver stops before validation if it cannot initialize workflow state, select the active phase, or read saved decisions. ([#1841](https://github.com/nyldn/claude-octopus/pull/1841), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+- Doc Sync preserves unusual filenames and warns when its 30-file limit skips Markdown files. ([#1839](https://github.com/nyldn/claude-octopus/pull/1839))
+- The Develop skill stops if it cannot initialize, select, or read workflow state. ([#1840](https://github.com/nyldn/claude-octopus/pull/1840), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+- The Deliver skill stops if it cannot initialize state, select the active phase, or read saved decisions. ([#1841](https://github.com/nyldn/claude-octopus/pull/1841), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
 
 ## [12.3.5] - 2026-12-27
 

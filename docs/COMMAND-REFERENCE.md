@@ -636,8 +636,8 @@ Development phase — Multi-AI implementation with quality gates.
 - Applies 75% quality gate threshold
 - Shows visual indicator: 🐙 🛠️
 
-Develop stops before implementation if it cannot initialize workflow state,
-select the active phase, or load prior decisions and context. Retry after
+The `flow-develop` skill stops before implementation if it cannot initialize
+workflow state, select the active phase, or load prior decisions and context. Retry after
 resolving the state error.
 
 **Natural language triggers:**
@@ -664,8 +664,8 @@ Delivery phase — Validation, quality assurance, and PR comment posting.
 - **Auto-posts review findings as PR comments** when an open PR is detected (v8.44.0+)
 - Shows visual indicator: 🐙 ✅
 
-Deliver stops before validation if it cannot initialize workflow state, select
-the active phase, or read saved decisions. Retry after resolving the state error.
+The `flow-deliver` skill stops before validation if it cannot initialize workflow
+state, select the active phase, or read saved decisions. Retry after resolving the state error.
 
 Deliver records a SHA-256 digest when it validates the report. It checks the
 report again before saving completion or preparing a PR summary. If the report
