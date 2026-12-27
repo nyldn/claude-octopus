@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "12.3.0",
-  "description": "v12.3.0 \u2014 Providers with repeated temporary failures go on cooldown, a finished YAML workflow no longer blocks the next, and MCP clients can see which tools are read-only. Run /octo:setup.",
+  "version": "12.3.4",
+  "description": "v12.3.4 \u2014 Staged Review flags uncommitted submodule changes and Ship shows zero when there are no saved lessons. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"

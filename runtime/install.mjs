@@ -10,6 +10,8 @@ import {ensureStablePluginRoot, stableStatus, validateRootResult} from './plugin
 import {record, snapshot} from './install-state.mjs';
 
 export const PACKAGE_NAME = '@nyldn/octopus';
+// Not on the npm registry. Quoted because zsh expands the *; semver:* picks the newest release tag.
+export const INSTALL_SPEC = '"github:nyldn/claude-octopus#semver:*"';
 export const SUPPORTED_HOSTS = Object.freeze(['claude', 'codex', 'cursor', 'factory', 'opencode']);
 export const VALID_HOST_OPTIONS = Object.freeze(['auto', 'all', ...SUPPORTED_HOSTS]);
 export const HOST_REQUIRED_MANIFESTS = Object.freeze({
@@ -46,7 +48,7 @@ export const STARTER_LINK_DIRS = Object.freeze(['commands', 'skills', 'scripts',
  */
 
 const USAGE = [
-  `Usage: npx ${PACKAGE_NAME} install [options]`,
+  `Usage: npx ${INSTALL_SPEC} install [options]`,
   '',
   'Zero-dependency installer and setup planner for Claude Octopus.',
   'Defaults to a safe preview (--dry-run); pass --apply to create/repair',
@@ -1145,7 +1147,7 @@ export function runInstall(options = {}) {
   if (ephemeralRoot && mode === 'dry-run') {
     warnings.push(
       `Plugin root (${pluginRoot}) is inside an ephemeral npx/npm cache. ` +
-      `Install persistently via \`npm install -g ${PACKAGE_NAME}\` or \`/plugin install octo@nyldn-plugins\` before running --apply (or pass --allow-ephemeral).`,
+      `Install persistently via \`npm install -g ${INSTALL_SPEC}\` or \`/plugin install octo@nyldn-plugins\` before running --apply (or pass --allow-ephemeral).`,
     );
   }
   if (mode === 'dry-run' && hookFree && starterDestCheck && !starterDestCheck.ok) {
@@ -1199,7 +1201,7 @@ export function runInstall(options = {}) {
     exitCode = 1;
     errorDetail =
       `Refusing to --apply from ephemeral npx/npm cache (${pluginRoot}): npm may purge this cache and break the stable plugin link. ` +
-      `Install persistently via \`npm i -g ${PACKAGE_NAME}\` or \`/plugin install octo@nyldn-plugins\`, or pass --allow-ephemeral to override.`;
+      `Install persistently via \`npm install -g ${INSTALL_SPEC}\` or \`/plugin install octo@nyldn-plugins\`, or pass --allow-ephemeral to override.`;
   } else if (mode === 'apply' && hookFree && starterDestCheck && !starterDestCheck.ok) {
     result = 'blocked';
     exitCode = 1;
@@ -1303,11 +1305,11 @@ export function runInstall(options = {}) {
       ]
     : ephemeralRoot
       ? [
-          `Install persistently and apply: \`npm install -g ${PACKAGE_NAME} && octopus install ${applyFlags} && octopus setup\``,
+          `Install persistently and apply: \`npm install -g ${INSTALL_SPEC} && octopus install ${applyFlags} && octopus setup\``,
           'Follow the host-specific commands above to enable Octopus in your AI coding host.',
         ]
       : [
-          `Apply from this persistent checkout: \`octopus install ${applyFlags} && octopus setup\` (or install globally first: \`npm install -g ${PACKAGE_NAME} && octopus install ${applyFlags} && octopus setup\`).`,
+          `Apply from this persistent checkout: \`octopus install ${applyFlags} && octopus setup\` (or install globally first: \`npm install -g ${INSTALL_SPEC} && octopus install ${applyFlags} && octopus setup\`).`,
           'Follow the host-specific commands above to enable Octopus in your AI coding host.',
         ];
 
@@ -1421,7 +1423,7 @@ function formatHumanOutput(output) {
 }
 
 /**
- * CLI entry point for `npx @nyldn/octopus install`.
+ * CLI entry point for `octopus install`.
  * @param {string[]} [argv]
  * @param {NodeJS.ProcessEnv} [env]
  * @param {CliIo} [io]

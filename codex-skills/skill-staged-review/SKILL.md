@@ -62,9 +62,14 @@ Define `octopus_staged_review_diff`, admit the diff for the resolved
 `OCTOPUS_STAGED_REVIEW_SCOPE` (`staged`, `working-tree`, or `commit`) and
 optional `OCTOPUS_STAGED_REVIEW_PATH`, create `REVIEW_DIR` with `mktemp -d`,
 write the admitted diff to `$REVIEW_DIR/staged.diff`, record the admitted tree
-OID from `Review snapshot: base tree <base>, staged tree <staged>`, and export
-`OCTOPUS_STAGED_REVIEW_DIR="$REVIEW_DIR"` so Stage 2 reuses the exact same
-snapshot.
+OID from `Review snapshot: base tree <base>, staged tree <staged>`, and save
+the printed `OCTOPUS_STAGED_REVIEW_DIR` assignment with this review. Restore it
+before running Stage 2 in a fresh shell or after resuming.
+
+Working-tree review stops if the selected scope includes paths marked
+`skip-worktree` or `assume-unchanged`, since Git can omit their current contents.
+Use a complete checkout for the intended scope before retrying. Review
+uncommitted submodule changes separately inside the submodule.
 
 ```bash
 # Admit the complete review snapshot for the selected scope before any review.
@@ -87,7 +92,8 @@ import sys
 import tempfile
 
 scope = os.environ.get('OCTOPUS_STAGED_REVIEW_SCOPE', 'staged').strip() or 'staged'
-scope_path = os.environ.get('OCTOPUS_STAGED_REVIEW_PATH', '').strip()
+# A Git path can contain leading, trailing, or only whitespace.
+scope_path = os.environ.get('OCTOPUS_STAGED_REVIEW_PATH', '')
 if scope not in ('staged', 'working-tree', 'commit'):
     sys.exit(f'Review incomplete: unsupported review scope {scope!r} (supported: staged, working-tree, commit).')
 
@@ -116,16 +122,28 @@ if scope == 'staged':
     staged = subprocess.check_output(['git', 'write-tree']).decode().strip()
     base = resolve_head_base()
 elif scope == 'working-tree':
-    # Freeze the full working tree via a private temporary index (never mutating .git/index).
+    # Freeze the working tree using a private copy of Git's active index.
     base = resolve_head_base()
-    git_dir = subprocess.check_output(['git', 'rev-parse', '--git-dir']).decode().strip()
-    real_index = os.path.join(git_dir, 'index')
+    index_path = subprocess.check_output(['git', 'rev-parse', '--git-path', 'index'])
+    real_index = os.fsdecode(index_path.removesuffix(b'\n'))
     with tempfile.TemporaryDirectory(prefix='octo-wt-index-') as tmpdir:
         tmp_index = os.path.join(tmpdir, 'index')
-        if os.path.exists(real_index):
-            shutil.copy2(real_index, tmp_index)
+        try:
+            shutil.copyfile(real_index, tmp_index)
+        except FileNotFoundError:
+            # Git can start with no index. Other read errors must stop review.
+            pass
         wt_env = git_env.copy()
         wt_env['GIT_INDEX_FILE'] = tmp_index
+        # Without an explicit path, git add -A covers the whole checkout even
+        # when called from a subdirectory. Use a top-level pathspec for that case.
+        scope_git = ['git'] if scope_path else ['git', '--no-literal-pathspecs']
+        worktree_pathspec = pathspec if scope_path else ['--', ':/']
+        index_entries = subprocess.check_output(
+            scope_git + ['ls-files', '-v', '-z'] + worktree_pathspec, env=wt_env).split(b'\0')
+        if any(entry[:1].upper() == b'S' or entry[:1].islower() for entry in index_entries):
+            sys.exit('Review incomplete: the selected working-tree scope contains skip-worktree or assume-unchanged paths. '
+                     'Preserve local changes and make the selected scope complete before retrying.')
         if scope_path:
             # A path already removed via `git rm` is absent from both the copied
             # index and the worktree, so `git add -A -- <path>` would fail with
@@ -144,6 +162,15 @@ elif scope == 'working-tree':
                 subprocess.check_call(['git', 'add', '-A', '--', scope_path], env=wt_env)
         else:
             subprocess.check_call(['git', 'add', '-A'], env=wt_env)
+        # A tree can record a submodule commit ID but cannot record pending
+        # changes inside it. Inspect the live checkout before admitting the tree.
+        raw_worktree = subprocess.check_output(
+            scope_git + ['diff-files', '--raw', '-z', '--no-renames', '--ignore-submodules=none']
+            + worktree_pathspec, env=wt_env).split(b'\0')
+        for header, path in zip(raw_worktree[::2], raw_worktree[1::2]):
+            if header.startswith(b':160000 '):
+                sys.exit(f'Review incomplete: working-tree submodule {os.fsdecode(path)!r} has changes '
+                         'that need separate source review inside the submodule.')
         staged = subprocess.check_output(['git', 'write-tree'], env=wt_env).decode().strip()
 else:  # commit (HEAD~1..HEAD)
     head_tree = subprocess.run(['git', 'rev-parse', '--verify', '--quiet', 'HEAD^{tree}'],
@@ -324,6 +351,7 @@ REVIEW_DIR=$(mktemp -d "${TMPDIR:-/tmp}/octopus-staged-review.XXXXXX") || exit 1
 printf '%s\n' "$DIFF_CONTENT" > "$REVIEW_DIR/staged.diff" || exit 1
 export OCTOPUS_STAGED_REVIEW_DIR="$REVIEW_DIR"
 printf 'Admitted review snapshot: %s/staged.diff\n' "$REVIEW_DIR"
+printf 'OCTOPUS_STAGED_REVIEW_DIR=%q\n' "$OCTOPUS_STAGED_REVIEW_DIR"
 ```
 
 If snapshot admission fails (empty diff, unsupported scope, unavailable parent
@@ -417,11 +445,11 @@ Runs stub detection and full code quality review.
 
 ### Step 1: Reuse or admit the review snapshot and check for stubs
 
-When `OCTOPUS_STAGED_REVIEW_DIR` is set (non-empty), Stage 2 MUST reuse
-`$OCTOPUS_STAGED_REVIEW_DIR/staged.diff` from Stage 1 Step 1b; if that file is
-missing or unreadable, stop and return **INCOMPLETE** rather than silently
-admitting a fresh snapshot. Reserve fresh snapshot admission exclusively for
-standalone Stage 2 runs when `OCTOPUS_STAGED_REVIEW_DIR` is unset or empty.
+For a two-stage review, restore the printed `OCTOPUS_STAGED_REVIEW_DIR`
+assignment from Stage 1 Step 1b. If the assignment or its `staged.diff` file
+is unavailable, stop and return **INCOMPLETE**. For an explicitly requested
+Stage 2-only review, set `OCTOPUS_STAGED_REVIEW_STANDALONE=true` and leave
+`OCTOPUS_STAGED_REVIEW_DIR` unset.
 The admission helper in Stage 1 Step 1b checks changed source files for stubs,
 placeholders and short files, then returns the complete diff for the quality
 review. Deleted files remain in the diff and have no postimage file to scan.
@@ -430,13 +458,10 @@ review. Deleted files remain in the diff and have no postimage file to scan.
 
 **After admitting and scanning the staged snapshot, dispatch its diff for parallel quality review.** A Claude-only review pipeline misses what external models catch — Codex excels at logic errors and correctness, while Antigravity provides an independent security and edge-case analysis. Using both produces higher-confidence findings.
 
-Run this entire block in one Bash call. When `OCTOPUS_STAGED_REVIEW_DIR` is
-set, it reuses `$OCTOPUS_STAGED_REVIEW_DIR/staged.diff` and stops as
-**INCOMPLETE** if that file is missing or unreadable. For standalone Stage 2
-runs (when `OCTOPUS_STAGED_REVIEW_DIR` is unset or empty), define
-`octopus_staged_review_diff` from Stage 1 Step 1b above in the same shell so
-this block admits one fresh snapshot before checking provider availability and
-sends the same diff to each available reviewer.
+Run this entire block in one Bash call. For a standalone Stage 2 review,
+define `octopus_staged_review_diff` from Stage 1 Step 1b in that shell. The
+block admits one snapshot before checking provider availability and sends the
+same diff to each available reviewer.
 
 ```bash
 if [[ -n "${OCTOPUS_STAGED_REVIEW_DIR:-}" ]]; then
@@ -449,7 +474,7 @@ if [[ -n "${OCTOPUS_STAGED_REVIEW_DIR:-}" ]]; then
     printf 'Review incomplete: failed to read admitted snapshot at %s/staged.diff.\n' "$REVIEW_DIR" >&2
     exit 1
   }
-else
+elif [[ "${OCTOPUS_STAGED_REVIEW_STANDALONE:-}" == true ]]; then
   if ! declare -F octopus_staged_review_diff >/dev/null 2>&1; then
     printf 'Review incomplete: define octopus_staged_review_diff from Stage 1 Step 1b before standalone Stage 2 admission.\n' >&2
     exit 1
@@ -457,6 +482,9 @@ else
   DIFF_CONTENT=$(octopus_staged_review_diff) || exit 1
   REVIEW_DIR=$(mktemp -d "${TMPDIR:-/tmp}/octopus-staged-review.XXXXXX") || exit 1
   printf '%s\n' "$DIFF_CONTENT" > "$REVIEW_DIR/staged.diff" || exit 1
+else
+  printf '%s\n' 'Review incomplete: restore OCTOPUS_STAGED_REVIEW_DIR from Stage 1 Step 1b before Stage 2.' >&2
+  exit 1
 fi
 printf 'Staged review input: %s/staged.diff\n' "$REVIEW_DIR"
 

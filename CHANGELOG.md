@@ -2,11 +2,49 @@
 
 ## [Unreleased]
 
+## [12.3.4] - 2026-12-27
+
+### Fixed
+
+- Staged Review stops when a working-tree review would omit uncommitted changes inside a selected submodule. ([#1828](https://github.com/nyldn/claude-octopus/pull/1828), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+- Ship reports a single zero when there are no saved lesson headings. ([#1830](https://github.com/nyldn/claude-octopus/pull/1830), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+
+### Tests
+
+- The macOS test runner comparison ignores a transient Bash process-group notice. ([#1829](https://github.com/nyldn/claude-octopus/pull/1829))
+
+## [12.3.3] - 2026-12-26
+
+### Fixed
+
+- Research stops if its validated synthesis changes before display. ([#1824][v12.3.3-1824])
+- Staged Review snapshots the working tree using Git's active index. ([#1825][v12.3.3-1825])
+- Staged Review stops for selected paths with index flags that hide edits. ([#1826][v12.3.3-1826])
+- Ship checks archives and submodules before tagging and supports state retries. ([#1806][v12.3.3-1806])
+
+[v12.3.3-1824]: https://github.com/nyldn/claude-octopus/pull/1824
+[v12.3.3-1825]: https://github.com/nyldn/claude-octopus/pull/1825
+[v12.3.3-1826]: https://github.com/nyldn/claude-octopus/pull/1826
+[v12.3.3-1806]: https://github.com/nyldn/claude-octopus/pull/1806
+
+## [12.3.2] - 2026-12-26
+
+### Fixed
+
+- Audit uses the available task tools or keeps its checklist in the conversation when the host does not provide them. ([#1819](https://github.com/nyldn/claude-octopus/pull/1819))
+- Rollback stops before creating a safety checkpoint when it cannot read a valid timestamp. ([#1820](https://github.com/nyldn/claude-octopus/pull/1820))
+- Ship summaries count resolved issues from the saved issue table, still support older checklists, and display a single zero when there are no entries. ([#1821](https://github.com/nyldn/claude-octopus/pull/1821))
+- Resume keeps looking for a saved handoff when it cannot resolve the host state path. ([#1822](https://github.com/nyldn/claude-octopus/pull/1822))
+
+## [12.3.1] - 2026-12-26
+
 ### Changed
 
 - Model routing guidance names the current Codex models. Automatic defaults are unchanged.
 - The routing guide says when to step up a model, raise effort, or get a plan challenged.
-- Council can pick a different roster now that benchmark scores count again.
+- Council can pick a different roster now that benchmark scores count again ([#1813](https://github.com/nyldn/claude-octopus/pull/1813)).
+- Releases finish without a failed npm upload. Publishing to npm is now a manual,
+  optional step.
 
 ### Fixed
 
@@ -14,6 +52,12 @@
 - Claude models now match their Council benchmark scores.
 - Benchmark refreshes keep upstream's publication date and leave the old data in place on failure.
 - Model cost comparisons apply long-context prices to every GPT seat, not only Astra.
+- The npm and npx install instructions use the published GitHub tags ([#1814](https://github.com/nyldn/claude-octopus/pull/1814)).
+- Council's `--benchmark on` works when Octopus is installed from GitHub ([#1816](https://github.com/nyldn/claude-octopus/pull/1816)).
+- Staged Review keeps both stages on the snapshot admitted at the start of the review.
+  Restoring a review in a new shell requires that original snapshot ([#1815](https://github.com/nyldn/claude-octopus/pull/1815)).
+- The OrcaRouter model picker drops the unverified Opus 4.8 pin ([#1812](https://github.com/nyldn/claude-octopus/pull/1812)).
+- Staged Review preserves spaces in Git paths and stops when the requested path has no changes ([#1817](https://github.com/nyldn/claude-octopus/pull/1817)).
 
 ## [12.3.0] - 2026-12-25
 
