@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [12.3.4] - 2026-12-27
+
 ### Fixed
 
 - Staged Review stops when a working-tree review would omit uncommitted changes inside a selected submodule. ([#1828](https://github.com/nyldn/claude-octopus/pull/1828), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
