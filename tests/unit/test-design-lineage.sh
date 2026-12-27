@@ -135,7 +135,7 @@ assert_contains "$SKILL_CONTENT" "flow-develop" "discovery: integration with flo
 
 # ── Branch tracking ──────────────────────────────────────────────────────────
 
-assert_contains "$SKILL_CONTENT" "git rev-parse --abbrev-ref HEAD" "branch tracking: git branch detection documented"
+assert_contains "$SKILL_CONTENT" "git symbolic-ref --quiet HEAD" "branch tracking: git branch detection documented"
 
 assert_contains "$SKILL_CONTENT" "slashes replaced with dashes" "branch tracking: slash sanitization documented"
 
@@ -190,6 +190,7 @@ git -C "$fixture/project" -c user.name=Test -c user.email=test@example.invalid \
     commit -q --allow-empty -m "Initial commit"
 mkdir -p "$fixture/plain" "$fixture/unborn"
 git -C "$fixture/unborn" init -q
+git -C "$fixture/unborn" symbolic-ref HEAD refs/heads/first-draft
 designs_dir=$(design_store "$fixture/project" "$fixture/home")
 mkdir -p "$designs_dir"
 write_design() {
@@ -677,6 +678,8 @@ for tree in skills .claude/skills codex-skills; do
         expected_branch=no-branch
         if [[ "$project" == project ]]; then
             expected_branch=feature/auth
+        elif [[ "$project" == unborn ]]; then
+            expected_branch=first-draft
         fi
         expected_slug=${expected_branch//\//-}
         test_case "$tree saves and finds a design on $expected_branch ($project fixture)"
@@ -698,6 +701,39 @@ for tree in skills .claude/skills codex-skills; do
             test_fail "expected a filename for $expected_branch and matching revision lookup"
         fi
     done
+
+    test_case "$tree separates unborn branches and keeps the branch name after a same-named tag"
+    if (
+        project_dir="$fixture/$tree-symbolic-branch-project"
+        mkdir -p "$project_dir" || exit 1
+        cd "$project_dir" || exit 1
+        git init -q || exit 1
+        export HOME="$fixture/$tree-symbolic-branch-home" USER=reviewer
+        git symbolic-ref HEAD refs/heads/draft/one || exit 1
+        first=$(bash -c "$save") || exit 1
+        grep -Fxq 'branch: draft/one' "${first#Design saved to }" || exit 1
+
+        git symbolic-ref HEAD refs/heads/draft/two || exit 1
+        chosen=$(bash -c "$lookup"$'\nprintf "%s" "$SUPERSEDES"') || exit 1
+        context=$(bash -c "$discovery"$'\nprintf "%s" "$DESIGN_CONTEXT"') || exit 1
+        [[ -z "$chosen" && -z "$context" ]] || exit 1
+
+        second=$(bash -c "$save") || exit 1
+        second_path=${second#Design saved to }
+        grep -Fxq 'branch: draft/two' "$second_path" || exit 1
+        git -c user.name=Test -c user.email=test@example.invalid \
+            -c commit.gpgsign=false -c core.hooksPath=/dev/null \
+            commit -q --allow-empty -m 'Initial commit' || exit 1
+        git -c tag.gpgSign=false tag draft/two || exit 1
+        chosen=$(bash -c "$lookup"$'\nprintf "%s" "$SUPERSEDES"') || exit 1
+        [[ "$chosen" == "${second_path##*/}" ]] || exit 1
+        context=$(bash -c "$discovery"$'\nprintf "%s" "$DESIGN_CONTEXT"') || exit 1
+        [[ "$context" == *'for branch draft/two:'* && "$context" == *'# Design: [Title]'* ]]
+    ); then
+        test_pass
+    else
+        test_fail "save, revision linking, and discovery must use the exact symbolic branch name"
+    fi
 
     test_case "$tree keeps non-ASCII whitespace in the exact Git branch name"
     if (

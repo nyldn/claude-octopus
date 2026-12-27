@@ -74,8 +74,9 @@ Design documents follow a strict naming convention:
 
 Where:
 - `{user}` -- the current OS username (`$USER` or `whoami`)
-- `{branch}` -- the current git branch with slashes replaced with dashes,
-  or `no-branch` if Git cannot resolve `HEAD`
+- `{branch}` -- the current Git branch, including before the first commit,
+  with slashes replaced with dashes. Detached checkouts use `HEAD`, and
+  directories without a resolvable Git branch or commit use `no-branch`.
 - `{datetime}` -- ISO 8601 compact timestamp (`YYYYMMDD-HHmmss`)
 
 If that filename already exists, the new design adds a unique suffix before
@@ -88,7 +89,9 @@ chris-feature-auth-refactor-design-20260321-143022.md
 
 Resolution:
 ```bash
-BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || BRANCH=no-branch
+BRANCH=$(git symbolic-ref --quiet HEAD 2>/dev/null ||
+    git rev-parse --abbrev-ref HEAD 2>/dev/null) || BRANCH=no-branch
+BRANCH=${BRANCH#refs/heads/}
 BRANCH_SLUG=${BRANCH//\//-}
 DATETIME=$(date -u +"%Y%m%d-%H%M%S") || exit 1
 FILENAME="${USER}-${BRANCH_SLUG}-design-${DATETIME}.md"
@@ -152,7 +155,9 @@ After a brainstorm, planning, or define workflow produces design output, save it
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
 DESIGNS_DIR=$(bash "$OCTO_ROOT/scripts/helpers/design-storage-path.sh") || exit 1
 
-BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || BRANCH=no-branch
+BRANCH=$(git symbolic-ref --quiet HEAD 2>/dev/null ||
+    git rev-parse --abbrev-ref HEAD 2>/dev/null) || BRANCH=no-branch
+BRANCH=${BRANCH#refs/heads/}
 if [[ -n "${SUPERSEDES:-}" ]]; then
     python3 -I "$OCTO_ROOT/scripts/helpers/design-revisions.py" "$DESIGNS_DIR" \
         --history-from="$SUPERSEDES" --branch="$BRANCH" >/dev/null || exit 1
@@ -288,7 +293,9 @@ predecessor. That file could be the current revision.
 ```bash
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
 DESIGNS_DIR=$(bash "$OCTO_ROOT/scripts/helpers/design-storage-path.sh") || exit 1
-BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || BRANCH=no-branch
+BRANCH=$(git symbolic-ref --quiet HEAD 2>/dev/null ||
+    git rev-parse --abbrev-ref HEAD 2>/dev/null) || BRANCH=no-branch
+BRANCH=${BRANCH#refs/heads/}
 BRANCH_DESIGNS=$(python3 -I "$OCTO_ROOT/scripts/helpers/design-revisions.py" "$DESIGNS_DIR" \
     --branch-designs="$BRANCH") || exit 1
 SUPERSEDES=${BRANCH_DESIGNS%%$'\n'*}
@@ -316,8 +323,12 @@ python3 -I "$OCTO_ROOT/scripts/helpers/design-revisions.py" "${DESIGNS_DIR:?}" -
 ### Recover a cross-branch link from an older Octopus version
 
 Older versions could save a link between branch names that differed only by
-leading or trailing non-ASCII whitespace. If validation reports that two
-revisions name different branches, pause design writes and keep a complete
+leading or trailing non-ASCII whitespace. They could also record `no-branch`
+before a branch's first commit or a `heads/` prefix when a tag matched the
+branch's name. Affected designs remain available through keyword search.
+
+If validation reports that two revisions name different branches, pause design
+writes and keep a complete
 backup outside the live design store. In a separate copy, check the stored
 branch names and ask the user which history the affected design belongs to.
 Update its `supersedes` entry to a verified same-branch predecessor, or remove
@@ -343,7 +354,9 @@ does not support identity-checked discovery.
 ```bash
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
 DESIGNS_DIR=$(bash "$OCTO_ROOT/scripts/helpers/design-storage-path.sh") || exit 1
-BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || BRANCH=no-branch
+BRANCH=$(git symbolic-ref --quiet HEAD 2>/dev/null ||
+    git rev-parse --abbrev-ref HEAD 2>/dev/null) || BRANCH=no-branch
+BRANCH=${BRANCH#refs/heads/}
 
 BRANCH_DESIGNS=
 SUPERSEDES=
