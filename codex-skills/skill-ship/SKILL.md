@@ -366,7 +366,11 @@ fi
 
 **Count total lessons:**
 ```bash
-LESSON_COUNT=$(grep -c "^## " .octo/LESSONS.md 2>/dev/null || echo "0")
+LESSON_COUNT=0
+if [[ -f .octo/LESSONS.md ]]; then
+  LESSON_COUNT=$(awk '/^## / { count++ } END { print count + 0 }' .octo/LESSONS.md) ||
+    LESSON_COUNT=unavailable
+fi
 echo "Total lessons captured: $LESSON_COUNT"
 ```
 

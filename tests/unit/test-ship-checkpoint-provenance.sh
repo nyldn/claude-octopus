@@ -1340,6 +1340,8 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
     metrics = next(line for line in source.splitlines() if line.endswith(': Count Metrics'))
     recipe = source.split(metrics, 1)[1].split('\x60\x60\x60bash\n', 1)[1]
     recipe = recipe.split('\x60\x60\x60', 1)[0]
+    capture_recipe = source.split('**Count total lessons:**', 1)[1].split('\x60\x60\x60bash\n', 1)[1]
+    capture_recipe = capture_recipe.split('\x60\x60\x60', 1)[0]
     for name, (issues, lessons, resolved, captured) in cases.items():
         with tempfile.TemporaryDirectory() as temporary:
             checkout = Path(temporary).resolve()
@@ -1354,9 +1356,15 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
             wanted = f'Issues resolved: {resolved}\nLessons captured: {captured}\n'
             if result.returncode or result.stdout != wanted or result.stderr:
                 failures.append(f'{tree} / {name}: {result.returncode}, {result.stdout!r}, {result.stderr!r}')
+            capture = subprocess.run(['bash', '-euo', 'pipefail', '-c', capture_recipe], cwd=temporary,
+                                     env=fixture_env, capture_output=True, text=True, timeout=5)
+            wanted_capture = f'Total lessons captured: {captured}\n'
+            if capture.returncode or capture.stdout != wanted_capture or capture.stderr:
+                failures.append(f'{tree} / {name} (capture): {capture.returncode}, '
+                                f'{capture.stdout!r}, {capture.stderr!r}')
 if failures:
     sys.exit('\n'.join(failures))
-print(f'{len(cases) * 5} shipping summary controls passed')
+print(f'{len(cases) * 5 * 2} shipping count controls passed')
 PY_SHIP_METRICS
 then test_pass; else test_fail "shipping metrics differ from the saved records"; fi
 test_summary
