@@ -990,8 +990,15 @@ changes, run Staged Review again.
 
 Working-tree scope uses Git's active index, including an alternate index set
 with `GIT_INDEX_FILE`. If the selected scope contains paths marked
-`skip-worktree` or `assume-unchanged`, the review stops. Use a complete checkout
-for the selected paths before retrying.
+`skip-worktree` or `assume-unchanged`, the review stops. Preserve local edits
+first. If you use sparse checkout, bring the selected paths into the working
+tree. Clear any remaining flags in the same active index as the review, then
+retry. Use the command that matches the flag on each affected path.
+
+```bash
+git update-index --no-skip-worktree -- path/to/file
+git update-index --no-assume-unchanged -- path/to/file
+```
 
 **When to use:** After completing a feature with a defined spec, before merging. More thorough than `/octo:review`.
 
