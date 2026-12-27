@@ -743,6 +743,33 @@ agent_predicates() {
         test_fail "TrustedRouter fallback lost the pinned model or ignored an admission requirement"
     fi
 
+    test_case "TrustedRouter fallback honors invocation pin precedence for explicit-only models"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/fallback-chain.sh"
+        export OCTOPUS_PROVIDERS_CONFIG="$TEST_TMP_DIR/trustedrouter-frontier-config.json"
+        unset TRUSTEDROUTER_MODEL OCTOPUS_TRUSTEDROUTER_MODEL TRUSTEDROUTER_ALLOWED_MODELS
+        model=openai/gpt-6.3-astra
+        standard_model=deepseek/deepseek-v4-flash
+        jq -n --arg model "$model" '{providers:{trustedrouter:{default:$model}},
+          routing:{fallbackChains:{default:[{provider:"trustedrouter",model:$model}]}}}' \
+            > "$OCTOPUS_PROVIDERS_CONFIG" || exit 1
+
+        rc=0
+        octo_fallback_chain_agent_specs default || rc=$?
+        [[ "$rc" == 2 ]] || exit 1
+        native=$(TRUSTEDROUTER_MODEL="$model" OCTOPUS_TRUSTEDROUTER_MODEL="$standard_model" \
+            octo_fallback_chain_agent_specs default) || exit 1
+        alias=$(OCTOPUS_TRUSTEDROUTER_MODEL="$model" octo_fallback_chain_agent_specs default) || exit 1
+        rc=0
+        TRUSTEDROUTER_MODEL="$standard_model" OCTOPUS_TRUSTEDROUTER_MODEL="$model" \
+            octo_fallback_chain_agent_specs default || rc=$?
+        [[ "$native" == "trustedrouter-agent:$model" && "$alias" == "$native" && "$rc" == 2 ]]
+    ); then
+        test_pass
+    else
+        test_fail "TrustedRouter fallback disagrees with runtime model-pin precedence"
+    fi
+
     test_case "standalone resolver availability does not invoke an undefined loader"
     octo_fixture_value="fixture-value"
     standalone_rc=0

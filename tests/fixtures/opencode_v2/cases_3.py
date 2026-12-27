@@ -80,17 +80,22 @@ spawn_agent opencode fixture fixture implementer tangle
             self.assertEqual(fields[4:6], ["OpenCode requires saved-login-preserving session storage", "125"])
 
     def test_opencode_probes_preserve_only_their_required_credentials(self):
-            """Metadata needs no Mistral key; login needs it but never the search key."""
-            self.env.update(CLI_VERSION="2.0.23", MISTRAL_API_KEY="fixture", KEENABLE_API_KEY="search-fixture")
+            """Login keeps the Mistral key and strips unrelated search and router keys."""
+            self.env.update(MISTRAL_API_KEY="fixture", KEENABLE_API_KEY="search-fixture",
+                            TRUSTEDROUTER_API_KEY="router-fixture")
             self.cli.write_text(self.cli.read_text().replace(
                 'printf called >>',
                 '[ -z "${KEENABLE_API_KEY+x}" ] || exit 70\n'
+                '[ -z "${TRUSTEDROUTER_API_KEY+x}" ] || exit 74\n'
                 'if [ "$1" = --version ]; then [ -z "${MISTRAL_API_KEY+x}" ] || exit 71; '
                 'else [ "$MISTRAL_API_KEY" = fixture ] || exit 72; fi\nprintf called >>', 1))
-            for action in ("_octo_opencode_cli_major", "_octo_opencode_has_saved_login"):
-                with self.subTest(action=action):
+            for version, action in product(("1.18.34", "2.0.23"),
+                                           ("_octo_opencode_cli_major", "_octo_opencode_has_saved_login")):
+                with self.subTest(version=version, action=action):
+                    self.env["CLI_VERSION"] = version
                     result = self.shell('source scripts/lib/auth.sh; ' + action + '; rc=$?; '
-                                        '[[ "$KEENABLE_API_KEY" == search-fixture && "$MISTRAL_API_KEY" == fixture ]] || exit 73; exit "$rc"')
+                                        '[[ "$KEENABLE_API_KEY" == search-fixture && "$MISTRAL_API_KEY" == fixture '
+                                        '&& "$TRUSTEDROUTER_API_KEY" == router-fixture ]] || exit 73; exit "$rc"')
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_selected_admission_failure_preserves_broad_cache(self):

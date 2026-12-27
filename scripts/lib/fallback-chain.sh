@@ -210,9 +210,10 @@ octo_fallback_spec_matches_invocation_pin() {
         env_var="$(octo_provider_model_env "$provider" 2>/dev/null || true)"
         [[ -n "$env_var" ]] && pinned="${!env_var:-}"
     fi
-    if [[ -z "$pinned" && "$provider" == "claude" ]]; then
-        pinned="${CLAUDE_MODEL:-}"
-    fi
+    case "$provider" in
+        claude) pinned="${pinned:-${CLAUDE_MODEL:-}}" ;;
+        trustedrouter) pinned="${TRUSTEDROUTER_MODEL:-$pinned}" ;;
+    esac
     [[ -n "$pinned" ]] || return 1
     [[ "$(octo_model_canonical_id "$pinned")" == "$(octo_model_canonical_id "$model")" ]]
 }
