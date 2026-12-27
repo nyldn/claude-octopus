@@ -590,6 +590,12 @@ empty_task_synthesis="$synthesis_results/probe-synthesis-empty-task.md"
 empty_ordered_task_synthesis="$synthesis_results/probe-synthesis-empty-ordered-task.md"
 empty_quoted_task_synthesis="$synthesis_results/probe-synthesis-empty-quoted-task.md"
 task_finding_synthesis="$synthesis_results/probe-synthesis-task-finding.md"
+commented_task_synthesis="$synthesis_results/commented-task.md"
+multiline_comment_task_synthesis="$synthesis_results/multiline-comment-task.md"
+task_after_comment_synthesis="$synthesis_results/task-after-comment.md"
+tight_comment_task_synthesis="$synthesis_results/tight-comment-task.md"
+padded_list_code_synthesis="$synthesis_results/padded-list-code.md"
+padded_ordered_list_code_synthesis="$synthesis_results/padded-ordered-list-code.md"
 literal_brackets_synthesis="$synthesis_results/probe-synthesis-literal-brackets.md"
 quoted_comment_synthesis="$synthesis_results/probe-synthesis-quoted-comment.md"
 closed_quote_comment_synthesis="$synthesis_results/probe-synthesis-closed-quote-comment.md"
@@ -637,6 +643,12 @@ printf '# Findings\n- [ ]\n' > "$empty_task_synthesis"
 printf '# Findings\n1. [x]\n' > "$empty_ordered_task_synthesis"
 printf '# Findings\n> - [X]   \n' > "$empty_quoted_task_synthesis"
 printf '# Findings\n- [ ] Authentication failed.\n' > "$task_finding_synthesis"
+printf '# Findings\n- [ ] <!-- pending -->\n' > "$commented_task_synthesis"
+printf '# Findings\n> 1. [x] <!-- pending\n>    internal notes -->\n' > "$multiline_comment_task_synthesis"
+printf '# Findings\n- [X] <!-- note --> Verified finding.\n' > "$task_after_comment_synthesis"
+printf '# Findings\n- [ ]<!-- note -->\n' > "$tight_comment_task_synthesis"
+printf '# Findings\n-    \n      # Verified finding.\n' > "$padded_list_code_synthesis"
+printf '# Findings\n10.    \n        # Verified finding.\n' > "$padded_ordered_list_code_synthesis"
 printf '# Findings\n[ ]\n' > "$literal_brackets_synthesis"
 printf '# Findings\n> - <!-- Pending findings.\n>   Hidden draft notes. -->\n' > "$quoted_comment_synthesis"
 printf '# Findings\n> <!-- Pending findings.\n\nVerified finding.\n' > "$closed_quote_comment_synthesis"
@@ -723,7 +735,8 @@ for entry in "${verification_entries[@]}"; do
         "$commented_separator_synthesis" "$multiline_separator_synthesis" "$setext_synthesis" \
         "$indented_setext_synthesis" "$tabbed_setext_synthesis" "$indented_hidden_synthesis" \
         "$empty_containers_synthesis" "$empty_task_synthesis" "$empty_ordered_task_synthesis" \
-        "$empty_quoted_task_synthesis" "$quoted_comment_synthesis" "$empty_fence_synthesis" \
+        "$empty_quoted_task_synthesis" "$commented_task_synthesis" "$multiline_comment_task_synthesis" \
+        "$quoted_comment_synthesis" "$empty_fence_synthesis" \
         "$empty_quoted_fence_synthesis" "$closed_quote_synthesis" "$reference_only_synthesis" \
         "$escaped_reference_synthesis" "$escaped_reference_destination" "$escaped_reference_title" \
         "$list_comment" "$longest_reference" "$unicode_reference" "$empty_list_fence" \
@@ -742,7 +755,9 @@ for entry in "${verification_entries[@]}"; do
         "$indented_separator_synthesis" "$separator_then_finding_synthesis" "$hash_text_synthesis" \
         "$list_then_separator_synthesis" "$quoted_finding_synthesis" "$fenced_finding_synthesis" \
         "$tilde_finding_synthesis" "$finding_after_setext_synthesis" "$quoted_fence_synthesis" \
-        "$task_finding_synthesis" "$literal_brackets_synthesis" "$comment_heading_synthesis" \
+        "$task_finding_synthesis" "$task_after_comment_synthesis" "$tight_comment_task_synthesis" \
+        "$padded_list_code_synthesis" "$padded_ordered_list_code_synthesis" \
+        "$literal_brackets_synthesis" "$comment_heading_synthesis" \
         "$split_separator_synthesis" "$reference_followed_by_finding" "$invalid_reference_synthesis" \
         "$escaped_closing_bracket_synthesis" "$unterminated_reference_destination" "$unterminated_reference_title" \
         "$closed_quote_comment_synthesis" "$nested_quote_comment_synthesis" "$quoted_rule_comment_synthesis" \

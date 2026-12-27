@@ -299,7 +299,12 @@ if ! LC_ALL=C awk '
           content = "    " content
           column = length(marker) + 1
         }
-        if (column == length(marker)) column++
+        if (content == "" || column == length(marker)) column = length(marker) + 1
+        # Route a checkbox followed by a comment through the same comment
+        # parser as other list content. Any visible text after it still counts.
+        if (content ~ /^\[[[:blank:]xX]\][ \t]+<!--/) {
+          sub(/^\[[[:blank:]xX]\][ \t]+/, "", content)
+        }
         visible = content
         scope = scope " " column
         in_list = 1
