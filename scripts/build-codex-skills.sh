@@ -1441,7 +1441,7 @@ if doc_path.is_file():
         '    scripts/lib/pid-ledger.sh scripts/lib/provider-allowlist.sh \\\n'
         '    scripts/lib/provider-failure.sh scripts/lib/provider-policy.sh \\\n'
         '    scripts/lib/provider-registry.sh scripts/lib/result-file.sh \\\n'
-        '    scripts/lib/run-contract.sh scripts/lib/secure.sh scripts/lib/trustedrouter.sh scripts/lib/uberllm.sh \\\n'
+        '    scripts/lib/run-contract.sh scripts/lib/secure.sh scripts/lib/uberllm.sh \\\n'
         '    scripts/lib/usage-help.sh scripts/lib/utils.sh; do\n'
         '    [[ -f "$d/$c" && -r "$d/$c" ]] || return 1\n'
         '  done\n'

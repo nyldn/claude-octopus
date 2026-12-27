@@ -591,7 +591,7 @@ When invoked WITH arguments (e.g., `/octo:model-config codex gpt-6.2-sol`), skip
    - `show roles` → Display explicit role routing overrides
    - `<provider> <model>` → Set model (persistent)
    - `<provider>.<capability> <model>` → Set capability-specific model
-   - `<provider> <model> --session` → Set model (session only)
+   - `<provider> <model> --session` → Save a model override
    - `phase <phase> <model>` → Set phase-specific model routing
    - `cost-mode <budget|standard|premium|status>` → Persist or inspect the active cost mode
    - `tier <budget|standard|premium> <provider> <model-or-capability>` → Configure a tier mapping
@@ -608,6 +608,10 @@ When invoked WITH arguments (e.g., `/octo:model-config codex gpt-6.2-sol`), skip
    ```bash
    scripts/helpers/octo-model-config.sh set "<provider>" "<model>" [--session]
    ```
+
+   For TrustedRouter, `--session` writes `overrides.trustedrouter` to the home
+   provider configuration. Sessions using that file read the saved override until
+   it is changed or removed. See TrustedRouter setup in the provider guide for alternate config files.
 
    **Dot syntax** (`<provider>.<capability> <model>`):
    ```bash

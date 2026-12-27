@@ -313,7 +313,12 @@ octo_fallback_agent_available() {
     fi
 
     if declare -f is_agent_available_v2 >/dev/null 2>&1; then
-        is_agent_available_v2 "$executor"
+        # TrustedRouter can dispatch an exact pin without a configured default.
+        if [[ "$provider" == trustedrouter ]]; then
+            is_agent_available_v2 "trustedrouter-agent:$model"
+        else
+            is_agent_available_v2 "$executor"
+        fi
         return $?
     fi
     # Fallback candidates must fail closed. The legacy is_agent_available()

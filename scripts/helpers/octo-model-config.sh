@@ -54,7 +54,8 @@ usage() {
     echo "  verify                      Verify model accessibility"
     echo ""
     echo "Options:"
-    echo "  --session                   Apply change only to current session"
+    echo "  --session                   Set a model override or use a session provider allowlist"
+    echo "                              TrustedRouter model overrides persist in the home config"
     echo "  --force                     Allow custom/unrecognized provider names"
     echo ""
     echo "Environment Variables:"
@@ -769,7 +770,15 @@ cmd_set() {
         log_info "Set capability model: ${provider}.${capability} → $model"
     elif [[ "$session" == "true" ]]; then
         jq -e --arg p "$provider" --arg m "$model" '.overrides[$p] = $m' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp.$$" && mv "${CONFIG_FILE}.tmp.$$" "$CONFIG_FILE" || save_failed
-        log_info "Set session override: $provider → $model"
+        if [[ "$provider" == trustedrouter ]]; then
+            log_info "Saved TrustedRouter override in the home config: $model"
+            echo "Sessions that use this configuration read the override until it is changed or removed."
+            if [[ -n "${OCTOPUS_PROVIDERS_CONFIG:-}" && "$OCTOPUS_PROVIDERS_CONFIG" != "$CONFIG_FILE" ]]; then
+                log_warn "Set overrides.trustedrouter in the file selected by OCTOPUS_PROVIDERS_CONFIG to use it there."
+            fi
+        else
+            log_info "Set session override: $provider → $model"
+        fi
     else
         jq -e --arg p "$provider" --arg m "$model" '.providers[$p].default = $m' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp.$$" && mv "${CONFIG_FILE}.tmp.$$" "$CONFIG_FILE" || save_failed
         log_info "Set default model: $provider → $model"

@@ -716,6 +716,27 @@ agent_predicates() {
         test_fail "TrustedRouter was rejected despite API key and model"
     fi
 
+    test_case "TrustedRouter fallback honors an exact model without a default"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/fallback-chain.sh"
+        resolve_provider_env() { return 1; }
+        export OCTO_ALLOWED_PROVIDERS=trustedrouter
+        export OCTOPUS_PROVIDERS_CONFIG="$TEST_TMP_DIR/no-trustedrouter-config.json"
+        export TRUSTEDROUTER_API_KEY=fixture-value
+        unset TRUSTEDROUTER_MODEL OCTOPUS_TRUSTEDROUTER_MODEL TRUSTEDROUTER_ALLOWED_MODELS
+        model=deepseek/deepseek-v4-flash
+        octo_fallback_agent_available "trustedrouter-agent:$model" &&
+            octo_fallback_agent_available "trustedrouter:$model" &&
+            ! octo_fallback_agent_available trustedrouter-agent &&
+            ! TRUSTEDROUTER_ALLOWED_MODELS=vendor/other octo_fallback_agent_available "trustedrouter-agent:$model" &&
+            ! TRUSTEDROUTER_API_KEY= octo_fallback_agent_available "trustedrouter-agent:$model" &&
+            ! OCTO_ALLOWED_PROVIDERS=codex octo_fallback_agent_available "trustedrouter-agent:$model"
+    ); then
+        test_pass
+    else
+        test_fail "TrustedRouter fallback lost the pinned model or ignored an admission requirement"
+    fi
+
     test_case "standalone resolver availability does not invoke an undefined loader"
     octo_fixture_value="fixture-value"
     standalone_rc=0

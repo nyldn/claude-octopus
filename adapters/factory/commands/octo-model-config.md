@@ -591,7 +591,7 @@ When invoked WITH arguments (e.g., `/octo-model-config codex gpt-6.2-sol`), skip
    - `show roles` → Display explicit role routing overrides
    - `<provider> <model>` → Set model (persistent)
    - `<provider>.<capability> <model>` → Set capability-specific model
-   - `<provider> <model> --session` → Set model (session only)
+   - `<provider> <model> --session` → Save a model override
    - `phase <phase> <model>` → Set phase-specific model routing
    - `cost-mode <budget|standard|premium|status>` → Persist or inspect the active cost mode
    - `tier <budget|standard|premium> <provider> <model-or-capability>` → Configure a tier mapping
@@ -608,6 +608,10 @@ When invoked WITH arguments (e.g., `/octo-model-config codex gpt-6.2-sol`), skip
    ```bash
    "$(for _c in "${OCTOPUS_PLUGIN_ROOT:-}" "${OCTO_ROOT:-}" "$(_o=$(octopus root 2>/dev/null) && printf %s "$_o")" "${HOME}/.claude-octopus/plugin"; do if [ -f "$_c/scripts/orchestrate.sh" ] && [ -x "$_c/scripts/orchestrate.sh" ]; then printf %s "$_c"; exit 0; fi; done; _c=$(find "${HOME}/.claude/plugins/cache" "${HOME}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME}/.local/share}/Claude" -maxdepth 8 -path "*/nyldn-plugins/octo/*/scripts/orchestrate.sh" -type f 2>/dev/null | while IFS= read -r _f; do if [ -x "$_f" ]; then printf %s "${_f%/scripts/orchestrate.sh}"; break; fi; done); printf %s "${_c:-${HOME}/.claude-octopus/plugin}")/scripts/helpers/octo-model-config.sh" set "<provider>" "<model>" [--session]
    ```
+
+   For TrustedRouter, `--session` writes `overrides.trustedrouter` to the home
+   provider configuration. Sessions using that file read the saved override until
+   it is changed or removed. See TrustedRouter setup in the provider guide for alternate config files.
 
    **Dot syntax** (`<provider>.<capability> <model>`):
    ```bash

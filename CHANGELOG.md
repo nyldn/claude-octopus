@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added the `trustedrouter-agent` provider. Set `TRUSTEDROUTER_API_KEY` and choose a model.
+
 ## [12.3.3] - 2026-12-26
 
 ### Fixed
@@ -53,8 +57,6 @@
 ### Added
 
 - MCP clients can tell read-only tools from workflows that run external providers.
-- TrustedRouter is available as its own OpenAI-compatible provider seat,
-  `trustedrouter-agent`. Set `TRUSTEDROUTER_API_KEY` and choose a model.
 
 ### Changed
 
