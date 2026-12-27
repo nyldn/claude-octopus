@@ -711,7 +711,8 @@ Intelligent plan builder — creates strategic execution plans without executing
 
 Deep research with multi-provider fanout, visible provider status, and attributed synthesis.
 Research reports available, unready, unavailable, and unknown providers
-and stops if the readiness check fails.
+and stops if the readiness check fails. It presents the verified synthesis for
+the current run and stops if the report changes before it can be read.
 
 **Usage:**
 ```
@@ -986,6 +987,11 @@ same snapshot to the local reviewer and each available external reviewer.
 An external review stays incomplete if the input exceeds the provider's
 prompt limit or the provider fails to return an answer. If you stage more
 changes, run Staged Review again.
+
+Working-tree scope uses Git's active index, including an alternate index set
+with `GIT_INDEX_FILE`. If the selected scope contains paths marked
+`skip-worktree` or `assume-unchanged`, the review stops. Use a complete checkout
+for the selected paths before retrying.
 
 **When to use:** After completing a feature with a defined spec, before merging. More thorough than `/octo:review`.
 
@@ -1868,7 +1874,12 @@ Package and finalize completed work for delivery.
 2. Runs Multi-AI security audit with Claude plus available external providers
 3. Captures lessons learned
 4. Archives project state
-5. Creates shipped checkpoint
+5. Verifies the saved state archive and creates the shipped checkpoint
+6. Marks the project state as shipped
+
+If the state update fails after tagging, preserve the archive and tag. Retry
+using the same inputs and the printed `CHECKPOINT_TAG_OBJECT` to update state
+without duplicating shipment history.
 
 ---
 

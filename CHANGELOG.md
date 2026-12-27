@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Research presents the synthesis it validated and stops if that report changes before it can be read. ([#1824](https://github.com/nyldn/claude-octopus/pull/1824))
+- Staged Review uses Git's active index when it snapshots the working tree, including when Git is configured to use an alternate index. ([#1825](https://github.com/nyldn/claude-octopus/pull/1825))
+- Staged Review stops when the selected working-tree paths include files marked `skip-worktree` or `assume-unchanged`. This gives you a chance to make edits hidden by those flags visible before the review. ([#1826](https://github.com/nyldn/claude-octopus/pull/1826))
+- Ship verifies the saved state archive before creating a checkpoint and checks submodules in their own Git context. If the state update fails after tagging, you can retry with the saved checkpoint object. ([#1806](https://github.com/nyldn/claude-octopus/pull/1806))
+
 ## [12.3.2] - 2026-12-26
 
 ### Fixed
