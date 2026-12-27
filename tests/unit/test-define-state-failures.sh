@@ -671,7 +671,8 @@ esac
                             helper.chmod(0o755)
                         validation = temporary / 'validation.md'
                         validation.write_text('## Summary\nPass\nreview accepted\n')
-                        env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(plugin), CODEX_PLUGIN_ROOT=str(plugin),
+                        env = dict(os.environ, OCTO_ROOT=str(plugin),
+                                   CLAUDE_PLUGIN_ROOT=str(plugin), CODEX_PLUGIN_ROOT=str(plugin),
                                    VALIDATION_PLUGIN_ROOT=str(plugin),
                                    VALIDATION_FILE=str(validation),
                                    VALIDATION_SHA256=hashlib.sha256(validation.read_bytes()).hexdigest(), STATE_CALLS=str(calls),
