@@ -34,7 +34,7 @@ def branch_identity(branch, symbolic_ref=None):
         raise ValueError("Git branch name is not valid UTF-8") from error
     # Older records cannot tell an abbreviated ref or a fallback label from
     # these literal branch names. Keep their history separate.
-    if branch.startswith("heads/") or branch in ("no-branch", "HEAD"):
+    if branch.startswith(("heads/", "refs/heads/")) or branch in ("no-branch", "HEAD"):
         return branch, symbolic_ref
     return branch, None
 

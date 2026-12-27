@@ -512,16 +512,36 @@ if [[ ! "$LOCK_DIGEST" =~ ^[[:xdigit:]]{64}$ ]]; then
 fi
 LOCK_FILE="${DESIGNS_DIR}/.${LOCK_DIGEST}.lineage.lock"
 LOCK_HELD=false
+PUBLISHING=false
 TEMP_PATH=""
+FILEPATH=""
+design_was_published() {
+  [[ "$PUBLISHING" == true && ! -L "$FILEPATH" && "$FILEPATH" -ef "$TEMP_PATH" ]]
+}
 cleanup_design_persistence() {
-  [[ -n "${TEMP_PATH:-}" && -f "$TEMP_PATH" ]] && rm -f "$TEMP_PATH"
+  if [[ -n "$TEMP_PATH" && -f "$TEMP_PATH" ]]; then
+    if [[ "$PUBLISHING" == true ]] && ! design_was_published; then
+      printf 'Complete draft kept at %s.\n' "$TEMP_PATH" >&2
+    else
+      rm -f "$TEMP_PATH"
+    fi
+  fi
   if [[ "$LOCK_HELD" == true ]]; then
     exec 9>&-
     LOCK_HELD=false
   fi
 }
+interrupt_design_persistence() {
+  if design_was_published; then
+    cleanup_design_persistence
+    trap - EXIT
+    printf 'Persisted design: %s\n' "$FILEPATH"
+    exit 0
+  fi
+  exit 1
+}
 trap cleanup_design_persistence EXIT
-trap 'cleanup_design_persistence; exit 1' HUP INT TERM
+trap interrupt_design_persistence HUP INT TERM
 
 if ! exec 9>"$LOCK_FILE"; then
   echo "Design persistence failed: could not open the lineage lock." >&2
@@ -546,7 +566,7 @@ LOCK_HELD=true
 # Discover the newest prior document for this exact branch or detached revision.
 BRANCH_ARG=
 case "$BRANCH_REF" in
-  refs/heads/heads/*|refs/heads/no-branch|refs/heads/HEAD)
+  refs/heads/heads/*|refs/heads/refs/heads/*|refs/heads/no-branch|refs/heads/HEAD)
     BRANCH_ARG="--symbolic-ref=$BRANCH_REF" ;;
 esac
 DESIGN_REVISIONS="$OCTO_ROOT/scripts/helpers/design-revisions.py"
@@ -597,15 +617,13 @@ if [[ ! -s "$TEMP_PATH" ]]; then
 fi
 
 # Publish the completed document without replacing an existing revision.
+PUBLISHING=true
 if ! python3 -I -c '
 import os
 import sys
 os.link(sys.argv[1], sys.argv[2])
-' "$TEMP_PATH" "$FILEPATH"; then
-  RECOVERY_PATH=$TEMP_PATH
-  TEMP_PATH=
-  printf 'Design persistence failed: could not publish %s. Complete draft kept at %s.\n' \
-    "$FILEPATH" "$RECOVERY_PATH" >&2
+' "$TEMP_PATH" "$FILEPATH" && ! design_was_published; then
+  printf 'Design persistence failed: could not publish %s.\n' "$FILEPATH" >&2
   exit 1
 fi
 cleanup_design_persistence

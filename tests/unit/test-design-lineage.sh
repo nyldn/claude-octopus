@@ -744,7 +744,7 @@ for tree in skills .claude/skills codex-skills; do
         export HOME="$fixture/$tree-branch-alias-home" USER=reviewer DESIGN_BODY='Verified UI design'
         store=$(design_store "$PWD" "$HOME") || exit 1
         mkdir -p "$store" || exit 1
-        for branch in heads/topic no-branch; do
+        for branch in heads/topic refs/heads/topic no-branch; do
             git symbolic-ref HEAD "refs/heads/$branch" || exit 1
             legacy="legacy-${branch//\//-}-design-1.md"
             printf '%s\n' '---' "branch: $branch" '---' 'Legacy design' > "$store/$legacy"
@@ -964,6 +964,85 @@ for tree in skills .claude/skills codex-skills; do
         test_pass
     else
         test_fail "publication failure must preserve the complete draft and allow retry"
+    fi
+
+    test_case "$tree keeps a complete UI draft or reports the published revision when interrupted"
+    if (
+        cd "$fixture/project" || exit 1
+        export USER=reviewer DESIGN_BODY='UI design fixture'
+        python3() {
+            if [[ "${3:-}" == *'os.link(sys.argv[1], sys.argv[2])'* ]]; then
+                if [[ "$INTERRUPT" == after ]]; then
+                    command python3 "$@" || return
+                fi
+                kill -TERM "$$"
+                return 1
+            fi
+            command python3 "$@"
+        }
+        export -f python3
+        for stage in before after; do
+            export HOME="$fixture/$tree-ui-interrupt-$stage" INTERRUPT="$stage"
+            store=$(design_store "$PWD" "$HOME") || exit 1
+            mkdir -p "$HOME" || exit 1
+            status=0
+            bash -c "$ui_save" > "$HOME/signal.out" 2> "$HOME/signal.err" || status=$?
+            drafts=("$store"/.design-*)
+            if [[ "$stage" == before ]]; then
+                [[ "$status" -eq 1 && -f "${drafts[0]}" ]] || exit 1
+                grep -Fq "${drafts[0]}" "$HOME/signal.err" || exit 1
+                grep -Fxq "$DESIGN_BODY" "${drafts[0]}" || exit 1
+                [[ -z "$(find "$store" -maxdepth 1 -name '*.md' -print)" ]] || exit 1
+            else
+                [[ "$status" -eq 0 && ! -e "${drafts[0]}" ]] || exit 1
+                output=$(cat "$HOME/signal.out")
+                grep -Fxq "$DESIGN_BODY" "${output#Persisted design: }" || exit 1
+            fi
+        done
+    ); then
+        test_pass
+    else
+        test_fail "interruption must retain a complete draft or acknowledge the published revision"
+    fi
+
+    test_case "$tree preserves a complete lineage draft when linking fails"
+    if (
+        cd "$fixture/project" || exit 1
+        export HOME="$fixture/$tree-lineage-link-failure-home" USER=reviewer
+        store=$(design_store "$PWD" "$HOME") || exit 1
+        mkdir -p "$HOME" || exit 1
+        python3() {
+            if [[ "${3:-}" == *'os.link(draft.name, destination)'* ]]; then
+                program=$3
+                shift 3
+                command python3 -I -c '
+import errno
+import os
+import sys
+
+def unavailable_link(*args):
+    raise OSError(errno.EOPNOTSUPP, "hard links disabled by fixture")
+
+os.link = unavailable_link
+exec(sys.argv.pop(1))
+' "$program" "$@"
+            else
+                command python3 "$@"
+            fi
+        }
+        export -f python3
+        if bash -c "$save" > "$HOME/link.out" 2> "$HOME/link.err"; then
+            exit 1
+        fi
+        drafts=("$store"/.design-*)
+        [[ ${#drafts[@]} -eq 1 && -f "${drafts[0]}" && ! -s "$HOME/link.out" ]] || exit 1
+        grep -Fq "${drafts[0]}" "$HOME/link.err" || exit 1
+        grep -Fxq '# Design: [Title]' "${drafts[0]}" || exit 1
+        [[ -z "$(find "$store" -maxdepth 1 -name '*.md' -print)" ]]
+    ); then
+        test_pass
+    else
+        test_fail "lineage publication must retain the completed unpublished draft"
     fi
 
     test_case "$tree preserves full metadata when saving long Git branch and user names"

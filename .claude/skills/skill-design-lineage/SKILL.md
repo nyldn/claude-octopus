@@ -172,7 +172,7 @@ else
 fi
 BRANCH_ARG=
 case "$BRANCH_REF" in
-    refs/heads/heads/*|refs/heads/no-branch|refs/heads/HEAD)
+    refs/heads/heads/*|refs/heads/refs/heads/*|refs/heads/no-branch|refs/heads/HEAD)
         BRANCH_ARG="--symbolic-ref=$BRANCH_REF" ;;
 esac
 if [[ -n "$BRANCH_ARG" ]]; then
@@ -207,16 +207,25 @@ except UnicodeEncodeError:
     sys.exit("Design save failed: Git branch name is not valid UTF-8.")
 slug = slug[:120].decode("utf-8", errors="ignore")
 destination = Path(directory) / f"{user_slug}-{slug}-design-{timestamp}.md"
-with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=".design-") as draft:
-    shutil.copyfileobj(sys.stdin.buffer, draft)
-    draft.flush()
-    # Publish the complete document without replacing an existing revision.
+with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=".design-", delete=False) as draft:
+    try:
+        shutil.copyfileobj(sys.stdin.buffer, draft)
+        draft.flush()
+    except (OSError, KeyboardInterrupt):
+        os.unlink(draft.name)
+        raise
+
+# Publish the complete document without replacing an existing revision.
+try:
     try:
         os.link(draft.name, destination)
     except FileExistsError:
         suffix = Path(draft.name).name[len(".design-"):]
         destination = destination.with_name(f"{destination.stem}-{suffix}.md")
         os.link(draft.name, destination)
+except (OSError, KeyboardInterrupt) as error:
+    sys.exit(f"Design save failed: {error}\nComplete draft kept at {draft.name}.")
+os.unlink(draft.name)
 print(destination)
 ' "$DESIGNS_DIR" "$USER" "$BRANCH" "$DATETIME" <<EOF
 ${FRONTMATTER_DELIMITER}
@@ -250,6 +259,7 @@ printf 'Design saved to %s\n' "$FILEPATH"
 ```
 
 Design docs are **read-only after creation**. To revise a design, create a new document with a `supersedes` reference to the prior version.
+If publication fails, use the reported draft path to recover the complete document.
 
 ---
 
@@ -337,7 +347,7 @@ else
 fi
 BRANCH_ARG=
 case "$BRANCH_REF" in
-    refs/heads/heads/*|refs/heads/no-branch|refs/heads/HEAD)
+    refs/heads/heads/*|refs/heads/refs/heads/*|refs/heads/no-branch|refs/heads/HEAD)
         BRANCH_ARG="--symbolic-ref=$BRANCH_REF" ;;
 esac
 if [[ -n "$BRANCH_ARG" ]]; then
@@ -376,11 +386,12 @@ python3 -I "$OCTO_ROOT/scripts/helpers/design-revisions.py" "${DESIGNS_DIR:?}" -
 
 Older versions could save a link between branch names that differed only by
 leading or trailing non-ASCII whitespace. They could also record `no-branch`
-before a branch's first commit or a `heads/` prefix when a tag matched the
-branch's name. A legacy `heads/` value cannot distinguish those cases. Octopus
-keeps it separate from an exact symbolic branch. Keyword search still finds
-these designs. Pause design writes and back up the complete store outside the
-live location. Confirm the branch of each affected record in the revision
+before a branch's first commit or a `heads/` or `refs/heads/` prefix when ref
+names were ambiguous. A legacy value with one of those prefixes can also name
+a different literal branch. Octopus keeps it separate from an exact symbolic
+branch. Keyword search still finds these designs. Pause design writes and back
+up the complete store outside the live location. Confirm the branch of each
+affected record in the revision
 chain. In a separate copy, set `branch` and `branch_ref` for all confirmed
 records before validating the chain. For a record confirmed to belong to
 `topic`, use `branch: topic` and `branch_ref: refs/heads/topic`. Preserve
@@ -430,7 +441,7 @@ else
 fi
 BRANCH_ARG=
 case "$BRANCH_REF" in
-    refs/heads/heads/*|refs/heads/no-branch|refs/heads/HEAD)
+    refs/heads/heads/*|refs/heads/refs/heads/*|refs/heads/no-branch|refs/heads/HEAD)
         BRANCH_ARG="--symbolic-ref=$BRANCH_REF" ;;
 esac
 
