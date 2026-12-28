@@ -136,6 +136,52 @@ sys.exit(1 if mode == "failed" else 0)
             self.assertEqual(request['strategy'], 'fail')
             self.assertEqual(request['delivery_args'], ['', '--committed-audit'])
 
+    def test_shipping_audit_compares_with_the_common_ancestor_of_a_diverged_pr_base(self):
+        self.prepare_audit_repository()
+        feature = self.audit_git('rev-parse', 'HEAD')
+        self.audit_git('switch', '-qc', 'upstream', self.audit_base)
+        (self.home / 'audit-source.txt').write_text(
+            'SOURCE_REQUIRES_AUDIT\n' * 550 + 'TAIL_REQUIRES_AUDIT\n')
+        (self.home / 'upstream-only.txt').write_text('UPSTREAM_ONLY_CHANGE\n')
+        self.audit_git('add', '-f', 'audit-source.txt', 'upstream-only.txt')
+        self.audit_git('commit', '-qm', 'Independent upstream changes')
+        target = self.audit_git('rev-parse', 'HEAD')
+        self.audit_git('switch', '--detach', feature)
+        self.env['SHIP_AUDIT_BASE'] = target
+        capture = self.home / 'audit-capture.json'
+        self.env['FIXTURE_AUDIT_CAPTURE'] = str(capture)
+
+        for generated in (False, True):
+            with self.subTest(generated=generated):
+                result = self.run_skill('ink', generated=generated)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                prompt = json.loads(capture.read_text())['prompt']
+                self.assertIn(f'Base commit: {self.audit_base}', prompt)
+                self.assertIn('+TAIL_REQUIRES_AUDIT', prompt)
+                self.assertNotIn('UPSTREAM_ONLY_CHANGE', prompt)
+                self.assertIn(f'AUDIT_BASE={self.audit_base}', result.stdout)
+
+    def test_shipping_audit_stops_before_dispatch_when_no_unique_common_ancestor_exists(self):
+        self.prepare_audit_repository()
+        feature = self.audit_git('rev-parse', 'HEAD')
+        tree = self.audit_git('rev-parse', 'HEAD^{tree}')
+        base_tree = self.audit_git('rev-parse', f'{self.audit_base}^{{tree}}')
+        unrelated = self.audit_git('commit-tree', base_tree, '-m', 'Unrelated root')
+        other = self.audit_git('commit-tree', tree, '-p', self.audit_base, '-m', 'Second ancestor')
+        left = self.audit_git('commit-tree', tree, '-p', feature, '-p', other, '-m', 'First merge')
+        right = self.audit_git('commit-tree', base_tree, '-p', other, '-p', feature, '-m', 'Second merge')
+        capture = self.home / 'audit-capture.json'
+        self.env['FIXTURE_AUDIT_CAPTURE'] = str(capture)
+        for destination, head in ((unrelated, feature), (right, left)):
+            self.audit_git('switch', '--detach', head)
+            self.env['SHIP_AUDIT_BASE'] = destination
+            for generated in (False, True):
+                with self.subTest(destination=destination, generated=generated):
+                    result = self.run_skill('ink', generated=generated)
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn('no unique common ancestor', result.stderr)
+                    self.assertFalse(capture.exists())
+
     def test_shipping_audit_stops_for_dirty_empty_oversized_or_changing_source(self):
         for generated in (False, True):
             for mode in ('dirty', 'empty', 'oversized', 'changed'):
