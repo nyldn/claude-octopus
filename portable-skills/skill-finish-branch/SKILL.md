@@ -355,10 +355,7 @@ if ! git push origin "$REVIEW_HEAD:refs/heads/$FEATURE_BRANCH"; then
   return 1 2>/dev/null || exit 1
 fi
 set_published_upstream() {
-  if git branch --set-upstream-to="refs/remotes/origin/$FEATURE_BRANCH" -- "$FEATURE_BRANCH" 2>/dev/null; then
-    return 0
-  fi
-  # A narrow fetch refspec can omit the feature's remote-tracking ref.
+  # Use the push destination. Fetch refspecs can omit or remap local tracking refs.
   git config --local --replace-all "branch.$FEATURE_BRANCH.remote" origin &&
     git config --local --replace-all "branch.$FEATURE_BRANCH.merge" "refs/heads/$FEATURE_BRANCH" || return 1
   case "$(git config --get branch.autoSetupRebase)" in

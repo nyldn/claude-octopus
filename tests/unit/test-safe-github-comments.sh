@@ -1581,7 +1581,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
         failures.append(f'{tree}: displayed PR choice has no matching recipe')
         continue
     recipe = re.search(r'```bash\n(.*?)\n```', section[1], re.S)[1]
-    for scenario in ('success', 'pinned push', 'narrow fetch refspec', 'different default',
+    for scenario in ('success', 'pinned push', 'narrow fetch refspec', 'remapped upstream', 'different default',
                      'unrelated advance', 'shallow boundary appears',
                      'shallow divergence', 'rewound base',
                      'rewound during creation', 'shared advance', 'shared advance during creation', 'push failed',
@@ -1625,6 +1625,11 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
             if scenario == 'narrow fetch refspec':
                 git('config', 'remote.origin.fetch', '+refs/heads/trunk:refs/remotes/origin/trunk')
                 git('config', 'branch.autoSetupRebase', 'remote')
+            if scenario == 'remapped upstream':
+                git('config', 'remote.origin.fetch', '+refs/heads/trunk:refs/remotes/origin/feature')
+                git('config', '--add', 'remote.origin.fetch',
+                    '+refs/heads/feature:refs/remotes/origin/published-feature')
+                git('push', 'origin', f'{reviewed_base}:refs/heads/trunk')
             if scenario == 'detached':
                 git('checkout', '-q', '--detach')
             if scenario == 'shallow divergence':
@@ -1723,8 +1728,8 @@ fi
                                     capture_output=True, timeout=15)
             events = log.read_text().splitlines() if log.exists() else []
             published = git('show-ref', '--verify', 'refs/heads/feature', cwd=remote, check=False).returncode == 0
-            if scenario in ('success', 'pinned push', 'narrow fetch refspec', 'unrelated advance',
-                            'shallow boundary appears'):
+            if scenario in ('success', 'pinned push', 'narrow fetch refspec', 'remapped upstream',
+                            'unrelated advance', 'shallow boundary appears'):
                 valid = result.returncode == 0 and published and events == ['pr-write'] and 'completed' in result.stdout
             elif scenario == 'different default':
                 valid = (result.returncode == 0 and published and events == ['pr-write', 'base:trunk']
@@ -1745,7 +1750,9 @@ fi
                                           check=False).returncode != 0
                     valid = valid and git('config', '--get', 'branch.feature.rebase').stdout.strip() == 'true'
                 else:
-                    valid = valid and git('rev-parse', '--symbolic-full-name', '@{upstream}').stdout.strip() == 'refs/remotes/origin/feature'
+                    tracking_ref = ('refs/remotes/origin/published-feature' if scenario == 'remapped upstream'
+                                    else 'refs/remotes/origin/feature')
+                    valid = valid and git('rev-parse', '--symbolic-full-name', '@{upstream}').stdout.strip() == tracking_ref
             valid = valid and git('rev-parse', 'HEAD').stdout.strip() == feature
             valid = valid and git('show-ref', '--verify', 'refs/heads/feature', check=False).returncode == 0
             controls += 1
