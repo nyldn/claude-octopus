@@ -116,6 +116,8 @@ sys.exit(1 if mode == "failed" else 0)
         develop_report = self.results / 'tangle-validation-current.md'
         develop_report.write_text('completed development')
         delivery_report = self.results / 'delivery-current.md'
+        capture = self.home / 'delivery-invocation.json'
+        self.env['FIXTURE_AUDIT_CAPTURE'] = str(capture)
         for command in ('commands/embrace.md', '.cursor-plugin/commands/octo-embrace.md',
                         'adapters/factory/commands/octo-embrace.md'):
             documentation = (ROOT / command).read_text()
@@ -130,14 +132,26 @@ rm() {
     command rm "$@"
 }
 """ + recipe
-            for mode in ('complete', 'failed', 'missing', 'foreign', 'invalid', 'changed'):
+            for mode in ('complete', 'failed', 'missing', 'foreign', 'invalid', 'changed',
+                         'missing-develop', 'empty-develop'):
                 with self.subTest(command=command, mode=mode):
+                    capture.unlink(missing_ok=True)
+                    develop_report.write_text('completed development')
+                    if mode == 'missing-develop':
+                        develop_report.unlink()
+                    elif mode == 'empty-develop':
+                        develop_report.write_text('')
                     result = subprocess.run(
                         ['bash', '-c', recipe + "\nprintf 'Continue to results\\n'"],
                         cwd=self.home, env={**self.env, 'FIXTURE_MODE': mode},
                         capture_output=True, text=True, timeout=15,
                     )
-                    if mode == 'complete':
+                    if mode in ('missing-develop', 'empty-develop'):
+                        self.assertNotEqual(result.returncode, 0, result.stdout)
+                        self.assertIn('Develop validation report', result.stderr)
+                        self.assertFalse(capture.exists(), 'Ink ran without Develop evidence')
+                        self.assertNotIn('Continue to results', result.stdout)
+                    elif mode == 'complete':
                         self.assertEqual(result.returncode, 0, result.stderr)
                         self.assertIn(str(delivery_report), result.stdout)
                         self.assertIn('inert provider body', result.stdout)
@@ -149,7 +163,12 @@ rm() {
                         self.assertNotIn('Continue to results', result.stdout)
                         if mode == 'changed':
                             self.assertIn('report bytes changed', result.stderr)
-                    self.assertEqual(develop_report.read_text(), 'completed development')
+                    if mode == 'missing-develop':
+                        self.assertFalse(develop_report.exists())
+                    elif mode == 'empty-develop':
+                        self.assertEqual(develop_report.read_text(), '')
+                    else:
+                        self.assertEqual(develop_report.read_text(), 'completed development')
 
     def audit_git(self, *args):
         env = {key: value for key, value in self.env.items() if not key.startswith('GIT_')}

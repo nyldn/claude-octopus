@@ -266,9 +266,14 @@ no such line, stop and report that Develop did not finish its validation.
 ```bash
 OCTO_ROOT="$(for _c in "${OCTOPUS_PLUGIN_ROOT:-}" "${OCTO_ROOT:-}" "$(_o=$(octopus root 2>/dev/null) && printf %s "$_o")" "${HOME}/.claude-octopus/plugin"; do if [ -f "$_c/scripts/orchestrate.sh" ] && [ -x "$_c/scripts/orchestrate.sh" ]; then printf %s "$_c"; exit 0; fi; done; _c=$(find "${HOME}/.claude/plugins/cache" "${HOME}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME}/.local/share}/Claude" -maxdepth 8 -path "*/nyldn-plugins/octo/*/scripts/orchestrate.sh" -type f 2>/dev/null | while IFS= read -r _f; do if [ -x "$_f" ]; then printf %s "${_f%/scripts/orchestrate.sh}"; break; fi; done); printf %s "${_c:-${HOME}/.claude-octopus/plugin}")"
 OCTO_ROOT=$(cd -- "$OCTO_ROOT" && pwd -P) || exit 1
+DEVELOP_REPORT="<tangle-validation file>"
+if [[ ! -f "$DEVELOP_REPORT" || ! -r "$DEVELOP_REPORT" || ! -s "$DEVELOP_REPORT" ]]; then
+  printf '%s\n' 'Develop validation report is missing, unreadable, or empty. Retry Develop before delivering.' >&2
+  exit 1
+fi
 RUN_MARKER=$(mktemp) || exit 1
 RUN_STATUS=0
-OCTOPUS_WORKFLOW_INVOCATION_ID="${RUN_MARKER##*/}" bash "$OCTO_ROOT/scripts/orchestrate.sh" ink "<user's prompt>" "<tangle-validation file>" || RUN_STATUS=$?
+OCTOPUS_WORKFLOW_INVOCATION_ID="${RUN_MARKER##*/}" bash "$OCTO_ROOT/scripts/orchestrate.sh" ink "<user's prompt>" "$DEVELOP_REPORT" || RUN_STATUS=$?
 REPORT_STATUS=0
 REPORT_IDENTITY=$("$OCTO_ROOT/scripts/helpers/workflow-result.sh" ink "$RUN_MARKER" "$RUN_STATUS" --identity) || REPORT_STATUS=$?
 rm -f -- "$RUN_MARKER"

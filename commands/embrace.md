@@ -270,9 +270,14 @@ no such line, stop and report that Develop did not finish its validation.
 ```bash
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
 OCTO_ROOT=$(cd -- "$OCTO_ROOT" && pwd -P) || exit 1
+DEVELOP_REPORT="<tangle-validation file>"
+if [[ ! -f "$DEVELOP_REPORT" || ! -r "$DEVELOP_REPORT" || ! -s "$DEVELOP_REPORT" ]]; then
+  printf '%s\n' 'Develop validation report is missing, unreadable, or empty. Retry Develop before delivering.' >&2
+  exit 1
+fi
 RUN_MARKER=$(mktemp) || exit 1
 RUN_STATUS=0
-OCTOPUS_WORKFLOW_INVOCATION_ID="${RUN_MARKER##*/}" bash "$OCTO_ROOT/scripts/orchestrate.sh" ink "<user's prompt>" "<tangle-validation file>" || RUN_STATUS=$?
+OCTOPUS_WORKFLOW_INVOCATION_ID="${RUN_MARKER##*/}" bash "$OCTO_ROOT/scripts/orchestrate.sh" ink "<user's prompt>" "$DEVELOP_REPORT" || RUN_STATUS=$?
 REPORT_STATUS=0
 REPORT_IDENTITY=$("$OCTO_ROOT/scripts/helpers/workflow-result.sh" ink "$RUN_MARKER" "$RUN_STATUS" --identity) || REPORT_STATUS=$?
 rm -f -- "$RUN_MARKER"

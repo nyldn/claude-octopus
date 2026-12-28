@@ -4921,7 +4921,7 @@ tangle_report_gate() {
         NR == 2 && /^<!-- octopus-workflow-invocation: .* -->$/ { invocation = 1; next }
         (NR == 2 || (NR == 3 && invocation)) && /^<!-- octopus-task-bytes: [0-9]+ -->$/ { framed = 1; skip = $3 + length("## Task: ") + 1; next }
         skip > 0 { skip -= length($0) + 1; next }
-        /^### Quality Gate: / && (framed || $4 == "FAILED") { print $4; exit }' "$1" 2>/dev/null
+        /^### Quality Gate: / && (framed || $4 == "FAILED") { print $4; exit }' 2>/dev/null < "$1"
 }
 
 tangle_extract_plan_file_ref() {
@@ -6648,6 +6648,15 @@ ink_deliver() {
         return 0
     fi
 
+    local tangle_gate=""
+    if [[ "$audit_mode" != --committed-audit && -n "$tangle_results" ]]; then
+        if [[ ! -f "$tangle_results" || ! -r "$tangle_results" || ! -s "$tangle_results" ]] ||
+           ! tangle_gate=$(tangle_report_gate "$tangle_results"); then
+            log ERROR "Develop validation report must be a readable, non-empty regular file: $tangle_results"
+            return 1
+        fi
+    fi
+
     # Cost transparency (v7.18.0 - P0.0)
     if ! display_workflow_cost_estimate "Ink (Deliver Phase)" 1 2 1500; then
         log "WARN" "Workflow cancelled by user after cost review"
@@ -6672,14 +6681,12 @@ ink_deliver() {
     fi
 
     # Check 2: No critical failures from tangle phase
-    if [[ "$audit_mode" != --committed-audit && -n "$tangle_results" && -f "$tangle_results" ]]; then
-        if [[ "$(tangle_report_gate "$tangle_results")" == FAILED ]]; then
-            log WARN "Development phase has failed quality gate. Proceeding with caution."
-            checks_passed=false
+    if [[ "$tangle_gate" == FAILED ]]; then
+        log WARN "Development phase has failed quality gate. Proceeding with caution."
+        checks_passed=false
 
-            # v8.18.0: Run retrospective on quality gate failure
-            retrospective_ceremony "$prompt" "Quality gate FAILED in tangle phase"
-        fi
+        # v8.18.0: Run retrospective on quality gate failure
+        retrospective_ceremony "$prompt" "Quality gate FAILED in tangle phase"
     fi
 
     # Step 2: Synthesize final output

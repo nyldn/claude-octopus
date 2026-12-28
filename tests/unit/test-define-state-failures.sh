@@ -1414,6 +1414,30 @@ deliver_with_tangle_gate() {
     ink_deliver "Implement the requested feature" "$tangle_file" >/dev/null 2>&1
 }
 
+test_case "ink rejects an unusable explicit Develop report before dispatch"
+if (
+    cd "$TEST_ROOT" || exit 1
+    printf '%s\n' 'Earlier phase report' > "$RESULTS_DIR/probe-synthesis-earlier.md"
+    mkdir directory
+    : > empty.md
+    mkfifo fifo
+    printf '%s\n' 'Unreadable report' > unreadable.md
+    chmod 000 unreadable.md
+    run_agent_sync() { touch dispatched; }
+    reports=(missing.md empty.md directory fifo)
+    [[ -r unreadable.md ]] || reports+=(unreadable.md)
+    for report in "${reports[@]}"; do
+        if ink_deliver task "$report" >/dev/null 2>&1 || [[ -e dispatched ]]; then
+            exit 1
+        fi
+    done
+    ! compgen -G "$RESULTS_DIR/delivery-*.md" >/dev/null
+); then
+    test_pass
+else
+    test_fail "ink dispatched or published with an unusable Develop report"
+fi
+
 test_case "tangle results without a quality gate line skip the failure retrospective"
 if deliver_with_tangle_gate ""; then
     calls="$(retrospective_calls)"
