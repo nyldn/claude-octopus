@@ -176,18 +176,22 @@ bash "$OCTO_ROOT/scripts/helpers/ensure-plugin-root.sh" || exit 1
 AUDIT_REPO=$(git rev-parse --show-toplevel) || exit 1
 AUDIT_HEAD=$(git rev-parse --verify HEAD^{commit}) || exit 1
 AUDIT_TARGET=$(git rev-parse --verify --end-of-options "${SHIP_AUDIT_BASE}^{commit}") || exit 1
-if ! AUDIT_BASE=$(git merge-base --all "$AUDIT_TARGET" "$AUDIT_HEAD") ||
-   [[ -z "$AUDIT_BASE" || "$AUDIT_BASE" == *$'\n'* ]]; then
+AUDIT_SHALLOW=$(git rev-parse --is-shallow-repository) || exit 1
+if ! AUDIT_BASE=$(
+  if [[ "$AUDIT_SHALLOW" == false ]]; then
+    # Keep this graph walk unshallowed even if a concurrent fetch changes the boundary.
+    export GIT_SHALLOW_FILE=
+  fi
+  git merge-base --all "$AUDIT_TARGET" "$AUDIT_HEAD"
+) || [[ -z "$AUDIT_BASE" || "$AUDIT_BASE" == *$'\n'* ]]; then
   echo "Audit incomplete: the delivery target and HEAD have no unique common ancestor." >&2
   exit 1
 fi
 # A visible ancestry path to one endpoint proves the merge base. A shallow
 # boundary can hide another candidate when the commits diverge.
-if [[ "$AUDIT_BASE" != "$AUDIT_TARGET" && "$AUDIT_BASE" != "$AUDIT_HEAD" ]]; then
-  if ! AUDIT_SHALLOW=$(git rev-parse --is-shallow-repository) || [[ "$AUDIT_SHALLOW" != false ]]; then
-    echo "Audit incomplete: cannot verify a diverged comparison in a shallow checkout. Fetch full history before auditing." >&2
-    exit 1
-  fi
+if [[ "$AUDIT_SHALLOW" != false && "$AUDIT_BASE" != "$AUDIT_TARGET" && "$AUDIT_BASE" != "$AUDIT_HEAD" ]]; then
+  echo "Audit incomplete: cannot verify a diverged comparison in a shallow checkout. Fetch full history before auditing." >&2
+  exit 1
 fi
 AUDIT_STATUS=$(git status --porcelain=v1 --untracked-files=all --ignore-submodules=none) || exit 1
 if [[ -n "$AUDIT_STATUS" ]]; then

@@ -5,6 +5,7 @@ import os
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -213,6 +214,30 @@ sys.exit(1 if mode == "failed" else 0)
                 result = self.run_skill('ink', generated=generated)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn('+FEATURE_AFTER_MERGE', json.loads(capture.read_text())['prompt'])
+
+        # Simulate a fetch completing after merge-base has read the shallow graph.
+        # The commits are already local, so removing the boundary exposes both.
+        shallow_file = self.home / '.git/shallow'
+        fixture_bin = self.home / 'fixture-bin'
+        fixture_bin.mkdir()
+        git_wrapper = fixture_bin / 'git'
+        git_wrapper.write_text(
+            '#!/bin/sh\n'
+            '"$FIXTURE_REAL_GIT" "$@" || exit $?\n'
+            'if [ "$1 $2" = "merge-base --all" ]; then rm -f "$FIXTURE_SHALLOW_FILE"; fi\n')
+        git_wrapper.chmod(0o755)
+        self.env.update(PATH=f'{fixture_bin}{os.pathsep}{self.env["PATH"]}',
+                        FIXTURE_REAL_GIT=shutil.which('git'), FIXTURE_SHALLOW_FILE=str(shallow_file),
+                        SHIP_AUDIT_BASE=right)
+        for generated in (False, True):
+            with self.subTest(generated=generated, fetch_completed=True):
+                capture.unlink(missing_ok=True)
+                shallow_file.write_text(f'{hidden}\n')
+                result = self.run_skill('ink', generated=generated)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn('shallow checkout', result.stderr)
+                self.assertFalse(shallow_file.exists(), 'fetch fixture did not complete')
+                self.assertFalse(capture.exists())
 
     def test_shipping_audit_stops_for_dirty_empty_oversized_or_changing_source(self):
         for generated in (False, True):
