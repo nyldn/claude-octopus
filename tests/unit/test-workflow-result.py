@@ -1005,14 +1005,16 @@ sys.exit(m.main())
         self.assert_rejected(result, 'does not belong to this invocation')
 
     def actual_delivery_report(self, task, complete, body='inert provider body'):
-        source = (ROOT / 'scripts/lib/workflows.sh').read_text()
-        start = source.index('        local delivery_task_bytes generated_at certified_at\n')
-        end = source.index('\nEOF', start) + len('\nEOF')
-        environment = dict(self.env, delivery_stage=str(self.results / 'delivery-actual.md'),
-                           prompt=task, checks_passed='true' if complete else 'false',
-                           delivery=body, result_count='2')
-        subprocess.run(['bash', '-c', 'write_report() {\n' + source[start:end] + '\n}\nwrite_report'],
-                       env=environment, check=True)
+        publication = """
+            source "$1" || exit 1
+            report=$(octo_publish_delivery_report "$2" "$3" "$4" "$5" 2 'fixture policy') || exit 1
+            mv -- "$report" "$2/delivery-actual.md"
+        """
+        subprocess.run(
+            ['bash', '-c', publication, 'delivery-fixture', str(ROOT / 'scripts/lib/result-file.sh'),
+             str(self.results), task, body, 'true' if complete else 'false'],
+            env=self.env, check=True, timeout=15,
+        )
 
     def test_actual_deliver_preserves_two_reports_published_in_the_same_second(self):
         workflow_library = ROOT / 'scripts/lib/workflows.sh'
