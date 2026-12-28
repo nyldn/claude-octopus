@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "12.3.6",
-  "description": "v12.3.6 \u2014 Doc Sync reports skipped files accurately. The Develop and Deliver skills stop when workflow state checks report an error. Run /octo:setup.",
+  "version": "12.3.7",
+  "description": "v12.3.7 \u2014 Doc Sync compares committed work with the repository's default branch and preserves unrelated staged edits. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"
