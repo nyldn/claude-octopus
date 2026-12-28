@@ -219,13 +219,10 @@ rm -f "$RUN_MARKER"
 [[ "$REPORT_STATUS" == 0 ]] || exit "$REPORT_STATUS"
 VALIDATION_SHA256=${REPORT_IDENTITY%%$'\n'*}
 VALIDATION_FILE=${REPORT_IDENTITY#*$'\n'}
-"$OCTO_ROOT/scripts/helpers/workflow-result.sh" --read-verified "$VALIDATION_FILE" "$VALIDATION_SHA256" --preview || exit 1
+"$OCTO_ROOT/scripts/helpers/workflow-result.sh" --read-verified "$VALIDATION_FILE" "$VALIDATION_SHA256" || exit 1
 printf '\nVALIDATION PASSED: %s\nVALIDATION_SHA256=%s\nVALIDATION_PLUGIN_ROOT=%s\n' \
   "$VALIDATION_FILE" "$VALIDATION_SHA256" "$VALIDATION_PLUGIN_ROOT"
 ```
-
-For large reports the command displays a verified preview. Use the printed
-report path and digest to read additional sections if needed.
 
 **CRITICAL: You are PROHIBITED from:**
 - ❌ Reviewing directly without calling orchestrate.sh — adversarial multi-AI review catches blind spots that a single reviewer misses; Codex finds code quality issues while Antigravity catches security and edge cases

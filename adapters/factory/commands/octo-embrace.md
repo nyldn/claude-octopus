@@ -285,9 +285,18 @@ REPORT_IDENTITY=$("$OCTO_ROOT/scripts/helpers/workflow-result.sh" ink "$RUN_MARK
 rm -f -- "$RUN_MARKER"
 DELIVERY_SHA256=${REPORT_IDENTITY%%$'\n'*}
 DELIVERY_REPORT=${REPORT_IDENTITY#*$'\n'}
-if [[ "$REPORT_STATUS" != 0 ]] ||
-   ! "$OCTO_ROOT/scripts/helpers/workflow-result.sh" --read-verified "$DELIVERY_REPORT" "$DELIVERY_SHA256" --preview; then
+if [[ "$REPORT_STATUS" != 0 ]]; then
   printf '%s\n' 'Deliver is incomplete. Earlier phase reports are available for review and retry.' >&2
+  exit 1
+fi
+if ! "$OCTO_ROOT/scripts/helpers/workflow-result.sh" --read-verified "$DELIVERY_REPORT" "$DELIVERY_SHA256"; then
+  if "$OCTO_ROOT/scripts/helpers/workflow-result.sh" --read-verified "$DELIVERY_REPORT" "$DELIVERY_SHA256" --preview; then
+    printf '%s\n' 'Delivery report verified. Full readback is pending.' >&2
+    printf '\nDELIVERY_REPORT=%s\nDELIVERY_SHA256=%s\nDELIVERY_PLUGIN_ROOT=%s\n' \
+      "$DELIVERY_REPORT" "$DELIVERY_SHA256" "$OCTO_ROOT"
+  else
+    printf '%s\n' 'Deliver is incomplete. Earlier phase reports are available for review and retry.' >&2
+  fi
   exit 1
 fi
 printf 'Delivery complete: %s\n' "$DELIVERY_REPORT"
@@ -296,8 +305,15 @@ printf 'Delivery complete: %s\n' "$DELIVERY_REPORT"
 Continue only after a successful exit and a validated delivery report from this
 invocation. If either is missing, report Deliver as incomplete and keep the
 earlier phase outputs for retry. Skip the four-phase completion summary.
-For large reports the command displays a verified preview and gives the path
-to the complete report.
+If the command prints a verified preview and `Full readback is pending`, keep the
+three printed values. Resume with the full verified read below after restoring
+temporary space. Continue to review and the completion summary only after this
+read succeeds. The saved delivery report allows you to resume without rerunning
+the provider phases.
+
+```bash
+"$DELIVERY_PLUGIN_ROOT/scripts/helpers/workflow-result.sh" --read-verified "$DELIVERY_REPORT" "$DELIVERY_SHA256" || exit 1
+```
 
 ### Auto Code Review (MANDATORY)
 
