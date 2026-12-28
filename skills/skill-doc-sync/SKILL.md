@@ -66,30 +66,31 @@ editing documentation.
 
 ## Step 2: Cross-Reference Diff
 
-Compare with the previous commit on `main` or `master`. On a feature
-branch, use a merge base with a local or fetched default branch. If the
-comparison fails, stop before editing documentation.
+Compare the current commit with its parent on `main` or `master`. On a
+feature branch, compare it with a merge base from a local or fetched default
+branch. Both comparisons use committed content. If the comparison fails,
+stop before editing documentation.
 
 ```bash
 BRANCH=$(git rev-parse --abbrev-ref HEAD) || exit 1
+head_commit=$(git rev-parse --verify HEAD^{commit}) || exit 1
 if [[ "$BRANCH" == "main" || "$BRANCH" == "master" ]]; then
-  comparison=HEAD~1
+  base_commit=$(git rev-parse --verify "${head_commit}^") || exit 1
 else
-  comparison=
+  base_commit=
   for base_ref in refs/heads/main refs/heads/master refs/remotes/origin/HEAD \
                   refs/remotes/origin/main refs/remotes/origin/master; do
-    if base_commit=$(git merge-base HEAD "$base_ref" 2>/dev/null); then
-      comparison="$base_commit..HEAD"
+    if base_commit=$(git merge-base "$head_commit" "$base_ref" 2>/dev/null); then
       break
     fi
   done
-  if [[ -z "$comparison" ]]; then
+  if [[ -z "$base_commit" ]]; then
     printf '%s\n' 'Doc Sync could not find a comparison base. Fetch the default branch and retry.' >&2
     exit 1
   fi
 fi
-DIFF_STAT=$(git diff --stat "$comparison" --) || exit 1
-DIFF_FULL=$(git diff "$comparison" --) || exit 1
+DIFF_STAT=$(git diff --stat "$base_commit" "$head_commit" --) || exit 1
+DIFF_FULL=$(git diff "$base_commit" "$head_commit" --) || exit 1
 printf '%s\n' "$DIFF_STAT"
 ```
 
@@ -245,7 +246,23 @@ set --
 if [ "$#" -eq 0 ]; then
   printf '%s\n' 'No documentation changes needed.'
 else
-  git --literal-pathspecs add -- "$@" || exit 1
+  doc_stage_paths=()
+  for doc_path in "$@"; do
+    if [[ ! -e "$doc_path" && ! -L "$doc_path" ]]; then
+      deletion_status=0
+      git --literal-pathspecs diff --cached --no-renames --diff-filter=D --quiet -- "$doc_path" ||
+        deletion_status=$?
+      case "$deletion_status" in
+        0) ;;
+        1) continue ;; # Git already recorded the deletion, including the old side of a rename.
+        *) exit "$deletion_status" ;;
+      esac
+    fi
+    doc_stage_paths+=("$doc_path")
+  done
+  if [[ -n "${doc_stage_paths[0]+set}" ]]; then
+    git --literal-pathspecs add -- "${doc_stage_paths[@]}" || exit 1
+  fi
   git --literal-pathspecs commit --only -m "docs: post-ship documentation sync" -- "$@" || exit 1
   printf '%s\n' 'Documentation sync committed.'
 fi

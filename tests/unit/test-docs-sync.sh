@@ -799,7 +799,7 @@ else
   test_fail "Doc Sync discovery returned an incorrect, incomplete, or unusable file list"
 fi
 
-test_case "Doc Sync compares with a fetched default branch and stops without a base"
+test_case "Doc Sync compares committed changes on default and feature branches"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_DIFF'
 import os
 from pathlib import Path
@@ -811,7 +811,7 @@ import tempfile
 root, scratch = map(Path, sys.argv[1:])
 env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
 env.update(GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1')
-for tree in ('skills', '.claude/skills', 'codex-skills'):
+for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills'):
     skill = (root / tree / 'skill-doc-sync/SKILL.md').read_text()
     recipe = re.search(r'```bash\n(.*?)\n```', skill.split('## Step 2:', 1)[1], re.S)[1]
     with tempfile.TemporaryDirectory(dir=scratch) as directory:
@@ -821,32 +821,44 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
             subprocess.run(['git', *args], cwd=project, env=env, capture_output=True, check=True)
 
         def compare():
-            return subprocess.run(['bash', '-c', recipe + '\nprintf "ready to edit\\n"'],
+            return subprocess.run(['bash', '-c', recipe + '\nprintf "ready to edit\\n%s\\n" "$DIFF_FULL"'],
                                   cwd=project, env=env, capture_output=True, text=True, timeout=10)
 
         git('init', '-q', '-b', 'main')
+        for name in ('staged.txt', 'unstaged.txt'):
+            (project / name).write_text('base\n')
+            git('add', name)
         git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
-            'commit', '-qm', 'Base commit', '--allow-empty')
+            'commit', '-qm', 'Base commit')
         missing_parent = compare()
         git('update-ref', 'refs/remotes/origin/main', 'HEAD')
-        git('switch', '-qc', 'feature')
-        git('branch', '-D', 'main')
-        (project / 'feature.txt').write_text('changed\n')
+        (project / 'feature.txt').write_text('committed change\n')
         git('add', 'feature.txt')
         git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
             'commit', '-qm', 'Feature change')
+        (project / 'feature.txt').write_text('unstaged replacement\n')
+        (project / 'staged.txt').write_text('staged local edit\n')
+        git('add', 'staged.txt')
+        (project / 'unstaged.txt').write_text('unstaged local edit\n')
+        on_main = compare()
+        git('switch', '-qc', 'feature')
+        git('branch', '-D', 'main')
         fetched_base = compare()
         git('update-ref', '-d', 'refs/remotes/origin/main')
         missing_base = compare()
 
-        assert fetched_base.returncode == 0 and 'feature.txt' in fetched_base.stdout, (tree, fetched_base)
+        for result in (on_main, fetched_base):
+            assert result.returncode == 0 and 'feature.txt' in result.stdout, (tree, result)
+            assert '+committed change' in result.stdout, (tree, result)
+            for marker in ('staged.txt', 'unstaged.txt', 'unstaged replacement'):
+                assert marker not in result.stdout, (tree, marker, result)
         for result in (missing_parent, missing_base):
             assert result.returncode != 0 and 'ready to edit' not in result.stdout, (tree, result)
 PY_DIFF
 then
   test_pass
 else
-  test_fail "Doc Sync continued without a usable comparison or missed the fetched base"
+  test_fail "Doc Sync used local edits, missed the fetched base, or continued without a comparison"
 fi
 
 test_case "shipped doc-sync commit recipes preserve unrelated work"
@@ -861,7 +873,7 @@ import tempfile
 import unittest
 
 root = Path(sys.argv[1])
-trees = ('.claude/skills', 'skills', 'codex-skills')
+trees = ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills')
 
 
 class DocSyncCommit(unittest.TestCase):
@@ -870,7 +882,8 @@ class DocSyncCommit(unittest.TestCase):
             text = (root / tree / 'skill-doc-sync/SKILL.md').read_text()
             step = text.split('## Step 9: Commit Doc Changes', 1)[1]
             recipe = re.search(r'```bash\n(.*?)\n```', step, re.S)[1]
-            for scenario in ('updated', 'new', 'no edits', 'rejected'):
+            for scenario in ('updated', 'new', 'removed', 'staged removal', 'staged rename',
+                             'missing', 'no edits', 'rejected'):
                 with self.subTest(tree=tree, scenario=scenario):
                     self.check_recipe(recipe, scenario)
 
@@ -895,7 +908,7 @@ class DocSyncCommit(unittest.TestCase):
             draft.parent.mkdir()
             for path in (draft, staged):
                 path.write_text('baseline\n')
-            if scenario != 'new':
+            if scenario not in ('new', 'missing'):
                 target.write_text('baseline\n')
             git('add', '.')
             git('commit', '-qm', 'base')
@@ -904,9 +917,20 @@ class DocSyncCommit(unittest.TestCase):
             git('add', '--', staged.name)
             staged.write_text('user unstaged change\n')
             draft.write_text('unrelated doc changes\n')
-            if scenario != 'no edits':
+            recorded_paths = [filename]
+            renamed = 'docs/renamed guide.md'
+            if scenario == 'removed':
+                target.unlink()
+            elif scenario == 'staged removal':
+                git('--literal-pathspecs', 'rm', '--', filename)
+            elif scenario == 'staged rename':
+                git('mv', '--', filename, renamed)
+                recorded_paths.append(renamed)
+            elif scenario not in ('no edits', 'missing'):
                 target.write_text('doc-sync change\n')
-                recipe = recipe.replace('set --\n', f'set -- {shlex.quote(filename)}\n', 1)
+            if scenario != 'no edits':
+                quoted_paths = ' '.join(map(shlex.quote, recorded_paths))
+                recipe = recipe.replace('set --\n', f'set -- {quoted_paths}\n', 1)
             if scenario == 'rejected':
                 hook = repo / '.git/hooks/pre-commit'
                 hook.write_text('#!/bin/sh\nexit 1\n')
@@ -927,6 +951,18 @@ class DocSyncCommit(unittest.TestCase):
             elif scenario == 'no edits':
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(git('rev-parse', 'HEAD'), before)
+            elif scenario == 'missing':
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(git('rev-parse', 'HEAD'), before)
+                self.assertFalse((repo / 'reached-state').exists())
+            elif scenario in ('removed', 'staged removal', 'staged rename'):
+                self.assertEqual(result.returncode, 0, result.stderr)
+                changes = git('diff-tree', '--no-commit-id', '--name-status', '--no-renames', '-r', 'HEAD')
+                expected = {f'D\t{filename}'}
+                if scenario == 'staged rename':
+                    expected.add(f'A\t{renamed}')
+                self.assertEqual(set(changes.splitlines()), expected)
+                self.assertEqual(git('diff', '--cached', '--name-only'), 'work.txt')
             else:
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(git('diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD'), filename)
