@@ -42,7 +42,7 @@ phase, marker, directory, *options = sys.argv[1:]
 prefixes = {"probe": "probe-synthesis", "define": "grasp-consensus", "develop": "tangle-validation", "deliver": "delivery", "ink": "delivery"}
 try:
     prefix = prefixes[phase]
-    started = pathlib.Path(marker).stat().st_mtime_ns
+    start_marker = pathlib.Path(marker).stat()
     root = pathlib.Path(directory).resolve()
     reports = list(root.glob(prefix + "-*.md"))
     # The launcher owns the line immediately after the title, before any task
@@ -61,7 +61,12 @@ try:
                 continue
             with os.fdopen(descriptor, "rb") as stream:
                 metadata = os.fstat(stream.fileno())
-                if not stat.S_ISREG(metadata.st_mode) or metadata.st_mtime_ns <= started:
+                if not stat.S_ISREG(metadata.st_mode):
+                    continue
+                # A different filesystem may use a different clock. A coarse
+                # timestamp may also match the marker despite a later write.
+                if (metadata.st_dev == start_marker.st_dev and
+                        metadata.st_mtime_ns < start_marker.st_mtime_ns):
                     continue
                 # Foreign invocations need only a bounded launcher-header read.
                 title = stream.readline(256)

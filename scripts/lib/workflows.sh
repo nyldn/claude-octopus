@@ -6634,6 +6634,7 @@ ink_deliver() {
     local tangle_results="${2:-}"
     local audit_mode="${3:-}"
     INK_DELIVERY_FILE=""
+    INK_DELIVERY_COMPLETE=false
 
     echo ""
     octopus_phase_banner "DELIVER (Phase 4/4)" "Final Quality Gates" "$MAGENTA"
@@ -6841,11 +6842,15 @@ $all_results"
         log ERROR "Could not publish the delivery report in $RESULTS_DIR"
         return 1
     fi
-    local delivery_file="$INK_DELIVERY_FILE"
-    log INFO "Delivery document: $delivery_file"
+    INK_DELIVERY_COMPLETE="$checks_passed"
+    log INFO "Delivery document: $INK_DELIVERY_FILE"
     echo ""
-    octopus_complete "Delivery"
-    echo -e "Final document: ${CYAN}$delivery_file${NC}"
+    if [[ "$INK_DELIVERY_COMPLETE" == true ]]; then
+        octopus_complete "Delivery"
+    else
+        log WARN "Delivery is partial. Review the checks recorded in $INK_DELIVERY_FILE"
+    fi
+    echo -e "Final document: ${CYAN}$INK_DELIVERY_FILE${NC}"
     echo ""
 }
 
@@ -7647,7 +7652,7 @@ ${obs_ctx}"
     echo ""
     echo -e "${CYAN}[4/4] Starting INK phase (Deliver)...${NC}"
     echo ""
-    local INK_DELIVERY_FILE=""
+    local INK_DELIVERY_FILE="" INK_DELIVERY_COMPLETE=false
     if ! ink_deliver "$prompt" "$tangle_validation"; then
         _abort_embrace_phase "ink" "ink_deliver returned non-zero" "$tangle_validation"
         return 1
@@ -7662,6 +7667,10 @@ ${obs_ctx}"
     local ink_output="$INK_DELIVERY_FILE"
     if [[ ! -s "$ink_output" ]]; then
         _abort_embrace_phase "ink" "missing delivery artifact from this run" "$tangle_validation"
+        return 1
+    fi
+    if [[ "$INK_DELIVERY_COMPLETE" != true ]]; then
+        _abort_embrace_phase "ink" "delivery quality checks did not pass" "$ink_output"
         return 1
     fi
     update_context "deliver" "$(head -20 "$ink_output" 2>/dev/null | tr '\n' ' ')" 2>/dev/null || true

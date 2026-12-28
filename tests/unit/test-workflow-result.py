@@ -1062,6 +1062,35 @@ sys.exit(m.main())
             self.assertIn(f'## Task: {invocation}\n', verified.stdout)
         self.assertEqual(list(self.results.glob('.delivery-*')), [])
 
+    def test_delivery_accepts_an_owned_report_with_the_same_timestamp(self):
+        marker = self.home / 'marker'
+        marker.touch()
+        self.actual_delivery_report('Review these changes', True)
+        report = self.results / 'delivery-actual.md'
+        stamp = marker.stat().st_mtime_ns
+        command = ['bash', str(ROOT / 'scripts/helpers/workflow-result.sh'), 'ink', str(marker), '0']
+        os.utime(report, ns=(stamp - 1, stamp - 1))
+        older = subprocess.run(command, env=self.env, capture_output=True, text=True, timeout=15)
+        self.assert_rejected(older, 'does not belong to this invocation')
+        os.utime(report, ns=(stamp, stamp))
+        current = subprocess.run(command, env=self.env, capture_output=True, text=True, timeout=15)
+        self.assertEqual(current.returncode, 0, current.stderr)
+        self.assertEqual(current.stdout.strip(), str(report))
+
+    def test_actual_publication_can_write_a_report_without_hard_links(self):
+        publication = """
+            source "$1" || exit 1
+            python3() { return 1; }
+            octo_publish_delivery_report "$2" task 'report body' true 1 'fixture policy'
+        """
+        result = subprocess.run(
+            ['bash', '-c', publication, 'delivery-fixture', str(ROOT / 'scripts/lib/result-file.sh'),
+             str(self.results)], env=self.env, capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('report body', Path(result.stdout.strip()).read_text())
+        self.assertEqual(list(self.results.glob('.delivery-*')), [])
+
     def test_actual_engine_multiline_delivery_is_accepted(self):
         result = self.validator(lambda: self.actual_delivery_report('Review café\nExtra requirement', True))
         self.assertEqual(result.returncode, 0, result.stderr)

@@ -1287,7 +1287,12 @@ ink_deliver() {
     touch -t 209912310000 "$RESULTS_DIR/delivery-other.md"
     [[ "$CASE_NAME" == "missing_ink_output" ]] && return 0
     INK_DELIVERY_FILE="$RESULTS_DIR/delivery-test.md"
-    printf '%s\n' "# delivery" > "$INK_DELIVERY_FILE"
+    if [[ "$CASE_NAME" == "partial_ink_output" ]]; then
+        printf '%s\n' "## Status: PARTIAL - Review Required" > "$INK_DELIVERY_FILE"
+    else
+        INK_DELIVERY_COMPLETE=true
+        printf '%s\n' "# delivery" > "$INK_DELIVERY_FILE"
+    fi
 }
 
 run_embrace_case() {
@@ -1392,6 +1397,17 @@ if [[ "$EMBRACE_STATUS" -ne 0 ]] && \
     test_pass
 else
     test_fail "embrace did not fail when ink produced no delivery artifact"
+fi
+
+test_case "Embrace keeps a partial delivery report without checkpointing Ink as complete"
+run_embrace_case "partial_ink_output" || true
+if [[ "$EMBRACE_STATUS" -ne 0 &&
+      "$CHECKPOINTS" == *"ink:failed:"* &&
+      "$CHECKPOINTS" != *"ink:completed:"* &&
+      -s "$RESULTS_DIR/delivery-test.md" ]]; then
+    test_pass
+else
+    test_fail "Embrace must preserve partial evidence and stop before completion"
 fi
 
 RESUME_SESSION=true
