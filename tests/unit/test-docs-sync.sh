@@ -812,6 +812,7 @@ root, scratch = map(Path, sys.argv[1:])
 env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
 env.update(GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1')
 env['CLAUDE_PLUGIN_ROOT'] = str(root)
+env['OCTO_ROOT'] = str(root)
 for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills'):
     skill = (root / tree / 'skill-doc-sync/SKILL.md').read_text()
     recipe = re.search(r'```bash\n(.*?)\n```', skill.split('## Step 2:', 1)[1], re.S)[1]
