@@ -1581,7 +1581,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
         failures.append(f'{tree}: displayed PR choice has no matching recipe')
         continue
     recipe = re.search(r'```bash\n(.*?)\n```', section[1], re.S)[1]
-    for scenario in ('success', 'different default', 'rewound base', 'push failed',
+    for scenario in ('success', 'different default', 'rewound base', 'rewound during creation', 'push failed',
                      'detached', 'branch lookup failed',
                      'repository lookup failed', 'empty repository',
                      'empty title', 'empty summary', 'empty reason', 'PR write failed'):
@@ -1623,7 +1623,8 @@ if [[ "$PUBLICATION_SCENARIO" == 'different default' ]]; then
     printf 'base:%s\n' "${8:-}" >> "$PUBLICATION_LOG"
   fi
 fi
-[[ "$PUBLICATION_SCENARIO" != 'PR write failed' ]]
+[[ "$PUBLICATION_SCENARIO" != 'PR write failed' ]] || exit 19
+printf 'https://github.com/fixture/repository/pull/1\n'
 ''')
             helper.chmod(0o755)
             binary = temporary / 'bin'
@@ -1636,6 +1637,10 @@ if [[ "$1 $2" == 'repo view' ]]; then
 elif [[ "$1 $2" == 'api graphql' ]]; then
   [[ " $* " == *' ref=refs/heads/trunk '* ]] || exit 18
   printf '%s\n' "$GITHUB_BASE_TIP"
+elif [[ "$1 $2" == 'pr view' ]]; then
+  base="$GITHUB_BASE_TIP"
+  [[ "$PUBLICATION_SCENARIO" != 'rewound during creation' ]] || base="$GITHUB_OLD_TIP"
+  printf 'trunk\t%s\t%s\n' "$base" "$REVIEW_HEAD"
 elif [[ "$1 $2" == 'pr list' ]]; then
   printf 'recovery-read\n' >> "$PUBLICATION_LOG"
   printf '[]\n'
@@ -1650,6 +1655,7 @@ fi
                                PUBLICATION_LOG=str(log), PUBLICATION_SCENARIO=scenario,
                                BASE_BRANCH='trunk', REVIEW_BASE=reviewed_base, REVIEW_HEAD=feature,
                                GITHUB_BASE_TIP=original_base if scenario == 'rewound base' else reviewed_base,
+                               GITHUB_OLD_TIP=original_base,
                                PR_TITLE='' if scenario == 'empty title' else 'Reviewed change',
                                CHANGE_SUMMARY='' if scenario == 'empty summary' else 'Fix bounded behavior',
                                CHANGE_REASON='' if scenario == 'empty reason' else 'Preserve completion evidence')
@@ -1673,6 +1679,9 @@ fi
                          and 'completed' in result.stdout)
             elif scenario == 'PR write failed':
                 valid = result.returncode != 0 and published and events == ['pr-write', 'recovery-read'] and 'completed' not in result.stdout
+            elif scenario == 'rewound during creation':
+                valid = (result.returncode != 0 and published and events == ['pr-write']
+                         and 'completed' not in result.stdout and 'PR was opened' in result.stderr)
             else:
                 valid = result.returncode != 0 and not published and not events and 'completed' not in result.stdout
             valid = valid and git('rev-parse', 'HEAD').stdout.strip() == feature
@@ -1904,7 +1913,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
     text = (root / tree / 'skill-finish-branch/SKILL.md').read_text()
     section = text.split('#### Option 4: Discard', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
-    for scenario in ('checkout blocked', 'branch changed', 'local only', 'remote confirmed', 'remote failed'):
+    for scenario in ('checkout blocked', 'branch changed', 'local only', 'remote confirmed',
+                     'remote failed', 'offline default'):
         with tempfile.TemporaryDirectory(prefix='branch-discard-', dir=sys.argv[2]) as tmp:
             directory = Path(tmp)
             project = directory / 'project'
@@ -1915,7 +1925,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                 return subprocess.run(['git', *args], cwd=cwd, env=env, check=check,
                                       text=True, capture_output=True, timeout=15)
 
-            git('init', '-q', '--bare', str(remote))
+            git('init', '-q', '--bare', '-b', 'main', str(remote))
             git('init', '-q', '-b', 'main')
             git('config', 'core.hooksPath', os.devnull)
             source = project / 'source.txt'
@@ -1927,22 +1937,32 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
             git('commit', '-qam', 'reviewed feature')
             feature = git('rev-parse', 'HEAD').stdout.strip()
             git('remote', 'add', 'origin', str(remote))
-            git('push', '-q', 'origin', 'feature')
+            git('push', '-q', 'origin', 'main', 'feature')
             if scenario == 'checkout blocked':
                 source.write_text('keep this uncommitted edit\n')
             if scenario == 'branch changed':
                 git('switch', '-qc', 'other')
             if scenario == 'remote failed':
+                git('config', 'receive.denyDeletes', 'true', cwd=remote)
+            if scenario == 'offline default':
+                git('branch', 'trunk', 'main')
+                git('switch', 'main')
                 git('remote', 'set-url', 'origin', str(directory / 'missing.git'))
 
             recipe_env = dict(env, BASE_BRANCH='main', FEATURE_BRANCH='feature',
+                              CLAUDE_PLUGIN_ROOT=str(root),
                               DISCARD_REMOTE='false' if scenario == 'local only' else 'true')
+            if scenario == 'offline default':
+                recipe_env.update(BASE_BRANCH='trunk', FEATURE_BRANCH='main', DISCARD_REMOTE='false')
             result = subprocess.run(['bash', '-c', recipe + '\nprintf "completed\\n"'],
                                     cwd=project, env=recipe_env, text=True, capture_output=True, timeout=15)
             local = git('rev-parse', '--verify', 'refs/heads/feature', check=False).stdout.strip()
             remote_head = git('rev-parse', '--verify', 'refs/heads/feature',
                               cwd=remote, check=False).stdout.strip()
-            if scenario in ('checkout blocked', 'branch changed'):
+            if scenario == 'offline default':
+                assert git('branch', '--show-current').stdout.strip() == 'main', result.stderr
+                assert result.returncode and 'could not verify' in result.stderr, result
+            elif scenario in ('checkout blocked', 'branch changed'):
                 assert local == feature and remote_head == feature, (
                     tree, scenario, local, remote_head, result.stderr)
                 assert result.returncode and 'completed' not in result.stdout, (tree, scenario, result)
@@ -1954,7 +1974,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                 assert (result.returncode == 0) == (scenario != 'remote failed'), (tree, scenario, result)
                 if scenario == 'remote failed':
                     assert 'deleted locally' in result.stderr and 'remote deletion failed' in result.stderr
-print('15 production discard controls passed')
+print('18 production discard controls passed')
 PY_DISCARD
 then
     test_pass

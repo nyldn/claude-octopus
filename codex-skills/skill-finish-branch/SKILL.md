@@ -254,6 +254,10 @@ COMMITS=$(git log --oneline "${REVIEW_BASE:?}..${REVIEW_HEAD:?}" --) || exit 1
 # Prepend to CHANGELOG.md if it exists
 ```
 
+Commit the version and changelog edits with the user's authorization. Repeat
+the tests and the review, then keep the updated `BASE_BRANCH`, `REVIEW_BASE`,
+and `REVIEW_HEAD` before proceeding.
+
 
 ### Step 5: Present Options
 
@@ -339,17 +343,29 @@ if ! git push -u origin "$FEATURE_BRANCH"; then
   return 1 2>/dev/null || exit 1
 fi
 # Create PR with a validated description file
-if ! "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/safe-gh-comment.sh" \
-    --repo "$REPO_SLUG" pr-create "$PR_TITLE" "$FEATURE_BRANCH" - --base "$BASE_BRANCH" <<< "$PR_BODY"; then
+if ! PR_URL=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/safe-gh-comment.sh" \
+    --repo "$REPO_SLUG" pr-create "$PR_TITLE" "$FEATURE_BRANCH" - --base "$BASE_BRANCH" <<< "$PR_BODY"); then
   echo "GitHub write state is unknown; check for an existing pull request before retrying:" >&2
   gh pr list --repo "$REPO_SLUG" --head "$FEATURE_BRANCH" --state all --json number,state,url || true
   return 1 2>/dev/null || exit 1
 fi
+# GitHub resolves the base branch at creation. Check the published PR as well.
+if ! published_refs=$(gh pr view "$PR_URL" --repo "$REPO_SLUG" \
+    --json baseRefName,baseRefOid,headRefOid --jq '[.baseRefName,.baseRefOid,.headRefOid] | @tsv') ||
+   ! IFS=$'\t' read -r published_base published_tip published_head <<< "$published_refs" ||
+   [[ "$published_base" != "$BASE_BRANCH" || "$published_head" != "$REVIEW_HEAD" ]] ||
+   ! git merge-base --is-ancestor "$REVIEW_BASE" "$published_tip"; then
+  printf 'PR was opened at %s. Review its current diff before proceeding because its comparison could not be verified.\n' "$PR_URL" >&2
+  return 1 2>/dev/null || exit 1
+fi
+printf '%s\n' "$PR_URL"
 ```
 
 Stop after any failed admission or push. Keep the feature branch and report the
 failure. A failed PR write requires checking its recorded recovery state before
-retrying.
+retrying. If the opened PR's comparison cannot be verified, leave it open and
+review the current diff before proceeding. GitHub's base can change after a
+successful check.
 
 **Report only after both the branch push and PR creation succeed:**
 ```
@@ -485,6 +501,8 @@ When ready, you can:
 Show the exact feature branch and its commits before requesting confirmation.
 Wait for the exact response `discard`. Save the confirmed branch name in
 `FEATURE_BRANCH` and restore the selected `BASE_BRANCH` from Step 2.
+If `origin` is configured, confirm its default branch again before deleting a
+local ref. A cached review fallback is insufficient for this action.
 
 Preserve the remote branch by default. Set `DISCARD_REMOTE=true` only if the
 user separately confirms deleting this branch from `origin` too.
@@ -496,6 +514,21 @@ current_branch=$(git branch --show-current) || { return 1 2>/dev/null || exit 1;
 if [[ "$current_branch" != "$FEATURE_BRANCH" || "$FEATURE_BRANCH" == "$BASE_BRANCH" ]]; then
   printf '%s\n' 'Discard stopped: check out the confirmed feature branch first.' >&2
   return 1 2>/dev/null || exit 1
+fi
+if git remote get-url origin >/dev/null 2>&1; then
+  DISCARD_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+  origin_default=$(
+    set -o pipefail
+    source "$DISCARD_ROOT/scripts/lib/heartbeat.sh" >/dev/null 2>&1 || exit 1
+    GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=false SSH_ASKPASS=false SSH_ASKPASS_REQUIRE=force \
+      run_with_timeout --portable-supervisor 5 \
+      git -c credential.interactive=never ls-remote --symref origin HEAD </dev/null 2>/dev/null |
+      awk -F '\t' '$2 == "HEAD" && sub(/^ref: refs\/heads\//, "", $1) { print $1 }'
+  ) || origin_default=
+  if [[ "$origin_default" != "$BASE_BRANCH" ]]; then
+    echo 'Discard stopped: could not verify the selected default branch on origin.' >&2
+    return 1 2>/dev/null || exit 1
+  fi
 fi
 
 git switch -- "$BASE_BRANCH" || { return 1 2>/dev/null || exit 1; }
