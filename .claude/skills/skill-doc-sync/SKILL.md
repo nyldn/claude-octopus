@@ -246,7 +246,23 @@ set --
 if [ "$#" -eq 0 ]; then
   printf '%s\n' 'No documentation changes needed.'
 else
-  git --literal-pathspecs add -- "$@" || exit 1
+  doc_stage_paths=()
+  for doc_path in "$@"; do
+    if [[ ! -e "$doc_path" && ! -L "$doc_path" ]]; then
+      deletion_status=0
+      git --literal-pathspecs diff --cached --no-renames --diff-filter=D --quiet -- "$doc_path" ||
+        deletion_status=$?
+      case "$deletion_status" in
+        0) ;;
+        1) continue ;; # Git already recorded the deletion, including the old side of a rename.
+        *) exit "$deletion_status" ;;
+      esac
+    fi
+    doc_stage_paths+=("$doc_path")
+  done
+  if [[ -n "${doc_stage_paths[0]+set}" ]]; then
+    git --literal-pathspecs add -- "${doc_stage_paths[@]}" || exit 1
+  fi
   git --literal-pathspecs commit --only -m "docs: post-ship documentation sync" -- "$@" || exit 1
   printf '%s\n' 'Documentation sync committed.'
 fi
