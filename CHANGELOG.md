@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [12.3.7] - 2026-12-28
+
 ### Fixed
 
 - Doc Sync compares committed changes so staged and unstaged work stays outside its documentation analysis. ([#1844](https://github.com/nyldn/claude-octopus/pull/1844))
