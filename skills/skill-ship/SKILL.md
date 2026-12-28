@@ -151,7 +151,9 @@ Resolve the complete committed change range before dispatch. Set
 for this delivery. Ship compares the delivered commit with their common
 ancestor, so independent changes on the target do not enter the audit. If
 there is no unique common ancestor, stop and establish the intended comparison
-before dispatch. Do not guess a range from the last commit.
+before dispatch. If the target and delivered commit diverge in a shallow
+checkout, fetch full history before auditing. Do not guess a range from the
+last commit.
 Commit the intended source changes first with the user's existing authorization.
 If the source is dirty, the range is empty, or the full prompt exceeds the bounded
 transport, stop and arrange complete file-based review instead of truncating it.
@@ -174,6 +176,14 @@ if ! AUDIT_BASE=$(git merge-base --all "$AUDIT_TARGET" "$AUDIT_HEAD") ||
    [[ -z "$AUDIT_BASE" || "$AUDIT_BASE" == *$'\n'* ]]; then
   echo "Audit incomplete: the delivery target and HEAD have no unique common ancestor." >&2
   exit 1
+fi
+# A visible ancestry path to one endpoint proves the merge base. A shallow
+# boundary can hide another candidate when the commits diverge.
+if [[ "$AUDIT_BASE" != "$AUDIT_TARGET" && "$AUDIT_BASE" != "$AUDIT_HEAD" ]]; then
+  if ! AUDIT_SHALLOW=$(git rev-parse --is-shallow-repository) || [[ "$AUDIT_SHALLOW" != false ]]; then
+    echo "Audit incomplete: cannot verify a diverged comparison in a shallow checkout. Fetch full history before auditing." >&2
+    exit 1
+  fi
 fi
 AUDIT_STATUS=$(git status --porcelain=v1 --untracked-files=all --ignore-submodules=none) || exit 1
 if [[ -n "$AUDIT_STATUS" ]]; then

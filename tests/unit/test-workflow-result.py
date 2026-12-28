@@ -182,6 +182,38 @@ sys.exit(1 if mode == "failed" else 0)
                     self.assertIn('no unique common ancestor', result.stderr)
                     self.assertFalse(capture.exists())
 
+    def test_shipping_audit_rejects_a_shallow_diverged_target_but_accepts_a_known_ancestor(self):
+        self.prepare_audit_repository()
+        feature = self.audit_git('rev-parse', 'HEAD')
+        tree = self.audit_git('rev-parse', 'HEAD^{tree}')
+        other = self.audit_git('commit-tree', tree, '-p', self.audit_base, '-m', 'Second ancestor')
+        hidden = self.audit_git('commit-tree', tree, '-p', other, '-m', 'Shallow boundary')
+        left = self.audit_git('commit-tree', tree, '-p', feature, '-p', hidden, '-m', 'First merge')
+        right = self.audit_git('commit-tree', tree, '-p', other, '-p', feature, '-m', 'Second merge')
+        self.audit_git('switch', '--detach', left)
+        (self.home / 'audit-source.txt').write_text('FEATURE_AFTER_MERGE\n')
+        self.audit_git('commit', '-qam', 'Delivery change after the merges')
+        self.assertEqual(set(self.audit_git('merge-base', '--all', right, 'HEAD').splitlines()),
+                         {feature, other})
+        (self.home / '.git/shallow').write_text(f'{hidden}\n')
+        self.assertEqual(self.audit_git('merge-base', '--all', right, 'HEAD'), feature)
+
+        capture = self.home / 'audit-capture.json'
+        self.env['FIXTURE_AUDIT_CAPTURE'] = str(capture)
+        for generated in (False, True):
+            with self.subTest(generated=generated):
+                capture.unlink(missing_ok=True)
+                self.env['SHIP_AUDIT_BASE'] = right
+                result = self.run_skill('ink', generated=generated)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn('shallow checkout', result.stderr)
+                self.assertFalse(capture.exists())
+
+                self.env['SHIP_AUDIT_BASE'] = feature
+                result = self.run_skill('ink', generated=generated)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('+FEATURE_AFTER_MERGE', json.loads(capture.read_text())['prompt'])
+
     def test_shipping_audit_stops_for_dirty_empty_oversized_or_changing_source(self):
         for generated in (False, True):
             for mode in ('dirty', 'empty', 'oversized', 'changed'):
