@@ -1406,7 +1406,7 @@ deliver_with_tangle_gate() {
     rm -rf "$RESULTS_DIR" "$RETROSPECTIVE_LOG"
     mkdir -p "$RESULTS_DIR"
     {
-        echo "# Tangle"
+        printf '%s\n' '# Tangle' '<!-- octopus-task-bytes: 4 -->' '## Task: task'
         [[ -z "$gate_line" ]] || echo "$gate_line"
         echo "Implementation notes for the requested feature."
     } > "$tangle_file"
@@ -1438,17 +1438,18 @@ else
     test_fail "ink dispatched or published with an unusable Develop report"
 fi
 
-test_case "tangle results without a quality gate line skip the failure retrospective"
-if deliver_with_tangle_gate ""; then
-    calls="$(retrospective_calls)"
-    if [[ "$calls" == "0" ]]; then
+for gate_line in "" '### Quality Gate: UNKNOWN'; do
+    test_case "ink keeps an explicit Develop report with no passing gate partial (${gate_line:-missing})"
+    if deliver_with_tangle_gate "$gate_line" &&
+       [[ "$INK_DELIVERY_COMPLETE" == false ]] &&
+       [[ "$(retrospective_calls)" == 0 ]] &&
+       grep -Fxq '## Status: PARTIAL - Review Required' "$INK_DELIVERY_FILE" &&
+       grep -Fxq -- '- Pre-delivery checks: NEEDS REVIEW' "$INK_DELIVERY_FILE"; then
         test_pass
     else
-        test_fail "retrospective_ceremony ran $calls time(s) without a failed quality gate"
+        test_fail "ink certified a delivery without a recognized Develop gate"
     fi
-else
-    test_fail "ink_deliver returned non-zero for tangle results without a quality gate line"
-fi
+done
 
 test_case "ink uses the Develop report available after cost approval for both its gate and context"
 if (

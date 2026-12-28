@@ -6662,6 +6662,9 @@ ink_deliver() {
 
         # v8.18.0: Run retrospective on quality gate failure
         retrospective_ceremony "$prompt" "Quality gate FAILED in tangle phase"
+    elif [[ "$audit_mode" != --committed-audit && -n "$tangle_results" && "$tangle_gate" != PASSED ]]; then
+        log WARN "The supplied Develop report has no recognized passing quality gate. Delivery requires review."
+        checks_passed=false
     fi
 
     # Step 2: Synthesize final output
