@@ -1450,6 +1450,58 @@ else
     test_fail "ink_deliver returned non-zero for tangle results without a quality gate line"
 fi
 
+test_case "ink uses the Develop report available after cost approval for both its gate and context"
+if (
+    report="$RESULTS_DIR/tangle-validation-test.md"
+    display_workflow_cost_estimate() {
+        printf '%s\n' '# Tangle' '### Quality Gate: FAILED' 'Replacement report after approval' > "$report"
+    }
+    deliver_with_tangle_gate '### Quality Gate: PASSED' &&
+        [[ "$INK_DELIVERY_COMPLETE" == false ]] &&
+        [[ "$(retrospective_calls)" == 1 ]] &&
+        grep -Fxq '## Status: PARTIAL - Review Required' "$INK_DELIVERY_FILE" &&
+        grep -Fxq -- '- Pre-delivery checks: NEEDS REVIEW' "$INK_DELIVERY_FILE" &&
+        grep -Fxq 'Replacement report after approval' "$INK_DELIVERY_FILE" &&
+        grep -Fxq -- "- File: $report" "$INK_DELIVERY_FILE"
+); then
+    test_pass
+else
+    test_fail "ink certified an earlier gate or lost the approved report context"
+fi
+
+test_case "ink stops before dispatch if the Develop report disappears during approval"
+if (
+    display_workflow_cost_estimate() {
+        rm -- "$RESULTS_DIR/tangle-validation-test.md" &&
+            printf '%s\n' 'Earlier phase report' > "$RESULTS_DIR/probe-synthesis-earlier.md"
+    }
+    run_agent_sync() { touch "$TEST_ROOT/dispatched"; }
+    ! deliver_with_tangle_gate '### Quality Gate: PASSED' &&
+        [[ ! -e "$TEST_ROOT/dispatched" && -z "$INK_DELIVERY_FILE" ]]
+); then
+    test_pass
+else
+    test_fail "ink dispatched after its Develop report disappeared"
+fi
+
+test_case "ink uses the captured Develop bytes even if the original changes after gate evaluation"
+if (
+    report="$RESULTS_DIR/tangle-validation-test.md"
+    eval "$(declare -f tangle_report_gate | sed '1s/^tangle_report_gate/read_original_gate/')"
+    tangle_report_gate() {
+        read_original_gate "$1" || return 1
+        printf '%s\n' '# Tangle' 'Unexpected replacement' > "$report"
+    }
+    deliver_with_tangle_gate '### Quality Gate: FAILED' &&
+        grep -Fxq '## Status: PARTIAL - Review Required' "$INK_DELIVERY_FILE" &&
+        grep -Fxq 'Implementation notes for the requested feature.' "$INK_DELIVERY_FILE" &&
+        ! grep -Fq 'Unexpected replacement' "$INK_DELIVERY_FILE"
+); then
+    test_pass
+else
+    test_fail "ink mixed the captured gate with replacement report content"
+fi
+
 test_case "tangle results with a passed quality gate skip the failure retrospective"
 if deliver_with_tangle_gate "### Quality Gate: PASSED"; then
     calls="$(retrospective_calls)"

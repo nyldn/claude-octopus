@@ -46,6 +46,11 @@ class WorkflowResultTest(unittest.TestCase):
 from pathlib import Path
 import sys
 phase = next(arg for arg in sys.argv[1:] if not arg.startswith("--"))
+if phase == "tangle":
+    report = Path(os.environ["FIXTURE_RESULTS"]) / "tangle-validation-current.md"
+    report.write_text("completed development")
+    print(f"Validation complete: {report}")
+    sys.exit(1 if os.environ.get("FIXTURE_MODE") == "failed-develop" else 0)
 if phase == "ink" and os.environ.get("FIXTURE_AUDIT_CAPTURE"):
     Path(os.environ["FIXTURE_AUDIT_CAPTURE"]).write_text(json.dumps({"prompt": sys.argv[2], "strategy": os.environ.get("OCTOPUS_OVERSIZE_STRATEGY"), "delivery_args": sys.argv[3:]}))
     if os.environ.get("FIXTURE_AUDIT_MUTATE"):
@@ -122,6 +127,8 @@ sys.exit(1 if mode == "failed" else 0)
                         'adapters/factory/commands/octo-embrace.md'):
             documentation = (ROOT / command).read_text()
             blocks = re.findall(r'```bash\n(.*?)\n```', documentation, re.S)
+            develop_recipe = next(block for block in blocks if ' tangle ' in block)
+            develop_recipe = develop_recipe.replace("<user's prompt>", 'fixture-task')
             recipe = next(block for block in blocks if ' ink "<user' in block)
             recipe = recipe.replace('<tangle-validation file>', str(develop_report))
             recipe = r"""
@@ -133,7 +140,7 @@ rm() {
 }
 """ + recipe
             for mode in ('complete', 'failed', 'missing', 'foreign', 'invalid', 'changed',
-                         'missing-develop', 'empty-develop'):
+                         'missing-develop', 'empty-develop', 'failed-develop'):
                 with self.subTest(command=command, mode=mode):
                     capture.unlink(missing_ok=True)
                     develop_report.write_text('completed development')
@@ -141,12 +148,21 @@ rm() {
                         develop_report.unlink()
                     elif mode == 'empty-develop':
                         develop_report.write_text('')
+                    phase_recipes = recipe
+                    if mode in ('complete', 'failed-develop'):
+                        phase_recipes = develop_recipe + '\n' + phase_recipes
                     result = subprocess.run(
-                        ['bash', '-c', recipe + "\nprintf 'Continue to results\\n'"],
+                        ['bash', '-c', phase_recipes + "\nprintf 'Continue to results\\n'"],
                         cwd=self.home, env={**self.env, 'FIXTURE_MODE': mode},
                         capture_output=True, text=True, timeout=15,
                     )
-                    if mode in ('missing-develop', 'empty-develop'):
+                    if mode == 'failed-develop':
+                        self.assertNotEqual(result.returncode, 0, result.stdout)
+                        self.assertIn('Validation complete:', result.stdout)
+                        self.assertIn('Develop failed', result.stderr)
+                        self.assertFalse(capture.exists(), 'Ink ran after Develop failed')
+                        self.assertNotIn('Continue to results', result.stdout)
+                    elif mode in ('missing-develop', 'empty-develop'):
                         self.assertNotEqual(result.returncode, 0, result.stdout)
                         self.assertIn('Develop validation report', result.stderr)
                         self.assertFalse(capture.exists(), 'Ink ran without Develop evidence')

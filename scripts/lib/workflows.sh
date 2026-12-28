@@ -6468,58 +6468,9 @@ tangle_contextual_review_gate() {
     return 0
 }
 
-ink_delivery_sanitize_context() {
-    sed -e 's/\[Synthesis failed - raw results attached\]/[Upstream phase synthesis failed; raw fallback omitted from compact delivery context]/g'
-}
-
-ink_delivery_file_label() {
-    local file="$1"
-    local base
-    base=$(basename "$file")
-
-    case "$base" in
-        probe-synthesis-*) echo "Probe Synthesis" ;;
-        grasp-consensus-*) echo "Grasp Consensus" ;;
-        tangle-validation-*) echo "Tangle Validation" ;;
-        *aggregate*) echo "Aggregate Result" ;;
-        *) echo "Supporting Result" ;;
-    esac
-}
-
-ink_delivery_append_excerpt() {
-    local file="$1"
-    local max_chars="$2"
-    local label
-    local size
-
-    [[ -f "$file" ]] || return 0
-    label=$(ink_delivery_file_label "$file")
-    size=$(wc -c < "$file" 2>/dev/null | tr -d '[:space:]')
-    size="${size:-0}"
-
-    echo "## Source: ${label}"
-    echo "- File: ${file}"
-    echo "- Size: ${size} bytes"
-    if [[ "$size" =~ ^[0-9]+$ && "$size" -gt "$max_chars" ]]; then
-        echo "- Included: first ${max_chars} bytes (truncated)"
-    else
-        echo "- Included: full file"
-    fi
-    echo ""
-    echo '```markdown'
-    if [[ "$size" =~ ^[0-9]+$ && "$size" -gt "$max_chars" ]]; then
-        head -c "$max_chars" "$file" 2>/dev/null | ink_delivery_sanitize_context
-        echo ""
-        echo "[... truncated by ink delivery context: original ${size} bytes, included ${max_chars} bytes ...]"
-    else
-        ink_delivery_sanitize_context < "$file"
-    fi
-    echo '```'
-    echo ""
-}
-
 build_ink_delivery_context() {
     local tangle_results="${1:-}"
+    local tangle_snapshot="${2:-$tangle_results}"
     local max_file="${OCTOPUS_INK_FILE_CONTEXT_CHARS:-12000}"
     local max_total="${OCTOPUS_INK_CONTEXT_CHARS:-60000}"
 
@@ -6544,7 +6495,12 @@ build_ink_delivery_context() {
         "${tangle_results:-$(ls -t "$RESULTS_DIR"/tangle-validation-*.md 2>/dev/null | head -1)}" \
         "$(ls -t "$RESULTS_DIR"/grasp-consensus-*.md 2>/dev/null | head -1)" \
         "$(ls -t "$RESULTS_DIR"/probe-synthesis-*.md 2>/dev/null | head -1)"; do
-        [[ -n "$candidate" && -f "$candidate" ]] || continue
+        [[ -n "$candidate" ]] || continue
+        if [[ "$candidate" == "$tangle_results" ]]; then
+            [[ -f "$tangle_snapshot" ]] || continue
+        else
+            [[ -f "$candidate" ]] || continue
+        fi
         if [[ "$seen" != *"|$candidate|"* ]]; then
             files+=("$candidate")
             seen="${seen}${candidate}|"
@@ -6560,7 +6516,7 @@ build_ink_delivery_context() {
             [[ -n "$own_run" && "$candidate_run" =~ -wave-[0-9]+$ && "${candidate_run%-wave-*}" == "$own_run" ]] || continue
             # A reused run ID can leave waves of an earlier run behind.
             [[ "$(sed -n '2{/octopus-workflow-invocation/p;q;}' "$candidate")" == \
-               "$(sed -n '2{/octopus-workflow-invocation/p;q;}' "$tangle_results")" ]] || continue
+               "$(sed -n '2{/octopus-workflow-invocation/p;q;}' "$tangle_snapshot")" ]] || continue
         fi
         [[ "$seen" == *"|$candidate|"* ]] && continue
         files+=("$candidate")
@@ -6583,7 +6539,11 @@ build_ink_delivery_context() {
         echo ""
 
         for candidate in "${files[@]}"; do
-            ink_delivery_append_excerpt "$candidate" "$max_file"
+            if [[ "$candidate" == "$tangle_results" ]]; then
+                ink_delivery_append_excerpt "$tangle_snapshot" "$max_file" "$tangle_results"
+            else
+                ink_delivery_append_excerpt "$candidate" "$max_file"
+            fi
         done
     } > "$tmp_context"
 
@@ -6602,6 +6562,20 @@ build_ink_delivery_context() {
 
     rm -f "$tmp_context"
 }
+
+ink_context_with_develop_gate() (
+    local report="$1" snapshot gate
+    snapshot=$(mktemp "${TMPDIR:-/tmp}/octo-ink-develop.XXXXXX") || return 1
+    trap 'rm -f -- "$snapshot"' EXIT
+    if [[ ! -f "$report" || ! -r "$report" ]] ||
+       ! cat < "$report" > "$snapshot" || [[ ! -s "$snapshot" ]] ||
+       ! gate=$(tangle_report_gate "$snapshot"); then
+        return 1
+    fi
+
+    printf '%s\n' "$gate"
+    build_ink_delivery_context "$report" "$snapshot"
+)
 
 build_ink_fallback_delivery() {
     local context_policy="$1"
@@ -6648,13 +6622,10 @@ ink_deliver() {
         return 0
     fi
 
-    local tangle_gate=""
-    if [[ "$audit_mode" != --committed-audit && -n "$tangle_results" ]]; then
-        if [[ ! -f "$tangle_results" || ! -r "$tangle_results" || ! -s "$tangle_results" ]] ||
-           ! tangle_gate=$(tangle_report_gate "$tangle_results"); then
-            log ERROR "Develop validation report must be a readable, non-empty regular file: $tangle_results"
-            return 1
-        fi
+    if [[ "$audit_mode" != --committed-audit && -n "$tangle_results" ]] &&
+       [[ ! -f "$tangle_results" || ! -r "$tangle_results" || ! -s "$tangle_results" ]]; then
+        log ERROR "Develop validation report must be a readable, non-empty regular file: $tangle_results"
+        return 1
     fi
 
     # Cost transparency (v7.18.0 - P0.0)
@@ -6680,6 +6651,22 @@ ink_deliver() {
         return 1
     fi
 
+    local all_results="" tangle_gate=""
+    if [[ "$audit_mode" != --committed-audit ]]; then
+        if [[ -n "$tangle_results" ]]; then
+            # Take one snapshot after approval so the gate and excerpts use the same bytes.
+            local gated_context
+            if ! gated_context=$(ink_context_with_develop_gate "$tangle_results"); then
+                log ERROR "Could not capture Develop validation report and delivery context: $tangle_results"
+                return 1
+            fi
+            tangle_gate="${gated_context%%$'\n'*}"
+            all_results="${gated_context#*$'\n'}"
+        else
+            all_results=$(build_ink_delivery_context) || return 1
+        fi
+    fi
+
     # Check 2: No critical failures from tangle phase
     if [[ "$tangle_gate" == FAILED ]]; then
         log WARN "Development phase has failed quality gate. Proceeding with caution."
@@ -6692,10 +6679,9 @@ ink_deliver() {
     # Step 2: Synthesize final output
     log INFO "Step 2: Synthesizing final deliverable..."
 
-    local all_results="" result_count=0 simplification_source="$prompt"
+    local result_count=0 simplification_source="$prompt"
     local context_policy="committed audit prompt only"
     if [[ "$audit_mode" != --committed-audit ]]; then
-        all_results=$(build_ink_delivery_context "$tangle_results")
         simplification_source="$all_results"
         result_count=$(grep -c '^## Source:' <<< "$all_results" 2>/dev/null || true)
         result_count="${result_count:-0}"

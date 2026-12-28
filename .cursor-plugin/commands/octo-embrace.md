@@ -243,7 +243,12 @@ AskUserQuestion({
 Run the develop phase via orchestrate.sh:
 
 ```bash
-bash "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/orchestrate.sh" tangle <user's prompt>
+TANGLE_STATUS=0
+bash "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/orchestrate.sh" tangle "<user's prompt>" || TANGLE_STATUS=$?
+if [[ "$TANGLE_STATUS" != 0 ]]; then
+  printf '%s\n' 'Develop failed. Review its output before retrying.' >&2
+  exit "$TANGLE_STATUS"
+fi
 ```
 
 This dispatches implementation with quality gates. Results saved to `tangle-validation-*.md` in the session results directory.
@@ -260,8 +265,9 @@ Verify the gate logged `Debate gate completed:` with an `embrace-gate-develop-de
 
 ### Phase 4 — Deliver
 
-Pass the file that Develop last logged as `Validation complete:`. If it logged
-no such line, stop and report that Develop did not finish its validation.
+Continue only when Develop exited successfully and logged `Validation complete:`.
+Pass the report from that line. If either condition failed, stop and report
+Develop as incomplete.
 
 ```bash
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
