@@ -127,8 +127,11 @@ sys.exit(1 if mode == "failed" else 0)
         validator = self.engine.parent / 'helpers/workflow-result.sh'
         validator.rename(validator.with_name('workflow-result.real.sh'))
         validator.write_text("""#!/usr/bin/env bash
-if [[ "$FIXTURE_MODE" == identity-unavailable && "$1" == ink && "${4:-}" == --identity ]]; then
-  exit 1
+if [[ "$1" == ink && "${4:-}" == --identity ]]; then
+  printf '%s\\n' "$2" > "$FIXTURE_MARKER_CAPTURE" || exit 1
+  if [[ "$FIXTURE_MODE" == identity-unavailable ]]; then
+    exit 1
+  fi
 fi
 if [[ "$FIXTURE_MODE" == large-output-limited && "$1" == --read-verified ]]; then
   trap '' XFSZ
@@ -148,6 +151,8 @@ exec "${BASH_SOURCE[0]%/*}/workflow-result.real.sh" "$@"
         delivery_report = self.results / 'delivery-current.md'
         capture = self.home / 'delivery-invocation.json'
         self.env['FIXTURE_AUDIT_CAPTURE'] = str(capture)
+        marker_capture = self.home / 'invocation-marker-path'
+        self.env['FIXTURE_MARKER_CAPTURE'] = str(marker_capture)
         for command in ('commands/embrace.md', '.cursor-plugin/commands/octo-embrace.md',
                         'adapters/factory/commands/octo-embrace.md'):
             documentation = (ROOT / command).read_text()
@@ -163,6 +168,7 @@ exec "${BASH_SOURCE[0]%/*}/workflow-result.real.sh" "$@"
                          'missing-develop', 'empty-develop', 'failed-develop'):
                 with self.subTest(command=command, mode=mode):
                     capture.unlink(missing_ok=True)
+                    marker_capture.unlink(missing_ok=True)
                     develop_report.write_text('completed development')
                     if mode == 'missing-develop':
                         develop_report.unlink()
@@ -176,6 +182,11 @@ exec "${BASH_SOURCE[0]%/*}/workflow-result.real.sh" "$@"
                         cwd=self.home, env={**self.env, 'FIXTURE_MODE': mode},
                         capture_output=True, text=True, timeout=15,
                     )
+                    # The host's mktemp chooses the directory for the marker.
+                    marker = None
+                    if marker_capture.is_file():
+                        marker = Path(marker_capture.read_text().rstrip('\n'))
+                        self.addCleanup(marker.unlink, missing_ok=True)
                     if mode == 'failed-develop':
                         self.assertNotEqual(result.returncode, 0, result.stdout)
                         self.assertIn('Validation complete:', result.stdout)
@@ -212,9 +223,7 @@ exec "${BASH_SOURCE[0]%/*}/workflow-result.real.sh" "$@"
                         self.assertFalse(capture.exists(), 'retry reran provider dispatch')
                     elif mode in ('large-output-limited', 'readback-unavailable'):
                         self.assertNotEqual(result.returncode, 0)
-                        invocation = re.search(r'<!-- octopus-workflow-invocation: (.+) -->',
-                                               delivery_report.read_text())[1]
-                        marker = self.home / invocation
+                        self.assertIsNotNone(marker)
                         self.assertTrue(marker.is_file(), 'marker was removed before full readback')
                         if mode == 'large-output-limited':
                             self.assertIn('Verified preview', result.stderr)
