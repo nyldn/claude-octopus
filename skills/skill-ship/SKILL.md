@@ -146,9 +146,14 @@ from the project directory or an existing stable link. The root helper refreshes
 installed copies while preserving another session's working root when called
 from an inferred development checkout.
 
-Resolve the complete committed change range before dispatch. Use the open PR's
-base or the base already confirmed for this delivery, and set `SHIP_AUDIT_BASE`
-to that exact commit in this shell. Do not guess a range from the last commit.
+Resolve the complete committed change range before dispatch. Set
+`SHIP_AUDIT_BASE` to the open PR's target commit or the base already confirmed
+for this delivery. Ship compares the delivered commit with their common
+ancestor, so independent changes on the target do not enter the audit. If
+there is no unique common ancestor, stop and establish the intended comparison
+before dispatch. If the target and delivered commit diverge in a shallow
+checkout, fetch full history before auditing. Do not guess a range from the
+last commit.
 Commit the intended source changes first with the user's existing authorization.
 If the source is dirty, the range is empty, or the full prompt exceeds the bounded
 transport, stop and arrange complete file-based review instead of truncating it.
@@ -166,7 +171,24 @@ bash "$OCTO_ROOT/scripts/helpers/ensure-plugin-root.sh" || exit 1
 : "${SHIP_AUDIT_BASE:?Restore the confirmed delivery base commit}"
 AUDIT_REPO=$(git rev-parse --show-toplevel) || exit 1
 AUDIT_HEAD=$(git rev-parse --verify HEAD^{commit}) || exit 1
-AUDIT_BASE=$(git rev-parse --verify --end-of-options "${SHIP_AUDIT_BASE}^{commit}") || exit 1
+AUDIT_TARGET=$(git rev-parse --verify --end-of-options "${SHIP_AUDIT_BASE}^{commit}") || exit 1
+AUDIT_SHALLOW=$(git rev-parse --is-shallow-repository) || exit 1
+if ! AUDIT_BASE=$(
+  if [[ "$AUDIT_SHALLOW" == false ]]; then
+    # Keep this graph walk unshallowed even if a concurrent fetch changes the boundary.
+    export GIT_SHALLOW_FILE=
+  fi
+  git merge-base --all "$AUDIT_TARGET" "$AUDIT_HEAD"
+) || [[ -z "$AUDIT_BASE" || "$AUDIT_BASE" == *$'\n'* ]]; then
+  echo "Audit incomplete: the delivery target and HEAD have no unique common ancestor." >&2
+  exit 1
+fi
+# A visible ancestry path to one endpoint proves the merge base. A shallow
+# boundary can hide another candidate when the commits diverge.
+if [[ "$AUDIT_SHALLOW" != false && "$AUDIT_BASE" != "$AUDIT_TARGET" && "$AUDIT_BASE" != "$AUDIT_HEAD" ]]; then
+  echo "Audit incomplete: cannot verify a diverged comparison in a shallow checkout. Fetch full history before auditing." >&2
+  exit 1
+fi
 AUDIT_STATUS=$(git status --porcelain=v1 --untracked-files=all --ignore-submodules=none) || exit 1
 if [[ -n "$AUDIT_STATUS" ]]; then
   echo "Audit incomplete: commit or preserve uncommitted source before dispatch." >&2
