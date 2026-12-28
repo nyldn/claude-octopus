@@ -74,16 +74,16 @@ that ref is unavailable. On a feature branch, use the merge base with
 committed content. If the comparison fails, stop before editing documentation.
 
 ```bash
-BRANCH=$(git rev-parse --abbrev-ref HEAD) || exit 1
+branch_ref=$(git symbolic-ref --quiet HEAD 2>/dev/null) || branch_ref=
 head_commit=$(git rev-parse --verify HEAD^{commit}) || exit 1
-default_branch=
+default_branch_ref=
 if default_ref=$(git symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null) &&
    [[ "$default_ref" == refs/remotes/origin/?* ]] &&
    git rev-parse --verify --quiet "${default_ref}^{commit}" >/dev/null; then
-  default_branch=${default_ref#refs/remotes/origin/}
+  default_branch_ref=refs/heads/${default_ref#refs/remotes/origin/}
 fi
-if [[ -n "$default_branch" && "$BRANCH" == "$default_branch" ]] ||
-   [[ -z "$default_branch" && ( "$BRANCH" == "main" || "$BRANCH" == "master" ) ]]; then
+if [[ -n "$default_branch_ref" && "$branch_ref" == "$default_branch_ref" ]] ||
+   [[ -z "$default_branch_ref" && ( "$branch_ref" == refs/heads/main || "$branch_ref" == refs/heads/master ) ]]; then
   base_commit=$(git rev-parse --verify "${head_commit}^") || exit 1
 else
   base_commit=
