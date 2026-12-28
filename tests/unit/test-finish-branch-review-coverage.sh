@@ -19,17 +19,23 @@ import time
 root = Path(sys.argv[1])
 failures = []
 controls = 0
-for tree in ('.claude/skills', 'skills'):
+remote_scenarios = ('fetched trunk', 'offline trunk', 'unfetched trunk')
+default_scenarios = ('local master', *remote_scenarios, 'unknown base')
+for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills'):
     text = (root / tree / 'skill-finish-branch/SKILL.md').read_text()
     section = text.split('**Always run a quick review', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+    changelog_section = text.split('### Step 4:', 1)[1]
+    changelog_recipe = re.search(r'```bash\n(.*?)\n```', changelog_section, re.S)[1]
     for scenario in ('text', 'long text', 'binary added', 'binary removed',
                      'binary attribute', 'forced text binary', 'gitlink added', 'gitlink removed',
                      'gitlink updated', 'oversized', 'relative config',
                      'external diff', 'textconv', 'shadow stdlib', 'head changed', 'reviewer failed',
                      'async success', 'async failed', 'async head changed', 'async empty',
                      'transport marker', 'native teams', 'async inherited hook', 'async chained hook',
-                     'attribute race'):
+                     'attribute race', *default_scenarios):
+        if tree not in ('.claude/skills', 'skills') and scenario not in default_scenarios:
+            continue
         with tempfile.TemporaryDirectory(prefix='branch-review-', dir=sys.argv[2]) as temporary:
             project = Path(temporary) / 'project'
             project.mkdir()
@@ -44,7 +50,9 @@ for tree in ('.claude/skills', 'skills'):
             def git(*args):
                 return subprocess.check_output(['git', '-C', str(project), *args],
                                                env=environment, stderr=subprocess.DEVNULL, text=True).strip()
-            git('init', '-q', '-b', 'main')
+            base_branch = ('trunk' if scenario in remote_scenarios else
+                           {'local master': 'master', 'unknown base': 'unconfigured'}.get(scenario, 'main'))
+            git('init', '-q', '-b', base_branch)
             git('config', 'core.hooksPath', os.devnull)
             (project / 'seed.txt').write_text('seed\n')
             if scenario == 'binary removed':
@@ -55,7 +63,27 @@ for tree in ('.claude/skills', 'skills'):
             if scenario in ('gitlink removed', 'gitlink updated'):
                 git('update-index', '--add', '--cacheinfo', '160000,' + base + ',nested')
                 git('commit', '-qm', 'submodule baseline')
-            git('switch', '-qc', 'feature')
+            expected_base = base
+            if scenario in remote_scenarios:
+                git('branch', 'main', base)
+                (project / 'upstream-only.txt').write_text('already in trunk\n')
+                git('add', 'upstream-only.txt')
+                git('commit', '-qm', 'upstream-only change')
+                expected_base = git('rev-parse', 'HEAD')
+                remote = Path(temporary) / 'origin.git'
+                git('init', '-q', '--bare', '-b', 'trunk', str(remote))
+                git('remote', 'add', 'origin', str(remote))
+                git('push', '-q', 'origin', 'trunk', 'main')
+                cached_branch = 'trunk' if scenario == 'offline trunk' else 'main'
+                git('symbolic-ref', 'refs/remotes/origin/HEAD', f'refs/remotes/origin/{cached_branch}')
+                git('switch', '-qc', 'feature')
+                git('branch', '-f', 'trunk', base)
+                if scenario == 'offline trunk':
+                    git('remote', 'set-url', 'origin', str(Path(temporary) / 'unavailable.git'))
+                elif scenario == 'unfetched trunk':
+                    git('update-ref', '-d', 'refs/remotes/origin/trunk')
+            else:
+                git('switch', '-qc', 'feature')
             (project / 'change.txt').write_text('reviewed content\n')
             if scenario == 'long text':
                 (project / 'change.txt').write_text(''.join(f'line {i}\n' for i in range(600)) + 'FINAL_REVIEW_MARKER\n')
@@ -147,7 +175,8 @@ pathlib.Path(os.environ["REVIEW_CAPTURE"] + ".done").touch()
                 git('config', 'diff.relative', 'true')
                 cwd = project / 'subdirectory'
                 cwd.mkdir()
-            environment.update(CLAUDE_PLUGIN_ROOT=str(plugin), REVIEW_CAPTURE=str(capture),
+            environment.update(CLAUDE_PLUGIN_ROOT=str(plugin), CODEX_PLUGIN_ROOT=str(plugin),
+                               OCTO_ROOT=str(plugin), REVIEW_CAPTURE=str(capture),
                                REVIEW_DRIVER_MARKER=str(marker), REVIEW_SCENARIO=scenario,
                                REVIEW_WORKER=str(worker), REVIEW_AGENTS=str(root / "scripts/lib/agents.sh"),
                                REVIEW_CONFIG=str(root / "agents/config.yaml"), TMPDIR=temporary)
@@ -161,7 +190,8 @@ pathlib.Path(os.environ["REVIEW_CAPTURE"] + ".done").touch()
             expected_diff = subprocess.check_output([
                 'git', '-C', str(project), 'diff', '--no-ext-diff', '--no-textconv',
                 '--no-renames', '--no-relative', '--ignore-submodules=none', '--no-color', '--binary',
-                git('merge-base', 'HEAD', 'main'), 'HEAD', '--'], env=environment).decode().rstrip('\n')
+                expected_base if scenario in default_scenarios else git('merge-base', 'HEAD', 'main'),
+                'HEAD', '--'], env=environment).decode().rstrip('\n')
             if scenario == 'attribute race':
                 wrapper_dir = Path(temporary) / 'bin'
                 wrapper_dir.mkdir()
@@ -180,9 +210,18 @@ sys.exit(result.returncode)
                                    PATH=str(wrapper_dir) + os.pathsep + environment['PATH'])
             result = subprocess.run(['bash', '-c', recipe], cwd=cwd, env=environment,
                                     capture_output=True, text=True, timeout=10)
-            blocked = scenario.startswith(('binary', 'gitlink')) or scenario in ('oversized', 'forced text binary', 'transport marker', 'attribute race')
+            blocked = scenario.startswith(('binary', 'gitlink')) or scenario in (
+                'oversized', 'forced text binary', 'transport marker', 'attribute race',
+                'unknown base', 'unfetched trunk',
+            )
             valid = result.returncode != 0 and not capture.exists() if blocked else (
                 result.returncode == 0 and capture.exists() and not marker.exists())
+            if scenario == 'unknown base':
+                valid = valid and 'cannot determine the default branch' in result.stderr
+            if scenario == 'unfetched trunk':
+                valid = valid and 'could not compare with refs/remotes/origin/trunk' in result.stderr
+            if scenario == 'offline trunk':
+                valid = valid and 'could not verify the default branch on origin' in result.stderr
             if scenario.startswith('async'):
                 deadline = time.monotonic() + 3
                 while not Path(str(capture) + '.done').exists() and time.monotonic() < deadline:
@@ -194,6 +233,20 @@ sys.exit(result.returncode)
                 arguments = json.loads(capture.read_text())
                 prompt = 'Review this diff for bugs, security issues, and code quality problems. Be concise — only flag real issues, not style preferences.\n\n'
                 valid = arguments[:2] == ['spawn', 'code-reviewer'] and arguments[2] == prompt + expected_diff
+                if scenario in default_scenarios:
+                    review = dict(line.split('=', 1) for line in result.stdout.splitlines()
+                                  if line.startswith(('BASE_BRANCH=', 'REVIEW_BASE=', 'REVIEW_HEAD=')))
+                    head = git('rev-parse', 'HEAD')
+                    valid = valid and review == {
+                        'BASE_BRANCH': base_branch, 'REVIEW_BASE': expected_base, 'REVIEW_HEAD': head,
+                    }
+                    if valid:
+                        notes = subprocess.run(
+                            ['bash', '-c', changelog_recipe + '\nprintf "%s\\n" "$COMMITS"'],
+                            cwd=project, env=dict(environment, **review), capture_output=True,
+                            text=True, timeout=10,
+                        )
+                        valid = notes.returncode == 0 and notes.stdout.strip() == git('log', '-1', '--oneline')
                 if scenario == 'long text':
                     valid = valid and 'FINAL_REVIEW_MARKER' in arguments[2]
                 if scenario == 'async success':

@@ -65,21 +65,62 @@ fi
 
 **Run a quick multi-provider review of the changes before shipping.** This catches issues before they reach PR reviewers.
 
-```bash
-# Get the diff summary
-DIFF_STAT=$(git diff --stat $(git merge-base HEAD main)..HEAD)
-DIFF_FILES=$(git diff --name-only $(git merge-base HEAD main)..HEAD)
-```
+Use origin's advertised default branch and its fetched ref for the review. If
+origin cannot report its default branch, use the cached `origin/HEAD`. With no
+cached branch, try local `main` and then `master`. Stop if the selected ref is
+unavailable or shares no history with HEAD.
 
 **Always run a quick review — this is automatic, not optional:**
 
 ```bash
 # Runs under bash even when the host shell is zsh.
 if [ -n "${BASH_VERSION:-}" ]; then eval "$(cat)"; else env "OCTO_ALLOWED_PROVIDERS=${OCTO_ALLOWED_PROVIDERS:-}" bash -c "$(cat)"; fi <<'OCTO_BASH'
+REVIEW_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+base_ref=
+offline_comparison=
+if git remote get-url origin >/dev/null 2>&1; then
+  advertised_refs=$(
+    source "$REVIEW_ROOT/scripts/lib/heartbeat.sh" || exit 1
+    GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=false SSH_ASKPASS=false \
+      run_with_timeout --portable-supervisor 5 \
+      git -c credential.interactive=never ls-remote --symref origin HEAD </dev/null
+  ) 2>/dev/null || advertised_refs=
+  while IFS=$'\t' read -r advertised head_label; do
+    if [[ "$head_label" == HEAD && "$advertised" == 'ref: refs/heads/'?* ]]; then
+      base_ref=refs/remotes/origin/${advertised#ref: refs/heads/}
+      break
+    fi
+  done <<< "$advertised_refs"
+  [[ -n "$base_ref" ]] || offline_comparison=1
+fi
+
+if [[ -z "$base_ref" ]]; then
+  base_ref=$(git symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null) || base_ref=
+fi
+if [[ -z "$base_ref" ]]; then
+  for candidate in refs/heads/main refs/heads/master; do
+    if git show-ref --verify --quiet "$candidate"; then
+      base_ref=$candidate
+      break
+    fi
+  done
+fi
+case "$base_ref" in
+  refs/remotes/origin/?*) BASE_BRANCH=${base_ref#refs/remotes/origin/} ;;
+  refs/heads/?*) BASE_BRANCH=${base_ref#refs/heads/} ;;
+  *) printf '%s\n' 'Branch review cannot determine the default branch.' >&2; exit 1 ;;
+esac
+if [[ -n "$offline_comparison" ]]; then
+  printf 'Branch review could not verify the default branch on origin. Using %s, which may be stale.\n' "$base_ref" >&2
+fi
+
 # Review the complete committed range. A text diff cannot review binary content
 # or nested submodule source, and a partial prompt cannot establish coverage.
 REVIEW_HEAD=$(git rev-parse --verify 'HEAD^{commit}') || exit 1
-REVIEW_BASE=$(git merge-base "$REVIEW_HEAD" main) || exit 1
+if ! REVIEW_BASE=$(git merge-base "$REVIEW_HEAD" "$base_ref" 2>/dev/null); then
+  printf 'Branch review could not compare with %s. Fetch the default branch and check its history.\n' "$base_ref" >&2
+  exit 1
+fi
 REVIEW_NUMSTAT=$(git diff --no-ext-diff --no-textconv --no-renames --no-relative \
   --ignore-submodules=none --no-color --numstat "$REVIEW_BASE" "$REVIEW_HEAD" --) || exit 1
 if awk -F '\t' '$(1) == "-" || $(2) == "-" {found=1} END {exit !found}' <<< "$REVIEW_NUMSTAT"; then
@@ -115,7 +156,6 @@ sys.stdout.buffer.write(diff)
 PY_REVIEW_DIFF
 ) || exit 1
 # Collect the completed answer, rather than accepting a launch PID as a review.
-REVIEW_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
 source "$REVIEW_ROOT/scripts/lib/consultative-advisors.sh" || exit 1
 REVIEW_OUTPUT_DIR=$(mktemp -d "${TMPDIR:-/tmp}/octopus-review-results.XXXXXX") || exit 1
 printf 'REVIEW_OUTPUT_DIR=%s\n' "$REVIEW_OUTPUT_DIR"
@@ -153,25 +193,22 @@ if [[ "$(git rev-parse --verify 'HEAD^{commit}')" != "$REVIEW_HEAD" ]]; then
   echo "Review incomplete: HEAD changed during review. Review the current committed range again." >&2
   exit 1
 fi
-printf 'REVIEW_HEAD=%s\n' "$REVIEW_HEAD"
+printf 'BASE_BRANCH=%s\nREVIEW_BASE=%s\nREVIEW_HEAD=%s\n' "$BASE_BRANCH" "$REVIEW_BASE" "$REVIEW_HEAD"
 OCTO_BASH
 ```
 
 Binary, submodule and oversized ranges leave the review incomplete. Obtain and
-record a complete review of those changes before proceeding to Step 3.
+record a complete review of those changes before proceeding to Step 3. Keep the
+printed `BASE_BRANCH`, `REVIEW_BASE`, and `REVIEW_HEAD` for the later steps.
 
 **If critical issues found:** Present them and ask whether to fix or ship anyway.
 **If clean:** Continue to Step 3. Show a brief `✓ Review clean — no issues found`.
 
 ---
 
-### Step 3: Determine Base Branch & Version
+### Step 3: Check for a Version File
 
 ```bash
-# Identify the base branch
-BASE_BRANCH=$(git remote show origin 2>/dev/null | grep 'HEAD branch' | awk '{print $NF}')
-[[ -z "$BASE_BRANCH" ]] && BASE_BRANCH="main"
-
 # Check for VERSION file
 VERSION_FILE=""
 for f in VERSION version.txt package.json; do
@@ -201,11 +238,12 @@ AskUserQuestion({
 })
 ```
 
-**If bumping:** Update the version file and prepend a changelog entry summarizing the diff:
+**If bumping:** Restore the reviewed commit IDs from Step 2. Use that range to
+update the version file and prepend a changelog entry.
 
 ```bash
 # Generate changelog entry from commits
-COMMITS=$(git log --oneline $(git merge-base HEAD $BASE_BRANCH)..HEAD)
+COMMITS=$(git log --oneline "${REVIEW_BASE:?}..${REVIEW_HEAD:?}" --) || exit 1
 # Prepend to CHANGELOG.md if it exists
 ```
 
@@ -297,12 +335,12 @@ Branch preserved for review process.
 
 #### Option 2: Merge Locally
 
-Use the base branch selected in Step 3 and the project test command from Step 1.
+Use the base branch from Step 2 and the project test command from Step 1.
 In a fresh shell, restore `BASE_BRANCH` and the exact `REVIEW_HEAD` printed
 by Step 2. If the feature branch has moved, review it again before merging.
 
 ```bash
-BASE_BRANCH=${BASE_BRANCH:-main}
+: "${BASE_BRANCH:?Restore the default branch printed by Step 2}"
 FEATURE_BRANCH=$(git branch --show-current) || {
   echo "Local merge stopped: cannot determine the current branch." >&2
   return 1 2>/dev/null || exit 1
@@ -402,7 +440,7 @@ Current state:
 - Tests: Passing
 
 When ready, you can:
-- Merge: git checkout main && git merge $FEATURE_BRANCH
+- Merge: git switch -- "$BASE_BRANCH" && git merge "$FEATURE_BRANCH"
 - PR: git push -u origin $FEATURE_BRANCH && gh pr create
 - Discard: git branch -D $FEATURE_BRANCH
 ```
@@ -415,7 +453,7 @@ When ready, you can:
 
 Show the exact feature branch and its commits before requesting confirmation.
 Wait for the exact response `discard`. Save the confirmed branch name in
-`FEATURE_BRANCH` and restore the selected `BASE_BRANCH` from Step 3.
+`FEATURE_BRANCH` and restore the selected `BASE_BRANCH` from Step 2.
 
 Preserve the remote branch by default. Set `DISCARD_REMOTE=true` only if the
 user separately confirms deleting this branch from `origin` too.

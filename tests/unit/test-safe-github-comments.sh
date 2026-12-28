@@ -1688,7 +1688,7 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
     recipe = re.search(r'```bash\n(.*?)\n```', local_merge, re.S)[1]
     for scenario in ('detached', 'already on base', 'checkout failed', 'pull failed',
                      'merge conflict', 'tests failed', 'success', 'selected base',
-                     'missing review', 'changed before merge', 'changed during pull',
+                     'missing base', 'missing review', 'changed before merge', 'changed during pull',
                      'changed during tests', 'changed during cleanup', 'other worktree',
                      'tracking branch', 'rebasing worktree', 'bisecting worktree',
                      'unrelated detached worktree'):
@@ -1698,7 +1698,7 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
             project.mkdir()
             remote = temporary / 'remote.git'
             base_branch = 'develop' if scenario == 'selected base' else 'main'
-            recipe_env = dict(env, BASE_BRANCH=base_branch) if scenario == 'selected base' else env
+            recipe_env = env if scenario == 'missing base' else dict(env, BASE_BRANCH=base_branch)
 
             def git(*args, check=True):
                 return subprocess.run(['git', *args], cwd=project, env=env, check=check,
@@ -1797,8 +1797,8 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
                     valid = valid and git('config', '--get', 'branch.feature.remote', check=False).returncode == 1
                     valid = valid and git('config', '--get', 'branch.feature.merge', check=False).returncode == 1
                     valid = valid and git('config', '--get', 'branch.feature.child.remote').stdout.strip() == 'origin'
-            elif changed or worktree_holds_feature or scenario == 'missing review':
-                expected_branch = 'feature' if scenario in ('missing review', 'changed before merge') else 'main'
+            elif changed or worktree_holds_feature or scenario in ('missing base', 'missing review'):
+                expected_branch = 'feature' if scenario in ('missing base', 'missing review', 'changed before merge') else 'main'
                 cleanup = worktree_holds_feature or scenario in ('changed during tests', 'changed during cleanup')
                 expected_head = (before if expected_branch == 'feature'
                                  else feature if cleanup else base)
@@ -1833,7 +1833,7 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
 if failures:
     print('\n'.join(failures), file=sys.stderr)
     sys.exit(1)
-print('54 production local merge controls passed')
+print('57 production local merge controls passed')
 PY_MERGE
 then
     test_pass
