@@ -1113,6 +1113,35 @@ for tree in skills .claude/skills codex-skills; do
         test_fail "interruption must retain a complete draft or acknowledge the published revision"
     fi
 
+    test_case "$tree reports successful UI publication when draft cleanup is refused"
+    if (
+        cd "$fixture/project" || exit 1
+        export HOME="$fixture/$tree-ui-cleanup-refused" USER=reviewer DESIGN_BODY='UI design fixture'
+        store=$(design_store "$PWD" "$HOME") || exit 1
+        mkdir -p "$HOME" || exit 1
+        rm() {
+            if [[ "${2:-}" == */.design-* ]]; then
+                return 1
+            fi
+            command rm "$@"
+        }
+        export -f rm
+        bash -ec "$ui_save" > "$HOME/cleanup.out" 2> "$HOME/cleanup.err" || exit 1
+        output=$(cat "$HOME/cleanup.out")
+        published=${output#Persisted design: }
+        drafts=("$store"/.design-*)
+        [[ "$output" == 'Persisted design: '* && ${#drafts[@]} -eq 1 && "$published" -ef "${drafts[0]}" ]] || exit 1
+        grep -Fxq "Could not remove design draft at ${drafts[0]}." "$HOME/cleanup.err" || exit 1
+        grep -Fxq "$DESIGN_BODY" "$published" || exit 1
+        unset -f rm
+        output=$(bash -ec "$ui_save") || exit 1
+        grep -Fxq "supersedes: ${published##*/}" "${output#Persisted design: }"
+    ); then
+        test_pass
+    else
+        test_fail "post-publication cleanup must preserve success, report the retained draft, and release the lock"
+    fi
+
     test_case "$tree preserves a complete lineage draft when linking fails"
     if (
         cd "$fixture/project" || exit 1

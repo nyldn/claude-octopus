@@ -533,8 +533,8 @@ cleanup_design_persistence() {
   if [[ -n "$TEMP_PATH" && -f "$TEMP_PATH" ]]; then
     if [[ "$PUBLISHING" == true ]] && ! design_was_published; then
       printf 'Complete draft kept at %s.\n' "$TEMP_PATH" >&2
-    else
-      rm -f "$TEMP_PATH"
+    elif ! rm -f "$TEMP_PATH"; then
+      printf 'Could not remove design draft at %s.\n' "$TEMP_PATH" >&2
     fi
   fi
   if [[ "$LOCK_HELD" == true ]]; then
