@@ -1283,8 +1283,11 @@ tangle_develop() {
 ink_deliver() {
     PHASE_CALLS+="ink "
     INK_INPUT="${2:-}"
+    printf '%s\n' "# unrelated delivery" > "$RESULTS_DIR/delivery-other.md"
+    touch -t 209912310000 "$RESULTS_DIR/delivery-other.md"
     [[ "$CASE_NAME" == "missing_ink_output" ]] && return 0
-    printf '%s\n' "# delivery" > "$RESULTS_DIR/delivery-test.md"
+    INK_DELIVERY_FILE="$RESULTS_DIR/delivery-test.md"
+    printf '%s\n' "# delivery" > "$INK_DELIVERY_FILE"
 }
 
 run_embrace_case() {
@@ -1372,7 +1375,16 @@ else
     test_fail "embrace continued with another run's validation report"
 fi
 
-test_case "missing delivery artifact fails after ink"
+test_case "Embrace checkpoints its own delivery even when another report is newer"
+run_embrace_case "all_ok" || true
+if [[ "$EMBRACE_STATUS" -eq 0 &&
+      "$CHECKPOINTS" == *"ink:completed:$RESULTS_DIR/delivery-test.md"* ]]; then
+    test_pass
+else
+    test_fail "embrace selected a different run's delivery report"
+fi
+
+test_case "a foreign delivery artifact cannot stand in for this run's report"
 run_embrace_case "missing_ink_output" || true
 if [[ "$EMBRACE_STATUS" -ne 0 ]] && \
    [[ "$PHASE_CALLS" == "probe grasp tangle ink " ]] && \

@@ -265,13 +265,17 @@ no such line, stop and report that Develop did not finish its validation.
 
 ```bash
 OCTO_ROOT="$(for _c in "${OCTOPUS_PLUGIN_ROOT:-}" "${OCTO_ROOT:-}" "$(_o=$(octopus root 2>/dev/null) && printf %s "$_o")" "${HOME}/.claude-octopus/plugin"; do if [ -f "$_c/scripts/orchestrate.sh" ] && [ -x "$_c/scripts/orchestrate.sh" ]; then printf %s "$_c"; exit 0; fi; done; _c=$(find "${HOME}/.claude/plugins/cache" "${HOME}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME}/.local/share}/Claude" -maxdepth 8 -path "*/nyldn-plugins/octo/*/scripts/orchestrate.sh" -type f 2>/dev/null | while IFS= read -r _f; do if [ -x "$_f" ]; then printf %s "${_f%/scripts/orchestrate.sh}"; break; fi; done); printf %s "${_c:-${HOME}/.claude-octopus/plugin}")"
+OCTO_ROOT=$(cd -- "$OCTO_ROOT" && pwd -P) || exit 1
 RUN_MARKER=$(mktemp) || exit 1
 RUN_STATUS=0
 OCTOPUS_WORKFLOW_INVOCATION_ID="${RUN_MARKER##*/}" bash "$OCTO_ROOT/scripts/orchestrate.sh" ink "<user's prompt>" "<tangle-validation file>" || RUN_STATUS=$?
 REPORT_STATUS=0
-DELIVERY_REPORT=$("$OCTO_ROOT/scripts/helpers/workflow-result.sh" ink "$RUN_MARKER" "$RUN_STATUS") || REPORT_STATUS=$?
+REPORT_IDENTITY=$("$OCTO_ROOT/scripts/helpers/workflow-result.sh" ink "$RUN_MARKER" "$RUN_STATUS" --identity) || REPORT_STATUS=$?
 rm -f -- "$RUN_MARKER"
-if [[ "$REPORT_STATUS" != 0 ]]; then
+DELIVERY_SHA256=${REPORT_IDENTITY%%$'\n'*}
+DELIVERY_REPORT=${REPORT_IDENTITY#*$'\n'}
+if [[ "$REPORT_STATUS" != 0 ]] ||
+   ! "$OCTO_ROOT/scripts/helpers/workflow-result.sh" --read-verified "$DELIVERY_REPORT" "$DELIVERY_SHA256"; then
   printf '%s\n' 'Deliver is incomplete. Earlier phase reports are available for review and retry.' >&2
   exit 1
 fi
@@ -300,9 +304,9 @@ Include findings in final results.
 
 ## Step 4: Present Results & Next Steps
 
-After all four phases finish successfully, read the phase documents from this
-run, including the verified Deliver report. Present a concise synthesis and ask
-what to do next:
+After all four phases finish successfully, read the earlier phase documents
+from this run and use the verified Deliver report printed in Phase 4. Present
+a concise synthesis and ask what to do next:
 
 ```javascript
 AskUserQuestion({

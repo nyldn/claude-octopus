@@ -122,7 +122,15 @@ sys.exit(1 if mode == "failed" else 0)
             blocks = re.findall(r'```bash\n(.*?)\n```', documentation, re.S)
             recipe = next(block for block in blocks if ' ink "<user' in block)
             recipe = recipe.replace('<tangle-validation file>', str(develop_report))
-            for mode in ('complete', 'failed', 'missing', 'foreign', 'invalid'):
+            recipe = r"""
+rm() {
+    if [[ "$FIXTURE_MODE" == changed ]]; then
+        printf '%s\n' 'unverified replacement' > "$FIXTURE_RESULTS/delivery-current.md"
+    fi
+    command rm "$@"
+}
+""" + recipe
+            for mode in ('complete', 'failed', 'missing', 'foreign', 'invalid', 'changed'):
                 with self.subTest(command=command, mode=mode):
                     result = subprocess.run(
                         ['bash', '-c', recipe + "\nprintf 'Continue to results\\n'"],
@@ -132,11 +140,15 @@ sys.exit(1 if mode == "failed" else 0)
                     if mode == 'complete':
                         self.assertEqual(result.returncode, 0, result.stderr)
                         self.assertIn(str(delivery_report), result.stdout)
+                        self.assertIn('inert provider body', result.stdout)
                         self.assertIn('Continue to results', result.stdout)
                     else:
                         self.assertNotEqual(result.returncode, 0, result.stdout)
                         self.assertIn('Deliver is incomplete', result.stderr)
+                        self.assertNotIn('unverified replacement', result.stdout)
                         self.assertNotIn('Continue to results', result.stdout)
+                        if mode == 'changed':
+                            self.assertIn('report bytes changed', result.stderr)
                     self.assertEqual(develop_report.read_text(), 'completed development')
 
     def audit_git(self, *args):
@@ -994,13 +1006,59 @@ sys.exit(m.main())
 
     def actual_delivery_report(self, task, complete, body='inert provider body'):
         source = (ROOT / 'scripts/lib/workflows.sh').read_text()
-        start = source.index('    local delivery_task_bytes\n', source.index('local delivery_file='))
+        start = source.index('        local delivery_task_bytes generated_at certified_at\n')
         end = source.index('\nEOF', start) + len('\nEOF')
-        environment = dict(self.env, delivery_file=str(self.results / 'delivery-actual.md'),
+        environment = dict(self.env, delivery_stage=str(self.results / 'delivery-actual.md'),
                            prompt=task, checks_passed='true' if complete else 'false',
                            delivery=body, result_count='2')
         subprocess.run(['bash', '-c', 'write_report() {\n' + source[start:end] + '\n}\nwrite_report'],
                        env=environment, check=True)
+
+    def test_actual_deliver_preserves_two_reports_published_in_the_same_second(self):
+        workflow_library = ROOT / 'scripts/lib/workflows.sh'
+        validator = ROOT / 'scripts/helpers/workflow-result.sh'
+        recipe = """
+            source "$1" || exit 1
+            date() {
+                if [[ "$1" == +%s ]]; then echo 1234567890; else command date "$@"; fi
+            }
+            log() { :; }
+            octopus_phase_banner() { :; }
+            octopus_complete() { :; }
+            display_workflow_cost_estimate() { :; }
+            write_structured_decision() { :; }
+            run_agent_sync() { printf '%s\n' 'Security: 10/10, Reliability: 10/10'; }
+            DRY_RUN=false
+            ink_deliver "$2" "" --committed-audit
+        """
+        reports = {}
+        for invocation in ('first', 'second'):
+            marker = self.home / invocation
+            marker.touch()
+            os.utime(marker, ns=(1, 1))
+            published = subprocess.run(
+                ['bash', '-c', recipe, 'deliver-fixture', str(workflow_library), invocation],
+                env={**self.env, 'RESULTS_DIR': str(self.results),
+                     'OCTOPUS_WORKFLOW_INVOCATION_ID': invocation},
+                cwd=self.home, capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(published.returncode, 0, published.stderr)
+            report = subprocess.run(
+                ['bash', str(validator), 'ink', str(marker), '0', '--identity'],
+                env=self.env, capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(report.returncode, 0, report.stderr)
+            digest, filename = report.stdout.splitlines()
+            reports[invocation] = (filename, digest)
+        self.assertNotEqual(reports['first'][0], reports['second'][0])
+        for invocation, (filename, digest) in reports.items():
+            verified = subprocess.run(
+                ['bash', str(validator), '--read-verified', filename, digest],
+                env=self.env, capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(verified.returncode, 0, verified.stderr)
+            self.assertIn(f'## Task: {invocation}\n', verified.stdout)
+        self.assertEqual(list(self.results.glob('.delivery-*')), [])
 
     def test_actual_engine_multiline_delivery_is_accepted(self):
         result = self.validator(lambda: self.actual_delivery_report('Review café\nExtra requirement', True))
