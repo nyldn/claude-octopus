@@ -1581,7 +1581,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
         failures.append(f'{tree}: displayed PR choice has no matching recipe')
         continue
     recipe = re.search(r'```bash\n(.*?)\n```', section[1], re.S)[1]
-    for scenario in ('success', 'different default', 'unrelated advance', 'rewound base',
+    for scenario in ('success', 'different default', 'unrelated advance', 'shallow boundary appears',
+                     'shallow divergence', 'rewound base',
                      'rewound during creation', 'shared advance', 'shared advance during creation', 'push failed',
                      'detached', 'branch lookup failed',
                      'repository lookup failed', 'empty repository',
@@ -1622,6 +1623,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
             git('remote', 'add', 'origin', str(temporary / 'missing' if scenario == 'push failed' else remote))
             if scenario == 'detached':
                 git('checkout', '-q', '--detach')
+            if scenario == 'shallow divergence':
+                (project / '.git/shallow').write_text(original_base + '\n')
 
             plugin = temporary / 'plugin'
             (plugin / 'scripts').mkdir(parents=True)
@@ -1664,7 +1667,8 @@ fi
             gh.chmod(0o755)
             log = temporary / 'publication.log'
             base_tip = {'rewound base': original_base, 'shared advance': intermediate,
-                        'unrelated advance': unrelated_advance}.get(scenario, reviewed_base)
+                        'unrelated advance': unrelated_advance, 'shallow divergence': unrelated_advance,
+                        'shallow boundary appears': unrelated_advance}.get(scenario, reviewed_base)
             environment.update(PATH=str(binary) + os.pathsep + environment['PATH'],
                                CLAUDE_PLUGIN_ROOT=str(plugin), CODEX_PLUGIN_ROOT='',
                                PUBLICATION_LOG=str(log), PUBLICATION_SCENARIO=scenario,
@@ -1681,13 +1685,25 @@ fi
   command git "$@"
 }
 '''
+            elif scenario == 'shallow boundary appears':
+                prefix = '''git() {
+  if [[ "$1 $2" == 'merge-base --all' ]]; then
+    printf '%s\\n' "$GITHUB_INTERMEDIATE_TIP" > .git/shallow || return 1
+    local status=0
+    command git "$@" || status=$?
+    rm -f -- .git/shallow
+    return "$status"
+  fi
+  command git "$@"
+}
+'''
             # Do not enable errexit: each documented recipe must stop explicitly.
             result = subprocess.run(['bash', '-c', prefix + recipe + '\nprintf "completed\\n"'],
                                     cwd=project, env=environment, text=True,
                                     capture_output=True, timeout=15)
             events = log.read_text().splitlines() if log.exists() else []
             published = git('show-ref', '--verify', 'refs/heads/feature', cwd=remote, check=False).returncode == 0
-            if scenario in ('success', 'unrelated advance'):
+            if scenario in ('success', 'unrelated advance', 'shallow boundary appears'):
                 valid = result.returncode == 0 and published and events == ['pr-write'] and 'completed' in result.stdout
             elif scenario == 'different default':
                 valid = (result.returncode == 0 and published and events == ['pr-write', 'base:trunk']

@@ -290,7 +290,13 @@ matches_reviewed_comparison() {
   local target_tip=$1 shallow comparison
   [[ -n "$target_tip" ]] || return 1
   shallow=$(git rev-parse --is-shallow-repository) || return 1
-  comparison=$(git merge-base --all "$REVIEW_HEAD" "$target_tip") || return 1
+  comparison=$(
+    # Keep the full graph selected above if a fetch changes the boundary.
+    if [[ "$shallow" == false ]]; then
+      export GIT_SHALLOW_FILE=
+    fi
+    git merge-base --all "$REVIEW_HEAD" "$target_tip"
+  ) || return 1
   # A shallow checkout can hide another common ancestor of diverged commits.
   [[ "$comparison" == "$REVIEW_BASE" ]] &&
     [[ "$shallow" == false || "$comparison" == "$target_tip" || "$comparison" == "$REVIEW_HEAD" ]]
