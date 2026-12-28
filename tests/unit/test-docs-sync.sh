@@ -920,6 +920,27 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
         git('remote', 'set-url', 'origin', str(project / 'missing-remote.git'))
         offline = compare()
         assert offline.returncode == 0 and 'feature.txt' in offline.stdout, (tree, offline)
+        assert 'upstream-only.txt' in offline.stdout, (tree, offline)
+        git('symbolic-ref', '--delete', 'refs/remotes/origin/HEAD')
+        offline_without_cache = compare()
+        assert offline_without_cache.returncode == 0, (tree, offline_without_cache)
+        assert 'upstream-only.txt' not in offline_without_cache.stdout, (tree, offline_without_cache)
+
+        git('remote', 'set-url', 'origin', remote)
+        git('-C', '../source', 'switch', '--orphan', 'unrelated')
+        git('-C', '../source', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+            'commit', '-qm', 'Unrelated history', '--allow-empty')
+        git('-C', '../source', 'push', '-q', 'origin', 'unrelated')
+        git('--git-dir', remote, 'symbolic-ref', 'HEAD', 'refs/heads/unrelated')
+        git('fetch', '-q', 'origin')
+        unrelated = compare()
+        assert unrelated.returncode != 0 and not unrelated.stdout, (tree, unrelated)
+        assert 'comparison base' in unrelated.stderr and 'refs/remotes/origin/unrelated' in unrelated.stderr, (
+            tree, unrelated,
+        )
+        assert "could not verify origin's default branch" in offline.stderr, (tree, offline)
+        assert 'refs/remotes/origin/master' in offline.stderr, (tree, offline)
+        assert 'refs/remotes/origin/main' in offline_without_cache.stderr, (tree, offline_without_cache)
 PY_DIFF
 then
   test_pass
