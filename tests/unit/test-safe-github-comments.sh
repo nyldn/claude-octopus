@@ -1581,7 +1581,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
         failures.append(f'{tree}: displayed PR choice has no matching recipe')
         continue
     recipe = re.search(r'```bash\n(.*?)\n```', section[1], re.S)[1]
-    for scenario in ('success', 'different default', 'unrelated advance', 'shallow boundary appears',
+    for scenario in ('success', 'pinned push', 'narrow fetch refspec', 'different default',
+                     'unrelated advance', 'shallow boundary appears',
                      'shallow divergence', 'rewound base',
                      'rewound during creation', 'shared advance', 'shared advance during creation', 'push failed',
                      'detached', 'branch lookup failed',
@@ -1621,6 +1622,9 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
             unrelated_advance = git('commit-tree', tree_oid, '-p', reviewed_base, '-m',
                                     'independent target advance').stdout.strip()
             git('remote', 'add', 'origin', str(temporary / 'missing' if scenario == 'push failed' else remote))
+            if scenario == 'narrow fetch refspec':
+                git('config', 'remote.origin.fetch', '+refs/heads/trunk:refs/remotes/origin/trunk')
+                git('config', 'branch.autoSetupRebase', 'remote')
             if scenario == 'detached':
                 git('checkout', '-q', '--detach')
             if scenario == 'shallow divergence':
@@ -1685,6 +1689,22 @@ fi
   command git "$@"
 }
 '''
+            elif scenario == 'pinned push':
+                prefix = '''git() {
+  if [[ "$1" == push ]]; then
+    local argument
+    for argument in "$@"; do
+      if [[ "$argument" == "$REVIEW_HEAD:refs/heads/feature" ]]; then
+        command git "$@"
+        return $?
+      fi
+    done
+    printf '%s\\n' 'Expected the reviewed commit as the push source' >&2
+    return 1
+  fi
+  command git "$@"
+}
+'''
             elif scenario == 'shallow boundary appears':
                 prefix = '''git() {
   if [[ "$1 $2" == 'merge-base --all' ]]; then
@@ -1703,7 +1723,8 @@ fi
                                     capture_output=True, timeout=15)
             events = log.read_text().splitlines() if log.exists() else []
             published = git('show-ref', '--verify', 'refs/heads/feature', cwd=remote, check=False).returncode == 0
-            if scenario in ('success', 'unrelated advance', 'shallow boundary appears'):
+            if scenario in ('success', 'pinned push', 'narrow fetch refspec', 'unrelated advance',
+                            'shallow boundary appears'):
                 valid = result.returncode == 0 and published and events == ['pr-write'] and 'completed' in result.stdout
             elif scenario == 'different default':
                 valid = (result.returncode == 0 and published and events == ['pr-write', 'base:trunk']
@@ -1715,6 +1736,16 @@ fi
                          and 'completed' not in result.stdout and 'PR was opened' in result.stderr)
             else:
                 valid = result.returncode != 0 and not published and not events and 'completed' not in result.stdout
+            if result.returncode == 0:
+                valid = valid and git('rev-parse', 'refs/heads/feature', cwd=remote).stdout.strip() == feature
+                valid = valid and git('config', '--get', 'branch.feature.remote').stdout.strip() == 'origin'
+                valid = valid and git('config', '--get', 'branch.feature.merge').stdout.strip() == 'refs/heads/feature'
+                if scenario == 'narrow fetch refspec':
+                    valid = valid and git('show-ref', '--verify', 'refs/remotes/origin/feature',
+                                          check=False).returncode != 0
+                    valid = valid and git('config', '--get', 'branch.feature.rebase').stdout.strip() == 'true'
+                else:
+                    valid = valid and git('rev-parse', '--symbolic-full-name', '@{upstream}').stdout.strip() == 'refs/remotes/origin/feature'
             valid = valid and git('rev-parse', 'HEAD').stdout.strip() == feature
             valid = valid and git('show-ref', '--verify', 'refs/heads/feature', check=False).returncode == 0
             controls += 1
@@ -1763,7 +1794,8 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
     text = (root / tree / 'skill-finish-branch/SKILL.md').read_text()
     local_merge = text.split('#### Option 2: Merge Locally', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', local_merge, re.S)[1]
-    for scenario in ('detached', 'already on base', 'checkout failed', 'pull failed',
+    for scenario in ('detached', 'already on base', 'checkout failed', 'pull failed', 'offline default',
+                     'stale cached default', 'default changed during tests',
                      'merge conflict', 'tests failed', 'success', 'selected base',
                      'missing base', 'missing review', 'rewound base', 'changed before merge', 'changed during pull',
                      'changed during tests', 'changed during cleanup', 'other worktree',
@@ -1774,14 +1806,18 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
             project = temporary / 'project'
             project.mkdir()
             remote = temporary / 'remote.git'
-            base_branch = 'develop' if scenario == 'selected base' else 'main'
-            recipe_env = env if scenario == 'missing base' else dict(env, BASE_BRANCH=base_branch)
+            base_branch = 'develop' if scenario in ('selected base', 'stale cached default') else 'main'
+            feature_branch = 'main' if scenario == 'stale cached default' else 'feature'
+            origin_default = 'main' if scenario == 'stale cached default' else base_branch
+            recipe_env = dict(env, CLAUDE_PLUGIN_ROOT=str(root))
+            if scenario != 'missing base':
+                recipe_env['BASE_BRANCH'] = base_branch
 
             def git(*args, check=True):
                 return subprocess.run(['git', *args], cwd=project, env=env, check=check,
                                       text=True, capture_output=True, timeout=15)
 
-            git('init', '-q', '--bare', str(remote))
+            git('init', '-q', '--bare', '-b', origin_default, str(remote))
             git('init', '-q', '-b', base_branch)
             git('config', 'core.hooksPath', os.devnull)
             source = project / 'source.txt'
@@ -1791,7 +1827,7 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
             base = git('rev-parse', 'HEAD').stdout.strip()
             git('remote', 'add', 'origin', str(remote))
             git('push', '-qu', 'origin', base_branch)
-            git('checkout', '-qb', 'feature')
+            git('checkout', '-qb', feature_branch)
             reviewed_base = base
             if scenario == 'rewound base':
                 git('commit', '-qm', 'comparison point no longer on the base', '--allow-empty')
@@ -1801,6 +1837,9 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
             source.write_text('feature\n')
             git('commit', '-qam', 'feature')
             feature = git('rev-parse', 'HEAD').stdout.strip()
+            if scenario == 'stale cached default':
+                git('push', '-qu', 'origin', feature_branch)
+                git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/develop')
             recipe_env = dict(recipe_env, REVIEW_BASE=reviewed_base)
             if scenario != 'missing review':
                 recipe_env = dict(recipe_env, REVIEW_HEAD=feature)
@@ -1822,7 +1861,7 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
                 git('checkout', '-q', 'main')
             elif scenario == 'checkout failed':
                 source.write_text('unsaved feature edit\n')
-            elif scenario == 'pull failed':
+            elif scenario == 'offline default':
                 git('remote', 'set-url', 'origin', str(temporary / 'missing.git'))
             elif scenario == 'merge conflict':
                 git('checkout', '-q', 'main')
@@ -1853,7 +1892,12 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
                                 'printf "detached-operation-started\\n"; ')
             elif scenario == 'unrelated detached worktree':
                 during_tests = f'git worktree add --quiet --detach ../other {base} || return 1; '
+            elif scenario == 'default changed during tests':
+                during_tests = ('git push --quiet origin feature && '
+                                'git --git-dir=../remote.git symbolic-ref HEAD refs/heads/feature || return 1; ')
             stub = f'npm() {{ printf "ran-tests\\n"; {during_tests}return {test_status}; }}'
+            if scenario == 'pull failed':
+                stub += '\ngit() { if [[ $1 == pull ]]; then return 19; fi; command git "$@"; }'
             if scenario == 'changed during pull':
                 stub += ('\ngit() { command git "$@" || return $?; '
                          f'if [[ $1 == pull ]]; then command git update-ref refs/heads/feature {newer}; fi; }}')
@@ -1866,7 +1910,7 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
                                     cwd=project, env=recipe_env, text=True, capture_output=True, timeout=15)
             current = git('rev-parse', 'HEAD').stdout.strip()
             current_branch = git('branch', '--show-current').stdout.strip()
-            saved_feature = git('rev-parse', '--verify', 'refs/heads/feature', check=False).stdout.strip()
+            saved_feature = git('rev-parse', '--verify', f'refs/heads/{feature_branch}', check=False).stdout.strip()
             ran_tests = 'ran-tests' in result.stdout
             completed = 'completed' in result.stdout
 
@@ -1879,6 +1923,14 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
                     valid = valid and git('config', '--get', 'branch.feature.remote', check=False).returncode == 1
                     valid = valid and git('config', '--get', 'branch.feature.merge', check=False).returncode == 1
                     valid = valid and git('config', '--get', 'branch.feature.child.remote').stdout.strip() == 'origin'
+            elif scenario in ('offline default', 'stale cached default', 'default changed during tests'):
+                merged = scenario == 'default changed during tests'
+                valid = (result.returncode != 0 and not completed and ran_tests == merged
+                         and current_branch == (base_branch if merged else feature_branch)
+                         and current == feature and saved_feature == feature
+                         and ('could not be verified' if merged else 'could not verify') in result.stderr)
+                if scenario == 'stale cached default':
+                    valid = valid and git('rev-parse', 'develop').stdout.strip() == base
             elif changed or worktree_holds_feature or scenario in ('missing base', 'missing review'):
                 expected_branch = 'feature' if scenario in ('missing base', 'missing review', 'changed before merge') else 'main'
                 cleanup = worktree_holds_feature or scenario in ('changed during tests', 'changed during cleanup')
@@ -1917,7 +1969,7 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
 if failures:
     print('\n'.join(failures), file=sys.stderr)
     sys.exit(1)
-print('60 production local merge controls passed')
+print('69 production local merge controls passed')
 PY_MERGE
 then
     test_pass

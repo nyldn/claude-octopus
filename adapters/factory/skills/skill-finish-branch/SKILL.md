@@ -350,8 +350,23 @@ if [[ "$(git rev-parse --verify "refs/heads/$FEATURE_BRANCH^{commit}")" != "$REV
   echo "PR creation stopped: the feature branch differs from the reviewed commit." >&2
   return 1 2>/dev/null || exit 1
 fi
-if ! git push -u origin "$FEATURE_BRANCH"; then
+if ! git push origin "$REVIEW_HEAD:refs/heads/$FEATURE_BRANCH"; then
   echo "PR creation stopped: branch push failed. Preserve the branch and repair publication before retrying." >&2
+  return 1 2>/dev/null || exit 1
+fi
+set_published_upstream() {
+  if git branch --set-upstream-to="refs/remotes/origin/$FEATURE_BRANCH" -- "$FEATURE_BRANCH" 2>/dev/null; then
+    return 0
+  fi
+  # A narrow fetch refspec can omit the feature's remote-tracking ref.
+  git config --local --replace-all "branch.$FEATURE_BRANCH.remote" origin &&
+    git config --local --replace-all "branch.$FEATURE_BRANCH.merge" "refs/heads/$FEATURE_BRANCH" || return 1
+  case "$(git config --get branch.autoSetupRebase)" in
+    remote|always) git config --local "branch.$FEATURE_BRANCH.rebase" true || return 1 ;;
+  esac
+}
+if ! set_published_upstream; then
+  echo "PR creation stopped: the reviewed commit was pushed, but upstream tracking could not be set." >&2
   return 1 2>/dev/null || exit 1
 fi
 # Create PR with a validated description file
@@ -392,8 +407,9 @@ Branch preserved for review process.
 
 Use the base branch from Step 2 and the project test command from Step 1.
 In a fresh shell, restore `BASE_BRANCH`, `REVIEW_BASE`, and `REVIEW_HEAD` from
-Step 2. Review again if the feature branch has moved or the local destination
-no longer contains the reviewed comparison base.
+Step 2. Verify that origin still advertises the selected default before merging
+and before removing the feature ref. Review again if the feature branch has
+moved or the local destination no longer contains the reviewed comparison base.
 
 ```bash
 : "${BASE_BRANCH:?Restore the default branch printed by Step 2}"
@@ -413,6 +429,24 @@ if [[ "$(git rev-parse --verify "$FEATURE_REF^{commit}")" != "$REVIEW_HEAD" ]]; 
   return 1 2>/dev/null || exit 1
 fi
 
+verify_origin_default() (
+  set -o pipefail
+  local plugin_root="${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}"
+  local origin_default
+  source "$plugin_root/scripts/lib/heartbeat.sh" >/dev/null 2>&1 || exit 1
+  origin_default=$(
+    GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=false SSH_ASKPASS=false SSH_ASKPASS_REQUIRE=force \
+      run_with_timeout --portable-supervisor 5 \
+      git -c credential.interactive=never ls-remote --symref origin HEAD </dev/null |
+      awk -F '\t' '$(2) == "HEAD" && sub(/^ref: refs\/heads\//, "", $(1)) { print $(1) }'
+  ) || exit 1
+  [[ "$origin_default" == "$BASE_BRANCH" ]]
+)
+
+if ! verify_origin_default 2>/dev/null; then
+  echo 'Local merge stopped: could not verify the selected default branch on origin.' >&2
+  return 1 2>/dev/null || exit 1
+fi
 git switch -- "$BASE_BRANCH" || { return 1 2>/dev/null || exit 1; }
 git pull origin "$BASE_BRANCH" || { return 1 2>/dev/null || exit 1; }
 if ! git merge-base --is-ancestor "$REVIEW_BASE" HEAD; then
@@ -455,6 +489,10 @@ for worktree_git_dir in "$common_git_dir" "$common_git_dir"/worktrees/*; do
     fi
   done
 done
+if ! verify_origin_default 2>/dev/null; then
+  echo 'Kept the feature branch because the selected default could not be verified on origin.' >&2
+  return 1 2>/dev/null || exit 1
+fi
 # Compare and delete in one ref update so a newer tip is kept even if it tracks a newer upstream.
 if ! git update-ref --no-deref -d "$FEATURE_REF" "$REVIEW_HEAD"; then
   echo "Merged and tested the reviewed commit. Could not delete the reviewed feature ref." >&2
