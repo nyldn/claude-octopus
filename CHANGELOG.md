@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Doc Sync compares committed changes so staged and unstaged work stays outside its documentation analysis. ([#1844](https://github.com/nyldn/claude-octopus/pull/1844))
+- Doc Sync can commit its own staged deletions and renames without including unrelated staged work. ([#1845](https://github.com/nyldn/claude-octopus/pull/1845))
+- Doc Sync compares feature commits with the fetched default branch. It stops when the selected branch has no common history and names the ref used when it falls back offline. The lookup does not prompt through OpenSSH. ([#1846](https://github.com/nyldn/claude-octopus/pull/1846), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+
 ## [12.3.6] - 2026-12-27
 
 ### Fixed
