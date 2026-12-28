@@ -811,6 +811,7 @@ import tempfile
 root, scratch = map(Path, sys.argv[1:])
 env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
 env.update(GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1')
+env['CLAUDE_PLUGIN_ROOT'] = str(root)
 for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills'):
     skill = (root / tree / 'skill-doc-sync/SKILL.md').read_text()
     recipe = re.search(r'```bash\n(.*?)\n```', skill.split('## Step 2:', 1)[1], re.S)[1]
@@ -874,6 +875,50 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
                 assert marker not in result.stdout, (tree, marker, result)
         for result in (missing_parent, missing_base):
             assert result.returncode != 0 and 'ready to edit' not in result.stdout, (tree, result)
+
+    with tempfile.TemporaryDirectory(dir=scratch) as directory:
+        project = Path(directory)
+        remote = str(project / 'remote.git')
+        git('init', '--bare', '-qb', 'master', remote)
+        git('clone', '-q', remote, 'source')
+        git('-C', 'source', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+            'commit', '-qm', 'Original default', '--allow-empty')
+        git('-C', 'source', 'push', '-q', 'origin', 'master')
+        git('clone', '-q', remote, 'checkout')
+        git('-C', 'source', 'switch', '-qc', 'main')
+        (project / 'source/upstream-only.txt').write_text('already on the new default branch\n')
+        git('-C', 'source', 'add', 'upstream-only.txt')
+        git('-C', 'source', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+            'commit', '-qm', 'New default change')
+        git('-C', 'source', 'push', '-q', 'origin', 'main')
+        git('--git-dir', remote, 'symbolic-ref', 'HEAD', 'refs/heads/main')
+
+        project /= 'checkout'
+        git('config', 'remote.origin.followRemoteHEAD', 'never')
+        unfetched_default = compare()
+        assert unfetched_default.returncode != 0 and 'ready to edit' not in unfetched_default.stdout, (
+            tree, unfetched_default,
+        )
+        assert 'advertised default branch locally' in unfetched_default.stderr, (tree, unfetched_default)
+        git('fetch', '-q', 'origin')
+        git('switch', '-qc', 'feature', 'refs/remotes/origin/main')
+        (project / 'feature.txt').write_text('feature branch change\n')
+        git('add', 'feature.txt')
+        git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+            'commit', '-qm', 'Feature after changing the default branch')
+        cached_head = subprocess.check_output(
+            ['git', 'symbolic-ref', 'refs/remotes/origin/HEAD'], cwd=project, env=env,
+        )
+        assert cached_head == b'refs/remotes/origin/master\n', (tree, cached_head)
+        renamed_default = compare()
+        assert renamed_default.returncode == 0 and 'feature.txt' in renamed_default.stdout, (tree, renamed_default)
+        assert 'upstream-only.txt' not in renamed_default.stdout, (tree, renamed_default)
+        assert subprocess.check_output(
+            ['git', 'symbolic-ref', 'refs/remotes/origin/HEAD'], cwd=project, env=env,
+        ) == cached_head, tree
+        git('remote', 'set-url', 'origin', str(project / 'missing-remote.git'))
+        offline = compare()
+        assert offline.returncode == 0 and 'feature.txt' in offline.stdout, (tree, offline)
 PY_DIFF
 then
   test_pass

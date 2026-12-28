@@ -63,28 +63,54 @@ editing documentation.
 
 ## Step 2: Cross-Reference Diff
 
-Compare the current commit with its parent on the default branch. Use the
-branch named by a usable `origin/HEAD`, or recognize `main` and `master` when
-that ref is unavailable. On a feature branch, use the merge base with
-`origin/HEAD`, then `origin/main` or `origin/master`, or local `main` or
-`master` if no fetched ref provides a merge base. Both comparisons use
-committed content. If the comparison fails, stop before editing documentation.
+Compare the current commit with its parent on the default branch. With an
+`origin` remote, make a bounded, noninteractive lookup of the default branch
+name and use its already-fetched ref. The lookup does not fetch or change Git
+refs. If the lookup is unavailable, fall back to the cached `origin/HEAD`,
+then conventional fetched or local `main` and `master` branches. On a
+feature branch, use the merge base with the selected ref. Both comparisons
+use committed content. If the comparison fails, stop before editing
+documentation.
 
 ```bash
 branch_ref=$(git symbolic-ref --quiet HEAD 2>/dev/null) || branch_ref=
 head_commit=$(git rev-parse --verify HEAD^{commit}) || exit 1
+default_ref=
+if git remote get-url origin >/dev/null 2>&1; then
+  advertised_refs=$(
+    plugin_root="${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}"
+    source "$plugin_root/scripts/lib/heartbeat.sh" || exit 1
+    GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=false SSH_ASKPASS=false \
+      run_with_timeout --portable-supervisor 5 \
+      git -c credential.interactive=never ls-remote --symref origin HEAD </dev/null
+  ) 2>/dev/null || advertised_refs=
+  while IFS=$'\t' read -r advertised head_label; do
+    if [[ "$head_label" == HEAD && "$advertised" == 'ref: refs/heads/'?* ]]; then
+      default_ref=refs/remotes/origin/${advertised#ref: refs/heads/}
+      if ! git rev-parse --verify --quiet "${default_ref}^{commit}" >/dev/null; then
+        printf '%s\n' 'Doc Sync could not find the advertised default branch locally. Fetch it and retry.' >&2
+        exit 1
+      fi
+      break
+    fi
+  done <<< "$advertised_refs"
+fi
+if [[ -z "$default_ref" ]]; then
+  default_ref=$(git symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null) || default_ref=
+fi
 default_branch_ref=
-if default_ref=$(git symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null) &&
-   [[ "$default_ref" == refs/remotes/origin/?* ]] &&
+if [[ "$default_ref" == refs/remotes/origin/?* ]] &&
    git rev-parse --verify --quiet "${default_ref}^{commit}" >/dev/null; then
   default_branch_ref=refs/heads/${default_ref#refs/remotes/origin/}
+else
+  default_ref=
 fi
 if [[ -n "$default_branch_ref" && "$branch_ref" == "$default_branch_ref" ]] ||
    [[ -z "$default_branch_ref" && ( "$branch_ref" == refs/heads/main || "$branch_ref" == refs/heads/master ) ]]; then
   base_commit=$(git rev-parse --verify "${head_commit}^") || exit 1
 else
   base_commit=
-  for base_ref in refs/remotes/origin/HEAD refs/remotes/origin/main \
+  for base_ref in ${default_ref:+"$default_ref"} refs/remotes/origin/main \
                   refs/remotes/origin/master refs/heads/main refs/heads/master; do
     if base_commit=$(git merge-base "$head_commit" "$base_ref" 2>/dev/null); then
       break
