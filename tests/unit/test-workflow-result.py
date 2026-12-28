@@ -45,6 +45,7 @@ class WorkflowResultTest(unittest.TestCase):
         self.engine = plugin / 'scripts/orchestrate.sh'
         self.engine.write_text(f'#!{sys.executable} -I\n' + '''import os,json
 from pathlib import Path
+import subprocess
 import sys
 phase = next(arg for arg in sys.argv[1:] if not arg.startswith("--"))
 if phase == "tangle":
@@ -55,6 +56,10 @@ if phase == "tangle":
 if phase == "ink" and os.environ.get("FIXTURE_AUDIT_CAPTURE"):
     Path(os.environ["FIXTURE_AUDIT_CAPTURE"]).write_text(json.dumps({"prompt": sys.argv[2], "strategy": os.environ.get("OCTOPUS_OVERSIZE_STRATEGY"), "delivery_args": sys.argv[3:]}))
     if os.environ.get("FIXTURE_AUDIT_MUTATE"):
+        Path("audit-source.txt").write_text("changed during audit\\n")
+    index_flag = os.environ.get("FIXTURE_AUDIT_INDEX_FLAG")
+    if index_flag:
+        subprocess.run(["git", "update-index", index_flag, "audit-source.txt"], check=True)
         Path("audit-source.txt").write_text("changed during audit\\n")
 if phase == "define" and os.environ.get("FIXTURE_RESEARCH_CAPTURE"):
     research = sys.argv[3] if len(sys.argv) > 3 else ""
@@ -435,6 +440,40 @@ exec "${BASH_SOURCE[0]%/*}/workflow-result.real.sh" "$@"
                         (self.home / 'audit-source.txt').write_text('SOURCE_REQUIRES_AUDIT\n')
                         self.audit_git('add', 'audit-source.txt')
                         self.audit_git('commit', '--allow-empty', '-qm', 'restore fixture')
+
+    def test_shipping_audit_rejects_worktree_index_exclusions(self):
+        self.prepare_audit_repository()
+        capture = self.home / 'audit-capture.json'
+        self.env['FIXTURE_AUDIT_CAPTURE'] = str(capture)
+        source = self.home / 'audit-source.txt'
+        original = source.read_bytes()
+        for generated in (False, True):
+            for exclusion in ('skip-worktree', 'assume-unchanged', 'sparse-checkout'):
+                phases = (False,) if exclusion == 'sparse-checkout' else (False, True)
+                for during_audit in phases:
+                    with self.subTest(generated=generated, exclusion=exclusion, during_audit=during_audit):
+                        capture.unlink(missing_ok=True)
+                        if exclusion == 'sparse-checkout':
+                            self.audit_git('sparse-checkout', 'set', '--no-cone', '/audit-source.txt')
+                        elif during_audit:
+                            self.env['FIXTURE_AUDIT_INDEX_FLAG'] = '--' + exclusion
+                        else:
+                            self.audit_git('update-index', '--' + exclusion, 'audit-source.txt')
+                            source.write_text('hidden local edit\n')
+                            self.assertEqual(self.audit_git('status', '--porcelain'), '')
+                        try:
+                            result = self.run_skill('ink', generated=generated)
+                            self.assertEqual(capture.exists(), during_audit)
+                            self.assertNotEqual(result.returncode, 0, result.stdout)
+                            self.assertIn('clear sparse, skip-worktree or assume-unchanged exclusions', result.stderr)
+                            self.assertNotIn('AUDIT COMPLETE:', result.stdout)
+                        finally:
+                            self.env.pop('FIXTURE_AUDIT_INDEX_FLAG', None)
+                            if exclusion == 'sparse-checkout':
+                                self.audit_git('sparse-checkout', 'disable')
+                            else:
+                                self.audit_git('update-index', '--no-' + exclusion, 'audit-source.txt')
+                            source.write_bytes(original)
 
     def test_shipping_audit_includes_paths_outside_the_current_subdirectory(self):
         self.prepare_audit_repository()
