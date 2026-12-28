@@ -164,8 +164,11 @@ OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/pl
 DESIGNS_DIR=$(bash "$OCTO_ROOT/scripts/helpers/design-storage-path.sh") || exit 1
 
 BRANCH_REF=$(git symbolic-ref --quiet HEAD 2>/dev/null) || BRANCH_REF=
-if [[ -n "$BRANCH_REF" ]]; then
+if [[ "$BRANCH_REF" == refs/heads/?* ]]; then
     BRANCH=${BRANCH_REF#refs/heads/}
+elif [[ -n "$BRANCH_REF" ]]; then
+    printf '%s\n' 'Cannot identify the design branch: symbolic HEAD does not name a local Git branch.' >&2
+    exit 1
 elif REVISION=$(git rev-parse --verify HEAD 2>/dev/null); then
     BRANCH="detached:$REVISION"
 else
@@ -191,6 +194,7 @@ timestamps=$(date -u "+%Y%m%d-%H%M%S %Y-%m-%dT%H:%M:%SZ") || exit 1
 IFS=' ' read -r DATETIME CREATED <<< "$timestamps"
 mkdir -p "$DESIGNS_DIR" || exit 1
 FRONTMATTER_DELIMITER=---
+USER_NAME="${USER:-$(whoami)}" || exit 1
 
 FILEPATH=$(python3 -I -c '
 import os
@@ -201,6 +205,12 @@ import sys
 import tempfile
 
 directory, user, branch, timestamp = sys.argv[1:]
+if "\n" in user or "\r" in user:
+    sys.exit("Design save failed: user name contains a line break.")
+try:
+    user.encode("utf-8")
+except UnicodeEncodeError:
+    sys.exit("Design save failed: user name is not valid UTF-8.")
 user_slug = re.sub(r"[^A-Za-z0-9_.-]", "-", user)[:64]
 try:
     slug = branch.replace("/", "-").replace(":", "-").encode("utf-8")
@@ -228,11 +238,11 @@ except (OSError, KeyboardInterrupt) as error:
     sys.exit(f"Design save failed: {error}\nComplete draft kept at {draft.name}.")
 os.unlink(draft.name)
 print(destination)
-' "$DESIGNS_DIR" "$USER" "$BRANCH" "$DATETIME" <<EOF
+' "$DESIGNS_DIR" "$USER_NAME" "$BRANCH" "$DATETIME" <<EOF
 ${FRONTMATTER_DELIMITER}
 branch: ${BRANCH}
 ${BRANCH_REF:+branch_ref: ${BRANCH_REF}}
-user: ${USER}
+user: ${USER_NAME}
 created: ${CREATED}
 ${SUPERSEDES:+supersedes: ${SUPERSEDES}}
 ${FRONTMATTER_DELIMITER}
@@ -339,8 +349,11 @@ predecessor. That file could be the current revision.
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
 DESIGNS_DIR=$(bash "$OCTO_ROOT/scripts/helpers/design-storage-path.sh") || exit 1
 BRANCH_REF=$(git symbolic-ref --quiet HEAD 2>/dev/null) || BRANCH_REF=
-if [[ -n "$BRANCH_REF" ]]; then
+if [[ "$BRANCH_REF" == refs/heads/?* ]]; then
     BRANCH=${BRANCH_REF#refs/heads/}
+elif [[ -n "$BRANCH_REF" ]]; then
+    printf '%s\n' 'Cannot identify the design branch: symbolic HEAD does not name a local Git branch.' >&2
+    exit 1
 elif REVISION=$(git rev-parse --verify HEAD 2>/dev/null); then
     BRANCH="detached:$REVISION"
 else
@@ -424,17 +437,20 @@ to three filenames for the current branch and captures the selected revision's
 file identity before reading its context. Update the Octopus runtime if it
 does not support identity-checked discovery.
 
-An older Octopus version can look up `no-branch` before the first commit and
-miss newer revisions saved under the actual branch name. If you roll back to
-that version, find those designs with keyword search and supply the saved file
-directly as context. Keep the saved branch metadata intact.
+Older versions can look up `no-branch` both before the first commit and
+outside Git. After a rollback, use keyword search to find newer revisions and
+pass the saved file directly as context. Leave that store read-only until you
+restore the matching runtime so later saves keep the same branch identity.
 
 ```bash
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
 DESIGNS_DIR=$(bash "$OCTO_ROOT/scripts/helpers/design-storage-path.sh") || exit 1
 BRANCH_REF=$(git symbolic-ref --quiet HEAD 2>/dev/null) || BRANCH_REF=
-if [[ -n "$BRANCH_REF" ]]; then
+if [[ "$BRANCH_REF" == refs/heads/?* ]]; then
     BRANCH=${BRANCH_REF#refs/heads/}
+elif [[ -n "$BRANCH_REF" ]]; then
+    printf '%s\n' 'Cannot identify the design branch: symbolic HEAD does not name a local Git branch.' >&2
+    exit 1
 elif REVISION=$(git rev-parse --verify HEAD 2>/dev/null); then
     BRANCH="detached:$REVISION"
 else

@@ -465,11 +465,10 @@ Format the final design system as a structured document with:
 ```bash
 OCTO_ROOT="${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}"
 DESIGNS_DIR=$(bash "$OCTO_ROOT/scripts/helpers/design-storage-path.sh") || exit 1
-RAW_BRANCH=$(git branch --show-current 2>/dev/null || true)
+BRANCH_REF=$(git symbolic-ref --quiet HEAD 2>/dev/null) || BRANCH_REF=
 REVISION=$(git rev-parse --verify HEAD 2>/dev/null) || REVISION=unborn
-BRANCH_REF=
-if [[ -n "$RAW_BRANCH" ]]; then
-  BRANCH_REF="refs/heads/$RAW_BRANCH"
+if [[ "$BRANCH_REF" == refs/heads/?* ]]; then
+  RAW_BRANCH=${BRANCH_REF#refs/heads/}
   BRANCH_KEY=$(python3 -I -c '
 import sys
 try:
@@ -478,6 +477,9 @@ except UnicodeEncodeError:
     sys.exit("Design persistence failed: Git branch name is not valid UTF-8.")
 print(slug[:120].decode("utf-8", errors="ignore"))
 ' "$RAW_BRANCH") || exit 1
+elif [[ -n "$BRANCH_REF" ]]; then
+  printf '%s\n' 'Cannot identify the design branch: symbolic HEAD does not name a local Git branch.' >&2
+  exit 1
 elif [[ "$REVISION" != unborn ]]; then
   RAW_BRANCH="detached:${REVISION}"
   BRANCH_KEY="detached-${REVISION}"
@@ -581,10 +583,22 @@ PRIOR_DESIGNS=$(python3 -I "$DESIGN_REVISIONS" "$DESIGNS_DIR" \
   --branch-designs="$RAW_BRANCH" ${BRANCH_ARG:+"$BRANCH_ARG"}) || exit 1
 SUPERSEDES=${PRIOR_DESIGNS%%$'\n'*}
 
-USER_NAME="${USER:-$(whoami)}"
-USER_SLUG=$(printf '%s' "$USER_NAME" | LC_ALL=C tr -c 'A-Za-z0-9_.-' '-') || exit 1
+USER_NAME="${USER:-$(whoami)}" || exit 1
+USER_SLUG=$(python3 -I -c '
+import re
+import sys
+
+user = sys.argv[1]
+if "\n" in user or "\r" in user:
+    sys.exit("Design persistence failed: user name contains a line break.")
+try:
+    encoded = user.encode("utf-8")
+except UnicodeEncodeError:
+    sys.exit("Design persistence failed: user name is not valid UTF-8.")
+print(re.sub(rb"[^A-Za-z0-9_.-]", b"-", encoded)[:64].decode("ascii"))
+' "$USER_NAME") || exit 1
 REVISION_ID="${DATETIME}-$$-${RANDOM}"
-FILEPATH="${DESIGNS_DIR}/${USER_SLUG:0:64}-${BRANCH_KEY}-design-${REVISION_ID}.md"
+FILEPATH="${DESIGNS_DIR}/${USER_SLUG}-${BRANCH_KEY}-design-${REVISION_ID}.md"
 
 # Stage beside the final file under a name the design reader never selects.
 if ! TEMP_PATH=$(mktemp "$DESIGNS_DIR/.design-XXXXXXXX"); then

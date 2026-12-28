@@ -850,6 +850,58 @@ for tree in skills .claude/skills codex-skills; do
         test_fail "non-Git design history must use its own workspace identity"
     fi
 
+    test_case "$tree rejects a symbolic HEAD outside local branches before publishing or selecting a design"
+    if (
+        project_dir="$fixture/$tree-non-branch-head-project"
+        mkdir -p "$project_dir" || exit 1
+        cd "$project_dir" || exit 1
+        git init -q || exit 1
+        printf '%s\n' 'ref: refs/tags/unusual' > .git/HEAD
+        [[ "$(git symbolic-ref --quiet HEAD)" == refs/tags/unusual ]] || exit 1
+        export HOME="$fixture/$tree-non-branch-head-home" USER=reviewer DESIGN_BODY='UI design fixture'
+        store=$(design_store "$PWD" "$HOME") || exit 1
+        mkdir -p "$store" || exit 1
+        for recipe in "$save" "$ui_save" "$lookup" "$discovery"; do
+            if bash -c "$recipe" > "$HOME/symbolic.out" 2> "$HOME/symbolic.err"; then
+                exit 1
+            fi
+            grep -Fq 'symbolic HEAD does not name a local Git branch' "$HOME/symbolic.err" || exit 1
+            [[ ! -s "$HOME/symbolic.out" ]] || exit 1
+        done
+        [[ -z "$(find "$store" -maxdepth 1 -name '*.md' -print)" ]]
+    ); then
+        test_pass
+    else
+        test_fail "invalid symbolic HEAD must leave the design store unchanged"
+    fi
+
+    test_case "$tree rejects usernames that cannot be written as one UTF-8 metadata line"
+    if (
+        cd "$fixture/plain" || exit 1
+        export HOME="$fixture/$tree-invalid-user-home" GIT_CEILING_DIRECTORIES="$fixture"
+        export DESIGN_BODY='UI design fixture'
+        store=$(design_store "$PWD" "$HOME") || exit 1
+        mkdir -p "$store" || exit 1
+        for USER in $'reviewer\377' $'reviewer\nname' $'reviewer\rname'; do
+            export USER
+            for recipe in "$save" "$ui_save"; do
+                if bash -c "$recipe" > "$HOME/username.out" 2> "$HOME/username.err"; then
+                    exit 1
+                fi
+                grep -Fq 'user name' "$HOME/username.err" || exit 1
+                [[ ! -s "$HOME/username.out" ]] || exit 1
+            done
+        done
+        [[ -z "$(find "$store" -maxdepth 1 -name '*.md' -print)" ]] || exit 1
+        export USER='reviewer name'
+        output=$(bash -c "$ui_save") || exit 1
+        grep -Fxq 'user: reviewer name' "${output#Persisted design: }"
+    ); then
+        test_pass
+    else
+        test_fail "only a valid, complete username may appear in a new design"
+    fi
+
     test_case "$tree UI save leaves no visible reservation when interrupted before staging"
     if (
         project_dir="$fixture/$tree-interrupted-ui-project"
