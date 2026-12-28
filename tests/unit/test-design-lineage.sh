@@ -1186,8 +1186,10 @@ exec(sys.argv.pop(1))
                 output=$(bash -c "$ui_save") || exit 1
                 saved=${output#Persisted design: }
             else
-                output=$(SUPERSEDES="$predecessor" bash -c "$save") || exit 1
-                saved=${output#Design saved to }
+                output=$(SUPERSEDES="$predecessor" bash -c "$save"$'\nprintf "%s\\n" "$SUPERSEDES"') || exit 1
+                [[ "${output##*$'\n'}" == "$predecessor" ]] || exit 1
+                saved=${output%%$'\n'*}
+                saved=${saved#Design saved to }
             fi
             history=$(python3 -I "$PROJECT_ROOT/scripts/helpers/design-revisions.py" "$store" \
                 --history-from="${saved##*/}" --branch=feature/auth) || exit 1

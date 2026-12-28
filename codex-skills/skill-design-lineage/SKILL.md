@@ -179,12 +179,13 @@ if [[ -n "$BRANCH_ARG" ]]; then
         exit 1
     fi
 fi
-if [[ -n "${SUPERSEDES:-}" ]]; then
+SUPERSEDES_FIELD=${SUPERSEDES:-}
+if [[ -n "$SUPERSEDES_FIELD" ]]; then
     python3 -I "$DESIGN_REVISIONS" "$DESIGNS_DIR" \
         --history-from="$SUPERSEDES" --branch="$BRANCH" ${BRANCH_ARG:+"$BRANCH_ARG"} >/dev/null || exit 1
     case "$SUPERSEDES" in
         ' '*|$'\t'*)
-            SUPERSEDES=$(python3 -I "$DESIGN_REVISIONS" "$DESIGNS_DIR" \
+            SUPERSEDES_FIELD=$(python3 -I "$DESIGN_REVISIONS" "$DESIGNS_DIR" \
                 --quote-predecessor="$SUPERSEDES") || {
                     printf '%s\n' 'Cannot record this legacy filename. Update the Octopus runtime and retry.' >&2
                     exit 1
@@ -245,7 +246,7 @@ branch: ${BRANCH}
 ${BRANCH_REF:+branch_ref: ${BRANCH_REF}}
 user: ${USER_NAME}
 created: ${CREATED}
-${SUPERSEDES:+supersedes: ${SUPERSEDES}}
+${SUPERSEDES_FIELD:+supersedes: ${SUPERSEDES_FIELD}}
 ${FRONTMATTER_DELIMITER}
 
 # Design: [Title]
