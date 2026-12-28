@@ -119,10 +119,12 @@ if [[ -z "$offline_comparison" && "$fetched_tip" != "$advertised_tip" ]]; then
   printf 'Branch review found a stale %s. Fetch the default branch and retry.\n' "$base_ref" >&2
   exit 1
 fi
-if ! REVIEW_BASE=$(git merge-base "$REVIEW_HEAD" "$fetched_tip" 2>/dev/null); then
+if ! REVIEW_BASE=$(git merge-base --all "$REVIEW_HEAD" "$fetched_tip" 2>/dev/null) ||
+   [[ "$REVIEW_BASE" == *$'\n'* ]]; then
   printf 'Branch review could not compare with %s. Fetch the default branch and check its history.\n' "$base_ref" >&2
   exit 1
 fi
+printf 'BASE_BRANCH=%s\nREVIEW_BASE=%s\nREVIEW_HEAD=%s\n' "$BASE_BRANCH" "$REVIEW_BASE" "$REVIEW_HEAD"
 REVIEW_NUMSTAT=$(git diff --no-ext-diff --no-textconv --no-renames --no-relative \
   --ignore-submodules=none --no-color --numstat "$REVIEW_BASE" "$REVIEW_HEAD" --) || exit 1
 if awk -F '\t' '$(1) == "-" || $(2) == "-" {found=1} END {exit !found}' <<< "$REVIEW_NUMSTAT"; then
@@ -195,13 +197,13 @@ if [[ "$(git rev-parse --verify 'HEAD^{commit}')" != "$REVIEW_HEAD" ]]; then
   echo "Review incomplete: HEAD changed during review. Review the current committed range again." >&2
   exit 1
 fi
-printf 'BASE_BRANCH=%s\nREVIEW_BASE=%s\nREVIEW_HEAD=%s\n' "$BASE_BRANCH" "$REVIEW_BASE" "$REVIEW_HEAD"
 OCTO_BASH
 ```
 
-Binary, submodule and oversized ranges leave the review incomplete. Obtain and
-record a complete review of those changes before proceeding to Step 3. Keep the
-printed `BASE_BRANCH`, `REVIEW_BASE`, and `REVIEW_HEAD` for the later steps.
+The printed `BASE_BRANCH`, `REVIEW_BASE`, and `REVIEW_HEAD` identify the selected
+range. Binary, submodule and oversized ranges require a separate complete
+review. Use the printed commits for that review and keep all three values
+with its result before proceeding to Step 3.
 
 **If critical issues found:** Present them and ask whether to fix or ship anyway.
 **If clean:** Continue to Step 3. Show a brief `✓ Review clean — no issues found`.
@@ -275,13 +277,25 @@ Which option? (1-4)
 #### Option 1: Create PR
 
 Restore `BASE_BRANCH`, `REVIEW_BASE`, and `REVIEW_HEAD` from Step 2. Create
-the pull request against that branch only if its current GitHub tip contains
-the reviewed comparison base. Fetch and review again if that check fails.
+the pull request against that branch only if its current GitHub tip and the
+reviewed head still have the same unique merge base. Fetch and review again
+if that check fails.
 
 ```bash
 : "${BASE_BRANCH:?Restore the default branch printed by Step 2}"
 : "${REVIEW_BASE:?Restore the comparison commit printed by Step 2}"
 : "${REVIEW_HEAD:?Restore the reviewed commit printed by Step 2}"
+
+matches_reviewed_comparison() {
+  local target_tip=$1 shallow comparison
+  [[ -n "$target_tip" ]] || return 1
+  shallow=$(git rev-parse --is-shallow-repository) || return 1
+  comparison=$(git merge-base --all "$REVIEW_HEAD" "$target_tip") || return 1
+  # A shallow checkout can hide another common ancestor of diverged commits.
+  [[ "$comparison" == "$REVIEW_BASE" ]] &&
+    [[ "$shallow" == false || "$comparison" == "$target_tip" || "$comparison" == "$REVIEW_HEAD" ]]
+}
+
 # Get branch info
 FEATURE_BRANCH=$(git branch --show-current) || {
   echo "PR creation stopped: cannot determine the current branch." >&2
@@ -308,8 +322,7 @@ if ! PR_BASE_TIP=$(gh api graphql -f query='
     }
   }' -f "owner=${REPO_SLUG%%/*}" -f "repo=${REPO_SLUG#*/}" \
   -f "ref=refs/heads/$BASE_BRANCH" --jq '.data.repository.ref.target.oid // empty') ||
-   [[ -z "$PR_BASE_TIP" ]] ||
-   ! git merge-base --is-ancestor "$REVIEW_BASE" "$PR_BASE_TIP"; then
+   ! matches_reviewed_comparison "$PR_BASE_TIP"; then
   echo "PR creation stopped: GitHub's target could not be verified against the reviewed range. Fetch and review again." >&2
   return 1 2>/dev/null || exit 1
 fi
@@ -347,7 +360,7 @@ if ! published_refs=$(gh pr view "$PR_URL" --repo "$REPO_SLUG" \
     --json baseRefName,baseRefOid,headRefOid --jq '[.baseRefName,.baseRefOid,.headRefOid] | @tsv') ||
    ! IFS=$'\t' read -r published_base published_tip published_head <<< "$published_refs" ||
    [[ "$published_base" != "$BASE_BRANCH" || "$published_head" != "$REVIEW_HEAD" ]] ||
-   ! git merge-base --is-ancestor "$REVIEW_BASE" "$published_tip"; then
+   ! matches_reviewed_comparison "$published_tip"; then
   printf 'PR was opened at %s. Review its current diff before proceeding because its comparison could not be verified.\n' "$PR_URL" >&2
   return 1 2>/dev/null || exit 1
 fi

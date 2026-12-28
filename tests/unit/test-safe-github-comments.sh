@@ -1581,7 +1581,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
         failures.append(f'{tree}: displayed PR choice has no matching recipe')
         continue
     recipe = re.search(r'```bash\n(.*?)\n```', section[1], re.S)[1]
-    for scenario in ('success', 'different default', 'rewound base', 'rewound during creation', 'push failed',
+    for scenario in ('success', 'different default', 'unrelated advance', 'rewound base',
+                     'rewound during creation', 'shared advance', 'shared advance during creation', 'push failed',
                      'detached', 'branch lookup failed',
                      'repository lookup failed', 'empty repository',
                      'empty title', 'empty summary', 'empty reason', 'PR write failed'):
@@ -1607,8 +1608,17 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
             original_base = git('rev-parse', 'HEAD').stdout.strip()
             git('commit', '-qm', 'reviewed base change', '--allow-empty')
             reviewed_base = git('rev-parse', 'HEAD').stdout.strip()
-            git('commit', '-qm', 'reviewed feature change', '--allow-empty')
+            (project / 'source.txt').write_text('intermediate work\n')
+            git('commit', '-qam', 'intermediate feature change')
+            intermediate = git('rev-parse', 'HEAD').stdout.strip()
+            (project / 'source.txt').write_text('committed work\n')
+            (project / 'reviewed.txt').write_text('reviewed change\n')
+            git('add', '.')
+            git('commit', '-qm', 'reviewed feature change')
             feature = git('rev-parse', 'HEAD').stdout.strip()
+            tree_oid = git('rev-parse', f'{reviewed_base}^{{tree}}').stdout.strip()
+            unrelated_advance = git('commit-tree', tree_oid, '-p', reviewed_base, '-m',
+                                    'independent target advance').stdout.strip()
             git('remote', 'add', 'origin', str(temporary / 'missing' if scenario == 'push failed' else remote))
             if scenario == 'detached':
                 git('checkout', '-q', '--detach')
@@ -1639,7 +1649,10 @@ elif [[ "$1 $2" == 'api graphql' ]]; then
   printf '%s\n' "$GITHUB_BASE_TIP"
 elif [[ "$1 $2" == 'pr view' ]]; then
   base="$GITHUB_BASE_TIP"
-  [[ "$PUBLICATION_SCENARIO" != 'rewound during creation' ]] || base="$GITHUB_OLD_TIP"
+  case "$PUBLICATION_SCENARIO" in
+    'rewound during creation') base="$GITHUB_OLD_TIP" ;;
+    'shared advance during creation') base="$GITHUB_INTERMEDIATE_TIP" ;;
+  esac
   printf 'trunk\t%s\t%s\n' "$base" "$REVIEW_HEAD"
 elif [[ "$1 $2" == 'pr list' ]]; then
   printf 'recovery-read\n' >> "$PUBLICATION_LOG"
@@ -1650,12 +1663,14 @@ fi
 ''')
             gh.chmod(0o755)
             log = temporary / 'publication.log'
+            base_tip = {'rewound base': original_base, 'shared advance': intermediate,
+                        'unrelated advance': unrelated_advance}.get(scenario, reviewed_base)
             environment.update(PATH=str(binary) + os.pathsep + environment['PATH'],
                                CLAUDE_PLUGIN_ROOT=str(plugin), CODEX_PLUGIN_ROOT='',
                                PUBLICATION_LOG=str(log), PUBLICATION_SCENARIO=scenario,
                                BASE_BRANCH='trunk', REVIEW_BASE=reviewed_base, REVIEW_HEAD=feature,
-                               GITHUB_BASE_TIP=original_base if scenario == 'rewound base' else reviewed_base,
-                               GITHUB_OLD_TIP=original_base,
+                               GITHUB_BASE_TIP=base_tip, GITHUB_OLD_TIP=original_base,
+                               GITHUB_INTERMEDIATE_TIP=intermediate,
                                PR_TITLE='' if scenario == 'empty title' else 'Reviewed change',
                                CHANGE_SUMMARY='' if scenario == 'empty summary' else 'Fix bounded behavior',
                                CHANGE_REASON='' if scenario == 'empty reason' else 'Preserve completion evidence')
@@ -1672,14 +1687,14 @@ fi
                                     capture_output=True, timeout=15)
             events = log.read_text().splitlines() if log.exists() else []
             published = git('show-ref', '--verify', 'refs/heads/feature', cwd=remote, check=False).returncode == 0
-            if scenario == 'success':
+            if scenario in ('success', 'unrelated advance'):
                 valid = result.returncode == 0 and published and events == ['pr-write'] and 'completed' in result.stdout
             elif scenario == 'different default':
                 valid = (result.returncode == 0 and published and events == ['pr-write', 'base:trunk']
                          and 'completed' in result.stdout)
             elif scenario == 'PR write failed':
                 valid = result.returncode != 0 and published and events == ['pr-write', 'recovery-read'] and 'completed' not in result.stdout
-            elif scenario == 'rewound during creation':
+            elif scenario in ('rewound during creation', 'shared advance during creation'):
                 valid = (result.returncode != 0 and published and events == ['pr-write']
                          and 'completed' not in result.stdout and 'PR was opened' in result.stderr)
             else:

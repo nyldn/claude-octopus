@@ -234,6 +234,12 @@ sys.exit(result.returncode)
             )
             valid = result.returncode != 0 and not capture.exists() if blocked else (
                 result.returncode == 0 and capture.exists() and not marker.exists())
+            if scenario in ('binary added', 'gitlink updated', 'oversized'):
+                valid = valid and result.stdout.splitlines() == [
+                    f'BASE_BRANCH={base_branch}',
+                    f'REVIEW_BASE={git("merge-base", "HEAD", base_branch)}',
+                    f'REVIEW_HEAD={git("rev-parse", "HEAD")}',
+                ]
             if scenario == 'unknown base':
                 valid = valid and 'cannot determine the default branch' in result.stderr
             if scenario == 'unfetched trunk':
