@@ -1535,17 +1535,18 @@ else
     test_fail "ink requires a second temporary file for bounded delivery context"
 fi
 
-test_case "tangle results with a passed quality gate skip the failure retrospective"
-if deliver_with_tangle_gate "### Quality Gate: PASSED"; then
-    calls="$(retrospective_calls)"
-    if [[ "$calls" == "0" ]]; then
+# Develop also finishes successfully with a warning or a reviewed challenge.
+for gate_status in PASSED WARNING CHALLENGED; do
+    test_case "ink completes delivery for the recognized Develop gate $gate_status"
+    if deliver_with_tangle_gate "### Quality Gate: $gate_status" &&
+       [[ "$INK_DELIVERY_COMPLETE" == true ]] &&
+       [[ "$(retrospective_calls)" == 0 ]] &&
+       grep -Fxq '## Status: COMPLETE' "$INK_DELIVERY_FILE"; then
         test_pass
     else
-        test_fail "retrospective_ceremony ran $calls time(s) after a passed quality gate"
+        test_fail "ink did not complete delivery for Develop gate $gate_status"
     fi
-else
-    test_fail "ink_deliver returned non-zero for tangle results with a passed quality gate"
-fi
+done
 
 test_case "tangle results with a failed quality gate run the failure retrospective once"
 if deliver_with_tangle_gate "### Quality Gate: FAILED"; then
