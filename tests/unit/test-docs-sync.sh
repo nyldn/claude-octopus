@@ -832,6 +832,16 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
             'commit', '-qm', 'Base commit')
         missing_parent = compare()
         git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+        (project / 'upstream-only.txt').write_text('already on the default branch\n')
+        git('add', 'upstream-only.txt')
+        git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+            'commit', '-qm', 'Upstream change')
+        git('update-ref', 'refs/remotes/origin/trunk', 'HEAD')
+        git('switch', '-qc', 'trunk')
+        git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk')
+        on_trunk = compare()
+        git('symbolic-ref', '--delete', 'refs/remotes/origin/HEAD')
+        git('switch', '-q', 'main')
         (project / 'feature.txt').write_text('committed change\n')
         git('add', 'feature.txt')
         git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
@@ -842,15 +852,23 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
         (project / 'unstaged.txt').write_text('unstaged local edit\n')
         on_main = compare()
         git('switch', '-qc', 'feature')
-        git('branch', '-D', 'main')
+        git('branch', '-f', 'main', 'refs/remotes/origin/main')
+        git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk')
+        advertised_base = compare()
+        git('symbolic-ref', '--delete', 'refs/remotes/origin/HEAD')
+        git('update-ref', 'refs/remotes/origin/main', 'refs/remotes/origin/trunk')
         fetched_base = compare()
         git('update-ref', '-d', 'refs/remotes/origin/main')
+        git('branch', '-f', 'main', 'refs/remotes/origin/trunk')
+        local_base = compare()
+        git('branch', '-D', 'main')
         missing_base = compare()
 
-        for result in (on_main, fetched_base):
+        assert on_trunk.returncode == 0 and '+already on the default branch' in on_trunk.stdout, (tree, on_trunk)
+        for result in (on_main, advertised_base, fetched_base, local_base):
             assert result.returncode == 0 and 'feature.txt' in result.stdout, (tree, result)
             assert '+committed change' in result.stdout, (tree, result)
-            for marker in ('staged.txt', 'unstaged.txt', 'unstaged replacement'):
+            for marker in ('staged.txt', 'unstaged.txt', 'unstaged replacement', 'upstream-only.txt'):
                 assert marker not in result.stdout, (tree, marker, result)
         for result in (missing_parent, missing_base):
             assert result.returncode != 0 and 'ready to edit' not in result.stdout, (tree, result)

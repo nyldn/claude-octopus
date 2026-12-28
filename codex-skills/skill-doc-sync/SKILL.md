@@ -70,20 +70,29 @@ editing documentation.
 
 ## Step 2: Cross-Reference Diff
 
-Compare the current commit with its parent on `main` or `master`. On a
-feature branch, compare it with a merge base from a local or fetched default
-branch. Both comparisons use committed content. If the comparison fails,
-stop before editing documentation.
+Compare the current commit with its parent on the default branch. Use the
+branch named by a usable `origin/HEAD`, or recognize `main` and `master` when
+that ref is unavailable. On a feature branch, use the merge base with
+`origin/HEAD`, then `origin/main` or `origin/master`, or local `main` or
+`master` if no fetched ref provides a merge base. Both comparisons use
+committed content. If the comparison fails, stop before editing documentation.
 
 ```bash
 BRANCH=$(git rev-parse --abbrev-ref HEAD) || exit 1
 head_commit=$(git rev-parse --verify HEAD^{commit}) || exit 1
-if [[ "$BRANCH" == "main" || "$BRANCH" == "master" ]]; then
+default_branch=
+if default_ref=$(git symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null) &&
+   [[ "$default_ref" == refs/remotes/origin/?* ]] &&
+   git rev-parse --verify --quiet "${default_ref}^{commit}" >/dev/null; then
+  default_branch=${default_ref#refs/remotes/origin/}
+fi
+if [[ -n "$default_branch" && "$BRANCH" == "$default_branch" ]] ||
+   [[ -z "$default_branch" && ( "$BRANCH" == "main" || "$BRANCH" == "master" ) ]]; then
   base_commit=$(git rev-parse --verify "${head_commit}^") || exit 1
 else
   base_commit=
-  for base_ref in refs/heads/main refs/heads/master refs/remotes/origin/HEAD \
-                  refs/remotes/origin/main refs/remotes/origin/master; do
+  for base_ref in refs/remotes/origin/HEAD refs/remotes/origin/main \
+                  refs/remotes/origin/master refs/heads/main refs/heads/master; do
     if base_commit=$(git merge-base "$head_commit" "$base_ref" 2>/dev/null); then
       break
     fi
