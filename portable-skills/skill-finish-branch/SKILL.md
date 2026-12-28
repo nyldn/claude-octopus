@@ -375,9 +375,12 @@ if ! PR_URL=$("${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.
   gh pr list --repo "$REPO_SLUG" --head "$FEATURE_BRANCH" --state all --json number,state,url || true
   return 1 2>/dev/null || exit 1
 fi
-# GitHub resolves the base branch at creation. Check the published PR as well.
-if ! published_refs=$(gh pr view "$PR_URL" --repo "$REPO_SLUG" \
-    --json baseRefName,baseRefOid,headRefOid --jq '[.baseRefName,.baseRefOid,.headRefOid] | @tsv') ||
+# GitHub resolves the base branch at creation. Read the published refs through
+# the pull request endpoint, which also works with GitHub CLI 2.0.
+PR_NUMBER=${PR_URL##*/}
+if [[ ! "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]] ||
+   ! published_refs=$(gh api --method GET "repos/$REPO_SLUG/pulls/$PR_NUMBER" \
+     --jq '[.base.ref,.base.sha,.head.sha] | @tsv') ||
    ! IFS=$'\t' read -r published_base published_tip published_head <<< "$published_refs" ||
    [[ "$published_base" != "$BASE_BRANCH" || "$published_head" != "$REVIEW_HEAD" ]] ||
    ! matches_reviewed_comparison "$published_tip"; then
@@ -447,13 +450,20 @@ if ! verify_origin_default 2>/dev/null; then
   echo 'Local merge stopped: could not verify the selected default branch on origin.' >&2
   return 1 2>/dev/null || exit 1
 fi
-git switch -- "$BASE_BRANCH" || { return 1 2>/dev/null || exit 1; }
-git pull --no-rebase --ff-only origin "refs/heads/$BASE_BRANCH" || { return 1 2>/dev/null || exit 1; }
-destination=$(git rev-parse --verify 'HEAD^{commit}') || { return 1 2>/dev/null || exit 1; }
+BASE_REF="refs/heads/$BASE_BRANCH"
+local_destination=$(git rev-parse --verify "$BASE_REF^{commit}" 2>/dev/null) || local_destination=
+# Fetch into FETCH_HEAD without applying configured ref mappings.
+git fetch --no-tags --refmap= --recurse-submodules=no origin "$BASE_REF" || { return 1 2>/dev/null || exit 1; }
 remote_destination=$(git rev-parse --verify 'FETCH_HEAD^{commit}') || { return 1 2>/dev/null || exit 1; }
-if ! git merge-base --is-ancestor "$destination" "$remote_destination" &&
-   ! git merge-base --is-ancestor "$destination" "$REVIEW_HEAD"; then
+if [[ -z "$local_destination" ]] || git merge-base --is-ancestor "$local_destination" "$remote_destination"; then
+  destination=$remote_destination
+elif ! git merge-base --is-ancestor "$local_destination" "$REVIEW_HEAD"; then
   echo "Local merge stopped: the destination contains local-only commits outside the reviewed head." >&2
+  return 1 2>/dev/null || exit 1
+elif git merge-base --is-ancestor "$remote_destination" "$local_destination"; then
+  destination=$local_destination
+else
+  echo "Local merge stopped: the destination and origin have diverged. Review again." >&2
   return 1 2>/dev/null || exit 1
 fi
 shallow=$(git rev-parse --is-shallow-repository) || { return 1 2>/dev/null || exit 1; }
@@ -466,17 +476,37 @@ if ! comparison=$(
   echo "Local merge stopped: the destination is outside the reviewed range. Review again." >&2
   return 1 2>/dev/null || exit 1
 fi
-if [[ "$(git rev-parse --verify "$FEATURE_REF^{commit}")" != "$REVIEW_HEAD" ]]; then
-  echo "Local merge stopped: the feature branch changed while updating the base." >&2
+if [[ "$(git rev-parse --verify "$FEATURE_REF^{commit}")" != "$REVIEW_HEAD" ||
+      "$(git rev-parse --verify "$BASE_REF^{commit}" 2>/dev/null)" != "$local_destination" ]]; then
+  echo "Local merge stopped: a branch changed while checking the destination." >&2
+  return 1 2>/dev/null || exit 1
+fi
+if [[ -z "$local_destination" ]]; then
+  git switch --create "$BASE_BRANCH" "$destination" || { return 1 2>/dev/null || exit 1; }
+  if git show-ref --verify --quiet "refs/remotes/origin/$BASE_BRANCH"; then
+    git branch --set-upstream-to="origin/$BASE_BRANCH" -- "$BASE_BRANCH" || { return 1 2>/dev/null || exit 1; }
+  fi
+  local_destination=$destination
+else
+  git switch -- "$BASE_BRANCH" || { return 1 2>/dev/null || exit 1; }
+fi
+if [[ "$(git rev-parse --verify 'HEAD^{commit}')" != "$local_destination" ]]; then
+  echo "Local merge stopped: the base changed during checkout." >&2
+  return 1 2>/dev/null || exit 1
+fi
+git merge --ff-only "$destination" || { return 1 2>/dev/null || exit 1; }
+if [[ "$(git rev-parse --verify 'HEAD^{commit}')" != "$destination" ]]; then
+  echo "Local merge stopped: the base changed before the reviewed merge." >&2
   return 1 2>/dev/null || exit 1
 fi
 git merge "$REVIEW_HEAD" || { return 1 2>/dev/null || exit 1; }
-
-npm test || { return 1 2>/dev/null || exit 1; }  # Or the test command from Step 1.
-if ! git merge-base --is-ancestor "$REVIEW_HEAD" "refs/heads/$BASE_BRANCH"; then
-  echo "Kept the feature branch because the base no longer contains the reviewed commit." >&2
+merged_tip=$(git rev-parse --verify 'HEAD^{commit}') || { return 1 2>/dev/null || exit 1; }
+if ! git merge-base --is-ancestor "$REVIEW_HEAD" "$merged_tip"; then
+  echo "Kept the feature branch because the base does not contain the reviewed commit." >&2
   return 1 2>/dev/null || exit 1
 fi
+
+npm test || { return 1 2>/dev/null || exit 1; }  # Or the test command from Step 1.
 worktrees=$(git worktree list --porcelain) || { return 1 2>/dev/null || exit 1; }
 if grep -Fqx -- "branch $FEATURE_REF" <<< "$worktrees"; then
   echo "Kept the feature branch because it is checked out in a worktree." >&2
@@ -506,8 +536,14 @@ if ! verify_origin_default 2>/dev/null; then
   echo 'Kept the feature branch because the selected default could not be verified on origin.' >&2
   return 1 2>/dev/null || exit 1
 fi
-# Compare and delete in one ref update so a newer tip is kept even if it tracks a newer upstream.
-if ! git update-ref --no-deref -d "$FEATURE_REF" "$REVIEW_HEAD"; then
+# Keep the feature ref if either branch moved after the reviewed merge.
+if ! git update-ref --stdin <<EOF
+option no-deref
+verify $BASE_REF $merged_tip
+option no-deref
+delete $FEATURE_REF $REVIEW_HEAD
+EOF
+then
   echo "Merged and tested the reviewed commit. Could not delete the reviewed feature ref." >&2
   return 1 2>/dev/null || exit 1
 fi
