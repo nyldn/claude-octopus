@@ -290,7 +290,7 @@ rm -f -- "$RUN_MARKER"
 DELIVERY_SHA256=${REPORT_IDENTITY%%$'\n'*}
 DELIVERY_REPORT=${REPORT_IDENTITY#*$'\n'}
 if [[ "$REPORT_STATUS" != 0 ]] ||
-   ! "$OCTO_ROOT/scripts/helpers/workflow-result.sh" --read-verified "$DELIVERY_REPORT" "$DELIVERY_SHA256"; then
+   ! "$OCTO_ROOT/scripts/helpers/workflow-result.sh" --read-verified "$DELIVERY_REPORT" "$DELIVERY_SHA256" --preview; then
   printf '%s\n' 'Deliver is incomplete. Earlier phase reports are available for review and retry.' >&2
   exit 1
 fi
@@ -300,6 +300,8 @@ printf 'Delivery complete: %s\n' "$DELIVERY_REPORT"
 Continue only after a successful exit and a validated delivery report from this
 invocation. If either is missing, report Deliver as incomplete and keep the
 earlier phase outputs for retry. Skip the four-phase completion summary.
+For large reports the command displays a verified preview and gives the path
+to the complete report.
 
 ### Auto Code Review (MANDATORY)
 

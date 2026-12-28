@@ -7,7 +7,7 @@ log() {
     printf '[%s] %s\n' "$level" "$*" >&2
 }
 if [[ "${1:-}" == --read-verified ]]; then
-    [[ $# == 3 || $# == 4 ]] || { log ERROR "Usage: workflow-result.sh --read-verified REPORT SHA256 [LINES]"; exit 64; }
+    [[ $# == 3 || $# == 4 ]] || { log ERROR "Usage: workflow-result.sh --read-verified REPORT SHA256 [LINES|--preview]"; exit 64; }
     # Bash 3.2 writes heredocs to disk. Launch this reader directly so
     # small verified reads can run when temporary files cannot be written.
     exec python3 -I "$(dirname "${BASH_SOURCE[0]}")/read-verified-workflow-report.py" "${@:2}"
