@@ -822,9 +822,9 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
         def git(*args):
             subprocess.run(['git', *args], cwd=project, env=env, capture_output=True, check=True)
 
-        def compare():
+        def compare(**overrides):
             return subprocess.run(['bash', '-c', recipe + '\nprintf "ready to edit\\n%s\\n" "$DIFF_FULL"'],
-                                  cwd=project, env=env, capture_output=True, text=True, timeout=10)
+                                  cwd=project, env=dict(env, **overrides), capture_output=True, text=True, timeout=10)
 
         git('init', '-q', '-b', 'main')
         for name in ('staged.txt', 'unstaged.txt'):
@@ -917,6 +917,16 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
         assert subprocess.check_output(
             ['git', 'symbolic-ref', 'refs/remotes/origin/HEAD'], cwd=project, env=env,
         ) == cached_head, tree
+        ssh = project / 'fixture-ssh'
+        ssh_log = project / 'ssh-environment'
+        ssh.write_text('#!/bin/sh\nprintf "%s\\n" "$SSH_ASKPASS_REQUIRE" "$SSH_ASKPASS" > "$FIXTURE_SSH_LOG"\n'
+                       'exec git upload-pack "$FIXTURE_REMOTE"\n')
+        ssh.chmod(0o700)
+        git('remote', 'set-url', 'origin', 'fixture@octopus.invalid:remote.git')
+        ssh_default = compare(GIT_SSH=str(ssh), GIT_SSH_VARIANT='ssh', SSH_ASKPASS_REQUIRE='never',
+                              FIXTURE_SSH_LOG=str(ssh_log), FIXTURE_REMOTE=remote)
+        assert ssh_default.returncode == 0 and 'upstream-only.txt' not in ssh_default.stdout, (tree, ssh_default)
+        assert ssh_log.read_text().splitlines() == ['force', 'false'], (tree, ssh_log.read_text())
         git('remote', 'set-url', 'origin', str(project / 'missing-remote.git'))
         offline = compare()
         assert offline.returncode == 0 and 'feature.txt' in offline.stdout, (tree, offline)
