@@ -1142,6 +1142,27 @@ else
     test_fail "ink_deliver returned non-zero in fallback scenario"
 fi
 
+test_case "ink proceeds when an optional delivery excerpt cannot be read"
+unreadable="$RESULTS_DIR/supporting-unreadable.md"
+make_payload OPTIONAL_RESULT 40 > "$unreadable"
+if (
+    head() {
+        if [[ "${*: -1}" == "$unreadable" ]]; then
+            return 1
+        fi
+        command head "$@"
+    }
+    ink_deliver "Deliver with the supplied Develop report" "$tangle_file" &&
+        grep -Fq 'Results synthesized: 3 compact source files' "$INK_DELIVERY_FILE" &&
+        ! grep -Fq 'supporting-unreadable.md' "$INK_DELIVERY_FILE"
+) > "$TEST_ROOT/optional.out" 2> "$TEST_ROOT/optional.err" &&
+   grep -Fq 'Skipping unreadable supporting delivery report' "$TEST_ROOT/optional.err"; then
+    test_pass
+else
+    test_fail "Ink stopped or included a partial optional excerpt"
+fi
+rm -f -- "$unreadable"
+
 test_case "ink falls back when agy succeeds with empty synthesis"
 AGY_EMPTY_SUCCESS=true
 if ink_deliver "Implement the requested feature" "$tangle_file" >/dev/null 2>&1; then

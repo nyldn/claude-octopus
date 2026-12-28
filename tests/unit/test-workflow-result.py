@@ -110,6 +110,8 @@ sys.exit(1 if mode == "failed" else 0)
                     or phase == 'probe' and 'orchestrate.sh' in block and '--intensity=' in block)
 
     def test_embrace_deliver_requires_its_own_completed_report(self):
+        plugin = self.engine.parents[1].rename(self.home / "plugin's runtime")
+        self.engine = plugin / 'scripts/orchestrate.sh'
         self.engine.rename(self.engine.with_suffix('.py'))
         self.engine.write_text('#!/usr/bin/env bash\nexec "${BASH_SOURCE[0]%.sh}.py" "$@"\n')
         self.engine.chmod(0o755)
@@ -120,6 +122,7 @@ sys.exit(1 if mode == "failed" else 0)
         octopus.write_text('#!/usr/bin/env bash\nexit 1\n')
         octopus.chmod(0o755)
         self.env.update(OCTO_ROOT=runtime_root, OCTOPUS_PLUGIN_ROOT=runtime_root,
+                        CLAUDE_PLUGIN_ROOT=runtime_root,
                         PATH=f"{fixture_bin}{os.pathsep}{self.env['PATH']}")
         validator = self.engine.parent / 'helpers/workflow-result.sh'
         validator.rename(validator.with_name('workflow-result.real.sh'))
@@ -193,13 +196,26 @@ rm() {
                         self.assertNotEqual(result.returncode, 0)
                         self.assertIn('Verified preview', result.stderr)
                         self.assertIn('Delivery report verified. Full readback is pending.', result.stderr)
-                        self.assertIn(f'\nDELIVERY_REPORT={delivery_report}\n', result.stdout)
-                        self.assertIn(f'DELIVERY_SHA256={hashlib.sha256(delivery_report.read_bytes()).hexdigest()}',
-                                      result.stdout)
-                        self.assertIn(f'DELIVERY_PLUGIN_ROOT={runtime_root}', result.stdout)
                         self.assertIn('## Quality Certification', delivery_report.read_text())
                         self.assertNotIn('## Quality Certification', result.stdout)
                         self.assertNotIn('Continue to results', result.stdout)
+                        retry_commands = [line.strip() for line in result.stdout.splitlines()
+                                          if ' --read-verified ' in line]
+                        self.assertEqual(len(retry_commands), 1)
+                        capture.unlink()
+                        retry_env = {**self.env, 'FIXTURE_MODE': 'complete'}
+                        retry = subprocess.run(['bash', '-c', retry_commands[0]], cwd=self.home,
+                                               env=retry_env, capture_output=True, text=True, timeout=15)
+                        self.assertEqual(retry.returncode, 0, retry.stderr)
+                        self.assertEqual(retry.stdout, delivery_report.read_text())
+                        self.assertFalse(capture.exists(), 'retry reran provider dispatch')
+                        delivery_report.write_text('changed after preview')
+                        retry = subprocess.run(['bash', '-c', retry_commands[0]], cwd=self.home,
+                                               env=retry_env, capture_output=True, text=True, timeout=15)
+                        self.assertNotEqual(retry.returncode, 0)
+                        self.assertIn('report bytes changed', retry.stderr)
+                        self.assertEqual(retry.stdout, '')
+                        self.assertFalse(capture.exists(), 'retry reran provider dispatch')
                     else:
                         self.assertNotEqual(result.returncode, 0, result.stdout)
                         self.assertIn('Deliver is incomplete', result.stderr)

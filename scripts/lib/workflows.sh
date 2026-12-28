@@ -6524,24 +6524,25 @@ build_ink_delivery_context() {
         [[ ${#files[@]} -ge 10 ]] && break
     done
 
-    local context total_size
+    local context total_size excerpt excerpts="" included=0
     local LC_ALL=C
-    # At most ten bounded excerpts are rendered. A sentinel preserves their trailing newlines.
-    context=$(
-        printf '%s\n' '# Compact Delivery Context' '' \
-            'This context is bounded before synthesis. Full raw artifacts remain on disk in RESULTS_DIR.' '' \
-            '## Context Budget' "- Max per source file: ${max_file} bytes" \
-            "- Max total context: ${max_total} bytes" "- Source files selected: ${#files[@]}" '' || exit 1
-        for candidate in "${files[@]}"; do
-            if [[ "$candidate" == "$tangle_results" ]]; then
-                ink_delivery_append_excerpt "$tangle_snapshot" "$max_file" "$tangle_results" || exit 1
-            else
-                ink_delivery_append_excerpt "$candidate" "$max_file" || exit 1
-            fi
-        done
-        printf '.'
-    ) || return 1
-    context="${context%.}"
+    # Assemble each bounded excerpt independently so a failed read leaves no
+    # partial header or body in the review context. The sentinel keeps newlines.
+    for candidate in "${files[@]}"; do
+        if [[ "$candidate" == "$tangle_results" ]]; then
+            excerpt=$(ink_delivery_append_excerpt "$tangle_snapshot" "$max_file" "$tangle_results" && printf '.') || return 1
+        elif ! excerpt=$(ink_delivery_append_excerpt "$candidate" "$max_file" && printf '.'); then
+            printf 'Skipping unreadable supporting delivery report: %q\n' "$candidate" >&2
+            continue
+        fi
+        excerpts+="${excerpt%.}"
+        included=$((included + 1))
+    done
+    printf -v context '%s\n' '# Compact Delivery Context' '' \
+        'This context is bounded before synthesis. Full raw artifacts remain on disk in RESULTS_DIR.' '' \
+        '## Context Budget' "- Max per source file: ${max_file} bytes" \
+        "- Max total context: ${max_total} bytes" "- Source files included: ${included}" ''
+    context+="$excerpts"
     total_size=${#context}
     if [[ "$total_size" -gt "$max_total" ]]; then
         printf '%s\n\n[... compact delivery context truncated: original %s bytes, included %s bytes ...]\n' \
