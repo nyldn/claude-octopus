@@ -19,7 +19,7 @@ import time
 root = Path(sys.argv[1])
 failures = []
 controls = 0
-remote_scenarios = ('fetched trunk', 'ssh trunk', 'offline trunk', 'unfetched trunk')
+remote_scenarios = ('fetched trunk', 'ssh trunk', 'offline trunk', 'timeout trunk', 'unfetched trunk')
 default_scenarios = ('local master', *remote_scenarios, 'unknown base')
 for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills'):
     text = (root / tree / 'skill-finish-branch/SKILL.md').read_text()
@@ -35,6 +35,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                      'transport marker', 'native teams', 'async inherited hook', 'async chained hook',
                      'attribute race', *default_scenarios):
         if tree not in ('.claude/skills', 'skills') and scenario not in default_scenarios:
+            continue
+        if scenario == 'timeout trunk' and tree != '.claude/skills':
             continue
         with tempfile.TemporaryDirectory(prefix='branch-review-', dir=sys.argv[2]) as temporary:
             project = Path(temporary) / 'project'
@@ -74,7 +76,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                 git('init', '-q', '--bare', '-b', 'trunk', str(remote))
                 git('remote', 'add', 'origin', str(remote))
                 git('push', '-q', 'origin', 'trunk', 'main')
-                cached_branch = 'trunk' if scenario == 'offline trunk' else 'main'
+                cached_branch = 'trunk' if scenario in ('offline trunk', 'timeout trunk') else 'main'
                 git('symbolic-ref', 'refs/remotes/origin/HEAD', f'refs/remotes/origin/{cached_branch}')
                 git('switch', '-qc', 'feature')
                 git('branch', '-f', 'trunk', base)
@@ -208,11 +210,13 @@ sys.exit(result.returncode)
                 environment.update(REVIEW_REAL_GIT=shutil.which('git'),
                                    REVIEW_ATTRIBUTES=str(project / '.gitattributes'),
                                    PATH=str(wrapper_dir) + os.pathsep + environment['PATH'])
-            if scenario == 'ssh trunk':
+            if scenario in ('ssh trunk', 'timeout trunk'):
                 ssh = Path(temporary) / 'fixture-ssh'
                 ssh_log = Path(temporary) / 'ssh-environment'
                 ssh.write_text('#!/bin/sh\nprintf "%s\\n" "$SSH_ASKPASS_REQUIRE" "$SSH_ASKPASS" > "$FIXTURE_SSH_LOG"\n'
                                'exec git upload-pack "$FIXTURE_REMOTE"\n')
+                if scenario == 'timeout trunk':
+                    ssh.write_text('#!/bin/sh\nexec sleep 30\n')
                 ssh.chmod(0o700)
                 git('remote', 'set-url', 'origin', 'fixture@octopus.invalid:remote.git')
                 environment.update(GIT_SSH=str(ssh), GIT_SSH_VARIANT='ssh', SSH_ASKPASS_REQUIRE='never',
@@ -229,8 +233,11 @@ sys.exit(result.returncode)
                 valid = valid and 'cannot determine the default branch' in result.stderr
             if scenario == 'unfetched trunk':
                 valid = valid and 'could not compare with refs/remotes/origin/trunk' in result.stderr
-            if scenario == 'offline trunk':
-                valid = valid and 'could not verify the default branch on origin' in result.stderr
+            if scenario in ('offline trunk', 'timeout trunk'):
+                valid = valid and result.stderr.splitlines() == [
+                    'Branch review could not verify the default branch on origin. '
+                    'Using refs/remotes/origin/trunk, which may be stale.',
+                ]
             if scenario == 'ssh trunk':
                 valid = valid and ssh_log.exists() and ssh_log.read_text().splitlines() == ['force', 'false']
             if scenario.startswith('async'):

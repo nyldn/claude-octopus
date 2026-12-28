@@ -78,12 +78,12 @@ base_ref=
 offline_comparison=
 if git remote get-url origin >/dev/null 2>&1; then
   advertised_refs=$(
-    source "$REVIEW_ROOT/scripts/lib/heartbeat.sh" || exit 1
+    source "$REVIEW_ROOT/scripts/lib/heartbeat.sh" >/dev/null 2>&1 || exit 1
     # OpenSSH can read from the controlling terminal even with stdin closed.
     GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=false SSH_ASKPASS=false SSH_ASKPASS_REQUIRE=force \
       run_with_timeout --portable-supervisor 5 \
-      git -c credential.interactive=never ls-remote --symref origin HEAD </dev/null
-  ) 2>/dev/null || advertised_refs=
+      git -c credential.interactive=never ls-remote --symref origin HEAD </dev/null 2>/dev/null
+  ) || advertised_refs=
   while IFS=$'\t' read -r advertised head_label; do
     if [[ "$head_label" == HEAD && "$advertised" == 'ref: refs/heads/'?* ]]; then
       base_ref=refs/remotes/origin/${advertised#ref: refs/heads/}
