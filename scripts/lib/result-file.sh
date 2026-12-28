@@ -21,10 +21,7 @@ ink_delivery_sanitize_context() {
 
 ink_delivery_file_label() {
     local file="$1"
-    local base
-    base=$(basename "$file")
-
-    case "$base" in
+    case "${file##*/}" in
         probe-synthesis-*) echo "Probe Synthesis" ;;
         grasp-consensus-*) echo "Grasp Consensus" ;;
         tangle-validation-*) echo "Tangle Validation" ;;
@@ -40,30 +37,23 @@ ink_delivery_append_excerpt() {
     local label
     local size
 
-    [[ -f "$file" ]] || return 0
-    label=$(ink_delivery_file_label "$source_path")
-    size=$(wc -c < "$file" 2>/dev/null | tr -d '[:space:]')
-    size="${size:-0}"
+    [[ -f "$file" ]] || return 1
+    label=$(ink_delivery_file_label "$source_path") || return 1
+    size=$(wc -c < "$file" 2>/dev/null) || return 1
+    size="${size//[[:space:]]/}"
+    [[ "$size" =~ ^[0-9]+$ ]] || return 1
 
-    echo "## Source: ${label}"
-    echo "- File: ${source_path}"
-    echo "- Size: ${size} bytes"
-    if [[ "$size" =~ ^[0-9]+$ && "$size" -gt "$max_chars" ]]; then
-        echo "- Included: first ${max_chars} bytes (truncated)"
+    printf '## Source: %s\n- File: %s\n- Size: %s bytes\n' "$label" "$source_path" "$size" || return 1
+    if [[ "$size" -gt "$max_chars" ]]; then
+        printf '%s\n\n%s\n' "- Included: first ${max_chars} bytes (truncated)" '```markdown' || return 1
+        (set -o pipefail; head -c "$max_chars" "$file" 2>/dev/null | ink_delivery_sanitize_context) || return 1
+        printf '\n[... truncated by ink delivery context: original %s bytes, included %s bytes ...]\n' \
+            "$size" "$max_chars" || return 1
     else
-        echo "- Included: full file"
+        printf '%s\n\n%s\n' '- Included: full file' '```markdown' || return 1
+        ink_delivery_sanitize_context < "$file" || return 1
     fi
-    echo ""
-    echo '```markdown'
-    if [[ "$size" =~ ^[0-9]+$ && "$size" -gt "$max_chars" ]]; then
-        head -c "$max_chars" "$file" 2>/dev/null | ink_delivery_sanitize_context
-        echo ""
-        echo "[... truncated by ink delivery context: original ${size} bytes, included ${max_chars} bytes ...]"
-    else
-        ink_delivery_sanitize_context < "$file"
-    fi
-    echo '```'
-    echo ""
+    printf '%s\n\n' '```'
 }
 
 # Reserve a unique name until the report is renamed on the same filesystem.

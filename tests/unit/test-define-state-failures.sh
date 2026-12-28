@@ -1420,7 +1420,7 @@ if (
     printf '%s\n' 'Earlier phase report' > "$RESULTS_DIR/probe-synthesis-earlier.md"
     mkdir directory
     : > empty.md
-    mkfifo fifo
+    mkfifo fifo || exit 1
     printf '%s\n' 'Unreadable report' > unreadable.md
     chmod 000 unreadable.md
     run_agent_sync() { touch dispatched; }
@@ -1500,6 +1500,38 @@ if (
     test_pass
 else
     test_fail "ink mixed the captured gate with replacement report content"
+fi
+
+test_case "ink stops before dispatch when the Develop excerpt cannot be read"
+if (
+    ink_delivery_sanitize_context() {
+        printf '%s\n' 'Incomplete excerpt'
+        return 1
+    }
+    run_agent_sync() { touch "$TEST_ROOT/dispatched"; }
+    ! deliver_with_tangle_gate '### Quality Gate: PASSED' &&
+        [[ ! -e "$TEST_ROOT/dispatched" && -z "$INK_DELIVERY_FILE" ]]
+); then
+    test_pass
+else
+    test_fail "ink dispatched with an incomplete Develop excerpt"
+fi
+
+test_case "ink can render bounded context with only the Develop snapshot on temporary storage"
+if (
+    mktemp() {
+        case "$1" in
+            */octo-ink-context.*) return 1 ;;
+            *) command mktemp "$@" ;;
+        esac
+    }
+    deliver_with_tangle_gate '### Quality Gate: PASSED' &&
+        [[ "$INK_DELIVERY_COMPLETE" == true ]] &&
+        grep -Fxq 'Implementation notes for the requested feature.' "$INK_DELIVERY_FILE"
+); then
+    test_pass
+else
+    test_fail "ink requires a second temporary file for bounded delivery context"
 fi
 
 test_case "tangle results with a passed quality gate skip the failure retrospective"

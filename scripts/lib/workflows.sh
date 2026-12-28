@@ -6524,43 +6524,31 @@ build_ink_delivery_context() {
         [[ ${#files[@]} -ge 10 ]] && break
     done
 
-    local tmp_context
-    tmp_context=$(mktemp "${TMPDIR:-/tmp}/octo-ink-context.XXXXXX") || return 1
-
-    {
-        echo "# Compact Delivery Context"
-        echo ""
-        echo "This context is bounded before synthesis. Full raw artifacts remain on disk in RESULTS_DIR."
-        echo ""
-        echo "## Context Budget"
-        echo "- Max per source file: ${max_file} bytes"
-        echo "- Max total context: ${max_total} bytes"
-        echo "- Source files selected: ${#files[@]}"
-        echo ""
-
+    local context total_size
+    local LC_ALL=C
+    # At most ten bounded excerpts are rendered. A sentinel preserves their trailing newlines.
+    context=$(
+        printf '%s\n' '# Compact Delivery Context' '' \
+            'This context is bounded before synthesis. Full raw artifacts remain on disk in RESULTS_DIR.' '' \
+            '## Context Budget' "- Max per source file: ${max_file} bytes" \
+            "- Max total context: ${max_total} bytes" "- Source files selected: ${#files[@]}" '' || exit 1
         for candidate in "${files[@]}"; do
             if [[ "$candidate" == "$tangle_results" ]]; then
-                ink_delivery_append_excerpt "$tangle_snapshot" "$max_file" "$tangle_results"
+                ink_delivery_append_excerpt "$tangle_snapshot" "$max_file" "$tangle_results" || exit 1
             else
-                ink_delivery_append_excerpt "$candidate" "$max_file"
+                ink_delivery_append_excerpt "$candidate" "$max_file" || exit 1
             fi
         done
-    } > "$tmp_context"
-
-    local total_size
-    total_size=$(wc -c < "$tmp_context" 2>/dev/null | tr -d '[:space:]')
-    total_size="${total_size:-0}"
-
-    if [[ "$total_size" =~ ^[0-9]+$ && "$total_size" -gt "$max_total" ]]; then
-        head -c "$max_total" "$tmp_context" 2>/dev/null
-        echo ""
-        echo ""
-        echo "[... compact delivery context truncated: original ${total_size} bytes, included ${max_total} bytes ...]"
+        printf '.'
+    ) || return 1
+    context="${context%.}"
+    total_size=${#context}
+    if [[ "$total_size" -gt "$max_total" ]]; then
+        printf '%s\n\n[... compact delivery context truncated: original %s bytes, included %s bytes ...]\n' \
+            "${context:0:max_total}" "$total_size" "$max_total"
     else
-        cat "$tmp_context"
+        printf '%s' "$context"
     fi
-
-    rm -f "$tmp_context"
 }
 
 ink_context_with_develop_gate() (
