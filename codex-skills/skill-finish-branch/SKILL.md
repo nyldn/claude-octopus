@@ -523,7 +523,7 @@ if git remote get-url origin >/dev/null 2>&1; then
     GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=false SSH_ASKPASS=false SSH_ASKPASS_REQUIRE=force \
       run_with_timeout --portable-supervisor 5 \
       git -c credential.interactive=never ls-remote --symref origin HEAD </dev/null 2>/dev/null |
-      awk -F '\t' '$2 == "HEAD" && sub(/^ref: refs\/heads\//, "", $1) { print $1 }'
+      awk -F '\t' '$(2) == "HEAD" && sub(/^ref: refs\/heads\//, "", $(1)) { print $(1) }'
   ) || origin_default=
   if [[ "$origin_default" != "$BASE_BRANCH" ]]; then
     echo 'Discard stopped: could not verify the selected default branch on origin.' >&2
