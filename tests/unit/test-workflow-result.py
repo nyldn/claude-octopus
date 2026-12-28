@@ -5,6 +5,7 @@ import os
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -220,6 +221,108 @@ rm() {
             self.assertIn('+TAIL_REQUIRES_AUDIT', request['prompt'])
             self.assertEqual(request['strategy'], 'fail')
             self.assertEqual(request['delivery_args'], ['', '--committed-audit'])
+
+    def test_shipping_audit_compares_with_the_common_ancestor_of_a_diverged_pr_base(self):
+        self.prepare_audit_repository()
+        feature = self.audit_git('rev-parse', 'HEAD')
+        self.audit_git('switch', '-qc', 'upstream', self.audit_base)
+        (self.home / 'audit-source.txt').write_text(
+            'SOURCE_REQUIRES_AUDIT\n' * 550 + 'TAIL_REQUIRES_AUDIT\n')
+        (self.home / 'upstream-only.txt').write_text('UPSTREAM_ONLY_CHANGE\n')
+        self.audit_git('add', '-f', 'audit-source.txt', 'upstream-only.txt')
+        self.audit_git('commit', '-qm', 'Independent upstream changes')
+        target = self.audit_git('rev-parse', 'HEAD')
+        self.audit_git('switch', '--detach', feature)
+        self.env['SHIP_AUDIT_BASE'] = target
+        capture = self.home / 'audit-capture.json'
+        self.env['FIXTURE_AUDIT_CAPTURE'] = str(capture)
+
+        for generated in (False, True):
+            with self.subTest(generated=generated):
+                result = self.run_skill('ink', generated=generated)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                prompt = json.loads(capture.read_text())['prompt']
+                self.assertIn(f'Base commit: {self.audit_base}', prompt)
+                self.assertIn('+TAIL_REQUIRES_AUDIT', prompt)
+                self.assertNotIn('UPSTREAM_ONLY_CHANGE', prompt)
+                self.assertIn(f'AUDIT_BASE={self.audit_base}', result.stdout)
+
+    def test_shipping_audit_stops_before_dispatch_when_no_unique_common_ancestor_exists(self):
+        self.prepare_audit_repository()
+        feature = self.audit_git('rev-parse', 'HEAD')
+        tree = self.audit_git('rev-parse', 'HEAD^{tree}')
+        base_tree = self.audit_git('rev-parse', f'{self.audit_base}^{{tree}}')
+        unrelated = self.audit_git('commit-tree', base_tree, '-m', 'Unrelated root')
+        other = self.audit_git('commit-tree', tree, '-p', self.audit_base, '-m', 'Second ancestor')
+        left = self.audit_git('commit-tree', tree, '-p', feature, '-p', other, '-m', 'First merge')
+        right = self.audit_git('commit-tree', base_tree, '-p', other, '-p', feature, '-m', 'Second merge')
+        capture = self.home / 'audit-capture.json'
+        self.env['FIXTURE_AUDIT_CAPTURE'] = str(capture)
+        for destination, head in ((unrelated, feature), (right, left)):
+            self.audit_git('switch', '--detach', head)
+            self.env['SHIP_AUDIT_BASE'] = destination
+            for generated in (False, True):
+                with self.subTest(destination=destination, generated=generated):
+                    result = self.run_skill('ink', generated=generated)
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn('no unique common ancestor', result.stderr)
+                    self.assertFalse(capture.exists())
+
+    def test_shipping_audit_rejects_a_shallow_diverged_target_but_accepts_a_known_ancestor(self):
+        self.prepare_audit_repository()
+        feature = self.audit_git('rev-parse', 'HEAD')
+        tree = self.audit_git('rev-parse', 'HEAD^{tree}')
+        other = self.audit_git('commit-tree', tree, '-p', self.audit_base, '-m', 'Second ancestor')
+        hidden = self.audit_git('commit-tree', tree, '-p', other, '-m', 'Shallow boundary')
+        left = self.audit_git('commit-tree', tree, '-p', feature, '-p', hidden, '-m', 'First merge')
+        right = self.audit_git('commit-tree', tree, '-p', other, '-p', feature, '-m', 'Second merge')
+        self.audit_git('switch', '--detach', left)
+        (self.home / 'audit-source.txt').write_text('FEATURE_AFTER_MERGE\n')
+        self.audit_git('commit', '-qam', 'Delivery change after the merges')
+        self.assertEqual(set(self.audit_git('merge-base', '--all', right, 'HEAD').splitlines()),
+                         {feature, other})
+        (self.home / '.git/shallow').write_text(f'{hidden}\n')
+        self.assertEqual(self.audit_git('merge-base', '--all', right, 'HEAD'), feature)
+
+        capture = self.home / 'audit-capture.json'
+        self.env['FIXTURE_AUDIT_CAPTURE'] = str(capture)
+        for generated in (False, True):
+            with self.subTest(generated=generated):
+                capture.unlink(missing_ok=True)
+                self.env['SHIP_AUDIT_BASE'] = right
+                result = self.run_skill('ink', generated=generated)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn('shallow checkout', result.stderr)
+                self.assertFalse(capture.exists())
+
+                self.env['SHIP_AUDIT_BASE'] = feature
+                result = self.run_skill('ink', generated=generated)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('+FEATURE_AFTER_MERGE', json.loads(capture.read_text())['prompt'])
+
+        # Simulate a fetch completing after merge-base has read the shallow graph.
+        # The commits are already local, so removing the boundary exposes both.
+        shallow_file = self.home / '.git/shallow'
+        fixture_bin = self.home / 'fixture-bin'
+        fixture_bin.mkdir()
+        git_wrapper = fixture_bin / 'git'
+        git_wrapper.write_text(
+            '#!/bin/sh\n'
+            '"$FIXTURE_REAL_GIT" "$@" || exit $?\n'
+            'if [ "$1 $2" = "merge-base --all" ]; then rm -f "$FIXTURE_SHALLOW_FILE"; fi\n')
+        git_wrapper.chmod(0o755)
+        self.env.update(PATH=f'{fixture_bin}{os.pathsep}{self.env["PATH"]}',
+                        FIXTURE_REAL_GIT=shutil.which('git'), FIXTURE_SHALLOW_FILE=str(shallow_file),
+                        SHIP_AUDIT_BASE=right)
+        for generated in (False, True):
+            with self.subTest(generated=generated, fetch_completed=True):
+                capture.unlink(missing_ok=True)
+                shallow_file.write_text(f'{hidden}\n')
+                result = self.run_skill('ink', generated=generated)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn('shallow checkout', result.stderr)
+                self.assertFalse(shallow_file.exists(), 'fetch fixture did not complete')
+                self.assertFalse(capture.exists())
 
     def test_shipping_audit_stops_for_dirty_empty_oversized_or_changing_source(self):
         for generated in (False, True):

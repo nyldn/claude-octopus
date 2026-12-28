@@ -63,30 +63,82 @@ editing documentation.
 
 ## Step 2: Cross-Reference Diff
 
-Compare with the previous commit on `main` or `master`. On a feature
-branch, use a merge base with a local or fetched default branch. If the
-comparison fails, stop before editing documentation.
+Compare the current commit with its parent on the default branch. With an
+`origin` remote, make a bounded, noninteractive lookup of the default branch
+name and use its already-fetched ref. The lookup does not fetch or change Git
+refs. If the lookup is unavailable, fall back to the cached `origin/HEAD`,
+or use a conventional fetched or local `main` or `master` when the cache is
+missing. Report the local ref used when the lookup is unavailable. On a feature
+branch, use the merge base with the selected default. If that ref shares no
+history with the current commit, stop before editing documentation. Both
+comparisons use committed content.
 
 ```bash
-BRANCH=$(git rev-parse --abbrev-ref HEAD) || exit 1
-if [[ "$BRANCH" == "main" || "$BRANCH" == "master" ]]; then
-  comparison=HEAD~1
+branch_ref=$(git symbolic-ref --quiet HEAD 2>/dev/null) || branch_ref=
+head_commit=$(git rev-parse --verify HEAD^{commit}) || exit 1
+default_ref=
+offline_comparison=
+if git remote get-url origin >/dev/null 2>&1; then
+  advertised_refs=$(
+    plugin_root="${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}"
+    if ! source "$plugin_root/scripts/lib/heartbeat.sh" >/dev/null 2>&1; then
+      printf '%s\n' 'Doc Sync could not load the helper for the remote lookup.' >&2
+      exit 1
+    fi
+    # OpenSSH can read from the controlling terminal even with stdin closed.
+    GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=false SSH_ASKPASS=false SSH_ASKPASS_REQUIRE=force \
+      run_with_timeout --portable-supervisor 5 \
+      git -c credential.interactive=never ls-remote --symref origin HEAD </dev/null 2>/dev/null
+  ) || advertised_refs=
+  while IFS=$'\t' read -r advertised head_label; do
+    if [[ "$head_label" == HEAD && "$advertised" == 'ref: refs/heads/'?* ]]; then
+      default_ref=refs/remotes/origin/${advertised#ref: refs/heads/}
+      if ! git rev-parse --verify --quiet "${default_ref}^{commit}" >/dev/null; then
+        printf '%s\n' 'Doc Sync could not find the advertised default branch locally. Fetch it and retry.' >&2
+        exit 1
+      fi
+      break
+    fi
+  done <<< "$advertised_refs"
+  [[ -n "$default_ref" ]] || offline_comparison=1
+fi
+if [[ -z "$default_ref" ]]; then
+  default_ref=$(git symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null) || default_ref=
+fi
+default_branch_ref=
+if [[ "$default_ref" == refs/remotes/origin/?* ]] &&
+   git rev-parse --verify --quiet "${default_ref}^{commit}" >/dev/null; then
+  default_branch_ref=refs/heads/${default_ref#refs/remotes/origin/}
 else
-  comparison=
-  for base_ref in refs/heads/main refs/heads/master refs/remotes/origin/HEAD \
-                  refs/remotes/origin/main refs/remotes/origin/master; do
-    if base_commit=$(git merge-base HEAD "$base_ref" 2>/dev/null); then
-      comparison="$base_commit..HEAD"
+  default_ref=
+fi
+if [[ -n "$default_branch_ref" && "$branch_ref" == "$default_branch_ref" ]] ||
+   [[ -z "$default_branch_ref" && ( "$branch_ref" == refs/heads/main || "$branch_ref" == refs/heads/master ) ]]; then
+  base_commit=$(git rev-parse --verify "${head_commit}^") || exit 1
+  base_ref=$branch_ref
+elif [[ -n "$default_ref" ]]; then
+  base_ref=$default_ref
+  if ! base_commit=$(git merge-base "$head_commit" "$base_ref" 2>/dev/null); then
+    printf 'Doc Sync could not find a comparison base with %s. Fetch the default branch and retry.\n' "$base_ref" >&2
+    exit 1
+  fi
+else
+  base_commit=
+  for base_ref in refs/remotes/origin/main refs/remotes/origin/master refs/heads/main refs/heads/master; do
+    if base_commit=$(git merge-base "$head_commit" "$base_ref" 2>/dev/null); then
       break
     fi
   done
-  if [[ -z "$comparison" ]]; then
+  if [[ -z "$base_commit" ]]; then
     printf '%s\n' 'Doc Sync could not find a comparison base. Fetch the default branch and retry.' >&2
     exit 1
   fi
 fi
-DIFF_STAT=$(git diff --stat "$comparison" --) || exit 1
-DIFF_FULL=$(git diff "$comparison" --) || exit 1
+if [[ -n "$offline_comparison" ]]; then
+  printf "Doc Sync could not verify origin's default branch. Using %s, which may be stale.\n" "$base_ref" >&2
+fi
+DIFF_STAT=$(git diff --stat "$base_commit" "$head_commit" --) || exit 1
+DIFF_FULL=$(git diff "$base_commit" "$head_commit" --) || exit 1
 printf '%s\n' "$DIFF_STAT"
 ```
 
@@ -235,7 +287,23 @@ set --
 if [ "$#" -eq 0 ]; then
   printf '%s\n' 'No documentation changes needed.'
 else
-  git --literal-pathspecs add -- "$@" || exit 1
+  doc_stage_paths=()
+  for doc_path in "$@"; do
+    if [[ ! -e "$doc_path" && ! -L "$doc_path" ]]; then
+      deletion_status=0
+      git --literal-pathspecs diff --cached --no-renames --diff-filter=D --quiet -- "$doc_path" ||
+        deletion_status=$?
+      case "$deletion_status" in
+        0) ;;
+        1) continue ;; # Git already recorded the deletion, including the old side of a rename.
+        *) exit "$deletion_status" ;;
+      esac
+    fi
+    doc_stage_paths+=("$doc_path")
+  done
+  if [[ -n "${doc_stage_paths[0]+set}" ]]; then
+    git --literal-pathspecs add -- "${doc_stage_paths[@]}" || exit 1
+  fi
   git --literal-pathspecs commit --only -m "docs: post-ship documentation sync" -- "$@" || exit 1
   printf '%s\n' 'Documentation sync committed.'
 fi

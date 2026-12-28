@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "nyldn plugins for Claude Code workflows.",
-    "version": "12.3.6"
+    "version": "12.3.7"
   },
   "plugins": [
     {
@@ -15,8 +15,8 @@
         "source": "url",
         "url": "https://github.com/nyldn/claude-octopus.git"
       },
-      "description": "v12.3.6 - Doc Sync reports skipped files accurately. The Develop and Deliver skills stop when workflow state checks report an error. 31 personas, 49 commands, 64 skills. Run /octo:setup.",
-      "version": "12.3.6",
+      "description": "v12.3.7 - Doc Sync compares committed work with the repository's default branch and preserves unrelated staged edits. 31 personas, 49 commands, 64 skills. Run /octo:setup.",
+      "version": "12.3.7",
       "author": {
         "name": "nyldn",
         "url": "https://github.com/nyldn"
