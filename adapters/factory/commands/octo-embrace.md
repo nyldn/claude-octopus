@@ -278,17 +278,23 @@ if [[ ! -f "$DEVELOP_REPORT" || ! -r "$DEVELOP_REPORT" || ! -s "$DEVELOP_REPORT"
   exit 1
 fi
 RUN_MARKER=$(mktemp) || exit 1
+[[ "$RUN_MARKER" == /* ]] || RUN_MARKER="$PWD/$RUN_MARKER"
 RUN_STATUS=0
 OCTOPUS_WORKFLOW_INVOCATION_ID="${RUN_MARKER##*/}" bash "$OCTO_ROOT/scripts/orchestrate.sh" ink "<user's prompt>" "$DEVELOP_REPORT" || RUN_STATUS=$?
-REPORT_STATUS=0
-REPORT_IDENTITY=$("$OCTO_ROOT/scripts/helpers/workflow-result.sh" ink "$RUN_MARKER" "$RUN_STATUS" --identity) || REPORT_STATUS=$?
+if [[ "$RUN_STATUS" != 0 ]]; then
+  rm -f -- "$RUN_MARKER"
+  printf 'Deliver is incomplete (Ink exited %s). Earlier phase reports are available for review and retry.\n' "$RUN_STATUS" >&2
+  exit "$RUN_STATUS"
+fi
+if ! REPORT_IDENTITY=$("$OCTO_ROOT/scripts/helpers/workflow-result.sh" ink "$RUN_MARKER" 0 --identity); then
+  printf '%s\n' 'Deliver is incomplete. The invocation marker is available for retrying report verification.' >&2
+  printf '\nRetry report verification and full readback in Bash:\n  %q --resume-verified-delivery %q\n' \
+    "$OCTO_ROOT/scripts/helpers/workflow-result.sh" "$RUN_MARKER"
+  exit 1
+fi
 rm -f -- "$RUN_MARKER"
 DELIVERY_SHA256=${REPORT_IDENTITY%%$'\n'*}
 DELIVERY_REPORT=${REPORT_IDENTITY#*$'\n'}
-if [[ "$REPORT_STATUS" != 0 ]]; then
-  printf '%s\n' 'Deliver is incomplete. Earlier phase reports are available for review and retry.' >&2
-  exit 1
-fi
 if ! "$OCTO_ROOT/scripts/helpers/workflow-result.sh" --read-verified "$DELIVERY_REPORT" "$DELIVERY_SHA256"; then
   if "$OCTO_ROOT/scripts/helpers/workflow-result.sh" --read-verified "$DELIVERY_REPORT" "$DELIVERY_SHA256" --preview; then
     printf '%s\n' 'Delivery report verified. Full readback is pending.' >&2
@@ -305,6 +311,11 @@ printf 'Delivery complete: %s\n' "$DELIVERY_REPORT"
 Continue only after a successful exit and a validated delivery report from this
 invocation. If either is missing, report Deliver as incomplete and keep the
 earlier phase outputs for retry. Skip the four-phase completion summary.
+If Ink exited successfully but report verification failed, keep the invocation
+marker. After addressing the validation error, run the printed verification
+command in Bash in the same workflow session. Remove the saved marker after
+successful full readback or when discarding the retry.
+
 If the command prints a verified preview and `Full readback is pending`, save
 the printed retry command. After restoring temporary space, run that command
 in Bash. Continue to review and the completion summary after it reads the

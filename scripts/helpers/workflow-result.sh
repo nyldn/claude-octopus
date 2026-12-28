@@ -6,6 +6,12 @@ log() {
     shift
     printf '[%s] %s\n' "$level" "$*" >&2
 }
+if [[ "${1:-}" == --resume-verified-delivery ]]; then
+    [[ $# == 2 ]] || { log ERROR "Usage: workflow-result.sh --resume-verified-delivery START_MARKER"; exit 64; }
+    helper="${BASH_SOURCE[0]}"
+    identity=$("$helper" ink "$2" 0 --identity) || exit 1
+    exec "$helper" --read-verified "${identity#*$'\n'}" "${identity%%$'\n'*}"
+fi
 if [[ "${1:-}" == --read-verified ]]; then
     [[ $# == 3 || $# == 4 ]] || { log ERROR "Usage: workflow-result.sh --read-verified REPORT SHA256 [LINES|--preview]"; exit 64; }
     # Bash 3.2 writes heredocs to disk. Launch this reader directly so

@@ -127,6 +127,9 @@ sys.exit(1 if mode == "failed" else 0)
         validator = self.engine.parent / 'helpers/workflow-result.sh'
         validator.rename(validator.with_name('workflow-result.real.sh'))
         validator.write_text("""#!/usr/bin/env bash
+if [[ "$FIXTURE_MODE" == identity-unavailable && "$1" == ink && "${4:-}" == --identity ]]; then
+  exit 1
+fi
 if [[ "$FIXTURE_MODE" == large-output-limited && "$1" == --read-verified ]]; then
   trap '' XFSZ
   ulimit -f 0 || exit 1
@@ -155,7 +158,8 @@ rm() {
     command rm "$@"
 }
 """ + recipe
-            for mode in ('complete', 'large-delivery', 'large-output-limited', 'failed', 'missing',
+            for mode in ('complete', 'large-delivery', 'large-output-limited', 'identity-unavailable',
+                         'failed', 'missing',
                          'foreign', 'invalid', 'changed',
                          'missing-develop', 'empty-develop', 'failed-develop'):
                 with self.subTest(command=command, mode=mode):
@@ -192,6 +196,21 @@ rm() {
                         if mode == 'large-delivery':
                             self.assertIn('## Quality Certification', result.stdout)
                             self.assertNotIn('Verified preview', result.stderr)
+                    elif mode == 'identity-unavailable':
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn('Deliver is incomplete', result.stderr)
+                        self.assertTrue(delivery_report.is_file())
+                        self.assertNotIn('Continue to results', result.stdout)
+                        retry_commands = [line.strip() for line in result.stdout.splitlines()
+                                          if ' --resume-verified-delivery ' in line]
+                        self.assertEqual(len(retry_commands), 1)
+                        capture.unlink()
+                        retry = subprocess.run(['bash', '-c', retry_commands[0]], cwd=self.home,
+                                               env={**self.env, 'FIXTURE_MODE': 'complete'},
+                                               capture_output=True, text=True, timeout=15)
+                        self.assertEqual(retry.returncode, 0, retry.stderr)
+                        self.assertEqual(retry.stdout, delivery_report.read_text())
+                        self.assertFalse(capture.exists(), 'retry reran provider dispatch')
                     elif mode == 'large-output-limited':
                         self.assertNotEqual(result.returncode, 0)
                         self.assertIn('Verified preview', result.stderr)
