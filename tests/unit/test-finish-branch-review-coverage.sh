@@ -19,7 +19,7 @@ import time
 root = Path(sys.argv[1])
 failures = []
 controls = 0
-remote_scenarios = ('fetched trunk', 'offline trunk', 'unfetched trunk')
+remote_scenarios = ('fetched trunk', 'ssh trunk', 'offline trunk', 'unfetched trunk')
 default_scenarios = ('local master', *remote_scenarios, 'unknown base')
 for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills'):
     text = (root / tree / 'skill-finish-branch/SKILL.md').read_text()
@@ -208,6 +208,15 @@ sys.exit(result.returncode)
                 environment.update(REVIEW_REAL_GIT=shutil.which('git'),
                                    REVIEW_ATTRIBUTES=str(project / '.gitattributes'),
                                    PATH=str(wrapper_dir) + os.pathsep + environment['PATH'])
+            if scenario == 'ssh trunk':
+                ssh = Path(temporary) / 'fixture-ssh'
+                ssh_log = Path(temporary) / 'ssh-environment'
+                ssh.write_text('#!/bin/sh\nprintf "%s\\n" "$SSH_ASKPASS_REQUIRE" "$SSH_ASKPASS" > "$FIXTURE_SSH_LOG"\n'
+                               'exec git upload-pack "$FIXTURE_REMOTE"\n')
+                ssh.chmod(0o700)
+                git('remote', 'set-url', 'origin', 'fixture@octopus.invalid:remote.git')
+                environment.update(GIT_SSH=str(ssh), GIT_SSH_VARIANT='ssh', SSH_ASKPASS_REQUIRE='never',
+                                   FIXTURE_SSH_LOG=str(ssh_log), FIXTURE_REMOTE=str(remote))
             result = subprocess.run(['bash', '-c', recipe], cwd=cwd, env=environment,
                                     capture_output=True, text=True, timeout=10)
             blocked = scenario.startswith(('binary', 'gitlink')) or scenario in (
@@ -222,6 +231,8 @@ sys.exit(result.returncode)
                 valid = valid and 'could not compare with refs/remotes/origin/trunk' in result.stderr
             if scenario == 'offline trunk':
                 valid = valid and 'could not verify the default branch on origin' in result.stderr
+            if scenario == 'ssh trunk':
+                valid = valid and ssh_log.exists() and ssh_log.read_text().splitlines() == ['force', 'false']
             if scenario.startswith('async'):
                 deadline = time.monotonic() + 3
                 while not Path(str(capture) + '.done').exists() and time.monotonic() < deadline:
