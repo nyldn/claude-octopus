@@ -1173,6 +1173,37 @@ exec(sys.argv.pop(1))
         test_fail "the filename must fit without shortening saved metadata or breaking revision links"
     fi
 
+    for writer in ui lineage; do
+        test_case "$tree $writer preserves a legacy predecessor with leading whitespace"
+        if (
+            cd "$fixture/project" || exit 1
+            export HOME="$fixture/$tree-whitespace-$writer-home" USER=reviewer DESIGN_BODY='UI design fixture'
+            store=$(design_store "$PWD" "$HOME") || exit 1
+            mkdir -p "$store" || exit 1
+            predecessor=$' \treviewer-feature-auth-design-legacy.md'
+            printf '%s\n' '---' 'branch: feature/auth' '---' 'Legacy design' > "$store/$predecessor" || exit 1
+            if [[ "$writer" == ui ]]; then
+                output=$(bash -c "$ui_save") || exit 1
+                saved=${output#Persisted design: }
+            else
+                output=$(SUPERSEDES="$predecessor" bash -c "$save") || exit 1
+                saved=${output#Design saved to }
+            fi
+            history=$(python3 -I "$PROJECT_ROOT/scripts/helpers/design-revisions.py" "$store" \
+                --history-from="${saved##*/}" --branch=feature/auth) || exit 1
+            [[ "$history" == "${saved##*/}"$'\n'"$predecessor" ]] || exit 1
+            output=$(bash -c "$ui_save") || exit 1
+            next=${output#Persisted design: }
+            history=$(python3 -I "$PROJECT_ROOT/scripts/helpers/design-revisions.py" "$store" \
+                --history-from="${next##*/}" --branch=feature/auth) || exit 1
+            [[ "$history" == "${next##*/}"$'\n'"${saved##*/}"$'\n'"$predecessor" ]]
+        ); then
+            test_pass
+        else
+            test_fail 'both reads must resolve the exact legacy filename across consecutive saves'
+        fi
+    done
+
     test_case "$tree refuses to publish an invalid UTF-8 branch name"
     if (
         project_dir="$fixture/$tree-invalid-branch-project"

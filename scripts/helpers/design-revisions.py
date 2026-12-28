@@ -3,6 +3,7 @@
 import argparse
 from contextlib import contextmanager
 from io import BytesIO
+import json
 import os
 from pathlib import Path
 import re
@@ -55,7 +56,10 @@ def read_frontmatter(document):
         if key in fields:
             raise ValueError(f"multiple {key} fields")
         # Remove ASCII field padding without normalizing Git branch names.
-        fields[key] = value.strip(" \t")
+        value = value.strip(" \t")
+        if key == "supersedes" and value.startswith('"') and value.endswith('"'):
+            value = json.loads(value)
+        fields[key] = value
     raise ValueError("unclosed frontmatter")
 
 
@@ -229,6 +233,7 @@ def main():
     operation.add_argument("--history-from")
     operation.add_argument("--branch-designs")
     operation.add_argument("--read-design")
+    operation.add_argument("--quote-predecessor", metavar="FILENAME")
     parser.add_argument("--branch")
     parser.add_argument("--symbolic-ref")
     parser.add_argument("--with-identity", action="store_true")
@@ -238,7 +243,10 @@ def main():
         branch = branch_identity(options.branch_designs or options.branch, options.symbolic_ref)
     except ValueError as error:
         parser.error(str(error))
-    if options.publish_to is not None:
+    if options.quote_predecessor is not None:
+        # A double-quoted YAML scalar preserves the basename's leading padding.
+        print(json.dumps(options.quote_predecessor))
+    elif options.publish_to is not None:
         publish(options.directory, options.publish_to)
     elif options.history_from is not None:
         print_history(options.directory, options.history_from, branch)

@@ -171,16 +171,25 @@ case "$BRANCH_REF" in
     refs/heads/heads/*|refs/heads/refs/heads/*|refs/heads/no-branch|refs/heads/HEAD)
         BRANCH_ARG="--symbolic-ref=$BRANCH_REF" ;;
 esac
+DESIGN_REVISIONS="$OCTO_ROOT/scripts/helpers/design-revisions.py"
 if [[ -n "$BRANCH_ARG" ]]; then
-    DESIGN_REVISIONS_HELP=$(python3 -I "$OCTO_ROOT/scripts/helpers/design-revisions.py" --help) || exit 1
+    DESIGN_REVISIONS_HELP=$(python3 -I "$DESIGN_REVISIONS" --help) || exit 1
     if [[ "$DESIGN_REVISIONS_HELP" != *--symbolic-ref* ]]; then
         printf 'This branch needs a newer Octopus runtime at %s. Update it and retry.\n' "$OCTO_ROOT" >&2
         exit 1
     fi
 fi
 if [[ -n "${SUPERSEDES:-}" ]]; then
-    python3 -I "$OCTO_ROOT/scripts/helpers/design-revisions.py" "$DESIGNS_DIR" \
+    python3 -I "$DESIGN_REVISIONS" "$DESIGNS_DIR" \
         --history-from="$SUPERSEDES" --branch="$BRANCH" ${BRANCH_ARG:+"$BRANCH_ARG"} >/dev/null || exit 1
+    case "$SUPERSEDES" in
+        ' '*|$'\t'*)
+            SUPERSEDES=$(python3 -I "$DESIGN_REVISIONS" "$DESIGNS_DIR" \
+                --quote-predecessor="$SUPERSEDES") || {
+                    printf '%s\n' 'Cannot record this legacy filename. Update the Octopus runtime and retry.' >&2
+                    exit 1
+                } ;;
+    esac
 fi
 timestamps=$(date -u "+%Y%m%d-%H%M%S %Y-%m-%dT%H:%M:%SZ") || exit 1
 IFS=' ' read -r DATETIME CREATED <<< "$timestamps"
