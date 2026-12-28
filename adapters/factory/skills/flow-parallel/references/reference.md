@@ -44,10 +44,10 @@ If validation or publication fails, stop and keep any previously saved plan
 available for retry. Initial publication and wave assignment share a
 publication lock. Wait for other editors to finish before saving because
 edits outside this workflow can still be overwritten during replacement.
-Both writes need write
-and search access to the directory containing the plan so they can stage and
-replace it. For a symlinked `wbs.json`, those permissions apply to the resolved
-target's directory. An existing plan must have a single hard link, and the
+Both writes require write access to an existing plan, plus write and search
+access to its directory so they can stage and replace it. For a symlinked
+`wbs.json`, those permissions apply to the resolved target and its directory.
+An existing plan must have a single hard link, and the
 runner must be able to preserve its owner, group, and permissions. If the
 runner lacks those permissions, ask the plan owner or an authorized project
 writer to save it. A smaller replacement can be saved when it fits the

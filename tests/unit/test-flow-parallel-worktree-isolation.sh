@@ -177,6 +177,19 @@ for skill in "${SKILL_FILES[@]}" "$PROJECT_ROOT/portable-skills/flow-parallel/SK
     mkdir -p "$fixture/.octo/parallel"
     wbs="$fixture/.octo/parallel/wbs.json"
     printf '%s\n' '{"task":"Previous plan","work_packages":[{"id":"WP-1"}]}' > "$fixture/prior.json"
+    cp "$fixture/prior.json" "$wbs"
+    chmod 440 "$wbs"
+    if [[ ! -w "$wbs" ]]; then
+        test_case "${skill#"$PROJECT_ROOT"/} leaves a read-only saved plan unchanged during regeneration"
+        if (cd "$fixture" && OCTO_ROOT="$PROJECT_ROOT" bash "$recipe") > "$fixture/stdout" 2> "$fixture/stderr"; then
+            test_fail "WBS publication replaced a read-only plan"
+        elif cmp -s "$fixture/prior.json" "$wbs" && grep -Fq 'write access to the saved WBS is required' "$fixture/stderr"; then
+            test_pass
+        else
+            test_fail "WBS publication did not preserve the saved plan and explain the permission failure"
+        fi
+    fi
+    chmod 640 "$wbs"
     python3 -I - "$wbs" <<'PY_OLD_WBS'
 import json
 from pathlib import Path
@@ -790,7 +803,19 @@ for skill in "${SKILL_FILES[@]}" "$PROJECT_ROOT/portable-skills/flow-parallel/SK
         work_packages: [{id: "WP-1"}, {id: "WP-2", dependencies: ["WP-1"]}]
     }' > "$fixture/original.json"
     cp "$fixture/original.json" "$wbs"
+    chmod 440 "$wbs"
+    if [[ ! -w "$wbs" ]]; then
+        test_case "${skill#"$PROJECT_ROOT"/} leaves a read-only saved plan unchanged during wave assignment"
+        if (cd "$fixture" && bash "$gate") > "$fixture/stdout" 2> "$fixture/stderr"; then
+            test_fail "wave assignment replaced a read-only plan"
+        elif cmp -s "$fixture/original.json" "$wbs" && grep -Fq 'write access to the saved WBS is required' "$fixture/stderr"; then
+            test_pass
+        else
+            test_fail "wave assignment did not preserve the saved plan and explain the permission failure"
+        fi
+    fi
     chmod 640 "$wbs"
+    cp "$fixture/original.json" "$wbs"
 
     test_case "${skill#"$PROJECT_ROOT"/} preserves the WBS when wave assignment cannot write"
     if (

@@ -26,12 +26,26 @@ def extended_attributes(path):
 
 def publish_wbs(wbs_path, original, write):
     """Stage a complete update and preserve the existing plan's access settings."""
+    if original is not None:
+        if not stat.S_ISREG(original.st_mode) or original.st_nlink != 1:
+            raise OSError('saved WBS must be a regular file with a single hard link')
+        # Replacing the directory entry alone does not check write access to the
+        # plan. Open it without truncation so the filesystem checks that access.
+        try:
+            writable = os.open(wbs_path, os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except PermissionError as exc:
+            raise OSError('write access to the saved WBS is required') from exc
+        try:
+            opened = os.fstat(writable)
+            if not os.path.samestat(original, opened) or opened.st_nlink != 1:
+                raise OSError('saved WBS changed during publication; retry with the current plan')
+        finally:
+            os.close(writable)
+
     published = False
     try:
         with tempfile.TemporaryDirectory(dir=wbs_path.parent, prefix='.wbs.') as staging:
             staged = Path(staging) / wbs_path.name
-            if original is not None and (not stat.S_ISREG(original.st_mode) or original.st_nlink != 1):
-                raise OSError('saved WBS must be a regular file with a single hard link')
             write(staged)
             publish_staged_wbs(wbs_path, staged, original)
             published = True
