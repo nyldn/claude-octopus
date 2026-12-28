@@ -482,8 +482,8 @@ elif [[ "$REVISION" != unborn ]]; then
   RAW_BRANCH="detached:${REVISION}"
   BRANCH_KEY="detached-${REVISION}"
 else
-  RAW_BRANCH=no-branch
-  BRANCH_KEY=no-branch
+  RAW_BRANCH=workspace:non-git
+  BRANCH_KEY=workspace-non-git
 fi
 timestamps=$(date -u "+%Y%m%d-%H%M%S %Y-%m-%dT%H:%M:%SZ") || exit 1
 IFS=' ' read -r DATETIME CREATED <<< "$timestamps"
@@ -635,13 +635,16 @@ Pass the saved document to `flow-develop` or `frontend-developer`. In a later
 session, use the identity-checked discovery recipe from `skill-design-lineage`
 against the same design store. In a detached checkout, both recipes use
 `detached:<full-commit>` as the branch value. Outside Git, both save recipes use
-`no-branch`. Use keyword search to find older UI designs saved as
-`detached:unborn`. Use the discovery result only after its read succeeds.
+`workspace:non-git`. Use keyword search for older designs labeled `no-branch`
+or `detached:unborn` and confirm their origin before reusing them. Use the
+discovery result only after its read succeeds.
 If an empty file from an interrupted older save blocks discovery, pause design
 writes and confirm the file is an abandoned reservation before moving it
 outside the store for safekeeping. Then retry the save.
-If publication fails after staging, use the reported draft path to recover the
-complete document. Keep it until a retry publishes successfully.
+Publication requires hard-link support in the design store's filesystem. If
+publication fails after staging, recover the complete document from the
+reported draft path. If the filesystem lacks hard links, move the store to a
+supported filesystem before retrying. Keep the draft until a retry succeeds.
 Follow `supersedes` only within the filtered set. A revision supersedes rather than edits
 the prior document.
 

@@ -70,9 +70,10 @@ Where:
 - `{branch}` -- the current Git branch, including before the first commit,
   with slashes replaced with dashes. Detached checkouts use
   `detached-<full-commit>` in the filename and `detached:<full-commit>` in the
-  metadata. Directories without a resolvable Git branch or commit use
-  `no-branch`. Use keyword search for older detached designs recorded as
-  `HEAD`.
+  metadata. Outside Git, the filename uses `workspace-non-git` and the
+  metadata uses `workspace:non-git`. Use keyword search for older detached
+  designs labeled `HEAD` and for legacy `no-branch` or `detached:unborn`
+  designs. Confirm their origin before reusing them.
 - `{datetime}` -- ISO 8601 compact timestamp (`YYYYMMDD-HHmmss`)
 
 If that filename already exists, the new design adds a unique suffix before
@@ -103,7 +104,7 @@ Each design document contains YAML frontmatter followed by structured sections.
     ---
 
 Fields:
-- `branch` -- the git branch at time of creation
+- `branch` -- the Git branch, detached commit, or non-Git workspace at creation
 - `branch_ref` -- the full symbolic Git ref, when available
 - `user` -- the OS username who created the document
 - `created` -- ISO 8601 timestamp of creation
@@ -153,7 +154,7 @@ if [[ -n "$BRANCH_REF" ]]; then
 elif REVISION=$(git rev-parse --verify HEAD 2>/dev/null); then
     BRANCH="detached:$REVISION"
 else
-    BRANCH=no-branch
+    BRANCH=workspace:non-git
 fi
 BRANCH_ARG=
 case "$BRANCH_REF" in
@@ -326,7 +327,7 @@ if [[ -n "$BRANCH_REF" ]]; then
 elif REVISION=$(git rev-parse --verify HEAD 2>/dev/null); then
     BRANCH="detached:$REVISION"
 else
-    BRANCH=no-branch
+    BRANCH=workspace:non-git
 fi
 BRANCH_ARG=
 case "$BRANCH_REF" in
@@ -418,7 +419,7 @@ if [[ -n "$BRANCH_REF" ]]; then
 elif REVISION=$(git rev-parse --verify HEAD 2>/dev/null); then
     BRANCH="detached:$REVISION"
 else
-    BRANCH=no-branch
+    BRANCH=workspace:non-git
 fi
 BRANCH_ARG=
 case "$BRANCH_REF" in

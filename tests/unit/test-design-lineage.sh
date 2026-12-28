@@ -675,13 +675,14 @@ for tree in skills .claude/skills codex-skills; do
     fi
 
     for project in plain unborn project; do
-        expected_branch=no-branch
+        expected_branch=workspace:non-git
         if [[ "$project" == project ]]; then
             expected_branch=feature/auth
         elif [[ "$project" == unborn ]]; then
             expected_branch=first-draft
         fi
         expected_slug=${expected_branch//\//-}
+        expected_slug=${expected_slug//:/-}
         test_case "$tree saves and finds a design on $expected_branch ($project fixture)"
         if (
             cd "$fixture/$project" || exit 1
@@ -802,6 +803,53 @@ for tree in skills .claude/skills codex-skills; do
         test_fail "require a capable runtime before selecting or writing an ambiguous ref"
     fi
 
+    test_case "$tree separates non-Git saves from legacy and literal no-branch designs"
+    if (
+        project_dir="$fixture/$tree-plain-legacy-runtime-project"
+        mkdir -p "$project_dir" || exit 1
+        cd "$project_dir" || exit 1
+        git init -q || exit 1
+        git symbolic-ref HEAD refs/heads/no-branch || exit 1
+        export HOME="$fixture/$tree-plain-legacy-runtime-home" USER=reviewer
+        export GIT_CEILING_DIRECTORIES="$fixture" DESIGN_BODY='Plain-directory UI fixture'
+        store=$(design_store "$PWD" "$HOME") || exit 1
+        output=$(bash -c "$ui_save") || exit 1
+        literal=${output#Persisted design: }
+        grep -Fxq 'branch_ref: refs/heads/no-branch' "$literal" || exit 1
+        printf '%s\n' '---' 'branch: no-branch' '---' 'Legacy unborn branch design' \
+            > "$store/reviewer-no-branch-design-legacy.md"
+        mv .git "$HOME/original-git" || exit 1
+        [[ "$(design_store "$PWD" "$HOME")" == "$store" ]] || exit 1
+
+        # An older helper matches the branch label alone.
+        export literal
+        python3() {
+            case "$*" in
+                *design-revisions.py*--branch-designs=no-branch)
+                    printf '%s\n' "${literal##*/}"
+                    return 0 ;;
+                *design-revisions.py*--symbolic-ref=*) return 2 ;;
+            esac
+            command python3 "$@"
+        }
+        export -f python3
+        output=$(bash -c "$ui_save") || exit 1
+        unset -f python3
+        saved_path=${output#Persisted design: }
+        grep -Fxq 'branch: workspace:non-git' "$saved_path" || exit 1
+        if grep -Eq '^(branch_ref|supersedes):' "$saved_path"; then
+            exit 1
+        fi
+        chosen=$(bash -c "$lookup"$'\nprintf "%s" "$SUPERSEDES"') || exit 1
+        [[ "$chosen" == "${saved_path##*/}" ]] || exit 1
+        context=$(bash -c "$discovery"$'\nprintf "%s" "$DESIGN_CONTEXT"') || exit 1
+        [[ "$context" == *'Plain-directory UI fixture'* && "$context" != *'Legacy unborn branch design'* ]]
+    ); then
+        test_pass
+    else
+        test_fail "non-Git design history must use its own workspace identity"
+    fi
+
     test_case "$tree UI save leaves no visible reservation when interrupted before staging"
     if (
         project_dir="$fixture/$tree-interrupted-ui-project"
@@ -840,7 +888,7 @@ for tree in skills .claude/skills codex-skills; do
         saved_path=${first#Design saved to }
         output=$(bash -c "$ui_save") || exit 1
         ui_path=${output#Persisted design: }
-        grep -Fxq 'branch: no-branch' "$ui_path" || exit 1
+        grep -Fxq 'branch: workspace:non-git' "$ui_path" || exit 1
         grep -Fxq 'git_revision: unborn' "$ui_path" || exit 1
         grep -Fxq "supersedes: ${saved_path##*/}" "$ui_path" || exit 1
         chosen=$(bash -c "$lookup"$'\nprintf "%s" "$SUPERSEDES"') || exit 1
