@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -20,7 +21,7 @@ root = Path(sys.argv[1])
 failures = []
 controls = 0
 remote_scenarios = ('fetched trunk', 'ssh trunk', 'offline trunk', 'timeout trunk',
-                    'unfetched trunk', 'rewound trunk')
+                    'unfetched trunk', 'rewound trunk', 'quoted trunk')
 default_scenarios = ('local master', 'no origin', *remote_scenarios, 'unknown base')
 for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills'):
     text = (root / tree / 'skill-finish-branch/SKILL.md').read_text()
@@ -55,6 +56,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                                                env=environment, stderr=subprocess.DEVNULL, text=True).strip()
             base_branch = ('trunk' if scenario in remote_scenarios else
                            {'local master': 'master', 'unknown base': 'unconfigured'}.get(scenario, 'main'))
+            if scenario == 'quoted trunk':
+                base_branch = "trunk'current"
             git('init', '-q', '-b', base_branch)
             git('config', 'core.hooksPath', os.devnull)
             (project / 'seed.txt').write_text('seed\n')
@@ -74,13 +77,13 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                 git('commit', '-qm', 'upstream-only change')
                 expected_base = git('rev-parse', 'HEAD')
                 remote = Path(temporary) / 'origin.git'
-                git('init', '-q', '--bare', '-b', 'trunk', str(remote))
+                git('init', '-q', '--bare', '-b', base_branch, str(remote))
                 git('remote', 'add', 'origin', str(remote))
-                git('push', '-q', 'origin', 'trunk', 'main')
+                git('push', '-q', 'origin', base_branch, 'main')
                 cached_branch = 'trunk' if scenario in ('offline trunk', 'timeout trunk') else 'main'
                 git('symbolic-ref', 'refs/remotes/origin/HEAD', f'refs/remotes/origin/{cached_branch}')
                 git('switch', '-qc', 'feature')
-                git('branch', '-f', 'trunk', base)
+                git('branch', '-f', base_branch, base)
                 if scenario == 'offline trunk':
                     git('remote', 'set-url', 'origin', str(Path(temporary) / 'unavailable.git'))
                 elif scenario == 'unfetched trunk':
@@ -267,7 +270,7 @@ sys.exit(result.returncode)
                 prompt = 'Review this diff for bugs, security issues, and code quality problems. Be concise — only flag real issues, not style preferences.\n\n'
                 valid = arguments[:2] == ['spawn', 'code-reviewer'] and arguments[2] == prompt + expected_diff
                 if scenario in default_scenarios:
-                    review = dict(line.split('=', 1) for line in result.stdout.splitlines()
+                    review = dict(shlex.split(line)[0].split('=', 1) for line in result.stdout.splitlines()
                                   if line.startswith(('BASE_BRANCH=', 'REVIEW_BASE=', 'REVIEW_HEAD=')))
                     head = git('rev-parse', 'HEAD')
                     valid = valid and review == {

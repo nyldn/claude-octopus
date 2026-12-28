@@ -124,7 +124,7 @@ if ! REVIEW_BASE=$(git merge-base --all "$REVIEW_HEAD" "$fetched_tip" 2>/dev/nul
   printf 'Branch review could not compare with %s. Fetch the default branch and check its history.\n' "$base_ref" >&2
   exit 1
 fi
-printf 'BASE_BRANCH=%s\nREVIEW_BASE=%s\nREVIEW_HEAD=%s\n' "$BASE_BRANCH" "$REVIEW_BASE" "$REVIEW_HEAD"
+printf 'BASE_BRANCH=%q\nREVIEW_BASE=%q\nREVIEW_HEAD=%q\n' "$BASE_BRANCH" "$REVIEW_BASE" "$REVIEW_HEAD"
 REVIEW_NUMSTAT=$(git diff --no-ext-diff --no-textconv --no-renames --no-relative \
   --ignore-submodules=none --no-color --numstat "$REVIEW_BASE" "$REVIEW_HEAD" --) || exit 1
 if awk -F '\t' '$(1) == "-" || $(2) == "-" {found=1} END {exit !found}' <<< "$REVIEW_NUMSTAT"; then
@@ -162,7 +162,7 @@ PY_REVIEW_DIFF
 # Collect the completed answer, rather than accepting a launch PID as a review.
 source "$REVIEW_ROOT/scripts/lib/consultative-advisors.sh" || exit 1
 REVIEW_OUTPUT_DIR=$(mktemp -d "${TMPDIR:-/tmp}/octopus-review-results.XXXXXX") || exit 1
-printf 'REVIEW_OUTPUT_DIR=%s\n' "$REVIEW_OUTPUT_DIR"
+printf 'REVIEW_OUTPUT_DIR=%q\n' "$REVIEW_OUTPUT_DIR"
 REVIEW_EVENT_LOG="$REVIEW_OUTPUT_DIR/events"
 : > "$REVIEW_EVENT_LOG" || exit 1
 cat > "$REVIEW_OUTPUT_DIR/lifecycle.sh" <<'REVIEW_HOOK'
@@ -200,8 +200,8 @@ fi
 OCTO_BASH
 ```
 
-The printed `BASE_BRANCH`, `REVIEW_BASE`, and `REVIEW_HEAD` identify the selected
-range. Binary, submodule and oversized ranges require a separate complete
+The printed Bash assignments for `BASE_BRANCH`, `REVIEW_BASE`, and `REVIEW_HEAD`
+identify the selected range. Binary, submodule and oversized ranges require a separate complete
 review. Use the printed commits for that review and keep all three values
 with its result before proceeding to Step 3.
 
@@ -279,7 +279,9 @@ Which option? (1-4)
 Restore `BASE_BRANCH`, `REVIEW_BASE`, and `REVIEW_HEAD` from Step 2. Create
 the pull request against that branch only if its current GitHub tip and the
 reviewed head still have the same unique merge base. Fetch and review again
-if that check fails.
+if that check fails. If origin is a mirror whose default does not exist in the
+GitHub repository, first review against the actual GitHub target in a checkout
+that tracks it.
 
 ```bash
 : "${BASE_BRANCH:?Restore the default branch printed by Step 2}"
@@ -406,7 +408,8 @@ Use the base branch from Step 2 and the project test command from Step 1.
 In a fresh shell, restore `BASE_BRANCH`, `REVIEW_BASE`, and `REVIEW_HEAD` from
 Step 2. Verify that origin still advertises the selected default before merging
 and before removing the feature ref. Review again if the feature branch has
-moved or the local destination no longer contains the reviewed comparison base.
+moved, the destination contains local-only commits outside the reviewed head,
+or the destination has a different or ambiguous comparison base.
 
 ```bash
 : "${BASE_BRANCH:?Restore the default branch printed by Step 2}"
@@ -445,8 +448,21 @@ if ! verify_origin_default 2>/dev/null; then
   return 1 2>/dev/null || exit 1
 fi
 git switch -- "$BASE_BRANCH" || { return 1 2>/dev/null || exit 1; }
-git pull origin "$BASE_BRANCH" || { return 1 2>/dev/null || exit 1; }
-if ! git merge-base --is-ancestor "$REVIEW_BASE" HEAD; then
+git pull --no-rebase --ff-only origin "refs/heads/$BASE_BRANCH" || { return 1 2>/dev/null || exit 1; }
+destination=$(git rev-parse --verify 'HEAD^{commit}') || { return 1 2>/dev/null || exit 1; }
+remote_destination=$(git rev-parse --verify 'FETCH_HEAD^{commit}') || { return 1 2>/dev/null || exit 1; }
+if ! git merge-base --is-ancestor "$destination" "$remote_destination" &&
+   ! git merge-base --is-ancestor "$destination" "$REVIEW_HEAD"; then
+  echo "Local merge stopped: the destination contains local-only commits outside the reviewed head." >&2
+  return 1 2>/dev/null || exit 1
+fi
+shallow=$(git rev-parse --is-shallow-repository) || { return 1 2>/dev/null || exit 1; }
+if ! comparison=$(
+     if [[ "$shallow" == false ]]; then export GIT_SHALLOW_FILE=; fi
+     git merge-base --all "$destination" "$REVIEW_HEAD"
+   ) ||
+   [[ "$comparison" != "$REVIEW_BASE" ]] ||
+   [[ "$shallow" == true && "$comparison" != "$destination" && "$comparison" != "$REVIEW_HEAD" ]]; then
   echo "Local merge stopped: the destination is outside the reviewed range. Review again." >&2
   return 1 2>/dev/null || exit 1
 fi

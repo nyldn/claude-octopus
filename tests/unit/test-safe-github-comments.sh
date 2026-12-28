@@ -1804,7 +1804,9 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
     for scenario in ('detached', 'already on base', 'checkout failed', 'pull failed', 'offline default',
                      'stale cached default', 'default changed during tests',
                      'merge conflict', 'tests failed', 'success', 'selected base',
-                     'missing base', 'missing review', 'rewound base', 'changed before merge', 'changed during pull',
+                     'missing base', 'missing review', 'rewound base', 'different merge base',
+                     'local-only destination', 'independent remote advance',
+                     'changed before merge', 'changed during pull',
                      'changed during tests', 'changed during cleanup', 'other worktree',
                      'tracking branch', 'rebasing worktree', 'bisecting worktree',
                      'unrelated detached worktree'):
@@ -1839,6 +1841,10 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
             if scenario == 'rewound base':
                 git('commit', '-qm', 'comparison point no longer on the base', '--allow-empty')
                 reviewed_base = git('rev-parse', 'HEAD').stdout.strip()
+            if scenario == 'different merge base':
+                git('commit', '-qm', 'shared feature commit', '--allow-empty')
+                git('update-ref', 'refs/heads/main', git('rev-parse', 'HEAD').stdout.strip())
+                git('push', '-q', 'origin', 'main')
             if scenario == 'bisecting worktree':
                 git('commit', '-qm', 'bisect midpoint', '--allow-empty')
             source.write_text('feature\n')
@@ -1870,12 +1876,19 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
                 source.write_text('unsaved feature edit\n')
             elif scenario == 'offline default':
                 git('remote', 'set-url', 'origin', str(temporary / 'missing.git'))
-            elif scenario == 'merge conflict':
+            elif scenario in ('merge conflict', 'local-only destination', 'independent remote advance'):
                 git('checkout', '-q', 'main')
-                source.write_text('other change\n')
-                git('commit', '-qam', 'diverging base')
+                if scenario == 'merge conflict':
+                    source.write_text('other change\n')
+                    git('commit', '-qam', 'diverging base')
+                else:
+                    git('commit', '-qm', 'independent destination change', '--allow-empty')
                 base = git('rev-parse', 'HEAD').stdout.strip()
+                if scenario != 'local-only destination':
+                    git('push', '-q', 'origin', 'main')
                 git('checkout', '-q', 'feature')
+                if scenario == 'independent remote advance':
+                    git('branch', '-f', 'main', reviewed_base)
             elif scenario == 'rebasing worktree':
                 git('checkout', '-qb', 'rebase-target', base)
                 source.write_text('conflicting rebase target\n')
@@ -1923,7 +1936,17 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
 
             detached_operation = scenario in ('rebasing worktree', 'bisecting worktree')
             worktree_holds_feature = detached_operation or scenario == 'other worktree'
-            if scenario in ('success', 'selected base', 'tracking branch', 'unrelated detached worktree'):
+            if scenario == 'independent remote advance':
+                valid = (result.returncode == 0 and ran_tests and completed and not saved_feature
+                         and current_branch == base_branch
+                         and git('rev-parse', 'HEAD^1').stdout.strip() == base
+                         and git('rev-parse', 'HEAD^2').stdout.strip() == feature)
+            elif scenario in ('different merge base', 'local-only destination'):
+                expected = ('outside the reviewed range' if scenario == 'different merge base'
+                            else 'local-only commits')
+                valid = (result.returncode != 0 and not ran_tests and not completed
+                         and saved_feature == feature and expected in result.stderr)
+            elif scenario in ('success', 'selected base', 'tracking branch', 'unrelated detached worktree'):
                 valid = result.returncode == 0 and ran_tests and completed and not saved_feature
                 valid = valid and current_branch == base_branch and current == feature
                 if scenario == 'tracking branch':
@@ -1976,7 +1999,7 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
 if failures:
     print('\n'.join(failures), file=sys.stderr)
     sys.exit(1)
-print('69 production local merge controls passed')
+print('78 production local merge controls passed')
 PY_MERGE
 then
     test_pass
