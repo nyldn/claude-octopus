@@ -287,7 +287,7 @@ if that check fails.
 : "${REVIEW_HEAD:?Restore the reviewed commit printed by Step 2}"
 
 matches_reviewed_comparison() {
-  local target_tip=$1 shallow comparison
+  local target_tip="${1}" shallow comparison
   [[ -n "$target_tip" ]] || return 1
   shallow=$(git rev-parse --is-shallow-repository) || return 1
   comparison=$(
