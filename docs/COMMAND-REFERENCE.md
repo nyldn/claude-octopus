@@ -551,6 +551,10 @@ Full Double Diamond workflow — all 4 phases in sequence.
 
 Shows visual indicator: 🐙 (all phases)
 
+Embrace requires a verified delivery report before it marks Deliver complete.
+If reading the report fails after publication, retry with the saved invocation
+marker to recover that run's report.
+
 **Note:** Mandatory compliance means Claude cannot skip this workflow for tasks it judges "too simple." The user controls when to use `/octo:embrace`.
 
 ---
@@ -636,10 +640,9 @@ Development phase — Multi-AI implementation with quality gates.
 - Applies 75% quality gate threshold
 - Shows visual indicator: 🐙 🛠️
 
-The command calls the orchestrator directly. The separate `flow-develop`
-skill stops before implementation when workflow state initialization, phase
-selection, or reading prior decisions or context reports an error. Retry after
-resolving the state error.
+The direct command stops before implementation when workflow state cannot
+initialize. The `flow-develop` skill also stops if it cannot select the phase
+or read prior decisions or context. Retry after resolving the state error.
 
 **Natural language triggers:**
 - `octo build X`
@@ -665,9 +668,9 @@ Delivery phase — Validation, quality assurance, and PR comment posting.
 - **Auto-posts review findings as PR comments** when an open PR is detected (v8.44.0+)
 - Shows visual indicator: 🐙 ✅
 
-The `flow-deliver` skill stops before validation when workflow state
-initialization, phase selection, or reading saved decisions or context reports
-an error. Retry after resolving the state error.
+The direct command stops before validation when workflow state cannot
+initialize. The `flow-deliver` skill also stops if it cannot select the phase
+or read saved decisions or context. Retry after resolving the state error.
 
 Deliver records a SHA-256 digest when it validates the report. It checks the
 report again before saving completion or preparing a PR summary. If the report
@@ -1904,6 +1907,12 @@ Package and finalize completed work for delivery.
 4. Archives project state
 5. Verifies the saved state archive and creates the shipped checkpoint
 6. Marks the project state as shipped
+
+Ship audits the committed changes from the common ancestor of the delivery
+branch and its target. Fetch full history before auditing diverged branches
+from a shallow checkout. Ship checks for sparse checkout, skip-worktree and
+assume-unchanged before dispatch and before accepting the report. Preserve any
+local edits before clearing those settings.
 
 If the state update fails after tagging, preserve the archive and tag. Retry
 using the same inputs and the printed `CHECKPOINT_TAG_OBJECT` to update state

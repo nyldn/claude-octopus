@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Ship audits commits from the common ancestor of the delivery branch and its target, so work that only landed on the target stays outside the audit. Ship asks for full history when it cannot safely compare diverged commits in a shallow checkout. ([#1848](https://github.com/nyldn/claude-octopus/pull/1848), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+- Ship stops before dispatch or report acceptance when sparse checkout or index flags can hide local edits. Preserve local work before clearing those settings and rerunning the audit. ([#1850](https://github.com/nyldn/claude-octopus/pull/1850), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+- Direct Develop and Deliver commands stop when workflow state cannot initialize. Deliver verifies the published report before recording completion, and Embrace can retry reading a verified report without rerunning Deliver. ([#1843](https://github.com/nyldn/claude-octopus/pull/1843), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+
 ## [12.3.7] - 2026-12-28
 
 ### Fixed
