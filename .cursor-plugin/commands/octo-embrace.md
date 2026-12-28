@@ -292,19 +292,19 @@ if ! REPORT_IDENTITY=$("$OCTO_ROOT/scripts/helpers/workflow-result.sh" ink "$RUN
     "$OCTO_ROOT/scripts/helpers/workflow-result.sh" "$RUN_MARKER"
   exit 1
 fi
-rm -f -- "$RUN_MARKER"
 DELIVERY_SHA256=${REPORT_IDENTITY%%$'\n'*}
 DELIVERY_REPORT=${REPORT_IDENTITY#*$'\n'}
 if ! "$OCTO_ROOT/scripts/helpers/workflow-result.sh" --read-verified "$DELIVERY_REPORT" "$DELIVERY_SHA256"; then
   if "$OCTO_ROOT/scripts/helpers/workflow-result.sh" --read-verified "$DELIVERY_REPORT" "$DELIVERY_SHA256" --preview; then
     printf '%s\n' 'Delivery report verified. Full readback is pending.' >&2
-    printf '\nRetry full readback in Bash:\n  %q --read-verified %q %q\n' \
-      "$OCTO_ROOT/scripts/helpers/workflow-result.sh" "$DELIVERY_REPORT" "$DELIVERY_SHA256"
   else
-    printf '%s\n' 'Deliver is incomplete. Earlier phase reports are available for review and retry.' >&2
+    printf '%s\n' 'Deliver is incomplete. Restore access to the saved report and retry full readback.' >&2
   fi
+  printf '\nRetry full readback in Bash:\n  %q --read-verified %q %q && rm -f -- %q\n' \
+    "$OCTO_ROOT/scripts/helpers/workflow-result.sh" "$DELIVERY_REPORT" "$DELIVERY_SHA256" "$RUN_MARKER"
   exit 1
 fi
+rm -f -- "$RUN_MARKER"
 printf 'Delivery complete: %s\n' "$DELIVERY_REPORT"
 ```
 
@@ -316,11 +316,11 @@ marker. After addressing the validation error, run the printed verification
 command in Bash in the same workflow session. Remove the saved marker after
 successful full readback or when discarding the retry.
 
-If the command prints a verified preview and `Full readback is pending`, save
-the printed retry command. After restoring temporary space, run that command
-in Bash. Continue to review and the completion summary after it reads the
-complete verified report. The retry uses the saved delivery report without
-rerunning any provider phase.
+If full readback fails, save the printed retry command even if the preview
+also fails. Restore access to the report or free temporary space, then run the
+command in Bash. It verifies the saved report against the original digest and
+removes the invocation marker after a successful read. Continue to review and
+the completion summary only after reading the complete verified report.
 
 ### Auto Code Review (MANDATORY)
 

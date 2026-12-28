@@ -134,6 +134,12 @@ if [[ "$FIXTURE_MODE" == large-output-limited && "$1" == --read-verified ]]; the
   trap '' XFSZ
   ulimit -f 0 || exit 1
 fi
+if [[ "$1" == --read-verified ]]; then
+  case "$FIXTURE_MODE" in
+    readback-unavailable) exit 1 ;;
+    changed) printf '%s\\n' 'unverified replacement' > "$2" ;;
+  esac
+fi
 exec "${BASH_SOURCE[0]%/*}/workflow-result.real.sh" "$@"
 """)
         validator.chmod(0o755)
@@ -150,15 +156,8 @@ exec "${BASH_SOURCE[0]%/*}/workflow-result.real.sh" "$@"
             develop_recipe = develop_recipe.replace("<user's prompt>", 'fixture-task')
             recipe = next(block for block in blocks if ' ink "<user' in block)
             recipe = recipe.replace('<tangle-validation file>', str(develop_report))
-            recipe = r"""
-rm() {
-    if [[ "$FIXTURE_MODE" == changed ]]; then
-        printf '%s\n' 'unverified replacement' > "$FIXTURE_RESULTS/delivery-current.md"
-    fi
-    command rm "$@"
-}
-""" + recipe
             for mode in ('complete', 'large-delivery', 'large-output-limited', 'identity-unavailable',
+                         'readback-unavailable',
                          'failed', 'missing',
                          'foreign', 'invalid', 'changed',
                          'missing-develop', 'empty-develop', 'failed-develop'):
@@ -211,10 +210,19 @@ rm() {
                         self.assertEqual(retry.returncode, 0, retry.stderr)
                         self.assertEqual(retry.stdout, delivery_report.read_text())
                         self.assertFalse(capture.exists(), 'retry reran provider dispatch')
-                    elif mode == 'large-output-limited':
+                    elif mode in ('large-output-limited', 'readback-unavailable'):
                         self.assertNotEqual(result.returncode, 0)
-                        self.assertIn('Verified preview', result.stderr)
-                        self.assertIn('Delivery report verified. Full readback is pending.', result.stderr)
+                        invocation = re.search(r'<!-- octopus-workflow-invocation: (.+) -->',
+                                               delivery_report.read_text())[1]
+                        marker = self.home / invocation
+                        self.assertTrue(marker.is_file(), 'marker was removed before full readback')
+                        if mode == 'large-output-limited':
+                            self.assertIn('Verified preview', result.stderr)
+                            self.assertIn('Delivery report verified. Full readback is pending.', result.stderr)
+                        else:
+                            self.assertIn('Deliver is incomplete', result.stderr)
+                            self.assertNotIn('Delivery report verified', result.stderr)
+                            self.assertNotIn('inert provider body', result.stdout)
                         self.assertIn('## Quality Certification', delivery_report.read_text())
                         self.assertNotIn('## Quality Certification', result.stdout)
                         self.assertNotIn('Continue to results', result.stdout)
@@ -227,6 +235,7 @@ rm() {
                                                env=retry_env, capture_output=True, text=True, timeout=15)
                         self.assertEqual(retry.returncode, 0, retry.stderr)
                         self.assertEqual(retry.stdout, delivery_report.read_text())
+                        self.assertFalse(marker.exists(), 'successful retry left its marker behind')
                         self.assertFalse(capture.exists(), 'retry reran provider dispatch')
                         delivery_report.write_text('changed after preview')
                         retry = subprocess.run(['bash', '-c', retry_commands[0]], cwd=self.home,
