@@ -811,6 +811,8 @@ import tempfile
 root, scratch = map(Path, sys.argv[1:])
 env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
 env.update(GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1')
+env['CLAUDE_PLUGIN_ROOT'] = str(root)
+env['OCTO_ROOT'] = str(root)
 for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills'):
     skill = (root / tree / 'skill-doc-sync/SKILL.md').read_text()
     recipe = re.search(r'```bash\n(.*?)\n```', skill.split('## Step 2:', 1)[1], re.S)[1]
@@ -820,9 +822,9 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
         def git(*args):
             subprocess.run(['git', *args], cwd=project, env=env, capture_output=True, check=True)
 
-        def compare():
+        def compare(**overrides):
             return subprocess.run(['bash', '-c', recipe + '\nprintf "ready to edit\\n%s\\n" "$DIFF_FULL"'],
-                                  cwd=project, env=env, capture_output=True, text=True, timeout=10)
+                                  cwd=project, env=dict(env, **overrides), capture_output=True, text=True, timeout=10)
 
         git('init', '-q', '-b', 'main')
         for name in ('staged.txt', 'unstaged.txt'):
@@ -832,6 +834,17 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
             'commit', '-qm', 'Base commit')
         missing_parent = compare()
         git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+        (project / 'upstream-only.txt').write_text('already on the default branch\n')
+        git('add', 'upstream-only.txt')
+        git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+            'commit', '-qm', 'Upstream change')
+        git('update-ref', 'refs/remotes/origin/trunk', 'HEAD')
+        git('switch', '-qc', 'trunk')
+        git('-c', 'tag.gpgSign=false', 'tag', 'trunk')
+        git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk')
+        on_trunk = compare()
+        git('symbolic-ref', '--delete', 'refs/remotes/origin/HEAD')
+        git('switch', '-q', 'main')
         (project / 'feature.txt').write_text('committed change\n')
         git('add', 'feature.txt')
         git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
@@ -840,20 +853,104 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
         (project / 'staged.txt').write_text('staged local edit\n')
         git('add', 'staged.txt')
         (project / 'unstaged.txt').write_text('unstaged local edit\n')
+        git('-c', 'tag.gpgSign=false', 'tag', 'main')
         on_main = compare()
         git('switch', '-qc', 'feature')
-        git('branch', '-D', 'main')
+        git('branch', '-f', 'main', 'refs/remotes/origin/main')
+        git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk')
+        advertised_base = compare()
+        git('symbolic-ref', '--delete', 'refs/remotes/origin/HEAD')
+        git('update-ref', 'refs/remotes/origin/main', 'refs/remotes/origin/trunk')
         fetched_base = compare()
         git('update-ref', '-d', 'refs/remotes/origin/main')
+        git('branch', '-f', 'main', 'refs/remotes/origin/trunk')
+        local_base = compare()
+        git('branch', '-D', 'main')
         missing_base = compare()
 
-        for result in (on_main, fetched_base):
+        assert on_trunk.returncode == 0 and '+already on the default branch' in on_trunk.stdout, (tree, on_trunk)
+        for result in (on_main, advertised_base, fetched_base, local_base):
             assert result.returncode == 0 and 'feature.txt' in result.stdout, (tree, result)
             assert '+committed change' in result.stdout, (tree, result)
-            for marker in ('staged.txt', 'unstaged.txt', 'unstaged replacement'):
+            for marker in ('staged.txt', 'unstaged.txt', 'unstaged replacement', 'upstream-only.txt'):
                 assert marker not in result.stdout, (tree, marker, result)
         for result in (missing_parent, missing_base):
             assert result.returncode != 0 and 'ready to edit' not in result.stdout, (tree, result)
+
+    with tempfile.TemporaryDirectory(dir=scratch) as directory:
+        project = Path(directory)
+        remote = str(project / 'remote.git')
+        git('init', '--bare', '-qb', 'master', remote)
+        git('clone', '-q', remote, 'source')
+        git('-C', 'source', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+            'commit', '-qm', 'Original default', '--allow-empty')
+        git('-C', 'source', 'push', '-q', 'origin', 'master')
+        git('clone', '-q', remote, 'checkout')
+        git('-C', 'source', 'switch', '-qc', 'main')
+        (project / 'source/upstream-only.txt').write_text('already on the new default branch\n')
+        git('-C', 'source', 'add', 'upstream-only.txt')
+        git('-C', 'source', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+            'commit', '-qm', 'New default change')
+        git('-C', 'source', 'push', '-q', 'origin', 'main')
+        git('--git-dir', remote, 'symbolic-ref', 'HEAD', 'refs/heads/main')
+
+        project /= 'checkout'
+        git('config', 'remote.origin.followRemoteHEAD', 'never')
+        unfetched_default = compare()
+        assert unfetched_default.returncode != 0 and 'ready to edit' not in unfetched_default.stdout, (
+            tree, unfetched_default,
+        )
+        assert 'advertised default branch locally' in unfetched_default.stderr, (tree, unfetched_default)
+        git('fetch', '-q', 'origin')
+        git('switch', '-qc', 'feature', 'refs/remotes/origin/main')
+        (project / 'feature.txt').write_text('feature branch change\n')
+        git('add', 'feature.txt')
+        git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+            'commit', '-qm', 'Feature after changing the default branch')
+        cached_head = subprocess.check_output(
+            ['git', 'symbolic-ref', 'refs/remotes/origin/HEAD'], cwd=project, env=env,
+        )
+        assert cached_head == b'refs/remotes/origin/master\n', (tree, cached_head)
+        renamed_default = compare()
+        assert renamed_default.returncode == 0 and 'feature.txt' in renamed_default.stdout, (tree, renamed_default)
+        assert 'upstream-only.txt' not in renamed_default.stdout, (tree, renamed_default)
+        assert subprocess.check_output(
+            ['git', 'symbolic-ref', 'refs/remotes/origin/HEAD'], cwd=project, env=env,
+        ) == cached_head, tree
+        ssh = project / 'fixture-ssh'
+        ssh_log = project / 'ssh-environment'
+        ssh.write_text('#!/bin/sh\nprintf "%s\\n" "$SSH_ASKPASS_REQUIRE" "$SSH_ASKPASS" > "$FIXTURE_SSH_LOG"\n'
+                       'exec git upload-pack "$FIXTURE_REMOTE"\n')
+        ssh.chmod(0o700)
+        git('remote', 'set-url', 'origin', 'fixture@octopus.invalid:remote.git')
+        ssh_default = compare(GIT_SSH=str(ssh), GIT_SSH_VARIANT='ssh', SSH_ASKPASS_REQUIRE='never',
+                              FIXTURE_SSH_LOG=str(ssh_log), FIXTURE_REMOTE=remote)
+        assert ssh_default.returncode == 0 and 'upstream-only.txt' not in ssh_default.stdout, (tree, ssh_default)
+        assert ssh_log.read_text().splitlines() == ['force', 'false'], (tree, ssh_log.read_text())
+        git('remote', 'set-url', 'origin', str(project / 'missing-remote.git'))
+        offline = compare()
+        assert offline.returncode == 0 and 'feature.txt' in offline.stdout, (tree, offline)
+        assert 'upstream-only.txt' in offline.stdout, (tree, offline)
+        git('symbolic-ref', '--delete', 'refs/remotes/origin/HEAD')
+        offline_without_cache = compare()
+        assert offline_without_cache.returncode == 0, (tree, offline_without_cache)
+        assert 'upstream-only.txt' not in offline_without_cache.stdout, (tree, offline_without_cache)
+
+        git('remote', 'set-url', 'origin', remote)
+        git('-C', '../source', 'switch', '--orphan', 'unrelated')
+        git('-C', '../source', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+            'commit', '-qm', 'Unrelated history', '--allow-empty')
+        git('-C', '../source', 'push', '-q', 'origin', 'unrelated')
+        git('--git-dir', remote, 'symbolic-ref', 'HEAD', 'refs/heads/unrelated')
+        git('fetch', '-q', 'origin')
+        unrelated = compare()
+        assert unrelated.returncode != 0 and not unrelated.stdout, (tree, unrelated)
+        assert 'comparison base' in unrelated.stderr and 'refs/remotes/origin/unrelated' in unrelated.stderr, (
+            tree, unrelated,
+        )
+        assert "could not verify origin's default branch" in offline.stderr, (tree, offline)
+        assert 'refs/remotes/origin/master' in offline.stderr, (tree, offline)
+        assert 'refs/remotes/origin/main' in offline_without_cache.stderr, (tree, offline_without_cache)
 PY_DIFF
 then
   test_pass
