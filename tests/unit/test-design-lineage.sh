@@ -1075,13 +1075,21 @@ for tree in skills .claude/skills codex-skills; do
                 if [[ "$INTERRUPT" == after ]]; then
                     command python3 "$@" || return
                 fi
-                kill -TERM "$$"
-                return 1
+                if [[ "$INTERRUPT" != cleanup ]]; then
+                    kill -TERM "$$"
+                    return 1
+                fi
             fi
             command python3 "$@"
         }
-        export -f python3
-        for stage in before after; do
+        rm() {
+            command rm "$@" || return
+            if [[ "$INTERRUPT" == cleanup && "${2:-}" == */.design-* ]]; then
+                kill -TERM "$$"
+            fi
+        }
+        export -f python3 rm
+        for stage in before after cleanup; do
             export HOME="$fixture/$tree-ui-interrupt-$stage" INTERRUPT="$stage"
             store=$(design_store "$PWD" "$HOME") || exit 1
             mkdir -p "$HOME" || exit 1

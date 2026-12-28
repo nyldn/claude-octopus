@@ -439,6 +439,11 @@ Older versions can look up `no-branch` both before the first commit and
 outside Git. After a rollback, use keyword search to find newer revisions and
 pass the saved file directly as context. Leave that store read-only until you
 restore the matching runtime so later saves keep the same branch identity.
+Quoted `supersedes` fields also require the updated design reader. A rollback
+to an older reader can interrupt history lookup and store-wide drift checks
+when a revision links to a legacy filename with leading whitespace. Read
+the document directly for context and restore the updated reader before
+running those checks or saving more revisions in that store.
 
 ```bash
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"

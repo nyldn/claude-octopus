@@ -539,10 +539,12 @@ fi
 LOCK_FILE="${DESIGNS_DIR}/.${LOCK_DIGEST}.lineage.lock"
 LOCK_HELD=false
 PUBLISHING=false
+PUBLISHED=false
 TEMP_PATH=""
 FILEPATH=""
 design_was_published() {
-  [[ "$PUBLISHING" == true && ! -L "$FILEPATH" && "$FILEPATH" -ef "$TEMP_PATH" ]]
+  [[ "$PUBLISHED" == true ]] ||
+    [[ "$PUBLISHING" == true && ! -L "$FILEPATH" && "$FILEPATH" -ef "$TEMP_PATH" ]]
 }
 cleanup_design_persistence() {
   if [[ -n "$TEMP_PATH" && -f "$TEMP_PATH" ]]; then
@@ -672,6 +674,7 @@ os.link(sys.argv[1], sys.argv[2])
   printf 'Design persistence failed: could not publish %s.\n' "$FILEPATH" >&2
   exit 1
 fi
+PUBLISHED=true
 cleanup_design_persistence
 trap - EXIT HUP INT TERM
 printf 'Persisted design: %s\n' "$FILEPATH"
