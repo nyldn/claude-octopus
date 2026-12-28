@@ -772,6 +772,25 @@ else
         "PR creation did not use the safe file-based path"
 fi
 
+: > "$GH_ARGS_LOG"
+if PATH="$MOCK_BIN_DIR:$PATH" "$SAFE_POST" \
+        --repo octopus/example pr-create "fix: use reviewed base" feature/safe-posting "$safe_body" \
+        --base release/trunk >/dev/null 2>&1 &&
+        grep -Fxq -- '--base' "$GH_ARGS_LOG" && grep -Fxq -- 'release/trunk' "$GH_ARGS_LOG"; then
+    pass "PR creation pins the requested base"
+else
+    fail "PR creation pins the requested base" "the reviewed base was not sent to GitHub"
+fi
+
+: > "$GH_ARGS_LOG"
+if PATH="$MOCK_BIN_DIR:$PATH" "$SAFE_POST" \
+        --repo octopus/example pr-create "fix: use reviewed base" feature/safe-posting "$safe_body" \
+        --base --draft >/dev/null 2>&1 || [[ -s "$GH_ARGS_LOG" ]]; then
+    fail "PR creation rejects an invalid base" "GitHub received an invalid base"
+else
+    pass "PR creation rejects an invalid base"
+fi
+
 valid_head_count=0
 for valid_head in 'release/1.2.3+build@4' 'octocat:feature/safe+fast@2'; do
     : > "$GH_ARGS_LOG"
@@ -1562,7 +1581,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
         failures.append(f'{tree}: displayed PR choice has no matching recipe')
         continue
     recipe = re.search(r'```bash\n(.*?)\n```', section[1], re.S)[1]
-    for scenario in ('success', 'push failed', 'detached', 'branch lookup failed',
+    for scenario in ('success', 'different default', 'rewound base', 'push failed',
+                     'detached', 'branch lookup failed',
                      'repository lookup failed', 'empty repository',
                      'empty title', 'empty summary', 'empty reason', 'PR write failed'):
         with tempfile.TemporaryDirectory(prefix='branch-publication-', dir=sys.argv[2]) as tmp:
@@ -1583,8 +1603,12 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
             git('config', 'core.hooksPath', os.devnull)
             (project / 'source.txt').write_text('committed work\n')
             git('add', 'source.txt')
-            git('commit', '-qm', 'reviewed work')
-            head = git('rev-parse', 'HEAD').stdout.strip()
+            git('commit', '-qm', 'before comparison point')
+            original_base = git('rev-parse', 'HEAD').stdout.strip()
+            git('commit', '-qm', 'reviewed base change', '--allow-empty')
+            reviewed_base = git('rev-parse', 'HEAD').stdout.strip()
+            git('commit', '-qm', 'reviewed feature change', '--allow-empty')
+            feature = git('rev-parse', 'HEAD').stdout.strip()
             git('remote', 'add', 'origin', str(temporary / 'missing' if scenario == 'push failed' else remote))
             if scenario == 'detached':
                 git('checkout', '-q', '--detach')
@@ -1594,6 +1618,11 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
             helper = plugin / 'scripts/safe-gh-comment.sh'
             helper.write_text('''#!/usr/bin/env bash
 printf 'pr-write\n' >> "$PUBLICATION_LOG"
+if [[ "$PUBLICATION_SCENARIO" == 'different default' ]]; then
+  if [[ "${7:-}" == --base ]]; then
+    printf 'base:%s\n' "${8:-}" >> "$PUBLICATION_LOG"
+  fi
+fi
 [[ "$PUBLICATION_SCENARIO" != 'PR write failed' ]]
 ''')
             helper.chmod(0o755)
@@ -1604,6 +1633,9 @@ printf 'pr-write\n' >> "$PUBLICATION_LOG"
 if [[ "$1 $2" == 'repo view' ]]; then
   [[ "$PUBLICATION_SCENARIO" != 'repository lookup failed' ]] || exit 17
   [[ "$PUBLICATION_SCENARIO" == 'empty repository' ]] || printf 'fixture/repository\n'
+elif [[ "$1 $2" == 'api graphql' ]]; then
+  [[ " $* " == *' ref=refs/heads/trunk '* ]] || exit 18
+  printf '%s\n' "$GITHUB_BASE_TIP"
 elif [[ "$1 $2" == 'pr list' ]]; then
   printf 'recovery-read\n' >> "$PUBLICATION_LOG"
   printf '[]\n'
@@ -1616,6 +1648,8 @@ fi
             environment.update(PATH=str(binary) + os.pathsep + environment['PATH'],
                                CLAUDE_PLUGIN_ROOT=str(plugin), CODEX_PLUGIN_ROOT='',
                                PUBLICATION_LOG=str(log), PUBLICATION_SCENARIO=scenario,
+                               BASE_BRANCH='trunk', REVIEW_BASE=reviewed_base, REVIEW_HEAD=feature,
+                               GITHUB_BASE_TIP=original_base if scenario == 'rewound base' else reviewed_base,
                                PR_TITLE='' if scenario == 'empty title' else 'Reviewed change',
                                CHANGE_SUMMARY='' if scenario == 'empty summary' else 'Fix bounded behavior',
                                CHANGE_REASON='' if scenario == 'empty reason' else 'Preserve completion evidence')
@@ -1634,11 +1668,14 @@ fi
             published = git('show-ref', '--verify', 'refs/heads/feature', cwd=remote, check=False).returncode == 0
             if scenario == 'success':
                 valid = result.returncode == 0 and published and events == ['pr-write'] and 'completed' in result.stdout
+            elif scenario == 'different default':
+                valid = (result.returncode == 0 and published and events == ['pr-write', 'base:trunk']
+                         and 'completed' in result.stdout)
             elif scenario == 'PR write failed':
                 valid = result.returncode != 0 and published and events == ['pr-write', 'recovery-read'] and 'completed' not in result.stdout
             else:
                 valid = result.returncode != 0 and not published and not events and 'completed' not in result.stdout
-            valid = valid and git('rev-parse', 'HEAD').stdout.strip() == head
+            valid = valid and git('rev-parse', 'HEAD').stdout.strip() == feature
             valid = valid and git('show-ref', '--verify', 'refs/heads/feature', check=False).returncode == 0
             controls += 1
             label = f'{tree}: {scenario}'
@@ -1676,7 +1713,7 @@ import tempfile
 
 root = Path(sys.argv[1])
 env = {key: value for key, value in os.environ.items()
-       if not key.startswith('GIT_') and key not in ('BASE_BRANCH', 'REVIEW_HEAD')}
+       if not key.startswith('GIT_') and key not in ('BASE_BRANCH', 'REVIEW_BASE', 'REVIEW_HEAD')}
 env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1',
            GIT_AUTHOR_NAME='Fixture', GIT_AUTHOR_EMAIL='fixture@example.invalid',
            GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.invalid')
@@ -1688,7 +1725,7 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
     recipe = re.search(r'```bash\n(.*?)\n```', local_merge, re.S)[1]
     for scenario in ('detached', 'already on base', 'checkout failed', 'pull failed',
                      'merge conflict', 'tests failed', 'success', 'selected base',
-                     'missing base', 'missing review', 'changed before merge', 'changed during pull',
+                     'missing base', 'missing review', 'rewound base', 'changed before merge', 'changed during pull',
                      'changed during tests', 'changed during cleanup', 'other worktree',
                      'tracking branch', 'rebasing worktree', 'bisecting worktree',
                      'unrelated detached worktree'):
@@ -1715,11 +1752,16 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
             git('remote', 'add', 'origin', str(remote))
             git('push', '-qu', 'origin', base_branch)
             git('checkout', '-qb', 'feature')
+            reviewed_base = base
+            if scenario == 'rewound base':
+                git('commit', '-qm', 'comparison point no longer on the base', '--allow-empty')
+                reviewed_base = git('rev-parse', 'HEAD').stdout.strip()
             if scenario == 'bisecting worktree':
                 git('commit', '-qm', 'bisect midpoint', '--allow-empty')
             source.write_text('feature\n')
             git('commit', '-qam', 'feature')
             feature = git('rev-parse', 'HEAD').stdout.strip()
+            recipe_env = dict(recipe_env, REVIEW_BASE=reviewed_base)
             if scenario != 'missing review':
                 recipe_env = dict(recipe_env, REVIEW_HEAD=feature)
             changed = scenario.startswith('changed ')
@@ -1816,6 +1858,8 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
                     valid = valid and 'detached-operation-started' in result.stdout
             else:
                 valid = result.returncode != 0 and not completed and saved_feature == feature
+                if scenario == 'rewound base':
+                    valid = valid and 'outside the reviewed range' in result.stderr
                 valid = valid and ran_tests == (scenario == 'tests failed')
                 if scenario in ('detached', 'already on base', 'checkout failed'):
                     expected = {'detached': '', 'already on base': 'main', 'checkout failed': 'feature'}
@@ -1833,7 +1877,7 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
 if failures:
     print('\n'.join(failures), file=sys.stderr)
     sys.exit(1)
-print('57 production local merge controls passed')
+print('60 production local merge controls passed')
 PY_MERGE
 then
     test_pass

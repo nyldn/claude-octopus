@@ -19,8 +19,9 @@ import time
 root = Path(sys.argv[1])
 failures = []
 controls = 0
-remote_scenarios = ('fetched trunk', 'ssh trunk', 'offline trunk', 'timeout trunk', 'unfetched trunk')
-default_scenarios = ('local master', *remote_scenarios, 'unknown base')
+remote_scenarios = ('fetched trunk', 'ssh trunk', 'offline trunk', 'timeout trunk',
+                    'unfetched trunk', 'rewound trunk')
+default_scenarios = ('local master', 'no origin', *remote_scenarios, 'unknown base')
 for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills'):
     text = (root / tree / 'skill-finish-branch/SKILL.md').read_text()
     section = text.split('**Always run a quick review', 1)[1]
@@ -84,6 +85,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                     git('remote', 'set-url', 'origin', str(Path(temporary) / 'unavailable.git'))
                 elif scenario == 'unfetched trunk':
                     git('update-ref', '-d', 'refs/remotes/origin/trunk')
+                elif scenario == 'rewound trunk':
+                    git('--git-dir', str(remote), 'update-ref', 'refs/heads/trunk', base)
             else:
                 git('switch', '-qc', 'feature')
             (project / 'change.txt').write_text('reviewed content\n')
@@ -221,11 +224,13 @@ sys.exit(result.returncode)
                 git('remote', 'set-url', 'origin', 'fixture@octopus.invalid:remote.git')
                 environment.update(GIT_SSH=str(ssh), GIT_SSH_VARIANT='ssh', SSH_ASKPASS_REQUIRE='never',
                                    FIXTURE_SSH_LOG=str(ssh_log), FIXTURE_REMOTE=str(remote))
+            if scenario == 'timeout trunk':
+                environment['OCTOPUS_TIMEOUT_KILL_GRACE'] = '1'
             result = subprocess.run(['bash', '-c', recipe], cwd=cwd, env=environment,
-                                    capture_output=True, text=True, timeout=10)
+                                    capture_output=True, text=True, timeout=20)
             blocked = scenario.startswith(('binary', 'gitlink')) or scenario in (
                 'oversized', 'forced text binary', 'transport marker', 'attribute race',
-                'unknown base', 'unfetched trunk',
+                'unknown base', 'unfetched trunk', 'rewound trunk',
             )
             valid = result.returncode != 0 and not capture.exists() if blocked else (
                 result.returncode == 0 and capture.exists() and not marker.exists())
@@ -233,6 +238,10 @@ sys.exit(result.returncode)
                 valid = valid and 'cannot determine the default branch' in result.stderr
             if scenario == 'unfetched trunk':
                 valid = valid and 'could not compare with refs/remotes/origin/trunk' in result.stderr
+            if scenario == 'rewound trunk':
+                valid = valid and 'Fetch the default branch' in result.stderr
+            if scenario == 'no origin':
+                valid = valid and 'Using refs/heads/main, which may be stale.' in result.stderr
             if scenario in ('offline trunk', 'timeout trunk'):
                 valid = valid and result.stderr.splitlines() == [
                     'Branch review could not verify the default branch on origin. '

@@ -68,7 +68,7 @@ fi
 Use origin's advertised default branch and its fetched ref for the review. If
 origin cannot report its default branch, use the cached `origin/HEAD`. With no
 cached branch, try local `main` and then `master`. Stop if the selected ref is
-unavailable or shares no history with HEAD.
+unavailable, differs from the advertised tip, or shares no history with HEAD.
 
 **Always run a quick review — this is automatic, not optional:**
 
@@ -77,7 +77,7 @@ unavailable or shares no history with HEAD.
 if [ -n "${BASH_VERSION:-}" ]; then eval "$(cat)"; else env "OCTO_ALLOWED_PROVIDERS=${OCTO_ALLOWED_PROVIDERS:-}" bash -c "$(cat)"; fi <<'OCTO_BASH'
 REVIEW_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
 base_ref=
-offline_comparison=
+advertised_tip=
 if git remote get-url origin >/dev/null 2>&1; then
   advertised_refs=$(
     source "$REVIEW_ROOT/scripts/lib/heartbeat.sh" >/dev/null 2>&1 || exit 1
@@ -89,13 +89,15 @@ if git remote get-url origin >/dev/null 2>&1; then
   while IFS=$'\t' read -r advertised head_label; do
     if [[ "$head_label" == HEAD && "$advertised" == 'ref: refs/heads/'?* ]]; then
       base_ref=refs/remotes/origin/${advertised#ref: refs/heads/}
-      break
+    elif [[ "$head_label" == HEAD ]]; then
+      advertised_tip=$advertised
     fi
   done <<< "$advertised_refs"
-  [[ -n "$base_ref" ]] || offline_comparison=1
 fi
 
+offline_comparison=
 if [[ -z "$base_ref" ]]; then
+  offline_comparison=1
   base_ref=$(git symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null) || base_ref=
 fi
 if [[ -z "$base_ref" ]]; then
@@ -118,7 +120,15 @@ fi
 # Review the complete committed range. A text diff cannot review binary content
 # or nested submodule source, and a partial prompt cannot establish coverage.
 REVIEW_HEAD=$(git rev-parse --verify 'HEAD^{commit}') || exit 1
-if ! REVIEW_BASE=$(git merge-base "$REVIEW_HEAD" "$base_ref" 2>/dev/null); then
+if ! fetched_tip=$(git rev-parse --verify "${base_ref}^{commit}" 2>/dev/null); then
+  printf 'Branch review could not compare with %s. Fetch the default branch and check its history.\n' "$base_ref" >&2
+  exit 1
+fi
+if [[ -z "$offline_comparison" && "$fetched_tip" != "$advertised_tip" ]]; then
+  printf 'Branch review found a stale %s. Fetch the default branch and retry.\n' "$base_ref" >&2
+  exit 1
+fi
+if ! REVIEW_BASE=$(git merge-base "$REVIEW_HEAD" "$fetched_tip" 2>/dev/null); then
   printf 'Branch review could not compare with %s. Fetch the default branch and check its history.\n' "$base_ref" >&2
   exit 1
 fi
@@ -273,7 +283,14 @@ Which option? (1-4)
 
 #### Option 1: Create PR
 
+Restore `BASE_BRANCH`, `REVIEW_BASE`, and `REVIEW_HEAD` from Step 2. Create
+the pull request against that branch only if its current GitHub tip contains
+the reviewed comparison base. Fetch and review again if that check fails.
+
 ```bash
+: "${BASE_BRANCH:?Restore the default branch printed by Step 2}"
+: "${REVIEW_BASE:?Restore the comparison commit printed by Step 2}"
+: "${REVIEW_HEAD:?Restore the reviewed commit printed by Step 2}"
 # Get branch info
 FEATURE_BRANCH=$(git branch --show-current) || {
   echo "PR creation stopped: cannot determine the current branch." >&2
@@ -293,6 +310,18 @@ if [[ -z "$REPO_SLUG" ]]; then
   echo "PR creation stopped: the GitHub repository is empty." >&2
   return 1 2>/dev/null || exit 1
 fi
+if ! PR_BASE_TIP=$(gh api graphql -f query='
+  query($owner: String!, $repo: String!, $ref: String!) {
+    repository(owner: $owner, name: $repo) {
+      ref(qualifiedName: $ref) { target { oid } }
+    }
+  }' -f "owner=${REPO_SLUG%%/*}" -f "repo=${REPO_SLUG#*/}" \
+  -f "ref=refs/heads/$BASE_BRANCH" --jq '.data.repository.ref.target.oid // empty') ||
+   [[ -z "$PR_BASE_TIP" ]] ||
+   ! git merge-base --is-ancestor "$REVIEW_BASE" "$PR_BASE_TIP"; then
+  echo "PR creation stopped: GitHub's target could not be verified against the reviewed range. Fetch and review again." >&2
+  return 1 2>/dev/null || exit 1
+fi
 PR_TITLE=${PR_TITLE:?Complete PR_TITLE before creating the pull request}
 CHANGE_SUMMARY=${CHANGE_SUMMARY:?Complete CHANGE_SUMMARY before creating the pull request}
 CHANGE_REASON=${CHANGE_REASON:?Complete CHANGE_REASON before creating the pull request}
@@ -307,13 +336,17 @@ PR_BODY=$(cat <<EOF
 - [ ] Code review needed
 EOF
 )
+if [[ "$(git rev-parse --verify "refs/heads/$FEATURE_BRANCH^{commit}")" != "$REVIEW_HEAD" ]]; then
+  echo "PR creation stopped: the feature branch differs from the reviewed commit." >&2
+  return 1 2>/dev/null || exit 1
+fi
 if ! git push -u origin "$FEATURE_BRANCH"; then
   echo "PR creation stopped: branch push failed. Preserve the branch and repair publication before retrying." >&2
   return 1 2>/dev/null || exit 1
 fi
 # Create PR with a validated description file
 if ! "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/safe-gh-comment.sh" \
-    --repo "$REPO_SLUG" pr-create "$PR_TITLE" "$FEATURE_BRANCH" - <<< "$PR_BODY"; then
+    --repo "$REPO_SLUG" pr-create "$PR_TITLE" "$FEATURE_BRANCH" - --base "$BASE_BRANCH" <<< "$PR_BODY"; then
   echo "GitHub write state is unknown; check for an existing pull request before retrying:" >&2
   gh pr list --repo "$REPO_SLUG" --head "$FEATURE_BRANCH" --state all --json number,state,url || true
   return 1 2>/dev/null || exit 1
@@ -337,11 +370,13 @@ Branch preserved for review process.
 #### Option 2: Merge Locally
 
 Use the base branch from Step 2 and the project test command from Step 1.
-In a fresh shell, restore `BASE_BRANCH` and the exact `REVIEW_HEAD` printed
-by Step 2. If the feature branch has moved, review it again before merging.
+In a fresh shell, restore `BASE_BRANCH`, `REVIEW_BASE`, and `REVIEW_HEAD` from
+Step 2. Review again if the feature branch has moved or the local destination
+no longer contains the reviewed comparison base.
 
 ```bash
 : "${BASE_BRANCH:?Restore the default branch printed by Step 2}"
+: "${REVIEW_BASE:?Restore the comparison commit printed by Step 2}"
 FEATURE_BRANCH=$(git branch --show-current) || {
   echo "Local merge stopped: cannot determine the current branch." >&2
   return 1 2>/dev/null || exit 1
@@ -359,6 +394,10 @@ fi
 
 git switch -- "$BASE_BRANCH" || { return 1 2>/dev/null || exit 1; }
 git pull origin "$BASE_BRANCH" || { return 1 2>/dev/null || exit 1; }
+if ! git merge-base --is-ancestor "$REVIEW_BASE" HEAD; then
+  echo "Local merge stopped: the destination is outside the reviewed range. Review again." >&2
+  return 1 2>/dev/null || exit 1
+fi
 if [[ "$(git rev-parse --verify "$FEATURE_REF^{commit}")" != "$REVIEW_HEAD" ]]; then
   echo "Local merge stopped: the feature branch changed while updating the base." >&2
   return 1 2>/dev/null || exit 1
