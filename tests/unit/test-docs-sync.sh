@@ -799,7 +799,7 @@ else
   test_fail "Doc Sync discovery returned an incorrect, incomplete, or unusable file list"
 fi
 
-test_case "Doc Sync compares with a fetched default branch and stops without a base"
+test_case "Doc Sync compares committed changes on default and feature branches"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_DIFF'
 import os
 from pathlib import Path
@@ -811,7 +811,7 @@ import tempfile
 root, scratch = map(Path, sys.argv[1:])
 env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
 env.update(GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1')
-for tree in ('skills', '.claude/skills', 'codex-skills'):
+for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills'):
     skill = (root / tree / 'skill-doc-sync/SKILL.md').read_text()
     recipe = re.search(r'```bash\n(.*?)\n```', skill.split('## Step 2:', 1)[1], re.S)[1]
     with tempfile.TemporaryDirectory(dir=scratch) as directory:
@@ -821,32 +821,44 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
             subprocess.run(['git', *args], cwd=project, env=env, capture_output=True, check=True)
 
         def compare():
-            return subprocess.run(['bash', '-c', recipe + '\nprintf "ready to edit\\n"'],
+            return subprocess.run(['bash', '-c', recipe + '\nprintf "ready to edit\\n%s\\n" "$DIFF_FULL"'],
                                   cwd=project, env=env, capture_output=True, text=True, timeout=10)
 
         git('init', '-q', '-b', 'main')
+        for name in ('staged.txt', 'unstaged.txt'):
+            (project / name).write_text('base\n')
+            git('add', name)
         git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
-            'commit', '-qm', 'Base commit', '--allow-empty')
+            'commit', '-qm', 'Base commit')
         missing_parent = compare()
         git('update-ref', 'refs/remotes/origin/main', 'HEAD')
-        git('switch', '-qc', 'feature')
-        git('branch', '-D', 'main')
-        (project / 'feature.txt').write_text('changed\n')
+        (project / 'feature.txt').write_text('committed change\n')
         git('add', 'feature.txt')
         git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
             'commit', '-qm', 'Feature change')
+        (project / 'feature.txt').write_text('unstaged replacement\n')
+        (project / 'staged.txt').write_text('staged local edit\n')
+        git('add', 'staged.txt')
+        (project / 'unstaged.txt').write_text('unstaged local edit\n')
+        on_main = compare()
+        git('switch', '-qc', 'feature')
+        git('branch', '-D', 'main')
         fetched_base = compare()
         git('update-ref', '-d', 'refs/remotes/origin/main')
         missing_base = compare()
 
-        assert fetched_base.returncode == 0 and 'feature.txt' in fetched_base.stdout, (tree, fetched_base)
+        for result in (on_main, fetched_base):
+            assert result.returncode == 0 and 'feature.txt' in result.stdout, (tree, result)
+            assert '+committed change' in result.stdout, (tree, result)
+            for marker in ('staged.txt', 'unstaged.txt', 'unstaged replacement'):
+                assert marker not in result.stdout, (tree, marker, result)
         for result in (missing_parent, missing_base):
             assert result.returncode != 0 and 'ready to edit' not in result.stdout, (tree, result)
 PY_DIFF
 then
   test_pass
 else
-  test_fail "Doc Sync continued without a usable comparison or missed the fetched base"
+  test_fail "Doc Sync used local edits, missed the fetched base, or continued without a comparison"
 fi
 
 test_case "shipped doc-sync commit recipes preserve unrelated work"
