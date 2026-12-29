@@ -5,6 +5,8 @@
 
 .claude/skills/flow-define/SKILL.md	tests/unit/test-define-state-failures.sh
 skills/flow-define/SKILL.md	tests/unit/test-define-state-failures.sh
+.claude/skills/flow-*	tests/unit/test-yaml-workflow-runtime.sh
+skills/flow-*	tests/unit/test-yaml-workflow-runtime.sh
 
 scripts/lib/quality.sh	@full
 scripts/lib/provider-allowlist.sh	tests/unit/test-provider-routing-regressions.sh tests/unit/test-preflight-roster.sh tests/unit/test-user-config.test.mjs
