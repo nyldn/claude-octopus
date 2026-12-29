@@ -7,6 +7,9 @@
 # citation) against the cited files; when none verify, the seat is blind.
 set -euo pipefail
 
+# Serial suites keep the caller's HOME, so ignore personal Git signing and hooks.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+
 # Shard mode is internal: the pool below re-executes this file once per shard.
 _B2_SHARD="${_B2_SHARD:-}"
 if [[ -n "$_B2_SHARD" ]]; then
