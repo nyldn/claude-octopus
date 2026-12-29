@@ -485,8 +485,9 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                         synthesis.write_text(report_text)
                     elif report == 'directory':
                         synthesis.mkdir()
-                    env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(plugin), CODEX_PLUGIN_ROOT=str(plugin),
-                               SYNTHESIS_FILE=str(synthesis), STATE_CALLS=str(calls), FAIL_OPERATION=failing)
+                    env = dict(os.environ, OCTO_ROOT=str(plugin), CLAUDE_PLUGIN_ROOT=str(plugin),
+                               CODEX_PLUGIN_ROOT=str(plugin), SYNTHESIS_FILE=str(synthesis),
+                               STATE_CALLS=str(calls), FAIL_OPERATION=failing)
                     if report == 'unset':
                         env.pop('SYNTHESIS_FILE')
                     # Tool hosts may evaluate a whole recipe as a conditional;
