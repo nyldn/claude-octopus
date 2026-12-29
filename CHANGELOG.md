@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [12.3.8] - 2026-12-28
+
 ### Fixed
 
 - Ship audits commits from the common ancestor of the delivery branch and its target, so work that only landed on the target stays outside the audit. Ship asks for full history when it cannot safely compare diverged commits in a shallow checkout. ([#1848](https://github.com/nyldn/claude-octopus/pull/1848), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
