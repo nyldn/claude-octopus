@@ -456,7 +456,11 @@ failures = []
 checked = 0
 for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills'):
     entry = root / tree / 'flow-develop/SKILL.md'
-    section = entry.read_text().split('### STEP 6: Update State', 1)[1]
+    step = entry.read_text().split('### STEP 6: Update State', 1)[1].split('### STEP 7:', 1)[0]
+    reference_link = 'references/reference.md#record-develop-state'
+    assert reference_link in step, f'{tree}: Step 6 must direct callers to the state recipe'
+    reference_path = entry.parent / reference_link.split('#', 1)[0]
+    section = reference_path.read_text().split('## Record Develop state', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
     for strict in (False, True):
         for report in ('with-decision', 'without-decision', 'no-approach', 'missing', 'unset', 'directory'):
