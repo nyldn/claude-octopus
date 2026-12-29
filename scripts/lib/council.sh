@@ -4057,6 +4057,15 @@ def read_git_diff(command, env, limit=MAX_DIFF_BYTES, timeout=10):
             if proc.poll() is None:
                 proc.kill()
 
+def has_git_metadata(directory):
+    # Codex's sandbox briefly leaves an empty .git in temp roots. Git ignores it.
+    try:
+        return bool(os.listdir(directory / ".git"))
+    except FileNotFoundError:
+        return False
+    except NotADirectoryError:
+        return True
+
 def load_diff_sides(git_timeout=10):
     removed, added = [], []
     for path in context_files:
@@ -4102,7 +4111,7 @@ def load_diff_sides(git_timeout=10):
                 # A plain evidence directory has no default Git diff. In a
                 # worktree, or with a requested base, failure is missing evidence.
                 result["diff_unavailable"] = base != "HEAD" or any(
-                    (parent / ".git").exists() for parent in (root, *root.parents))
+                    has_git_metadata(parent) for parent in (root, *root.parents))
             elif raw_diff:
                 result["diff_truncated"] |= len(raw_diff) > MAX_DIFF_BYTES
                 r, a = split_diff(raw_diff[:MAX_DIFF_BYTES].decode("utf-8", "replace"))
