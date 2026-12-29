@@ -1091,7 +1091,7 @@ for tree in skills .claude/skills codex-skills; do
         printf() {
             builtin printf "$@" || return
             if [[ "$INTERRUPT" == staged && "${2:-}" == "$DESIGN_BODY" ]]; then
-                kill -TERM "$UI_SAVE_PID"
+                kill -TERM "$$"
             fi
         }
         export -f python3 rm printf
@@ -1100,7 +1100,7 @@ for tree in skills .claude/skills codex-skills; do
             store=$(design_store "$PWD" "$HOME") || exit 1
             mkdir -p "$HOME" || exit 1
             status=0
-            bash -c 'export UI_SAVE_PID=$BASHPID'$'\n'"$ui_save" > "$HOME/signal.out" 2> "$HOME/signal.err" || status=$?
+            bash -c "$ui_save" > "$HOME/signal.out" 2> "$HOME/signal.err" || status=$?
             drafts=("$store"/.design-*)
             if [[ "$stage" == before || "$stage" == staged ]]; then
                 [[ "$status" -eq 1 && -f "${drafts[0]}" ]] || exit 1
