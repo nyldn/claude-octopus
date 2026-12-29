@@ -285,9 +285,11 @@ RUN_MARKER=$(mktemp) || exit 1
 RUN_STATUS=0
 OCTOPUS_OVERSIZE_STRATEGY=fail OCTOPUS_WORKFLOW_INVOCATION_ID="${RUN_MARKER##*/}" "$OCTO_ROOT/scripts/orchestrate.sh" ink "$AUDIT_PROMPT" "" --committed-audit || RUN_STATUS=$?
 REPORT_STATUS=0
-VALIDATION_FILE=$("$OCTO_ROOT/scripts/helpers/workflow-result.sh" ink "$RUN_MARKER" "$RUN_STATUS") || REPORT_STATUS=$?
+REPORT_IDENTITY=$("$OCTO_ROOT/scripts/helpers/workflow-result.sh" ink "$RUN_MARKER" "$RUN_STATUS" --identity) || REPORT_STATUS=$?
 rm -f "$RUN_MARKER"
 [[ "$REPORT_STATUS" == 0 ]] || exit "$REPORT_STATUS"
+VALIDATION_SHA256=${REPORT_IDENTITY%%$'\n'*}
+VALIDATION_FILE=${REPORT_IDENTITY#*$'\n'}
 AUDIT_CURRENT_REPO=$(git rev-parse --show-toplevel) || exit 1
 AUDIT_CURRENT_HEAD=$(git rev-parse --verify HEAD^{commit}) || exit 1
 audit_require_visible_index || exit 1
@@ -296,6 +298,7 @@ if [[ "$AUDIT_CURRENT_REPO" != "$AUDIT_REPO" || "$AUDIT_CURRENT_HEAD" != "$AUDIT
   echo "Audit incomplete: source changed during review; audit the new revision." >&2
   exit 1
 fi
+"$OCTO_ROOT/scripts/helpers/workflow-result.sh" --read-verified "$VALIDATION_FILE" "$VALIDATION_SHA256" || exit 1
 printf 'AUDIT_REPO=%s\nAUDIT_BASE=%s\nAUDIT_HEAD=%s\n' "$AUDIT_REPO" "$AUDIT_BASE" "$AUDIT_HEAD"
 echo "AUDIT COMPLETE: $VALIDATION_FILE"
 ```
@@ -313,8 +316,9 @@ echo "AUDIT COMPLETE: $VALIDATION_FILE"
 Step 2 must exit successfully and validate a fresh `delivery-*.md` report
 whose launcher status is `COMPLETE`. A report from a previous deliver run,
 a partial report, or a failed command cannot pass this audit.
-Use the exact validated path and `AUDIT_REPO`/`AUDIT_BASE`/`AUDIT_HEAD` printed by Step 2
-for the summary. These identify the source supplied to the audit. Ship gives Ink
+Use the verified report contents printed by Step 2 for the summary. Keep its
+validated path for the shipment record and `AUDIT_REPO`/`AUDIT_BASE`/`AUDIT_HEAD`
+to identify the source supplied to the audit. Ship gives Ink
 the committed diff without phase artifacts from earlier runs. A later source
 revision needs a fresh audit. A complete launcher report still requires reading
 the findings and confirming the actual review coverage; it does not prove that
@@ -322,7 +326,7 @@ every requested provider inspected every changed file.
 
 #### Step 4: Display Audit Summary
 
-Read validation file and present:
+From the verified report printed by Step 2, present:
 - Overall status (PASSED / PASSED WITH WARNINGS / FAILED)
 - Quality score
 - Critical issues (must fix before ship)
