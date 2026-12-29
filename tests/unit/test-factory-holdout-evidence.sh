@@ -30,7 +30,8 @@ run_agent_sync() {
 
 test_case "Factory routes each operation and skips excluded providers even without health checks"
 if (
-    unset OCTO_ALLOWED_PROVIDERS
+    unset OCTO_ALLOWED_PROVIDERS OCTOPUS_FACTORY_AGENT OCTOPUS_FACTORY_QUALITY_AGENT \
+        OCTOPUS_FACTORY_SCENARIOS_AGENT OCTOPUS_FACTORY_HOLDOUT_AGENT OCTOPUS_FACTORY_SATISFACTION_AGENT
     source "$PROJECT_ROOT/scripts/lib/model-resolver.sh"
     source "$PROJECT_ROOT/scripts/lib/agent-spec.sh"
     PLUGIN_DIR="$PROJECT_ROOT"
@@ -75,6 +76,48 @@ evaluator codex
 EXPECTED
 ); then test_pass
 else test_fail "Unexpected Factory provider or model"; fi
+
+test_case "Factory preserves the historical executor for model-only routes"
+if (
+    unset OCTO_ALLOWED_PROVIDERS OCTOPUS_FACTORY_AGENT OCTOPUS_FACTORY_QUALITY_AGENT \
+        OCTOPUS_CLAUDE_MODEL CLAUDE_MODEL OCTOPUS_CLAUDE_ALLOWED_MODELS
+    source "$PROJECT_ROOT/scripts/lib/model-resolver.sh"
+    source "$PROJECT_ROOT/scripts/lib/dispatch.sh"
+    PLUGIN_DIR="$PROJECT_ROOT"
+    _BARE_OPT=""
+    OCTOPUS_PROVIDERS_CONFIG="$TEST_TMP_DIR/model-only-routes.json"
+    for route in '"claude-sonnet-5-6"' '{"model":"claude-sonnet-5-6"}'; do
+        jq -n --argjson route "$route" '{routing:{roles:{"spec-quality-analyst":$route}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+        factory_agents=()
+        _factory_routes quality spec-quality-analyst claude-sonnet agy || exit 1
+        [[ "${factory_agents[0]}" == claude-sonnet:claude-sonnet-5-6 ]] || exit 1
+        get_agent_command "${factory_agents[0]}" factory spec-quality-analyst >/dev/null || exit 1
+    done
+); then test_pass
+else test_fail "A saved model-only route did not construct a dispatchable Claude command"; fi
+
+test_case "Factory applies migration and the model allowlist before pinning a saved route"
+if (
+    unset OCTO_ALLOWED_PROVIDERS OCTOPUS_FACTORY_AGENT OCTOPUS_FACTORY_QUALITY_AGENT \
+        OCTOPUS_CODEX_MODEL OCTOPUS_CODEX_ALLOWED_MODELS
+    export HOME="$TEST_TMP_DIR/factory-migration-home"
+    unset OCTOPUS_PROVIDERS_CONFIG OCTOPUS_MODEL_READ_ONLY
+    source "$PROJECT_ROOT/scripts/lib/model-resolver.sh"
+    source "$PROJECT_ROOT/scripts/lib/provider-routing.sh"
+    source "$PROJECT_ROOT/scripts/lib/dispatch.sh"
+    PLUGIN_DIR="$PROJECT_ROOT"
+    mkdir -p "$HOME/.claude-octopus/config"
+    cat > "$HOME/.claude-octopus/config/providers.json" <<'JSON'
+{"version":"3.0","providers":{"codex":{"default":"gpt-5.6-sol"}},"routing":{"phases":{"factory":"codex:default"}}}
+JSON
+    factory_agents=()
+    _factory_routes quality spec-quality-analyst claude-sonnet agy || exit 1
+    [[ "${factory_agents[0]}" == codex:gpt-6.2-sol ]] || exit 1
+    OCTOPUS_CODEX_ALLOWED_MODELS=gpt-6.1-terra
+    _factory_routes quality spec-quality-analyst claude-sonnet agy || exit 1
+    [[ "${factory_agents[0]}" == codex:gpt-6.1-terra ]]
+); then test_pass
+else test_fail "Factory pinned a stale or disallowed automatic model"; fi
 
 for input in missing empty unstructured header headings single; do
     test_case "holdout rejects $input evidence before calling a provider"

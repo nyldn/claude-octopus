@@ -15,6 +15,9 @@ fi
 if ! declare -F octo_fallback_spec_allowed >/dev/null; then
     source "$(dirname "${BASH_SOURCE[0]}")/fallback-chain.sh" || return 1
 fi
+if ! declare -F resolve_octopus_model >/dev/null; then
+    source "$(dirname "${BASH_SOURCE[0]}")/model-resolver.sh" || return 1
+fi
 
 # Populate the caller's local factory_agents array. Only the original scenario
 # pair is additive. Configured alternatives are retries, never extra voters.
@@ -28,13 +31,29 @@ _factory_routes() {
         return 0
     fi
 
-    primary=$(octopus_execution_profile_provider factory "$operation" "$role" "$1") || return 1
-    if [[ -z "$explicit" ]]; then
+    if [[ -n "$explicit" ]]; then
+        primary="$explicit"
+    else
+        primary=$(octopus_profile_provider factory "$role" "$1") || return 1
         model=$(octopus_profile_model factory "$role")
+        if [[ "$route" == \"* && -z "$model" ]]; then
+            case "$primary" in
+                claude-sonnet|claude-haiku|claude-opus|codex-standard|codex-review|codex-reasoning) ;;
+                *)
+                    if ! _octo_is_known_provider_name "$primary"; then
+                        model="$primary"
+                        primary="$1"
+                    fi
+                    ;;
+            esac
+        fi
         if [[ -n "$model" ]]; then
-            local provider
-            provider=$(octo_provider_canonical "$primary") || return 1
-            model=$(resolve_octopus_model "$provider" "$primary" factory "$role" model "$model") || return 1
+            if ! declare -F get_agent_model >/dev/null; then
+                source "$(dirname "${BASH_SOURCE[0]}")/dispatch.sh" || return 1
+            fi
+            # Resolve saved routes exactly as ordinary dispatch does before
+            # freezing the admitted model on this Factory attempt.
+            model=$(get_agent_model "$primary" factory "$role") || return 1
             primary+=":$model"
         fi
     fi
