@@ -1019,8 +1019,9 @@ An external review stays incomplete if the input exceeds the provider's
 prompt limit or the provider fails to return an answer. If you stage more
 changes, run Staged Review again.
 
-Commit scope reads the selected commit and its first parent. If HEAD moves
-during preparation, the review still covers the originally selected commit.
+At snapshot admission, commit scope resolves HEAD once and compares that
+commit with its first parent. Later changes to HEAD leave the admitted
+snapshot intact.
 
 Working-tree scope uses Git's active index, including an alternate index set
 with `GIT_INDEX_FILE`. If the selected scope contains paths marked

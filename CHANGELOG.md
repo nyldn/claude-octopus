@@ -20,8 +20,9 @@
 
 ### Changed
 
-- Isolate Council quote-grounding tests and exclude personal Git settings from the fixtures. ([#1851][v12.3.8-1851])
-- Show Tangle's output when the missing-marker test fails. ([#1852][v12.3.8-1852])
+- Make Council quote-grounding tests more reliable by running them in isolation. ([#1851][v12.3.8-1851])
+  The fixtures ignore personal Git settings.
+- Show captured output when Tangle execution fails in the missing-marker test. ([#1852][v12.3.8-1852])
 
 [v12.3.8-1843]: https://github.com/nyldn/claude-octopus/pull/1843
 [v12.3.8-1847]: https://github.com/nyldn/claude-octopus/pull/1847
