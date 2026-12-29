@@ -6,6 +6,7 @@
 
 - Develop stops before updating workflow state when it cannot read the synthesis report. ([#1857](https://github.com/nyldn/claude-octopus/pull/1857), [#1304])
 - Task checkpoints commit only the files you confirm and keep unrelated staged work in the index. ([#1858](https://github.com/nyldn/claude-octopus/pull/1858), [#1304])
+- Provider dispatch stops when Octopus cannot read the configured session or global allowlist. ([#1860](https://github.com/nyldn/claude-octopus/pull/1860), [#1304])
 
 ### Changed
 

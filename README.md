@@ -185,6 +185,7 @@ Octopus aligns with the **Agent Plugins v1.0.0** open `plugin.json` specificatio
 [Doc Sync](skills/skill-doc-sync/SKILL.md) documents committed changes and leaves unrelated staged work in the index when it commits its own edits.
 [Develop](skills/flow-develop/SKILL.md) requires a readable synthesis before saving workflow state.
 [Task Management](skills/skill-task-management/SKILL.md) checkpoints the files you confirm and preserves unrelated staged work.
+Octopus stops provider dispatch when it cannot read your active provider allowlist.
 
 <!-- BEGIN CURRENT MODEL DEFAULTS -->
 - Current fresh configurations use **GPT-6.2 Sol** for Codex implementation/review, **Claude Opus 5.6** for premium Claude work, and **Claude Sonnet 5.6** for the standard Claude seat. Claude Code before v2.1.354, detected Amazon Bedrock setups and Codex hosts use earlier Claude defaults. Some saved Codex model settings, including GPT-5.6 Sol and Terra pins (retiring 2026-12-23), move to current models; `/octo:model-config` lists which fields migrate and which settings, files and models you must update yourself. `OCTOPUS_LEGACY_ROLES=1` restores the pre-frontier role mapping.
