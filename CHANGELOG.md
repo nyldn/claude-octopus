@@ -6,13 +6,18 @@
 
 ### Fixed
 
-- Develop stops before updating workflow state when it cannot read the synthesis report. ([#1857](https://github.com/nyldn/claude-octopus/pull/1857), [#1304])
-- Task checkpoints commit only the files you confirm and keep unrelated staged work in the index. ([#1858](https://github.com/nyldn/claude-octopus/pull/1858), [#1304])
-- Provider dispatch stops when Octopus cannot read the configured session or global allowlist. ([#1860](https://github.com/nyldn/claude-octopus/pull/1860), [#1304])
+- Develop requires a readable synthesis before saving state. ([#1857][v12.3.9-1857], [#1304])
+- Task checkpoints commit only confirmed files and preserve unrelated staged work. ([#1858][v12.3.9-1858], [#1304])
+- Provider dispatch stops if the active allowlist is unreadable. ([#1860][v12.3.9-1860], [#1304])
 
 ### Changed
 
-- Workflow contract tests follow relative links to skill references. ([#1859](https://github.com/nyldn/claude-octopus/pull/1859))
+- Workflow contract tests follow relative links to skill references. ([#1859][v12.3.9-1859])
+
+[v12.3.9-1857]: https://github.com/nyldn/claude-octopus/pull/1857
+[v12.3.9-1858]: https://github.com/nyldn/claude-octopus/pull/1858
+[v12.3.9-1859]: https://github.com/nyldn/claude-octopus/pull/1859
+[v12.3.9-1860]: https://github.com/nyldn/claude-octopus/pull/1860
 
 ## [12.3.8] - 2026-12-28
 
