@@ -1020,8 +1020,8 @@ prompt limit or the provider fails to return an answer. If you stage more
 changes, run Staged Review again.
 
 At snapshot admission, commit scope resolves HEAD once and compares that
-commit with its first parent. Later changes to HEAD leave the admitted
-snapshot intact.
+commit with its first parent, or with the empty tree if it is a root commit.
+Later changes to HEAD leave the admitted snapshot intact.
 
 Working-tree scope uses Git's active index, including an alternate index set
 with `GIT_INDEX_FILE`. If the selected scope contains paths marked
