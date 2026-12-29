@@ -96,6 +96,19 @@ if (
 ); then test_pass
 else test_fail "A saved model-only route did not construct a dispatchable Claude command"; fi
 
+test_case "Factory keeps saved executor aliases with registered provider prefixes"
+if (
+    unset OCTO_ALLOWED_PROVIDERS OCTOPUS_FACTORY_AGENT OCTOPUS_FACTORY_SCENARIOS_AGENT
+    OCTOPUS_PROVIDERS_CONFIG="$TEST_TMP_DIR/saved-executor-aliases.json"
+    for executor in claude-opus-fast codex-mini commandcode-research openrouter-glm5; do
+        jq -n --arg executor "$executor" '{routing:{roles:{"qa-engineer":$executor}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+        factory_agents=()
+        _factory_routes scenarios qa-engineer codex agy claude || exit 1
+        [[ "${factory_agents[0]}" == "$executor" ]] || exit 1
+    done
+); then test_pass
+else test_fail "Factory switched providers for a saved executor alias"; fi
+
 test_case "Factory applies migration and the model allowlist before pinning a saved route"
 if (
     unset OCTO_ALLOWED_PROVIDERS OCTOPUS_FACTORY_AGENT OCTOPUS_FACTORY_QUALITY_AGENT \

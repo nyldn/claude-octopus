@@ -36,16 +36,14 @@ _factory_routes() {
     else
         primary=$(octopus_profile_provider factory "$role" "$1") || return 1
         model=$(octopus_profile_model factory "$role")
-        if [[ "$route" == \"* && -z "$model" ]]; then
-            case "$primary" in
-                claude-sonnet|claude-haiku|claude-opus|codex-standard|codex-review|codex-reasoning) ;;
-                *)
-                    if ! _octo_is_known_provider_name "$primary"; then
-                        model="$primary"
-                        primary="$1"
-                    fi
-                    ;;
-            esac
+        # Registry prefixes cover legacy executor variants. A concrete catalog
+        # model can share a prefix without naming an executor.
+        if [[ "$route" == \"* && -z "$model" ]] && {
+            ! octo_provider_canonical "$primary" >/dev/null 2>&1 ||
+                { is_known_model "$primary" && ! _octo_is_known_provider_name "$primary"; }
+        }; then
+            model="$primary"
+            primary="$1"
         fi
         if [[ -n "$model" ]]; then
             if ! declare -F get_agent_model >/dev/null; then
