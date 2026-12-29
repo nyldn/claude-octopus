@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Quick Mode, task checkpoints, and Doc Sync treat file names as literal paths when committing changes. ([#1863][v12.3.10-1863], [#1304])
+- Spec stops before feature preparation or research when it cannot load workflow state or record its phase. ([#1864][v12.3.10-1864], [#1304])
+
+### Changed
+
+- Run the Tangle missing-marker test in a disposable checkout so it cannot affect other tests. ([#1861][v12.3.10-1861])
+
+[v12.3.10-1861]: https://github.com/nyldn/claude-octopus/pull/1861
+[v12.3.10-1863]: https://github.com/nyldn/claude-octopus/pull/1863
+[v12.3.10-1864]: https://github.com/nyldn/claude-octopus/pull/1864
+
 ## [12.3.9] - 2026-12-29
 
 ### Fixed
