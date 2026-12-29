@@ -371,6 +371,77 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
 test_suite "Develop implementation state failures"
+test_case "Develop stops before dispatch when prior workflow state cannot be loaded"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_PREFLIGHT'
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+root, scratch = map(Path, sys.argv[1:])
+trees = ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills')
+operations = ('init_state', 'set_current_workflow', 'get_decisions', 'get_context discover', 'get_context define')
+failures = []
+checked = 0
+with tempfile.TemporaryDirectory(dir=scratch) as directory:
+    project = Path(directory)
+    fixture = project / 'fixture'
+    manager = fixture / 'scripts/state-manager.sh'
+    manager.parent.mkdir(parents=True)
+    manager.write_text("""#!/bin/bash
+operation="$1"
+if [[ "$operation" == get_context ]]; then operation="$1 $2"; fi
+printf '%s\n' "$operation" >> "$STATE_CALLS"
+if [[ "$FAIL_OPERATION" == real-init ]]; then exec "$REAL_STATE_MANAGER" "$@"; fi
+[[ "$operation" != "$FAIL_OPERATION" ]] || exit 23
+case "$operation" in
+    get_decisions) printf '%s\n' '[{"decision":"Saved decision"}]' ;;
+    'get_context discover') printf '%s\n' 'Saved discovery' ;;
+    'get_context define') printf '%s\n' 'Saved scope' ;;
+esac
+""")
+    manager.chmod(0o755)
+    state = project / 'state'
+    (state / 'state.json').mkdir(parents=True)
+    calls = project / 'calls'
+    for tree in trees:
+        entry = (root / tree / 'flow-develop/SKILL.md').read_text()
+        recipe = re.search(r'```bash\n(.*?)\n```', entry.split('### STEP 3: Read Prior State', 1)[1], re.S)[1]
+        for options in (('-c',), ('-euo', 'pipefail', '-c')):
+            for failing in ('none', 'real-init', *operations):
+                calls.write_text('')
+                env = dict(os.environ, OCTO_ROOT=str(fixture), CLAUDE_PLUGIN_ROOT=str(fixture),
+                           CODEX_PLUGIN_ROOT=str(fixture), OCTOPUS_WORKFLOW_STATE_DIR=str(state),
+                           REAL_STATE_MANAGER=str(root / 'scripts/state-manager.sh'),
+                           STATE_CALLS=str(calls), FAIL_OPERATION=failing)
+                program = recipe + '\nprintf "dispatch reached: %s\\n" "$prior_decisions"'
+                if options[0] == '-euo':
+                    program = '(\n' + program + '\n) && exit 0; exit $?'
+                result = subprocess.run(['bash', *options, program], cwd=project, env=env,
+                                        text=True, capture_output=True, timeout=10)
+                success = failing == 'none'
+                if success:
+                    expected = operations
+                elif failing == 'real-init':
+                    expected = ('init_state',)
+                else:
+                    expected = operations[:operations.index(failing) + 1]
+                observed = tuple(calls.read_text().splitlines())
+                if not ((result.returncode == 0) == success and observed == expected
+                        and all((value in result.stdout) == success for value in
+                                ('dispatch reached', 'Saved decision', 'Saved discovery', 'Saved scope'))
+                        and (failing != 'real-init' or 'not a regular file' in result.stderr)):
+                    failures.append(f'{tree}: {options=} {failing=} exit={result.returncode} calls={observed}')
+                checked += 1
+    assert (state / 'state.json').is_dir(), 'initialization modified the existing directory'
+print(f'{checked - len(failures)}/{checked} Develop preflight controls passed')
+for failure in failures:
+    print(failure, file=sys.stderr)
+sys.exit(bool(failures))
+PY_PREFLIGHT
+then test_pass; else test_fail "Develop continued without its saved workflow state"; fi
 test_case "failed state writes stop before later writes or completion"
 if python3 -I -B - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_CONTROLS'
 import os

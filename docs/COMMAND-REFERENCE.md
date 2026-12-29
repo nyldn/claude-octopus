@@ -551,6 +551,12 @@ Full Double Diamond workflow — all 4 phases in sequence.
 
 Shows visual indicator: 🐙 (all phases)
 
+Embrace requires a verified delivery report before it marks Deliver complete.
+If report identity validation fails, keep the invocation marker and run the
+printed verification retry. If full readback fails after identity validation,
+retry with the printed report path and original digest. Keep the invocation
+marker until readback succeeds.
+
 **Note:** Mandatory compliance means Claude cannot skip this workflow for tasks it judges "too simple." The user controls when to use `/octo:embrace`.
 
 ---
@@ -636,6 +642,11 @@ Development phase — Multi-AI implementation with quality gates.
 - Applies 75% quality gate threshold
 - Shows visual indicator: 🐙 🛠️
 
+The direct command stops before implementation when workflow state cannot
+initialize. The `flow-develop` skill also stops when phase selection or
+reading saved decisions or context reports an error. Retry after resolving
+the state error.
+
 **Natural language triggers:**
 - `octo build X`
 - `octo implement Y`
@@ -660,6 +671,11 @@ Delivery phase — Validation, quality assurance, and PR comment posting.
 - **Auto-posts review findings as PR comments** when an open PR is detected (v8.44.0+)
 - Shows visual indicator: 🐙 ✅
 
+The direct command stops before validation when workflow state cannot
+initialize. The `flow-deliver` skill also stops when phase selection or
+reading saved decisions or context reports an error. Retry after resolving
+the state error.
+
 Deliver records a SHA-256 digest when it validates the report. It checks the
 report again before saving completion or preparing a PR summary. If the report
 changed or became unavailable, restore the original report and validating
@@ -667,13 +683,28 @@ installation before retrying the failed step.
 
 When you request shipping, project state must record the Deliver phase.
 If it records a different phase, Deliver stops and preserves that state.
+
+Finish Branch reviews against origin's advertised default using the configured
+fetch mapping. If the lookup is unavailable, it reports the cached or local
+ref used for review. Before creating a PR or merging locally, it verifies the
+current target against the reviewed comparison. Fetch the default branch and
+review again when the comparison cannot be verified.
+
 For branch wrap-up, Discard stops if the local checkout or deletion fails.
 Deleting the branch from `origin` requires separate confirmation.
 
 When delivery runs documentation sync, the doc-sync commit contains only the
 files changed during that run. Files with pre-existing edits are skipped.
-Unrelated staged changes stay in the index. Doc Sync stops before editing if
-Git cannot determine which files changed.
+Unrelated staged changes stay in the index, including when Doc Sync commits a
+documentation deletion or rename. Doc Sync scans up to 30 regular Markdown
+files in the project root and one level of subdirectories. It reports when
+eligible files were skipped and stops before editing if discovery fails.
+
+Doc Sync reads committed changes. On a feature branch, it compares against the
+merge base with the fetched default branch advertised by `origin`. It reads the
+remote branch name without fetching or prompting. If the lookup is unavailable,
+it reports the cached or local ref it uses. If the selected default has no
+common history with the feature branch, Doc Sync stops before editing.
 If the current branch has an open pull request, Doc Sync adds a documentation
 summary to the description. A repeat run updates the same section. If Doc Sync
 detects that the description changed while it was working, it asks you to retry.
@@ -987,6 +1018,10 @@ same snapshot to the local reviewer and each available external reviewer.
 An external review stays incomplete if the input exceeds the provider's
 prompt limit or the provider fails to return an answer. If you stage more
 changes, run Staged Review again.
+
+At snapshot admission, commit scope resolves HEAD once and compares that
+commit with its first parent, or with the empty tree if it is a root commit.
+Later changes to HEAD leave the admitted snapshot intact.
 
 Working-tree scope uses Git's active index, including an alternate index set
 with `GIT_INDEX_FILE`. If the selected scope contains paths marked
@@ -1887,6 +1922,15 @@ Package and finalize completed work for delivery.
 4. Archives project state
 5. Verifies the saved state archive and creates the shipped checkpoint
 6. Marks the project state as shipped
+
+Ship audits the committed changes from the common ancestor of the delivery
+branch and its target. Fetch full history before auditing diverged branches
+from a shallow checkout. Ship checks for sparse checkout, skip-worktree and
+assume-unchanged before dispatch and before accepting the report. Preserve any
+local edits before clearing those settings.
+
+Ship displays the report it validated for that audit. If the report changes
+or cannot be read, rerun the audit before finalizing.
 
 If the state update fails after tagging, preserve the archive and tag. Retry
 using the same inputs and the printed `CHECKPOINT_TAG_OBJECT` to update state

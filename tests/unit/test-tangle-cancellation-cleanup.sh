@@ -794,7 +794,8 @@ reset_fixture() {
 
 test_case "dead wrapper writes missing-done-marker and failed status before deadline"
 reset_fixture
-if tangle_develop "missing marker task" >/dev/null 2>&1; then
+missing_marker_output="$TEST_TMP_DIR/missing-marker.out"
+if tangle_develop "missing marker task" >"$missing_marker_output" 2>&1; then
     result_file=$(find "$RESULTS_DIR" -maxdepth 1 -type f -name 'codex-tangle-*.md' 2>/dev/null | head -1 || true)
     if [[ "$(grep -c 'finished with status: missing-done-marker' "$LOG_CAPTURE_FILE" || true)" -eq 1 ]] && \
        [[ -n "$result_file" ]] && [[ "$(grep -c '^## Status: FAILED (Missing completion marker)' "$result_file" || true)" -eq 1 ]]; then
@@ -803,7 +804,8 @@ if tangle_develop "missing marker task" >/dev/null 2>&1; then
         test_fail "dead wrapper did not produce missing-done marker log and failed result status"
     fi
 else
-    test_fail "tangle_develop failed while handling dead wrapper"
+    missing_marker_rc=$?
+    test_fail "tangle_develop failed while handling dead wrapper (rc=$missing_marker_rc): $(tail -n 8 "$LOG_CAPTURE_FILE" 2>&1; tail -n 8 "$missing_marker_output" 2>&1)"
 fi
 
 test_case "wait loop records terminal task even when marker write fails"

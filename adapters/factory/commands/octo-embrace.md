@@ -243,7 +243,12 @@ AskUserQuestion({
 Run the develop phase via orchestrate.sh:
 
 ```bash
-bash "$(for _c in "${OCTOPUS_PLUGIN_ROOT:-}" "${OCTO_ROOT:-}" "$(_o=$(octopus root 2>/dev/null) && printf %s "$_o")" "${HOME}/.claude-octopus/plugin"; do if [ -f "$_c/scripts/orchestrate.sh" ] && [ -x "$_c/scripts/orchestrate.sh" ]; then printf %s "$_c"; exit 0; fi; done; _c=$(find "${HOME}/.claude/plugins/cache" "${HOME}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME}/.local/share}/Claude" -maxdepth 8 -path "*/nyldn-plugins/octo/*/scripts/orchestrate.sh" -type f 2>/dev/null | while IFS= read -r _f; do if [ -x "$_f" ]; then printf %s "${_f%/scripts/orchestrate.sh}"; break; fi; done); printf %s "${_c:-${HOME}/.claude-octopus/plugin}")/scripts/orchestrate.sh" tangle <user's prompt>
+TANGLE_STATUS=0
+bash "$(for _c in "${OCTOPUS_PLUGIN_ROOT:-}" "${OCTO_ROOT:-}" "$(_o=$(octopus root 2>/dev/null) && printf %s "$_o")" "${HOME}/.claude-octopus/plugin"; do if [ -f "$_c/scripts/orchestrate.sh" ] && [ -x "$_c/scripts/orchestrate.sh" ]; then printf %s "$_c"; exit 0; fi; done; _c=$(find "${HOME}/.claude/plugins/cache" "${HOME}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME}/.local/share}/Claude" -maxdepth 8 -path "*/nyldn-plugins/octo/*/scripts/orchestrate.sh" -type f 2>/dev/null | while IFS= read -r _f; do if [ -x "$_f" ]; then printf %s "${_f%/scripts/orchestrate.sh}"; break; fi; done); printf %s "${_c:-${HOME}/.claude-octopus/plugin}")/scripts/orchestrate.sh" tangle "<user's prompt>" || TANGLE_STATUS=$?
+if [[ "$TANGLE_STATUS" != 0 ]]; then
+  printf '%s\n' 'Develop failed. Review its output before retrying.' >&2
+  exit "$TANGLE_STATUS"
+fi
 ```
 
 This dispatches implementation with quality gates. Results saved to `tangle-validation-*.md` in the session results directory.
@@ -260,15 +265,62 @@ Verify the gate logged `Debate gate completed:` with an `embrace-gate-develop-de
 
 ### Phase 4 — Deliver
 
-Run the deliver phase via orchestrate.sh:
+Continue only when Develop exited successfully and logged `Validation complete:`.
+Pass the report from that line. If either condition failed, stop and report
+Develop as incomplete.
 
 ```bash
-bash "$(for _c in "${OCTOPUS_PLUGIN_ROOT:-}" "${OCTO_ROOT:-}" "$(_o=$(octopus root 2>/dev/null) && printf %s "$_o")" "${HOME}/.claude-octopus/plugin"; do if [ -f "$_c/scripts/orchestrate.sh" ] && [ -x "$_c/scripts/orchestrate.sh" ]; then printf %s "$_c"; exit 0; fi; done; _c=$(find "${HOME}/.claude/plugins/cache" "${HOME}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME}/.local/share}/Claude" -maxdepth 8 -path "*/nyldn-plugins/octo/*/scripts/orchestrate.sh" -type f 2>/dev/null | while IFS= read -r _f; do if [ -x "$_f" ]; then printf %s "${_f%/scripts/orchestrate.sh}"; break; fi; done); printf %s "${_c:-${HOME}/.claude-octopus/plugin}")/scripts/orchestrate.sh" ink "<user's prompt>" "<tangle-validation file>"
+OCTO_ROOT="$(for _c in "${OCTOPUS_PLUGIN_ROOT:-}" "${OCTO_ROOT:-}" "$(_o=$(octopus root 2>/dev/null) && printf %s "$_o")" "${HOME}/.claude-octopus/plugin"; do if [ -f "$_c/scripts/orchestrate.sh" ] && [ -x "$_c/scripts/orchestrate.sh" ]; then printf %s "$_c"; exit 0; fi; done; _c=$(find "${HOME}/.claude/plugins/cache" "${HOME}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME}/.local/share}/Claude" -maxdepth 8 -path "*/nyldn-plugins/octo/*/scripts/orchestrate.sh" -type f 2>/dev/null | while IFS= read -r _f; do if [ -x "$_f" ]; then printf %s "${_f%/scripts/orchestrate.sh}"; break; fi; done); printf %s "${_c:-${HOME}/.claude-octopus/plugin}")"
+OCTO_ROOT=$(cd -- "$OCTO_ROOT" && pwd -P) || exit 1
+DEVELOP_REPORT="<tangle-validation file>"
+if [[ ! -f "$DEVELOP_REPORT" || ! -r "$DEVELOP_REPORT" || ! -s "$DEVELOP_REPORT" ]]; then
+  printf '%s\n' 'Develop validation report is missing, unreadable, or empty. Retry Develop before delivering.' >&2
+  exit 1
+fi
+RUN_MARKER=$(mktemp) || exit 1
+[[ "$RUN_MARKER" == /* ]] || RUN_MARKER="$PWD/$RUN_MARKER"
+RUN_STATUS=0
+OCTOPUS_WORKFLOW_INVOCATION_ID="${RUN_MARKER##*/}" bash "$OCTO_ROOT/scripts/orchestrate.sh" ink "<user's prompt>" "$DEVELOP_REPORT" || RUN_STATUS=$?
+if [[ "$RUN_STATUS" != 0 ]]; then
+  rm -f -- "$RUN_MARKER"
+  printf 'Deliver is incomplete (Ink exited %s). Earlier phase reports are available for review and retry.\n' "$RUN_STATUS" >&2
+  exit "$RUN_STATUS"
+fi
+if ! REPORT_IDENTITY=$("$OCTO_ROOT/scripts/helpers/workflow-result.sh" ink "$RUN_MARKER" 0 --identity); then
+  printf '%s\n' 'Deliver is incomplete. The invocation marker is available for retrying report verification.' >&2
+  printf '\nRetry report verification and full readback in Bash:\n  %q --resume-verified-delivery %q\n' \
+    "$OCTO_ROOT/scripts/helpers/workflow-result.sh" "$RUN_MARKER"
+  exit 1
+fi
+DELIVERY_SHA256=${REPORT_IDENTITY%%$'\n'*}
+DELIVERY_REPORT=${REPORT_IDENTITY#*$'\n'}
+if ! "$OCTO_ROOT/scripts/helpers/workflow-result.sh" --read-verified "$DELIVERY_REPORT" "$DELIVERY_SHA256"; then
+  if "$OCTO_ROOT/scripts/helpers/workflow-result.sh" --read-verified "$DELIVERY_REPORT" "$DELIVERY_SHA256" --preview; then
+    printf '%s\n' 'Delivery report verified. Full readback is pending.' >&2
+  else
+    printf '%s\n' 'Deliver is incomplete. Restore access to the saved report and retry full readback.' >&2
+  fi
+  printf '\nRetry full readback in Bash:\n  %q --read-verified %q %q && rm -f -- %q\n' \
+    "$OCTO_ROOT/scripts/helpers/workflow-result.sh" "$DELIVERY_REPORT" "$DELIVERY_SHA256" "$RUN_MARKER"
+  exit 1
+fi
+rm -f -- "$RUN_MARKER"
+printf 'Delivery complete: %s\n' "$DELIVERY_REPORT"
 ```
 
-Pass the file that Develop last logged as `Validation complete:`. If it logged no such line, STOP: Develop did not finish its validation.
+Continue only after a successful exit and a validated delivery report from this
+invocation. If either is missing, report Deliver as incomplete and keep the
+earlier phase outputs for retry. Skip the four-phase completion summary.
+If Ink exited successfully but report verification failed, keep the invocation
+marker. After addressing the validation error, run the printed verification
+command in Bash in the same workflow session. Remove the saved marker after
+successful full readback or when discarding the retry.
 
-This runs multi-provider validation. Results saved to `delivery-*.md` in the session results directory.
+If full readback fails, save the printed retry command even if the preview
+also fails. Restore access to the report or free temporary space, then run the
+command in Bash. It verifies the saved report against the original digest and
+removes the invocation marker after a successful read. Continue to review and
+the completion summary only after reading the complete verified report.
 
 ### Auto Code Review (MANDATORY)
 
@@ -288,9 +340,9 @@ Include findings in final results.
 
 ## Step 4: Present Results & Next Steps
 
-**MANDATORY: Present results AND ask what to do next.**
-
-Read the phase documents whose paths orchestrate.sh logged during this run and present a concise synthesis. Then:
+After all four phases finish successfully, read the earlier phase documents
+from this run and use the verified Deliver report printed in Phase 4. Present
+a concise synthesis and ask what to do next:
 
 ```javascript
 AskUserQuestion({
@@ -308,8 +360,6 @@ AskUserQuestion({
   }]
 })
 ```
-
-**PROHIBITED: Ending the session without asking this question.**
 
 ---
 

@@ -2,6 +2,71 @@
 
 ## [Unreleased]
 
+## [12.3.8] - 2026-12-28
+
+### Fixed
+
+- Ship audits commits from the branch's common ancestor with its target. ([#1848][v12.3.8-1848], [#1304])
+  Fetch full history before auditing diverged branches in a shallow checkout.
+- Ship stops if sparse checkout or index flags can hide edits. ([#1850][v12.3.8-1850], [#1304])
+  Preserve local work before clearing those settings.
+- Direct Develop and Deliver stop when workflow state cannot initialize. ([#1843][v12.3.8-1843], [#1304])
+  Deliver verifies its report before completion. Embrace can retry reading that report without rerunning Deliver.
+- Ship stops if its validated audit report changes or cannot be read. ([#1853][v12.3.8-1853], [#1304])
+- Council can ground quotes in an evidence directory with an empty `.git` above it. ([#1854][v12.3.8-1854])
+- Staged Review keeps the selected commit and its parent if `HEAD` moves. ([#1855][v12.3.8-1855], [#1304])
+- Finish Branch reviews against the advertised default, including remapped refs. ([#1847][v12.3.8-1847], [#1304])
+  It checks the comparison before opening a PR or merging locally. Local merges preserve the earlier `FETCH_HEAD`.
+
+### Changed
+
+- Make Council quote-grounding tests more reliable by running them in isolation. ([#1851][v12.3.8-1851])
+  The fixtures ignore personal Git settings.
+- Show captured output when Tangle execution fails in the missing-marker test. ([#1852][v12.3.8-1852])
+
+[v12.3.8-1843]: https://github.com/nyldn/claude-octopus/pull/1843
+[v12.3.8-1847]: https://github.com/nyldn/claude-octopus/pull/1847
+[v12.3.8-1848]: https://github.com/nyldn/claude-octopus/pull/1848
+[v12.3.8-1850]: https://github.com/nyldn/claude-octopus/pull/1850
+[v12.3.8-1851]: https://github.com/nyldn/claude-octopus/pull/1851
+[v12.3.8-1852]: https://github.com/nyldn/claude-octopus/pull/1852
+[v12.3.8-1853]: https://github.com/nyldn/claude-octopus/pull/1853
+[v12.3.8-1854]: https://github.com/nyldn/claude-octopus/pull/1854
+[v12.3.8-1855]: https://github.com/nyldn/claude-octopus/pull/1855
+
+## [12.3.7] - 2026-12-28
+
+### Fixed
+
+- Doc Sync compares committed changes so staged and unstaged work stays outside its documentation analysis. ([#1844](https://github.com/nyldn/claude-octopus/pull/1844))
+- Doc Sync can commit its own staged deletions and renames without including unrelated staged work. ([#1845](https://github.com/nyldn/claude-octopus/pull/1845))
+- Doc Sync compares feature commits with the fetched default branch. It stops when the selected branch has no common history and names the ref used when it falls back offline. The lookup does not prompt through OpenSSH. ([#1846](https://github.com/nyldn/claude-octopus/pull/1846), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+
+## [12.3.6] - 2026-12-27
+
+### Fixed
+
+- Doc Sync preserves unusual filenames and warns when its 30-file limit skips Markdown files. ([#1839])
+- The Develop skill stops before implementation when a workflow state check reports an error. ([#1840], [#1304])
+- The Deliver skill stops before validation when a workflow state check reports an error. ([#1841], [#1304])
+
+[#1839]: https://github.com/nyldn/claude-octopus/pull/1839
+[#1840]: https://github.com/nyldn/claude-octopus/pull/1840
+[#1841]: https://github.com/nyldn/claude-octopus/pull/1841
+[#1304]: https://github.com/nyldn/claude-octopus/issues/1304
+
+## [12.3.5] - 2026-12-27
+
+### Fixed
+
+- Design Lineage keeps saved designs on the exact Git branch that created them, including branch names with non-breaking spaces. The recovery guide explains how to separate revisions that an older version linked across branches. ([#1833](https://github.com/nyldn/claude-octopus/pull/1833), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+- Quick Mode can commit task files already staged for deletion or rename while preserving unrelated staged and unstaged edits. ([#1835](https://github.com/nyldn/claude-octopus/pull/1835), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+
+### Tests
+
+- Split the slowest Ship tests across CI shards and refreshed shard weights using measured run times. ([#1832](https://github.com/nyldn/claude-octopus/pull/1832), [#1834](https://github.com/nyldn/claude-octopus/pull/1834))
+- Run the Council evidence tests in isolation to keep their time-sensitive checks reliable. ([#1836](https://github.com/nyldn/claude-octopus/pull/1836))
+
 ## [12.3.4] - 2026-12-27
 
 ### Fixed

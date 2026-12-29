@@ -7,7 +7,7 @@
 
 <p align="center">
   <a href="https://github.com/nyldn/claude-octopus/actions/workflows/test.yml"><img src="https://github.com/nyldn/claude-octopus/actions/workflows/test.yml/badge.svg" alt="Tests"></a>
-  <img src="https://img.shields.io/badge/Version-12.3.4-blue" alt="Version 12.3.4">
+  <img src="https://img.shields.io/badge/Version-12.3.8-blue" alt="Version 12.3.8">
   <img src="https://img.shields.io/badge/Claude_Code-v2.1.346+_required-blueviolet" alt="Requires Claude Code v2.1.346+">
   <img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License">
 </p>
@@ -175,13 +175,14 @@ Octopus aligns with the **Agent Plugins v1.0.0** open `plugin.json` specificatio
 <summary>Release roster, model defaults, pricing assumptions, and comparison</summary>
 
 <!-- BEGIN CURRENT RELEASE -->
-> 🆕 **v12.3.4 — Staged Review flags uncommitted submodule changes and Ship shows zero when there are no saved lessons.**
+> 🆕 **v12.3.8 — Finish Branch reviews against the repository default, Ship verifies audit reports, and Staged Review keeps the selected commit.**
 >
 > **Default roster:** Claude Opus 5.6 leads architecture, planning, security reasoning, and final judgment; GPT-6.2 Sol is the independent implementation/review peer; Claude Sonnet 5.6 is the standard Claude seat; Claude Code before v2.1.354, detected Amazon Bedrock setups and Codex hosts use earlier Claude defaults; Fable 5.1 remains an opt-in judgment escalation. Existing model pins and provider configuration still win, except for `providers.claude.opus` saved as `claude-opus-5`, which setup wrote (pin it with `OCTOPUS_OPUS_MODEL`) and the saved Codex model migration that `/octo:model-config` describes; it also lists the settings and files you must update yourself. See [the routing strategy](docs/MODEL-ROUTING-STRATEGY.md).
 <!-- END CURRENT RELEASE -->
 
-[Staged Review](docs/COMMAND-REFERENCE.md#octostaged-review) stops a working-tree review when a selected submodule has uncommitted changes. Review those changes inside the submodule.
-[Ship](docs/COMMAND-REFERENCE.md#ship) shows a single zero when the saved lessons file is empty or contains no lesson headings.
+[Staged Review](docs/COMMAND-REFERENCE.md#octostaged-review) keeps commit reviews on the selected commit even if HEAD moves. Review uncommitted submodule changes inside the submodule.
+[Ship](docs/COMMAND-REFERENCE.md#ship) audits the delivery branch from its common ancestor with the target. It checks the saved report before displaying its findings and stops if Git settings can hide local edits.
+[Doc Sync](skills/skill-doc-sync/SKILL.md) documents committed changes and leaves unrelated staged work in the index when it commits its own edits.
 
 <!-- BEGIN CURRENT MODEL DEFAULTS -->
 - Current fresh configurations use **GPT-6.2 Sol** for Codex implementation/review, **Claude Opus 5.6** for premium Claude work, and **Claude Sonnet 5.6** for the standard Claude seat. Claude Code before v2.1.354, detected Amazon Bedrock setups and Codex hosts use earlier Claude defaults. Some saved Codex model settings, including GPT-5.6 Sol and Terra pins (retiring 2026-12-23), move to current models; `/octo:model-config` lists which fields migrate and which settings, files and models you must update yourself. `OCTOPUS_LEGACY_ROLES=1` restores the pre-frontier role mapping.
@@ -189,7 +190,7 @@ Octopus aligns with the **Agent Plugins v1.0.0** open `plugin.json` specificatio
 
 | Version | Best Features |
 |---------|--------------|
-| **v12.3.4** (new) | Staged Review flags uncommitted submodule changes and Ship shows zero when there are no saved lessons. |
+| **v12.3.8** (new) | Finish Branch reviews against the repository default, Ship verifies audit reports, and Staged Review keeps the selected commit. |
 | **v9** | Up to 10 external provider integrations (Codex, Antigravity CLI, Copilot, Qwen, Ollama, Perplexity, OpenRouter, OrcaRouter, OpenCode, and Grok) — expanded to 12 in v11. See [What's New](docs/WHATS-NEW.md). |
 
 | | Claude Code alone | [Superpowers](https://github.com/obra/superpowers) | Claude Octopus |
