@@ -675,6 +675,11 @@ Restore the full `BASE_COMMIT` from Step 5 before running this block.
 ```bash
 PROJECT_ROOT="$(pwd)"
 : "${BASE_COMMIT:?Restore the frozen BASE_COMMIT from Step 5}"
+# Resolve the base in this project even when launched from a Git hook.
+git_local_env=$(git rev-parse --local-env-vars) || exit 1
+while IFS= read -r git_var; do
+  unset "$git_var" || exit 1
+done <<< "$git_local_env"
 if ! resolved_base=$(git rev-parse --verify --end-of-options "$BASE_COMMIT^{commit}") ||
    [[ "$BASE_COMMIT" != "$resolved_base" ]]; then
   echo 'Restore the full frozen base commit from Step 5 before launching workers.' >&2

@@ -989,7 +989,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                      'stale diagnostics', 'dirty deferred cleanup', 'unreadable cleanup marker',
                      'marker lost before monitoring', 'stalled deferred cleanup',
                      'failed reused copy', 'changed retry base', 'missing retry base',
-                     'launcher base mismatch'):
+                     'launcher base mismatch', 'foreign Git directory'):
         write_fails = scenario == 'write failure'
         concurrent = scenario == 'concurrent retry'
         pending = scenario == 'retry pending cleanup'
@@ -1082,6 +1082,10 @@ exec {real_git} "$@"
                 registry.chmod(0o755)
                 observations = project / 'lock-observations'
                 env.update(LAUNCH_LOCK=str(worker / '.launch.lock'), LOCK_OBSERVATIONS=str(observations))
+            if scenario == 'foreign Git directory':
+                foreign = Path(temporary) / 'foreign.git'
+                subprocess.run(['git', 'init', '-q', '--bare', str(foreign)], env=env, check=True)
+                env['GIT_DIR'] = str(foreign)
             if scenario == 'launcher base mismatch':
                 subprocess.run(['git', 'commit', '-qm', 'new base', '--allow-empty'],
                                cwd=project, env=env, check=True)
@@ -1188,6 +1192,14 @@ exec {real_git} "$@"
                                     capture_output=True, text=True, timeout=15)
             (binary / 'bash').unlink(missing_ok=True)
             worktree = project.parent / '.octo-worktree-repo-WP-1'
+            if scenario == 'foreign Git directory':
+                checks += 1
+                run_dir = next(worker.parent.glob('run-results.*'), None)
+                if (result.returncode or run_dir is None
+                        or (run_dir / 'WP-1/exit-code').read_text().strip() != '0'):
+                    failures.append(f'{tree}: inherited Git directory prevented a valid wave\n'
+                                    f'{result.stdout}{result.stderr}')
+                continue
             run_dir = next(worker.parent.glob('run-results.*'))
             if scenario == 'private launch lock':
                 checks += 1
