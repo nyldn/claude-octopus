@@ -166,16 +166,22 @@ elif scope == 'working-tree':
                          'that need separate source review inside the submodule.')
         staged = subprocess.check_output(['git', 'write-tree'], env=wt_env).decode().strip()
 else:  # commit (HEAD~1..HEAD)
-    head_tree = subprocess.run(['git', 'rev-parse', '--verify', '--quiet', 'HEAD^{tree}'],
+    # Resolve HEAD once so a concurrent checkout or commit cannot mix trees.
+    selected = subprocess.run(['git', 'rev-parse', '--verify', '--quiet', 'HEAD^{commit}'],
+                              capture_output=True, text=True)
+    if selected.returncode != 0:
+        sys.exit('Review incomplete: cannot resolve HEAD commit for commit-scope review.')
+    commit = selected.stdout.strip()
+    head_tree = subprocess.run(['git', 'rev-parse', '--verify', '--quiet', f'{commit}^{{tree}}'],
                                capture_output=True, text=True)
     if head_tree.returncode != 0:
         sys.exit('Review incomplete: cannot resolve HEAD commit for commit-scope review.')
     staged = head_tree.stdout.strip()
-    head_commit = subprocess.check_output(['git', 'cat-file', 'commit', 'HEAD'])
+    head_commit = subprocess.check_output(['git', 'cat-file', 'commit', commit])
     header = head_commit.split(b'\n\n', 1)[0]
     has_parent = any(line.startswith(b'parent ') for line in header.splitlines())
     if has_parent:
-        parent_tree = subprocess.run(['git', 'rev-parse', '--verify', '--quiet', 'HEAD^^{tree}'],
+        parent_tree = subprocess.run(['git', 'rev-parse', '--verify', '--quiet', f'{commit}^^{{tree}}'],
                                      capture_output=True, text=True)
         if parent_tree.returncode != 0:
             sys.exit('Review incomplete: HEAD has a parent commit whose tree is unavailable (for example, a shallow clone).')

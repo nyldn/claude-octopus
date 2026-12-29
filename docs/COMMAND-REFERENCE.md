@@ -681,10 +681,16 @@ Deleting the branch from `origin` requires separate confirmation.
 
 When delivery runs documentation sync, the doc-sync commit contains only the
 files changed during that run. Files with pre-existing edits are skipped.
-Unrelated staged changes stay in the index. Doc Sync scans up to 30 regular
-Markdown files in the project root and one level of subdirectories. It reports
-when eligible files were skipped and stops before editing if discovery fails
-or Git cannot determine which files changed.
+Unrelated staged changes stay in the index, including when Doc Sync commits a
+documentation deletion or rename. Doc Sync scans up to 30 regular Markdown
+files in the project root and one level of subdirectories. It reports when
+eligible files were skipped and stops before editing if discovery fails.
+
+Doc Sync reads committed changes. On a feature branch, it compares against the
+merge base with the fetched default branch advertised by `origin`. It reads the
+remote branch name without fetching or prompting. If the lookup is unavailable,
+it reports the cached or local ref it uses. If the selected default has no
+common history with the feature branch, Doc Sync stops before editing.
 If the current branch has an open pull request, Doc Sync adds a documentation
 summary to the description. A repeat run updates the same section. If Doc Sync
 detects that the description changed while it was working, it asks you to retry.
