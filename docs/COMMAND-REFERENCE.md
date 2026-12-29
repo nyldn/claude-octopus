@@ -552,8 +552,10 @@ Full Double Diamond workflow — all 4 phases in sequence.
 Shows visual indicator: 🐙 (all phases)
 
 Embrace requires a verified delivery report before it marks Deliver complete.
-If reading the report fails after publication, retry with the saved invocation
-marker to recover that run's report.
+If report identity validation fails, keep the invocation marker and run the
+printed verification retry. If full readback fails after identity validation,
+retry with the printed report path and original digest. Keep the invocation
+marker until readback succeeds.
 
 **Note:** Mandatory compliance means Claude cannot skip this workflow for tasks it judges "too simple." The user controls when to use `/octo:embrace`.
 
@@ -641,8 +643,9 @@ Development phase — Multi-AI implementation with quality gates.
 - Shows visual indicator: 🐙 🛠️
 
 The direct command stops before implementation when workflow state cannot
-initialize. The `flow-develop` skill also stops if it cannot select the phase
-or read prior decisions or context. Retry after resolving the state error.
+initialize. The `flow-develop` skill also stops when phase selection or
+reading saved decisions or context reports an error. Retry after resolving
+the state error.
 
 **Natural language triggers:**
 - `octo build X`
@@ -669,8 +672,9 @@ Delivery phase — Validation, quality assurance, and PR comment posting.
 - Shows visual indicator: 🐙 ✅
 
 The direct command stops before validation when workflow state cannot
-initialize. The `flow-deliver` skill also stops if it cannot select the phase
-or read saved decisions or context. Retry after resolving the state error.
+initialize. The `flow-deliver` skill also stops when phase selection or
+reading saved decisions or context reports an error. Retry after resolving
+the state error.
 
 Deliver records a SHA-256 digest when it validates the report. It checks the
 report again before saving completion or preparing a PR summary. If the report
@@ -679,6 +683,7 @@ installation before retrying the failed step.
 
 When you request shipping, project state must record the Deliver phase.
 If it records a different phase, Deliver stops and preserves that state.
+
 Finish Branch reviews against origin's advertised default using the configured
 fetch mapping. If the lookup is unavailable, it reports the cached or local
 ref used for review. Before creating a PR or merging locally, it verifies the

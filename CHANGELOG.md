@@ -6,18 +6,32 @@
 
 ### Fixed
 
-- Ship audits commits from the common ancestor of the delivery branch and its target, so work that only landed on the target stays outside the audit. Ship asks for full history when it cannot safely compare diverged commits in a shallow checkout. ([#1848](https://github.com/nyldn/claude-octopus/pull/1848), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
-- Ship stops before dispatch or report acceptance when sparse checkout or index flags can hide local edits. Preserve local work before clearing those settings and rerunning the audit. ([#1850](https://github.com/nyldn/claude-octopus/pull/1850), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
-- Direct Develop and Deliver commands stop when workflow state cannot initialize. Deliver verifies the published report before recording completion, and Embrace can retry reading a verified report without rerunning Deliver. ([#1843](https://github.com/nyldn/claude-octopus/pull/1843), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
-- Ship displays the audit report only after confirming that its contents still match the report it validated. If the report changed or cannot be read, Ship stops before announcing completion. ([#1853](https://github.com/nyldn/claude-octopus/pull/1853), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
-- Council can ground quotes in a plain evidence directory even when an empty `.git` directory sits above it. ([#1854](https://github.com/nyldn/claude-octopus/pull/1854))
-- Staged Review keeps a commit-scoped review on the selected commit and its parent if `HEAD` moves while it prepares the diff. ([#1855](https://github.com/nyldn/claude-octopus/pull/1855), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
-- Finish Branch reviews commits against the repository's advertised default, including remapped Git tracking refs. It verifies that the comparison still matches before creating a pull request or merging locally. The local merge preserves the earlier `FETCH_HEAD` record. ([#1847](https://github.com/nyldn/claude-octopus/pull/1847), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+- Ship audits commits from the branch's common ancestor with its target. ([#1848][v12.3.8-1848], [#1304])
+  Fetch full history before auditing diverged branches in a shallow checkout.
+- Ship stops if sparse checkout or index flags can hide edits. ([#1850][v12.3.8-1850], [#1304])
+  Preserve local work before clearing those settings.
+- Direct Develop and Deliver stop when workflow state cannot initialize. ([#1843][v12.3.8-1843], [#1304])
+  Deliver verifies its report before completion. Embrace can retry reading that report without rerunning Deliver.
+- Ship stops if its validated audit report changes or cannot be read. ([#1853][v12.3.8-1853], [#1304])
+- Council can ground quotes in an evidence directory with an empty `.git` above it. ([#1854][v12.3.8-1854])
+- Staged Review keeps the selected commit and its parent if `HEAD` moves. ([#1855][v12.3.8-1855], [#1304])
+- Finish Branch reviews against the advertised default, including remapped refs. ([#1847][v12.3.8-1847], [#1304])
+  It checks the comparison before opening a PR or merging locally. Local merges preserve the earlier `FETCH_HEAD`.
 
-### Tests
+### Changed
 
-- Run Council quote-grounding checks in isolation and keep personal Git settings out of their timing fixtures. ([#1851](https://github.com/nyldn/claude-octopus/pull/1851))
-- Show Tangle's output when the missing-marker test fails. ([#1852](https://github.com/nyldn/claude-octopus/pull/1852))
+- Isolate Council quote-grounding tests and exclude personal Git settings from the fixtures. ([#1851][v12.3.8-1851])
+- Show Tangle's output when the missing-marker test fails. ([#1852][v12.3.8-1852])
+
+[v12.3.8-1843]: https://github.com/nyldn/claude-octopus/pull/1843
+[v12.3.8-1847]: https://github.com/nyldn/claude-octopus/pull/1847
+[v12.3.8-1848]: https://github.com/nyldn/claude-octopus/pull/1848
+[v12.3.8-1850]: https://github.com/nyldn/claude-octopus/pull/1850
+[v12.3.8-1851]: https://github.com/nyldn/claude-octopus/pull/1851
+[v12.3.8-1852]: https://github.com/nyldn/claude-octopus/pull/1852
+[v12.3.8-1853]: https://github.com/nyldn/claude-octopus/pull/1853
+[v12.3.8-1854]: https://github.com/nyldn/claude-octopus/pull/1854
+[v12.3.8-1855]: https://github.com/nyldn/claude-octopus/pull/1855
 
 ## [12.3.7] - 2026-12-28
 
