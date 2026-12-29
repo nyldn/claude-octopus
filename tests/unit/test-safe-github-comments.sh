@@ -1802,6 +1802,7 @@ env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1',
            GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.invalid')
 
 failures = []
+controls = 0
 for tree in ('skills', '.claude/skills', 'codex-skills'):
     text = (root / tree / 'skill-finish-branch/SKILL.md').read_text()
     local_merge = text.split('#### Option 2: Merge Locally', 1)[1]
@@ -1809,12 +1810,14 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
     for scenario in ('detached', 'already on base', 'checkout failed', 'fetch failed', 'offline default',
                      'stale cached default', 'default changed during tests',
                      'merge conflict', 'tests failed', 'success', 'selected base',
-                     'missing base', 'missing local base', 'missing review', 'rewound base', 'different merge base',
+                     'missing base', 'missing local base', 'remapped local base', 'missing review',
+                     'rewound base', 'different merge base',
                      'local-only destination', 'independent remote advance',
                      'changed before merge', 'changed during fetch', 'destination moved during cleanup',
                      'changed during tests', 'changed during cleanup', 'other worktree',
                      'tracking branch', 'rebasing worktree', 'bisecting worktree',
                      'unrelated detached worktree'):
+        controls += 1
         with tempfile.TemporaryDirectory(prefix='branch-merge-', dir=sys.argv[2]) as tmp:
             temporary = Path(tmp)
             project = temporary / 'project'
@@ -1880,8 +1883,12 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
                 source.write_text('unsaved feature edit\n')
             elif scenario == 'offline default':
                 git('remote', 'set-url', 'origin', str(temporary / 'missing.git'))
-            elif scenario == 'missing local base':
+            elif scenario in ('missing local base', 'remapped local base'):
                 git('branch', '-d', base_branch)
+                if scenario == 'remapped local base':
+                    git('config', 'remote.origin.fetch', '+refs/heads/main:refs/remotes/origin/review-base')
+                    git('config', 'branch.autoSetupRebase', 'remote')
+                    git('fetch', '-q', 'origin')
             elif scenario in ('merge conflict', 'local-only destination', 'independent remote advance'):
                 git('checkout', '-q', 'main')
                 if scenario == 'merge conflict':
@@ -1968,12 +1975,15 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
                 valid = (result.returncode != 0 and ran_tests and not completed
                          and current == base and saved_feature == feature)
             elif scenario in ('success', 'selected base', 'tracking branch', 'unrelated detached worktree',
-                              'missing local base'):
+                              'missing local base', 'remapped local base'):
                 valid = result.returncode == 0 and ran_tests and completed and not saved_feature
                 valid = valid and current_branch == base_branch and current == feature
-                if scenario == 'missing local base':
+                if scenario in ('missing local base', 'remapped local base'):
                     upstream = git('rev-parse', '--symbolic-full-name', '@{upstream}', check=False)
-                    valid = valid and upstream.stdout.strip() == f'refs/remotes/origin/{base_branch}'
+                    expected_upstream = 'review-base' if scenario == 'remapped local base' else base_branch
+                    valid = valid and upstream.stdout.strip() == f'refs/remotes/origin/{expected_upstream}'
+                    if scenario == 'remapped local base':
+                        valid = valid and git('config', '--get', f'branch.{base_branch}.rebase').stdout.strip() == 'true'
                 if scenario == 'tracking branch':
                     valid = valid and git('config', '--get', 'branch.feature.remote', check=False).returncode == 1
                     valid = valid and git('config', '--get', 'branch.feature.merge', check=False).returncode == 1
@@ -2035,7 +2045,7 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
 if failures:
     print('\n'.join(failures), file=sys.stderr)
     sys.exit(1)
-print('84 production local merge controls passed')
+print(f'{controls} production local merge controls passed')
 PY_MERGE
 then
     test_pass

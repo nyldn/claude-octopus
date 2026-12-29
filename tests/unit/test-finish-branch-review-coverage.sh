@@ -21,7 +21,8 @@ root = Path(sys.argv[1])
 failures = []
 controls = 0
 remote_scenarios = ('fetched trunk', 'ssh trunk', 'offline trunk', 'timeout trunk',
-                    'unfetched trunk', 'rewound trunk', 'quoted trunk')
+                    'unfetched trunk', 'rewound trunk', 'quoted trunk',
+                    'remapped trunk', 'stale remapped trunk', 'wildcard remapped trunk')
 default_scenarios = ('local master', 'no origin', *remote_scenarios, 'unknown base')
 for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills'):
     text = (root / tree / 'skill-finish-branch/SKILL.md').read_text()
@@ -90,6 +91,14 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                     git('update-ref', '-d', 'refs/remotes/origin/trunk')
                 elif scenario == 'rewound trunk':
                     git('--git-dir', str(remote), 'update-ref', 'refs/heads/trunk', base)
+                elif scenario in ('remapped trunk', 'stale remapped trunk', 'wildcard remapped trunk'):
+                    refspec = ('+refs/heads/*:refs/remotes/origin/review/*' if scenario == 'wildcard remapped trunk'
+                               else '+refs/heads/trunk:refs/remotes/origin/review-base')
+                    git('config', 'remote.origin.fetch', refspec)
+                    git('update-ref', '-d', 'refs/remotes/origin/trunk')
+                    git('fetch', '-q', 'origin')
+                    if scenario == 'stale remapped trunk':
+                        git('update-ref', 'refs/remotes/origin/review-base', base)
             else:
                 git('switch', '-qc', 'feature')
             (project / 'change.txt').write_text('reviewed content\n')
@@ -233,7 +242,7 @@ sys.exit(result.returncode)
                                     capture_output=True, text=True, timeout=20)
             blocked = scenario.startswith(('binary', 'gitlink')) or scenario in (
                 'oversized', 'forced text binary', 'transport marker', 'attribute race',
-                'unknown base', 'unfetched trunk', 'rewound trunk',
+                'unknown base', 'unfetched trunk', 'rewound trunk', 'stale remapped trunk',
             )
             valid = result.returncode != 0 and not capture.exists() if blocked else (
                 result.returncode == 0 and capture.exists() and not marker.exists())
@@ -249,6 +258,8 @@ sys.exit(result.returncode)
                 valid = valid and 'could not compare with refs/remotes/origin/trunk' in result.stderr
             if scenario == 'rewound trunk':
                 valid = valid and 'Fetch the default branch' in result.stderr
+            if scenario == 'stale remapped trunk':
+                valid = valid and 'found a stale refs/remotes/origin/review-base' in result.stderr
             if scenario == 'no origin':
                 valid = valid and 'Using refs/heads/main, which may be stale.' in result.stderr
             if scenario in ('offline trunk', 'timeout trunk'):

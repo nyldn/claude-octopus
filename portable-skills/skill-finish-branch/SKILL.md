@@ -68,6 +68,7 @@ unavailable, differs from the advertised tip, or shares no history with HEAD.
 if [ -n "${BASH_VERSION:-}" ]; then eval "$(cat)"; else env "OCTO_ALLOWED_PROVIDERS=${OCTO_ALLOWED_PROVIDERS:-}" bash -c "$(cat)"; fi <<'OCTO_BASH'
 REVIEW_ROOT="${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}"
 base_ref=
+advertised_branch=
 advertised_tip=
 if git remote get-url origin >/dev/null 2>&1; then
   advertised_refs=$(
@@ -79,32 +80,40 @@ if git remote get-url origin >/dev/null 2>&1; then
   ) || advertised_refs=
   while IFS=$'\t' read -r advertised head_label; do
     if [[ "$head_label" == HEAD && "$advertised" == 'ref: refs/heads/'?* ]]; then
-      base_ref=refs/remotes/origin/${advertised#ref: refs/heads/}
+      advertised_branch=${advertised#ref: refs/heads/}
     elif [[ "$head_label" == HEAD ]]; then
       advertised_tip=$advertised
     fi
   done <<< "$advertised_refs"
 fi
 
-offline_comparison=
-if [[ -z "$base_ref" ]]; then
-  offline_comparison=1
+if [[ -n "$advertised_branch" ]]; then
+  BASE_BRANCH=$advertised_branch
+  # Ask Git to resolve the configured fetch mapping without creating a
+  # local branch or changing its configuration.
+  lookup_branch=octopus-finish-review-$$
+  if git config --get-all "branch.$lookup_branch.merge" >/dev/null 2>&1 ||
+     ! base_ref=$(git -c "branch.$lookup_branch.remote=origin" \
+       -c "branch.$lookup_branch.merge=refs/heads/$BASE_BRANCH" \
+       rev-parse --verify --symbolic-full-name "$lookup_branch@{upstream}" 2>/dev/null); then
+    printf 'Branch review could not compare with refs/remotes/origin/%s through the configured fetch mapping. Fetch the default branch and retry.\n' "$BASE_BRANCH" >&2
+    exit 1
+  fi
+else
   base_ref=$(git symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null) || base_ref=
-fi
-if [[ -z "$base_ref" ]]; then
-  for candidate in refs/heads/main refs/heads/master; do
-    if git show-ref --verify --quiet "$candidate"; then
-      base_ref=$candidate
-      break
-    fi
-  done
-fi
-case "$base_ref" in
-  refs/remotes/origin/?*) BASE_BRANCH=${base_ref#refs/remotes/origin/} ;;
-  refs/heads/?*) BASE_BRANCH=${base_ref#refs/heads/} ;;
-  *) printf '%s\n' 'Branch review cannot determine the default branch.' >&2; exit 1 ;;
-esac
-if [[ -n "$offline_comparison" ]]; then
+  if [[ -z "$base_ref" ]]; then
+    for candidate in refs/heads/main refs/heads/master; do
+      if git show-ref --verify --quiet "$candidate"; then
+        base_ref=$candidate
+        break
+      fi
+    done
+  fi
+  case "$base_ref" in
+    refs/remotes/origin/?*) BASE_BRANCH=${base_ref#refs/remotes/origin/} ;;
+    refs/heads/?*) BASE_BRANCH=${base_ref#refs/heads/} ;;
+    *) printf '%s\n' 'Branch review cannot determine the default branch.' >&2; exit 1 ;;
+  esac
   printf 'Branch review could not verify the default branch on origin. Using %s, which may be stale.\n' "$base_ref" >&2
 fi
 
@@ -115,7 +124,7 @@ if ! fetched_tip=$(git rev-parse --verify "${base_ref}^{commit}" 2>/dev/null); t
   printf 'Branch review could not compare with %s. Fetch the default branch and check its history.\n' "$base_ref" >&2
   exit 1
 fi
-if [[ -z "$offline_comparison" && "$fetched_tip" != "$advertised_tip" ]]; then
+if [[ -n "$advertised_branch" && "$fetched_tip" != "$advertised_tip" ]]; then
   printf 'Branch review found a stale %s. Fetch the default branch and retry.\n' "$base_ref" >&2
   exit 1
 fi
@@ -492,10 +501,14 @@ if [[ "$(git rev-parse --verify "$FEATURE_REF^{commit}")" != "$REVIEW_HEAD" ||
   return 1 2>/dev/null || exit 1
 fi
 if [[ -z "$local_destination" ]]; then
-  git switch --create "$BASE_BRANCH" "$destination" || { return 1 2>/dev/null || exit 1; }
-  if git show-ref --verify --quiet "refs/remotes/origin/$BASE_BRANCH"; then
-    git branch --set-upstream-to="origin/$BASE_BRANCH" -- "$BASE_BRANCH" || { return 1 2>/dev/null || exit 1; }
-  fi
+  git switch --no-track --create "$BASE_BRANCH" "$destination" || { return 1 2>/dev/null || exit 1; }
+  # The merge ref is on origin, even when its local tracking ref is remapped.
+  git config --local --replace-all "branch.$BASE_BRANCH.remote" origin &&
+    git config --local --replace-all "branch.$BASE_BRANCH.merge" "$BASE_REF" ||
+    { return 1 2>/dev/null || exit 1; }
+  case "$(git config --get branch.autoSetupRebase)" in
+    remote|always) git config --local "branch.$BASE_BRANCH.rebase" true || { return 1 2>/dev/null || exit 1; } ;;
+  esac
   local_destination=$destination
 else
   git switch -- "$BASE_BRANCH" || { return 1 2>/dev/null || exit 1; }
