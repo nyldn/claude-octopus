@@ -7,6 +7,7 @@
 # get a private TMPDIR and TEST_TMP_DIR. Parallel suites also get private HOME
 # and XDG_{CONFIG,CACHE,STATE}_HOME roots.
 unit/test-council-evidence-and-claims.sh
+unit/test-council-quote-grounding.sh
 unit/test-runner-instrumentation.sh
 unit/test-runner-parallel.sh
 unit/test-runner-sharding.sh
