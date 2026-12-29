@@ -902,6 +902,25 @@ for tree in skills .claude/skills codex-skills; do
         test_fail "only a valid, complete username may appear in a new design"
     fi
 
+    test_case "$tree saves consecutive UI revisions with noclobber enabled"
+    if (
+        cd "$fixture/project" || exit 1
+        export HOME="$fixture/$tree-ui-noclobber-home" USER=reviewer DESIGN_BODY='First design'
+        first=$(bash -C -c "$ui_save") || exit 1
+        first_path=${first#Persisted design: }
+        grep -Fxq 'First design' "$first_path" || exit 1
+        export DESIGN_BODY='Second design'
+        second=$(bash -C -c "$ui_save") || exit 1
+        second_path=${second#Persisted design: }
+        grep -Fxq 'Second design' "$second_path" || exit 1
+        grep -Fxq "supersedes: ${first_path##*/}" "$second_path" || exit 1
+        grep -Fxq 'First design' "$first_path"
+    ); then
+        test_pass
+    else
+        test_fail 'noclobber must allow private staging and reopening the branch lock'
+    fi
+
     test_case "$tree UI save leaves no visible reservation when interrupted before staging"
     if (
         project_dir="$fixture/$tree-interrupted-ui-project"

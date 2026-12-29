@@ -419,7 +419,7 @@ test_case "UI/UX persistence atomically writes unique branch-scoped lineage"
 persistence_contract_ok=true
 for ui_skill in "${UI_UX_DESIGNS[@]}"; do
     persistence=$(sed -n '/^### STEP 8: Present Results and Persist/,/^\*\*Offer next steps:/p' "$ui_skill")
-    lock_line=$(grep -nF 'exec 9>"$LOCK_FILE"' <<< "$persistence" | head -1 | cut -d: -f1 || true)
+    lock_line=$(grep -nF 'exec 9>>"$LOCK_FILE"' <<< "$persistence" | head -1 | cut -d: -f1 || true)
     prior_line=$(grep -nF -- '--branch-designs="$RAW_BRANCH"' <<< "$persistence" | head -1 | cut -d: -f1 || true)
     temp_line=$(grep -n 'TEMP_PATH=.*mktemp' <<< "$persistence" | head -1 | cut -d: -f1 || true)
     write_guard_line=$(grep -nFx 'if ! (' <<< "$persistence" | head -1 | cut -d: -f1 || true)

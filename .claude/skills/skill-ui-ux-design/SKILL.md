@@ -575,7 +575,7 @@ interrupt_design_persistence() {
 trap cleanup_design_persistence EXIT
 trap interrupt_design_persistence HUP INT TERM
 
-if ! exec 9>"$LOCK_FILE"; then
+if ! exec 9>>"$LOCK_FILE"; then
   echo "Design persistence failed: could not open the lineage lock." >&2
   exit 1
 fi
@@ -660,7 +660,7 @@ if ! (
   fi
   printf '%s\n\n' '---' || exit 1
   printf '%s\n' "$DESIGN_BODY"
-) > "$TEMP_PATH"; then
+) >| "$TEMP_PATH"; then
   echo "Design persistence failed: could not write complete temporary document." >&2
   exit 1
 fi
