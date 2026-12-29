@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [12.3.10] - 2026-12-29
+
 ### Fixed
 
 - Quick Mode, task checkpoints, and Doc Sync treat file names as literal paths when committing changes. ([#1863][v12.3.10-1863], [#1304])
