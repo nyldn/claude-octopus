@@ -373,28 +373,8 @@ or rerun the workflow to recover a shell variable.
 Stop on the first failed write. Preserve prior successful writes for inspection
 before retrying; do not present completion while implementation state is incomplete.
 
-```bash
-# Extract key implementation decisions from synthesis
-implementation_approach=$(head -50 "$SYNTHESIS_FILE" | grep -A 3 "## Implementation\|## Approach" | tail -3 | tr '\n' ' ')
-
-# Record implementation decisions
-decision_made=$(echo "$implementation_approach" | grep -o "implemented\|using [A-Za-z0-9 ]*\|chose to\|pattern:" | head -1)
-
-if [[ -n "$decision_made" ]]; then
-  "${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}/scripts/state-manager.sh" write_decision \
-    "develop" \
-    "$decision_made" \
-    "Multi-AI implementation consensus" || exit 1
-fi
-
-# Update develop phase context
-"${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}/scripts/state-manager.sh" update_context \
-  "develop" \
-  "$implementation_approach" || exit 1
-
-# Update metrics
-"${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}/scripts/state-manager.sh" update_metrics "phases_completed" "1" || exit 1
-```
+Run the [Develop state recipe](references/reference.md#record-develop-state)
+using the exact synthesis path validated in Step 4.
 
 **DO NOT PROCEED TO STEP 7 until state updated.**
 
