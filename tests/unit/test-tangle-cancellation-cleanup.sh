@@ -660,6 +660,17 @@ source "$PROJECT_ROOT/scripts/lib/testing.sh"
 # shellcheck source=/dev/null
 source "$WORKFLOWS"
 
+# The write-scope gate inspects PROJECT_ROOT. Use a private repository so files
+# written by suites running in parallel cannot fail it.
+PROJECT_ROOT="$TEST_TMP_DIR/repo"
+mkdir -p "$PROJECT_ROOT/scripts/lib"
+: > "$PROJECT_ROOT/scripts/lib/workflows.sh"
+git -C "$PROJECT_ROOT" init -q
+git -C "$PROJECT_ROOT" add .
+git -C "$PROJECT_ROOT" -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false \
+    commit -q --no-verify -m fixture
+cd "$PROJECT_ROOT"
+
 CYAN=""
 MAGENTA=""
 GREEN=""
