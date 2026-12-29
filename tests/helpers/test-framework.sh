@@ -86,7 +86,14 @@ read_skill_contract() {
         [[ -f "$root/$reference" ]] || return 1
         cat "$root/$reference" || return 1
         printf '\n'
-    done < <(grep -Eo "skills/${name}/references/[a-zA-Z0-9_.-]+\.md" "$entry" | awk '!seen[$0]++')
+    done < <(
+        {
+            grep -Eo "skills/${name}/references/[a-zA-Z0-9_.-]+\.md" "$entry"
+            # Relative Markdown links resolve beside the skill entry.
+            grep -Eo '\]\(references/[a-zA-Z0-9_.-]+\.md' "$entry" |
+                sed "s#^](#skills/${name}/#"
+        } | awk '!seen[$0]++'
+    )
 }
 
 read_claude_skill_contract() {
