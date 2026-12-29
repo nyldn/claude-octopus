@@ -48,7 +48,7 @@ if [[ -z "${TEST_TMP_DIR:-}" ]]; then
     TEST_TMP_DIR="${_octopus_test_temp_base%/}/octopus-tests-$$"
     unset _octopus_test_temp_base
 # Suites delete TEST_TMP_DIR on exit, so refuse a shared (sticky), root, home, or checkout directory.
-elif [[ -k "$TEST_TMP_DIR" || "$TEST_TMP_DIR" -ef / || "$TEST_TMP_DIR" -ef "${HOME:-/}" || "$TEST_TMP_DIR" -ef "${BASH_SOURCE[0]%/*}/../.." ]]; then
+elif [[ -k "$TEST_TMP_DIR" || "$TEST_TMP_DIR" -ef / || "$TEST_TMP_DIR" -ef "${HOME:-/}" || "$TEST_TMP_DIR" -ef "$(dirname -- "${BASH_SOURCE[0]}")/../.." ]]; then
     printf 'Refusing TEST_TMP_DIR=%s: tests delete this directory. Use a new, empty one.\n' "$TEST_TMP_DIR" >&2
     exit 2
 fi
