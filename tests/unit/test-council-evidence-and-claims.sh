@@ -2,6 +2,9 @@
 # Council evidence collection and claim verification.
 set -euo pipefail
 
+# Serial suites keep the caller's HOME, so ignore personal Git signing and hooks.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+
 SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd -P "$SCRIPT_DIR/../.." && pwd)"
 # shellcheck source=tests/helpers/test-framework.sh

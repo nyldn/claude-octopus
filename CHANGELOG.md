@@ -6,6 +6,55 @@
 
 - Added the `trustedrouter-agent` provider. Set `TRUSTEDROUTER_API_KEY` and choose a model.
 
+## [12.3.9] - 2026-12-29
+
+### Fixed
+
+- Develop requires a readable synthesis before saving state. ([#1857][v12.3.9-1857], [#1304])
+- Task checkpoints commit only confirmed files and preserve unrelated staged work. ([#1858][v12.3.9-1858], [#1304])
+- Provider dispatch stops if the active allowlist is unreadable. ([#1860][v12.3.9-1860], [#1304])
+
+### Changed
+
+- Workflow contract tests follow relative links to skill references. ([#1859][v12.3.9-1859])
+
+[v12.3.9-1857]: https://github.com/nyldn/claude-octopus/pull/1857
+[v12.3.9-1858]: https://github.com/nyldn/claude-octopus/pull/1858
+[v12.3.9-1859]: https://github.com/nyldn/claude-octopus/pull/1859
+[v12.3.9-1860]: https://github.com/nyldn/claude-octopus/pull/1860
+
+## [12.3.8] - 2026-12-28
+
+### Fixed
+
+- Ship audits commits from the branch's common ancestor with its target. ([#1848][v12.3.8-1848], [#1304])
+  Fetch full history before auditing diverged branches in a shallow checkout.
+- Ship stops if sparse checkout or index flags can hide edits. ([#1850][v12.3.8-1850], [#1304])
+  Preserve local work before clearing those settings.
+- Direct Develop and Deliver stop when workflow state cannot initialize. ([#1843][v12.3.8-1843], [#1304])
+  Deliver verifies its report before completion. Embrace can retry reading that report without rerunning Deliver.
+- Ship stops if its validated audit report changes or cannot be read. ([#1853][v12.3.8-1853], [#1304])
+- Council can ground quotes in an evidence directory with an empty `.git` above it. ([#1854][v12.3.8-1854])
+- Staged Review keeps the selected commit and its parent if `HEAD` moves. ([#1855][v12.3.8-1855], [#1304])
+- Finish Branch reviews against the advertised default, including remapped refs. ([#1847][v12.3.8-1847], [#1304])
+  It checks the comparison before opening a PR or merging locally. Local merges preserve the earlier `FETCH_HEAD`.
+
+### Changed
+
+- Make Council quote-grounding tests more reliable by running them in isolation. ([#1851][v12.3.8-1851])
+  The fixtures ignore personal Git settings.
+- Show captured output when Tangle execution fails in the missing-marker test. ([#1852][v12.3.8-1852])
+
+[v12.3.8-1843]: https://github.com/nyldn/claude-octopus/pull/1843
+[v12.3.8-1847]: https://github.com/nyldn/claude-octopus/pull/1847
+[v12.3.8-1848]: https://github.com/nyldn/claude-octopus/pull/1848
+[v12.3.8-1850]: https://github.com/nyldn/claude-octopus/pull/1850
+[v12.3.8-1851]: https://github.com/nyldn/claude-octopus/pull/1851
+[v12.3.8-1852]: https://github.com/nyldn/claude-octopus/pull/1852
+[v12.3.8-1853]: https://github.com/nyldn/claude-octopus/pull/1853
+[v12.3.8-1854]: https://github.com/nyldn/claude-octopus/pull/1854
+[v12.3.8-1855]: https://github.com/nyldn/claude-octopus/pull/1855
+
 ## [12.3.7] - 2026-12-28
 
 ### Fixed
