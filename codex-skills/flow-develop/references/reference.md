@@ -401,17 +401,23 @@ if [[ ! -f "$synthesis_file" || ! -r "$synthesis_file" ]]; then
   exit 1
 fi
 
-# Retain the last three approach lines from the first 50 report lines.
-implementation_approach=$(awk '
-  NR > 50 { exit }
-  /## (Implementation|Approach)/ { through = NR + 3 }
-  NR <= through {
-    oldest = previous
-    previous = latest
-    latest = $(0) " "
-  }
-  END { printf "%s%s%s", oldest, previous, latest }
-' < "$synthesis_file") || exit 1
+# Read through EOF to catch I/O errors, but keep only approach text from the first 50 lines.
+if ! implementation_approach=$(
+  set -o pipefail
+  cat -- "$synthesis_file" | awk '
+    NR > 50 { next }
+    /## (Implementation|Approach)/ { through = NR + 3 }
+    NR <= through {
+      oldest = previous
+      previous = latest
+      latest = $(0) " "
+    }
+    END { printf "%s%s%s", oldest, previous, latest }
+  '
+); then
+  printf '%s\n' 'Cannot read the Develop synthesis from Step 4.' >&2
+  exit 1
+fi
 
 # A readable report may have no approach heading or decision phrase.
 decision_made=

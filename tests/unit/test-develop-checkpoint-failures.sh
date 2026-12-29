@@ -463,8 +463,9 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
     section = reference_path.read_text().split('## Record Develop state', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
     for strict in (False, True):
-        for report in ('with-decision', 'without-decision', 'no-approach', 'missing', 'unset', 'directory'):
-            report_ok = report in ('with-decision', 'without-decision', 'no-approach')
+        for report in ('with-decision', 'without-decision', 'no-approach', 'long-report',
+                       'missing', 'unset', 'directory', 'read-error'):
+            report_ok = report in ('with-decision', 'without-decision', 'no-approach', 'long-report')
             operations = ['update_context', 'update_metrics'] if report_ok else []
             if report == 'with-decision':
                 operations.insert(0, 'write_decision')
@@ -485,10 +486,15 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                             'with-decision': '## Implementation\nimplemented the request\n',
                             'without-decision': '## Implementation\nplain design description\n',
                             'no-approach': '# Results\nThe changes passed their tests.\n',
+                            'long-report': '## Approach\nplain design description\n' +
+                                           ('Detailed results\n' * 20000) +
+                                           '## Implementation\nimplemented out of scope\n',
                         }[report]
                         synthesis.write_text(report_text)
                     elif report == 'directory':
                         synthesis.mkdir()
+                    elif report == 'read-error':
+                        synthesis.write_text('## Implementation\nimplemented before the read error\n')
                     env = dict(os.environ, OCTO_ROOT=str(plugin), CLAUDE_PLUGIN_ROOT=str(plugin),
                                CODEX_PLUGIN_ROOT=str(plugin), SYNTHESIS_FILE=str(synthesis),
                                STATE_CALLS=str(calls), FAIL_OPERATION=failing)
@@ -500,6 +506,9 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                         if calls.exists():
                             calls.unlink()
                         program = recipe + '\nprintf "completion reached\\n"'
+                        if report == 'read-error':
+                            # Model a reader that fails after returning a valid-looking prefix.
+                            program = 'cat() { command cat "$@"; return 23; }\n' + program
                         if conditional:
                             program = '(\n' + program + '\n) && exit 0; exit $?'
                         options = ['-eu', '-o', 'pipefail'] if strict else []
@@ -510,7 +519,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                         should_complete = report_ok and failing == 'none'
                         valid = ((result.returncode == 0) == should_complete and observed == expected and
                                  ('completion reached' in result.stdout) == should_complete and
-                                 (report_ok or 'readable synthesis from Step 4' in result.stderr))
+                                 (report_ok or 'readable synthesis from Step 4' in result.stderr
+                                  or (report == 'read-error' and 'Cannot read the Develop synthesis' in result.stderr)))
                         if not valid:
                             failures.append(f'{tree}: fail={failing}, report={report}, '
                                             f'strict={strict}, conditional={conditional}, '
