@@ -6,8 +6,9 @@
 
 ### Fixed
 
-- Quick Mode, task checkpoints, and Doc Sync treat file names as literal paths when committing changes. ([#1863][v12.3.10-1863], [#1304])
-- Spec stops before feature preparation or research when it cannot load workflow state or record its phase. ([#1864][v12.3.10-1864], [#1304])
+- Quick Mode, task checkpoints, and Doc Sync keep file names literal. ([#1863][v12.3.10-1863], [#1304])
+- Spec stops when it cannot load workflow state or record its phase. ([#1864][v12.3.10-1864], [#1304])
+  It stops before feature preparation or provider research.
 
 ### Changed
 
