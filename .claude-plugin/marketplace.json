@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "nyldn plugins for Claude Code workflows.",
-    "version": "12.3.4"
+    "version": "12.3.8"
   },
   "plugins": [
     {
@@ -15,8 +15,8 @@
         "source": "url",
         "url": "https://github.com/nyldn/claude-octopus.git"
       },
-      "description": "v12.3.4 - Staged Review flags uncommitted submodule changes and Ship shows zero when there are no saved lessons. 31 personas, 49 commands, 64 skills. Run /octo:setup.",
-      "version": "12.3.4",
+      "description": "v12.3.8 - Finish Branch reviews against the repository default, Ship verifies audit reports, and Staged Review keeps the selected commit. 31 personas, 49 commands, 64 skills. Run /octo:setup.",
+      "version": "12.3.8",
       "author": {
         "name": "nyldn",
         "url": "https://github.com/nyldn"

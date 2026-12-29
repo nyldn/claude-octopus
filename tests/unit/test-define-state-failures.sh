@@ -617,7 +617,7 @@ deliver-state-failures)
 # Execute the delivered skill recipes with failing persistence helpers.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-test_case "failed state operations stop completion and shipping guidance"
+test_case "failed state operations stop validation, completion, and shipping guidance"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_CONTROLS'
 import hashlib
 import os
@@ -630,14 +630,12 @@ import tempfile
 root = Path(sys.argv[1])
 failures = []
 checked = 0
-for tree in ('.claude/skills', 'skills', 'codex-skills'):
+for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills'):
     entry = root / tree / 'flow-deliver/SKILL.md'
-    if not entry.exists():
-        if tree == 'codex-skills':
-            continue
-        raise AssertionError(f'Missing maintained skill entry: {entry}')
     text = entry.read_text()
     for section, operations in (
+        ('### STEP 3: Read Prior State', ['init_state', 'set_current_workflow', 'get_decisions',
+                                         'get_context discover', 'get_context define', 'get_context develop']),
         ('### STEP 6: Update State', ['update_context', 'update_metrics', 'show_summary']),
         ('## Post-Delivery: Route to Ship', ['update_state']),
     ):
@@ -656,17 +654,25 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                         # Record only successful writes as durable state. A failure
                         # must retain those writes and prevent subsequent operations.
                         saved = temporary / 'saved'
-                        helper_text = ('#!/bin/sh\n'
-                                       'printf "%s\\n" "$1" >> "$STATE_CALLS"\n'
-                                       '[ "$1" != "$FAIL_OPERATION" ] || exit 23\n'
-                                       'printf "%s\\n" "$1" >> "$SAVED_STATE"\n')
+                        helper_text = r"""#!/bin/sh
+operation=$1
+if [ "$operation" = get_context ]; then operation="$1 $2"; fi
+printf '%s\n' "$operation" >> "$STATE_CALLS"
+[ "$operation" != "$FAIL_OPERATION" ] || exit 23
+printf '%s\n' "$operation" >> "$SAVED_STATE"
+case "$operation" in
+    get_decisions) printf '%s\n' '[{"decision":"Saved decision","phase":"develop"}]' ;;
+    get_context*) printf '%s\n' "Saved $2 context" ;;
+esac
+"""
                         for name in ('state-manager.sh', 'octo-state.sh'):
                             helper = plugin / 'scripts' / name
                             helper.write_text(helper_text)
                             helper.chmod(0o755)
                         validation = temporary / 'validation.md'
                         validation.write_text('## Summary\nPass\nreview accepted\n')
-                        env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(plugin), CODEX_PLUGIN_ROOT=str(plugin),
+                        env = dict(os.environ, OCTO_ROOT=str(plugin),
+                                   CLAUDE_PLUGIN_ROOT=str(plugin), CODEX_PLUGIN_ROOT=str(plugin),
                                    VALIDATION_PLUGIN_ROOT=str(plugin),
                                    VALIDATION_FILE=str(validation),
                                    VALIDATION_SHA256=hashlib.sha256(validation.read_bytes()).hexdigest(), STATE_CALLS=str(calls),
@@ -680,10 +686,16 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                         persisted = saved.read_text().splitlines() if saved.exists() else []
                         expected = operations if failing == 'none' else operations[:operations.index(failing) + 1]
                         expected_saved = operations if failing == 'none' else expected[:-1]
+                        context_markers = ('Validation Context Summary:', 'Saved decision',
+                                           'Saved discover context', 'Saved define context', 'Saved develop context')
+                        expected_context = section.startswith('### STEP 3') and failing == 'none'
+                        context_matches = all((marker in result.stdout) == expected_context
+                                              for marker in context_markers)
                         completion = any(marker in result.stdout for marker in
                                          ('completion reached', 'Session Complete', 'WORKFLOW COMPLETE', 'Project ready!'))
                         valid = ((result.returncode == 0) == (failing == 'none') and
                                  observed == expected and persisted == expected_saved and
+                                 context_matches and
                                  completion == (failing == 'none'))
                         if not valid:
                             failures.append(f'{tree}: {section}, fail={failing}, strict={strict}, '
@@ -1130,6 +1142,27 @@ else
     test_fail "ink_deliver returned non-zero in fallback scenario"
 fi
 
+test_case "ink proceeds when an optional delivery excerpt cannot be read"
+unreadable="$RESULTS_DIR/supporting-unreadable.md"
+make_payload OPTIONAL_RESULT 40 > "$unreadable"
+if (
+    head() {
+        if [[ "${*: -1}" == "$unreadable" ]]; then
+            return 1
+        fi
+        command head "$@"
+    }
+    ink_deliver "Deliver with the supplied Develop report" "$tangle_file" &&
+        grep -Fq 'Results synthesized: 3 compact source files' "$INK_DELIVERY_FILE" &&
+        ! grep -Fq 'supporting-unreadable.md' "$INK_DELIVERY_FILE"
+) > "$TEST_ROOT/optional.out" 2> "$TEST_ROOT/optional.err" &&
+   grep -Fq 'Skipping unreadable supporting delivery report' "$TEST_ROOT/optional.err"; then
+    test_pass
+else
+    test_fail "Ink stopped or included a partial optional excerpt"
+fi
+rm -f -- "$unreadable"
+
 test_case "ink falls back when agy succeeds with empty synthesis"
 AGY_EMPTY_SUCCESS=true
 if ink_deliver "Implement the requested feature" "$tangle_file" >/dev/null 2>&1; then
@@ -1394,7 +1427,7 @@ deliver_with_tangle_gate() {
     rm -rf "$RESULTS_DIR" "$RETROSPECTIVE_LOG"
     mkdir -p "$RESULTS_DIR"
     {
-        echo "# Tangle"
+        printf '%s\n' '# Tangle' '<!-- octopus-task-bytes: 4 -->' '## Task: task'
         [[ -z "$gate_line" ]] || echo "$gate_line"
         echo "Implementation notes for the requested feature."
     } > "$tangle_file"
@@ -1402,29 +1435,139 @@ deliver_with_tangle_gate() {
     ink_deliver "Implement the requested feature" "$tangle_file" >/dev/null 2>&1
 }
 
-test_case "tangle results without a quality gate line skip the failure retrospective"
-if deliver_with_tangle_gate ""; then
-    calls="$(retrospective_calls)"
-    if [[ "$calls" == "0" ]]; then
-        test_pass
-    else
-        test_fail "retrospective_ceremony ran $calls time(s) without a failed quality gate"
-    fi
+test_case "ink rejects an unusable explicit Develop report before dispatch"
+if (
+    cd "$TEST_ROOT" || exit 1
+    printf '%s\n' 'Earlier phase report' > "$RESULTS_DIR/probe-synthesis-earlier.md"
+    mkdir directory
+    : > empty.md
+    mkfifo fifo || exit 1
+    printf '%s\n' 'Unreadable report' > unreadable.md
+    chmod 000 unreadable.md
+    run_agent_sync() { touch dispatched; }
+    reports=(missing.md empty.md directory fifo)
+    [[ -r unreadable.md ]] || reports+=(unreadable.md)
+    for report in "${reports[@]}"; do
+        if ink_deliver task "$report" >/dev/null 2>&1 || [[ -e dispatched ]]; then
+            exit 1
+        fi
+    done
+    ! compgen -G "$RESULTS_DIR/delivery-*.md" >/dev/null
+); then
+    test_pass
 else
-    test_fail "ink_deliver returned non-zero for tangle results without a quality gate line"
+    test_fail "ink dispatched or published with an unusable Develop report"
 fi
 
-test_case "tangle results with a passed quality gate skip the failure retrospective"
-if deliver_with_tangle_gate "### Quality Gate: PASSED"; then
-    calls="$(retrospective_calls)"
-    if [[ "$calls" == "0" ]]; then
+for gate_line in "" '### Quality Gate: UNKNOWN'; do
+    test_case "ink keeps an explicit Develop report with no passing gate partial (${gate_line:-missing})"
+    if deliver_with_tangle_gate "$gate_line" &&
+       [[ "$INK_DELIVERY_COMPLETE" == false ]] &&
+       [[ "$(retrospective_calls)" == 0 ]] &&
+       grep -Fxq '## Status: PARTIAL - Review Required' "$INK_DELIVERY_FILE" &&
+       grep -Fxq -- '- Pre-delivery checks: NEEDS REVIEW' "$INK_DELIVERY_FILE"; then
         test_pass
     else
-        test_fail "retrospective_ceremony ran $calls time(s) after a passed quality gate"
+        test_fail "ink certified a delivery without a recognized Develop gate"
     fi
+done
+
+test_case "ink uses the Develop report available after cost approval for both its gate and context"
+if (
+    report="$RESULTS_DIR/tangle-validation-test.md"
+    display_workflow_cost_estimate() {
+        printf '%s\n' '# Tangle' '### Quality Gate: FAILED' 'Replacement report after approval' > "$report"
+    }
+    deliver_with_tangle_gate '### Quality Gate: PASSED' &&
+        [[ "$INK_DELIVERY_COMPLETE" == false ]] &&
+        [[ "$(retrospective_calls)" == 1 ]] &&
+        grep -Fxq '## Status: PARTIAL - Review Required' "$INK_DELIVERY_FILE" &&
+        grep -Fxq -- '- Pre-delivery checks: NEEDS REVIEW' "$INK_DELIVERY_FILE" &&
+        grep -Fxq 'Replacement report after approval' "$INK_DELIVERY_FILE" &&
+        grep -Fxq -- "- File: $report" "$INK_DELIVERY_FILE"
+); then
+    test_pass
 else
-    test_fail "ink_deliver returned non-zero for tangle results with a passed quality gate"
+    test_fail "ink certified an earlier gate or lost the approved report context"
 fi
+
+test_case "ink stops before dispatch if the Develop report disappears during approval"
+if (
+    display_workflow_cost_estimate() {
+        rm -- "$RESULTS_DIR/tangle-validation-test.md" &&
+            printf '%s\n' 'Earlier phase report' > "$RESULTS_DIR/probe-synthesis-earlier.md"
+    }
+    run_agent_sync() { touch "$TEST_ROOT/dispatched"; }
+    ! deliver_with_tangle_gate '### Quality Gate: PASSED' &&
+        [[ ! -e "$TEST_ROOT/dispatched" && -z "$INK_DELIVERY_FILE" ]]
+); then
+    test_pass
+else
+    test_fail "ink dispatched after its Develop report disappeared"
+fi
+
+test_case "ink uses the captured Develop bytes even if the original changes after gate evaluation"
+if (
+    report="$RESULTS_DIR/tangle-validation-test.md"
+    eval "$(declare -f tangle_report_gate | sed '1s/^tangle_report_gate/read_original_gate/')"
+    tangle_report_gate() {
+        read_original_gate "$1" || return 1
+        printf '%s\n' '# Tangle' 'Unexpected replacement' > "$report"
+    }
+    deliver_with_tangle_gate '### Quality Gate: FAILED' &&
+        grep -Fxq '## Status: PARTIAL - Review Required' "$INK_DELIVERY_FILE" &&
+        grep -Fxq 'Implementation notes for the requested feature.' "$INK_DELIVERY_FILE" &&
+        ! grep -Fq 'Unexpected replacement' "$INK_DELIVERY_FILE"
+); then
+    test_pass
+else
+    test_fail "ink mixed the captured gate with replacement report content"
+fi
+
+test_case "ink stops before dispatch when the Develop excerpt cannot be read"
+if (
+    ink_delivery_sanitize_context() {
+        printf '%s\n' 'Incomplete excerpt'
+        return 1
+    }
+    run_agent_sync() { touch "$TEST_ROOT/dispatched"; }
+    ! deliver_with_tangle_gate '### Quality Gate: PASSED' &&
+        [[ ! -e "$TEST_ROOT/dispatched" && -z "$INK_DELIVERY_FILE" ]]
+); then
+    test_pass
+else
+    test_fail "ink dispatched with an incomplete Develop excerpt"
+fi
+
+test_case "ink can render bounded context with only the Develop snapshot on temporary storage"
+if (
+    mktemp() {
+        case "$1" in
+            */octo-ink-context.*) return 1 ;;
+            *) command mktemp "$@" ;;
+        esac
+    }
+    deliver_with_tangle_gate '### Quality Gate: PASSED' &&
+        [[ "$INK_DELIVERY_COMPLETE" == true ]] &&
+        grep -Fxq 'Implementation notes for the requested feature.' "$INK_DELIVERY_FILE"
+); then
+    test_pass
+else
+    test_fail "ink requires a second temporary file for bounded delivery context"
+fi
+
+# Develop also finishes successfully with a warning or a reviewed challenge.
+for gate_status in PASSED WARNING CHALLENGED; do
+    test_case "ink completes delivery for the recognized Develop gate $gate_status"
+    if deliver_with_tangle_gate "### Quality Gate: $gate_status" &&
+       [[ "$INK_DELIVERY_COMPLETE" == true ]] &&
+       [[ "$(retrospective_calls)" == 0 ]] &&
+       grep -Fxq '## Status: COMPLETE' "$INK_DELIVERY_FILE"; then
+        test_pass
+    else
+        test_fail "ink did not complete delivery for Develop gate $gate_status"
+    fi
+done
 
 test_case "tangle results with a failed quality gate run the failure retrospective once"
 if deliver_with_tangle_gate "### Quality Gate: FAILED"; then
