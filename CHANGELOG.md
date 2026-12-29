@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Develop stops before updating workflow state when it cannot read the synthesis report. ([#1857](https://github.com/nyldn/claude-octopus/pull/1857), [#1304])
+- Task checkpoints commit only the files you confirm and keep unrelated staged work in the index. ([#1858](https://github.com/nyldn/claude-octopus/pull/1858), [#1304])
+
+### Changed
+
+- Workflow contract tests follow relative links to skill references. ([#1859](https://github.com/nyldn/claude-octopus/pull/1859))
+
 ## [12.3.8] - 2026-12-28
 
 ### Fixed
