@@ -286,8 +286,8 @@ fi
 ## Step 9: Commit Doc Changes
 
 Commit the files recorded during this run. Add each repository-relative file
-path as a separately quoted argument after `set --`. Leave the list empty if
-this run made no edits.
+path as a separate single-quoted argument after `set --`, and write a single
+quote inside a path as `'\''`. Leave the list empty if this run made no edits.
 
 ```bash
 set --
