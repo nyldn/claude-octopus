@@ -797,7 +797,7 @@ test_pass
 test_case "P2-1: closing fence on own line, distinct newline vs literal backslash-n filenames, and tab-safe summaries"
 _special_json="$(python3 -c 'import json; print(json.dumps(["src/a\nb.txt", "src/a\\nb.txt", "src/col1\tcol2.txt"]))')"
 _prompt_json="$(octo_review_divide_files_prompt_from_json "codex" "$_special_json")"
-if printf '%s\n' "$_prompt_json" | grep -qx '<<<END_ASSIGNED_FILES>>>'; then
+if grep -qx '<<<END_ASSIGNED_FILES>>>' <<< "$_prompt_json"; then
     :
 else
     test_fail "<<<END_ASSIGNED_FILES>>> is not on its own line in prompt_from_json"
@@ -811,7 +811,7 @@ _f_nl=$'src/a\nb.txt'
 _f_lit='src/a\nb.txt'
 _f_tab=$'src/col1\tcol2.txt'
 _prompt_us="$(octo_review_divide_files_prompt "codex" "${_f_nl}${_us}${_f_lit}${_us}${_f_tab}")"
-if printf '%s\n' "$_prompt_us" | grep -qx '<<<END_ASSIGNED_FILES>>>'; then
+if grep -qx '<<<END_ASSIGNED_FILES>>>' <<< "$_prompt_us"; then
     :
 else
     test_fail "<<<END_ASSIGNED_FILES>>> is not on its own line in divide_files_prompt"

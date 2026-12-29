@@ -250,7 +250,7 @@ canonical_provider() {
 
 provider_known() {
     local provider="$1"
-    echo "$KNOWN_PROVIDERS" | grep -qw "$provider"
+    grep -qw "$provider" <<< "$KNOWN_PROVIDERS"
 }
 
 unique_provider_list() {
@@ -292,7 +292,7 @@ parse_provider_args() {
 current_provider_allowlist_or_all() {
     local current
     if declare -f octo_provider_allowlist_value >/dev/null 2>&1; then
-        current="$(octo_provider_allowlist_value)"
+        current="$(octo_provider_allowlist_value)" || return 1
     else
         current="${OCTO_ALLOWED_PROVIDERS:-}"
     fi
@@ -332,7 +332,7 @@ cmd_provider_allowlist() {
     local source="unset" value=""
     if declare -f octo_provider_allowlist_source >/dev/null 2>&1; then
         source="$(octo_provider_allowlist_source)"
-        value="$(octo_provider_allowlist_value)"
+        value="$(octo_provider_allowlist_value)" || return 1
     else
         value="${OCTO_ALLOWED_PROVIDERS:-}"
         [[ -n "$value" ]] && source="env:OCTO_ALLOWED_PROVIDERS"
@@ -369,7 +369,7 @@ cmd_enable() {
         [[ "$arg" == "--global" ]] && scope="global"
     done
     local existing add merged
-    existing="$(current_provider_allowlist_or_all)"
+    existing="$(current_provider_allowlist_or_all)" || return 1
     add="$(parse_provider_args "$@")"
     merged="$(unique_provider_list $existing $add)"
     write_provider_allowlist "$scope" "$merged"
@@ -382,7 +382,7 @@ cmd_disable() {
     done
 
     local existing remove keep="" token blocked should_remove
-    existing="$(current_provider_allowlist_or_all)"
+    existing="$(current_provider_allowlist_or_all)" || return 1
     remove="$(parse_provider_args "$@")"
 
     for token in $existing; do
@@ -607,7 +607,7 @@ cmd_list() {
     local allowlist_source allowlist_value
     if declare -f octo_provider_allowlist_source >/dev/null 2>&1; then
         allowlist_source="$(octo_provider_allowlist_source)"
-        allowlist_value="$(octo_provider_allowlist_value)"
+        allowlist_value="$(octo_provider_allowlist_value)" || return 1
     else
         allowlist_source="env"
         allowlist_value="${OCTO_ALLOWED_PROVIDERS:-}"
@@ -728,7 +728,7 @@ cmd_set() {
     [[ -z "$provider" || -z "$model" ]] && { usage; exit 1; }
 
     # v8.49.0: Provider whitelist validation
-    if ! echo "$KNOWN_PROVIDERS" | grep -qw "$provider"; then
+    if ! grep -qw "$provider" <<< "$KNOWN_PROVIDERS"; then
         if [[ "$force" != "true" ]]; then
             log_error "Unknown provider '$provider'. Valid: $KNOWN_PROVIDERS"
             echo "  Use --force to set a custom provider (e.g., for local proxies)" >&2
@@ -784,7 +784,7 @@ cmd_route() {
     [[ -z "$phase" || -z "$target" ]] && { usage; exit 1; }
 
     # v8.49.0: Validate phase name
-    if ! echo "$KNOWN_PHASES" | grep -qw "$phase"; then
+    if ! grep -qw "$phase" <<< "$KNOWN_PHASES"; then
         log_error "Unknown phase '$phase'. Valid phases: $KNOWN_PHASES"
         exit 1
     fi
@@ -874,7 +874,7 @@ cmd_models() {
                 --reasoning) [[ "$reasoning" != "yes" ]] && continue ;;
                 --budget)    [[ "$tier" != "budget" ]] && continue ;;
                 --premium)   [[ "$tier" != "premium" ]] && continue ;;
-                *)           echo "$name" | grep -qi "$filter" || continue ;;
+                *)           grep -qi "$filter" <<< "$name" || continue ;;
             esac
         fi
 

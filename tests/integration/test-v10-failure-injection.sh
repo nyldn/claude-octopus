@@ -272,7 +272,7 @@ test_probe_handles_timeout() {
     # In dry-run mode, timeout won't trigger — just verify it doesn't crash
     if [[ $exit_code -eq 0 ]]; then
         test_skip "Timeout not exercised in dry-run mode"
-    elif echo "$output" | grep -qi "timeout\|timed out"; then
+    elif grep -qi "timeout\|timed out" <<< "$output"; then
         test_pass
     else
         test_fail "Probe failed unexpectedly (exit $exit_code): $output"
@@ -426,7 +426,7 @@ fi
 
 # List jobs
 job_list=$(list_jobs)
-if echo "$job_list" | grep -q "test-job"; then
+if grep -q "test-job" <<< "$job_list"; then
     pass "list_jobs finds saved job"
 else
     fail "list_jobs doesn't find saved job"
@@ -512,7 +512,7 @@ result=$(policy_check "${JOBS_DIR}/test-job.json" 2>/dev/null) || true
 allowed=$(echo "$result" | jq -r '.allowed')
 if [[ "$allowed" == "false" ]]; then
     reason=$(echo "$result" | jq -r '.reason')
-    if echo "$reason" | grep -q "KILL_ALL"; then
+    if grep -q "KILL_ALL" <<< "$reason"; then
         pass "KILL_ALL switch blocks jobs"
     else
         fail "KILL_ALL switch wrong reason: $reason"

@@ -711,7 +711,7 @@ get_agent_command() {
             fi
             local ull_tool_fragment=""
             octo_tool_loop_requires_no_tools "$phase" "$role" && ull_tool_fragment="--tool-policy none"
-            echo "${PLUGIN_DIR}/scripts/helpers/openai-compatible-agent.py --provider uberllm --base-url https://api.uberllm.dev/v1 --api-key-env UBERLLM_API_KEY --model ${model} ${ull_tool_fragment} --cwd ${PWD}"
+            echo "${PLUGIN_DIR}/scripts/helpers/openai-compatible-agent.py --provider uberllm --base-url https://api.martllm.com/v1 --api-key-env UBERLLM_API_KEY --model ${model} ${ull_tool_fragment} --cwd ${PWD}"
             ;;
         api-route-agent)  # API Route via the OpenAI-compatible tool-loop agent
             if [[ "$agent_type" == *:* ]]; then
@@ -2022,7 +2022,7 @@ find_capable_fallback() {
         openrouter)
             candidates=(z-ai/glm-5 moonshotai/kimi-k2.5 deepseek/deepseek-v4-pro deepseek/deepseek-r1-0528) ;;
         orcarouter)
-            candidates=(anthropic/claude-haiku-4.5 anthropic/claude-sonnet-4.6 anthropic/claude-opus-4.8) ;;
+            candidates=(anthropic/claude-haiku-4.5 anthropic/claude-sonnet-4.6) ;;
         perplexity)
             candidates=(sonar sonar-pro) ;;
         cursor-agent)

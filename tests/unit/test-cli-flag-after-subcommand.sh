@@ -221,7 +221,7 @@ EOF
 
     if [[ "$mode_value" == "false" ]]; then
         # Match actual output format: "Switched to 🔧 Dev Mode (forced)"
-        if echo "$output" | grep -qi "Dev Mode"; then
+        if grep -qi "Dev Mode" <<< "$output"; then
             test_pass
         else
             test_fail "Should show Dev Mode message: $output"
@@ -274,7 +274,7 @@ EOF
 
     if [[ "$mode_value" == "true" ]]; then
         # Match actual output format: "Switched to 🎓 Knowledge Mode (forced)"
-        if echo "$output" | grep -qi "Knowledge Mode"; then
+        if grep -qi "Knowledge Mode" <<< "$output"; then
             test_pass
         else
             test_fail "Should show Knowledge Mode message: $output"
@@ -323,7 +323,7 @@ EOF
     status_output=$(cli_config="$TEST_CONFIG_FILE" run_orchestrate knowledge-mode status 2>&1) || true
 
     # Match actual output format: "🎓 Knowledge Mode FORCED"
-    if echo "$status_output" | grep -qi "Knowledge Mode"; then
+    if grep -qi "Knowledge Mode" <<< "$status_output"; then
         # Switch back to dev mode
         cli_config="$TEST_CONFIG_FILE" run_orchestrate dev >/dev/null 2>&1
 
@@ -332,7 +332,7 @@ EOF
         status_output2=$(cli_config="$TEST_CONFIG_FILE" run_orchestrate knowledge-mode status 2>&1) || true
 
         # Match actual output: "🔧 Dev Mode FORCED" or "Auto-Detect Mode"
-        if echo "$status_output2" | grep -qi "Dev Mode"; then
+        if grep -qi "Dev Mode" <<< "$status_output2"; then
             test_pass
         else
             test_fail "Dev mode should persist: $status_output2"
@@ -380,7 +380,7 @@ EOF
 
     # Without knowledge_work_mode field, defaults to auto-detect mode
     # Match actual output: "Auto-Detect Mode" or "Dev Mode"
-    if echo "$output" | grep -qi "Auto-Detect Mode\|Dev Mode"; then
+    if grep -qi "Auto-Detect Mode\|Dev Mode" <<< "$output"; then
         test_pass
     else
         test_fail "Old config should default to Auto-Detect or Dev mode: $output"

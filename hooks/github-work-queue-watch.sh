@@ -70,7 +70,7 @@ if ! git -C "$cwd" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
 fi
 
 remote_urls=$(git -C "$cwd" remote -v 2>/dev/null || true)
-if ! printf '%s\n' "$remote_urls" | grep -qE 'github\.com[:/]nyldn/(claude-octopus|claude-octopus-dev)(\.git)?'; then
+if ! grep -qE 'github\.com[:/]nyldn/(claude-octopus|claude-octopus-dev)(\.git)?' <<< "$remote_urls"; then
     emit_continue
     exit 0
 fi

@@ -157,21 +157,21 @@ validate_frontmatter() {
   local has_description=false
   local has_trigger=false
 
-  if echo "$frontmatter" | grep -q "^name:"; then
+  if grep -q "^name:" <<< "$frontmatter"; then
     has_name=true
     pass "$filename: Has 'name' field"
   else
     fail "$filename: Missing required 'name' field"
   fi
 
-  if echo "$frontmatter" | grep -q "^description:"; then
+  if grep -q "^description:" <<< "$frontmatter"; then
     has_description=true
     pass "$filename: Has 'description' field"
   else
     fail "$filename: Missing required 'description' field"
   fi
 
-  if echo "$frontmatter" | grep -q "^trigger:"; then
+  if grep -q "^trigger:" <<< "$frontmatter"; then
     has_trigger=true
     pass "$filename: Has 'trigger' field"
   else
@@ -199,7 +199,7 @@ validate_frontmatter() {
     if [ -n "$desc_value" ]; then
       pass "$filename: 'description' has value"
       # v8.0: Verify single-line format — check if description line itself ends with |
-      if echo "$desc_line" | grep -qE "^description:[[:space:]]*\|[[:space:]]*$"; then
+      if grep -qE "^description:[[:space:]]*\|[[:space:]]*$" <<< "$desc_line"; then
         fail "$filename: 'description' uses multi-line format (should be single-line per v8.0)"
       fi
     else
@@ -215,14 +215,14 @@ validate_frontmatter() {
 
       # Manual-only skills use the trigger field as slash-menu guidance, never
       # as permission for model invocation.
-      if echo "$frontmatter" | grep -q "EXPLICITLY USE"; then
+      if grep -q "EXPLICITLY USE" <<< "$frontmatter"; then
         pass "$filename: 'trigger' contains explicit-use pattern"
       else
         warn "$filename: 'trigger' missing 'EXPLICITLY USE' pattern"
       fi
 
       # Check for "DO NOT activate" pattern
-      if echo "$frontmatter" | grep -q "DO NOT activate"; then
+      if grep -q "DO NOT activate" <<< "$frontmatter"; then
         pass "$filename: 'trigger' contains exclusion pattern"
       else
         warn "$filename: 'trigger' missing 'DO NOT activate' exclusion pattern"

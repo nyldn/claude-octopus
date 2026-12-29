@@ -215,14 +215,14 @@ echo "📦 Checking plugin zip/plugin-url release smoke..."
 
 if command -v claude >/dev/null 2>&1; then
     CLAUDE_HELP=$(claude --help 2>/dev/null || true)
-    if echo "$CLAUDE_HELP" | grep -q -- '--plugin-url'; then
+    if grep -q -- '--plugin-url' <<< "$CLAUDE_HELP"; then
         echo -e "  ${GREEN}✓ Claude Code supports --plugin-url${NC}"
     else
         echo -e "  ${YELLOW}WARNING: Claude Code does not advertise --plugin-url; update to v2.1.129+ for URL smoke tests${NC}"
         ((warnings++)) || true
     fi
 
-    if echo "$CLAUDE_HELP" | grep -q -- '--plugin-dir' && echo "$CLAUDE_HELP" | grep -q '\.zip'; then
+    if grep -q -- '--plugin-dir' <<< "$CLAUDE_HELP" && grep -q '\.zip' <<< "$CLAUDE_HELP"; then
         echo -e "  ${GREEN}✓ Claude Code supports --plugin-dir .zip archives${NC}"
     else
         echo -e "  ${YELLOW}WARNING: Claude Code does not advertise --plugin-dir .zip support; update to v2.1.128+ for archive smoke tests${NC}"
@@ -262,7 +262,7 @@ if command -v claude >/dev/null 2>&1; then
                 ((errors++)) || true
             fi
 
-            if command -v python3 >/dev/null 2>&1 && echo "$CLAUDE_HELP" | grep -q -- '--plugin-url'; then
+            if command -v python3 >/dev/null 2>&1 && grep -q -- '--plugin-url' <<< "$CLAUDE_HELP"; then
                 PLUGIN_URL_PORT="${OCTOPUS_RELEASE_SMOKE_PORT:-48731}"
                 (cd "$PLUGIN_ZIP_DIR" && python3 -m http.server "$PLUGIN_URL_PORT" --bind 127.0.0.1 >"$PLUGIN_ZIP_DIR/http.log" 2>&1) &
                 PLUGIN_URL_SERVER_PID=$!
@@ -313,7 +313,7 @@ REGISTERED_COMMANDS=$(grep -o 'commands/[^"]*\.md' "$ROOT_DIR/.claude-plugin/plu
 
 # Find unregistered commands
 for cmd_file in $COMMAND_FILES; do
-    if ! echo "$REGISTERED_COMMANDS" | grep -q "^${cmd_file}$"; then
+    if ! grep -q "^${cmd_file}$" <<< "$REGISTERED_COMMANDS"; then
         echo -e "  ${RED}ERROR: Command file '$cmd_file' not registered in plugin.json${NC}"
         ((errors++)) || true
     fi
@@ -321,7 +321,7 @@ done
 
 # Find registered but missing commands
 for reg_cmd in $REGISTERED_COMMANDS; do
-    if ! echo "$COMMAND_FILES" | grep -q "^${reg_cmd}$"; then
+    if ! grep -q "^${reg_cmd}$" <<< "$COMMAND_FILES"; then
         echo -e "  ${RED}ERROR: Registered command '$reg_cmd' does not exist${NC}"
         ((errors++)) || true
     fi
@@ -483,7 +483,7 @@ else
     MARKETPLACE_DESC=$(grep '"description"' "$ROOT_DIR/.claude-plugin/marketplace.json" | grep -v "Multi-tentacled orchestration" | head -1)
 fi
 
-if echo "$MARKETPLACE_DESC" | grep -q "v$PLUGIN_VERSION"; then
+if grep -q "v$PLUGIN_VERSION" <<< "$MARKETPLACE_DESC"; then
     echo -e "  ${GREEN}✓ Marketplace description mentions v$PLUGIN_VERSION${NC}"
 else
     echo -e "  ${YELLOW}WARNING: Marketplace description may not mention current version v$PLUGIN_VERSION${NC}"

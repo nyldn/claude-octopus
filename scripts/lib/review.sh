@@ -982,7 +982,7 @@ review_extract_output_text() {
 review_output_has_finding_signal() {
     local output_text="$1"
     [[ -n "$output_text" ]] || return 1
-    printf '%s' "$output_text" | grep -Eq '''(^|[^[:alnum:]_])"?severity"?[[:space:]]*:'''
+    grep -Eq '''(^|[^[:alnum:]_])"?severity"?[[:space:]]*:''' <<< "$output_text"
 }
 
 review_extract_findings_text() {

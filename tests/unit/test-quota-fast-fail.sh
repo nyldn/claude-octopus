@@ -539,7 +539,7 @@ test_provider_env_forwards_workspace_dir() {
             build_provider_env "$2"
             printf "%s\n" "${PROVIDER_ENV_ARRAY[@]}"
         ' _ "$PROJECT_ROOT" "$p" 2>/dev/null)"
-        printf '%s\n' "$out" | grep -q '^WORKSPACE_DIR=/tmp/octo-wsdir-probe$' || missing="$missing $p"
+        grep -q '^WORKSPACE_DIR=/tmp/octo-wsdir-probe$' <<< "$out" || missing="$missing $p"
     done
     if [[ -z "$missing" ]]; then
         test_pass

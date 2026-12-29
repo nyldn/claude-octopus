@@ -59,7 +59,7 @@ test_output() {
     output=$(bash -c "$cmd" 2>&1)
     exit_code=$?
 
-    if echo "$output" | grep -qE "$expect_pattern"; then
+    if grep -qE "$expect_pattern" <<< "$output"; then
         echo -e "${GREEN}PASS${NC}"
         ((PASS++))
         return 0

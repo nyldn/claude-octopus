@@ -602,6 +602,117 @@ if [[ "$EUID" -ne 0 ]]; then
     done
 fi
 
+handoff_candidates=("$hook_handoff" "$nested_handoff"
+    "$HOOK_ROOT/project/.octo-continue.md" "$NESTED_HOOK_DIR/.octo-continue.md")
+for skill_file in "$RESUME_SKILL" "$GENERATED_RESUME_SKILL" "$CODEX_RESUME_SKILL" \
+    "$PROJECT_ROOT/portable-skills/skill-resume/SKILL.md" \
+    "$PROJECT_ROOT/adapters/factory/skills/skill-resume/SKILL.md"; do
+    label="${skill_file#"$PROJECT_ROOT"/}"
+    handoff_step="$(extract_first_bash_block "$skill_file" '#### Step 0: Check for the session handoff file')"
+    recipe='
+cat() {
+    if [[ "${!#}" == "$FIXTURE_FAILED_HANDOFF" ]]; then
+        printf "%s\n" "incomplete handoff"
+        return 1
+    fi
+    command cat "$@"
+}
+'"$handoff_step"
+    for index in "${!handoff_candidates[@]}"; do
+        printf 'Complete handoff %s\n\n' "$index" > "${handoff_candidates[index]}"
+    done
+    for index in "${!handoff_candidates[@]}"; do
+        failed="${handoff_candidates[index]}"
+        expected="${handoff_candidates[index+1]:-/dev/null}"
+        test_case "$label discards partial output from handoff candidate $((index + 1))"
+        if run_as_session_shell "$NESTED_HOOK_DIR" "$HOOK_ROOT/home" \
+               env "FIXTURE_FAILED_HANDOFF=$failed" bash -eu -c "$recipe" > "$HOOK_ROOT/selected-handoff" &&
+           cmp -s -- "$expected" "$HOOK_ROOT/selected-handoff"; then
+            test_pass
+        else
+            test_fail "incorrect fallback after a handoff read error"
+        fi
+        rm -f -- "$failed"
+    done
+done
+
+
+# Run the real launcher and fail hashing in one or both lookup directories.
+hash_fixture="$TEST_TMP_DIR/failing-handoff-hash"
+mkdir -p "$hash_fixture"
+cat > "$hash_fixture/sha256sum" <<'SH'
+#!/usr/bin/env bash
+if [[ "$FIXTURE_HASH_FAILURE" == "both" || "$PWD" -ef "$FIXTURE_HASH_FAILURE" ]]; then
+    exit 1
+fi
+if [[ -n "$FIXTURE_SHA256SUM" ]]; then
+    exec "$FIXTURE_SHA256SUM"
+fi
+exec shasum -a 256
+SH
+chmod +x "$hash_fixture/sha256sum"
+real_sha256sum="$(command -v sha256sum || true)"
+root_legacy="$HOOK_ROOT/project/.octo-continue.md"
+nested_legacy="$NESTED_HOOK_DIR/.octo-continue.md"
+relative_state_dir=".relative-workflow-state"
+mkdir -p "$HOOK_ROOT/project/$relative_state_dir"
+printf 'Checkout-relative handoff\n' > "$HOOK_ROOT/project/$relative_state_dir/continue.md"
+
+for skill_file in "$RESUME_SKILL" "$GENERATED_RESUME_SKILL" "$CODEX_RESUME_SKILL" \
+    "$PROJECT_ROOT/portable-skills/skill-resume/SKILL.md" \
+    "$PROJECT_ROOT/adapters/factory/skills/skill-resume/SKILL.md"; do
+    label="${skill_file#"$PROJECT_ROOT"/}"
+    handoff_step="$(extract_first_bash_block "$skill_file" '#### Step 0: Check for the session handoff file')"
+    for scenario in nested-host root-legacy nested-legacy no-handoff; do
+        case "$scenario" in
+            nested-host) expected="$nested_handoff"; failure="$HOOK_ROOT/project" ;;
+            root-legacy) expected="$root_legacy"; failure="$NESTED_HOOK_DIR" ;;
+            nested-legacy) expected="$nested_legacy"; failure=both ;;
+            no-handoff) expected=/dev/null; failure=both ;;
+        esac
+        if [[ "$expected" != /dev/null ]]; then
+            printf 'Complete %s handoff\n\n' "$scenario" > "$expected"
+        fi
+        test_case "$label continues to $scenario after a host state-path error"
+        if run_as_session_shell "$NESTED_HOOK_DIR" "$HOOK_ROOT/home" \
+               env "PATH=$hash_fixture:$PATH" "OCTOPUS_RUNTIME=bash" \
+               "FIXTURE_HASH_FAILURE=$failure" "FIXTURE_SHA256SUM=$real_sha256sum" \
+               bash -eu -c "$handoff_step" > "$HOOK_ROOT/selected-handoff" 2> "$HOOK_ROOT/handoff-diagnostic" &&
+           cmp -s -- "$expected" "$HOOK_ROOT/selected-handoff" &&
+           grep -q 'Cannot identify the project for workflow state' "$HOOK_ROOT/handoff-diagnostic"; then
+            test_pass
+        else
+            test_fail "incorrect fallback after host state-path resolution failed"
+        fi
+        [[ "$expected" == /dev/null ]] || rm -f -- "$expected"
+    done
+
+    test_case "$label keeps relative host handoffs scoped to the invocation directory"
+    if run_as_session_shell "$NESTED_HOOK_DIR" "$HOOK_ROOT/home" \
+           env "OCTOPUS_WORKFLOW_STATE_DIR=$relative_state_dir" \
+           bash -eu -c "$handoff_step" > "$HOOK_ROOT/selected-handoff" &&
+       [[ ! -s "$HOOK_ROOT/selected-handoff" ]]; then
+        test_pass
+    else
+        test_fail "Resume read a handoff outside the configured relative state directory"
+    fi
+
+    written_handoff="$NESTED_HOOK_DIR/$relative_state_dir/continue.md"
+    test_case "$label prefers the handoff the writer saved with a relative override"
+    if run_as_session_shell "$NESTED_HOOK_DIR" "$HOOK_ROOT/home" \
+           env "OCTOPUS_WORKFLOW_STATE_DIR=$relative_state_dir" "$HANDOFF" &&
+       [[ -s "$written_handoff" ]] &&
+       run_as_session_shell "$NESTED_HOOK_DIR" "$HOOK_ROOT/home" \
+           env "OCTOPUS_WORKFLOW_STATE_DIR=$relative_state_dir" \
+           bash -eu -c "$handoff_step" > "$HOOK_ROOT/selected-handoff" &&
+       cmp -s -- "$written_handoff" "$HOOK_ROOT/selected-handoff"; then
+        test_pass
+    else
+        test_fail "the writer's handoff lost precedence to the checkout-relative copy"
+    fi
+    rm -f -- "$written_handoff"
+done
+
 NO_JQ_BIN="$TEST_TMP_DIR/no-jq-bin"
 mkdir -p "$NO_JQ_BIN"
 for tool in bash git mktemp rm python3; do

@@ -49,7 +49,7 @@ USED_PCT=$(BRIDGE_PATH="$BRIDGE" python3 -c "
 import json, os
 try:
     d = json.load(open(os.environ['BRIDGE_PATH']))
-    print(d.get('used_pct', 0))
+    print(int(d.get('used_pct', 0)))
 except:
     print(0)
 " 2>/dev/null) || USED_PCT=0
@@ -69,13 +69,15 @@ fi
 
 # Debounce: increment counter, fire every 5 tool calls
 COUNT=0
-[[ -f "$DEBOUNCE_FILE" ]] && COUNT=$(<"$DEBOUNCE_FILE" 2>/dev/null) || COUNT=0
+[[ -f "$DEBOUNCE_FILE" ]] && COUNT=$(cat "$DEBOUNCE_FILE" 2>/dev/null) || COUNT=0
+# The counter lives in shared /tmp; arithmetic on unchecked text can run commands.
+[[ "$COUNT" =~ ^[1-9][0-9]{0,8}$ ]] || COUNT=0
 COUNT=$((COUNT + 1))
 printf '%s' "$COUNT" > "$DEBOUNCE_FILE" 2>/dev/null || true
 
 # Check for severity escalation (bypasses debounce)
 LAST_SEVERITY=""
-[[ -f "$LAST_SEVERITY_FILE" ]] && LAST_SEVERITY=$(<"$LAST_SEVERITY_FILE" 2>/dev/null) || true
+[[ -f "$LAST_SEVERITY_FILE" ]] && LAST_SEVERITY=$(cat "$LAST_SEVERITY_FILE" 2>/dev/null) || true
 ESCALATED=false
 if [[ "$SEVERITY" == "AUTO_COMPACT" && "$LAST_SEVERITY" != "AUTO_COMPACT" ]]; then
     ESCALATED=true

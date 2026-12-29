@@ -901,11 +901,6 @@ council_role_fit_signal() {
     esac
 }
 
-council_roster_has_provider_org() {
-    local provider_org="$1"
-    jq -e --arg org "$provider_org" 'any(.[]; .provider_org == $org)' <<< "$COUNCIL_ROSTER_JSON" >/dev/null
-}
-
 council_roster_has_model_family() {
     local model_family="$1" member explicit_family spec model
     if jq -e --arg family "$model_family" 'any(.[]; (.model_family // "") == $family)' <<< "$COUNCIL_ROSTER_JSON" >/dev/null; then
@@ -1165,40 +1160,6 @@ council_candidate_personas() {
         docs-architect product-writer ux-researcher academic-writer finance-analyst
 }
 
-council_available_provider_orgs_json() {
-    _council_ensure_defaults
-    local providers="$COUNCIL_PROVIDERS"
-    [[ "$providers" == "auto" ]] && providers="$COUNCIL_DEFAULT_PROVIDERS"
-
-    local json='[]' provider org
-    IFS=',' read -r -a provider_list <<< "$providers"
-    for provider in "${provider_list[@]}"; do
-        provider="${provider// /}"
-        council_provider_is_available "$provider" || continue
-        org="$(council_provider_org "$provider")"
-        json="$(jq -c --arg org "$org" 'if index($org) then . else . + [$org] end' <<< "$json")"
-    done
-    echo "$json"
-}
-
-council_provider_for_org() {
-    local wanted_org="$1"
-    _council_ensure_defaults
-    local providers="$COUNCIL_PROVIDERS"
-    [[ "$providers" == "auto" ]] && providers="$COUNCIL_DEFAULT_PROVIDERS"
-
-    local provider
-    IFS=',' read -r -a provider_list <<< "$providers"
-    for provider in "${provider_list[@]}"; do
-        provider="${provider// /}"
-        if council_provider_is_available "$provider" && [[ "$(council_provider_org "$provider")" == "$wanted_org" ]]; then
-            echo "$provider"
-            return 0
-        fi
-    done
-    return 1
-}
-
 council_available_model_families_json() {
     _council_ensure_defaults
     local providers="$COUNCIL_PROVIDERS"
@@ -1240,25 +1201,6 @@ council_candidate_for_model_family() {
         echo "$candidate|$provider"
         return 0
     done < <(council_candidate_personas)
-    return 1
-}
-
-council_candidate_for_provider_org() {
-    local wanted_org="$1"
-    local provider candidate preferred org
-    provider="$(council_provider_for_org "$wanted_org")" || return 1
-
-    while IFS= read -r candidate; do
-        [[ -n "$candidate" ]] || continue
-        council_roster_contains "$candidate" && continue
-        council_persona_is_pinned "$candidate" && continue
-        preferred="$(council_persona_default_provider "$candidate")"
-        org="$(council_provider_org "$preferred")"
-        [[ "$org" == "$wanted_org" ]] || continue
-        echo "$candidate|$provider"
-        return 0
-    done < <(council_candidate_personas)
-
     return 1
 }
 
@@ -4115,6 +4057,15 @@ def read_git_diff(command, env, limit=MAX_DIFF_BYTES, timeout=10):
             if proc.poll() is None:
                 proc.kill()
 
+def has_git_metadata(directory):
+    # Codex's sandbox briefly leaves an empty .git in temp roots. Git ignores it.
+    try:
+        return bool(os.listdir(directory / ".git"))
+    except FileNotFoundError:
+        return False
+    except NotADirectoryError:
+        return True
+
 def load_diff_sides(git_timeout=10):
     removed, added = [], []
     for path in context_files:
@@ -4160,7 +4111,7 @@ def load_diff_sides(git_timeout=10):
                 # A plain evidence directory has no default Git diff. In a
                 # worktree, or with a requested base, failure is missing evidence.
                 result["diff_unavailable"] = base != "HEAD" or any(
-                    (parent / ".git").exists() for parent in (root, *root.parents))
+                    has_git_metadata(parent) for parent in (root, *root.parents))
             elif raw_diff:
                 result["diff_truncated"] |= len(raw_diff) > MAX_DIFF_BYTES
                 r, a = split_diff(raw_diff[:MAX_DIFF_BYTES].decode("utf-8", "replace"))

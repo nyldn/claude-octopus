@@ -432,7 +432,7 @@ test_lock_multiple_providers() {
     lock_provider "codex"
     lock_provider "agy"
 
-    if echo "$LOCKED_PROVIDERS" | grep -qw "codex" && echo "$LOCKED_PROVIDERS" | grep -qw "agy"; then
+    if grep -qw "codex" <<< "$LOCKED_PROVIDERS" && grep -qw "agy" <<< "$LOCKED_PROVIDERS"; then
         test_pass
     else
         test_fail "Expected both codex and agy locked, got '$LOCKED_PROVIDERS'"

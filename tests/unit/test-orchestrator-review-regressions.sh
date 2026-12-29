@@ -488,8 +488,8 @@ test_researcher_policy() {
     local func_body
     func_body=$(sed -n '/^get_tool_policy()/,/^}/p' "$ALL_SRC")
 
-    if echo "$func_body" | grep -q "researcher.*read_search\|researcher.*)" && \
-       echo "$func_body" | grep -q "read_search"; then
+    if grep -q "researcher.*read_search\|researcher.*)" <<< "$func_body" && \
+       grep -q "read_search" <<< "$func_body"; then
         test_pass
     else
         test_fail "Researcher not mapped to read_search"
@@ -502,7 +502,7 @@ test_implementer_policy() {
     local func_body
     func_body=$(sed -n '/^get_tool_policy()/,/^}/p' "$ALL_SRC")
 
-    if echo "$func_body" | grep -q "implementer"; then
+    if grep -q "implementer" <<< "$func_body"; then
         test_pass
     else
         test_fail "Implementer not found in policy mapping"
@@ -515,7 +515,7 @@ test_code_reviewer_policy() {
     local func_body
     func_body=$(sed -n '/^get_tool_policy()/,/^}/p' "$ALL_SRC")
 
-    if echo "$func_body" | grep -q "code-reviewer" && echo "$func_body" | grep -q "read_exec"; then
+    if grep -q "code-reviewer" <<< "$func_body" && grep -q "read_exec" <<< "$func_body"; then
         test_pass
     else
         test_fail "Code-reviewer not mapped to read_exec"
@@ -528,7 +528,7 @@ test_synthesizer_policy() {
     local func_body
     func_body=$(sed -n '/^get_tool_policy()/,/^}/p' "$ALL_SRC")
 
-    if echo "$func_body" | grep -q "synthesizer" && echo "$func_body" | grep -q "read_communicate"; then
+    if grep -q "synthesizer" <<< "$func_body" && grep -q "read_communicate" <<< "$func_body"; then
         test_pass
     else
         test_fail "Synthesizer not mapped to read_communicate"
@@ -541,7 +541,7 @@ test_full_no_restriction() {
     local func_body
     func_body=$(sed -n '/^apply_tool_policy()/,/^}/p' "$ALL_SRC")
 
-    if echo "$func_body" | grep -q 'full)'; then
+    if grep -q 'full)' <<< "$func_body"; then
         test_pass
     else
         test_fail "Full policy handling not found"
@@ -554,7 +554,7 @@ test_unknown_role_defaults_read_search() {
     local func_body
     func_body=$(sed -n '/^get_tool_policy()/,/^}/p' "$ALL_SRC")
 
-    if echo "$func_body" | grep -q '\*)' && echo "$func_body" | grep -q '\*) echo "read_search"'; then
+    if grep -q '\*)' <<< "$func_body" && grep -q '\*) echo "read_search"' <<< "$func_body"; then
         test_pass
     else
         test_fail "Unknown role default not read_search"
@@ -567,7 +567,7 @@ test_env_var_disable() {
     local func_body
     func_body=$(sed -n '/^apply_tool_policy()/,/^}/p' "$ALL_SRC")
 
-    if echo "$func_body" | grep -q "OCTOPUS_TOOL_POLICIES"; then
+    if grep -q "OCTOPUS_TOOL_POLICIES" <<< "$func_body"; then
         test_pass
     else
         test_fail "Env var disable check not found"

@@ -98,7 +98,7 @@ qwen_execute() {
             return 1
         fi
         # Check for auth errors
-        if printf '%s' "$response" | grep -qiE 'unauthorized|auth|login|token'; then
+        if grep -qiE 'unauthorized|auth|login|token' <<< "$response"; then
             log ERROR "qwen: Auth failure — set QWEN_API_KEY or configure Coding-Plan (OPENAI_API_KEY + OPENAI_BASE_URL)"
             return 1
         fi

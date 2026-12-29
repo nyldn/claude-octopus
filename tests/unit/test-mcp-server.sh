@@ -199,6 +199,61 @@ else
     test_fail "symlinked MCP entrypoint did not start the server"
 fi
 
+test_case "oversized editor selections keep an exact prefix within the byte limit"
+if node --input-type=module - "$PROJECT_ROOT/mcp-server/dist/index.js" <<'JS'
+import assert from "node:assert/strict";
+import { pathToFileURL } from "node:url";
+
+const { truncateSelection } = await import(pathToFileURL(process.argv[2]).href);
+for (const [selection, bytes] of [["€".repeat(16667), 49998], ["a" + "😀".repeat(12500), 49997], ["x".repeat(50001), 50000]]) {
+  const kept = truncateSelection(selection);
+  assert.equal(Buffer.byteLength(kept), bytes);
+  assert.ok(selection.startsWith(kept));
+}
+assert.equal(truncateSelection("€".repeat(10)), "€".repeat(10));
+JS
+then
+    test_pass
+else
+    test_fail "truncated selection exceeded the limit or altered the text"
+fi
+
+test_case "every MCP tool declares complete, truthful annotations"
+if node --input-type=module - "$PROJECT_ROOT/mcp-server/dist/index.js" <<'JS'
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+
+const send = [
+  { id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "annotations-test", version: "1.0.0" } } },
+  { method: "notifications/initialized" },
+  { id: 2, method: "tools/list" },
+  { id: 3, method: "tools/call", params: { name: "octopus_set_editor_context", arguments: { selection: "€".repeat(16667) } } },
+];
+const result = spawnSync(process.execPath, [process.argv[2]], {
+  encoding: "utf8",
+  input: send.map((m) => JSON.stringify({ jsonrpc: "2.0", ...m }) + "\n").join(""),
+});
+const replies = result.stdout.trim().split("\n").map((l) => JSON.parse(l));
+// 16667 three-byte characters exceed 50,000 bytes; the cut one must be dropped, not replaced.
+assert.match(replies.find((m) => m.id === 3).result.content[0].text, /selection: 16666 chars/);
+const { tools } = replies.find((m) => m.id === 2).result;
+assert.equal(tools.length, 12);
+for (const { name, annotations: a } of tools) {
+  assert.ok(a?.title, `${name}: title`);
+  for (const hint of ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"]) {
+    assert.equal(typeof a[hint], "boolean", `${name}: ${hint}`);
+  }
+}
+assert.deepEqual(tools.filter((t) => t.annotations.readOnlyHint).map((t) => t.name), ["octopus_list_skills"]);
+// Editor context and status both replace saved state, so only the listing is additive.
+assert.deepEqual(tools.filter((t) => !t.annotations.destructiveHint).map((t) => t.name), ["octopus_list_skills"]);
+JS
+then
+    test_pass
+else
+    test_fail "MCP tool annotations are missing or claim read-only for a tool that is not"
+fi
+
 test_case "MCP skill discovery reads recursive canonical SKILL.md files"
 expected_count="$(find "$PROJECT_ROOT/skills" -type f -name SKILL.md | wc -l | tr -d ' ')"
 if node --input-type=module - "$PROJECT_ROOT/mcp-server/dist/index.js" "$expected_count" <<'JS'

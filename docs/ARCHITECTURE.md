@@ -76,7 +76,7 @@ Role-level fallback for the defaults above, notice logging across callers, and f
 
 | Provider | Strengths | Best For |
 |----------|-----------|----------|
-| **Codex (OpenAI, GPT-5.6)** | Edge-case hunting, terminal execution, patch/test loops | Code review (`code-reviewer`), default implementation (`implementer`) |
+| **Codex (OpenAI, GPT-6.2 Sol)** | Edge-case hunting, terminal execution, patch/test loops | Code review (`code-reviewer`), default implementation (`implementer`) |
 | **Antigravity (Google)** | Research synthesis, documentation, broad knowledge | Ecosystem research, best practices, alternative perspectives |
 | **Claude (Opus 5.6)** | Planning, architecture, adversarial reasoning, UI/UX taste | `architect`, `strategist`, `security-reviewer`, `implementer-heavy` |
 | **Claude (Sonnet 5.6)** | Aggregation, final synthesis, workhorse summarization | `synthesizer`; included where the user's Claude Code subscription covers it |

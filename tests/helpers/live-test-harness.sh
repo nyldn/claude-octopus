@@ -189,7 +189,7 @@ live_test() {
     
     # Check expect patterns
     for pattern in "${expect_patterns[@]+"${expect_patterns[@]}"}"; do
-        if ! echo "$output" | grep -qE "$pattern"; then
+        if ! grep -qE "$pattern" <<< "$output"; then
             echo -e "  ${RED}✗ FAILED: Expected pattern not found: $pattern${NC}"
             echo -e "  ${YELLOW}Log: $log_file${NC}"
             LIVE_TESTS_FAILED=$((LIVE_TESTS_FAILED + 1))
@@ -200,7 +200,7 @@ live_test() {
     
     # Check reject patterns
     for pattern in "${reject_patterns[@]+"${reject_patterns[@]}"}"; do
-        if echo "$output" | grep -qE "$pattern"; then
+        if grep -qE "$pattern" <<< "$output"; then
             echo -e "  ${RED}✗ FAILED: Rejected pattern found: $pattern${NC}"
             echo -e "  ${YELLOW}Log: $log_file${NC}"
             LIVE_TESTS_FAILED=$((LIVE_TESTS_FAILED + 1))

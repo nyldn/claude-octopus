@@ -95,19 +95,19 @@ if [[ -z "$TOOL_KEY" ]]; then
         # Valid JSON object, but not a tracked tool (bash/edit/write)
         exit 0
     fi
-    if printf '%s' "$INPUT" | grep -qiE '"(tool_name|tool)"[[:space:]]*:[[:space:]]*"bash"' 2>/dev/null; then
+    if grep -qiE '"(tool_name|tool)"[[:space:]]*:[[:space:]]*"bash"' <<< "$INPUT" 2>/dev/null; then
         TOOL_KEY="bash"
-    elif printf '%s' "$INPUT" | grep -qiE '"(tool_name|tool)"[[:space:]]*:[[:space:]]*"edit"' 2>/dev/null; then
+    elif grep -qiE '"(tool_name|tool)"[[:space:]]*:[[:space:]]*"edit"' <<< "$INPUT" 2>/dev/null; then
         TOOL_KEY="edit"
-    elif printf '%s' "$INPUT" | grep -qiE '"(tool_name|tool)"[[:space:]]*:[[:space:]]*"write"' 2>/dev/null; then
+    elif grep -qiE '"(tool_name|tool)"[[:space:]]*:[[:space:]]*"write"' <<< "$INPUT" 2>/dev/null; then
         TOOL_KEY="write"
     else
         exit 0
     fi
-    if printf '%s' "$INPUT" | grep -qiE '"exit_code"[[:space:]]*:[[:space:]]*[1-9]' 2>/dev/null; then
+    if grep -qiE '"exit_code"[[:space:]]*:[[:space:]]*[1-9]' <<< "$INPUT" 2>/dev/null; then
         IS_FAILURE=true
         ERROR_SNIPPET="non-zero exit code"
-    elif printf '%s' "$INPUT" | grep -qiE '"error"[[:space:]]*:' 2>/dev/null; then
+    elif grep -qiE '"error"[[:space:]]*:' <<< "$INPUT" 2>/dev/null; then
         IS_FAILURE=true
         ERROR_SNIPPET="error in result"
     fi

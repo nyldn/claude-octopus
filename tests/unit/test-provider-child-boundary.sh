@@ -59,7 +59,7 @@ group_provider_child_boundary() {
     (
         unset OCTOPUS_COUNCIL_ACTIVE
         build_provider_env codex
-        printf '%s\n' "${PROVIDER_ENV_ARRAY[@]}" | grep -qE '^OCTOPUS_COUNCIL_ACTIVE='
+        grep -qE '^OCTOPUS_COUNCIL_ACTIVE=' < <(printf '%s\n' "${PROVIDER_ENV_ARRAY[@]}")
     ) && council_guard_ok=n
     if [[ "$council_guard_ok" == y ]]; then
         test_pass

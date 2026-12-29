@@ -128,7 +128,7 @@ policy_check_security() {
     # Check the entire job definition (excluding .security.deny_flags) for any denied flag
     local flag
     for flag in $DENY_FLAGS; do
-        if printf '%s' "$stripped_content" | grep -qF -- "$flag"; then
+        if grep -qF -- "$flag" <<< "$stripped_content"; then
             _policy_deny "Job contains denied flag: ${flag}"
             return 1
         fi

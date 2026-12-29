@@ -9,5 +9,4 @@ octopus_feature_tasks() {
 }
 
 octopus_feature_tasks_parse() { octopus_feature_tasks parse "$@"; }
-octopus_feature_tasks_reconcile() { octopus_feature_tasks reconcile "$@"; }
 octopus_feature_tasks_wave() { octopus_feature_tasks wave "$@"; }

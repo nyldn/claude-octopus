@@ -188,21 +188,24 @@ Provider Availability:
 
 ### STEP 3: Read Prior State (MANDATORY - State Management)
 
-**Before executing the workflow, read any prior context:**
+Read prior workflow state before starting development. If a state operation
+fails, report the error and stop before dispatch.
 
 ```bash
+state_manager="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh"
+
 # Initialize state if needed
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" init_state
+"$state_manager" init_state || exit 1
 
 # Set current workflow
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" set_current_workflow "flow-develop" "develop"
+"$state_manager" set_current_workflow "flow-develop" "develop" || exit 1
 
 # Get prior decisions (critical for implementation)
-prior_decisions=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" get_decisions "all")
+prior_decisions=$("$state_manager" get_decisions "all") || exit 1
 
 # Get context from discover and define phases
-discover_context=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" get_context "discover") || exit 1
-define_context=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" get_context "define") || exit 1
+discover_context=$("$state_manager" get_context "discover") || exit 1
+define_context=$("$state_manager" get_context "define") || exit 1
 
 # Display what you found (if any)
 if [[ "$discover_context" != "null" ]]; then
@@ -303,28 +306,8 @@ or rerun the workflow to recover a shell variable.
 Stop on the first failed write. Preserve prior successful writes for inspection
 before retrying; do not present completion while implementation state is incomplete.
 
-```bash
-# Extract key implementation decisions from synthesis
-implementation_approach=$(head -50 "$SYNTHESIS_FILE" | grep -A 3 "## Implementation\|## Approach" | tail -3 | tr '\n' ' ')
-
-# Record implementation decisions
-decision_made=$(echo "$implementation_approach" | grep -o "implemented\|using [A-Za-z0-9 ]*\|chose to\|pattern:" | head -1)
-
-if [[ -n "$decision_made" ]]; then
-  "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" write_decision \
-    "develop" \
-    "$decision_made" \
-    "Multi-AI implementation consensus" || exit 1
-fi
-
-# Update develop phase context
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" update_context \
-  "develop" \
-  "$implementation_approach" || exit 1
-
-# Update metrics
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" update_metrics "phases_completed" "1" || exit 1
-```
+Run the [Develop state recipe](references/reference.md#record-develop-state)
+using the exact synthesis path validated in Step 4.
 
 **DO NOT PROCEED TO STEP 7 until state updated.**
 

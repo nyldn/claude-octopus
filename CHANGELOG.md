@@ -2,6 +2,206 @@
 
 ## [Unreleased]
 
+## [12.3.8] - 2026-12-28
+
+### Fixed
+
+- Ship audits commits from the branch's common ancestor with its target. ([#1848][v12.3.8-1848], [#1304])
+  Fetch full history before auditing diverged branches in a shallow checkout.
+- Ship stops if sparse checkout or index flags can hide edits. ([#1850][v12.3.8-1850], [#1304])
+  Preserve local work before clearing those settings.
+- Direct Develop and Deliver stop when workflow state cannot initialize. ([#1843][v12.3.8-1843], [#1304])
+  Deliver verifies its report before completion. Embrace can retry reading that report without rerunning Deliver.
+- Ship stops if its validated audit report changes or cannot be read. ([#1853][v12.3.8-1853], [#1304])
+- Council can ground quotes in an evidence directory with an empty `.git` above it. ([#1854][v12.3.8-1854])
+- Staged Review keeps the selected commit and its parent if `HEAD` moves. ([#1855][v12.3.8-1855], [#1304])
+- Finish Branch reviews against the advertised default, including remapped refs. ([#1847][v12.3.8-1847], [#1304])
+  It checks the comparison before opening a PR or merging locally. Local merges preserve the earlier `FETCH_HEAD`.
+
+### Changed
+
+- Make Council quote-grounding tests more reliable by running them in isolation. ([#1851][v12.3.8-1851])
+  The fixtures ignore personal Git settings.
+- Show captured output when Tangle execution fails in the missing-marker test. ([#1852][v12.3.8-1852])
+
+[v12.3.8-1843]: https://github.com/nyldn/claude-octopus/pull/1843
+[v12.3.8-1847]: https://github.com/nyldn/claude-octopus/pull/1847
+[v12.3.8-1848]: https://github.com/nyldn/claude-octopus/pull/1848
+[v12.3.8-1850]: https://github.com/nyldn/claude-octopus/pull/1850
+[v12.3.8-1851]: https://github.com/nyldn/claude-octopus/pull/1851
+[v12.3.8-1852]: https://github.com/nyldn/claude-octopus/pull/1852
+[v12.3.8-1853]: https://github.com/nyldn/claude-octopus/pull/1853
+[v12.3.8-1854]: https://github.com/nyldn/claude-octopus/pull/1854
+[v12.3.8-1855]: https://github.com/nyldn/claude-octopus/pull/1855
+
+## [12.3.7] - 2026-12-28
+
+### Fixed
+
+- Doc Sync compares committed changes so staged and unstaged work stays outside its documentation analysis. ([#1844](https://github.com/nyldn/claude-octopus/pull/1844))
+- Doc Sync can commit its own staged deletions and renames without including unrelated staged work. ([#1845](https://github.com/nyldn/claude-octopus/pull/1845))
+- Doc Sync compares feature commits with the fetched default branch. It stops when the selected branch has no common history and names the ref used when it falls back offline. The lookup does not prompt through OpenSSH. ([#1846](https://github.com/nyldn/claude-octopus/pull/1846), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+
+## [12.3.6] - 2026-12-27
+
+### Fixed
+
+- Doc Sync preserves unusual filenames and warns when its 30-file limit skips Markdown files. ([#1839])
+- The Develop skill stops before implementation when a workflow state check reports an error. ([#1840], [#1304])
+- The Deliver skill stops before validation when a workflow state check reports an error. ([#1841], [#1304])
+
+[#1839]: https://github.com/nyldn/claude-octopus/pull/1839
+[#1840]: https://github.com/nyldn/claude-octopus/pull/1840
+[#1841]: https://github.com/nyldn/claude-octopus/pull/1841
+[#1304]: https://github.com/nyldn/claude-octopus/issues/1304
+
+## [12.3.5] - 2026-12-27
+
+### Fixed
+
+- Design Lineage keeps saved designs on the exact Git branch that created them, including branch names with non-breaking spaces. The recovery guide explains how to separate revisions that an older version linked across branches. ([#1833](https://github.com/nyldn/claude-octopus/pull/1833), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+- Quick Mode can commit task files already staged for deletion or rename while preserving unrelated staged and unstaged edits. ([#1835](https://github.com/nyldn/claude-octopus/pull/1835), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+
+### Tests
+
+- Split the slowest Ship tests across CI shards and refreshed shard weights using measured run times. ([#1832](https://github.com/nyldn/claude-octopus/pull/1832), [#1834](https://github.com/nyldn/claude-octopus/pull/1834))
+- Run the Council evidence tests in isolation to keep their time-sensitive checks reliable. ([#1836](https://github.com/nyldn/claude-octopus/pull/1836))
+
+## [12.3.4] - 2026-12-27
+
+### Fixed
+
+- Staged Review stops when a working-tree review would omit uncommitted changes inside a selected submodule. ([#1828](https://github.com/nyldn/claude-octopus/pull/1828), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+- Ship reports a single zero when there are no saved lesson headings. ([#1830](https://github.com/nyldn/claude-octopus/pull/1830), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+
+### Tests
+
+- The macOS test runner comparison ignores a transient Bash process-group notice. ([#1829](https://github.com/nyldn/claude-octopus/pull/1829))
+
+## [12.3.3] - 2026-12-26
+
+### Fixed
+
+- Research stops if its validated synthesis changes before display. ([#1824][v12.3.3-1824])
+- Staged Review snapshots the working tree using Git's active index. ([#1825][v12.3.3-1825])
+- Staged Review stops for selected paths with index flags that hide edits. ([#1826][v12.3.3-1826])
+- Ship checks archives and submodules before tagging and supports state retries. ([#1806][v12.3.3-1806])
+
+[v12.3.3-1824]: https://github.com/nyldn/claude-octopus/pull/1824
+[v12.3.3-1825]: https://github.com/nyldn/claude-octopus/pull/1825
+[v12.3.3-1826]: https://github.com/nyldn/claude-octopus/pull/1826
+[v12.3.3-1806]: https://github.com/nyldn/claude-octopus/pull/1806
+
+## [12.3.2] - 2026-12-26
+
+### Fixed
+
+- Audit uses the available task tools or keeps its checklist in the conversation when the host does not provide them. ([#1819](https://github.com/nyldn/claude-octopus/pull/1819))
+- Rollback stops before creating a safety checkpoint when it cannot read a valid timestamp. ([#1820](https://github.com/nyldn/claude-octopus/pull/1820))
+- Ship summaries count resolved issues from the saved issue table, still support older checklists, and display a single zero when there are no entries. ([#1821](https://github.com/nyldn/claude-octopus/pull/1821))
+- Resume keeps looking for a saved handoff when it cannot resolve the host state path. ([#1822](https://github.com/nyldn/claude-octopus/pull/1822))
+
+## [12.3.1] - 2026-12-26
+
+### Changed
+
+- Model routing guidance names the current Codex models. Automatic defaults are unchanged.
+- The routing guide says when to step up a model, raise effort, or get a plan challenged.
+- Council can pick a different roster now that benchmark scores count again ([#1813](https://github.com/nyldn/claude-octopus/pull/1813)).
+- Releases finish without a failed npm upload. Publishing to npm is now a manual,
+  optional step.
+
+### Fixed
+
+- Council's benchmark data had expired, which made `--benchmark on` fail. It is current again.
+- Claude models now match their Council benchmark scores.
+- Benchmark refreshes keep upstream's publication date and leave the old data in place on failure.
+- Model cost comparisons apply long-context prices to every GPT seat, not only Astra.
+- The npm and npx install instructions use the published GitHub tags ([#1814](https://github.com/nyldn/claude-octopus/pull/1814)).
+- Council's `--benchmark on` works when Octopus is installed from GitHub ([#1816](https://github.com/nyldn/claude-octopus/pull/1816)).
+- Staged Review keeps both stages on the snapshot admitted at the start of the review.
+  Restoring a review in a new shell requires that original snapshot ([#1815](https://github.com/nyldn/claude-octopus/pull/1815)).
+- The OrcaRouter model picker drops the unverified Opus 4.8 pin ([#1812](https://github.com/nyldn/claude-octopus/pull/1812)).
+- Staged Review preserves spaces in Git paths and stops when the requested path has no changes ([#1817](https://github.com/nyldn/claude-octopus/pull/1817)).
+
+## [12.3.0] - 2026-12-25
+
+### Added
+
+- MCP clients can tell read-only tools from workflows that run external providers.
+
+### Changed
+
+- Three temporary failures without a success in between put a provider on a
+  five-minute cooldown. Errors Octopus does not recognize count as temporary.
+  Set `OCTO_CB_FAILURE_THRESHOLD` (20 at most) and `OCTO_CB_COOLDOWN_SECS` to
+  change the limits.
+- MCP connections use the current protocol fixes from SDK 1.32.3.
+- Less unused code to load: 32 shell functions and two capability flags are gone.
+
+### Fixed
+
+- Background agents that keep timing out, stalling or hitting temporary errors
+  now put their provider on cooldown.
+- Context warnings, which are off by default, now cover 65% and 75% as well as
+  80%, and the 80% warning no longer repeats after every tool call. Set
+  `OCTOPUS_CONTEXT_AWARENESS=on` to turn them on.
+- A finished or failed YAML workflow no longer blocks the next one.
+- YAML workflows return their synthesis path on macOS's Bash 3.2.
+- Hooks no longer run commands planted in their `/tmp` state files.
+- Large non-ASCII editor selections no longer make later MCP calls fail.
+- Reusing a Tangle run ID no longer sends retries to the earlier run's agent.
+  ([#1809](https://github.com/nyldn/claude-octopus/pull/1809))
+
+Except where linked, these changes are in
+[#1808](https://github.com/nyldn/claude-octopus/pull/1808).
+
+## [12.2.5] - 2026-12-24
+
+### Fixed
+
+- Resume keeps looking for a session handoff when an earlier candidate cannot
+  be read. ([#1801](https://github.com/nyldn/claude-octopus/pull/1801))
+- Design Lineage reports non-regular files in the saved designs folder without
+  stalling the keyword search. ([#1802](https://github.com/nyldn/claude-octopus/pull/1802))
+- Factory keeps satisfaction scores tied to their saved holdout evaluation.
+  If the reply changes during scoring, Factory stops before reporting a final
+  score. ([#1749](https://github.com/nyldn/claude-octopus/pull/1749))
+
+These repairs are part of [#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+
+## [12.2.4] - 2026-12-24
+
+### Fixed
+
+- Careful mode no longer misses a destructive command at the start of a very
+  long shell command. ([#1797](https://github.com/nyldn/claude-octopus/pull/1797))
+- Removed the same early-match race from other hooks, scripts and tests.
+- Define saves project state and builds the roadmap from the validated report,
+  even when the workflow continues in a new shell. If the report has changed,
+  Define stops before recording completion. ([#1796](https://github.com/nyldn/claude-octopus/pull/1796), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+- The `uberllm-agent` seat now connects to MartLLM's current API endpoint.
+  Keep using the same API key and model settings. ([#1798](https://github.com/nyldn/claude-octopus/pull/1798))
+- Local issue IDs stay unique past `999`. The next ID uses entries in both
+  open and resolved tables and ignores references in descriptions. ([#1799](https://github.com/nyldn/claude-octopus/pull/1799), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+
+## [12.2.3] - 2026-12-23
+
+### Fixed
+
+- The standalone `discover`, `research`, and `probe` commands stop before
+  dispatching research if workflow state cannot initialize. Dry-run previews
+  remain available. ([#1792](https://github.com/nyldn/claude-octopus/pull/1792))
+- Design Lineage returns the first ten search matches, handles empty results
+  normally, and reports when it cannot access the saved designs.
+  ([#1794](https://github.com/nyldn/claude-octopus/pull/1794))
+  Both repairs are part of [#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+
+### Tests
+
+- Removed timing races in dispatch output and cancellation cleanup tests.
+  ([#1793](https://github.com/nyldn/claude-octopus/pull/1793))
+
 ## [12.2.2] - 2026-12-23
 
 ### Fixed

@@ -828,7 +828,7 @@ test_perplexity_payload_has_max_tokens() {
 }
 EOF
 )
-    if echo "$payload" | grep -q '"max_tokens"'; then
+    if grep -q '"max_tokens"' <<< "$payload"; then
         test_pass
     else
         test_fail "max_tokens field missing from OpenRouter-style payload"
@@ -849,7 +849,7 @@ test_perplexity_payload_with_system_has_max_tokens() {
 }
 EOF
 )
-    if echo "$payload" | grep -q '"max_tokens"'; then
+    if grep -q '"max_tokens"' <<< "$payload"; then
         test_pass
     else
         test_fail "max_tokens field missing from system-message payload"
@@ -887,7 +887,7 @@ test_perplexity_max_tokens_env_override() {
   "max_tokens": ${OCTOPUS_PERPLEXITY_MAX_TOKENS:-4096}
 }
 EOF')
-    if echo "$payload" | grep -q '"max_tokens": 2048'; then
+    if grep -q '"max_tokens": 2048' <<< "$payload"; then
         test_pass
     else
         test_fail "OCTOPUS_PERPLEXITY_MAX_TOKENS override not applied; expected 2048"
@@ -1653,10 +1653,10 @@ else
 fi
 
 # Spawn integration: records failure with classification
-if grep -q 'classify_error' "$PROJECT_ROOT/scripts/lib/spawn.sh" 2>/dev/null; then
+if grep -q 'record_provider_failure "$provider_prefix" "$exit_code"' "$PROJECT_ROOT/scripts/lib/spawn.sh" 2>/dev/null; then
     pass "spawn_agent classifies errors for circuit breaker"
 else
-    fail "spawn error classification" "classify_error not in spawn.sh"
+    fail "spawn error classification" "record_provider_failure not in spawn.sh"
 fi
 
 # Bash 3.2 compat: no ${var,,} in provider-router.sh

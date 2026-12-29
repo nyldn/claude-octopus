@@ -48,30 +48,30 @@ classify_provider_error() {
     lower_error=$(printf '%s' "$error_text" | tr '[:upper:]' '[:lower:]')
 
     # Transient: rate limits, server errors, network issues
-    if printf '%s' "$lower_error" | grep -qE '429|rate.limit|too many requests'; then
+    if grep -qE '429|rate.limit|too many requests' <<< "$lower_error"; then
         echo "transient"; return 0
     fi
-    if printf '%s' "$lower_error" | grep -qE '500|502|503|504|internal server|bad gateway|service unavailable|gateway timeout'; then
+    if grep -qE '500|502|503|504|internal server|bad gateway|service unavailable|gateway timeout' <<< "$lower_error"; then
         echo "transient"; return 0
     fi
-    if printf '%s' "$lower_error" | grep -qE 'timeout|timed out|connection refused|network|ECONNRESET|ECONNREFUSED|ETIMEDOUT'; then
+    if grep -qE 'timeout|timed out|connection refused|network|ECONNRESET|ECONNREFUSED|ETIMEDOUT' <<< "$lower_error"; then
         echo "transient"; return 0
     fi
-    if printf '%s' "$lower_error" | grep -qE 'overloaded|capacity|temporarily'; then
+    if grep -qE 'overloaded|capacity|temporarily' <<< "$lower_error"; then
         echo "transient"; return 0
     fi
 
     # Permanent: auth failures, billing, invalid requests
-    if printf '%s' "$lower_error" | grep -qE '401|403|unauthorized|forbidden|invalid.api.key|authentication'; then
+    if grep -qE '401|403|unauthorized|forbidden|invalid.api.key|authentication' <<< "$lower_error"; then
         echo "permanent"; return 0
     fi
-    if printf '%s' "$lower_error" | grep -qE 'billing|payment|quota exceeded|insufficient'; then
+    if grep -qE 'billing|payment|quota exceeded|insufficient' <<< "$lower_error"; then
         echo "permanent"; return 0
     fi
-    if printf '%s' "$lower_error" | grep -qE '404|not found|invalid model|model.*not.*available'; then
+    if grep -qE '404|not found|invalid model|model.*not.*available' <<< "$lower_error"; then
         echo "permanent"; return 0
     fi
-    if printf '%s' "$lower_error" | grep -qE '400|bad request|invalid.*parameter'; then
+    if grep -qE '400|bad request|invalid.*parameter' <<< "$lower_error"; then
         echo "permanent"; return 0
     fi
 

@@ -235,6 +235,8 @@ from an inferred development checkout.
 ```bash
 # Keep execution and report validation in the same shell invocation.
 OCTO_ROOT="${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}"
+DEFINE_PLUGIN_ROOT=$(cd -- "$OCTO_ROOT" && pwd -P) || exit 1
+OCTO_ROOT=$DEFINE_PLUGIN_ROOT
 bash "$OCTO_ROOT/scripts/helpers/ensure-plugin-root.sh" || exit 1
 # Keep verified research in a private snapshot through dispatch and cost review.
 DEFINE_RUN_DIR=$(mktemp -d) || exit 1
@@ -252,11 +254,14 @@ RUN_MARKER=$(mktemp "$DEFINE_RUN_DIR/invocation.XXXXXX") || exit 1
 RUN_STATUS=0
 OCTOPUS_WORKFLOW_INVOCATION_ID="${RUN_MARKER##*/}" "$OCTO_ROOT/scripts/orchestrate.sh" define "<user's clarification request>" "$DISCOVERY_RESULTS_FILE" || RUN_STATUS=$?
 REPORT_STATUS=0
-SYNTHESIS_FILE=$("$OCTO_ROOT/scripts/helpers/workflow-result.sh" define "$RUN_MARKER" "$RUN_STATUS") || REPORT_STATUS=$?
+REPORT_IDENTITY=$("$OCTO_ROOT/scripts/helpers/workflow-result.sh" define "$RUN_MARKER" "$RUN_STATUS" --identity) || REPORT_STATUS=$?
 rm -f "$RUN_MARKER"
 [[ "$REPORT_STATUS" == 0 ]] || exit "$REPORT_STATUS"
-echo "VALIDATION PASSED: $SYNTHESIS_FILE"
-cat "$SYNTHESIS_FILE"
+SYNTHESIS_SHA256=${REPORT_IDENTITY%%$'\n'*}
+SYNTHESIS_FILE=${REPORT_IDENTITY#*$'\n'}
+"$DEFINE_PLUGIN_ROOT/scripts/helpers/workflow-result.sh" --read-verified "$SYNTHESIS_FILE" "$SYNTHESIS_SHA256" || exit 1
+printf '\nVALIDATION PASSED: %s\nSYNTHESIS_SHA256=%s\nDEFINE_PLUGIN_ROOT=%s\n' \
+  "$SYNTHESIS_FILE" "$SYNTHESIS_SHA256" "$DEFINE_PLUGIN_ROOT"
 ```
 
 The project-scoped host state identifies the current full research artifact,
@@ -311,9 +316,10 @@ Step 4 checks the workflow exit status and validates a fresh
 It rejects missing reports and failed or unknown completion states. The validator
 honors `CLAUDE_PLUGIN_DATA` and `CLAUDE_OCTOPUS_WORKSPACE`.
 
-Use the validated path printed by Step 4. If a later tool call starts a new shell,
-set `SYNTHESIS_FILE` to that exact path. Do not search for a different report
-or rerun the workflow to recover a shell variable.
+Keep the report path, SHA-256, and installation root printed by Step 4. In a
+new shell, restore them as `SYNTHESIS_FILE`, `SYNTHESIS_SHA256`, and
+`DEFINE_PLUGIN_ROOT`. If the handoff is missing or the report has changed,
+stop and report the failed handoff.
 
 **If validation fails:**
 1. Report error to user
@@ -327,14 +333,9 @@ or rerun the workflow to recover a shell variable.
 **After synthesis is verified, record findings and decisions in state:**
 
 ```bash
-: "${SYNTHESIS_FILE:?Restore the validated report path printed by Step 4}"
-if [[ ! -f "$SYNTHESIS_FILE" || ! -r "$SYNTHESIS_FILE" || ! -s "$SYNTHESIS_FILE" ]]; then
-  printf 'Define report is missing, unreadable, or empty: %s\n' "$SYNTHESIS_FILE" >&2
-  exit 1
-fi
-
-# Extract key definition from synthesis
-report_excerpt=$(head -n 50 < "$SYNTHESIS_FILE") || exit 1
+# Extract the definition from the verified bytes of this invocation.
+report_excerpt=$("${DEFINE_PLUGIN_ROOT:?Restore the installation root printed by Step 4}/scripts/helpers/workflow-result.sh" --read-verified \
+  "${SYNTHESIS_FILE:-}" "${SYNTHESIS_SHA256:-}" 50) || exit 1
 key_definition=$(printf '%s\n' "$report_excerpt" |
   { grep -E -A 3 '## Problem Definition|## Summary' || [[ $? == 1 ]]; } |
   tail -n 3 | tr '\n' ' ') || exit 1
@@ -343,19 +344,19 @@ key_definition=$(printf '%s\n' "$report_excerpt" |
 # (You should identify these from the synthesis - e.g., tech stack, approach, patterns)
 decision_pattern='decided to|chose to|selected|using [A-Za-z0-9 ]*'
 if [[ "$key_definition" =~ $decision_pattern ]]; then
-  "${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}/scripts/state-manager.sh" write_decision \
+  "$DEFINE_PLUGIN_ROOT/scripts/state-manager.sh" write_decision \
     "define" \
     "${BASH_REMATCH[0]}" \
     "Consensus from multi-AI definition phase" || exit 1
 fi
 
 # Update define phase context
-"${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}/scripts/state-manager.sh" update_context \
+"$DEFINE_PLUGIN_ROOT/scripts/state-manager.sh" update_context \
   "define" \
   "$key_definition" || exit 1
 
 # Update metrics
-"${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}/scripts/state-manager.sh" update_metrics "phases_completed" "1" || exit 1
+"$DEFINE_PLUGIN_ROOT/scripts/state-manager.sh" update_metrics "phases_completed" "1" || exit 1
 ```
 
 **DO NOT PROCEED TO STEP 7 until state updated.**
@@ -368,7 +369,8 @@ or present the definition as saved while a required write is still failing.
 
 ### STEP 7: Present Problem Definition (Only After Steps 1-6 Complete)
 
-Read the synthesis file and present:
+Use the verified synthesis printed by Step 4. To read it again, use the same
+`--read-verified` command with the restored report identity. Present:
 - Core requirements (must have, should have, nice to have)
 - Technical constraints
 - User needs
@@ -416,21 +418,30 @@ See [`references/reference.md`](references/reference.md) for additional examples
 ## Post-Definition: State Update
 
 After definition completes:
-1. Restore the exact report path printed by Step 4 if this is a fresh shell.
+1. Restore the report path, SHA-256, and installation root from Step 4 if this is a fresh shell.
 2. Populate `.octo/ROADMAP.md` with defined phases and success criteria.
 3. Record completion in `.octo/STATE.md` after the roadmap saves.
 
 ```bash
-: "${SYNTHESIS_FILE:?Restore the validated report path printed by Step 4}"
+(
+  : "${DEFINE_PLUGIN_ROOT:?Restore the installation root printed by Step 4}"
+  synthesis_dir=$(mktemp -d) || exit 1
+  trap 'rm -f -- "$synthesis_dir/synthesis.md"; rmdir -- "$synthesis_dir"' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
 
-# The roadmap helper requires a readable, nonempty synthesis file.
-"${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}/scripts/octo-state.sh" update_roadmap \
-  --from-synthesis "$SYNTHESIS_FILE" || exit 1
+  # Pass the verified bytes to the roadmap writer through a private file.
+  "$DEFINE_PLUGIN_ROOT/scripts/helpers/workflow-result.sh" --read-verified \
+    "${SYNTHESIS_FILE:-}" "${SYNTHESIS_SHA256:-}" > "$synthesis_dir/synthesis.md" || exit 1
 
-# Update state after Definition completion
-"${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}/scripts/octo-state.sh" update_state \
-  --status "complete" \
-  --history "Define phase completed" || exit 1
+  "$DEFINE_PLUGIN_ROOT/scripts/octo-state.sh" update_roadmap \
+    --from-synthesis "$synthesis_dir/synthesis.md" || exit 1
+
+  "$DEFINE_PLUGIN_ROOT/scripts/octo-state.sh" update_state \
+    --status "complete" \
+    --history "Define phase completed" || exit 1
+) || exit 1
 ```
 
 

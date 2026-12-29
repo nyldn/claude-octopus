@@ -10,6 +10,8 @@ esac
 #
 # Kill switch: OCTO_CAREFUL_MODE=off — disables all destructive command checks
 set -euo pipefail
+# Match with here-strings, not `echo | grep -q`: an early match closes the pipe, and
+# pipefail then reports the writer's SIGPIPE as "no match", hiding a dangerous command.
 # EXIT trap — emits diagnostic stderr ONLY when the hook exits non-zero, so
 # the Claude Code harness error "No stderr output" can never recur. EXIT (not
 # ERR) avoids over-firing on intermediate `grep -o`/`cmd | ...` inside $() that
@@ -97,7 +99,7 @@ _octo_direct_sql_pat="^[[:space:]]*(${_octo_sql_pat})"
 _octo_has_destructive_sql() {
     local drop_matches truncate_matches
     drop_matches=$(echo "$CHECK_TEXT" | grep -oiE "$_octo_drop_pat" || true)
-    if [[ -n "$drop_matches" ]] && printf '%s\n' "$drop_matches" | awk '
+    if [[ -n "$drop_matches" ]] && awk '
         {
             if (NF < 3) next
             if (tolower($3) == "if") {
@@ -114,12 +116,12 @@ _octo_has_destructive_sql() {
             exit
         }
         END { exit(found ? 0 : 1) }
-    '; then
+    ' <<< "$drop_matches"; then
         return 0
     fi
     truncate_matches=$(echo "$CHECK_TEXT" | grep -oiE "$_octo_truncate_pat" || true)
     [[ -n "$truncate_matches" ]] || return 1
-    printf '%s\n' "$truncate_matches" | awk '
+    awk '
         {
             raw = $2
             token = tolower(raw)
@@ -137,13 +139,13 @@ _octo_has_destructive_sql() {
             exit
         }
         END { exit(found ? 0 : 1) }
-    '
+    ' <<< "$truncate_matches"
 }
 
 if _octo_has_destructive_sql \
-    && { echo "$CHECK_TEXT" | grep -qiE "$_octo_sql_client_pat" \
-        || echo "$CHECK_TEXT" | grep -qiE "$_octo_direct_sql_pat"; }; then
-    matched=$(echo "$CHECK_TEXT" | grep -oiE "$_octo_sql_pat" | head -1)
+    && { grep -qiE "$_octo_sql_client_pat" <<< "$CHECK_TEXT" \
+        || grep -qiE "$_octo_direct_sql_pat" <<< "$CHECK_TEXT"; }; then
+    matched=$(grep -oiE "$_octo_sql_pat" <<< "$CHECK_TEXT" | head -1 || true)
     _octo_careful_decision "Destructive SQL detected: ${matched}. This permanently destroys data."
     exit 0
 fi
@@ -152,13 +154,13 @@ fi
 # `-f` must be matched as a standalone flag token. The previous `.*-f` matched
 # any branch name containing "-f" (e.g. `git push origin release-final`), so
 # ordinary pushes were flagged as force pushes.
-if echo "$CHECK_TEXT" | grep -qE 'git\s+push\s+([^|;&]*\s)?(-[a-zA-Z]*f|--force(-with-lease)?(=[^ ]*)?)(\s|$)'; then
+if grep -qE 'git\s+push\s+([^|;&]*\s)?(-[a-zA-Z]*f|--force(-with-lease)?(=[^ ]*)?)(\s|$)' <<< "$CHECK_TEXT"; then
     _octo_careful_decision 'Destructive command detected: git push --force. This rewrites remote history and can cause data loss for collaborators.'
     exit 0
 fi
 
 # 4. git reset --hard
-if echo "$CHECK_TEXT" | grep -qE 'git\s+reset\s+--hard'; then
+if grep -qE 'git\s+reset\s+--hard' <<< "$CHECK_TEXT"; then
     _octo_careful_decision 'Destructive command detected: git reset --hard. This discards all uncommitted changes.'
     exit 0
 fi
@@ -169,20 +171,20 @@ fi
 # (`git checkout ./.gitignore`, `git restore ./.env`) — both discard one file, not all.
 # Allow shell-equivalent quoting and `--`, but require the dot path to end at a
 # shell boundary so dotfiles and `./subpaths` remain quiet.
-if echo "$CHECK_TEXT" | grep -qE "git\\s+(checkout|restore)\\s+(--\\s+)?[\"']?\\.(/)?[\"']?([[:space:];|&]|$)"; then
+if grep -qE "git\\s+(checkout|restore)\\s+(--\\s+)?[\"']?\\.(/)?[\"']?([[:space:];|&]|$)" <<< "$CHECK_TEXT"; then
     _octo_careful_decision 'Destructive command detected: git checkout/restore. This discards all unstaged changes.'
     exit 0
 fi
 
 # 6. kubectl delete
-if echo "$CHECK_TEXT" | grep -qE 'kubectl\s+delete'; then
+if grep -qE 'kubectl\s+delete' <<< "$CHECK_TEXT"; then
     _octo_careful_decision 'Destructive command detected: kubectl delete. This removes Kubernetes resources.'
     exit 0
 fi
 
 # 7. docker rm -f / docker system prune
-if echo "$CHECK_TEXT" | grep -qE 'docker\s+rm\s+-f|docker\s+system\s+prune'; then
-    matched=$(echo "$CHECK_TEXT" | grep -oE 'docker\s+(rm\s+-f|system\s+prune)' | head -1)
+if grep -qE 'docker\s+rm\s+-f|docker\s+system\s+prune' <<< "$CHECK_TEXT"; then
+    matched=$(grep -oE 'docker\s+(rm\s+-f|system\s+prune)' <<< "$CHECK_TEXT" | head -1 || true)
     _octo_careful_decision "Destructive command detected: ${matched}. This forcefully removes Docker resources."
     exit 0
 fi

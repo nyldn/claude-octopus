@@ -311,7 +311,7 @@ fi
 test_case "the four providers with a history of silent rejection are covered"
 missing=""
 for provider in commandcode copilot agy grok; do
-    printf '%s\n' "$providers" | grep -qx "$provider" || missing="$missing $provider"
+    grep -qx "$provider" <<< "$providers" || missing="$missing $provider"
 done
 if [[ -z "$missing" ]]; then
     test_pass

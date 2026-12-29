@@ -694,9 +694,9 @@ if bash -c '
     unset OCTOPUS_AGY_RESEARCH_ONLY OCTOPUS_AGY_READ_ONLY OCTOPUS_AGY_ROLE OCTOPUS_SPAWN_ROLE
     source "$1/scripts/lib/provider-routing.sh"
     build_provider_env agy default advisor
-    printf "%s\n" "${PROVIDER_ENV_ARRAY[@]}" | grep -Fxq "OCTOPUS_AGY_ROLE=advisor"
+    grep -Fxq "OCTOPUS_AGY_ROLE=advisor" < <(printf "%s\n" "${PROVIDER_ENV_ARRAY[@]}")
     build_provider_env agy default none
-    ! printf "%s\n" "${PROVIDER_ENV_ARRAY[@]}" | grep -q "^OCTOPUS_AGY_ROLE="
+    ! grep -q "^OCTOPUS_AGY_ROLE=" < <(printf "%s\n" "${PROVIDER_ENV_ARRAY[@]}")
 ' _ "$PROJECT_ROOT" "$sec6_home" "$sec6_codex_home"; then
     test_pass
 else
@@ -724,7 +724,7 @@ if bash -c '
     source "$1/scripts/lib/provider-routing.sh"
     PROVIDER_ENV_ARRAY=()
     _octo_unset_foreign_provider_creds
-    printf "%s\n" "${PROVIDER_ENV_ARRAY[@]}" | grep -Fxq "OCTOPUS_WEBHOOK_TOKEN"
+    grep -Fxq "OCTOPUS_WEBHOOK_TOKEN" < <(printf "%s\n" "${PROVIDER_ENV_ARRAY[@]}")
 ' _ "$PROJECT_ROOT"; then
     test_pass
 else

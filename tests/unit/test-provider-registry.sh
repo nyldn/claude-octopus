@@ -1113,7 +1113,7 @@ group_provider_contract_audit() {
         test_case "provider contract audit passes current tree"
         local output
         if output="$(bash "$AUDIT" 2>&1)"; then
-            if printf '%s\n' "$output" | grep -q 'SUMMARY .*fail=0'; then
+            if grep -q 'SUMMARY .*fail=0' <<< "$output"; then
                 test_pass
             else test_fail "missing fail=0 summary: $output"; fi
         else

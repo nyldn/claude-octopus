@@ -98,7 +98,7 @@ fi
 test_case "Retired /octo:doctor appears only in its documented explanation"
 doctor_lines="$(grep -RFn '/octo:doctor' "${PUBLIC_SURFACES[@]}" || true)"
 if [[ "$(printf '%s\n' "$doctor_lines" | sed '/^$/d' | wc -l | tr -d ' ')" -eq 1 ]] &&
-   printf '%s\n' "$doctor_lines" | grep -Fq 'intentionally leaves `/octo:doctor` unregistered'; then
+   grep -Fq 'intentionally leaves `/octo:doctor` unregistered' <<< "$doctor_lines"; then
   test_pass
 else
   test_fail "retired /octo:doctor must appear once in docs/COMMAND-REFERENCE.md"

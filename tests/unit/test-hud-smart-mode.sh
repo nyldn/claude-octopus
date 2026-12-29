@@ -253,7 +253,7 @@ test_hud_rendering() {
         fail "HUD produces output from test data" "empty output"
     fi
 
-    if echo "$hud_output" | grep -q "Octo"; then
+    if grep -q "Octo" <<< "$hud_output"; then
         pass "HUD output contains Octo column"
     else
         fail "HUD output contains Octo column" "Octo not in output"
@@ -261,7 +261,7 @@ test_hud_rendering() {
 
     # Strip ANSI codes and non-breaking spaces for content matching
     stripped=$(echo "$hud_output" | sed $'s/\x1b\[[0-9;]*m//g' | tr '\xc2\xa0' ' ')
-    if echo "$stripped" | grep -q "Opus"; then
+    if grep -q "Opus" <<< "$stripped"; then
         pass "HUD output shows model name"
     else
         fail "HUD output shows model name" "model not in output"

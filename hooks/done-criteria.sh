@@ -72,13 +72,13 @@ fi
 compound=false
 
 # Pattern 1: Numbered lists (1. foo 2. bar  OR  1) foo 2) bar)
-if printf '%s' "$prompt" | grep -qE '(^|[[:space:]])[0-9]+[.)][[:space:]].*[0-9]+[.)][[:space:]]'; then
+if grep -qE '(^|[[:space:]])[0-9]+[.)][[:space:]].*[0-9]+[.)][[:space:]]' <<< "$prompt"; then
     compound=true
 fi
 
 # Pattern 2: Multiple action verbs connected by conjunctions
 verb_pattern='(add|create|fix|update|implement|remove|delete|change|modify|refactor|write|build|test|deploy|configure|setup|install|move|rename|merge|split|extract|convert)'
-if printf '%s' "$prompt" | grep -qiE "${verb_pattern}.*(and|then|also|plus|additionally|furthermore|next|after that|finally).*${verb_pattern}"; then
+if grep -qiE "${verb_pattern}.*(and|then|also|plus|additionally|furthermore|next|after that|finally).*${verb_pattern}" <<< "$prompt"; then
     compound=true
 fi
 
