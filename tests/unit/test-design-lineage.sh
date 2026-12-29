@@ -1294,6 +1294,36 @@ exec(sys.argv.pop(1))
         fi
     done
 
+    if [[ "$(uname -s)" == Linux ]]; then
+        for writer in ui lineage; do
+            test_case "$tree $writer preserves a legacy predecessor with a non-UTF-8 basename"
+            if (
+                cd "$fixture/project" || exit 1
+                export HOME="$fixture/$tree-legacy-bytes-$writer-home" USER=reviewer DESIGN_BODY='UI design fixture'
+                store=$(design_store "$PWD" "$HOME") || exit 1
+                mkdir -p "$store" || exit 1
+                predecessor=$'legacy-\377-design-1.md'
+                printf '%s\n' '---' 'branch: feature/auth' '---' 'Legacy design' > "$store/$predecessor" || exit 1
+                if [[ "$writer" == ui ]]; then
+                    output=$(bash -c "$ui_save") || exit 1
+                    saved=${output#Persisted design: }
+                else
+                    output=$(SUPERSEDES="$predecessor" bash -c "$save") || exit 1
+                    saved=${output#Design saved to }
+                fi
+                history=$(python3 -I "$PROJECT_ROOT/scripts/helpers/design-revisions.py" "$store" \
+                    --history-from="${saved##*/}" --branch=feature/auth) || exit 1
+                [[ "$history" == "${saved##*/}"$'\n'"$predecessor" ]] || exit 1
+                chosen=$(bash -c "$lookup"$'\nprintf "%s" "$SUPERSEDES"') || exit 1
+                [[ "$chosen" == "${saved##*/}" ]]
+            ); then
+                test_pass
+            else
+                test_fail 'lookup must read the successor and resolve the original filename byte for byte'
+            fi
+        done
+    fi
+
     test_case "$tree refuses to publish an invalid UTF-8 branch name"
     if (
         project_dir="$fixture/$tree-invalid-branch-project"

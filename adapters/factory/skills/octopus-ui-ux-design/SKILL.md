@@ -588,14 +588,16 @@ fi
 PRIOR_DESIGNS=$(python3 -I "$DESIGN_REVISIONS" "$DESIGNS_DIR" \
   --branch-designs="$RAW_BRANCH" ${BRANCH_ARG:+"$BRANCH_ARG"}) || exit 1
 SUPERSEDES=${PRIOR_DESIGNS%%$'\n'*}
-case "$SUPERSEDES" in
-  ' '*|$'\t'*)
-    SUPERSEDES=$(python3 -I "$DESIGN_REVISIONS" "$DESIGNS_DIR" \
-      --quote-predecessor="$SUPERSEDES") || {
-        printf '%s\n' 'Cannot record this legacy filename. Update the Octopus runtime and retry.' >&2
-        exit 1
-      } ;;
-esac
+# Keep legacy filename bytes representable in UTF-8 frontmatter.
+if [[ -n "$SUPERSEDES" ]] &&
+   { [[ "$SUPERSEDES" == ' '* || "$SUPERSEDES" == $'\t'* ]] ||
+     ! python3 -I -c 'import sys; sys.argv[1].encode("utf-8")' "$SUPERSEDES" 2>/dev/null; }; then
+  SUPERSEDES=$(python3 -I "$DESIGN_REVISIONS" "$DESIGNS_DIR" \
+    --quote-predecessor="$SUPERSEDES") || {
+      printf '%s\n' 'Cannot record this legacy filename. Update the Octopus runtime and retry.' >&2
+      exit 1
+    }
+fi
 
 USER_NAME="${USER:-$(whoami)}" || exit 1
 USER_SLUG=$(python3 -I -c '

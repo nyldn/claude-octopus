@@ -191,14 +191,15 @@ SUPERSEDES_FIELD=${SUPERSEDES:-}
 if [[ -n "$SUPERSEDES_FIELD" ]]; then
     python3 -I "$DESIGN_REVISIONS" "$DESIGNS_DIR" \
         --history-from="$SUPERSEDES" --branch="$BRANCH" ${BRANCH_ARG:+"$BRANCH_ARG"} >/dev/null || exit 1
-    case "$SUPERSEDES" in
-        ' '*|$'\t'*)
-            SUPERSEDES_FIELD=$(python3 -I "$DESIGN_REVISIONS" "$DESIGNS_DIR" \
-                --quote-predecessor="$SUPERSEDES") || {
-                    printf '%s\n' 'Cannot record this legacy filename. Update the Octopus runtime and retry.' >&2
-                    exit 1
-                } ;;
-    esac
+    # Keep legacy filename bytes representable in UTF-8 frontmatter.
+    if [[ "$SUPERSEDES" == ' '* || "$SUPERSEDES" == $'\t'* ]] ||
+       ! python3 -I -c 'import sys; sys.argv[1].encode("utf-8")' "$SUPERSEDES" 2>/dev/null; then
+        SUPERSEDES_FIELD=$(python3 -I "$DESIGN_REVISIONS" "$DESIGNS_DIR" \
+            --quote-predecessor="$SUPERSEDES") || {
+                printf '%s\n' 'Cannot record this legacy filename. Update the Octopus runtime and retry.' >&2
+                exit 1
+            }
+    fi
 fi
 timestamps=$(date -u "+%Y%m%d-%H%M%S %Y-%m-%dT%H:%M:%SZ") || exit 1
 IFS=' ' read -r DATETIME CREATED <<< "$timestamps"

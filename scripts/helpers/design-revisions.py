@@ -244,8 +244,9 @@ def main():
     except ValueError as error:
         parser.error(str(error))
     if options.quote_predecessor is not None:
-        # A double-quoted YAML scalar preserves the basename's leading padding.
-        print(json.dumps(options.quote_predecessor))
+        # ASCII escapes preserve leading padding and filesystem bytes that
+        # Python represents with surrogate escapes.
+        print(json.dumps(options.quote_predecessor, ensure_ascii=True))
     elif options.publish_to is not None:
         publish(options.directory, options.publish_to)
     elif options.history_from is not None:
