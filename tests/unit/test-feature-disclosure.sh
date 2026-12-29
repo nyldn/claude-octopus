@@ -921,6 +921,19 @@ EXPECTED
         test_fail "a contract below the limit must publish with the shell tools alone"
     fi
 
+    test_case "${intent_skill#"$PROJECT_ROOT/"} saves under a restrictive caller umask"
+    private_plan=$(mktemp -d "$TEST_TMP_DIR/intent-private.XXXXXX")
+    if (
+        umask 0200
+        INTENT_TEST_PLAN_DIR="$private_plan" USER_GOAL='Private test contract' bash -e "$TEST_TMP_DIR/write-intent.sh"
+    ) 2> "$TEST_TMP_DIR/write-error" &&
+        grep -Fxq 'Private test contract' "$private_plan/session-intent.md" &&
+        [[ -n "$(find "$private_plan/session-intent.md" -perm 600 -print)" ]]; then
+        test_pass
+    else
+        test_fail "the caller's umask must not prevent staging a private contract"
+    fi
+
     test_case "${intent_skill#"$PROJECT_ROOT/"} preserves permissions when replacing a writable contract"
     contract="$INTENT_TEST_PLAN_DIR/session-intent.md"
     chmod 2640 "$contract" || exit 1

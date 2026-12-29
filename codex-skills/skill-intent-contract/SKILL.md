@@ -276,6 +276,7 @@ fi
 PLAN_STORAGE="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/plan-storage.sh"
 OCTO_PLAN_DIR="$("$PLAN_STORAGE" current "$PWD" 2>/dev/null || "$PLAN_STORAGE" create "$PWD")" || exit 1
 (
+    umask 077
     contract_stage=''
     trap 'if [[ -n "$contract_stage" ]]; then
         if [[ "$OSTYPE" == darwin* && -f "$contract_stage/session-intent.md" ]]; then
@@ -331,7 +332,10 @@ OCTO_PLAN_DIR="$("$PLAN_STORAGE" current "$PWD" 2>/dev/null || "$PLAN_STORAGE" c
     check_contract_destination
     contract_saved_metadata="$contract_metadata"
     contract_saved_acl="$contract_acl"
-    (umask 077; : > "$contract_tmp") || exit 1
+    : > "$contract_tmp" || exit 1
+    if [[ "$OSTYPE" == darwin* && -n "$contract_saved_metadata" ]]; then
+        chmod -N "$contract_tmp" || exit 1
+    fi
     cat >| "$contract_tmp" <<EOF || exit 1
 # Intent Contract
 
