@@ -3157,6 +3157,7 @@ nqs_cases=(
     integer-score fenced-score fenced-crlf wrapped-crlf warn-score low-score
     just-below-warn just-below-pass evidence-failure missing-validator validator-error
     capped-primary capped-configured-primary provider-persistence-failure
+    codex-quality-readonly stock-quality-unavailable configured-quality-unavailable
 )
 for nqs_case in "${nqs_cases[@]}"; do
     test_case "Factory admits only successful complete NQS evidence: $nqs_case"
@@ -3168,10 +3169,16 @@ for nqs_case in "${nqs_cases[@]}"; do
         printf '# Fixture spec\n' > spec.md
         OCTOPUS_PROVIDERS_CONFIG="$PWD/providers.json"
         unset OCTOPUS_FACTORY_QUALITY_AGENT OCTOPUS_FACTORY_AGENT OCTOPUS_QUALITY_AGENT
-        if [[ "$nqs_case" == capped-configured-primary ]]; then
-            OCTOPUS_FACTORY_QUALITY_AGENT=claude-sonnet
-            printf '%s\n' '{"routing":{"fallbackChains":{"factory":[{"provider":"agy"}]}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
-        fi
+        case "$nqs_case" in
+            capped-configured-primary|configured-quality-unavailable)
+                OCTOPUS_FACTORY_QUALITY_AGENT=claude-sonnet
+                printf '%s\n' '{"routing":{"fallbackChains":{"factory":[{"provider":"agy"}]}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+                ;;
+            codex-quality-readonly)
+                OCTOPUS_FACTORY_QUALITY_AGENT=codex
+                OCTOPUS_CODEX_SANDBOX=workspace-write
+                ;;
+        esac
         scorecard() {
             jq -n --argjson score "$1" '
                 ["completeness", "clarity", "testability", "feasibility", "specificity",
@@ -3206,6 +3213,12 @@ for nqs_case in "${nqs_cases[@]}"; do
                     empty-primary|wrapped-fallback|wrapped-crlf|nested-wrapper|malformed-wrapper|invalid-fallback) return 0 ;;
                     empty-failed-primary) return 42 ;;
                     capped-primary|capped-configured-primary) return 65 ;;
+                    stock-quality-unavailable|configured-quality-unavailable)
+                        printf '[Provider claude-sonnet unavailable: fixture]\n'
+                        return 1 ;;
+                    codex-quality-readonly)
+                        printf '%s\n' "$OCTOPUS_CODEX_SANDBOX" > sandbox-mode
+                        scorecard 1 ;;
                     provider-persistence-failure) return 74 ;;
                     duplicate) scorecard 1 | jq -c . | sed 's/^{"completeness":1,/{"completeness":0.0,"completeness":1.0,/' ;;
                     out-of-range) scorecard 1.1 | jq -c . ;;
@@ -3263,7 +3276,12 @@ for nqs_case in "${nqs_cases[@]}"; do
         fi
         result=$(score_nlspec_quality spec.md . 2> errors) || exit 1
         case "$nqs_case" in
-            failed-provider|partial|duplicate|out-of-range|boolean|invalid-json|extreme-exponent|capped-primary)
+            codex-quality-readonly)
+                [[ "$result" == '100|PASS' && "$(cat providers)" == codex &&
+                   "$(cat sandbox-mode)" == read-only && "$OCTOPUS_CODEX_SANDBOX" == workspace-write ]]
+                exit $?
+                ;;
+            failed-provider|partial|duplicate|out-of-range|boolean|invalid-json|extreme-exponent|capped-primary|stock-quality-unavailable)
                 [[ "$result" == '0|FAIL' && ! -e nqs-scores.json &&
                    "$(cat providers)" == claude-sonnet ]]
                 exit $?

@@ -8,6 +8,7 @@
 - [REFINEMENT.md](./REFINEMENT.md): `/octo:refine` rubric scoring with Claude and Codex, review-only mode, and budget controls
 - [CLAUDE-NATIVE-INTEGRATION.md](./CLAUDE-NATIVE-INTEGRATION.md): Worker advisors, native evals, hook failure policy, subagent controls and dynamic workflow handoffs
 - [WORKFLOW-METHODS.md](./WORKFLOW-METHODS.md): Architecture, TDD, debugging, decisions, prototypes, routing previews, and resumable setup
+- [Factory provider and model selection](./factory-routing.md)
 - [ARCHITECTURE.md](./ARCHITECTURE.md) — Provider model mapping, execution contracts, and workflow flow
 - [V10-MIGRATION.md](./V10-MIGRATION.md) — V10 compatibility, verification, and rollback guidance
 - [AGENTS.md](./AGENTS.md) — 31 persona agents and 10 native agents

@@ -55,7 +55,7 @@ _factory_routes() {
         [[ -z "$agent" || "$agent" == "$primary" ]] || factory_agents+=("$agent")
     done <<< "$alternatives"
     if [[ "$operation" == scenarios ]]; then factory_supplement=false; fi
-    if [[ "$operation" == quality ]]; then factory_retry_capped_quality=true; fi
+    if [[ "$operation" == quality ]]; then factory_configured_quality=true; fi
     log INFO "Factory $operation requested $primary" >&2
 }
 
@@ -501,14 +501,16 @@ ${spec_content}
 ## Output Format (STRICT — output ONLY this JSON, no other text)
 {\"completeness\":0.0,\"clarity\":0.0,\"testability\":0.0,\"feasibility\":0.0,\"specificity\":0.0,\"structure\":0.0,\"consistency\":0.0,\"behavioral_coverage\":0.0,\"constraint_clarity\":0.0,\"dependency_completeness\":0.0,\"acceptance_criteria\":0.0,\"complexity_match\":0.0}"
 
-    # A configured fallback may retry a capped response. The stock route
-    # only tries another provider when the previous one did not answer.
-    local nqs_result provider dispatch_status factory_retry_capped_quality=false
+    # Only configured alternatives may retry capped replies or health refusals.
+    local nqs_result provider dispatch_status factory_configured_quality=false
     local -a factory_agents
     _factory_routes quality spec-quality-analyst claude-sonnet agy || return 1
     for provider in "${factory_agents[@]}"; do
         dispatch_status=0
-        nqs_result=$(_factory_dispatch "$provider" "$nqs_prompt" 120 spec-quality-analyst) || dispatch_status=$?
+        # Quality scoring happens before Factory admits implementation. Keep
+        # Codex checkout access read-only for this dispatch, including retries.
+        nqs_result=$(OCTOPUS_CODEX_SANDBOX=read-only _factory_dispatch \
+            "$provider" "$nqs_prompt" 120 spec-quality-analyst) || dispatch_status=$?
         if [[ $# -ge 3 ]] && ! _factory_saved_spec_matches "$spec_path" "$spec_content"; then
             log ERROR "Cannot finish quality scoring without the saved Factory specification matching the original snapshot: $spec_path"
             return 1
@@ -516,12 +518,15 @@ ${spec_content}
         case "$dispatch_status" in
             65)
                 nqs_result=""
-                [[ "$factory_retry_capped_quality" == true ]] || break
+                [[ "$factory_configured_quality" == true ]] || break
                 continue
                 ;;
             74) return 1 ;;  # A persistence failure must stop scoring.
         esac
-        if [[ "$dispatch_status" == 1 && "$nqs_result" == "[Provider "*" unavailable: "*"]" ]]; then continue; fi
+        if [[ "$factory_configured_quality" == true && "$dispatch_status" == 1 &&
+              "$nqs_result" == "[Provider "*" unavailable: "*"]" ]]; then
+            continue
+        fi
         [[ -z "$nqs_result" ]] || break
     done
 

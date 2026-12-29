@@ -26,8 +26,10 @@ Only configured alternatives from `routing.fallbackChains.factory` (or the
 configured `default` chain) can follow it. For example, use
 `[{"provider":"codex"}]` to retry with Codex. Without a selection the
 existing order and cross-provider scenario generation stay in effect.
-With the stock quality route, a capped reply ends scoring. A configured
-quality route can retry a capped reply through its configured fallback chain.
+With the stock quality route, a capped reply or provider health refusal ends
+scoring. A configured quality route can retry either through its fallback
+chain. Codex quality scoring uses a read-only checkout sandbox. This setting
+applies to the scoring attempt and leaves implementation permissions separate.
 
 Factory checks `OCTO_ALLOWED_PROVIDERS` before each attempt, including
 fallbacks. Choose evaluators that can inspect the checkout. Factory does
