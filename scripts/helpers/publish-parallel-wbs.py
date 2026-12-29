@@ -11,8 +11,13 @@ import re
 from runpy import run_path
 import shutil
 import stat
+import struct
 import sys
 import tempfile
+
+
+POSIX_ACL_ACCESS = 'system.posix_acl_access'
+NO_POSIX_ACL = (errno.ENODATA, errno.ENOTSUP) if sys.platform == 'linux' else ()
 
 
 def extended_attributes(path):
@@ -55,6 +60,27 @@ def publish_wbs(wbs_path, original, write):
         print(f"WARNING: saved WBS but could not clean up staging: {exc}", file=sys.stderr)
 
 
+def directory_group_can_publish(path, info):
+    shared_access = stat.S_IWGRP | stat.S_IXGRP
+    if info.st_mode & shared_access != shared_access:
+        return False
+    if sys.platform != 'linux':
+        return True
+    try:
+        acl = os.getxattr(path, POSIX_ACL_ACCESS)
+    except OSError as exc:
+        if exc.errno in NO_POSIX_ACL:
+            return True
+        raise
+
+    # Linux stores the ACL mask in st_mode's group bits. The owning
+    # group's effective access also requires the ACL_GROUP_OBJ entry.
+    for tag, permissions, _ in struct.iter_unpack('<HHI', acl[4:]):
+        if tag == 0x04:  # ACL_GROUP_OBJ
+            return permissions & 0o3 == 0o3  # write and search
+    raise OSError(errno.EINVAL, 'plan directory ACL has no owning group entry', path)
+
+
 def open_publication_lock(lock_path, staging_dir, original):
     flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
     try:
@@ -73,13 +99,20 @@ def open_publication_lock(lock_path, staging_dir, original):
             owner, group = original.st_uid, original.st_gid
         owner_mode = stat.S_IRUSR | stat.S_IWUSR
         parent = lock_path.parent.stat()
-        shared_access = stat.S_IWGRP | stat.S_IXGRP
-        if parent.st_mode & shared_access == shared_access:
+        if directory_group_can_publish(lock_path.parent, parent):
             # A shared directory need not have setgid inheritance.
             if (group == parent.st_gid or publisher_uid == 0 or
                     parent.st_gid == os.getegid() or parent.st_gid in os.getgroups()):
                 group = parent.st_gid
                 owner_mode |= stat.S_IRGRP | stat.S_IWGRP
+        if sys.platform == 'linux':
+            # chmod would make any inherited named ACL entries effective
+            # when it raises the ACL mask for the owning group.
+            try:
+                os.removexattr(descriptor, POSIX_ACL_ACCESS)
+            except OSError as exc:
+                if exc.errno not in NO_POSIX_ACL:
+                    raise
         if owner != -1 or group != staging_group:
             os.fchown(descriptor, owner, group)
         os.fchmod(descriptor, owner_mode)

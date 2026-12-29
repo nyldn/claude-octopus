@@ -53,6 +53,8 @@ runner lacks those permissions, ask the plan owner or an authorized project
 writer to save it. A smaller replacement can be saved when it fits the
 current file-size limit. A new lock uses the writable plan directory's group
 and grants it read and write access when the writer can assign that group.
+On Linux, the group must have effective write and search access to the
+directory. The lock does not inherit named ACL entries from the directory.
 An elevated writer preserves the saved plan owner's access to the lock.
 The lock's ownership and permissions are set before it becomes visible.
 If an earlier lock lacks the required

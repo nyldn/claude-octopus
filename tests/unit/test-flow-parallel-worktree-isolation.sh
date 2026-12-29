@@ -589,6 +589,37 @@ class PublicationTests(unittest.TestCase):
         self.assertTrue(os.path.samestat(original_lock, lock_path.stat()))
         self.assertEqual(self.plan.read_text(), 'updated plan')
 
+    @unittest.skipUnless(sys.platform == 'linux' and shutil.which('setfacl'), 'requires Linux POSIX ACLs')
+    def test_shared_lock_does_not_inherit_named_acl_entries(self):
+        self.root.chmod(0o2770)
+        # Use a mapped UID even when the runner has a single-UID namespace.
+        named_user = os.geteuid()
+        subprocess.run(['setfacl', '-m', f'd:u:{named_user}:rw-', self.root], check=True)
+
+        publish(self.plan, None, lambda path: path.write_text('first plan'))
+
+        lock_path = self.root / '.publish-wbs.json.lock'
+        original_lock = lock_path.stat()
+        self.assertNotIn('system.posix_acl_access', os.listxattr(lock_path))
+        self.assertEqual(original_lock.st_gid, self.root.stat().st_gid)
+        self.assertEqual(stat.S_IMODE(original_lock.st_mode), 0o660)
+        self.assertIn('system.posix_acl_access', os.listxattr(self.plan))
+
+        publish(self.plan, self.plan.stat(), lambda path: path.write_text('updated plan'))
+        self.assertTrue(os.path.samestat(original_lock, lock_path.stat()))
+        self.assertEqual(self.plan.read_text(), 'updated plan')
+
+    @unittest.skipUnless(sys.platform == 'linux' and shutil.which('setfacl'), 'requires Linux POSIX ACLs')
+    def test_shared_lock_uses_owning_group_permissions_instead_of_acl_mask(self):
+        named_user = os.geteuid()
+        subprocess.run(['setfacl', '-m', f'g::r-x,u:{named_user}:rwx,m::rwx', self.root], check=True)
+        self.assertEqual(stat.S_IMODE(self.root.stat().st_mode), 0o770)
+
+        publish(self.plan, None, lambda path: path.write_text('first plan'))
+
+        lock_path = self.root / '.publish-wbs.json.lock'
+        self.assertEqual(stat.S_IMODE(lock_path.stat().st_mode), 0o600)
+
     def test_new_lock_uses_writable_directory_group_without_setgid(self):
         self.root.chmod(0o770)
         directory_group = self.root.stat().st_gid
