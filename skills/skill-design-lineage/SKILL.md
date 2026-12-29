@@ -246,7 +246,12 @@ try:
         os.link(draft.name, destination)
 except (OSError, KeyboardInterrupt) as error:
     sys.exit(f"Design save failed: {error}\nComplete draft kept at {draft.name}.")
-os.unlink(draft.name)
+try:
+    os.unlink(draft.name)
+except FileNotFoundError:
+    pass
+except OSError as error:
+    print(f"Could not remove design draft at {draft.name}: {error}", file=sys.stderr)
 print(destination)
 ' "$DESIGNS_DIR" "$USER_NAME" "$BRANCH" "$DATETIME" <<EOF
 ${FRONTMATTER_DELIMITER}

@@ -1182,6 +1182,51 @@ exec(sys.argv.pop(1))
         test_fail "lineage publication must retain the completed unpublished draft"
     fi
 
+    test_case "$tree reports successful lineage publication when draft cleanup is refused"
+    if (
+        cd "$fixture/project" || exit 1
+        export HOME="$fixture/$tree-lineage-cleanup-refused" USER=reviewer
+        store=$(design_store "$PWD" "$HOME") || exit 1
+        mkdir -p "$HOME" || exit 1
+        python3() {
+            if [[ "${3:-}" == *'os.link(draft.name, destination)'* ]]; then
+                program=$3
+                shift 3
+                command python3 -I -c '
+import errno
+import os
+import sys
+
+unlink = os.unlink
+
+def refuse_draft_removal(path, *args, **kwargs):
+    if os.path.basename(path).startswith(".design-"):
+        raise PermissionError(errno.EACCES, "draft cleanup refused by fixture")
+    return unlink(path, *args, **kwargs)
+
+os.unlink = refuse_draft_removal
+exec(sys.argv.pop(1))
+' "$program" "$@"
+            else
+                command python3 "$@"
+            fi
+        }
+        export -f python3
+        bash -ec "$save" > "$HOME/cleanup.out" 2> "$HOME/cleanup.err" || exit 1
+        output=$(cat "$HOME/cleanup.out")
+        published=${output#Design saved to }
+        drafts=("$store"/.design-*)
+        [[ "$output" == 'Design saved to '* && ${#drafts[@]} -eq 1 && "$published" -ef "${drafts[0]}" ]] || exit 1
+        grep -Fq "Could not remove design draft at ${drafts[0]}:" "$HOME/cleanup.err" || exit 1
+        grep -Fxq '# Design: [Title]' "$published" || exit 1
+        chosen=$(bash -c "$lookup"$'\nprintf "%s" "$SUPERSEDES"') || exit 1
+        [[ "$chosen" == "${published##*/}" ]]
+    ); then
+        test_pass
+    else
+        test_fail "published lineage revision must remain discoverable and count as saved"
+    fi
+
     test_case "$tree preserves full metadata when saving long Git branch and user names"
     if (
         project_dir="$fixture/$tree-long-branch-project"
