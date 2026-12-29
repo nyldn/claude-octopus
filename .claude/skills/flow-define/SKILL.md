@@ -160,7 +160,14 @@ if ! "$state_manager" init_state ||
   exit 1
 fi
 
-if ! decision_summary=$(jq -r '(. // [])[] | "  - \(.decision) (\(.phase)): \(.rationale)"' <<< "$prior_decisions"); then
+if ! decision_summary=$(jq -ers '
+    if length != 1 then error("Expected one saved decision value") else .[0] end
+    | if . == null then []
+      elif type == "array" then .
+      else error("Expected a saved decision array")
+      end
+    | map("  - \(.decision) (\(.phase)): \(.rationale)") | join("\n")
+  ' <<< "$prior_decisions"); then
   printf '%s\n' 'Define workflow stopped: could not read prior decisions.' >&2
   exit 1
 fi

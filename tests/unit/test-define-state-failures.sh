@@ -53,11 +53,13 @@ with tempfile.TemporaryDirectory(dir=scratch) as directory:
 printf '%s\n' "$1" >> "$STATE_CALLS"
 case "$1" in
     get_decisions)
-        if [[ "$FAIL_OPERATION" == malformed-decisions ]]; then
-            printf '%s\n' '[invalid'
-        else
-            printf '%s\n' '[{"decision":"Keep exports local","phase":"discover","rationale":"Prior choice"}]'
-        fi ;;
+        case "$FAIL_OPERATION" in
+            malformed-decisions) printf '%s\n' '[invalid' ;;
+            false-decisions) printf '%s\n' false ;;
+            empty-decisions) printf '%s\n' '[]' ;;
+            null-decisions) printf '%s\n' null ;;
+            *) printf '%s\n' '[{"decision":"Keep exports local","phase":"discover","rationale":"Prior choice"}]' ;;
+        esac ;;
     get_context) printf '%s\n' 'Saved discovery' ;;
 esac
 [[ "$1" != "$FAIL_OPERATION" ]]
@@ -71,19 +73,20 @@ esac
             continue
         section = entry.read_text().split('### STEP 2: Read Prior State', 1)[1]
         recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
-        for failing in ('none', *operations, 'malformed-decisions'):
+        valid = ('none', 'empty-decisions', 'null-decisions')
+        for failing in (*valid, *operations, 'malformed-decisions', 'false-decisions'):
             calls.write_text('')
             env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(fixture), OCTO_ROOT=str(fixture),
                        STATE_CALLS=str(calls), FAIL_OPERATION=failing)
             program = recipe + '\nprintf "phase discussion reached\\n"'
             result = subprocess.run(['bash', '-c', program], cwd=project, env=env,
                                     text=True, capture_output=True, timeout=10)
-            success = failing == 'none'
+            success = failing in valid
             expected = operations if failing not in operations else operations[:operations.index(failing) + 1]
             observed = tuple(calls.read_text().splitlines())
             if not ((result.returncode == 0) == success and observed == expected
                     and ('phase discussion reached' in result.stdout) == success
-                    and ('Keep exports local (discover): Prior choice' in result.stdout) == success
+                    and ('Keep exports local (discover): Prior choice' in result.stdout) == (failing == 'none')
                     and ('Saved discovery' in result.stdout) == success
                     and (success or 'Define workflow stopped' in result.stderr)):
                 failures.append(f'{tree}: {failing=} exit={result.returncode} calls={observed}')
