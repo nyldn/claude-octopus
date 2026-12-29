@@ -1851,9 +1851,11 @@ guard_failures=""
 mkdir -p "$TEST_TMP_DIR/guard/tests/helpers" "$TEST_TMP_DIR/guard-shared" "$TEST_TMP_DIR/guard-home" "$TEST_TMP_DIR/guard-own"
 cp "$PROJECT_ROOT/tests/helpers/test-framework.sh" "$TEST_TMP_DIR/guard/tests/helpers/"
 chmod +t "$TEST_TMP_DIR/guard-shared"
-for guard_dir in guard guard-bare guard-shared guard-home guard-own; do
+ln -s "$TEST_TMP_DIR/guard/tests/helpers/test-framework.sh" "$TEST_TMP_DIR/guard-link.sh"
+for guard_dir in guard guard-bare guard-link guard-shared guard-home guard-own; do
     guard_source="$TEST_TMP_DIR/guard/tests/helpers/test-framework.sh"
     if [[ "$guard_dir" == guard-bare ]]; then guard_dir=guard guard_source=test-framework.sh; fi
+    if [[ "$guard_dir" == guard-link ]]; then guard_dir=guard guard_source="$TEST_TMP_DIR/guard-link.sh"; fi
     touch "$TEST_TMP_DIR/$guard_dir/keep"
     guard_rc=0
     HOME="$TEST_TMP_DIR/guard-home" TEST_TMP_DIR="$TEST_TMP_DIR/$guard_dir" \
