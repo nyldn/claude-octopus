@@ -7,6 +7,13 @@
 - Ship audits commits from the common ancestor of the delivery branch and its target, so work that only landed on the target stays outside the audit. Ship asks for full history when it cannot safely compare diverged commits in a shallow checkout. ([#1848](https://github.com/nyldn/claude-octopus/pull/1848), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
 - Ship stops before dispatch or report acceptance when sparse checkout or index flags can hide local edits. Preserve local work before clearing those settings and rerunning the audit. ([#1850](https://github.com/nyldn/claude-octopus/pull/1850), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
 - Direct Develop and Deliver commands stop when workflow state cannot initialize. Deliver verifies the published report before recording completion, and Embrace can retry reading a verified report without rerunning Deliver. ([#1843](https://github.com/nyldn/claude-octopus/pull/1843), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+- Ship displays the audit report only after confirming that its contents still match the report it validated. If the report changed or cannot be read, Ship stops before announcing completion. ([#1853](https://github.com/nyldn/claude-octopus/pull/1853), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+- Council can ground quotes in a plain evidence directory even when an empty `.git` directory sits above it. ([#1854](https://github.com/nyldn/claude-octopus/pull/1854))
+
+### Tests
+
+- Run Council quote-grounding checks in isolation and keep personal Git settings out of their timing fixtures. ([#1851](https://github.com/nyldn/claude-octopus/pull/1851))
+- Show Tangle's output when the missing-marker test fails. ([#1852](https://github.com/nyldn/claude-octopus/pull/1852))
 
 ## [12.3.7] - 2026-12-28
 

@@ -181,7 +181,7 @@ Octopus aligns with the **Agent Plugins v1.0.0** open `plugin.json` specificatio
 <!-- END CURRENT RELEASE -->
 
 [Staged Review](docs/COMMAND-REFERENCE.md#octostaged-review) stops a working-tree review when a selected submodule has uncommitted changes. Review those changes inside the submodule.
-[Ship](docs/COMMAND-REFERENCE.md#ship) audits the delivery branch from its common ancestor with the target and stops if Git settings can hide local edits.
+[Ship](docs/COMMAND-REFERENCE.md#ship) audits the delivery branch from its common ancestor with the target. It checks the saved report before displaying its findings and stops if Git settings can hide local edits.
 [Doc Sync](skills/skill-doc-sync/SKILL.md) documents committed changes and leaves unrelated staged work in the index when it commits its own edits.
 
 <!-- BEGIN CURRENT MODEL DEFAULTS -->

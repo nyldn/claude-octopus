@@ -1914,6 +1914,9 @@ from a shallow checkout. Ship checks for sparse checkout, skip-worktree and
 assume-unchanged before dispatch and before accepting the report. Preserve any
 local edits before clearing those settings.
 
+Ship displays the report it validated for that audit. If the report changes
+or cannot be read, rerun the audit before finalizing.
+
 If the state update fails after tagging, preserve the archive and tag. Retry
 using the same inputs and the printed `CHECKPOINT_TAG_OBJECT` to update state
 without duplicating shipment history.
