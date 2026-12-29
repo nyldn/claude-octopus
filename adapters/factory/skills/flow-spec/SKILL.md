@@ -104,22 +104,24 @@ Estimated Time: 3-7 minutes
 **Before executing the workflow, read any prior context:**
 
 ```bash
-# Initialize state if needed
-"${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}/scripts/state-manager.sh" init_state
+spec_plugin_root="${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}"
+state_manager="$spec_plugin_root/scripts/state-manager.sh"
 
-# Set current workflow
-"${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}/scripts/state-manager.sh" set_current_workflow "flow-spec" "spec"
+if ! "$state_manager" init_state ||
+   ! "$state_manager" set_current_workflow flow-spec spec ||
+   ! prior_state=$("$state_manager" read_state); then
+  printf '%s\n' 'Spec workflow stopped: could not load workflow state or record the Spec phase.' >&2
+  exit 1
+fi
 
-# Get prior decisions (if any)
-prior_decisions=$("${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}/scripts/state-manager.sh" get_decisions "all")
+if ! prior_context=$(jq -r '.context' <<< "$prior_state") ||
+   ! prior_decisions=$(jq -r '(.decisions // [])[] | "  - \(.decision) (\(.phase)): \(.rationale)"' <<< "$prior_state"); then
+  printf '%s\n' 'Spec workflow stopped: could not read prior decisions and context.' >&2
+  exit 1
+fi
 
-# Get context from previous phases (e.g., discover)
-prior_context=$("${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}/scripts/state-manager.sh" read_state | jq -r '.context')
-
-# Display what you found (if any)
-if [[ "$prior_decisions" != "[]" && "$prior_decisions" != "null" ]]; then
-  echo "Building on prior decisions:"
-  echo "$prior_decisions" | jq -r '.[] | "  - \(.decision) (\(.phase)): \(.rationale)"'
+if [[ -n "$prior_decisions" ]]; then
+  printf '%s\n' 'Building on prior decisions:' "$prior_decisions"
 fi
 ```
 
@@ -532,7 +534,7 @@ Providers: Codex | Antigravity | Claude
 If any step fails:
 - **Step 1 (Questions)**: If user declines all questions, proceed with best-effort assumptions and note them
 - **Step 2 (Providers)**: If all external providers are unavailable, suggest `sys-configure` and STOP
-- **Step 3 (State)**: If state-manager.sh fails, continue without prior state (warn user)
+- **Step 3 (State)**: If workflow state cannot be initialized, updated, or read, report the failure and stop before feature preparation or research.
 - **Step 4 (orchestrate.sh)**: Show bash error, check logs, report to user. DO NOT substitute with direct research
 - **Step 5 (Validation)**: If synthesis missing, show orchestrate.sh logs, DO NOT proceed
 - **Step 6 (Synthesis)**: If research is thin, generate NLSpec with what's available and flag weak sections

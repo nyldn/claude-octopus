@@ -284,6 +284,10 @@ entries = [root / '.claude/skills/skill-quick/SKILL.md'] + [
 ]
 
 
+# A repository can contain a name that runs commands when a shell expands it.
+SHELL_NAME = "it's $(touch injected)`touch injected`.txt"
+
+
 class QuickCommit(unittest.TestCase):
     def test_recipes(self):
         for entry in entries:
@@ -296,6 +300,7 @@ class QuickCommit(unittest.TestCase):
             for label, recipe, filename in [('primary', primary, 'task file.txt'),
                                              ('brackets', primary, 'file[1].txt'),
                                              ('pathspec magic', primary, ':(glob)*.txt'),
+                                             ('shell syntax', primary, SHELL_NAME),
                                              ('example', example, 'README.md')]:
                 scenarios = ('modified', 'new', 'deleted', 'rejected')
                 if label != 'example':
@@ -310,13 +315,13 @@ class QuickCommit(unittest.TestCase):
                      'adapters/factory/skills/skill-task-management'):
             section = (root / tree / 'SKILL.md').read_text().split('**Option A: Git-based checkpoint', 1)[1]
             recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
-            for scenario in ('modified', 'new', 'deleted', 'staged deletion', 'staged rename', 'rejected', 'missing'):
-                with self.subTest(tree=tree, scenario=scenario):
-                    self.check_recipe(recipe, ':(glob)*.txt', scenario,
-                                      path_variable='CHECKPOINT_FILES', placeholder='path/to/checkpoint-file')
+            for filename in (':(glob)*.txt', SHELL_NAME):
+                for scenario in ('modified', 'new', 'deleted', 'staged deletion', 'staged rename', 'rejected',
+                                 'missing'):
+                    with self.subTest(tree=tree, filename=filename, scenario=scenario):
+                        self.check_recipe(recipe, filename, scenario, placeholder='path/to/checkpoint-file')
 
-    def check_recipe(self, recipe, filename, scenario, path_variable='QUICK_FILES',
-                     placeholder='path/to/task-file'):
+    def check_recipe(self, recipe, filename, scenario, placeholder='path/to/task-file'):
         with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
             repo = Path(temporary)
             env = dict(os.environ, GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1',
@@ -356,12 +361,12 @@ class QuickCommit(unittest.TestCase):
                 hook = repo / '.git/hooks/pre-commit'
                 hook.write_text('#!/bin/sh\nexit 1\n')
                 hook.chmod(0o755)
-            recipe = recipe.replace(f'"{placeholder}"', shlex.quote(filename))
-            if scenario == 'staged rename':
-                recipe = recipe.replace(f'{path_variable}=({shlex.quote(filename)})',
-                                        f'{path_variable}=({shlex.quote(filename)} "renamed task.txt")')
+            # Paste the raw paths, as the recipe tells the agent to do.
+            paths = f'{filename}\nrenamed task.txt' if scenario == 'staged rename' else filename
+            recipe = recipe.replace(placeholder, paths)
             result = subprocess.run(['bash', '-c', recipe + '\nprintf done > reached-state'],
                                     cwd=repo, env=env, capture_output=True, text=True, timeout=10)
+            self.assertFalse((repo / 'injected').exists(), 'a file name ran as a command')
             self.assertEqual(git('show', ':file1.txt'), staged)
             self.assertEqual(other.read_text(), 'user unstaged bytes\n')
             self.assertEqual(git('status', '--porcelain', '-z', '--', local_only.name),

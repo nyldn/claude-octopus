@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "12.3.9",
-  "description": "v12.3.9 \u2014 Stop Develop on unreadable synthesis, keep task commits scoped, and stop dispatch when provider allowlists cannot be read. Run /octo:setup.",
+  "version": "12.3.10",
+  "description": "v12.3.10 \u2014 Keep file names literal in commit steps and stop Spec when workflow state is unavailable. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"
