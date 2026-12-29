@@ -19,10 +19,23 @@ if ! declare -F resolve_octopus_model >/dev/null; then
     source "$(dirname "${BASH_SOURCE[0]}")/model-resolver.sh" || return 1
 fi
 
+_factory_canonical_agent_spec() {
+    local spec executor
+    spec=$(octo_fallback_canonical_agent_spec "$1") || return 1
+    executor=${spec%%:*}
+    case "$executor" in
+        atlascloud|cheaperinference|uberllm|api-route|litellm)
+            spec="$executor-agent${spec#"$executor"}"
+            ;;
+    esac
+    printf '%s\n' "$spec"
+}
+
 # Populate the caller's local factory_agents array. Only the original scenario
 # pair is additive. Configured alternatives are retries, never extra voters.
 _factory_routes() {
-    local operation="$1" role="$2" primary model explicit route alternatives agent
+    local operation="$1" role="$2" primary model explicit route alternatives agent provider
+    local model_env native_model_env=""
     shift 2
     explicit=$(octopus_explicit_provider_override factory "$operation" || true)
     route=$(_octopus_profile_route_json factory "$role") || return 1
@@ -49,13 +62,29 @@ _factory_routes() {
             if ! declare -F get_agent_model >/dev/null; then
                 source "$(dirname "${BASH_SOURCE[0]}")/dispatch.sh" || return 1
             fi
-            # Resolve saved routes exactly as ordinary dispatch does before
-            # freezing the admitted model on this Factory attempt.
-            model=$(get_agent_model "$primary" factory "$role") || return 1
+            provider=$(octo_provider_canonical "$primary") || return 1
+            case "$provider" in
+                atlascloud) native_model_env=ATLASCLOUD_MODEL ;;
+                cheaperinference) native_model_env=CHEAPER_INFERENCE_MODEL ;;
+                uberllm) native_model_env=UBERLLM_MODEL ;;
+                api-route) native_model_env=API_ROUTE_MODEL ;;
+                litellm) native_model_env=LITELLM_MODEL ;;
+            esac
+            if [[ -n "$native_model_env" ]] && [[ "$route" != \"* || "$model" != default ]]; then
+                # These gateways resolve their own defaults before role/phase
+                # lookup. Carry the saved model through exact-model validation.
+                model_env=$(octo_provider_model_env "$provider") || return 1
+                model=${!native_model_env:-${!model_env:-$model}}
+                model=$(get_agent_model "$primary:$model" factory "$role") || return 1
+            else
+                # Ordinary dispatch resolves legacy capability names and migrates
+                # saved defaults before Factory pins an attempt.
+                model=$(get_agent_model "$primary" factory "$role") || return 1
+            fi
             primary+=":$model"
         fi
     fi
-    primary=$(octo_fallback_canonical_agent_spec "$primary") || {
+    primary=$(_factory_canonical_agent_spec "$primary") || {
         log ERROR "Invalid Factory route for $operation" >&2
         return 1
     }
@@ -69,7 +98,9 @@ _factory_routes() {
     }
     factory_agents=("$primary")
     while IFS= read -r agent; do
-        [[ -z "$agent" || "$agent" == "$primary" ]] || factory_agents+=("$agent")
+        [[ -n "$agent" ]] || continue
+        agent=$(_factory_canonical_agent_spec "$agent") || return 1
+        [[ "$agent" == "$primary" ]] || factory_agents+=("$agent")
     done <<< "$alternatives"
     if [[ "$operation" == scenarios ]]; then factory_supplement=false; fi
     if [[ "$operation" == quality ]]; then factory_configured_quality=true; fi

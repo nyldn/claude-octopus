@@ -4,6 +4,14 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
+unset OCTO_ALLOWED_PROVIDERS OCTOPUS_PROVIDERS_CONFIG OCTOPUS_FACTORY_AGENT \
+    OCTOPUS_FACTORY_QUALITY_AGENT OCTOPUS_FACTORY_SCENARIOS_AGENT \
+    OCTOPUS_FACTORY_HOLDOUT_AGENT OCTOPUS_FACTORY_SATISFACTION_AGENT \
+    OCTOPUS_QUALITY_AGENT OCTOPUS_SCENARIOS_AGENT OCTOPUS_HOLDOUT_AGENT OCTOPUS_SATISFACTION_AGENT
+export HOME="$TEST_TMP_DIR/home"
+export OCTOPUS_CONFIG_DIR="$HOME/.claude-octopus/config"
+export XDG_CACHE_HOME="$TEST_TMP_DIR/cache"
+mkdir -p "$OCTOPUS_CONFIG_DIR" "$XDG_CACHE_HOME"
 source "$PROJECT_ROOT/scripts/lib/factory.sh"
 source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
 test_suite "Factory holdout evidence"
@@ -30,12 +38,8 @@ run_agent_sync() {
 
 test_case "Factory routes each operation and skips excluded providers even without health checks"
 if (
-    unset OCTO_ALLOWED_PROVIDERS OCTOPUS_FACTORY_AGENT OCTOPUS_FACTORY_QUALITY_AGENT \
-        OCTOPUS_FACTORY_SCENARIOS_AGENT OCTOPUS_FACTORY_HOLDOUT_AGENT OCTOPUS_FACTORY_SATISFACTION_AGENT
     run_dir="$TEST_TMP_DIR/routing"
-    export HOME="$run_dir/home"
-    export OCTOPUS_CONFIG_DIR="$HOME/.claude-octopus/config"
-    mkdir -p "$OCTOPUS_CONFIG_DIR"
+    mkdir -p "$run_dir"
     source "$PROJECT_ROOT/scripts/lib/model-resolver.sh"
     source "$PROJECT_ROOT/scripts/lib/agent-spec.sh"
     PLUGIN_DIR="$PROJECT_ROOT"
@@ -116,6 +120,7 @@ if (
     unset OCTO_ALLOWED_PROVIDERS OCTOPUS_FACTORY_AGENT OCTOPUS_FACTORY_QUALITY_AGENT \
         OCTOPUS_CODEX_MODEL OCTOPUS_CODEX_ALLOWED_MODELS
     export HOME="$TEST_TMP_DIR/factory-migration-home"
+    export OCTOPUS_CONFIG_DIR="$HOME/.claude-octopus/config"
     unset OCTOPUS_PROVIDERS_CONFIG OCTOPUS_MODEL_READ_ONLY
     source "$PROJECT_ROOT/scripts/lib/model-resolver.sh"
     source "$PROJECT_ROOT/scripts/lib/provider-routing.sh"
@@ -133,6 +138,55 @@ JSON
     [[ "${factory_agents[0]}" == codex:gpt-6.1-terra ]]
 ); then test_pass
 else test_fail "Factory pinned a stale or disallowed automatic model"; fi
+
+for gateway in atlascloud cheaperinference uberllm api-route litellm; do
+    test_case "Factory preserves the saved $gateway model and builds a dispatchable command"
+    if (
+        unset OCTO_ALLOWED_PROVIDERS OCTOPUS_FACTORY_AGENT OCTOPUS_FACTORY_SCENARIOS_AGENT
+        unset ATLASCLOUD_MODEL CHEAPER_INFERENCE_MODEL UBERLLM_MODEL API_ROUTE_MODEL LITELLM_MODEL
+        unset OCTOPUS_ATLASCLOUD_MODEL OCTOPUS_CHEAPERINFERENCE_MODEL OCTOPUS_UBERLLM_MODEL \
+            OCTOPUS_API_ROUTE_MODEL OCTOPUS_LITELLM_MODEL
+        unset ATLASCLOUD_ALLOWED_MODELS CHEAPER_INFERENCE_ALLOWED_MODELS UBERLLM_ALLOWED_MODELS \
+            API_ROUTE_ALLOWED_MODELS LITELLM_ALLOWED_MODELS LITELLM_BASE_URL
+        source "$PROJECT_ROOT/scripts/lib/dispatch.sh"
+        PLUGIN_DIR="$PROJECT_ROOT"
+        OCTOPUS_PROVIDERS_CONFIG="$TEST_TMP_DIR/gateway-route.json"
+        for route_scope in role phase; do
+            if [[ "$route_scope" == role ]]; then
+                jq -n --arg gateway "$gateway" \
+                    '{providers:{($gateway):{default:"fixture-default"}},
+                      routing:{roles:{"qa-engineer":($gateway + ":fixture-pinned")}}}' \
+                    > "$OCTOPUS_PROVIDERS_CONFIG"
+            else
+                jq -n --arg executor "$gateway-agent" \
+                    '{routing:{phases:{factory:{provider:$executor,model:"fixture-pinned"}}}}' \
+                    > "$OCTOPUS_PROVIDERS_CONFIG"
+            fi
+            factory_agents=()
+            _factory_routes scenarios qa-engineer codex agy claude || exit 1
+            [[ "${factory_agents[0]}" == "$gateway-agent:fixture-pinned" ]] || exit 1
+            command_line=$(get_agent_command "${factory_agents[0]}" factory qa-engineer) || exit 1
+            [[ "$command_line " == *" --model fixture-pinned "* ]] || exit 1
+        done
+        env_var=$(octo_provider_model_env "$gateway") || exit 1
+        export "$env_var=fixture-env"
+        _factory_routes scenarios qa-engineer codex agy claude || exit 1
+        [[ "${factory_agents[0]}" == "$gateway-agent:fixture-env" ]] || exit 1
+        allowed_var=$(octo_provider_model_allowlist_var "$gateway") || exit 1
+        export "$allowed_var=fixture-other"
+        ! _factory_routes scenarios qa-engineer codex agy claude
+    ); then test_pass
+    else test_fail "Factory substituted a gateway default or lost the configured executor"; fi
+
+    test_case "Factory normalizes an unqualified explicit $gateway override"
+    if (
+        unset OCTOPUS_PROVIDERS_CONFIG
+        factory_agents=()
+        OCTOPUS_FACTORY_SCENARIOS_AGENT="$gateway" _factory_routes scenarios qa-engineer codex agy claude &&
+            [[ "${factory_agents[0]}" == "$gateway-agent" ]]
+    ); then test_pass
+    else test_fail "Factory retained a provider ID instead of its dispatch executor"; fi
+done
 
 for input in missing empty unstructured header headings single; do
     test_case "holdout rejects $input evidence before calling a provider"
