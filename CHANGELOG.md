@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [12.3.9] - 2026-12-29
+
 ### Fixed
 
 - Develop stops before updating workflow state when it cannot read the synthesis report. ([#1857](https://github.com/nyldn/claude-octopus/pull/1857), [#1304])
