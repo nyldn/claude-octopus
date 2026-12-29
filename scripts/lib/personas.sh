@@ -85,10 +85,6 @@ resolve_persona_file() {
 # Confirm that an active pack still belongs to a currently approved search
 # root. This prevents registry entries created by an older vulnerable version
 # from silently re-enabling a project pack after upgrade.
-persona_pack_is_approved() {
-    persona_pack_approved_root "$1" >/dev/null
-}
-
 # Return the trusted root separately so a later pack swap cannot change the
 # root used by the descriptor reader.
 persona_pack_approved_root() {

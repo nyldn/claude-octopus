@@ -180,20 +180,3 @@ append_event() {
     local events_file="${LEDGER_DIR}/events.jsonl"
     echo "$event_json" >> "$events_file"
 }
-
-# Get recent runs for a job
-get_job_runs() {
-    local job_id="$1"
-    local limit="${2:-10}"
-    local run_file
-    local count=0
-
-    # List run files in reverse chronological order
-    for run_file in $(ls -t "$RUNS_DIR"/run-*-"${job_id}".json 2>/dev/null); do
-        [[ -f "$run_file" ]] || continue
-        cat "$run_file"
-        echo ""
-        count=$((count + 1))
-        (( count >= limit )) && break
-    done
-}

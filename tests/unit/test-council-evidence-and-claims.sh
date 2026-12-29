@@ -2,6 +2,9 @@
 # Council evidence collection and claim verification.
 set -euo pipefail
 
+# Serial suites keep the caller's HOME, so ignore personal Git signing and hooks.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+
 SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd -P "$SCRIPT_DIR/../.." && pwd)"
 # shellcheck source=tests/helpers/test-framework.sh
@@ -317,7 +320,7 @@ council_diff_short_circuit_cases() {
     # Keep source lookup independent of any ancestor repository on the test host.
     git -C "$evidence" init -q
     git -C "$evidence" add src/pricing.ts
-    git -C "$evidence" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm baseline
+    git -C "$evidence" -c core.hooksPath=/dev/null -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm baseline
 
     python3 - "$TEST_TMP_DIR" <<'PY'
 import sys

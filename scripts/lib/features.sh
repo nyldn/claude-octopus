@@ -159,7 +159,6 @@ octo_features_all_ids() {
     return 0
 }
 
-octo_features_title()       { _octo_feat_field "$1" title; }
 octo_features_question()    { _octo_feat_field "$1" question; }
 octo_features_default()     { _octo_feat_field "$1" default; }
 
@@ -187,7 +186,6 @@ octo_features_is_valid_choice() {
     done < <(octo_features_choices "$id")
     return 1
 }
-octo_features_description() { _octo_feat_field "$1" description; }
 octo_features_key()         { _octo_feat_field "$1" key; }
 octo_features_added_in()    { _octo_feat_field "$1" added_in; }
 octo_features_prereq()      { _octo_feat_field "$1" prereq; }
@@ -449,24 +447,6 @@ octo_features_prompt_allowed() {
     (( OCTOPUS_FEATURES_PROMPT_MAX > 0 )) || return 1
     attempts="$(octo_features_prompt_attempts "$version")"
     (( attempts < OCTOPUS_FEATURES_PROMPT_MAX ))
-}
-
-octo_features_record_prompt_attempt() {
-    local version="${1:-}" f dir tmp attempts
-    command -v jq >/dev/null 2>&1 || return 1
-    dir="$(octo_features_state_dir)"; f="$dir/state.json"
-    mkdir -p "$dir" 2>/dev/null || return 1
-    [[ -f "$f" ]] || echo '{}' > "$f"
-    attempts="$(octo_features_prompt_attempts "$version")"
-    tmp="$(mktemp "${f}.XXXXXX")" || return 1
-    if jq --arg v "$version" --argjson n "$(( attempts + 1 ))" \
-          '.features_prompt_version = $v | .features_prompt_attempts = $n' \
-          "$f" > "$tmp" 2>/dev/null; then
-        mv "$tmp" "$f"
-        return 0
-    fi
-    rm -f "$tmp" 2>/dev/null
-    return 1
 }
 
 # A session with no human cannot answer a picker. Prompting there burns a turn in

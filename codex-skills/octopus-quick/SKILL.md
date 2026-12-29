@@ -142,7 +142,23 @@ Implement directly using appropriate tools:
 ```bash
 # Replace this array with the exact task-owned paths, including deletions.
 QUICK_FILES=("path/to/task-file")
-git --literal-pathspecs add -- "${QUICK_FILES[@]}" || exit 1
+quick_stage_paths=()
+for quick_file in "${QUICK_FILES[@]}"; do
+    if [[ ! -e "$quick_file" && ! -L "$quick_file" ]]; then
+        deletion_status=0
+        git --literal-pathspecs diff --cached --no-renames --diff-filter=D --quiet -- "$quick_file" ||
+            deletion_status=$?
+        case "$deletion_status" in
+            0) ;;
+            1) continue ;; # The deletion is already staged.
+            *) exit "$deletion_status" ;;
+        esac
+    fi
+    quick_stage_paths+=("$quick_file")
+done
+if [[ -n "${quick_stage_paths[0]+set}" ]]; then
+    git --literal-pathspecs add -- "${quick_stage_paths[@]}" || exit 1
+fi
 
 # Commit only those paths; preserve unrelated staged files in the index.
 git --literal-pathspecs commit --only -m "quick: [brief description]

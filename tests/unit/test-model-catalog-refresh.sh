@@ -305,6 +305,30 @@ else
     test_pass
 fi
 
+test_case "Routing guide and CLI help name the models Octopus uses by default"
+model_label() {
+    awk -F- '{
+        if ($1 == "gpt") printf "GPT-%s %s%s\n", $2, toupper(substr($3, 1, 1)), substr($3, 2)
+        else printf "%s%s %s%s\n", toupper(substr($2, 1, 1)), substr($2, 2), $3, (NF > 3 ? "." $4 : "")
+    }' <<< "$1"
+}
+roster="$(awk '/^## /{p = ($0 == "## Default roster")} p' "$PROJECT_ROOT/skills/blocks/frontier-model-routing.md" | tr '\n' ' ')"
+full_help="$(sed -n '/^usage_full() {/,/^}/p' "$PROJECT_ROOT/scripts/lib/usage-help.sh")"
+completion="$(sed -n '/^generate_zsh_completion() {/,/^}/p' "$PROJECT_ROOT/scripts/lib/usage-help.sh")"
+stale=""
+for seat in codex:premium codex:balanced codex:mechanical claude:premium claude:balanced claude:mechanical; do
+    label="$(model_label "$(OCTOPUS_OPUS_MODEL="" OCTOPUS_PROVIDERS_CONFIG="" HOME="$empty_home" SUPPORTS_CLAUDE_5_6=true _octo_eval_model_for_class "${seat%%:*}" "${seat#*:}")")"
+    [[ "$roster" == *"$label"* ]] || stale="$stale guide:$label"
+    [[ "$seat" == codex:* ]] || continue
+    [[ "$full_help" == *"$label"* ]] || stale="$stale help:$label"
+    [[ "$completion" == *"$label"* ]] || stale="$stale completion:$label"
+done
+if [[ -n "$roster" && -z "$stale" ]]; then
+    test_pass
+else
+    test_fail "update skills/blocks/frontier-model-routing.md or usage-help.sh; missing:$stale"
+fi
+
 test_summary
 ;;
 

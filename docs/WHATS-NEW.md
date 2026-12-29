@@ -10,6 +10,11 @@ This page archives the detailed release highlights moved out of the top of `READ
 
 | Version | Highlights |
 |---------|------------|
+| **v12.3.8** | Finish Branch reviews against the repository's default branch, including remapped Git refs. Ship audits the delivery branch from its common ancestor with the target and displays the verified report. Develop and Deliver stop when workflow state cannot initialize. Embrace can resume reading the saved Deliver report. Council can ground quotes in plain evidence directories. Staged Review keeps commit reviews on the selected revision if HEAD moves. |
+| **v12.3.5** | Design Lineage keeps saved designs on their exact Git branches. Quick Mode commits staged deletions and renames without including unrelated edits. [Recover a design history linked across branches](../skills/skill-design-lineage/SKILL.md#recover-a-cross-branch-link-from-an-older-octopus-version). |
+| **v12.3.2** | Audit works on hosts without task tools. Rollback stops before saving a checkpoint if the clock read fails. Ship summaries count resolved issues from the saved issue table. Resume keeps looking for a handoff after a host state lookup fails. |
+| **v12.3.1** | Council's refreshed benchmark data ships with GitHub installs. The npm and npx setup commands use GitHub tags. Staged Review uses one snapshot across both stages and keeps requested Git paths literal. |
+| **v12.3.0** | Providers that keep timing out, stalling or hitting temporary errors go on a five-minute cooldown. A finished or crashed YAML workflow no longer blocks the next one. MCP clients can tell read-only tools from workflows that run external providers. Optional context warnings now cover 65% and 75% as well as 80%. |
 | **v12.2.5** | Resume keeps looking after a handoff read fails. Design Lineage reports files it cannot search without stalling. Factory keeps satisfaction scores tied to the saved holdout evaluation. |
 | **v12.2.4** | Careful mode detects destructive commands in long input. Define keeps project state and the roadmap tied to its validated report. The UberLLM seat uses the current MartLLM endpoint. Local issue IDs stay unique past 999. |
 | **v12.2.3** | Discover commands stop before research if workflow state cannot initialize. Design Lineage returns up to ten matches and reports when it cannot access saved designs. |

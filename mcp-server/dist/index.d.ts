@@ -56,6 +56,7 @@ export declare function spawnOrchestrate(file: string, args: string[], options?:
     stdout: string;
     stderr: string;
 }>;
+export declare function truncateSelection(selection: string): string;
 export declare function runOrchestrate(command: string, prompt: string, projectRoot: string, flags?: string[], postFlags?: string[], executor?: OrchestrateExecutor, extra?: ToolHandlerExtra): Promise<{
     text: string;
     isError: boolean;

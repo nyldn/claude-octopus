@@ -170,24 +170,6 @@ _preflight_agy_configured_model() {
     printf '%s\n' "${model:-default}"
 }
 
-_octo_readiness_json_field() {
-    local readiness_json="$1" field="$2" jq_bin
-    jq_bin="$(type -P jq 2>/dev/null || true)"
-    if [[ -n "$jq_bin" ]]; then
-        printf '%s' "$readiness_json" | "$jq_bin" -r --arg field "$field" '.[$field] // empty'
-        return
-    fi
-
-    OCTO_READINESS_JSON="$readiness_json" python3 - "$field" <<'PY'
-import json
-import os
-import sys
-
-value = json.loads(os.environ["OCTO_READINESS_JSON"]).get(sys.argv[1], "")
-print("" if value is None else value)
-PY
-}
-
 _preflight_env_value() {
     local env_text="$1" wanted="$2" key value
     while IFS='=' read -r key value; do

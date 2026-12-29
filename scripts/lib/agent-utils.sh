@@ -47,7 +47,7 @@ _BARE_OPT="${_BARE_OPT:-}"
 # Current role defaults keep one capable owner per job and add a second model
 # only when it provides a distinct implementation/review perspective.
 #   - architect/strategist/security-reviewer → current Opus (Opus 5 on CC 2.1.219+)
-#   - code-reviewer/implementer              → current Codex (GPT-5.6 Sol)
+#   - code-reviewer/implementer              → current Codex (GPT-6.2 Sol)
 #   - synthesizer                            → current Sonnet (Sonnet 5 on CC 2.1.197+)
 # Opt-out:   OCTOPUS_LEGACY_ROLES=1 restores the v9.28 mapping.
 # Fallback:  consumers (see lib/agents.sh get_fallback_agent) silently downshift when the
@@ -170,24 +170,6 @@ log_role_assignment() {
     log DEBUG "Using ${role} role (${agent}, persona: ${has_persona}) for: ${purpose}"
 }
 
-
-# Resolve a phase/operation override on top of the configured execution-profile
-# role. Explicit env overrides keep their existing precedence; routing.roles is
-# used before the historical caller default.
-octopus_role_profile_agent_override() {
-    local phase="$1"
-    local override_role="$2"
-    local execution_role="$3"
-    local historical_default="$4"
-    local profile_default="$historical_default"
-
-    if declare -f octopus_profile_provider >/dev/null 2>&1; then
-        profile_default=$(octopus_profile_provider "$phase" "$execution_role" "$historical_default" 2>/dev/null || printf '%s\n' "$historical_default")
-        profile_default="${profile_default:-$historical_default}"
-    fi
-
-    octopus_agent_override "$phase" "$override_role" "$profile_default"
-}
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # v3.3 FEATURE: AGENT PERSONAS

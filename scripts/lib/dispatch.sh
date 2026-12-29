@@ -2022,7 +2022,7 @@ find_capable_fallback() {
         openrouter)
             candidates=(z-ai/glm-5 moonshotai/kimi-k2.5 deepseek/deepseek-v4-pro deepseek/deepseek-r1-0528) ;;
         orcarouter)
-            candidates=(anthropic/claude-haiku-4.5 anthropic/claude-sonnet-4.6 anthropic/claude-opus-4.8) ;;
+            candidates=(anthropic/claude-haiku-4.5 anthropic/claude-sonnet-4.6) ;;
         perplexity)
             candidates=(sonar sonar-pro) ;;
         cursor-agent)

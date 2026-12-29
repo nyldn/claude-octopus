@@ -170,8 +170,11 @@ if [[ "$(git rev-parse --show-toplevel)" != "$ROLLBACK_PREVIEW_ROOT" ||
   exit 1
 fi
 
-# Generate timestamp
-TIMESTAMP=$(date +%Y%m%d-%H%M%S)
+if ! TIMESTAMP=$(LC_ALL=C date +%Y%m%d-%H%M%S) ||
+   [[ ! "$TIMESTAMP" =~ ^[0-9]{8}-[0-9]{6}$ ]]; then
+  echo "Rollback stopped: could not determine the safety checkpoint timestamp." >&2
+  exit 1
+fi
 
 # Create safety checkpoint and retain the exact name for the history step.
 SAFETY_CHECKPOINT_TAG="octo-checkpoint-pre-rollback-$TIMESTAMP"

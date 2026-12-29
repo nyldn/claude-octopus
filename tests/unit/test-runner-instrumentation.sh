@@ -180,9 +180,12 @@ clean() {
 unset OCTO_TEST_JOBS
 
 # Drop second-granularity durations (and the duration-sorted slowest list) so
-# two runs compare byte for byte.
+# two runs compare byte for byte. Also drop the harmless notice macOS Bash prints
+# when a job-control child exits before its parent sets the process group.
 normalize() {
-    sed -E '/^  [0-9]+s /d; s/\([0-9]+s\)/(Ns)/; s/^Duration: [0-9]+s/Duration: Ns/'
+    # Basic syntax here: BSD sed has no backreferences under -E.
+    sed '/run-all-tests\.sh: child setpgid (\([0-9][0-9]*\) to \1): Operation not permitted$/d' |
+        sed -E '/^  [0-9]+s /d; s/\([0-9]+s\)/(Ns)/; s/^Duration: [0-9]+s/Duration: Ns/'
 }
 
 REPORT="$TEST_TMP_DIR/report.jsonl"
@@ -218,6 +221,13 @@ then
 else
     test_fail "unexpected report (rc=$rc): $(cat "$REPORT" 2>/dev/null)"
 fi
+
+test_case "normalize drops only the macOS same-process setpgid notice"
+notice="$TREE/run-all-tests.sh: child setpgid"
+assert_equals "$notice (7 to 8): Operation not permitted
+kept" "$(printf '%s\n' "$notice (7 to 7): Operation not permitted" \
+    "$notice (7 to 8): Operation not permitted" kept | normalize)"
+test_pass
 
 test_case "reporting leaves default runner output unchanged"
 plain_rc=0

@@ -1653,10 +1653,10 @@ else
 fi
 
 # Spawn integration: records failure with classification
-if grep -q 'classify_error' "$PROJECT_ROOT/scripts/lib/spawn.sh" 2>/dev/null; then
+if grep -q 'record_provider_failure "$provider_prefix" "$exit_code"' "$PROJECT_ROOT/scripts/lib/spawn.sh" 2>/dev/null; then
     pass "spawn_agent classifies errors for circuit breaker"
 else
-    fail "spawn error classification" "classify_error not in spawn.sh"
+    fail "spawn error classification" "record_provider_failure not in spawn.sh"
 fi
 
 # Bash 3.2 compat: no ${var,,} in provider-router.sh

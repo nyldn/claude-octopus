@@ -129,33 +129,6 @@ tmux_layout() {
     log DEBUG "Applied tmux layout for $pane_count panes"
 }
 
-# Close tmux pane for completed agent
-tmux_close_pane() {
-    local agent_type="$1"
-    local task_id="$2"
-
-    if ! tmux_check; then
-        return 0
-    fi
-
-    # Find pane ID from mapping
-    local pane_id=""
-    for mapping in "${TMUX_PANE_MAP[@]}"; do
-        if [[ "$mapping" == "$agent_type:$task_id:"* ]]; then
-            pane_id="${mapping##*:}"
-            break
-        fi
-    done
-
-    if [[ -n "$pane_id" ]]; then
-        tmux kill-pane -t "$pane_id" 2>/dev/null || true
-        log DEBUG "Closed tmux pane $pane_id for $agent_type-$task_id"
-
-        # Re-balance layout
-        tmux_layout
-    fi
-}
-
 # Cleanup tmux session after workflow completes
 tmux_cleanup() {
     if ! tmux_check; then
@@ -249,97 +222,6 @@ wait_async_agents() {
 
     local total_time=$(($(date +%s) - start_time))
     log INFO "All async agents completed in ${total_time}s"
-}
-
-# Collect results from async agents
-collect_async_results() {
-    local task_group="$1"
-    local pattern="${2:-*}"
-
-    log INFO "Collecting async results for task group: $task_group"
-
-    local results=""
-    local result_count=0
-
-    for result in "$RESULTS_DIR"/${pattern}-${task_group}-*.md; do
-        [[ -f "$result" ]] || continue
-        results+="$(cat "$result")\n\n---\n\n"
-        ((result_count++)) || true
-    done
-
-    if [[ $result_count -eq 0 ]]; then
-        log WARN "No async results found for pattern: ${pattern}-${task_group}-*"
-        return 1
-    fi
-
-    log INFO "Collected $result_count async results"
-    echo "$results"
-}
-
-# Parallel execution wrapper with async and tmux support
-parallel_execute_async() {
-    local agents=("$@")
-    local pids=()
-
-    # Initialize tmux if enabled
-    if [[ "$TMUX_MODE" == "true" ]]; then
-        tmux_init
-    fi
-
-    # Spawn all agents in parallel
-    for agent_spec in "${agents[@]}"; do
-        # Parse agent_spec: "agent_type:prompt:task_id:role:phase:title"
-        IFS=':' read -r agent_type prompt task_id role phase title <<< "$agent_spec"
-
-        local pid
-        pid=$(spawn_agent_async "$agent_type" "$prompt" "$task_id" "$role" "$phase" "$title")
-        pids+=("$pid")
-
-        # Small delay to stagger spawns
-        sleep 0.1
-    done
-
-    # Wait for all to complete
-    wait_async_agents "${pids[@]}"
-
-    # Cleanup tmux if we're done
-    if [[ "$TMUX_MODE" == "true" ]]; then
-        tmux_cleanup
-    fi
-}
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# CLI FLAG PARSING FOR ASYNC/TMUX
-# ═══════════════════════════════════════════════════════════════════════════════
-
-# Parse async/tmux flags from command line arguments
-parse_async_tmux_flags() {
-    local args=("$@")
-
-    for arg in "${args[@]}"; do
-        case "$arg" in
-            --async)
-                ASYNC_MODE="true"
-                log DEBUG "Async mode enabled"
-                ;;
-            --tmux)
-                TMUX_MODE="true"
-                log DEBUG "Tmux visualization enabled"
-                ;;
-            --no-async)
-                ASYNC_MODE="false"
-                ;;
-            --no-tmux)
-                TMUX_MODE="false"
-                ;;
-        esac
-    done
-
-    # Auto-enable async if tmux is enabled (tmux requires async)
-    if [[ "$TMUX_MODE" == "true" ]]; then
-        ASYNC_MODE="true"
-        log DEBUG "Auto-enabled async mode (required for tmux)"
-    fi
 }
 
 # Environment variable overrides

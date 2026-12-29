@@ -32,7 +32,7 @@ Claude Octopus maintains a single canonical runtime (`runtime/`, `bin/octopus`, 
 ### Open Standard Invariants
 - **Strict path containment:** every `commands`, `skills`, `agents`, and `hooks` entry uses a plugin-relative path (`./...`) with no parent traversal (`..`), no symlinks escaping root, and no hardcoded host paths.
 - **No root `hooks/hooks.json`:** prevents unintended auto-discovery by Codex or generic Agent Plugins loaders.
-- **Lean zero-hook profile:** teams with strict shell-hook policies or hook-free hosts can deploy `config/starter-hook-free-manifest.json` (10 core workflows, `"hooks": {}`) or run `npx @nyldn/octopus install --hook-free`.
+- **Lean zero-hook profile:** teams with strict shell-hook policies or hook-free hosts can deploy `config/starter-hook-free-manifest.json` (10 core workflows, `"hooks": {}`) or install the CLI with `npm install -g "github:nyldn/claude-octopus#semver:*"` and run `octopus install --hook-free --apply`.
 - **Attribution & Licensing:** MIT license (`LICENSE`) and full third-party attribution (`THIRD_PARTY_NOTICES.md`, `licenses/`).
 
 ---

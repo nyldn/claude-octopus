@@ -371,7 +371,78 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
 test_suite "Develop implementation state failures"
-test_case "failed state writes stop before later writes or completion"
+test_case "Develop stops before dispatch when prior workflow state cannot be loaded"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_PREFLIGHT'
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+root, scratch = map(Path, sys.argv[1:])
+trees = ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills')
+operations = ('init_state', 'set_current_workflow', 'get_decisions', 'get_context discover', 'get_context define')
+failures = []
+checked = 0
+with tempfile.TemporaryDirectory(dir=scratch) as directory:
+    project = Path(directory)
+    fixture = project / 'fixture'
+    manager = fixture / 'scripts/state-manager.sh'
+    manager.parent.mkdir(parents=True)
+    manager.write_text("""#!/bin/bash
+operation="$1"
+if [[ "$operation" == get_context ]]; then operation="$1 $2"; fi
+printf '%s\n' "$operation" >> "$STATE_CALLS"
+if [[ "$FAIL_OPERATION" == real-init ]]; then exec "$REAL_STATE_MANAGER" "$@"; fi
+[[ "$operation" != "$FAIL_OPERATION" ]] || exit 23
+case "$operation" in
+    get_decisions) printf '%s\n' '[{"decision":"Saved decision"}]' ;;
+    'get_context discover') printf '%s\n' 'Saved discovery' ;;
+    'get_context define') printf '%s\n' 'Saved scope' ;;
+esac
+""")
+    manager.chmod(0o755)
+    state = project / 'state'
+    (state / 'state.json').mkdir(parents=True)
+    calls = project / 'calls'
+    for tree in trees:
+        entry = (root / tree / 'flow-develop/SKILL.md').read_text()
+        recipe = re.search(r'```bash\n(.*?)\n```', entry.split('### STEP 3: Read Prior State', 1)[1], re.S)[1]
+        for options in (('-c',), ('-euo', 'pipefail', '-c')):
+            for failing in ('none', 'real-init', *operations):
+                calls.write_text('')
+                env = dict(os.environ, OCTO_ROOT=str(fixture), CLAUDE_PLUGIN_ROOT=str(fixture),
+                           CODEX_PLUGIN_ROOT=str(fixture), OCTOPUS_WORKFLOW_STATE_DIR=str(state),
+                           REAL_STATE_MANAGER=str(root / 'scripts/state-manager.sh'),
+                           STATE_CALLS=str(calls), FAIL_OPERATION=failing)
+                program = recipe + '\nprintf "dispatch reached: %s\\n" "$prior_decisions"'
+                if options[0] == '-euo':
+                    program = '(\n' + program + '\n) && exit 0; exit $?'
+                result = subprocess.run(['bash', *options, program], cwd=project, env=env,
+                                        text=True, capture_output=True, timeout=10)
+                success = failing == 'none'
+                if success:
+                    expected = operations
+                elif failing == 'real-init':
+                    expected = ('init_state',)
+                else:
+                    expected = operations[:operations.index(failing) + 1]
+                observed = tuple(calls.read_text().splitlines())
+                if not ((result.returncode == 0) == success and observed == expected
+                        and all((value in result.stdout) == success for value in
+                                ('dispatch reached', 'Saved decision', 'Saved discovery', 'Saved scope'))
+                        and (failing != 'real-init' or 'not a regular file' in result.stderr)):
+                    failures.append(f'{tree}: {options=} {failing=} exit={result.returncode} calls={observed}')
+                checked += 1
+    assert (state / 'state.json').is_dir(), 'initialization modified the existing directory'
+print(f'{checked - len(failures)}/{checked} Develop preflight controls passed')
+for failure in failures:
+    print(failure, file=sys.stderr)
+sys.exit(bool(failures))
+PY_PREFLIGHT
+then test_pass; else test_fail "Develop continued without its saved workflow state"; fi
+test_case "Develop requires a readable report and stops after a failed state write"
 if python3 -I -B - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_CONTROLS'
 import os
 from pathlib import Path
@@ -383,15 +454,21 @@ import tempfile
 root = Path(sys.argv[1])
 failures = []
 checked = 0
-for tree in ('.claude/skills', 'skills', 'codex-skills'):
+for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills'):
     entry = root / tree / 'flow-develop/SKILL.md'
-    if not entry.exists():
-        continue
-    section = entry.read_text().split('### STEP 6: Update State', 1)[1]
+    step = entry.read_text().split('### STEP 6: Update State', 1)[1].split('### STEP 7:', 1)[0]
+    reference_link = 'references/reference.md#record-develop-state'
+    assert reference_link in step, f'{tree}: Step 6 must direct callers to the state recipe'
+    reference_path = entry.parent / reference_link.split('#', 1)[0]
+    section = reference_path.read_text().split('## Record Develop state', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
     for strict in (False, True):
-        for with_decision in (False, True):
-            operations = (['write_decision'] if with_decision else []) + ['update_context', 'update_metrics']
+        for report in ('with-decision', 'without-decision', 'no-approach', 'long-report',
+                       'missing', 'unset', 'directory', 'read-error'):
+            report_ok = report in ('with-decision', 'without-decision', 'no-approach', 'long-report')
+            operations = ['update_context', 'update_metrics'] if report_ok else []
+            if report == 'with-decision':
+                operations.insert(0, 'write_decision')
             for failing in ['none'] + operations:
                 with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
                     temporary = Path(temporary)
@@ -404,26 +481,48 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                                       '[ "$1" != "$FAIL_OPERATION" ] || exit 23\n')
                     helper.chmod(0o755)
                     synthesis = temporary / 'synthesis.md'
-                    synthesis.write_text('## Implementation\n' +
-                                         ('implemented the request\n' if with_decision else 'plain design description\n'))
-                    env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(plugin), CODEX_PLUGIN_ROOT=str(plugin),
-                               SYNTHESIS_FILE=str(synthesis), STATE_CALLS=str(calls), FAIL_OPERATION=failing)
+                    if report_ok:
+                        report_text = {
+                            'with-decision': '## Implementation\nimplemented the request\n',
+                            'without-decision': '## Implementation\nplain design description\n',
+                            'no-approach': '# Results\nThe changes passed their tests.\n',
+                            'long-report': '## Approach\nplain design description\n' +
+                                           ('Detailed results\n' * 20000) +
+                                           '## Implementation\nimplemented out of scope\n',
+                        }[report]
+                        synthesis.write_text(report_text)
+                    elif report == 'directory':
+                        synthesis.mkdir()
+                    elif report == 'read-error':
+                        synthesis.write_text('## Implementation\nimplemented before the read error\n')
+                    env = dict(os.environ, OCTO_ROOT=str(plugin), CLAUDE_PLUGIN_ROOT=str(plugin),
+                               CODEX_PLUGIN_ROOT=str(plugin), SYNTHESIS_FILE=str(synthesis),
+                               STATE_CALLS=str(calls), FAIL_OPERATION=failing)
+                    if report == 'unset':
+                        env.pop('SYNTHESIS_FILE')
                     # Tool hosts may evaluate a whole recipe as a conditional;
                     # that disables errexit even when the shell used -e.
                     for conditional in (False, True):
                         if calls.exists():
                             calls.unlink()
                         program = recipe + '\nprintf "completion reached\\n"'
+                        if report == 'read-error':
+                            # Model a reader that fails after returning a valid-looking prefix.
+                            program = 'cat() { command cat "$@"; return 23; }\n' + program
                         if conditional:
                             program = '(\n' + program + '\n) && exit 0; exit $?'
-                        result = subprocess.run(['bash', '-euc' if strict else '-c', program],
+                        options = ['-eu', '-o', 'pipefail'] if strict else []
+                        result = subprocess.run(['bash', *options, '-c', program],
                                                 env=env, cwd=temporary, capture_output=True, text=True, timeout=10)
                         observed = calls.read_text().splitlines() if calls.exists() else []
                         expected = operations if failing == 'none' else operations[:operations.index(failing) + 1]
-                        valid = ((result.returncode == 0) == (failing == 'none') and observed == expected and
-                                 ('completion reached' in result.stdout) == (failing == 'none'))
+                        should_complete = report_ok and failing == 'none'
+                        valid = ((result.returncode == 0) == should_complete and observed == expected and
+                                 ('completion reached' in result.stdout) == should_complete and
+                                 (report_ok or 'readable synthesis from Step 4' in result.stderr
+                                  or (report == 'read-error' and 'Cannot read the Develop synthesis' in result.stderr)))
                         if not valid:
-                            failures.append(f'{tree}: fail={failing}, decision={with_decision}, '
+                            failures.append(f'{tree}: fail={failing}, report={report}, '
                                             f'strict={strict}, conditional={conditional}, '
                                             f'exit={result.returncode}, writes={observed}')
                         checked += 1
@@ -432,7 +531,7 @@ for failure in failures:
     print(failure, file=sys.stderr)
 sys.exit(bool(failures))
 PY_CONTROLS
-then test_pass; else test_fail "Develop continued after failed implementation-state writes"; fi
+then test_pass; else test_fail "Develop report admission or implementation-state writes failed"; fi
 test_summary
 ;;
 
