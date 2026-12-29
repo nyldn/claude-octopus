@@ -374,11 +374,31 @@ Stop on the first failed write. Preserve prior successful writes for inspection
 before retrying; do not present completion while implementation state is incomplete.
 
 ```bash
-# Extract key implementation decisions from synthesis
-implementation_approach=$(head -50 "$SYNTHESIS_FILE" | grep -A 3 "## Implementation\|## Approach" | tail -3 | tr '\n' ' ')
+# Use the report path validated in Step 4, including in a fresh shell.
+synthesis_file=${SYNTHESIS_FILE:-}
+if [[ ! -f "$synthesis_file" || ! -r "$synthesis_file" ]]; then
+  printf '%s\n' 'Cannot update Develop state without the readable synthesis from Step 4.' >&2
+  exit 1
+fi
 
-# Record implementation decisions
-decision_made=$(echo "$implementation_approach" | grep -o "implemented\|using [A-Za-z0-9 ]*\|chose to\|pattern:" | head -1)
+# Retain the last three approach lines from the first 50 report lines.
+implementation_approach=$(awk '
+  NR > 50 { exit }
+  /## (Implementation|Approach)/ { through = NR + 3 }
+  NR <= through {
+    oldest = previous
+    previous = latest
+    latest = $(0) " "
+  }
+  END { printf "%s%s%s", oldest, previous, latest }
+' < "$synthesis_file") || exit 1
+
+# A readable report may have no approach heading or decision phrase.
+decision_made=
+decision_pattern='implemented|using [A-Za-z0-9 ]*|chose to|pattern:'
+if [[ "$implementation_approach" =~ $decision_pattern ]]; then
+  decision_made="${BASH_REMATCH[0]}"
+fi
 
 if [[ -n "$decision_made" ]]; then
   "${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}/scripts/state-manager.sh" write_decision \

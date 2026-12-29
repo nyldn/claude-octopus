@@ -442,7 +442,7 @@ for failure in failures:
 sys.exit(bool(failures))
 PY_PREFLIGHT
 then test_pass; else test_fail "Develop continued without its saved workflow state"; fi
-test_case "failed state writes stop before later writes or completion"
+test_case "Develop requires a readable report and stops after a failed state write"
 if python3 -I -B - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_CONTROLS'
 import os
 from pathlib import Path
@@ -454,15 +454,16 @@ import tempfile
 root = Path(sys.argv[1])
 failures = []
 checked = 0
-for tree in ('.claude/skills', 'skills', 'codex-skills'):
+for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills'):
     entry = root / tree / 'flow-develop/SKILL.md'
-    if not entry.exists():
-        continue
     section = entry.read_text().split('### STEP 6: Update State', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
     for strict in (False, True):
-        for with_decision in (False, True):
-            operations = (['write_decision'] if with_decision else []) + ['update_context', 'update_metrics']
+        for report in ('with-decision', 'without-decision', 'no-approach', 'missing', 'unset', 'directory'):
+            report_ok = report in ('with-decision', 'without-decision', 'no-approach')
+            operations = ['update_context', 'update_metrics'] if report_ok else []
+            if report == 'with-decision':
+                operations.insert(0, 'write_decision')
             for failing in ['none'] + operations:
                 with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
                     temporary = Path(temporary)
@@ -475,10 +476,19 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                                       '[ "$1" != "$FAIL_OPERATION" ] || exit 23\n')
                     helper.chmod(0o755)
                     synthesis = temporary / 'synthesis.md'
-                    synthesis.write_text('## Implementation\n' +
-                                         ('implemented the request\n' if with_decision else 'plain design description\n'))
+                    if report_ok:
+                        report_text = {
+                            'with-decision': '## Implementation\nimplemented the request\n',
+                            'without-decision': '## Implementation\nplain design description\n',
+                            'no-approach': '# Results\nThe changes passed their tests.\n',
+                        }[report]
+                        synthesis.write_text(report_text)
+                    elif report == 'directory':
+                        synthesis.mkdir()
                     env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(plugin), CODEX_PLUGIN_ROOT=str(plugin),
                                SYNTHESIS_FILE=str(synthesis), STATE_CALLS=str(calls), FAIL_OPERATION=failing)
+                    if report == 'unset':
+                        env.pop('SYNTHESIS_FILE')
                     # Tool hosts may evaluate a whole recipe as a conditional;
                     # that disables errexit even when the shell used -e.
                     for conditional in (False, True):
@@ -487,14 +497,17 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                         program = recipe + '\nprintf "completion reached\\n"'
                         if conditional:
                             program = '(\n' + program + '\n) && exit 0; exit $?'
-                        result = subprocess.run(['bash', '-euc' if strict else '-c', program],
+                        options = ['-eu', '-o', 'pipefail'] if strict else []
+                        result = subprocess.run(['bash', *options, '-c', program],
                                                 env=env, cwd=temporary, capture_output=True, text=True, timeout=10)
                         observed = calls.read_text().splitlines() if calls.exists() else []
                         expected = operations if failing == 'none' else operations[:operations.index(failing) + 1]
-                        valid = ((result.returncode == 0) == (failing == 'none') and observed == expected and
-                                 ('completion reached' in result.stdout) == (failing == 'none'))
+                        should_complete = report_ok and failing == 'none'
+                        valid = ((result.returncode == 0) == should_complete and observed == expected and
+                                 ('completion reached' in result.stdout) == should_complete and
+                                 (report_ok or 'readable synthesis from Step 4' in result.stderr))
                         if not valid:
-                            failures.append(f'{tree}: fail={failing}, decision={with_decision}, '
+                            failures.append(f'{tree}: fail={failing}, report={report}, '
                                             f'strict={strict}, conditional={conditional}, '
                                             f'exit={result.returncode}, writes={observed}')
                         checked += 1
@@ -503,7 +516,7 @@ for failure in failures:
     print(failure, file=sys.stderr)
 sys.exit(bool(failures))
 PY_CONTROLS
-then test_pass; else test_fail "Develop continued after failed implementation-state writes"; fi
+then test_pass; else test_fail "Develop report admission or implementation-state writes failed"; fi
 test_summary
 ;;
 
