@@ -679,6 +679,12 @@ installation before retrying the failed step.
 
 When you request shipping, project state must record the Deliver phase.
 If it records a different phase, Deliver stops and preserves that state.
+Finish Branch reviews against origin's advertised default using the configured
+fetch mapping. If the lookup is unavailable, it reports the cached or local
+ref used for review. Before creating a PR or merging locally, it verifies the
+current target against the reviewed comparison. Fetch the default branch and
+review again when the comparison cannot be verified.
+
 For branch wrap-up, Discard stops if the local checkout or deletion fails.
 Deleting the branch from `origin` requires separate confirmation.
 
