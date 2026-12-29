@@ -1901,6 +1901,11 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
                 git('commit', '-qam', 'rebase target')
                 git('checkout', '-q', 'feature')
 
+            # An earlier, independent fetch keeps its own record when Finish
+            # Branch obtains the latest default-branch tip.
+            git('fetch', '--no-tags', '.', f'refs/heads/{feature_branch}')
+            fetch_head = project / '.git/FETCH_HEAD'
+            fetch_head_before = fetch_head.read_bytes()
             before = git('rev-parse', 'HEAD').stdout.strip()
             base_before = git('rev-parse', '--verify', f'refs/heads/{base_branch}', check=False).stdout.strip()
             test_status = 17 if scenario == 'tests failed' else 0
@@ -1929,11 +1934,11 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
                 stub += ('\ngit() { command git "$@" || return $?; '
                          f'if [[ $1 == fetch ]]; then command git update-ref refs/heads/feature {newer}; fi; }}')
             if scenario == 'destination moved during cleanup':
-                stub += ('\ngit() { if [[ $1 == update-ref ]]; then '
+                stub += ('\ngit() { if [[ "$1 ${2:-}" == "update-ref --stdin" ]]; then '
                          f'command git update-ref refs/heads/main {base} || return 1; '
                          'fi; command git "$@"; }')
             if scenario == 'changed during cleanup':
-                stub += ('\ngit() { if [[ "$1 ${2:-}" == "branch -d" || "$1" == update-ref ]]; then '
+                stub += ('\ngit() { if [[ "$1 ${2:-}" == "update-ref --stdin" ]]; then '
                          f'command git update-ref refs/heads/feature {newer} && '
                          f'command git update-ref refs/remotes/origin/feature {newer} || return 1; '
                          'fi; command git "$@"; }')
@@ -2020,6 +2025,10 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
                     valid = valid and current == (feature if scenario == 'tests failed' else base)
                     if scenario == 'merge conflict':
                         valid = valid and git('rev-parse', '--verify', 'MERGE_HEAD').stdout.strip() == feature
+            if fetch_head.read_bytes() != fetch_head_before:
+                failures.append(f'{tree}: {scenario}: Finish Branch rewrote FETCH_HEAD')
+            if git('for-each-ref', '--format=%(refname)', 'refs/octopus/finish-branch').stdout:
+                failures.append(f'{tree}: {scenario}: Finish Branch left a temporary ref')
             if not valid:
                 failures.append(f'{tree}: {scenario}: rc={result.returncode}, '
                                 f'branch={current_branch!r}, tested={ran_tests}, continued={completed}')

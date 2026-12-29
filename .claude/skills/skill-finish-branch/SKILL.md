@@ -466,9 +466,19 @@ if ! verify_origin_default 2>/dev/null; then
 fi
 BASE_REF="refs/heads/$BASE_BRANCH"
 local_destination=$(git rev-parse --verify "$BASE_REF^{commit}" 2>/dev/null) || local_destination=
-# Fetch into FETCH_HEAD without applying configured ref mappings.
-git fetch --no-tags --refmap= --recurse-submodules=no origin "$BASE_REF" || { return 1 2>/dev/null || exit 1; }
-remote_destination=$(git rev-parse --verify 'FETCH_HEAD^{commit}') || { return 1 2>/dev/null || exit 1; }
+remote_destination=$(
+  # Keep this fetch independent of other Git commands and tracking refs.
+  fetch_dir=$(mktemp -d "${TMPDIR:-/tmp}/octopus-finish-branch.XXXXXX") || exit 1
+  private_ref="refs/octopus/finish-branch/${fetch_dir##*/}"
+  if git show-ref --verify --quiet "$private_ref"; then
+    rmdir -- "$fetch_dir"
+    exit 1
+  fi
+  trap 'git update-ref --no-deref -d "$private_ref" || exit 1; rmdir -- "$fetch_dir" || exit 1' EXIT
+  git fetch --no-tags --no-prune --no-write-fetch-head --refmap= --recurse-submodules=no \
+    origin "$BASE_REF:$private_ref" || exit 1
+  git rev-parse --verify "$private_ref^{commit}"
+) || { return 1 2>/dev/null || exit 1; }
 if [[ -z "$local_destination" ]] || git merge-base --is-ancestor "$local_destination" "$remote_destination"; then
   destination=$remote_destination
 elif ! git merge-base --is-ancestor "$local_destination" "$REVIEW_HEAD"; then
