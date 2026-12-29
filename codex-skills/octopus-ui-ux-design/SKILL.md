@@ -549,6 +549,10 @@ interrupt_design_persistence() {
     printf 'Persisted design: %s\n' "$FILEPATH"
     exit 0
   fi
+  if [[ "$PUBLISHING" == false && -n "$TEMP_PATH" && -f "$TEMP_PATH" ]]; then
+    printf 'Potentially incomplete draft kept at %s.\n' "$TEMP_PATH" >&2
+    TEMP_PATH=""
+  fi
   exit 1
 }
 trap cleanup_design_persistence EXIT
