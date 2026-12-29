@@ -10,7 +10,7 @@ This page archives the detailed release highlights moved out of the top of `READ
 
 | Version | Highlights |
 |---------|------------|
-| **v12.3.8** | Ship audits the delivery branch from its common ancestor with the target and displays the verified report. Develop and Deliver stop when workflow state cannot initialize. Embrace can resume reading the saved Deliver report. Council can ground quotes in plain evidence directories. |
+| **v12.3.8** | Ship audits the delivery branch from its common ancestor with the target and displays the verified report. Develop and Deliver stop when workflow state cannot initialize. Embrace can resume reading the saved Deliver report. Council can ground quotes in plain evidence directories. Staged Review keeps commit reviews on the selected revision if HEAD moves. |
 | **v12.3.5** | Design Lineage keeps saved designs on their exact Git branches. Quick Mode commits staged deletions and renames without including unrelated edits. [Recover a design history linked across branches](../skills/skill-design-lineage/SKILL.md#recover-a-cross-branch-link-from-an-older-octopus-version). |
 | **v12.3.2** | Audit works on hosts without task tools. Rollback stops before saving a checkpoint if the clock read fails. Ship summaries count resolved issues from the saved issue table. Resume keeps looking for a handoff after a host state lookup fails. |
 | **v12.3.1** | Council's refreshed benchmark data ships with GitHub installs. The npm and npx setup commands use GitHub tags. Staged Review uses one snapshot across both stages and keeps requested Git paths literal. |

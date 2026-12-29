@@ -180,7 +180,7 @@ Octopus aligns with the **Agent Plugins v1.0.0** open `plugin.json` specificatio
 > **Default roster:** Claude Opus 5.6 leads architecture, planning, security reasoning, and final judgment; GPT-6.2 Sol is the independent implementation/review peer; Claude Sonnet 5.6 is the standard Claude seat; Claude Code before v2.1.354, detected Amazon Bedrock setups and Codex hosts use earlier Claude defaults; Fable 5.1 remains an opt-in judgment escalation. Existing model pins and provider configuration still win, except for `providers.claude.opus` saved as `claude-opus-5`, which setup wrote (pin it with `OCTOPUS_OPUS_MODEL`) and the saved Codex model migration that `/octo:model-config` describes; it also lists the settings and files you must update yourself. See [the routing strategy](docs/MODEL-ROUTING-STRATEGY.md).
 <!-- END CURRENT RELEASE -->
 
-[Staged Review](docs/COMMAND-REFERENCE.md#octostaged-review) stops a working-tree review when a selected submodule has uncommitted changes. Review those changes inside the submodule.
+[Staged Review](docs/COMMAND-REFERENCE.md#octostaged-review) keeps commit reviews on the selected commit even if HEAD moves. Review uncommitted submodule changes inside the submodule.
 [Ship](docs/COMMAND-REFERENCE.md#ship) audits the delivery branch from its common ancestor with the target. It checks the saved report before displaying its findings and stops if Git settings can hide local edits.
 [Doc Sync](skills/skill-doc-sync/SKILL.md) documents committed changes and leaves unrelated staged work in the index when it commits its own edits.
 

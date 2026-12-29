@@ -9,6 +9,7 @@
 - Direct Develop and Deliver commands stop when workflow state cannot initialize. Deliver verifies the published report before recording completion, and Embrace can retry reading a verified report without rerunning Deliver. ([#1843](https://github.com/nyldn/claude-octopus/pull/1843), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
 - Ship displays the audit report only after confirming that its contents still match the report it validated. If the report changed or cannot be read, Ship stops before announcing completion. ([#1853](https://github.com/nyldn/claude-octopus/pull/1853), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
 - Council can ground quotes in a plain evidence directory even when an empty `.git` directory sits above it. ([#1854](https://github.com/nyldn/claude-octopus/pull/1854))
+- Staged Review keeps a commit-scoped review on the selected commit and its parent if `HEAD` moves while it prepares the diff. ([#1855](https://github.com/nyldn/claude-octopus/pull/1855), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
 
 ### Tests
 
