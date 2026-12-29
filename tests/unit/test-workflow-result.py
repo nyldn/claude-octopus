@@ -307,6 +307,35 @@ exec "${BASH_SOURCE[0]%/*}/workflow-result.real.sh" "$@"
             self.assertEqual(request['strategy'], 'fail')
             self.assertEqual(request['delivery_args'], ['', '--committed-audit'])
 
+    def test_shipping_audit_displays_only_the_validated_report(self):
+        self.prepare_audit_repository()
+        report = self.results / 'delivery-current.md'
+        helper = self.engine.parent / 'helpers/workflow-result.sh'
+        validator = helper.with_name('workflow-result.real.sh')
+        helper.rename(validator)
+        helper.write_text('''#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$1" != ink || "$FIXTURE_MODE" != changed ]]; then
+    exec "${BASH_SOURCE[0]%/*}/workflow-result.real.sh" "$@"
+fi
+validated=$("${BASH_SOURCE[0]%/*}/workflow-result.real.sh" "$@")
+printf '%s\\n' 'Report from another completed audit' > "$FIXTURE_RESULTS/delivery-current.md"
+printf '%s\\n' "$validated"
+''')
+        helper.chmod(0o755)
+        for generated in (False, True):
+            with self.subTest(generated=generated):
+                changed = self.run_skill('ink', mode='changed', generated=generated)
+                self.assertNotEqual(changed.returncode, 0, changed.stdout)
+                self.assertIn('report bytes changed', changed.stderr)
+                self.assertNotIn('Report from another completed audit', changed.stdout)
+                self.assertNotIn('AUDIT COMPLETE:', changed.stdout)
+
+                current = self.run_skill('ink', generated=generated)
+                self.assertEqual(current.returncode, 0, current.stderr)
+                self.assertIn(report.read_text(), current.stdout)
+                self.assertIn(f'AUDIT COMPLETE: {report.resolve()}', current.stdout)
+
     def test_shipping_audit_compares_with_the_common_ancestor_of_a_diverged_pr_base(self):
         self.prepare_audit_repository()
         feature = self.audit_git('rev-parse', 'HEAD')
