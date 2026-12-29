@@ -824,6 +824,17 @@ exit 23
 STUB
 chmod +x "$TEST_TMP_DIR/intent-no-date/date"
 
+mkdir -p "$TEST_TMP_DIR/intent-no-private-stage"
+cat > "$TEST_TMP_DIR/intent-no-private-stage/chmod" <<'STUB'
+#!/bin/sh
+if [ "$1" = -N ] && [ -d "$2" ]; then
+    printf '%s\n' 'Injected failure clearing inherited staging permissions' >&2
+    exit 23
+fi
+exit 24
+STUB
+chmod +x "$TEST_TMP_DIR/intent-no-private-stage/chmod"
+
 mkdir -p "$TEST_TMP_DIR/intent-no-publish"
 cat > "$TEST_TMP_DIR/intent-no-publish/mv" <<'STUB'
 #!/bin/sh
@@ -932,6 +943,17 @@ EXPECTED
         test_pass
     else
         test_fail "the caller's umask must not prevent staging a private contract"
+    fi
+
+    test_case "${intent_skill#"$PROJECT_ROOT/"} aborts a macOS save when it cannot clear inherited staging permissions"
+    private_plan=$(mktemp -d "$TEST_TMP_DIR/intent-private.XXXXXX")
+    if ! OSTYPE=darwin PATH="$TEST_TMP_DIR/intent-no-private-stage:$PATH" \
+        INTENT_TEST_PLAN_DIR="$private_plan" bash -e "$TEST_TMP_DIR/write-intent.sh" 2> "$TEST_TMP_DIR/write-error" &&
+        grep -Fq 'Injected failure clearing inherited staging permissions' "$TEST_TMP_DIR/write-error" &&
+        [[ -z "$(ls -A "$private_plan")" ]]; then
+        test_pass
+    else
+        test_fail "an unverified staging directory must not receive a draft or publish a contract"
     fi
 
     test_case "${intent_skill#"$PROJECT_ROOT/"} preserves permissions when replacing a writable contract"

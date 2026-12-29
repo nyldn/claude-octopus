@@ -272,7 +272,8 @@ OCTO_PLAN_DIR="$("$PLAN_STORAGE" current "$PWD" 2>/dev/null || "$PLAN_STORAGE" c
     umask 077
     contract_stage=''
     trap 'if [[ -n "$contract_stage" ]]; then
-        if [[ "$OSTYPE" == darwin* && -f "$contract_stage/session-intent.md" ]]; then
+        if [[ "$OSTYPE" == darwin* && -f "$contract_stage/session-intent.md" &&
+              ! -L "$contract_stage/session-intent.md" ]]; then
             chmod -N "$contract_stage/session-intent.md" || true
         fi
         rm -f -- "$contract_stage/session-intent.md"
@@ -282,6 +283,11 @@ OCTO_PLAN_DIR="$("$PLAN_STORAGE" current "$PWD" 2>/dev/null || "$PLAN_STORAGE" c
     trap 'exit 130' INT
     trap 'exit 143' TERM
     contract_stage=$(mktemp -d "${OCTO_PLAN_DIR}/.session-intent.md.tmp.XXXXXX") || exit 1
+    [[ -d "$contract_stage" && ! -L "$contract_stage" && -O "$contract_stage" ]] || exit 1
+    if [[ "$OSTYPE" == darwin* ]]; then
+        # Inherited ACL entries can grant directory access despite mode 0700.
+        chmod -N "$contract_stage" || exit 1
+    fi
     contract_tmp="$contract_stage/session-intent.md"
     contract_path="${OCTO_PLAN_DIR}/session-intent.md"
     check_contract_destination() {
@@ -325,11 +331,10 @@ OCTO_PLAN_DIR="$("$PLAN_STORAGE" current "$PWD" 2>/dev/null || "$PLAN_STORAGE" c
     check_contract_destination
     contract_saved_metadata="$contract_metadata"
     contract_saved_acl="$contract_acl"
-    : > "$contract_tmp" || exit 1
-    if [[ "$OSTYPE" == darwin* && -n "$contract_saved_metadata" ]]; then
-        chmod -N "$contract_tmp" || exit 1
-    fi
-    cat >| "$contract_tmp" <<EOF || exit 1
+    # The staging directory is private. Refuse to overwrite a pre-existing draft.
+    [[ ! -e "$contract_tmp" && ! -L "$contract_tmp" ]] || exit 1
+    set -o noclobber
+    cat > "$contract_tmp" <<EOF || exit 1
 # Intent Contract
 
 **Created**: ${contract_created_at}
@@ -374,6 +379,7 @@ ${THREE_QUESTION_ANSWERS}
 - [ ] Respects all boundaries
 - [ ] Works for all stakeholders
 EOF
+    [[ -f "$contract_tmp" && ! -L "$contract_tmp" && -O "$contract_tmp" ]] || exit 1
     if [[ -n "$contract_saved_metadata" ]]; then
         chown "$contract_uid:$contract_gid" "$contract_tmp" || exit 1
         if [[ "$OSTYPE" == darwin* ]]; then
@@ -398,6 +404,7 @@ EOF
         printf '%s\n' 'The saved intent contract changed during staging.' >&2
         exit 1
     fi
+    [[ -f "$contract_tmp" && ! -L "$contract_tmp" ]] || exit 1
     mv -f -- "$contract_tmp" "${OCTO_PLAN_DIR}/"
 ) || exit 1
 ```
