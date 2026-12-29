@@ -416,11 +416,12 @@ print('5/5 staged review production spawn controls passed')
 PY_SPAWN
 then test_pass; else test_fail "production spawn changed or omitted staged-review input"; fi
 
-test_case "staged review handles git-rm working-tree paths, root vs shallow commit scope, and pre-Stage-1 snapshot reuse"
+test_case "staged review handles git-rm working-tree paths, root and shallow commits, a moving HEAD, and snapshot reuse"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_SCOPE_EDGE'
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -436,7 +437,8 @@ command() {
 }
 '''
 
-for tree in ('.claude/skills', 'skills', 'codex-skills'):
+race_failures = []
+for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills'):
     entry = root / tree / 'skill-staged-review/SKILL.md'
     text = entry.read_text()
     assert '### Step 1b: Admit the Selected Snapshot (Before Stage 1 Validation)' in text, tree
@@ -569,6 +571,45 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
         assert res5.returncode != 0, (tree, 'Stage 2 must fail when OCTOPUS_STAGED_REVIEW_DIR/staged.diff is missing')
         assert 'Review incomplete:' in res5.stderr, res5.stderr
         assert after_tmp == before_tmp, (tree, 'Stage 2 silently created a fresh snapshot directory')
+
+        # Advance the branch after the first HEAD read. A commit review should
+        # use the selected commit and its own parent even if the branch moves.
+        selected = git(repo2, 'rev-parse', 'HEAD')
+        git(repo2, 'add', 'second.txt')
+        git(repo2, 'commit', '-qm', 'later commit')
+        later = git(repo2, 'rev-parse', 'HEAD')
+        git(repo2, 'update-ref', 'refs/heads/main', selected, later)
+        bin_dir = base_dir / 'bin'
+        bin_dir.mkdir()
+        git_shim = bin_dir / 'git'
+        git_shim.write_text("""#!/bin/sh
+case "$*" in
+    'rev-parse --verify --quiet HEAD^{tree}'|'rev-parse --verify --quiet HEAD^{commit}')
+        "$REAL_GIT" "$@" || exit
+        "$REAL_GIT" update-ref refs/heads/main "$LATER_COMMIT" "$SELECTED_COMMIT"
+        exit ;;
+esac
+exec "$REAL_GIT" "$@"
+""")
+        git_shim.chmod(0o755)
+        raced = subprocess.run(
+            ['bash', '-c', provider_stub + standalone_recipe],
+            cwd=repo2,
+            env=dict(env, OCTOPUS_STAGED_REVIEW_SCOPE='commit', REAL_GIT=shutil.which('git'),
+                     PATH=str(bin_dir) + os.pathsep + env['PATH'], SELECTED_COMMIT=selected, LATER_COMMIT=later),
+            capture_output=True, text=True, timeout=10,
+        )
+        assert git(repo2, 'rev-parse', 'HEAD') == later, (tree, 'fixture did not move HEAD')
+        if raced.returncode:
+            race_failures.append(f'{tree}: selected commit review failed: {raced.stderr.strip()}')
+        else:
+            diff_path = Path(raced.stdout.strip().removeprefix('Staged review input: '))
+            diff_text = diff_path.read_text()
+            if '+second commit' not in diff_text or 'uncommitted drift' in diff_text:
+                race_failures.append(f'{tree}: diff did not match the originally selected commit')
+
+if race_failures:
+    sys.exit('\n'.join(race_failures))
 print('staged review edge controls passed')
 PY_SCOPE_EDGE
 then test_pass; else test_fail "staged review git-rm, shallow-clone, or snapshot-reuse check failed"; fi

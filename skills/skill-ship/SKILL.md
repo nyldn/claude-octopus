@@ -146,12 +146,19 @@ from the project directory or an existing stable link. The root helper refreshes
 installed copies while preserving another session's working root when called
 from an inferred development checkout.
 
-Resolve the complete committed change range before dispatch. Use the open PR's
-base or the base already confirmed for this delivery, and set `SHIP_AUDIT_BASE`
-to that exact commit in this shell. Do not guess a range from the last commit.
+Resolve the complete committed change range before dispatch. Set
+`SHIP_AUDIT_BASE` to the open PR's target commit or the base already confirmed
+for this delivery. Ship compares the delivered commit with their common
+ancestor, so independent changes on the target do not enter the audit. If
+there is no unique common ancestor, stop and establish the intended comparison
+before dispatch. If the target and delivered commit diverge in a shallow
+checkout, fetch full history before auditing. Do not guess a range from the
+last commit.
 Commit the intended source changes first with the user's existing authorization.
 If the source is dirty, the range is empty, or the full prompt exceeds the bounded
 transport, stop and arrange complete file-based review instead of truncating it.
+Preserve local work before clearing sparse checkout, skip-worktree or
+assume-unchanged exclusions. These settings can hide changes from Git status.
 Changed submodule source needs a separate complete review before shipping.
 This quick audit stops on added, removed or updated submodules because gitlink
 commit IDs do not include their source changes.
@@ -165,8 +172,42 @@ bash "$OCTO_ROOT/scripts/helpers/ensure-plugin-root.sh" || exit 1
 # Bind the audit to immutable Git objects.
 : "${SHIP_AUDIT_BASE:?Restore the confirmed delivery base commit}"
 AUDIT_REPO=$(git rev-parse --show-toplevel) || exit 1
+audit_require_visible_index() {
+  python3 -I - "$AUDIT_REPO" <<'PY_AUDIT_INDEX'
+import subprocess
+import sys
+
+git = ['git', '-C', sys.argv[1]]
+sparse = subprocess.run([*git, 'config', '--bool', 'core.sparseCheckout'], stdout=subprocess.PIPE)
+if sparse.returncode not in (0, 1):
+    sys.exit('Audit incomplete: could not read sparse checkout settings.')
+entries = subprocess.check_output([*git, 'ls-files', '-v', '-z']).split(b'\0')
+if sparse.stdout.strip() == b'true' or any(
+    entry[:1].upper() == b'S' or entry[:1].islower() for entry in entries
+):
+    sys.exit('Audit incomplete: preserve local work and clear sparse, skip-worktree or assume-unchanged exclusions before auditing again.')
+PY_AUDIT_INDEX
+}
+audit_require_visible_index || exit 1
 AUDIT_HEAD=$(git rev-parse --verify HEAD^{commit}) || exit 1
-AUDIT_BASE=$(git rev-parse --verify --end-of-options "${SHIP_AUDIT_BASE}^{commit}") || exit 1
+AUDIT_TARGET=$(git rev-parse --verify --end-of-options "${SHIP_AUDIT_BASE}^{commit}") || exit 1
+AUDIT_SHALLOW=$(git rev-parse --is-shallow-repository) || exit 1
+if ! AUDIT_BASE=$(
+  if [[ "$AUDIT_SHALLOW" == false ]]; then
+    # Keep this graph walk unshallowed even if a concurrent fetch changes the boundary.
+    export GIT_SHALLOW_FILE=
+  fi
+  git merge-base --all "$AUDIT_TARGET" "$AUDIT_HEAD"
+) || [[ -z "$AUDIT_BASE" || "$AUDIT_BASE" == *$'\n'* ]]; then
+  echo "Audit incomplete: the delivery target and HEAD have no unique common ancestor." >&2
+  exit 1
+fi
+# A visible ancestry path to one endpoint proves the merge base. A shallow
+# boundary can hide another candidate when the commits diverge.
+if [[ "$AUDIT_SHALLOW" != false && "$AUDIT_BASE" != "$AUDIT_TARGET" && "$AUDIT_BASE" != "$AUDIT_HEAD" ]]; then
+  echo "Audit incomplete: cannot verify a diverged comparison in a shallow checkout. Fetch full history before auditing." >&2
+  exit 1
+fi
 AUDIT_STATUS=$(git status --porcelain=v1 --untracked-files=all --ignore-submodules=none) || exit 1
 if [[ -n "$AUDIT_STATUS" ]]; then
   echo "Audit incomplete: commit or preserve uncommitted source before dispatch." >&2
@@ -244,16 +285,20 @@ RUN_MARKER=$(mktemp) || exit 1
 RUN_STATUS=0
 OCTOPUS_OVERSIZE_STRATEGY=fail OCTOPUS_WORKFLOW_INVOCATION_ID="${RUN_MARKER##*/}" "$OCTO_ROOT/scripts/orchestrate.sh" ink "$AUDIT_PROMPT" "" --committed-audit || RUN_STATUS=$?
 REPORT_STATUS=0
-VALIDATION_FILE=$("$OCTO_ROOT/scripts/helpers/workflow-result.sh" ink "$RUN_MARKER" "$RUN_STATUS") || REPORT_STATUS=$?
+REPORT_IDENTITY=$("$OCTO_ROOT/scripts/helpers/workflow-result.sh" ink "$RUN_MARKER" "$RUN_STATUS" --identity) || REPORT_STATUS=$?
 rm -f "$RUN_MARKER"
 [[ "$REPORT_STATUS" == 0 ]] || exit "$REPORT_STATUS"
+VALIDATION_SHA256=${REPORT_IDENTITY%%$'\n'*}
+VALIDATION_FILE=${REPORT_IDENTITY#*$'\n'}
 AUDIT_CURRENT_REPO=$(git rev-parse --show-toplevel) || exit 1
 AUDIT_CURRENT_HEAD=$(git rev-parse --verify HEAD^{commit}) || exit 1
+audit_require_visible_index || exit 1
 AUDIT_CURRENT_STATUS=$(git status --porcelain=v1 --untracked-files=all --ignore-submodules=none) || exit 1
 if [[ "$AUDIT_CURRENT_REPO" != "$AUDIT_REPO" || "$AUDIT_CURRENT_HEAD" != "$AUDIT_HEAD" || -n "$AUDIT_CURRENT_STATUS" ]]; then
   echo "Audit incomplete: source changed during review; audit the new revision." >&2
   exit 1
 fi
+"$OCTO_ROOT/scripts/helpers/workflow-result.sh" --read-verified "$VALIDATION_FILE" "$VALIDATION_SHA256" || exit 1
 printf 'AUDIT_REPO=%s\nAUDIT_BASE=%s\nAUDIT_HEAD=%s\n' "$AUDIT_REPO" "$AUDIT_BASE" "$AUDIT_HEAD"
 echo "AUDIT COMPLETE: $VALIDATION_FILE"
 ```
@@ -271,8 +316,9 @@ echo "AUDIT COMPLETE: $VALIDATION_FILE"
 Step 2 must exit successfully and validate a fresh `delivery-*.md` report
 whose launcher status is `COMPLETE`. A report from a previous deliver run,
 a partial report, or a failed command cannot pass this audit.
-Use the exact validated path and `AUDIT_REPO`/`AUDIT_BASE`/`AUDIT_HEAD` printed by Step 2
-for the summary. These identify the source supplied to the audit. Ship gives Ink
+Use the verified report contents printed by Step 2 for the summary. Keep its
+validated path for the shipment record and `AUDIT_REPO`/`AUDIT_BASE`/`AUDIT_HEAD`
+to identify the source supplied to the audit. Ship gives Ink
 the committed diff without phase artifacts from earlier runs. A later source
 revision needs a fresh audit. A complete launcher report still requires reading
 the findings and confirming the actual review coverage; it does not prove that
@@ -280,7 +326,7 @@ every requested provider inspected every changed file.
 
 #### Step 4: Display Audit Summary
 
-Read validation file and present:
+From the verified report printed by Step 2, present:
 - Overall status (PASSED / PASSED WITH WARNINGS / FAILED)
 - Quality score
 - Critical issues (must fix before ship)

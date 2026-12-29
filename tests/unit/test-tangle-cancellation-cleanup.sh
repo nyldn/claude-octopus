@@ -660,6 +660,17 @@ source "$PROJECT_ROOT/scripts/lib/testing.sh"
 # shellcheck source=/dev/null
 source "$WORKFLOWS"
 
+# The write-scope gate inspects PROJECT_ROOT. Use a private repository so files
+# written by suites running in parallel cannot fail it.
+PROJECT_ROOT="$TEST_TMP_DIR/repo"
+mkdir -p "$PROJECT_ROOT/scripts/lib"
+: > "$PROJECT_ROOT/scripts/lib/workflows.sh"
+git -C "$PROJECT_ROOT" init -q
+git -C "$PROJECT_ROOT" add .
+git -C "$PROJECT_ROOT" -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false \
+    commit -q --no-verify -m fixture
+cd "$PROJECT_ROOT"
+
 CYAN=""
 MAGENTA=""
 GREEN=""
@@ -794,7 +805,8 @@ reset_fixture() {
 
 test_case "dead wrapper writes missing-done-marker and failed status before deadline"
 reset_fixture
-if tangle_develop "missing marker task" >/dev/null 2>&1; then
+missing_marker_output="$TEST_TMP_DIR/missing-marker.out"
+if tangle_develop "missing marker task" >"$missing_marker_output" 2>&1; then
     result_file=$(find "$RESULTS_DIR" -maxdepth 1 -type f -name 'codex-tangle-*.md' 2>/dev/null | head -1 || true)
     if [[ "$(grep -c 'finished with status: missing-done-marker' "$LOG_CAPTURE_FILE" || true)" -eq 1 ]] && \
        [[ -n "$result_file" ]] && [[ "$(grep -c '^## Status: FAILED (Missing completion marker)' "$result_file" || true)" -eq 1 ]]; then
@@ -803,7 +815,8 @@ if tangle_develop "missing marker task" >/dev/null 2>&1; then
         test_fail "dead wrapper did not produce missing-done marker log and failed result status"
     fi
 else
-    test_fail "tangle_develop failed while handling dead wrapper"
+    missing_marker_rc=$?
+    test_fail "tangle_develop failed while handling dead wrapper (rc=$missing_marker_rc): $(tail -n 8 "$LOG_CAPTURE_FILE" 2>&1; tail -n 8 "$missing_marker_output" 2>&1)"
 fi
 
 test_case "wait loop records terminal task even when marker write fails"

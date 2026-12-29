@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "12.3.4",
-  "description": "v12.3.4 \u2014 Staged Review flags uncommitted submodule changes and Ship shows zero when there are no saved lessons. Run /octo:setup.",
+  "version": "12.3.9",
+  "description": "v12.3.9 \u2014 Stop Develop on unreadable synthesis, keep task commits scoped, and stop dispatch when provider allowlists cannot be read. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"
