@@ -139,7 +139,10 @@ JSON
 ); then test_pass
 else test_fail "Factory pinned a stale or disallowed automatic model"; fi
 
-for gateway in atlascloud cheaperinference uberllm api-route litellm; do
+for gateway_fixture in atlascloud:ATLASCLOUD_MODEL cheaperinference:CHEAPER_INFERENCE_MODEL \
+    uberllm:UBERLLM_MODEL api-route:API_ROUTE_MODEL litellm:LITELLM_MODEL; do
+    gateway=${gateway_fixture%%:*}
+    native_var=${gateway_fixture#*:}
     test_case "Factory preserves the saved $gateway model and builds a dispatchable command"
     if (
         unset OCTO_ALLOWED_PROVIDERS OCTOPUS_FACTORY_AGENT OCTOPUS_FACTORY_SCENARIOS_AGENT
@@ -177,6 +180,37 @@ for gateway in atlascloud cheaperinference uberllm api-route litellm; do
         ! _factory_routes scenarios qa-engineer codex agy claude
     ); then test_pass
     else test_fail "Factory substituted a gateway default or lost the configured executor"; fi
+
+    test_case "Factory accepts an explicit-only $gateway model from its native environment pin"
+    if (
+        unset ATLASCLOUD_MODEL CHEAPER_INFERENCE_MODEL UBERLLM_MODEL API_ROUTE_MODEL LITELLM_MODEL
+        unset OCTOPUS_ATLASCLOUD_MODEL OCTOPUS_CHEAPERINFERENCE_MODEL OCTOPUS_UBERLLM_MODEL \
+            OCTOPUS_API_ROUTE_MODEL OCTOPUS_LITELLM_MODEL
+        unset ATLASCLOUD_ALLOWED_MODELS CHEAPER_INFERENCE_ALLOWED_MODELS UBERLLM_ALLOWED_MODELS \
+            API_ROUTE_ALLOWED_MODELS LITELLM_ALLOWED_MODELS
+        source "$PROJECT_ROOT/scripts/lib/dispatch.sh"
+        PLUGIN_DIR="$PROJECT_ROOT"
+        OCTOPUS_PROVIDERS_CONFIG="$TEST_TMP_DIR/gateway-frontier.json"
+        jq -n --arg gateway "$gateway" \
+            '{routing:{roles:{"qa-engineer":{provider:$gateway,model:"gpt-6.2-astra"}}}}' \
+            > "$OCTOPUS_PROVIDERS_CONFIG"
+        factory_agents=()
+        if _factory_routes scenarios qa-engineer codex agy claude; then exit 1; fi
+
+        export "$native_var=gpt-6.2-astra"
+        _factory_routes scenarios qa-engineer codex agy claude || exit 1
+        [[ "${factory_agents[0]}" == "$gateway-agent:gpt-6.2-astra" ]] || exit 1
+
+        env_var=$(octo_provider_model_env "$gateway") || exit 1
+        export "$env_var=fixture-legacy-pin"
+        _factory_routes scenarios qa-engineer codex agy claude || exit 1
+        [[ "${factory_agents[0]}" == "$gateway-agent:gpt-6.2-astra" ]] || exit 1
+
+        allowed_var=$(octo_provider_model_allowlist_var "$gateway") || exit 1
+        export "$allowed_var=fixture-other"
+        ! _factory_routes scenarios qa-engineer codex agy claude
+    ); then test_pass
+    else test_fail "Factory discarded native pin precedence or bypassed a model restriction"; fi
 
     test_case "Factory normalizes an unqualified explicit $gateway override"
     if (

@@ -63,13 +63,7 @@ _factory_routes() {
                 source "$(dirname "${BASH_SOURCE[0]}")/dispatch.sh" || return 1
             fi
             provider=$(octo_provider_canonical "$primary") || return 1
-            case "$provider" in
-                atlascloud) native_model_env=ATLASCLOUD_MODEL ;;
-                cheaperinference) native_model_env=CHEAPER_INFERENCE_MODEL ;;
-                uberllm) native_model_env=UBERLLM_MODEL ;;
-                api-route) native_model_env=API_ROUTE_MODEL ;;
-                litellm) native_model_env=LITELLM_MODEL ;;
-            esac
+            native_model_env=$(octo_gateway_native_model_env "$provider") || native_model_env=""
             if [[ -n "$native_model_env" ]] && [[ "$route" != \"* || "$model" != default ]]; then
                 # These gateways resolve their own defaults before role/phase
                 # lookup. Carry the saved model through exact-model validation.
