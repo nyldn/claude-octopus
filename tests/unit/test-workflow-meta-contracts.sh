@@ -663,6 +663,11 @@ empty_html_synthesis="$synthesis_results/empty-html.md"
 commented_html_synthesis="$synthesis_results/commented-html.md"
 closing_tag_synthesis="$synthesis_results/closing-tag.md"
 malformed_closing_tag_synthesis="$synthesis_results/malformed-closing-tag.md"
+blank_entity_synthesis="$synthesis_results/blank-entity.md"
+blank_entity_html_synthesis="$synthesis_results/blank-entity-html.md"
+blank_entity_task_synthesis="$synthesis_results/blank-entity-task.md"
+literal_entity_synthesis="$synthesis_results/literal-entity.md"
+visible_entity_synthesis="$synthesis_results/visible-entity.md"
 inline_html_synthesis="$synthesis_results/inline-html.md"
 finding_after_html_synthesis="$synthesis_results/finding-after-html.md"
 html_literal_synthesis="$synthesis_results/html-literal.md"
@@ -685,6 +690,11 @@ printf 'Verified finding.\n<div>\n---\n' > "$html_after_finding"
 printf '# Findings\n<div></div>\n' > "$empty_html_synthesis"
 printf '</span  >\n' > "$closing_tag_synthesis"
 printf '%s\n' '</span note="Verified finding">' > "$malformed_closing_tag_synthesis"
+printf '# Findings\n&nbsp; &#160; &#x00A0; &Tab;\n' > "$blank_entity_synthesis"
+printf '# Findings\n<div><!-- note --> &ensp; &#32;</div>\n' > "$blank_entity_html_synthesis"
+printf '# Findings\n> - [x] &nbsp; &#x20;\n' > "$blank_entity_task_synthesis"
+printf '# Findings\n~~~text\n&nbsp;\n~~~\n' > "$literal_entity_synthesis"
+printf '# Findings\n&amp;nbsp;\n' > "$visible_entity_synthesis"
 printf '%s\n' '# Findings' '<div data-note="a > b">' '<!-- internal draft' 'notes -->' '</div>' > "$commented_html_synthesis"
 printf '# Findings\n<div>Verified finding</div>\n' > "$inline_html_synthesis"
 printf '# Findings\n<div><!-- note --></div>\n\nVerified finding.\n' > "$finding_after_html_synthesis"
@@ -745,7 +755,8 @@ for entry in "${verification_entries[@]}"; do
         "$escaped_reference_synthesis" "$escaped_reference_destination" "$escaped_reference_title" \
         "$list_comment" "$longest_reference" "$unicode_reference" "$empty_list_fence" \
         "$indented_list_comment" "$empty_html_synthesis" "$commented_html_synthesis" \
-        "$headings_after_html_synthesis" "$closing_tag_synthesis"; do
+        "$headings_after_html_synthesis" "$closing_tag_synthesis" "$blank_entity_synthesis" \
+        "$blank_entity_html_synthesis" "$blank_entity_task_synthesis"; do
         rejected_name="${rejected_path##*/}"
         test_case "$entry synthesis gate rejects ${rejected_name:-an unspecified path}"
         if [[ -z "$synthesis_check" ]] ||
@@ -769,7 +780,7 @@ for entry in "${verification_entries[@]}"; do
         "$overlong_reference" "$list_fence_finding" "$list_indented_finding" \
         "$list_continuation_code" "$inline_html_synthesis" "$finding_after_html_synthesis" \
         "$html_literal_synthesis" "$html_block_text_synthesis" "$quoted_html_text_synthesis" \
-        "$malformed_closing_tag_synthesis"; do
+        "$malformed_closing_tag_synthesis" "$literal_entity_synthesis" "$visible_entity_synthesis"; do
         test_case "$entry synthesis gate accepts ${accepted_path##*/} with findings"
         if [[ -n "$synthesis_check" ]] &&
            HOME="$synthesis_home" SYNTHESIS_FILE="$accepted_path" bash -euo pipefail -c "$synthesis_check" >/dev/null 2>&1; then

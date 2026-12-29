@@ -129,6 +129,21 @@ if ! LC_ALL=C awk '
     sub(/[^a-z0-9].*$/, "", tag)
     return tag ~ /^(address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)$/
   }
+  # Check rendered whitespace after identifying literal Markdown code.
+  function whitespace_references_only(line, html) {
+    if (index(line, "&") == 0) return 0
+    if (html) gsub(/<\/[A-Za-z][A-Za-z0-9-]*[[:space:]]*>/, " ", line)
+    sub(/^[[:space:]]*/, "", line)
+    while (line != "") {
+      if (match(line, /^&(Tab|NewLine|nbsp|NonBreakingSpace|ensp|emsp|emsp13|emsp14|numsp|puncsp|thinsp|ThinSpace|hairsp|VeryThinSpace|MediumSpace|ThickSpace);/)) {
+        line = substr(line, RLENGTH + 1)
+      } else if (match(line, /^&#(0*(9|10|12|13|32|160|5760|819[2-9]|820[01]|823[29]|8287|12288)|[xX]0*([9aAcCdD]|20|[aA]0|1680|200[0-9aA]|202[89fF]|205[fF]|3000));/) && RLENGTH <= 10) {
+        line = substr(line, RLENGTH + 1)
+      } else return 0
+      sub(/^[[:space:]]*/, "", line)
+    }
+    return 1
+  }
   { record = $(0) }
   # Fence delimiters are structural. Nonblank lines inside them are literal.
   fence {
@@ -211,6 +226,10 @@ if ! LC_ALL=C awk '
           break
         }
         leading_markup = 1
+      }
+      if (whitespace_references_only(visible, leading_markup || html_block)) {
+        if (in_list) pending_list_scope = scope
+        next
       }
       # Inside an HTML block, Markdown-looking text still renders as text.
       if ((leading_markup || html_block) && visible ~ /[^[:space:]]/) { found = 1; exit }
@@ -307,6 +326,8 @@ if ! LC_ALL=C awk '
     }
     # A checkbox without task text does not supply a finding.
     if (in_list && visible ~ /^\[[[:blank:]xX]\][[:space:]]*$/) next
+    if (in_list && match(visible, /^\[[[:blank:]xX]\][[:blank:]]+/) &&
+        whitespace_references_only(substr(visible, RLENGTH + 1), 0)) next
     if (scope != "") { found = 1; exit }
     paragraph = 1
   }
@@ -318,9 +339,9 @@ fi
 printf 'Synthesis has content in %s.\n' "$synthesis_file"
 ```
 
-Headings, horizontal rules, empty task-list items, HTML tags without visible
-text, leading HTML comments, and ordinary single-line link definitions do not
-count as findings.
+Headings, horizontal rules, empty task-list items, whitespace-only character
+references, HTML tags without visible text, leading HTML comments, and ordinary
+single-line link definitions do not count as findings.
 Read the checked file and verify its findings against the workflow's evidence
 before reporting success.
 
