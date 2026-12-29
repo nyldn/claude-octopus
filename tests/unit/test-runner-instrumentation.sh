@@ -1846,4 +1846,23 @@ else
     test_fail "cleanup_now_ms failed monotonic check or non-/proc fallback"
 fi
 
+test_case "an inherited shared, home, or checkout TEST_TMP_DIR is refused before anything is deleted"
+guard_failures=""
+mkdir -p "$TEST_TMP_DIR/guard/tests/helpers" "$TEST_TMP_DIR/guard-shared" "$TEST_TMP_DIR/guard-home" "$TEST_TMP_DIR/guard-own"
+cp "$PROJECT_ROOT/tests/helpers/test-framework.sh" "$TEST_TMP_DIR/guard/tests/helpers/"
+chmod +t "$TEST_TMP_DIR/guard-shared"
+for guard_dir in guard guard-shared guard-home guard-own; do
+    touch "$TEST_TMP_DIR/$guard_dir/keep"
+    guard_rc=0
+    HOME="$TEST_TMP_DIR/guard-home" TEST_TMP_DIR="$TEST_TMP_DIR/$guard_dir" \
+        bash -c 'source "$1"; test_suite guard; rm -rf "$TEST_TMP_DIR"' _ \
+        "$TEST_TMP_DIR/guard/tests/helpers/test-framework.sh" >/dev/null 2>&1 || guard_rc=$?
+    if [[ "$guard_dir" == guard-own ]]; then
+        [[ "$guard_rc" -eq 0 && ! -e "$TEST_TMP_DIR/$guard_dir" ]] || guard_failures+=" $guard_dir"
+    else
+        [[ "$guard_rc" -eq 2 && -e "$TEST_TMP_DIR/$guard_dir/keep" ]] || guard_failures+=" $guard_dir"
+    fi
+done
+if [[ -z "$guard_failures" ]]; then test_pass; else test_fail "wrong temp-directory decision:$guard_failures"; fi
+
 test_summary
