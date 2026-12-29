@@ -32,11 +32,13 @@ test_case "Factory routes each operation and skips excluded providers even witho
 if (
     unset OCTO_ALLOWED_PROVIDERS OCTOPUS_FACTORY_AGENT OCTOPUS_FACTORY_QUALITY_AGENT \
         OCTOPUS_FACTORY_SCENARIOS_AGENT OCTOPUS_FACTORY_HOLDOUT_AGENT OCTOPUS_FACTORY_SATISFACTION_AGENT
+    run_dir="$TEST_TMP_DIR/routing"
+    export HOME="$run_dir/home"
+    export OCTOPUS_CONFIG_DIR="$HOME/.claude-octopus/config"
+    mkdir -p "$OCTOPUS_CONFIG_DIR"
     source "$PROJECT_ROOT/scripts/lib/model-resolver.sh"
     source "$PROJECT_ROOT/scripts/lib/agent-spec.sh"
     PLUGIN_DIR="$PROJECT_ROOT"
-    run_dir="$TEST_TMP_DIR/routing"
-    mkdir -p "$run_dir"
     OCTOPUS_PROVIDERS_CONFIG="$run_dir/providers.json"
     printf 'Check the invoice total.\n' > "$run_dir/spec.md"
     printf '### Scenario 1: total\nCheck the sum.\n' > "$run_dir/scenarios-holdout.md"
