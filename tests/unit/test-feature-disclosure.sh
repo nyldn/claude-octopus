@@ -1088,6 +1088,20 @@ EXPECTED
         test_fail "a save must preserve a dangling contract link"
     fi
 
+    test_case "${intent_skill#"$PROJECT_ROOT/"} preserves both names of a hard-linked contract"
+    rm -- "$linked_plan/session-intent.md"
+    ln "$linked_plan/backing.md" "$linked_plan/session-intent.md"
+    if ! INTENT_TEST_PLAN_DIR="$linked_plan" USER_GOAL='Replacement must not split the links' \
+        bash -e "$TEST_TMP_DIR/write-intent.sh" 2> "$TEST_TMP_DIR/write-error" &&
+        grep -Fq 'The saved intent contract has multiple hard links.' "$TEST_TMP_DIR/write-error" &&
+        [[ "$linked_plan/session-intent.md" -ef "$linked_plan/backing.md" ]] &&
+        grep -Fxq 'Saved intent' "$linked_plan/backing.md" &&
+        [[ -z "$(find "$linked_plan" -name '.session-intent.md.tmp.*' -print)" ]]; then
+        test_pass
+    else
+        test_fail "a save must keep linked names on the original, unchanged contract"
+    fi
+
     test_case "${intent_skill#"$PROJECT_ROOT/"} preserves the contract if its timestamp cannot be generated"
     cp "$INTENT_TEST_PLAN_DIR/session-intent.md" "$TEST_TMP_DIR/previous-intent.md"
     if ! PATH="$TEST_TMP_DIR/intent-no-date:$PATH" USER_GOAL='Replacement missing a timestamp' \

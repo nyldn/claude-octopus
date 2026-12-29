@@ -243,7 +243,7 @@ updates, edit the Task Allocation section. `TASK_ALLOCATION_MODE` records the
 decision in the contract.
 The writer preserves the saved contract’s mode, ownership and access control list and replaces it
 only after the complete draft is written.
-If the saved contract is read-only or a symbolic link, preserve it and report the failed save.
+If the saved contract is read-only, is a symbolic link, or has multiple hard links, preserve it and report the failed save.
 The caller must be able to preserve the existing owner and group. After an interruption, check the
 saved contract before retrying because the writer may have finished publishing the complete draft.
 The writer checks for changes before publishing. Coordinate saves if another process can edit the
@@ -294,7 +294,7 @@ OCTO_PLAN_DIR="$("$PLAN_STORAGE" current "$PWD" 2>/dev/null || "$PLAN_STORAGE" c
         if [[ -f "$contract_path" ]]; then
             if [[ "$OSTYPE" == darwin* ]]; then
                 # Keep the full mode and subsecond change time for the comparison.
-                contract_metadata=$(stat -f '%p %u %g %d:%i %.9Fc' "$contract_path") || exit 1
+                contract_metadata=$(stat -f '%p %u %g %l %d:%i %.9Fc' "$contract_path") || exit 1
                 # Long listings print the ACL. chmod expects inheritance as a flag.
                 contract_acl=$(set -o pipefail; LC_ALL=C ls -bdel "$contract_path" |
                     sed -En '/^ *[0-9]+: / {
@@ -304,9 +304,14 @@ OCTO_PLAN_DIR="$("$PLAN_STORAGE" current "$PWD" 2>/dev/null || "$PLAN_STORAGE" c
                     }') || exit 1
             else
                 # GNU stat's ctime includes subsecond ACL and other metadata changes.
-                contract_metadata=$(stat -c '%a %u %g %d:%i %z' "$contract_path") || exit 1
+                contract_metadata=$(stat -c '%a %u %g %h %d:%i %z' "$contract_path") || exit 1
             fi
-            read -r contract_mode contract_uid contract_gid _ <<< "$contract_metadata" || exit 1
+            local contract_links
+            read -r contract_mode contract_uid contract_gid contract_links _ <<< "$contract_metadata" || exit 1
+            if [[ "$contract_links" != 1 ]]; then
+                printf '%s\n' 'The saved intent contract has multiple hard links.' >&2
+                exit 1
+            fi
             if [[ ! -w "$contract_path" ]] || (( (8#$contract_mode & 0222) == 0 )); then
                 printf '%s\n' 'The saved intent contract is read-only.' >&2
                 exit 1
