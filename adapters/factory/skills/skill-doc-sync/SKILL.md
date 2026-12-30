@@ -77,7 +77,9 @@ Keep the printed Bash assignments for the checkout, branch and commit. Restore
 them in Step 9 if it runs in a fresh shell.
 
 ```bash
-checkout_root=$(git rev-parse --show-toplevel) || exit 1
+# Keep any trailing newlines in the path through command substitution.
+checkout_root=$(git rev-parse --show-toplevel && printf '.') || exit 1
+checkout_root=${checkout_root%$'\n.'}
 branch_ref=$(git symbolic-ref --quiet HEAD 2>/dev/null) || branch_ref=
 head_commit=$(git rev-parse --verify HEAD^{commit}) || exit 1
 default_ref=
@@ -297,7 +299,8 @@ if [ "$#" -eq 0 ]; then
 else
   doc_sync_check_checkout() {
     local current_root current_ref current_head
-    current_root=$(git rev-parse --show-toplevel) || return 1
+    current_root=$(git rev-parse --show-toplevel && printf '.') || return 1
+    current_root=${current_root%$'\n.'}
     current_ref=$(git symbolic-ref --quiet HEAD 2>/dev/null) || current_ref=
     current_head=$(git rev-parse --verify 'HEAD^{commit}') || return 1
     if [[ -z "${DOC_SYNC_ROOT:-}" || -z "${DOC_SYNC_HEAD:-}" ||

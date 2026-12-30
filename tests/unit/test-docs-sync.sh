@@ -982,13 +982,15 @@ class DocSyncCommit(unittest.TestCase):
             comparison = re.search(r'```bash\n(.*?)\n```', text.split('## Step 2:', 1)[1], re.S)[1]
             for scenario in ('updated', 'new', 'removed', 'staged removal', 'staged rename',
                              'missing', 'no edits', 'rejected', 'switched branch', 'advanced head',
-                             'missing comparison'):
+                             'missing comparison', 'different checkout with trailing newline',
+                             'same checkout with trailing newline'):
                 with self.subTest(tree=tree, scenario=scenario):
                     self.check_recipe(comparison, recipe, scenario)
 
     def check_recipe(self, comparison, recipe, scenario):
         with tempfile.TemporaryDirectory(dir=sys.argv[2]) as directory:
-            repo = Path(directory)
+            repo = Path(directory) / ('checkout\n' if scenario == 'same checkout with trailing newline' else 'checkout')
+            repo.mkdir()
             env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
             env.update(
                 GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1',
@@ -1015,6 +1017,13 @@ class DocSyncCommit(unittest.TestCase):
             compared = subprocess.run(['bash', '-uc', comparison], cwd=repo, env=env,
                                       capture_output=True, text=True, timeout=10)
             self.assertEqual(compared.returncode, 0, compared.stderr)
+            if scenario == 'different checkout with trailing newline':
+                clone = repo.with_name(repo.name + '\n')
+                git('clone', '-q', '--', str(repo), str(clone))
+                repo = clone
+                target = repo / filename
+                draft = repo / 'docs/guide 1.md'
+                staged = repo / 'work.txt'
             if scenario == 'switched branch':
                 git('switch', '-qc', 'unrelated')
             elif scenario == 'advanced head':
@@ -1053,7 +1062,8 @@ class DocSyncCommit(unittest.TestCase):
             self.assertEqual(git('show', ':work.txt'), 'user staged change')
             self.assertEqual(staged.read_text(), 'user unstaged change\n')
             self.assertEqual(draft.read_text(), 'unrelated doc changes\n')
-            if scenario in ('switched branch', 'advanced head', 'missing comparison'):
+            if scenario in ('switched branch', 'advanced head', 'missing comparison',
+                            'different checkout with trailing newline'):
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertEqual(git('rev-parse', 'HEAD'), before)
                 self.assertEqual(git('diff', '--cached', '--name-only'), 'work.txt')
