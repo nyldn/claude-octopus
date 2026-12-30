@@ -58,8 +58,8 @@ If a write fails, inspect the reported state operation and keep the synthesis
 artifact for recovery before retrying the phase.
 
 Develop stops at the first failed implementation decision, context or metrics
-write. It also stops if the post-development checkpoint or either completion
-state write fails. Inspect earlier successful writes and any existing checkpoint
+write. It checks the timestamp before creating the post-development checkpoint.
+It stops if creating the checkpoint or either completion state write fails. Inspect earlier successful writes and any existing checkpoint
 tag before retrying; completion does not imply that partial state was rolled
 back or that repeating a metrics increment is safe.
 

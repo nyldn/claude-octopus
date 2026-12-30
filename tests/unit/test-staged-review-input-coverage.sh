@@ -416,7 +416,7 @@ print('5/5 staged review production spawn controls passed')
 PY_SPAWN
 then test_pass; else test_fail "production spawn changed or omitted staged-review input"; fi
 
-test_case "staged review handles git-rm working-tree paths, root and shallow commits, a moving HEAD, and snapshot reuse"
+test_case "staged review handles working-tree path errors, deletions, root and shallow commits, a moving HEAD, and snapshot reuse"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_SCOPE_EDGE'
 import os
 from pathlib import Path
@@ -437,7 +437,7 @@ command() {
 }
 '''
 
-race_failures = []
+failures = []
 for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills'):
     entry = root / tree / 'skill-staged-review/SKILL.md'
     text = entry.read_text()
@@ -485,6 +485,42 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
         diff_path1 = Path(res1.stdout.strip().removeprefix('Staged review input: '))
         diff_text1 = diff_path1.read_text()
         assert '-goodbye' in diff_text1 and 'gone.txt' in diff_text1, diff_text1
+
+        # The selected path has different live and staged bytes. If Git fails
+        # to enumerate it, the review must not fall back to the stale index.
+        (repo1 / 'keep.txt').write_text('staged version\n')
+        git(repo1, 'add', 'keep.txt')
+        (repo1 / 'keep.txt').write_text('working-tree version\n')
+        index = repo1 / '.git/index'
+        before_index = index.read_bytes()
+        enumeration_bin = base_dir / 'enumeration-bin'
+        enumeration_bin.mkdir()
+        enumeration_shim = enumeration_bin / 'git'
+        enumeration_shim.write_text("""#!/bin/sh
+case "$*" in
+    'ls-files --error-unmatch '*|'ls-files --others '*|'ls-files --cached --others '*)
+        echo 'fixture: Git could not enumerate selected path' >&2
+        exit 128 ;;
+esac
+exec "$REAL_GIT" "$@"
+""")
+        enumeration_shim.chmod(0o755)
+        selected_env = dict(env, OCTOPUS_STAGED_REVIEW_SCOPE='working-tree', OCTOPUS_STAGED_REVIEW_PATH='keep.txt')
+        healthy = subprocess.run(['bash', '-c', provider_stub + standalone_recipe], cwd=repo1,
+                                 env=selected_env, capture_output=True, text=True, timeout=10, check=True)
+        healthy_diff = Path(healthy.stdout.strip().removeprefix('Staged review input: ')).read_text()
+        assert '+working-tree version' in healthy_diff and '+staged version' not in healthy_diff, (tree, healthy_diff)
+        failed = subprocess.run(['bash', '-c', provider_stub + standalone_recipe], cwd=repo1,
+                                env=dict(selected_env, REAL_GIT=shutil.which('git'),
+                                         PATH=str(enumeration_bin) + os.pathsep + env['PATH']),
+                                capture_output=True, text=True, timeout=10)
+        if failed.returncode == 0:
+            stale_diff = Path(failed.stdout.strip().removeprefix('Staged review input: ')).read_text()
+            failures.append(f'{tree}: accepted a snapshot after Git enumeration failed: {stale_diff!r}')
+        else:
+            assert not failed.stdout and 'Review incomplete:' in failed.stderr, (tree, failed)
+            assert 'Git could not enumerate selected path' in failed.stderr, (tree, failed)
+        assert index.read_bytes() == before_index, (tree, 'working-tree review changed the active index')
 
         # 2. Commit scope on a true root commit uses empty tree and succeeds
         repo2 = base_dir / 'repo-root-commit'
@@ -601,18 +637,19 @@ exec "$REAL_GIT" "$@"
         )
         assert git(repo2, 'rev-parse', 'HEAD') == later, (tree, 'fixture did not move HEAD')
         if raced.returncode:
-            race_failures.append(f'{tree}: selected commit review failed: {raced.stderr.strip()}')
+            failures.append(f'{tree}: selected commit review failed: {raced.stderr.strip()}')
         else:
             diff_path = Path(raced.stdout.strip().removeprefix('Staged review input: '))
             diff_text = diff_path.read_text()
             if '+second commit' not in diff_text or 'uncommitted drift' in diff_text:
-                race_failures.append(f'{tree}: diff did not match the originally selected commit')
+                failures.append(f'{tree}: diff did not match the originally selected commit')
 
-if race_failures:
-    sys.exit('\n'.join(race_failures))
+if failures:
+    sys.exit('\n'.join(failures))
+print('10/10 working-tree path enumeration controls passed')
 print('staged review edge controls passed')
 PY_SCOPE_EDGE
-then test_pass; else test_fail "staged review git-rm, shallow-clone, or snapshot-reuse check failed"; fi
+then test_pass; else test_fail "staged review path admission, commit selection, or snapshot reuse failed"; fi
 
 test_case "review path whitespace is literal in staged, working-tree, and commit scopes"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_LITERAL_PATH'

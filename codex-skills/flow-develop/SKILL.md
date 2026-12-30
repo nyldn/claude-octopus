@@ -46,33 +46,6 @@ Two or more spec/plan/tasks artifacts trigger deterministic analysis automatical
 
 Use stable task IDs and metadata when present. The parent resolves paths, dependencies and current Git state at every wave. A hint cannot grant concurrency or permit overwriting user changes. Legacy inputs retain their existing planner and execution path.
 
-## Pre-Development: State Check
-
-If the project root has Markdown state, check it before starting development:
-1. Read `.octo/STATE.md` to verify Define phase complete
-2. Mark phase 3 in progress. Stop if the update fails or the state already
-   records a later phase.
-
-```bash
-project_state_tool="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh"
-project_dir=$("$project_state_tool" project_root) || exit 1
-cd -- "$project_dir" || exit 1
-# Verify Define phase is complete
-if [[ -f ".octo/STATE.md" ]]; then
-  define_status=$("$project_state_tool" get_phase_status 2)
-  if [[ "$define_status" != "complete" ]]; then
-    echo "⚠️ Warning: Define phase not marked complete. Consider running definition first."
-  fi
-
-  "$project_state_tool" update_state \
-    --phase 3 \
-    --max-current-phase 3 \
-    --position "Development" \
-    --status "in_progress" || exit 1
-fi
-```
-
-
 ## ⚠️ EXECUTION CONTRACT (MANDATORY - CANNOT SKIP)
 
 This skill uses **ENFORCED execution mode**. You MUST follow this exact sequence.
@@ -179,24 +152,34 @@ Provider Availability:
 
 ### STEP 3: Read Prior State (MANDATORY - State Management)
 
-Read prior workflow state before starting development. If a state operation
-fails, report the error and stop before dispatch.
+Read saved decisions and context before marking Develop in progress in either
+workflow state or the project's Markdown state. Stop before dispatch if a state
+operation fails.
 
 ```bash
-state_manager="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh"
+plugin_root="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+state_manager="$plugin_root/scripts/state-manager.sh"
+project_state_tool="$plugin_root/scripts/octo-state.sh"
+project_dir=$("$project_state_tool" project_root) || exit 1
+cd -- "$project_dir" || exit 1
 
-# Initialize state if needed
 "$state_manager" init_state || exit 1
+prior_decisions=$("$state_manager" get_decisions all) || exit 1
+discover_context=$("$state_manager" get_context discover) || exit 1
+define_context=$("$state_manager" get_context define) || exit 1
 
-# Set current workflow
-"$state_manager" set_current_workflow "flow-develop" "develop" || exit 1
-
-# Get prior decisions (critical for implementation)
-prior_decisions=$("$state_manager" get_decisions "all") || exit 1
-
-# Get context from discover and define phases
-discover_context=$("$state_manager" get_context "discover") || exit 1
-define_context=$("$state_manager" get_context "define") || exit 1
+if [[ -f ".octo/STATE.md" ]]; then
+  define_status=$("$project_state_tool" get_phase_status 2) || exit 1
+  if [[ "$define_status" != "complete" ]]; then
+    echo "⚠️ Warning: Define phase not marked complete. Consider running definition first."
+  fi
+  "$project_state_tool" update_state \
+    --phase 3 \
+    --max-current-phase 3 \
+    --position "Development" \
+    --status "in_progress" || exit 1
+fi
+"$state_manager" set_current_workflow flow-develop develop || exit 1
 
 # Display what you found (if any)
 if [[ "$discover_context" != "null" ]]; then
@@ -405,20 +388,23 @@ After writing code, ensure:
 After development completes:
 1. Run fresh targeted tests for the changed behavior through
    `skill-verification-gate`; stop if they fail.
-2. Create checkpoint: `git tag octo-checkpoint-post-develop-$(date +%Y%m%d-%H%M%S)`
+2. Create the checkpoint with the guarded recipe below.
 3. If project persistence is enabled or its state or roadmap already exists,
    record phase 3 completion and the modified files in `.octo/STATE.md`.
 
 Stop before creating the checkpoint if required project state is missing, its
-saved phase is invalid, or it already records a later phase. The state update
-checks the phase again while holding the writer lock. If it fails after tagging,
-preserve the checkpoint and inspect the project state before retrying.
+saved phase is invalid, it already records a later phase, or HEAD changes while
+preparing the checkpoint. The tag names the commit read when this block starts.
+If HEAD changes after tagging, preserve the checkpoint and stop before recording
+completion. The state update also checks the phase while holding the writer lock.
+If it fails, inspect the project state before retrying.
 
 ```bash
 # Enter this block only after fresh targeted tests pass.
 project_state_tool="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh"
 project_dir=$("$project_state_tool" project_root) || exit 1
 cd -- "$project_dir" || exit 1
+checkpoint_head=$(git rev-parse --verify 'HEAD^{commit}') || exit 1
 project_state_required=false
 if [[ "${OCTOPUS_PROJECT_PERSISTENCE:-false}" == true ||
       -e ".octo/STATE.md" || -L ".octo/STATE.md" ||
@@ -431,12 +417,25 @@ if [[ "${OCTOPUS_PROJECT_PERSISTENCE:-false}" == true ||
   project_state_required=true
 fi
 
-checkpoint_tag="octo-checkpoint-post-develop-$(date +%Y%m%d-%H%M%S)"
-git tag "$checkpoint_tag" -m "Post-develop checkpoint from embrace workflow" || exit 1
+if ! checkpoint_timestamp=$(LC_ALL=C date +%Y%m%d-%H%M%S) ||
+   [[ ! "$checkpoint_timestamp" =~ ^[0-9]{8}-[0-9]{6}$ ]]; then
+  printf '%s\n' 'Develop stopped: could not determine the checkpoint timestamp.' >&2
+  exit 1
+fi
+checkpoint_tag="octo-checkpoint-post-develop-$checkpoint_timestamp"
+if [[ $(git rev-parse --verify 'HEAD^{commit}') != "$checkpoint_head" ]]; then
+  printf '%s\n' 'Develop stopped: HEAD changed before the checkpoint was created.' >&2
+  exit 1
+fi
+git tag "$checkpoint_tag" "$checkpoint_head" -m "Post-develop checkpoint from embrace workflow" || exit 1
 echo "📌 Created checkpoint: $checkpoint_tag"
 
+if [[ $(git rev-parse --verify 'HEAD^{commit}') != "$checkpoint_head" ]]; then
+  printf '%s\n' 'Develop stopped: HEAD changed after the checkpoint was created.' >&2
+  exit 1
+fi
 if [[ "$project_state_required" == true ]]; then
-  modified_files=$(git diff --name-only HEAD~1 2>/dev/null || echo "See git log")
+  modified_files=$(git diff --name-only "$checkpoint_head~1" 2>/dev/null || echo "See git log")
   "$project_state_tool" update_state \
     --phase 3 \
     --max-current-phase 3 \

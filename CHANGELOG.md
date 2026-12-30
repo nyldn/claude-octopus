@@ -6,6 +6,82 @@
 
 - Added the `trustedrouter-agent` provider. Set `TRUSTEDROUTER_API_KEY` and choose a model.
 
+## [12.3.14] - 2026-12-30
+
+### Fixed
+
+- Doc Sync stops if the checkout, branch, or commit changes before it stages or commits. ([#1878])
+- Develop checks the timestamp before creating a checkpoint or recording completion. ([#1880], [#1304])
+
+### Changed
+
+- Give the Kimi readiness tests more time on busy runners. ([#1879])
+
+[#1878]: https://github.com/nyldn/claude-octopus/pull/1878
+[#1879]: https://github.com/nyldn/claude-octopus/pull/1879
+[#1880]: https://github.com/nyldn/claude-octopus/pull/1880
+
+## [12.3.13] - 2026-12-30
+
+### Fixed
+
+- The Develop skill keeps the prior phase if a state read fails. ([#1875][v12.3.13-1875], [#1304])
+- Staged Review stops when Git cannot list selected working-tree paths. ([#1876][v12.3.13-1876], [#1304])
+
+### Changed
+
+- Avoid duplicate Ship finalization tests by running each distinct recipe once. ([#1874][v12.3.13-1874])
+
+[v12.3.13-1874]: https://github.com/nyldn/claude-octopus/pull/1874
+[v12.3.13-1875]: https://github.com/nyldn/claude-octopus/pull/1875
+[v12.3.13-1876]: https://github.com/nyldn/claude-octopus/pull/1876
+
+## [12.3.12] - 2026-12-30
+
+### Fixed
+
+- The Define and Deliver skills reject non-object entries in saved decision lists. ([#1868][v12.3.12-1868], [#1304])
+- Blinded Debate checks every round for nonblank notes before showing replies. ([#1872][v12.3.12-1872], [#1304])
+
+### Changed
+
+- Improve macOS CI reliability by balancing unit shards and fixing the Council timing test. ([#1871][v12.3.12-1871])
+
+[v12.3.12-1868]: https://github.com/nyldn/claude-octopus/pull/1868
+[v12.3.12-1871]: https://github.com/nyldn/claude-octopus/pull/1871
+[v12.3.12-1872]: https://github.com/nyldn/claude-octopus/pull/1872
+
+## [12.3.11] - 2026-12-29
+
+### Fixed
+
+- Define stops on invalid decisions, unreadable state, or a failed phase write. ([#1865][v12.3.11-1865], [#1304])
+- Design Shotgun credits confirmed providers and can use one direction. ([#1869][v12.3.11-1869], [#1304])
+
+### Changed
+
+- Tests reject sticky or protected temp paths. Use a new, empty directory per run. ([#1867][v12.3.11-1867])
+
+[v12.3.11-1865]: https://github.com/nyldn/claude-octopus/pull/1865
+[v12.3.11-1867]: https://github.com/nyldn/claude-octopus/pull/1867
+[v12.3.11-1869]: https://github.com/nyldn/claude-octopus/pull/1869
+
+## [12.3.10] - 2026-12-29
+
+### Fixed
+
+- Quick Mode, task checkpoints, and Doc Sync keep file names literal. ([#1863][v12.3.10-1863], [#1304])
+- Spec stops when it cannot load workflow state or record its phase. ([#1864][v12.3.10-1864], [#1304])
+  It stops before feature preparation or provider research.
+
+### Changed
+
+- Run the Tangle missing-marker test in a disposable checkout so it cannot affect other tests. ([#1861][v12.3.10-1861])
+
+[v12.3.10-1861]: https://github.com/nyldn/claude-octopus/pull/1861
+[v12.3.10-1863]: https://github.com/nyldn/claude-octopus/pull/1863
+[v12.3.10-1864]: https://github.com/nyldn/claude-octopus/pull/1864
+
 ## [12.3.9] - 2026-12-29
 
 ### Fixed

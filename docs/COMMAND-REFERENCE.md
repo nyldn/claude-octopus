@@ -620,6 +620,10 @@ Definition phase — Clarify requirements and scope with multi-AI consensus.
 - `octo clarify scope of Y`
 - `octo scope out Z feature`
 
+Define stops before phase discussion when it cannot load workflow state,
+read valid saved decisions, or record its phase. Correct the reported
+state error before retrying.
+
 ---
 
 ### `/octo:develop`
@@ -643,9 +647,9 @@ Development phase — Multi-AI implementation with quality gates.
 - Shows visual indicator: 🐙 🛠️
 
 The direct command stops before implementation when workflow state cannot
-initialize. The `flow-develop` skill also stops when phase selection or
-reading saved decisions or context reports an error. Retry after resolving
-the state error.
+initialize. The `flow-develop` skill checks phase selection and reads saved
+decisions and context before advancing the phase. If a read fails, the
+previous phase stays recorded. Retry after resolving the state error.
 
 **Natural language triggers:**
 - `octo build X`
@@ -672,9 +676,10 @@ Delivery phase — Validation, quality assurance, and PR comment posting.
 - Shows visual indicator: 🐙 ✅
 
 The direct command stops before validation when workflow state cannot
-initialize. The `flow-deliver` skill also stops when phase selection or
-reading saved decisions or context reports an error. Retry after resolving
-the state error.
+initialize. The `flow-deliver` skill stops if phase selection fails or it cannot
+read valid saved context. Before recording the phase or starting validation,
+the skill checks that saved decisions are a list of objects or null. Correct
+the reported state error before retrying.
 
 Deliver records a SHA-256 digest when it validates the report. It checks the
 report again before saving completion or preparing a PR summary. If the report
@@ -705,6 +710,8 @@ merge base with the fetched default branch advertised by `origin`. It reads the
 remote branch name without fetching or prompting. If the lookup is unavailable,
 it reports the cached or local ref it uses. If the selected default has no
 common history with the feature branch, Doc Sync stops before editing.
+Doc Sync checks the original checkout, branch, and commit before staging or
+committing. If any changes, rerun Doc Sync from the intended checkout.
 If the current branch has an open pull request, Doc Sync adds a documentation
 summary to the description. A repeat run updates the same section. If Doc Sync
 detects that the description changed while it was working, it asks you to retry.
@@ -835,7 +842,7 @@ Council preset (`AI Debate Hub`) — structured debates between Claude and avail
 |------|-------------|
 | `-r N`, `--rounds N` | Number of debate rounds (default: 2) |
 | `-d STYLE`, `--debate-style STYLE` | `quick`, `thorough`, `adversarial`, `collaborative` |
-| `--mode MODE` | `cross-critique` or `blinded`. In blinded mode, the moderator saves independent analyses before reading advisor responses. |
+| `--mode MODE` | `cross-critique` or `blinded`. In blinded mode, the moderator saves a nonblank independent analysis for every round before reading advisor responses. |
 
 **What it does:**
 - Claude, Antigravity CLI, and Codex CLI debate the topic
@@ -970,6 +977,10 @@ Spec shows whether Codex and Antigravity are available, need setup, or are
 missing. If the readiness check fails or neither provider is available, run
 `/octo:setup` before retrying Spec.
 
+Spec also stops before feature preparation or provider research if it cannot
+load workflow state or record its phase. Fix the reported state error and
+retry Spec.
+
 **When to use:** Starting a new project from scratch, defining requirements before implementation, creating a specification for handoff.
 
 ---
@@ -1024,7 +1035,8 @@ commit with its first parent, or with the empty tree if it is a root commit.
 Later changes to HEAD leave the admitted snapshot intact.
 
 Working-tree scope uses Git's active index, including an alternate index set
-with `GIT_INDEX_FILE`. If the selected scope contains paths marked
+with `GIT_INDEX_FILE`. If Git cannot list a selected path, the review stops
+before admitting the snapshot. If the selected scope contains paths marked
 `skip-worktree` or `assume-unchanged`, the review stops. Preserve local edits
 first. If you use sparse checkout, bring the selected paths into the working
 tree. Clear any remaining flags in the same active index as the review, then
@@ -1501,6 +1513,14 @@ Full UI/UX design workflow with BM25 design intelligence and optional Figma inte
 - 🔵 Claude (ui-ux-designer persona) — Design synthesis and specification
 - 🎨 Figma MCP — Design context when a Figma URL is provided
 - 🧩 shadcn MCP — Component suggestions when available
+
+**Design Shotgun** starts variant dispatch when at least three distinct
+provider routes are ready, permitted by the allowlist, and able to receive the
+approved brief in isolation. Each displayed variant is credited to the route
+that returned it. The comparison board appears when at least two usable
+variants return. If only one returns, use that direction. If no usable
+variants return or fewer than three routes qualify, develop one direction
+from the design research.
 
 **Multi-LLM design critique**: Between Define and Develop, the host and any
 available external reviewers allowed by the current provider allowlist review

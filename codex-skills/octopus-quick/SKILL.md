@@ -126,7 +126,8 @@ Quickly assess:
 Inspect the existing index and working-tree diff before editing. Select only
 task-owned paths. If a selected file already contains unrelated changes, use a
 deliberate partial-commit workflow instead of quick mode. Leave unrelated files
-and their staged changes intact.
+and their staged changes intact. Do not use quick mode if a path contains a line
+break or matches the closing marker in Step 3.
 
 ### Step 2: Make the Change
 
@@ -140,8 +141,14 @@ Implement directly using appropriate tools:
 **Always create a descriptive commit:**
 
 ```bash
-# Replace this array with the exact task-owned paths, including deletions.
-QUICK_FILES=("path/to/task-file")
+# Replace the example line with the exact task-owned paths, one per line, including
+# deletions. Paste them unquoted and unescaped; this block never expands them.
+QUICK_FILES=()
+while IFS= read -r quick_file; do
+    QUICK_FILES+=("$quick_file")
+done <<'OCTO_QUICK_PATHS'
+path/to/task-file
+OCTO_QUICK_PATHS
 quick_stage_paths=()
 for quick_file in "${QUICK_FILES[@]}"; do
     if [[ ! -e "$quick_file" && ! -L "$quick_file" ]]; then

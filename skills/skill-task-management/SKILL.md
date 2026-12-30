@@ -119,11 +119,18 @@ Use this option when the user requests a Git checkpoint. From the repository
 root, inspect staged and unstaged changes and review the contents of any new
 files. Confirm the individual paths to commit with the user. If a file mixes
 checkpoint changes with unrelated edits, use the task checkpoint until those
-changes can be separated. For a rename, include both the old and new path.
+changes can be separated. For a rename, include both the old and new path. Use the
+task checkpoint if a path contains a line break or matches the closing marker.
 
 ```bash
-# Replace the example with the confirmed file paths relative to the repository root.
-CHECKPOINT_FILES=("path/to/checkpoint-file")
+# Replace the example line with the confirmed paths, one per line, relative to the
+# repository root. Paste them unquoted and unescaped; this block never expands them.
+CHECKPOINT_FILES=()
+while IFS= read -r checkpoint_file; do
+  CHECKPOINT_FILES+=("$checkpoint_file")
+done <<'OCTO_CHECKPOINT_PATHS'
+path/to/checkpoint-file
+OCTO_CHECKPOINT_PATHS
 [[ -n "${CHECKPOINT_FILES[0]:-}" ]] || exit 1
 
 for checkpoint_file in "${CHECKPOINT_FILES[@]}"; do
