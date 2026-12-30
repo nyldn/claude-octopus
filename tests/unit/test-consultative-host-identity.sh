@@ -971,12 +971,14 @@ scenarios = (
     ("blinded", (), False),
     ("blinded", ("moderator round one",), False),
     ("blinded", ("moderator round one", ""), False),
+    ("blinded", ("moderator round one", " \t\r\n\n"), False),
     ("blinded", ("moderator round one", "moderator round two"), True),
     ("cross-critique", (), True),
     (None, (), False),
 )
 errors = []
-for tree in (".claude/skills", "skills", "codex-skills"):
+trees = (".claude/skills", "skills", "codex-skills", "portable-skills", "adapters/factory/skills")
+for tree in trees:
     text = (root / tree / "skill-debate/SKILL.md").read_text()
     section = text.split("#### 5.3:", 1)[1]
     reader = re.search(r"```bash\n(.*?)\n```", section, re.S)[1]
@@ -998,16 +1000,17 @@ for tree in (".claude/skills", "skills", "codex-skills"):
                                     capture_output=True, text=True, timeout=5)
             if ((result.returncode == 0) != allowed or
                     ("ADVISOR ANSWER" in result.stdout) != allowed or
+                    (not allowed and result.stdout) or
                     "moderator round" in result.stdout):
-                errors.append(f"{tree}, {mode}, {len(notes)} notes: "
+                errors.append(f"{tree}, {mode}, {notes!r}: "
                               f"rc={result.returncode}, stdout={result.stdout!r}")
             for number, analysis in enumerate(notes, 1):
-                if (rounds / f"r{number:03d}_claude.md").read_text(encoding="utf-8") != analysis:
+                if (rounds / f"r{number:03d}_claude.md").read_bytes() != analysis.encode("utf-8"):
                     errors.append(f"{tree}, {mode}: rewrote the moderator note for round {number}")
 if errors:
     print("\n".join(errors), file=sys.stderr)
     sys.exit(1)
-print("18 executable Debate response-order scenarios passed")
+print(f"{len(scenarios) * len(trees)} executable Debate response-order scenarios passed")
 PY_BLIND
 then test_pass; else test_fail "Debate response reading did not preserve independent analysis"; fi
 test_case "Debate reports actionable quality findings for the selected round"
