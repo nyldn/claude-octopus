@@ -1,7 +1,7 @@
 {
   "name": "octo",
   "version": "12.3.12",
-  "description": "v12.3.12 \u2014 Stop on malformed saved decisions and require moderator notes in blinded Debate. Run /octo:setup.",
+  "description": "v12.3.12 \u2014 Check saved decision-list structure and require moderator notes in blinded Debate. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"

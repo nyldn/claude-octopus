@@ -6,7 +6,7 @@
 
 ### Fixed
 
-- The Define and Deliver skills stop on malformed saved decisions. ([#1868][v12.3.12-1868], [#1304])
+- The Define and Deliver skills reject non-object entries in saved decision lists. ([#1868][v12.3.12-1868], [#1304])
 - Blinded Debate checks every round for nonblank notes before showing replies. ([#1872][v12.3.12-1872], [#1304])
 
 ### Changed

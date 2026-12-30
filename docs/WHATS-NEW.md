@@ -10,7 +10,7 @@ This page archives the detailed release highlights moved out of the top of `READ
 
 | Version | Highlights |
 |---------|------------|
-| **v12.3.12** | The Define and Deliver skills stop if saved decisions are malformed. Blinded Debate waits for a nonblank moderator note for every round before showing advisor responses. |
+| **v12.3.12** | The Define and Deliver skills reject saved decisions that are neither a list of objects nor null. Blinded Debate waits for a nonblank moderator note for every round before showing advisor responses. |
 | **v12.3.11** | Define stops before phase discussion if it cannot read saved state, validate saved decisions, or record its phase. Design Shotgun credits each variant to the provider that returned it and uses a single direction when fewer than three routes qualify. |
 | **v12.3.10** | Quick Mode, task checkpoints, and Doc Sync keep file names literal in commit steps. Spec stops before preparing a feature or starting research if it cannot load workflow state or record its phase. |
 | **v12.3.9** | Develop stops before saving workflow state if it cannot read the synthesis. Task checkpoints commit only the files you confirm and preserve unrelated staged work. Provider dispatch stops if Octopus cannot read the active allowlist. |
