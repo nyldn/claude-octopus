@@ -52,6 +52,9 @@ octo_xindu_route_model() {
        [[ "$(octo_provider_canonical "${target%%:*}" 2>/dev/null)" == xindu ]]; then
         target="${target#*:}"
     fi
+    if [[ "$target" == *:* ]] && _octo_canonical_known_provider_name "${target%%:*}" >/dev/null; then
+        return 1
+    fi
     [[ "$target" =~ ^[A-Za-z0-9][A-Za-z0-9._:/@-]*$ ]] || return 1
     model=$(jq -r --arg target "$target" '
         .providers.xindu |

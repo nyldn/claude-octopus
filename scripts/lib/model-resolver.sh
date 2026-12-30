@@ -134,21 +134,6 @@ _octo_automatic_model_allowed() {
     octo_model_automatic_target_allowed "${1:-}" "${2:-}"
 }
 
-# Tier targets may use provider:model syntax. Strip a known same-provider
-# prefix before dispatch, reject cross-provider targets, and leave model-native
-# colons such as Ollama tags untouched.
-_octo_tier_target_model() {
-    local provider="${1:-}" target="${2:-}" target_provider=""
-    if [[ "$target" == *:* ]]; then
-        target_provider="$(_octo_canonical_known_provider_name "${target%%:*}" 2>/dev/null || true)"
-        if [[ -n "$target_provider" ]]; then
-            [[ "$target_provider" == "$provider" ]] || return 1
-            target="${target#*:}"
-        fi
-    fi
-    printf '%s\n' "$target"
-}
-
 # Select only from the live local Ollama inventory. A hardcoded fallback can
 # make `ollama run` pull many gigabytes, so an empty/unreachable inventory must
 # fail closed and ask the user for an explicit installed model.
@@ -311,53 +296,6 @@ validate_model_name_for_provider() {
             validate_model_name "$model"
             ;;
     esac
-}
-
-_octo_canonical_known_provider_name() {
-    local requested normalized id aliases command org caps alias alias_base
-    local -a aliases_list
-    requested="${1:-}"
-    normalized="$(octo_provider_normalize "$requested")"
-    [[ -n "$normalized" ]] || return 1
-
-    # Routing values are ambiguous: a bare string can be either a provider or
-    # a model. Accept canonical IDs and exact aliases (plus the exact base of a
-    # wildcard alias), but do not let wildcard aliases such as gpt* classify a
-    # concrete model like gpt-5.5 as a provider route.
-    while IFS='|' read -r id aliases command org caps; do
-        if [[ "$normalized" == "$id" ]]; then
-            printf '%s\n' "$id"
-            return 0
-        fi
-        aliases_list=()
-        if [[ -n "$aliases" ]]; then
-            IFS=',' read -r -a aliases_list <<< "$aliases"
-            for alias in "${aliases_list[@]}"; do
-                [[ -n "$alias" ]] || continue
-                case "$alias" in
-                    *'*')
-                        alias_base="${alias%\*}"
-                        [[ "$normalized" == "$alias_base" ]] || continue
-                        ;;
-                    *)
-                        [[ "$normalized" == "$alias" ]] || continue
-                        ;;
-                esac
-                printf '%s\n' "$id"
-                return 0
-            done
-        fi
-    done <<EOF
-$(octo_provider_registry_rows)
-EOF
-
-    # Preserve the legacy provider variant accepted before registry-backed
-    # classification was introduced.
-    if [[ "$normalized" == "agy-research" ]]; then
-        printf '%s\n' "agy"
-        return 0
-    fi
-    return 1
 }
 
 _octo_is_known_provider_name() {
@@ -541,7 +479,7 @@ resolve_octopus_model() {
     # Config checksums cannot invalidate an old no-config default after an upgrade.
     local cache_revision=MC_V2
     [[ "$canonical_provider" == qwen ]] && cache_revision=MC_V4
-    [[ "$canonical_provider" == xindu ]] && cache_revision="MC_V5_${xindu_review_stage}"
+    [[ "$canonical_provider" == xindu ]] && cache_revision="MC_V6_${xindu_review_stage}"
     # V4: V3 entries predate reading saved Spark settings as Luna.
     [[ "$canonical_provider" == codex ]] && cache_revision=MC_V4
     # Claude defaults follow the installed CLI, which can change during a session.
@@ -888,10 +826,11 @@ resolve_octopus_model() {
                     log ERROR "Invalid tier profile for $cost_mode/$canonical_provider"
                     return 1
                 fi
+                if [[ "$resolved_model" == *:* ]]; then
+                    resolved_model="$(_octo_tier_target_model "$canonical_provider" "$resolved_model" 2>/dev/null || true)"
+                fi
                 if [[ -n "$resolved_model" && "$canonical_provider" == xindu ]]; then
                     resolved_model=$(octo_xindu_route_model "$resolved_model" "$config_data") || return 1
-                elif [[ "$resolved_model" == *:* ]]; then
-                    resolved_model="$(_octo_tier_target_model "$canonical_provider" "$resolved_model" 2>/dev/null || true)"
                 fi
                 local opus_pin=""
                 if [[ "$canonical_provider:$resolved_model" == claude:opus || "$canonical_provider:$resolved_model" == claude:opus_model ]]; then

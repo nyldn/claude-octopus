@@ -1184,6 +1184,30 @@ group_xindu_agent() {
         test_fail "Xindu tier capability resolution or allowlist enforcement failed"
     fi
 
+    test_case "Xindu tier configuration rejects known foreign providers and accepts native tags"
+    if (
+        export OCTOPUS_PROVIDERS_CONFIG="$HOME/.claude-octopus/config/providers.json"
+        printf '%s\n' '{"providers":{"xindu":{"default":"vendor/default"}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+        ! bash "$config_helper" tier standard xindu codex:default >/dev/null 2>&1 &&
+            ! bash "$config_helper" tier standard xindu antigravity:default >/dev/null 2>&1 &&
+            ! bash "$config_helper" tier standard xindu xindu:codex:default >/dev/null 2>&1 &&
+            [[ "$(jq -r '.tiers.standard.xindu // empty' "$OCTOPUS_PROVIDERS_CONFIG")" == '' ]] &&
+            bash "$config_helper" tier standard xindu vendor:tag >/dev/null &&
+            [[ "$(OCTOPUS_COST_MODE=standard get_agent_model xindu-agent)" == vendor:tag ]]
+    ); then
+        test_pass
+    else
+        test_fail "Xindu tier configuration mixed provider qualifiers with native tags"
+    fi
+
+    test_case "a saved foreign-provider tier cannot replace the Xindu default"
+    printf '%s\n' '{"providers":{"xindu":{"default":"vendor/default"}},"tiers":{"standard":{"xindu":"codex:default"}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+    if [[ "$(OCTOPUS_COST_MODE=standard get_agent_model xindu-agent)" == vendor/default ]]; then
+        test_pass
+    else
+        test_fail "Xindu dispatch treated a foreign tier as a native model"
+    fi
+
     test_case "a resolved Xindu tier model is never reinterpreted as another capability"
     if (
         export OCTOPUS_PROVIDERS_CONFIG="$HOME/.claude-octopus/config/providers.json"

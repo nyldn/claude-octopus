@@ -85,6 +85,68 @@ octo_provider_normalize() {
     printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]' | tr '_' '-' | tr -d ' ,'
 }
 
+_octo_canonical_known_provider_name() {
+    local requested normalized id aliases command org caps alias alias_base
+    local -a aliases_list
+    requested="${1:-}"
+    normalized="$(octo_provider_normalize "$requested")"
+    [[ -n "$normalized" ]] || return 1
+
+    # Routing values are ambiguous: a bare string can be either a provider or
+    # a model. Accept canonical IDs and exact aliases (plus the exact base of a
+    # wildcard alias), but do not let wildcard aliases such as gpt* classify a
+    # concrete model like gpt-5.5 as a provider route.
+    while IFS='|' read -r id aliases command org caps; do
+        if [[ "$normalized" == "$id" ]]; then
+            printf '%s\n' "$id"
+            return 0
+        fi
+        aliases_list=()
+        if [[ -n "$aliases" ]]; then
+            IFS=',' read -r -a aliases_list <<< "$aliases"
+            for alias in "${aliases_list[@]}"; do
+                [[ -n "$alias" ]] || continue
+                case "$alias" in
+                    *'*')
+                        alias_base="${alias%\*}"
+                        [[ "$normalized" == "$alias_base" ]] || continue
+                        ;;
+                    *)
+                        [[ "$normalized" == "$alias" ]] || continue
+                        ;;
+                esac
+                printf '%s\n' "$id"
+                return 0
+            done
+        fi
+    done <<EOF
+$(octo_provider_registry_rows)
+EOF
+
+    # Preserve the legacy provider variant accepted before registry-backed
+    # classification was introduced.
+    if [[ "$normalized" == "agy-research" ]]; then
+        printf '%s\n' "agy"
+        return 0
+    fi
+    return 1
+}
+
+# Tier targets may use provider:model syntax. Strip a known same-provider
+# prefix before dispatch, reject cross-provider targets, and leave model-native
+# colons such as Ollama tags untouched.
+_octo_tier_target_model() {
+    local provider="${1:-}" target="${2:-}" target_provider=""
+    if [[ "$target" == *:* ]]; then
+        target_provider="$(_octo_canonical_known_provider_name "${target%%:*}" 2>/dev/null || true)"
+        if [[ -n "$target_provider" ]]; then
+            [[ "$target_provider" == "$provider" ]] || return 1
+            target="${target#*:}"
+        fi
+    fi
+    printf '%s\n' "$target"
+}
+
 octo_provider_canonical() {
     local requested normalized id aliases command org caps alias alias_base
     local best_id="" best_len=0 id_len old_ifs
