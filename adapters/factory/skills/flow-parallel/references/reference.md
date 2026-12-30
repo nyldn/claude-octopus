@@ -364,6 +364,7 @@ BASE_REF="<base-ref>"
 MODE="${1:-}"
 PLUGIN_ROOT="${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}"
 REGISTRY=""
+failure_status=1
 
 if [[ "$MODE" == --defer-cleanup && "$BASE_REF" != "${3:-}" ]]; then
     echo "ERROR: launcher base does not match the wave base for $WP_ID" >&2
@@ -374,15 +375,15 @@ fi
 # diagnosed from the retained evidence.
 fail() {
     echo "${1}" >&2
-    [[ "$MODE" != --cleanup ]] || exit "${2:-1}"
+    [[ "$MODE" != --cleanup ]] || exit "$failure_status"
     if [[ -x "$REGISTRY" ]]; then
         "$REGISTRY" update "$WP_ID" --status failed --error "${1}" 2>/dev/null || true
     fi
-    if printf '%s\n' "${2:-1}" > "$SCRIPT_DIR/exit-code"; then
+    if printf '%s\n' "$failure_status" > "$SCRIPT_DIR/exit-code"; then
         python3 -c 'import sys; open(sys.argv[1], "x").close()' \
             "$SCRIPT_DIR/.done" 2>/dev/null || true
     fi
-    exit "${2:-1}"
+    exit "$failure_status"
 }
 
 # Keep cleanup and launcher admission on the same lock. The descriptor stays
@@ -481,6 +482,11 @@ if [[ "$MODE" != --cleanup ]]; then
     # Record a nonzero provider exit before reporting completion.
     claude -p --plugin-dir "$RESOLVED_PLUGIN_ROOT" < "$SCRIPT_DIR/instructions.md" > "$EVIDENCE_DIR/output.md" 2>"$EVIDENCE_DIR/agent.log"
     EXIT_CODE=$?
+    # Preserve a direct worker failure even if inspection or evidence writing also fails.
+    # A monitored launch reports a failed handoff when completion evidence is incomplete.
+    if [[ "$MODE" != --defer-cleanup && "$EXIT_CODE" != 0 ]]; then
+        failure_status="$EXIT_CODE"
+    fi
     # Revalidate after the worker can change the repository or branch.
     validate_worktree
 fi
@@ -517,20 +523,14 @@ fi
 
 # Stage completion evidence before cleanup. For a monitored launch, the
 # monitor must also publish its observed result before removing the worktree.
-# A direct caller needs the worker's failure status even if a write fails.
-# A monitored launch reports a failed handoff when evidence is incomplete.
-completion_failure_status=1
-if [[ "$MODE" != --defer-cleanup && "$EXIT_CODE" != 0 ]]; then
-    completion_failure_status="$EXIT_CODE"
-fi
 [[ ! -e "$SCRIPT_DIR/.done" && ! -L "$SCRIPT_DIR/.done" ]] ||
-    fail "ERROR: cannot write .done; retained $WORKTREE_DIR" "$completion_failure_status"
+    fail "ERROR: cannot write .done; retained $WORKTREE_DIR"
 printf '%s\n' "$COMMITS" > "$SCRIPT_DIR/commit-count" ||
-    fail "ERROR: cannot write commit-count; retained $WORKTREE_DIR" "$completion_failure_status"
+    fail "ERROR: cannot write commit-count; retained $WORKTREE_DIR"
 printf '%s\n' "$EXIT_CODE" > "$SCRIPT_DIR/exit-code" ||
-    fail "ERROR: cannot write exit-code; retained $WORKTREE_DIR" "$completion_failure_status"
+    fail "ERROR: cannot write exit-code; retained $WORKTREE_DIR"
 PENDING_DONE="$(mktemp "$SCRIPT_DIR/.done.XXXXXX")" ||
-    fail "ERROR: cannot stage .done; retained $WORKTREE_DIR" "$completion_failure_status"
+    fail "ERROR: cannot stage .done; retained $WORKTREE_DIR"
 trap 'rm -f -- "$PENDING_DONE" 9>&-' EXIT
 
 WORKTREE_REMOVED=0
@@ -566,7 +566,7 @@ if ! python3 -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' \
         git worktree add "$WORKTREE_DIR" "$WP_BRANCH" >&2 ||
             fail "ERROR: cannot publish .done or recreate the worktree; recover commits from $WP_BRANCH"
     fi
-    fail "ERROR: cannot publish .done; retained $WORKTREE_DIR" "$completion_failure_status"
+    fail "ERROR: cannot publish .done; retained $WORKTREE_DIR"
 fi
 
 if [[ "$MODE" == --defer-cleanup ]]; then

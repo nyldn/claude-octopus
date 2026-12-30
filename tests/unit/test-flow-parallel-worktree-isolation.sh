@@ -873,7 +873,6 @@ for index in "${!SKILL_FILES[@]}"; do
     done
 done
 
-test_case "a failed Git index check retains the worktree and reports failure"
 TEST_REAL_GIT="$(command -v git)"
 export TEST_REAL_GIT
 cat > "$STUB_BIN/git" <<'GITSTUB'
@@ -882,15 +881,32 @@ if [[ "${3:-}" == ls-files ]]; then exit 77; fi
 exec "$TEST_REAL_GIT" "$@"
 GITSTUB
 chmod +x "$STUB_BIN/git"
-make_stub 'printf "committed\n" > wp.txt; git add wp.txt; git commit --quiet -m "worker commit"'
-run_package WP-INDEXFAIL octo/wp-indexfail
-if [[ -f "$TEST_TMP_DIR/.octo-worktree-repo-WP-INDEXFAIL/wp.txt" &&
-      "$(cat "$TEST_TMP_DIR/WP-INDEXFAIL/exit-code")" == 1 &&
-      -f "$TEST_TMP_DIR/WP-INDEXFAIL/.done" ]]; then
-    test_pass
-else
-    test_fail "failed index inspection discarded work or reported success"
-fi
+for skill in "${SKILL_FILES[@]}" "$PROJECT_ROOT/portable-skills/flow-parallel/SKILL.md" \
+    "$PROJECT_ROOT/adapters/factory/skills/flow-parallel/SKILL.md"; do
+    for worker_status in 0 42; do
+        test_case "${skill#"$PROJECT_ROOT"/} retains committed work after index inspection fails (worker $worker_status)"
+        dir=$(mktemp -d "$TEST_TMP_DIR/index-failure.XXXXXX")
+        wp="WP-${dir##*.}"
+        printf 'do the thing\n' > "$dir/instructions.md"
+        render_launch "$skill" "$FIXTURE" "$wp" "octo/$wp" main "$dir/launch.sh"
+        make_stub "printf 'committed\\n' > wp.txt && git add wp.txt && git commit --quiet -m 'worker commit' || exit 97
+exit $worker_status"
+        expected_status=$worker_status
+        if [[ "$expected_status" == 0 ]]; then expected_status=1; fi
+        rc=0
+        PATH="$STUB_BIN:$PATH" HOME="$TEST_TMP_DIR/home" OCTO_ROOT="$PLUGIN_DIR" \
+            bash "$dir/launch.sh" > "$dir/stdout" 2> "$dir/stderr" || rc=$?
+        retained="$TEST_TMP_DIR/.octo-worktree-repo-$wp"
+        if [[ "$rc" == "$expected_status" && -f "$retained/wp.txt" &&
+              "$(cat "$dir/exit-code")" == "$expected_status" && -f "$dir/.done" ]] &&
+           [[ "$(git -C "$retained" rev-list --count main..HEAD)" == 1 ]] &&
+           grep -Fq 'cannot inspect worktree index flags' "$dir/stderr"; then
+            test_pass
+        else
+            test_fail "index inspection failure returned $rc, expected $expected_status and retained work"
+        fi
+    done
+done
 rm "$STUB_BIN/git"
 
 test_case "a failed Git status check retains committed and uncommitted work"
