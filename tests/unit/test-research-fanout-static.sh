@@ -94,6 +94,9 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
     assert (run.returncode, run.stdout) == (1, env['RUN_ID']), (tree, run)
     assert 'See the relevant logs' in run.stderr, (tree, run)
     assert 'Perform this cleanup even when either check exits nonzero.' in dispatch, tree
+    assert 'Keep the strict seat receipt directory through synthesis and handoff publication.' in ' '.join(dispatch.split()), tree
+    completion = (resource / 'references/complete.md').read_text(encoding='utf-8')
+    assert 'Remove the strict seat receipt directory after the handoff is published' in ' '.join(completion.split()), tree
     draft, published = (seats / name for name in ('draft.md', 'published.md'))
     draft.write_text('Current synthesis\n')
     run = subprocess.run(['bash', '-uc', verification],
@@ -178,6 +181,9 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
     strict_env.pop('DISCOVER_INPUT_DIR')
     retried = subprocess.run(['bash', '-uc', recipe], env=strict_env, capture_output=True, text=True)
     assert (retried.returncode, retried.stdout) == (0, env['RUN_ID'] + 'continued'), (tree, retried)
+    # Also resume after a successful check followed by an interrupted synthesis.
+    resumed = subprocess.run(['bash', '-uc', recipe], env=strict_env, capture_output=True, text=True)
+    assert (resumed.returncode, resumed.stdout) == (0, env['RUN_ID'] + 'continued'), (tree, resumed)
     unrelated = subprocess.run(['bash', '-uc', recipe], env=dict(strict_env, RUN_ID='different-run'),
                                capture_output=True, text=True)
     assert unrelated.returncode == 78 and 'a different invocation' in unrelated.stderr, (tree, unrelated)

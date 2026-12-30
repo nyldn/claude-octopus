@@ -157,13 +157,12 @@ After the checks finish, remove this invocation's private `DISCOVER_INPUT_DIR`
 and its contents. Perform this cleanup even when either check exits nonzero.
 On a nonzero exit, stop before synthesis and show the relevant logs, even if the
 summary printed some results. Keep the probe results and logs for diagnosis.
-If the ledger check fails, retain the strict seat receipt directory for that
-invocation alongside the probe evidence. Once the original ledger is readable
-and valid again, repeat both checks with the original run ID, recorded policy
-and strict receipt directory, if used. Reuse that invocation’s probe results
-without relaunching providers or restoring deleted prompts. Remove the strict
-receipt directory after both checks succeed or when abandoning the run. Apply
-the same usable-results rule before synthesis.
+Keep the strict seat receipt directory through synthesis and handoff publication.
+Carry its literal path with the original run ID and recorded policy. If the
+ledger check fails, retry once the original ledger is readable and valid. If
+synthesis or publication is interrupted, restore the same values and repeat
+both checks. Reuse the invocation’s probe results without relaunching providers
+or restoring deleted prompts. Apply the same usable-results rule before synthesis.
 
 Base the synthesis decision on this invocation's recorded exits and usable outputs.
 
