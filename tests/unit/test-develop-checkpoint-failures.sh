@@ -39,7 +39,9 @@ checked = 0
 scenarios = ('host only', 'existing state', 'Git trace', 'opted in', 'unborn', 'tag collision',
              'missing state', 'roadmap only', 'unsupported history', 'later phase',
              'missing phase', 'invalid phase', 'duplicate phase',
-             'phase advances after tag', 'root lookup failure', 'invalid nested checkout')
+             'phase advances after tag', 'root lookup failure', 'invalid nested checkout',
+             'revision moves before tag', 'revision moves after tag', 'detached HEAD')
+moving_revisions = ('revision moves before tag', 'revision moves after tag')
 bad_timestamps = {
     'failed timestamp': 'exit 7',
     'failed timestamp with output': 'printf "20261117-071700\\n"; exit 7',
@@ -75,6 +77,10 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                     binaries.mkdir()
                     date = binaries / 'date'
                     checkpoint_date = bad_timestamps.get(scenario, 'printf "20261117-071700\\n"')
+                    if scenario == 'revision moves before tag':
+                        checkpoint_date = (
+                            'git commit --allow-empty -qm "concurrent change" && ' + checkpoint_date
+                        )
                     date.write_text('#!/bin/sh\n'
                                     'if [ "$1" = -u ]; then printf "2026-11-17T07:17:00Z\\n"; '
                                     f'else {checkpoint_date}; fi\n')
@@ -111,6 +117,16 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                             '  cp .octo/STATE.md state-after-deliver.md\n'
                             'fi\n')
                         git_wrapper.chmod(0o755)
+                    if scenario == 'revision moves after tag':
+                        env['FIXTURE_GIT'] = shutil.which('git')
+                        git_wrapper = binaries / 'git'
+                        git_wrapper.write_text(
+                            '#!/bin/sh\n'
+                            '"$FIXTURE_GIT" "$@" || exit $?\n'
+                            'if [ "$1" = tag ] && [ "$#" -gt 1 ]; then\n'
+                            '  "$FIXTURE_GIT" commit --allow-empty -qm "concurrent change" || exit $?\n'
+                            'fi\n')
+                        git_wrapper.chmod(0o755)
                     if scenario == 'root lookup failure':
                         env['FIXTURE_GIT'] = shutil.which('git')
                         git_wrapper = binaries / 'git'
@@ -134,6 +150,9 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                         (project / 'source.txt').write_text('committed source\n')
                         git('add', 'source.txt')
                         git('commit', '-qm', 'source')
+                        admitted_head = git('rev-parse', 'HEAD')
+                        if scenario == 'detached HEAD':
+                            git('switch', '--detach', admitted_head)
                     if scenario == 'tag collision':
                         git('tag', '-a', tag, '-m', 'preserve existing checkpoint')
                     before_tags = git('show-ref', '--tags') if scenario == 'tag collision' else ''
@@ -142,7 +161,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                                      '**Current Position:** Definition\n**Status:** in_progress\n'
                                      '\n## History\n\n- earlier note\n')
                     if scenario in ('existing state', 'Git trace', 'opted in', 'unsupported history', 'later phase',
-                                    'phase advances after tag') or scenario in bad_phase_headers or scenario in bad_timestamps:
+                                    'phase advances after tag') or scenario in bad_phase_headers or scenario in bad_timestamps or scenario in moving_revisions:
                         state.parent.mkdir()
                         if scenario in bad_phase_headers:
                             initial_state = initial_state.replace('**Current Phase:** 2\n', bad_phase_headers[scenario])
@@ -160,12 +179,13 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                     result = subprocess.run(['bash', '-euc' if strict else '-c',
                                              recipe + '\nprintf "recipe completed\\n"'],
                                             cwd=cwd, env=env, capture_output=True, text=True, timeout=10)
-                    completes = scenario in ('host only', 'existing state', 'Git trace', 'opted in')
+                    completes = scenario in ('host only', 'existing state', 'Git trace', 'opted in', 'detached HEAD')
                     valid = ((result.returncode == 0) == completes
                              and ('recipe completed' in result.stdout) == completes)
-                    if completes or scenario in ('unsupported history', 'phase advances after tag'):
+                    if completes or scenario in ('unsupported history', 'phase advances after tag',
+                                                 'revision moves after tag'):
                         valid = valid and git('tag') == tag
-                        valid = valid and git('rev-parse', tag + '^{}') == git('rev-parse', 'HEAD')
+                        valid = valid and git('rev-parse', tag + '^{}') == admitted_head
                     else:
                         valid = valid and 'Created checkpoint:' not in result.stdout
                         valid = valid and (git('show-ref', '--tags') == before_tags if before_tags else git('tag') == '')
@@ -182,6 +202,10 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                     elif scenario in bad_timestamps:
                         valid = (valid and state.read_text() == initial_state
                                  and 'could not determine the checkpoint timestamp' in result.stderr)
+                    elif scenario in moving_revisions:
+                        valid = (valid and state.read_text() == initial_state
+                                 and git('rev-parse', 'HEAD') != admitted_head
+                                 and 'Develop stopped: HEAD changed' in result.stderr)
                     elif scenario in bad_phase_headers:
                         valid = (valid and state.read_text() == initial_state
                                  and 'Cannot verify the current project phase' in result.stderr)
