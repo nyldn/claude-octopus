@@ -152,6 +152,7 @@ if ! decision_summary=$(jq -ers '
       elif type == "array" then .
       else error("Expected a saved decision array")
       end
+    | if any(.[]; type != "object") then error("Expected a saved decision object") else . end
     | map("  - \(.decision) (\(.phase)): \(.rationale)") | join("\n")
   ' <<< "$prior_decisions"); then
   printf '%s\n' 'Define workflow stopped: could not read prior decisions.' >&2

@@ -56,6 +56,7 @@ case "$1" in
         case "$FAIL_OPERATION" in
             malformed-decisions) printf '%s\n' '[invalid' ;;
             false-decisions) printf '%s\n' false ;;
+            null-entry) printf '%s\n' '[{"decision":"Keep exports local","phase":"discover"},null]' ;;
             empty-decisions) printf '%s\n' '[]' ;;
             null-decisions) printf '%s\n' null ;;
             *) printf '%s\n' '[{"decision":"Keep exports local","phase":"discover","rationale":"Prior choice"}]' ;;
@@ -74,7 +75,7 @@ esac
         section = entry.read_text().split('### STEP 2: Read Prior State', 1)[1]
         recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
         valid = ('none', 'empty-decisions', 'null-decisions')
-        for failing in (*valid, *operations, 'malformed-decisions', 'false-decisions'):
+        for failing in (*valid, *operations, 'malformed-decisions', 'false-decisions', 'null-entry'):
             calls.write_text('')
             env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(fixture), OCTO_ROOT=str(fixture),
                        STATE_CALLS=str(calls), FAIL_OPERATION=failing)
@@ -88,6 +89,7 @@ esac
                     and ('phase discussion reached' in result.stdout) == success
                     and ('Keep exports local (discover): Prior choice' in result.stdout) == (failing == 'none')
                     and ('Saved discovery' in result.stdout) == success
+                    and (success or 'Respecting prior decisions' not in result.stdout)
                     and (success or 'Define workflow stopped' in result.stderr)):
                 failures.append(f'{tree}: {failing=} exit={result.returncode} calls={observed}')
             checked += 1
