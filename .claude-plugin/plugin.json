@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "12.3.9",
-  "description": "v12.3.9 \u2014 Stop Develop on unreadable synthesis, keep task commits scoped, and stop dispatch when provider allowlists cannot be read. Run /octo:setup.",
+  "version": "12.3.12",
+  "description": "v12.3.12 \u2014 Check saved decision-list structure and require moderator notes in blinded Debate. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"

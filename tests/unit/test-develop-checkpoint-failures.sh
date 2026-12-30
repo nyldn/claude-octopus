@@ -54,7 +54,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
     pre_develop = entry.read_text().split('## Pre-Development: State Check', 1)[1]
     start = re.search(r'```bash\n(.*?)\n```', pre_develop, re.S)[1]
     deliver = (entry.parent.parent / 'flow-deliver/SKILL.md').read_text()
-    deliver_check = deliver.split('## Pre-Delivery: State Check', 1)[1]
+    deliver_check = deliver.split('### STEP 3: Read Prior State', 1)[1]
     handoff = re.search(r'```bash\n(.*?)\n```', deliver_check, re.S)[1]
     for strict in (False, True):
         for nested in (False, True):
@@ -76,6 +76,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                                GIT_AUTHOR_NAME='Fixture', GIT_AUTHOR_EMAIL='fixture@example.invalid',
                                GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.invalid',
                                CLAUDE_PLUGIN_ROOT=str(root), CODEX_PLUGIN_ROOT=str(root),
+                               OCTOPUS_WORKFLOW_STATE_DIR=str(Path(temporary) / 'workflow'),
                                OCTOPUS_PROJECT_PERSISTENCE='true' if scenario in ('opted in', 'missing state') else 'false',
                                PATH=str(binaries) + os.pathsep + env['PATH'])
                     if scenario == 'Git trace':
@@ -212,8 +213,9 @@ sys.exit(bool(failures))
 PY_CONTROLS
 then test_pass; else test_fail "development recorded incorrect checkpoint or phase state"; fi
 
-test_case "delivery entry rejects missing or unusable required Markdown state"
+test_case "delivery entry rejects invalid project state or saved decisions before phase writes"
 if python3 -I -B - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_DELIVERY'
+import json
 import os
 from pathlib import Path
 import re
@@ -225,17 +227,21 @@ root = Path(sys.argv[1])
 env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(root), CODEX_PLUGIN_ROOT=str(root))
 failures = []
 checked = 0
-for tree in ('.claude/skills', 'skills', 'codex-skills'):
+native_trees = ('.claude/skills', 'skills', 'codex-skills')
+bad_decisions = ('decision object instead of array', 'null decision record')
+project_cases = ('host only', 'traced host only', 'opted in', 'roadmap only', 'state directory',
+                 'dangling state', 'complete Develop', 'invalid Develop status',
+                 'missing phase', 'later phase', 'nested Develop', 'nested roadmap',
+                 'broken repository', 'incomplete git directory', 'incomplete nested checkout')
+for tree in (*native_trees, 'portable-skills', 'adapters/factory/skills'):
     entry = root / tree / 'flow-deliver/SKILL.md'
     if not entry.exists():
         continue
-    section = entry.read_text().split('## Pre-Delivery: State Check', 1)[1]
+    section = entry.read_text().split('### STEP 3: Read Prior State', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+    scenarios = (*project_cases, *bad_decisions) if tree in native_trees else bad_decisions
     for shell in ('-c', '-euc'):
-        for scenario in ('host only', 'traced host only', 'opted in', 'roadmap only', 'state directory',
-                         'dangling state', 'complete Develop', 'invalid Develop status',
-                         'missing phase', 'later phase', 'nested Develop', 'nested roadmap',
-                         'broken repository', 'incomplete git directory', 'incomplete nested checkout'):
+        for scenario in scenarios:
             with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
                 project = Path(temporary)
                 cwd = project
@@ -256,6 +262,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                     (cwd / '.octo').mkdir()
                     (cwd / '.octo/ROADMAP.md').write_text('nested project roadmap\n')
                 state = project / '.octo/STATE.md'
+                workflow_state = project / 'workflow/state.json'
+                malformed_decisions = scenario in bad_decisions
                 if scenario not in ('host only', 'traced host only', 'opted in', 'broken repository',
                                     'incomplete git directory', 'incomplete nested checkout'):
                     state.parent.mkdir()
@@ -265,8 +273,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                     state.mkdir()
                 if scenario == 'dangling state':
                     state.symlink_to('missing.md')
-                if scenario in ('complete Develop', 'invalid Develop status',
-                                'missing phase', 'later phase', 'nested Develop'):
+                if malformed_decisions or scenario in ('complete Develop', 'invalid Develop status',
+                                                        'missing phase', 'later phase', 'nested Develop'):
                     status = 'invalid' if scenario == 'invalid Develop status' else 'complete'
                     phase = '**Current Phase:** 5\n' if scenario == 'later phase' else '**Current Phase:** 3\n'
                     if scenario == 'missing phase':
@@ -275,8 +283,19 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                                      '**Current Position:** Development\n'
                                      f'**Status:** {status}\n\n## History\n')
                     initial = state.read_bytes()
-                env['OCTOPUS_PROJECT_PERSISTENCE'] = str(scenario == 'opted in').lower()
-                recipe_env = dict(env, GIT_TRACE='1') if scenario == 'traced host only' else env
+                if malformed_decisions:
+                    decision = {'phase': 'develop', 'decision': 'Keep the previous choice'}
+                    decisions = {'previous': decision} if scenario == 'decision object instead of array' else [decision, None]
+                    workflow_state.parent.mkdir()
+                    workflow_state.write_text(json.dumps({
+                        'current_workflow': 'flow-develop', 'current_phase': 'develop',
+                        'decisions': decisions, 'context': {},
+                    }))
+                    initial_workflow_state = workflow_state.read_bytes()
+                recipe_env = dict(env, OCTOPUS_PROJECT_PERSISTENCE=str(scenario == 'opted in').lower(),
+                                  OCTOPUS_WORKFLOW_STATE_DIR=str(workflow_state.parent))
+                if scenario == 'traced host only':
+                    recipe_env['GIT_TRACE'] = '1'
                 result = subprocess.run(['bash', shell, recipe + '\nprintf "delivery entered\\n"'],
                                         cwd=cwd, env=recipe_env, capture_output=True, text=True, timeout=10)
                 enters = scenario in ('host only', 'traced host only', 'complete Develop', 'nested Develop')
@@ -286,7 +305,13 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                 if scenario in ('host only', 'traced host only'):
                     valid = valid and not state.parent.exists()
                 elif scenario in ('complete Develop', 'nested Develop'):
-                    valid = valid and '**Current Phase:** 4' in state.read_text()
+                    valid = (valid and '**Current Phase:** 4' in state.read_text()
+                             and json.loads(workflow_state.read_text())['current_phase'] == 'deliver')
+                elif malformed_decisions:
+                    valid = (valid and state.read_bytes() == initial
+                             and workflow_state.read_bytes() == initial_workflow_state
+                             and 'Expected a workflow decision' in result.stderr
+                             and 'Validation Context Summary:' not in result.stdout)
                 elif scenario == 'invalid Develop status':
                     valid = valid and state.read_bytes() == initial and 'Invalid status' in result.stderr
                 elif scenario in ('missing phase', 'later phase'):
@@ -304,7 +329,7 @@ for failure in failures:
     print(failure, file=sys.stderr)
 sys.exit(bool(failures))
 PY_DELIVERY
-then test_pass; else test_fail "delivery entered without required Markdown state"; fi
+then test_pass; else test_fail "delivery advanced without valid project state and decisions"; fi
 
 test_case "project updates use a writable lock file and reject linked locks"
 if python3 -I -B - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_LOCK'

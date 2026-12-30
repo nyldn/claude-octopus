@@ -10,6 +10,7 @@
 # Weight = max(1, longest observed duration) using framework duration totals
 # and runner slowest-suite wall-clock reports. The three that report no time keep
 # their earlier weight.
+# Suites in serial-only-suites.txt count double: each one uses both macOS job slots.
 unit/test-ship-checkpoint-finalization.sh	698
 unit/test-ship-checkpoint-provenance.sh	433
 unit/test-refinement-efficiency.sh	344
@@ -17,13 +18,13 @@ unit/test-council-command.sh	259
 unit/test-spawn-run-contract.sh	258
 unit/test-routing-evals-v10.sh	209
 unit/test-workflow-result.sh	206
-unit/test-runner-parallel.sh	202
+unit/test-runner-parallel.sh	404
 unit/test-provider-rejection-classification.sh	193
 unit/test-cost-projections.sh	188
 unit/test-opencode-v2.sh	176
 unit/test-factory-holdout-evidence.sh	175
 unit/test-run-contract-v10.sh	171
-unit/test-council-quote-grounding.sh	169
+unit/test-council-quote-grounding.sh	338
 unit/test-tangle-decomposition-adequacy.sh	161
 unit/test-api-route-provider.sh	145
 unit/test-feature-tasks.sh	133
@@ -47,10 +48,10 @@ unit/test-research-evidence.sh	70
 unit/test-define-state-failures.sh	68
 unit/test-quota-fast-fail.sh	68
 unit/test-agy-provider.sh	67
-unit/test-council-evidence-and-claims.sh	67
+unit/test-council-evidence-and-claims.sh	134
 unit/test-documented-orchestrate-examples.sh	66
 unit/test-flow-parallel-worktree-isolation.sh	66
-unit/test-runner-instrumentation.sh	65
+unit/test-runner-instrumentation.sh	130
 unit/test-tangle-retry-supervision.sh	64
 unit/test-command-safety-regressions.sh	61
 unit/test-council-grounding-citations.sh	59
@@ -169,7 +170,7 @@ unit/test-security-functions.sh	7
 unit/test-windows-doctor-compat.sh	7
 unit/test-council-supersede-key.sh	6
 unit/test-mcp-server.sh	6
-unit/test-runner-sharding.sh	6
+unit/test-runner-sharding.sh	12
 unit/test-session-state-resilience.sh	6
 unit/test-wave1-provider-security.sh	6
 unit/test-adapted-workflow-skills.sh	5
