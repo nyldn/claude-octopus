@@ -970,6 +970,10 @@ Spec shows whether Codex and Antigravity are available, need setup, or are
 missing. If the readiness check fails or neither provider is available, run
 `/octo:setup` before retrying Spec.
 
+Spec also stops before feature preparation or provider research if it cannot
+load workflow state or record its phase. Fix the reported state error and
+retry Spec.
+
 **When to use:** Starting a new project from scratch, defining requirements before implementation, creating a specification for handoff.
 
 ---
