@@ -1291,7 +1291,7 @@ FIXTURE
     cp "$version_bin/codex" "$version_bin/claude"
     chmod +x "$version_bin/codex" "$version_bin/claude"
 
-    test_case "Codex dispatch-time version probe keeps only its own environment"
+    test_case "Codex dispatch-time version probe excludes Xindu credentials"
     if [[ "$(PATH="$version_bin:$PATH" XINDU_PROBE_MARKER=retained octo_codex_installed_version)" == 0.177.3 &&
           "$XINDU_API_KEY" == xindu-fixture ]]; then
         test_pass
