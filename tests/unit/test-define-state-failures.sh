@@ -29,6 +29,78 @@ define-state-failures)
 # Exercise the production Define recipe, including a real argument-size failure.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+test_case "Define stops before phase discussion when prior workflow state cannot be loaded"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_DEFINE_PREPARE'
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+root, scratch = map(Path, sys.argv[1:])
+trees = ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills')
+operations = ('init_state', 'set_current_workflow', 'get_decisions', 'get_context')
+failures = []
+checked = 0
+
+with tempfile.TemporaryDirectory(dir=scratch) as directory:
+    project = Path(directory)
+    fixture = project / 'fixture'
+    manager = fixture / 'scripts/state-manager.sh'
+    manager.parent.mkdir(parents=True)
+    manager.write_text(r'''#!/usr/bin/env bash
+printf '%s\n' "$1" >> "$STATE_CALLS"
+case "$1" in
+    get_decisions)
+        case "$FAIL_OPERATION" in
+            malformed-decisions) printf '%s\n' '[invalid' ;;
+            false-decisions) printf '%s\n' false ;;
+            null-entry) printf '%s\n' '[{"decision":"Keep exports local","phase":"discover"},null]' ;;
+            empty-decisions) printf '%s\n' '[]' ;;
+            null-decisions) printf '%s\n' null ;;
+            *) printf '%s\n' '[{"decision":"Keep exports local","phase":"discover","rationale":"Prior choice"}]' ;;
+        esac ;;
+    get_context) printf '%s\n' 'Saved discovery' ;;
+esac
+[[ "$1" != "$FAIL_OPERATION" ]]
+''')
+    manager.chmod(0o755)
+    calls = project / 'calls'
+
+    for tree in trees:
+        entry = root / tree / 'flow-define/SKILL.md'
+        if not entry.exists():
+            continue
+        section = entry.read_text().split('### STEP 2: Read Prior State', 1)[1]
+        recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+        valid = ('none', 'empty-decisions', 'null-decisions')
+        for failing in (*valid, *operations, 'malformed-decisions', 'false-decisions', 'null-entry'):
+            calls.write_text('')
+            env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(fixture), OCTO_ROOT=str(fixture),
+                       STATE_CALLS=str(calls), FAIL_OPERATION=failing)
+            program = recipe + '\nprintf "phase discussion reached\\n"'
+            result = subprocess.run(['bash', '-c', program], cwd=project, env=env,
+                                    text=True, capture_output=True, timeout=10)
+            success = failing in valid
+            expected = operations if failing not in operations else operations[:operations.index(failing) + 1]
+            observed = tuple(calls.read_text().splitlines())
+            if not ((result.returncode == 0) == success and observed == expected
+                    and ('phase discussion reached' in result.stdout) == success
+                    and ('Keep exports local (discover): Prior choice' in result.stdout) == (failing == 'none')
+                    and ('Saved discovery' in result.stdout) == success
+                    and (success or 'Respecting prior decisions' not in result.stdout)
+                    and (success or 'Define workflow stopped' in result.stderr)):
+                failures.append(f'{tree}: {failing=} exit={result.returncode} calls={observed}')
+            checked += 1
+
+print(f'{checked - len(failures)}/{checked} Define preparation controls passed')
+for failure in failures:
+    print(failure, file=sys.stderr)
+sys.exit(bool(failures))
+PY_DEFINE_PREPARE
+then test_pass; else test_fail "Define continued without its saved workflow state"; fi
+
 test_case "Define presents consensus without hard-coded Claude attribution"
 if python3 -I - "$PROJECT_ROOT" <<'PY_ATTRIBUTION'
 from pathlib import Path
