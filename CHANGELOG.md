@@ -6,8 +6,8 @@
 
 ### Fixed
 
-- Develop pins new checkpoints to the commit it started from and stops if HEAD moves before it records completion. ([#1882], [#1304])
-- Quick Mode saves summaries in the checkout root and includes the full list of changed files when started from a subdirectory. ([#1884], [#1304])
+- Develop pins checkpoints to the starting commit and stops if HEAD moves before completion. ([#1882], [#1304])
+- Quick Mode saves summaries at the checkout root and lists all task files from subdirectories. ([#1884], [#1304])
 
 ### Changed
 
