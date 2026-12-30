@@ -28,8 +28,8 @@ staged-review-input-coverage)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-for tree in .claude/skills skills codex-skills; do
-    test_case "$tree requires a readable Stage 1 intent contract"
+for tree in skills .claude/skills codex-skills portable-skills adapters/factory/skills; do
+    test_case "$tree requires a readable, nonblank Stage 1 intent contract"
     stage_one=$(awk '
         /^### Step 1: Load Intent Contract/ { step = 1 }
         step && /^```bash$/ { code = 1; next }
@@ -52,9 +52,18 @@ for tree in .claude/skills skills codex-skills; do
         if output=$(bash -c "$stage_one" 2>&1) || [[ "$output" != *"$plan_dir/session-intent.md"* ]]; then
             exit 1
         fi
-        printf '%s\n' '## Success Criteria' > "$plan_dir/session-intent.md" || exit 1
-        [[ "$(bash -c "$stage_one")" == '## Success Criteria' ]]
-    ) && test_pass || test_fail "Stage 1 did not distinguish missing and readable intent inputs"
+        : > "$plan_dir/session-intent.md" || exit 1
+        if output=$(bash -c "$stage_one" 2>&1) || [[ "$output" != *"Stage 1 incomplete:"* ]]; then
+            exit 1
+        fi
+        printf ' \t\r\n\n' > "$plan_dir/session-intent.md" || exit 1
+        if output=$(bash -c "$stage_one" 2>&1) || [[ "$output" != *"Stage 1 incomplete:"* ]]; then
+            exit 1
+        fi
+        contract=$'## Success Criteria\n- Preserve the saved draft.\n\n## Boundaries\n- Leave settings alone.'
+        printf '%s\n' "$contract" > "$plan_dir/session-intent.md" || exit 1
+        [[ "$(bash -c "$stage_one")" == "$contract" ]]
+    ) && test_pass || test_fail "Stage 1 did not distinguish missing, blank and readable intent inputs"
 done
 
 test_case "only complete staged text reaches the quick review"
