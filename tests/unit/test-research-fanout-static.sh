@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 
@@ -47,6 +48,9 @@ handoff.parent.mkdir()
 handoff.write_text('import sys\nassert sys.argv[1] == "begin"\n')
 seats = Path(sys.argv[2]) / 'discover seat fixtures'
 seats.mkdir()
+shells = ['bash']
+if zsh := shutil.which('zsh'):
+    shells.append(zsh)
 
 for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills'):
     discover = root / tree / 'flow-discover'
@@ -127,11 +131,18 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
                     assert (retried.returncode, retried.stdout) == (int(ledger_status), expected), (tree, retried)
     setup = dispatch.split('Set up strict seat receipts before dispatch:', 1)[1]
     setup = setup.split('```bash\n', 1)[1].split('```', 1)[0]
-    setup_run = subprocess.run(['bash', '-uc', 'DISCOVER_TASK_IDS=(first second)\n' + setup],
-                               env=dict(env, TMPDIR=sys.argv[2]), capture_output=True, text=True, check=True)
-    receipt_path = Path(shlex.split(setup_run.stdout)[0].split('=', 1)[1])
-    roster_path = receipt_path / 'roster'
-    assert roster_path.read_text() == 'fixture\n2\nfirst\nsecond\n', (tree, setup_run)
+    for shell in shells:
+        setup_env = dict(env, TMPDIR=sys.argv[2])
+        for missing_roster in ('unset DISCOVER_TASK_IDS', 'DISCOVER_TASK_IDS=()'):
+            rejected = subprocess.run([shell, '-uc', missing_roster + '\n' + setup],
+                                      env=setup_env, capture_output=True, text=True)
+            assert (rejected.returncode, rejected.stdout) == (78, ''), (tree, shell, rejected)
+            assert 'Record the planned Discover seat roster' in rejected.stderr, (tree, shell, rejected)
+        setup_run = subprocess.run([shell, '-uc', 'DISCOVER_TASK_IDS=(first second)\n' + setup],
+                                   env=setup_env, capture_output=True, text=True, check=True)
+        receipt_path = Path(shlex.split(setup_run.stdout)[0].split('=', 1)[1])
+        roster_path = receipt_path / 'roster'
+        assert roster_path.read_text() == 'fixture\n2\nfirst\nsecond\n', (tree, shell, setup_run)
     first, second = (receipt_path / name for name in ('first.status', 'second.status'))
     env['DISCOVER_STATUS_DIR'] = str(receipt_path)
     for status in (0, 1, 124):
