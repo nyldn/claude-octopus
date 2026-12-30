@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "nyldn plugins for Claude Code workflows.",
-    "version": "12.3.12"
+    "version": "12.3.13"
   },
   "plugins": [
     {
@@ -15,8 +15,8 @@
         "source": "url",
         "url": "https://github.com/nyldn/claude-octopus.git"
       },
-      "description": "v12.3.12 - Check saved decision-list structure and require moderator notes in blinded Debate. 31 personas, 49 commands, 64 skills. Run /octo:setup.",
-      "version": "12.3.12",
+      "description": "v12.3.13 - Preserve saved Develop state and keep Staged Review on current changes. 31 personas, 49 commands, 64 skills. Run /octo:setup.",
+      "version": "12.3.13",
       "author": {
         "name": "nyldn",
         "url": "https://github.com/nyldn"

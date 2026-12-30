@@ -647,9 +647,9 @@ Development phase — Multi-AI implementation with quality gates.
 - Shows visual indicator: 🐙 🛠️
 
 The direct command stops before implementation when workflow state cannot
-initialize. The `flow-develop` skill also stops when phase selection or
-reading saved decisions or context reports an error. Retry after resolving
-the state error.
+initialize. The `flow-develop` skill checks phase selection and reads saved
+decisions and context before advancing the phase. If a read fails, the
+previous phase stays recorded. Retry after resolving the state error.
 
 **Natural language triggers:**
 - `octo build X`
@@ -1033,7 +1033,8 @@ commit with its first parent, or with the empty tree if it is a root commit.
 Later changes to HEAD leave the admitted snapshot intact.
 
 Working-tree scope uses Git's active index, including an alternate index set
-with `GIT_INDEX_FILE`. If the selected scope contains paths marked
+with `GIT_INDEX_FILE`. If Git cannot list a selected path, the review stops
+before admitting the snapshot. If the selected scope contains paths marked
 `skip-worktree` or `assume-unchanged`, the review stops. Preserve local edits
 first. If you use sparse checkout, bring the selected paths into the working
 tree. Clear any remaining flags in the same active index as the review, then

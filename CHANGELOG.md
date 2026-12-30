@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+## [12.3.13] - 2026-12-30
+
+### Fixed
+
+- The Develop skill keeps the prior phase if a state read fails. ([#1875][v12.3.13-1875], [#1304])
+- Staged Review stops when Git cannot list selected working-tree paths. ([#1876][v12.3.13-1876], [#1304])
+
+### Changed
+
+- Avoid duplicate Ship finalization tests by running each distinct recipe once. ([#1874][v12.3.13-1874])
+
+[v12.3.13-1874]: https://github.com/nyldn/claude-octopus/pull/1874
+[v12.3.13-1875]: https://github.com/nyldn/claude-octopus/pull/1875
+[v12.3.13-1876]: https://github.com/nyldn/claude-octopus/pull/1876
+
 ## [12.3.12] - 2026-12-30
 
 ### Fixed
