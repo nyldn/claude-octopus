@@ -1278,6 +1278,35 @@ JSON
     done
     test_pass
 
+    local version_bin="$TEST_TMP_DIR/version-bin"
+    mkdir -p "$version_bin"
+    cat > "$version_bin/codex" <<'FIXTURE'
+#!/bin/sh
+[ "$1" = --version ] && [ "${XINDU_PROBE_MARKER:-}" = retained ] && [ -z "${XINDU_API_KEY+x}" ] || exit 77
+case "${0##*/}" in
+    codex) printf '%s\n' 'codex-cli 0.177.3' ;;
+    claude) printf '%s\n' '2.1.354 (Claude Code)' ;;
+esac
+FIXTURE
+    cp "$version_bin/codex" "$version_bin/claude"
+    chmod +x "$version_bin/codex" "$version_bin/claude"
+
+    test_case "Codex dispatch-time version probe keeps only its own environment"
+    if [[ "$(PATH="$version_bin:$PATH" XINDU_PROBE_MARKER=retained octo_codex_installed_version)" == 0.177.3 &&
+          "$XINDU_API_KEY" == xindu-fixture ]]; then
+        test_pass
+    else
+        test_fail "Codex version probe inherited the Xindu key or lost an unrelated setting"
+    fi
+
+    test_case "Claude dispatch-time version probe excludes Xindu credentials"
+    if [[ "$(OCTOPUS_CLAUDE_BIN="$version_bin/claude" XINDU_PROBE_MARKER=retained octo_claude_installed_version)" == 2.1.354 &&
+          "$XINDU_API_KEY" == xindu-fixture ]]; then
+        test_pass
+    else
+        test_fail "Claude version probe inherited the Xindu key or lost an unrelated setting"
+    fi
+
     test_case "full-environment CLI routes preserve unrelated settings while isolating Xindu"
     if (
         export OCTOPUS_ALLOW_FULL_AGY_ENV=true OCTOPUS_ALLOW_FULL_KIMI_ENV=true
