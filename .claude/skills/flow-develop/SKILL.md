@@ -52,34 +52,6 @@ Two or more spec/plan/tasks artifacts trigger deterministic analysis automatical
 
 Use stable task IDs and metadata when present. The parent resolves paths, dependencies and current Git state at every wave. A hint cannot grant concurrency or permit overwriting user changes. Legacy inputs retain their existing planner and execution path.
 
-## Pre-Development: State Check
-
-If the project root has Markdown state, check it before starting development:
-1. Read `.octo/STATE.md` to verify Define phase complete
-2. Mark phase 3 in progress. Stop if the update fails or the state already
-   records a later phase.
-
-```bash
-project_state_tool="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh"
-project_dir=$("$project_state_tool" project_root) || exit 1
-cd -- "$project_dir" || exit 1
-# Verify Define phase is complete
-if [[ -f ".octo/STATE.md" ]]; then
-  define_status=$("$project_state_tool" get_phase_status 2)
-  if [[ "$define_status" != "complete" ]]; then
-    echo "⚠️ Warning: Define phase not marked complete. Consider running definition first."
-  fi
-
-  "$project_state_tool" update_state \
-    --phase 3 \
-    --max-current-phase 3 \
-    --position "Development" \
-    --status "in_progress" || exit 1
-fi
-```
-
----
-
 ## ⚠️ EXECUTION CONTRACT (MANDATORY - CANNOT SKIP)
 
 This skill uses **ENFORCED execution mode**. You MUST follow this exact sequence.
@@ -188,24 +160,34 @@ Provider Availability:
 
 ### STEP 3: Read Prior State (MANDATORY - State Management)
 
-Read prior workflow state before starting development. If a state operation
-fails, report the error and stop before dispatch.
+Read saved decisions and context before marking Develop in progress in either
+workflow state or the project's Markdown state. Stop before dispatch if a state
+operation fails.
 
 ```bash
-state_manager="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh"
+plugin_root="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+state_manager="$plugin_root/scripts/state-manager.sh"
+project_state_tool="$plugin_root/scripts/octo-state.sh"
+project_dir=$("$project_state_tool" project_root) || exit 1
+cd -- "$project_dir" || exit 1
 
-# Initialize state if needed
 "$state_manager" init_state || exit 1
+prior_decisions=$("$state_manager" get_decisions all) || exit 1
+discover_context=$("$state_manager" get_context discover) || exit 1
+define_context=$("$state_manager" get_context define) || exit 1
 
-# Set current workflow
-"$state_manager" set_current_workflow "flow-develop" "develop" || exit 1
-
-# Get prior decisions (critical for implementation)
-prior_decisions=$("$state_manager" get_decisions "all") || exit 1
-
-# Get context from discover and define phases
-discover_context=$("$state_manager" get_context "discover") || exit 1
-define_context=$("$state_manager" get_context "define") || exit 1
+if [[ -f ".octo/STATE.md" ]]; then
+  define_status=$("$project_state_tool" get_phase_status 2) || exit 1
+  if [[ "$define_status" != "complete" ]]; then
+    echo "⚠️ Warning: Define phase not marked complete. Consider running definition first."
+  fi
+  "$project_state_tool" update_state \
+    --phase 3 \
+    --max-current-phase 3 \
+    --position "Development" \
+    --status "in_progress" || exit 1
+fi
+"$state_manager" set_current_workflow flow-develop develop || exit 1
 
 # Display what you found (if any)
 if [[ "$discover_context" != "null" ]]; then
