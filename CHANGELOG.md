@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+## [12.3.12] - 2026-12-30
+
+### Fixed
+
+- The Define and Deliver skills reject non-object entries in saved decision lists. ([#1868][v12.3.12-1868], [#1304])
+- Blinded Debate checks every round for nonblank notes before showing replies. ([#1872][v12.3.12-1872], [#1304])
+
+### Changed
+
+- Improve macOS CI reliability by balancing unit shards and fixing the Council timing test. ([#1871][v12.3.12-1871])
+
+[v12.3.12-1868]: https://github.com/nyldn/claude-octopus/pull/1868
+[v12.3.12-1871]: https://github.com/nyldn/claude-octopus/pull/1871
+[v12.3.12-1872]: https://github.com/nyldn/claude-octopus/pull/1872
+
 ## [12.3.11] - 2026-12-29
 
 ### Fixed

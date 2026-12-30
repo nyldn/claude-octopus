@@ -676,9 +676,10 @@ Delivery phase — Validation, quality assurance, and PR comment posting.
 - Shows visual indicator: 🐙 ✅
 
 The direct command stops before validation when workflow state cannot
-initialize. The `flow-deliver` skill also stops when phase selection or
-reading saved decisions or context reports an error. Retry after resolving
-the state error.
+initialize. The `flow-deliver` skill stops if phase selection fails or it cannot
+read valid saved context. Before recording the phase or starting validation,
+the skill checks that saved decisions are a list of objects or null. Correct
+the reported state error before retrying.
 
 Deliver records a SHA-256 digest when it validates the report. It checks the
 report again before saving completion or preparing a PR summary. If the report
@@ -839,7 +840,7 @@ Council preset (`AI Debate Hub`) — structured debates between Claude and avail
 |------|-------------|
 | `-r N`, `--rounds N` | Number of debate rounds (default: 2) |
 | `-d STYLE`, `--debate-style STYLE` | `quick`, `thorough`, `adversarial`, `collaborative` |
-| `--mode MODE` | `cross-critique` or `blinded`. In blinded mode, the moderator saves independent analyses before reading advisor responses. |
+| `--mode MODE` | `cross-critique` or `blinded`. In blinded mode, the moderator saves a nonblank independent analysis for every round before reading advisor responses. |
 
 **What it does:**
 - Claude, Antigravity CLI, and Codex CLI debate the topic
