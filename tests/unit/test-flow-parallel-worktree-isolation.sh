@@ -1003,7 +1003,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
     launcher = re.search(r"<< 'LAUNCHEOF'\n(.*?)\nLAUNCHEOF", text, re.S)[1]
     for scenario in ('write failure', 'success', 'private launch lock', 'concurrent retry', 'retry pending cleanup',
                      'stale diagnostics', 'dirty deferred cleanup', 'unreadable cleanup marker',
-                     'marker lost before monitoring', 'stalled deferred cleanup',
+                     'marker lost before monitoring', 'stalled deferred cleanup', 'isolated deferred cleanup',
                      'failed reused copy', 'changed retry base', 'missing retry base',
                      'launcher base mismatch', 'foreign Git directory'):
         write_fails = scenario == 'write failure'
@@ -1023,7 +1023,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
             base = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=project, env=env, text=True).strip()
             worker = project / '.octo/parallel/WP-1'
             worker.mkdir(parents=True)
-            (worker.parent / 'wbs.json').write_text(json.dumps({'work_packages': [{'id': 'WP-1'}]}))
+            (worker.parent / 'wbs.json').write_text(json.dumps({'work_packages': [{'id': 'WP-1', 'branch': 'octo/wp-1'}]}))
             (worker / 'instructions.md').touch()
             (worker / 'launch.sh').write_text(launcher.replace('<absolute-project-root-path>', str(project))
                                             .replace('WP-N', 'WP-1').replace('<wp-branch-name>', 'octo/wp-1')
@@ -1055,6 +1055,10 @@ git commit -qm worker --allow-empty
             manifest = plugin / '.claude-plugin/plugin.json'
             manifest.parent.mkdir(parents=True)
             manifest.write_text('{"name":"octo"}')
+            helper = plugin / 'scripts/helpers/parallel-worktree-cleanup.py'
+            helper.parent.mkdir(parents=True)
+            cleanup_source = (root / 'scripts/helpers' / helper.name).read_text()
+            helper.write_text(cleanup_source)
             env.update(PATH=str(binary) + ':' + os.environ['PATH'],
                        CLAUDE_PLUGIN_ROOT=str(plugin), CODEX_PLUGIN_ROOT=str(plugin), OCTO_ROOT=str(plugin),
                        BASE_COMMIT=base)
@@ -1093,7 +1097,7 @@ exec {real_git} "$@"
                 for cli in ('claude', 'codex', 'droid'):
                     (binary / cli).write_text(provider.replace('git commit', 'lock-probe provider\ngit commit'))
                 registry = plugin / 'scripts/agent-registry.sh'
-                registry.parent.mkdir()
+                registry.parent.mkdir(exist_ok=True)
                 registry.write_text('#!/bin/bash\nexec lock-probe registry\n')
                 registry.chmod(0o755)
                 observations = project / 'lock-observations'
@@ -1113,29 +1117,8 @@ exec {real_git} "$@"
                 (worker / 'agent.log').write_text('previous log\n')
                 bad_plugin = str(Path(temporary) / 'missing-plugin')
                 env.update(CLAUDE_PLUGIN_ROOT=bad_plugin, CODEX_PLUGIN_ROOT=bad_plugin, OCTO_ROOT=bad_plugin)
-            if scenario == 'dirty deferred cleanup':
-                wave_recipe = '''bash() {
-  if [[ "$2" == --cleanup ]]; then
-    : > ../.octo-worktree-repo-WP-1/retain-during-cleanup
-  fi
-  command bash "$@"
-}
-''' + recipe
             if scenario == 'stalled deferred cleanup':
-                hook = project / 'stall-status'
-                hook.write_text('#!/bin/bash\n: > "$STALL_STARTED"\nexec /bin/sleep 2\n')
-                hook.chmod(0o755)
-                subprocess.run(['git', 'config', 'extensions.worktreeConfig', 'true'],
-                               cwd=project, env=env, check=True)
-                env.update(STALL_STARTED=str(project / 'stall-started'), STALL_HOOK=str(hook))
-                wave_recipe = '''bash() {
-  if [[ "$1" == */WP-1/launch.sh && "$2" == --cleanup ]]; then
-    compgen -G ".octo/parallel/run-results.*/WP-2/exit-code" >/dev/null || : > cleaned-before-sibling
-    git -C ../.octo-worktree-repo-WP-1 config --worktree core.fsmonitor "$STALL_HOOK" || return 74
-  fi
-  command bash "$@"
-}
-''' + recipe.replace('CLEANUP_TIMEOUT=10', 'CLEANUP_TIMEOUT=1')
+                wave_recipe = recipe.replace('CLEANUP_TIMEOUT=10', 'CLEANUP_TIMEOUT=1')
                 sibling = worker.parent / 'WP-2'
                 sibling.mkdir()
                 (sibling / 'instructions.md').touch()
@@ -1144,20 +1127,69 @@ exec {real_git} "$@"
                                                    .replace('octo/wp-1', 'octo/wp-2'))
                 (worker.parent / 'wbs.json').write_text(json.dumps({
                     'work_packages': [
-                        {'id': 'WP-1', 'wave': 1},
-                        {'id': 'WP-2', 'wave': 2, 'dependencies': ['WP-1']},
+                        {'id': 'WP-1', 'branch': 'octo/wp-1', 'wave': 1},
+                        {'id': 'WP-2', 'branch': 'octo/wp-2', 'wave': 2, 'dependencies': ['WP-1']},
                     ],
                 }))
-            if scenario == 'unreadable cleanup marker':
-                wave_recipe = '''bash() {
-  if [[ "$2" != --cleanup ]]; then command bash "$@"; return $?; fi
-  local marker="${1%/*}/.done" status=0
-  mv "$marker" "$marker.saved" || return 74
-  command bash "$@" || status=$?
-  mv "$marker.saved" "$marker" || return 74
-  return "$status"
-}
-''' + recipe
+            if scenario == 'isolated deferred cleanup':
+                env['OCTO_FIXTURE_AMBIENT'] = 'fixture-only'
+            if scenario in ('stalled deferred cleanup', 'isolated deferred cleanup',
+                            'unreadable cleanup marker', 'dirty deferred cleanup',
+                            'concurrent retry', 'retry pending cleanup'):
+                helper.write_text(f'''import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import time
+
+source = {str(root / 'scripts/helpers' / helper.name)!r}
+project = Path(sys.argv[2])
+package = sys.argv[3]
+mode = {scenario!r}
+worktree = project.parent / f".octo-worktree-repo-{{package}}"
+if mode == 'stalled deferred cleanup' and package == 'WP-1':
+    if not list(project.glob('.octo/parallel/run-results.*/WP-2/exit-code')):
+        (project / 'cleaned-before-sibling').touch()
+    (project / 'stall-started').touch()
+    time.sleep(10)
+elif mode == 'isolated deferred cleanup':
+    assert 'OCTO_FIXTURE_AMBIENT' not in os.environ
+    (project / 'trusted-cleanup-started').touch()
+elif mode == 'unreadable cleanup marker':
+    marker = project / '.octo/parallel/WP-1/.done'
+    marker.rename(marker.with_name('.done.saved'))
+elif mode == 'dirty deferred cleanup':
+    (worktree / 'retain-during-cleanup').touch()
+elif mode == 'retry pending cleanup':
+    sys.exit(73)
+elif mode == 'concurrent retry':
+    launcher = project / '.octo/parallel/WP-1/launch.sh'
+    env = {dict(PATH=env['PATH'], HOME=env['HOME'],
+                GIT_CONFIG_GLOBAL=env['GIT_CONFIG_GLOBAL'], GIT_CONFIG_NOSYSTEM='1',
+                CLAUDE_PLUGIN_ROOT=str(plugin), RETRY_SIGNAL_DIR=str(project))!r}
+    retry = subprocess.Popen(['/bin/bash', launcher], cwd=project, env=env,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(300):
+            if (project / 'retry-ready').is_file():
+                break
+            time.sleep(0.01)
+        else:
+            sys.exit(72)
+        try:
+            runpy.run_path(source, run_name='__main__')
+        finally:
+            if worktree.is_dir():
+                (project / 'checkout-retained').touch()
+    finally:
+        (project / 'release-retry').touch()
+        retry.wait(timeout=5)
+else:
+    pass
+if mode != 'concurrent retry':
+    runpy.run_path(source, run_name='__main__')
+''')
             if scenario == 'marker lost before monitoring':
                 wave_recipe = '''cat() {
   if [[ "$1" == */.pending-WP-1/worker-exit-code ]]; then
@@ -1172,41 +1204,9 @@ exec {real_git} "$@"
   command python3 "$@"
 }
 ''' + recipe
-            if concurrent:
-                wave_recipe = '''bash() {
-  if [[ "$2" != --cleanup ]]; then command bash "$@"; return $?; fi
-  RETRY_SIGNAL_DIR="$PWD" command bash "$1" > retry.log 2>&1 &
-  local retry_pid=$! cleanup_status=0
-  for ((i=0; i<300; i++)); do
-    [[ ! -e retry-ready ]] || break
-    /bin/sleep 0.01
-  done
-  if [[ ! -e retry-ready ]]; then
-    wait "$retry_pid"
-    return 72
-  fi
-  command bash "$@" || cleanup_status=$?
-  [[ ! -d ../.octo-worktree-repo-WP-1 ]] || : > checkout-retained
-  : > release-retry
-  wait "$retry_pid"
-  return "$cleanup_status"
-}
-''' + recipe
-            if pending:
-                wave_recipe = '''bash() {
-  if [[ "$2" == --cleanup ]]; then exit 73; fi
-  command bash "$@"
-}
-''' + recipe
-            if wave_recipe.startswith('bash()'):
-                bash_wrapper, wave_recipe = wave_recipe.split('}\n', 1)
-                wrapped_bash = binary / 'bash'
-                wrapped_bash.write_text('#!/bin/bash\n' + bash_wrapper.replace('command bash', '/bin/bash')
-                                        + '}\nbash "$@"\n')
-                wrapped_bash.chmod(0o755)
             result = subprocess.run(['bash', '-c', wave_recipe], cwd=project, env=env,
                                     capture_output=True, text=True, timeout=15)
-            (binary / 'bash').unlink(missing_ok=True)
+            helper.write_text(cleanup_source)
             worktree = project.parent / '.octo-worktree-repo-WP-1'
             if scenario == 'foreign Git directory':
                 checks += 1
@@ -1231,6 +1231,14 @@ exec {real_git} "$@"
                     failures.append(f'{tree}: worker ran with a different base than its wave\n'
                                     f'{result.stdout}{result.stderr}')
                 continue
+            if scenario == 'isolated deferred cleanup':
+                checks += 1
+                if (result.returncode or worktree.exists()
+                        or not (project / 'trusted-cleanup-started').is_file()
+                        or (run_dir / 'WP-1/cleanup-request').exists()):
+                    failures.append(f'{tree}: deferred cleanup did not use the isolated installed helper\n'
+                                    f'{result.stdout}{result.stderr}')
+                continue
             if scenario == 'stalled deferred cleanup':
                 checks += 1
                 request = run_dir / 'WP-1/cleanup-request'
@@ -1243,8 +1251,6 @@ exec {real_git} "$@"
                     failures.append(f'{tree}: stalled cleanup lost its request or blocked another worker\n'
                                     f'{result.stdout}{result.stderr}')
                     continue
-                subprocess.run(['git', 'config', '--worktree', '--unset', 'core.fsmonitor'],
-                               cwd=worktree, env=env, check=True)
                 retry = subprocess.run(['bash', '-c', recipe], cwd=project,
                                        env=dict(env, PARALLEL_RETRY_FROM=str(run_dir)),
                                        capture_output=True, text=True, timeout=15)
@@ -1325,7 +1331,7 @@ exec {real_git} "$@"
                     continue
                 if scenario == 'dirty deferred cleanup':
                     (worktree / 'retain-during-cleanup').unlink()
-                elif scenario == 'marker lost before monitoring':
+                elif scenario in ('unreadable cleanup marker', 'marker lost before monitoring'):
                     (worker / '.done.saved').rename(worker / '.done')
                 retry = subprocess.run(['bash', '-c', recipe], cwd=project,
                                        env=dict(env, PARALLEL_RETRY_FROM=str(run_dir)),

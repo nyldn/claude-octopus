@@ -366,6 +366,10 @@ PLUGIN_ROOT="${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.cl
 REGISTRY=""
 failure_status=1
 
+case "$MODE" in
+    ''|--defer-cleanup) ;;
+    *) echo 'Invalid Parallel launcher mode.' >&2; exit 1 ;;
+esac
 if [[ "$MODE" == --defer-cleanup && "$BASE_REF" != "${3:-}" ]]; then
     echo "ERROR: launcher base does not match the wave base for $WP_ID" >&2
     exit 1
@@ -375,7 +379,6 @@ fi
 # diagnosed from the retained evidence.
 fail() {
     echo "${1}" >&2
-    [[ "$MODE" != --cleanup ]] || exit "$failure_status"
     if [[ -x "$REGISTRY" ]]; then
         "$REGISTRY" update "$WP_ID" --status failed --error "${1}" 2>/dev/null || true
     fi
@@ -398,9 +401,7 @@ fi
 # launcher shell. Git, the worker, and the registry cannot inherit the lock.
 {
 # A retry must not inherit the previous run's completion status.
-if [[ "$MODE" != --cleanup ]]; then
-    rm -f "$SCRIPT_DIR/.done" "$SCRIPT_DIR/exit-code" || fail "ERROR: cannot clear completion markers"
-fi
+rm -f "$SCRIPT_DIR/.done" "$SCRIPT_DIR/exit-code" || fail "ERROR: cannot clear completion markers"
 # Resolve plugin inputs before creating the package worktree.
 RESOLVED_PLUGIN_ROOT="$(cd -- "$PLUGIN_ROOT" 2>/dev/null && pwd -P)" ||
     fail "ERROR: cannot resolve the Octopus plugin directory"
@@ -425,27 +426,12 @@ git worktree prune 2>/dev/null || true
 if [[ -d "$WORKTREE_DIR" ]]; then
     # Retry: reuse the existing worktree instead of discarding the work in it.
     cd "$WORKTREE_DIR" || fail "ERROR: cannot enter $WORKTREE_DIR"
-elif [[ "$MODE" == --cleanup ]]; then
-    exit 0
 else
     git worktree add -b "$WP_BRANCH" "$WORKTREE_DIR" "$BASE_REF" \
         > "$SCRIPT_DIR/worktree.log" 2>&1 ||
         git worktree add "$WORKTREE_DIR" "$WP_BRANCH" \
             >> "$SCRIPT_DIR/worktree.log" 2>&1 ||
         fail "ERROR: failed to create worktree at $WORKTREE_DIR (see worktree.log)"
-fi
-
-if [[ "$MODE" == --cleanup ]]; then
-    # A retry may leave HEAD unchanged. Require completion for this invocation
-    # before touching an existing worktree.
-    if ! IFS=' ' read -r action commit owner extra 2>/dev/null < "$SCRIPT_DIR/.done" ||
-       [[ "$action" != cleanup || ! "$commit" =~ ^[a-f0-9]{40,64}$ ||
-          "$owner" != run-results.* || -n "$extra" ]]; then
-        fail "Deferred cleanup skipped: cannot confirm ownership of $WORKTREE_DIR"
-    fi
-    [[ "$owner" == "${3:?missing cleanup owner}" ]] || exit 0
-    [[ "$commit" == "${2:?missing cleanup commit}" ]] ||
-        fail "Deferred cleanup skipped: completion references a different commit"
 fi
 
 # Reject stale directories from another project, branch, or non-worktree path.
@@ -470,26 +456,24 @@ if [[ "$MODE" == --defer-cleanup ]]; then
     [[ -d "$EVIDENCE_DIR" ]] || fail "ERROR: cannot access invocation evidence for $WP_ID"
 fi
 
-if [[ "$MODE" != --cleanup ]]; then
-    if [[ -x "$REGISTRY" ]]; then
-        "$REGISTRY" register "$WP_ID" "$WP_BRANCH" "$WORKTREE_DIR" 2>/dev/null || true
-    fi
-
-    cd "$WORKTREE_DIR" || fail "ERROR: cannot enter $WORKTREE_DIR"
-    unset CLAUDECODE
-    # v8.32.0: Credential isolation — work packages don't need provider keys
-    unset OPENAI_API_KEY AGY_AUTH_TOKEN ANTIGRAVITY_API_KEY OPENROUTER_API_KEY PERPLEXITY_API_KEY
-    # Record a nonzero provider exit before reporting completion.
-    claude -p --plugin-dir "$RESOLVED_PLUGIN_ROOT" < "$SCRIPT_DIR/instructions.md" > "$EVIDENCE_DIR/output.md" 2>"$EVIDENCE_DIR/agent.log"
-    EXIT_CODE=$?
-    # Preserve a direct worker failure even if inspection or evidence writing also fails.
-    # A monitored launch reports a failed handoff when completion evidence is incomplete.
-    if [[ "$MODE" != --defer-cleanup && "$EXIT_CODE" != 0 ]]; then
-        failure_status="$EXIT_CODE"
-    fi
-    # Revalidate after the worker can change the repository or branch.
-    validate_worktree
+if [[ -x "$REGISTRY" ]]; then
+    "$REGISTRY" register "$WP_ID" "$WP_BRANCH" "$WORKTREE_DIR" 2>/dev/null || true
 fi
+
+cd "$WORKTREE_DIR" || fail "ERROR: cannot enter $WORKTREE_DIR"
+unset CLAUDECODE
+# v8.32.0: Credential isolation — work packages don't need provider keys
+unset OPENAI_API_KEY AGY_AUTH_TOKEN ANTIGRAVITY_API_KEY OPENROUTER_API_KEY PERPLEXITY_API_KEY
+# Record a nonzero provider exit before reporting completion.
+claude -p --plugin-dir "$RESOLVED_PLUGIN_ROOT" < "$SCRIPT_DIR/instructions.md" > "$EVIDENCE_DIR/output.md" 2>"$EVIDENCE_DIR/agent.log"
+EXIT_CODE=$?
+# Preserve a direct worker failure even if inspection or evidence writing also fails.
+# A monitored launch reports a failed handoff when completion evidence is incomplete.
+if [[ "$MODE" != --defer-cleanup && "$EXIT_CODE" != 0 ]]; then
+    failure_status="$EXIT_CODE"
+fi
+# Revalidate after the worker can change the repository or branch.
+validate_worktree
 
 # Remove only clean worktrees with commits on the package branch. Git can
 # remove a worktree containing ignored files even without a force flag.
@@ -512,14 +496,6 @@ COMMITS="$(git -C "$WORKTREE_DIR" rev-list --count "$BASE_REF..HEAD" 2>/dev/null
 WORKTREE_HEAD="$(git -C "$WORKTREE_DIR" rev-parse --verify HEAD)" ||
     fail "ERROR: cannot resolve the worktree commit; retained $WORKTREE_DIR"
 cd "$PROJECT_ROOT" || fail "ERROR: cannot return to the project; retained $WORKTREE_DIR"
-
-if [[ "$MODE" == --cleanup ]]; then
-    [[ "$WORKTREE_HEAD" == "${2:-}" && "$HIDDEN_INDEX" == 0 && -z "$LOCAL_FILES" && "$COMMITS" -gt 0 ]] ||
-        fail "Deferred cleanup skipped: $WORKTREE_DIR changed or contains local work"
-    git worktree remove "$WORKTREE_DIR" 2>/dev/null ||
-        fail "ERROR: cannot remove worktree; retained $WORKTREE_DIR"
-    exit 0
-fi
 
 # Stage completion evidence before cleanup. For a monitored launch, the
 # monitor must also publish its observed result before removing the worktree.
@@ -671,10 +647,19 @@ alone does not declare a dependency.
 **Wave-based launch sequence:**
 
 Restore the full `BASE_COMMIT` from Step 5 before running this block.
+Deferred cleanup uses the installed Octopus helper. If the helper is missing
+or an older plan does not name the package branch, the monitor keeps the
+checkout and its cleanup request for inspection.
 
 ```bash
-PROJECT_ROOT="$(pwd)"
+PROJECT_ROOT="$(pwd -P)" || exit 1
 : "${BASE_COMMIT:?Restore the frozen BASE_COMMIT from Step 5}"
+PLUGIN_ROOT="${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}"
+CLEANUP_HELPER=""
+if resolved_plugin=$(cd -- "$PLUGIN_ROOT" 2>/dev/null && pwd -P); then
+  CLEANUP_HELPER="$resolved_plugin/scripts/helpers/parallel-worktree-cleanup.py"
+fi
+GIT_PATH=$(type -P git) || exit 1
 # Resolve the base in this project even when launched from a Git hook.
 git_local_env=$(git rev-parse --local-env-vars) || exit 1
 while IFS= read -r git_var; do
@@ -704,11 +689,13 @@ try:
         raise ValueError("work_packages must be a nonempty list")
 
     plan = {}
+    branches = {}
     outputs = {}
     for package in packages:
         package_id = package["id"]
         wave = package.get("wave", 1)
         dependencies = package.get("dependencies", [])
+        branch = package.get("branch", "-")
         if not isinstance(package_id, str) or not re.fullmatch(r"WP-[1-9][0-9]*", package_id):
             raise ValueError("each work package needs a WP-N ID")
         if package_id in plan:
@@ -718,9 +705,12 @@ try:
         if not isinstance(dependencies, list) or any(not isinstance(dep, str) for dep in dependencies):
             raise ValueError(f"{package_id} has an invalid dependency list")
         paths = package.get("expected_outputs", [])
+        if not isinstance(branch, str) or not branch or re.search(r"[\x00-\x20\x7f]", branch):
+            raise ValueError(f"{package_id} has an invalid branch name")
         if not isinstance(paths, list) or any(not isinstance(path, str) or not path.strip() for path in paths):
             raise ValueError(f"{package_id} needs a list of output file paths")
         plan[package_id] = (wave, dependencies)
+        branches[package_id] = branch
         outputs[package_id] = {os.path.realpath(path) for path in paths}
 
     for package_id, (wave, dependencies) in plan.items():
@@ -755,30 +745,32 @@ except (OSError, KeyError, TypeError, ValueError) as error:
 
 print(max(wave for wave, _ in plan.values()))
 for package_id, (wave, dependencies) in plan.items():
-    print(wave, package_id, *dependencies)
+    print(wave, package_id, branches[package_id], *dependencies)
 WAVEPLAN
 ) || exit 1
 read -r MAX_WAVE <<< "$WAVE_PLAN"
 TIMEOUT=600  # 10 minutes per wave
 CLEANUP_TIMEOUT=10
 reconcile_cleanup() {
-  local package_id="$1" request="$PARALLEL_RESULTS_DIR/$1/cleanup-request"
-  local cleanup_commit cleanup_owner
-  if [[ -f "$request" ]] && read -r cleanup_commit cleanup_owner < "$request"; then
-    if python3 - "$CLEANUP_TIMEOUT" ".octo/parallel/$package_id/launch.sh" "$cleanup_commit" "$cleanup_owner" <<'CLEANUP'
+  local package_id="$1" branch="$2" request="$PARALLEL_RESULTS_DIR/$1/cleanup-request"
+  if [[ -e "$request" || -L "$request" ]]; then
+    if [[ -f "$CLEANUP_HELPER" ]] &&
+       python3 -I - "$CLEANUP_TIMEOUT" "$CLEANUP_HELPER" "$GIT_PATH" "$PROJECT_ROOT" \
+        "$package_id" "$branch" "$BASE_COMMIT" "$request" <<'CLEANUP'
 import os
 import signal
 import subprocess
 import sys
 
-timeout, launcher, commit, owner = sys.argv[1:]
+timeout, helper, *arguments = sys.argv[1:]
 cleanup = subprocess.Popen(
-    ["bash", launcher, "--cleanup", commit, owner], start_new_session=True,
+    [sys.executable, "-I", helper, *arguments], start_new_session=True,
+    env={"PATH": os.defpath, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"},
 )
 try:
     sys.exit(cleanup.wait(timeout=float(timeout)))
 except (subprocess.TimeoutExpired, KeyboardInterrupt):
-    # Stop the cleanup launcher and its Git subprocesses together.
+    # Stop the cleanup helper and its Git subprocesses together.
     try:
         os.killpg(cleanup.pid, signal.SIGKILL)
     except ProcessLookupError:
@@ -870,7 +862,7 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
 
   # Validate every dependency before modifying instructions or launching this wave.
   for WP_ID in "${WAVE_WPS[@]}"; do
-    DEPS=$(awk -v id="$WP_ID" '$(2) == id { for (i = 3; i <= NF; i++) print $i }' <<< "$WAVE_PLAN") || exit 1
+    DEPS=$(awk -v id="$WP_ID" '$(2) == id { for (i = 4; i <= NF; i++) print $i }' <<< "$WAVE_PLAN") || exit 1
     for DEP in $DEPS; do
       DEP_RESULT="$PARALLEL_RESULTS_DIR/$DEP/exit-code"
       if ! IFS= read -r DEP_STATUS 2>/dev/null < "$DEP_RESULT" || [[ "$DEP_STATUS" != 0 ]]; then
@@ -885,7 +877,7 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
     WP_NUM="${WP_ID#WP-}"
     WP_DIR=".octo/parallel/$WP_ID"
 
-    DEPS=$(awk -v id="$WP_ID" '$(2) == id { for (i = 3; i <= NF; i++) print $i }' <<< "$WAVE_PLAN") || exit 1
+    DEPS=$(awk -v id="$WP_ID" '$(2) == id { for (i = 4; i <= NF; i++) print $i }' <<< "$WAVE_PLAN") || exit 1
 
     if [[ -n "$DEPS" ]]; then
       echo "Injecting dependency outputs into $WP_ID..."
@@ -1009,9 +1001,9 @@ done
 
 # Keep checkout cleanup outside the monitor loop so a slow Git operation
 # cannot delay result collection or prevent a wave's timeout from firing.
-while read -r _ package_id _; do
+while read -r _ package_id branch _; do
   [[ -n "$package_id" ]] || continue
-  reconcile_cleanup "$package_id"
+  reconcile_cleanup "$package_id" "$branch"
 done <<< "$WAVE_PLAN"
 
 echo ""
