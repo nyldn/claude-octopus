@@ -361,6 +361,14 @@ _octo_provider_static_readiness() {
                 fi
             fi
             ;;
+        xindu)
+            remediation="Set XINDU_API_KEY and XINDU_MODEL."
+            if octo_xindu_available; then
+                status="available"; reason_code="ready"; remediation=""
+            elif _octo_value_has_nonwhitespace "${XINDU_API_KEY:-}"; then
+                status="degraded"; reason_code="model-missing"; remediation="Select an allowed XINDU_MODEL, OCTOPUS_XINDU_MODEL, or providers.json xindu.default."
+            fi
+            ;;
         uberllm)
             remediation="Set UBERLLM_API_KEY and UBERLLM_MODEL."
             if _octo_value_has_nonwhitespace "${UBERLLM_API_KEY:-}"; then

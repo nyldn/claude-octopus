@@ -181,6 +181,7 @@ octo_fallback_canonical_agent_spec() {
 
     canonical_executor="$executor"
     case "$executor" in
+        xindu) canonical_executor=xindu-agent ;;
         "$provider"|"$provider"-*) ;;
         *) canonical_executor="$provider" ;;
     esac
@@ -205,6 +206,9 @@ octo_fallback_spec_matches_invocation_pin() {
     if declare -f octo_provider_model_env >/dev/null 2>&1; then
         env_var="$(octo_provider_model_env "$provider" 2>/dev/null || true)"
         [[ -n "$env_var" ]] && pinned="${!env_var:-}"
+    fi
+    if [[ "$provider" == xindu ]]; then
+        pinned="${XINDU_MODEL:-$pinned}"
     fi
     if [[ -z "$pinned" && "$provider" == "claude" ]]; then
         pinned="${CLAUDE_MODEL:-}"
@@ -313,6 +317,10 @@ octo_fallback_agent_available() {
     fi
 
     if declare -f is_agent_available_v2 >/dev/null 2>&1; then
+        if [[ "$provider" == xindu ]]; then
+            is_agent_available_v2 "$spec"
+            return $?
+        fi
         is_agent_available_v2 "$executor"
         return $?
     fi

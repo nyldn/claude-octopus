@@ -50,7 +50,8 @@ octo_dispatch_selection_source() {
     fi
     provider="$(octo_agent_spec_provider "$agent_spec" 2>/dev/null || true)"
     model_env="$(octo_provider_model_env "$provider" 2>/dev/null || true)"
-    if [[ -n "$model_env" && -n "${!model_env:-}" ]]; then
+    if [[ "$provider" == xindu && -n "${XINDU_MODEL:-}" ]] ||
+       [[ -n "$model_env" && -n "${!model_env:-}" ]]; then
         printf 'environment\n'
     else
         printf 'resolved-policy\n'

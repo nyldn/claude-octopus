@@ -146,7 +146,7 @@ probe_discover fixture
             gh = self.bin / "gh"
             gh.write_text("""#!/bin/sh
 [ "$*" = 'auth status' ] || exit 70
-[ -z "${MISTRAL_API_KEY+x}" ] || { touch "$PROBE_MARKER"; exit 71; }
+[ -z "${MISTRAL_API_KEY+x}${XINDU_API_KEY+x}" ] || { touch "$PROBE_MARKER"; exit 71; }
 [ "$UNRELATED_SETTING" = preserved ] || exit 72
 touch "$GITHUB_PROBE_CALLED"
 """)
@@ -155,7 +155,7 @@ touch "$GITHUB_PROBE_CALLED"
             copilot.write_text("#!/bin/sh\nexit 0\n")
             copilot.chmod(0o755)
             called = self.base / "github-probe-called"
-            self.env.update(MISTRAL_API_KEY="fixture", UNRELATED_SETTING="preserved",
+            self.env.update(MISTRAL_API_KEY="fixture", XINDU_API_KEY="other-fixture", UNRELATED_SETTING="preserved",
                             OCTO_ALLOWED_PROVIDERS="copilot", GITHUB_PROBE_CALLED=str(called))
             result = self.shell('source scripts/lib/providers.sh; detected=$(detect_providers); '
                                 '[[ "$MISTRAL_API_KEY" == fixture && "$UNRELATED_SETTING" == preserved ]] '
@@ -166,14 +166,14 @@ touch "$GITHUB_PROBE_CALLED"
 
     def test_copilot_availability_probes_exclude_forwarded_mistral_key(self):
             """Capability and auth fallback probes must not inherit OpenCode's key."""
-            self.env.update(MISTRAL_API_KEY="fixture", UNRELATED_SETTING="preserved")
+            self.env.update(MISTRAL_API_KEY="fixture", XINDU_API_KEY="other-fixture", UNRELATED_SETTING="preserved")
             for name, arguments, output in (
                     ("copilot", "--help", "--prompt --model --silent --no-ask-user --disable-builtin-mcps"),
                     ("gh", "auth status", "")):
                 cli = self.bin / name
                 cli.write_text('#!/bin/sh\n'
                                f'[ "$*" = {shlex.quote(arguments)} ] || exit 70\n'
-                               '[ -z "${MISTRAL_API_KEY+x}" ] || exit 71\n'
+                               '[ -z "${MISTRAL_API_KEY+x}${XINDU_API_KEY+x}" ] || exit 71\n'
                                '[ "$UNRELATED_SETTING" = preserved ] || exit 72\n'
                                f'printf "%s\\n" {shlex.quote(name)} >> "$PROBE_MARKER"\n'
                                f'printf "%s\\n" {shlex.quote(output)}\n')
@@ -330,7 +330,7 @@ spawn_agent opencode fixture fixture reviewer probe
             """MCP discovery must keep OpenCode's credential out of Cursor startup."""
             agent = self.bin / "agent"
             agent.write_text("""#!/bin/sh
-[ -z "${MISTRAL_API_KEY+x}" ] || touch "$PROBE_MARKER"
+[ -z "${MISTRAL_API_KEY+x}${XINDU_API_KEY+x}" ] || touch "$PROBE_MARKER"
 [ "$UNRELATED_SETTING" = preserved ] || exit 72
 printf '%s\\n' "$*" >> "$CURSOR_CALLS"
 case "$*" in
@@ -344,7 +344,7 @@ esac
 console.log(JSON.stringify(providerEnvironment(loadProviderEnvAllowlist(process.cwd()),
     JSON.parse(process.argv[1]))));"""
             adapter = subprocess.run(["node", "--input-type=module", "-e", script,
-                                      json.dumps({"MISTRAL_API_KEY":"fixture"})], cwd=ROOT,
+                                      json.dumps({"MISTRAL_API_KEY":"fixture", "XINDU_API_KEY":"other-fixture"})], cwd=ROOT,
                                      capture_output=True, text=True, check=False)
             self.assertEqual(adapter.returncode, 0, adapter.stderr)
             self.env.update(json.loads(adapter.stdout), UNRELATED_SETTING="preserved",
@@ -374,9 +374,9 @@ console.log(JSON.stringify(providerEnvironment(loadProviderEnvAllowlist(process.
     def test_commandcode_probe_excludes_forwarded_mistral_key(self):
             """OpenCode's forwarded credential must not reach an unrelated health CLI."""
             commandcode = self.bin / "command-code"
-            commandcode.write_text('#!/bin/sh\n[ "$*" = \'status --json\' ] || exit 70\n[ -z "${MISTRAL_API_KEY+x}" ] || { touch "$PROBE_MARKER"; exit 71; }\n[ "$UNRELATED_SETTING" = preserved ] || exit 72\nexit 0\n')
+            commandcode.write_text('#!/bin/sh\n[ "$*" = \'status --json\' ] || exit 70\n[ -z "${MISTRAL_API_KEY+x}${XINDU_API_KEY+x}" ] || { touch "$PROBE_MARKER"; exit 71; }\n[ "$UNRELATED_SETTING" = preserved ] || exit 72\nexit 0\n')
             commandcode.chmod(0o755)
-            self.env.update(MISTRAL_API_KEY="fixture", UNRELATED_SETTING="preserved",
+            self.env.update(MISTRAL_API_KEY="fixture", XINDU_API_KEY="other-fixture", UNRELATED_SETTING="preserved",
                             OCTO_ALLOWED_PROVIDERS="commandcode")
             result = self.shell('source scripts/lib/providers.sh; check_provider_health commandcode; '
                                 'rc=$?; [[ "$MISTRAL_API_KEY" == fixture ]] || exit 73; exit "$rc"')
@@ -387,7 +387,7 @@ console.log(JSON.stringify(providerEnvironment(loadProviderEnvAllowlist(process.
             """Host metadata probes must not inherit OpenCode's ambient credential."""
             claude = self.bin / "claude"
             claude.write_text("""#!/bin/sh
-[ -z "${MISTRAL_API_KEY+x}" ] || { touch "$PROBE_MARKER"; exit 71; }
+[ -z "${MISTRAL_API_KEY+x}${XINDU_API_KEY+x}" ] || { touch "$PROBE_MARKER"; exit 71; }
 [ "$UNRELATED_SETTING" = preserved ] || exit 72
 case "$1" in
     --version) [ "${VERSION_FALLBACK:-false}" != true ] || exit 1; echo 2.1.219 ;;
@@ -398,7 +398,7 @@ case "$1" in
 esac
 """)
             claude.chmod(0o755)
-            self.env.update(MISTRAL_API_KEY="fixture", UNRELATED_SETTING="preserved",
+            self.env.update(MISTRAL_API_KEY="fixture", XINDU_API_KEY="other-fixture", UNRELATED_SETTING="preserved",
                             OCTOPUS_HOST="claude", OCTOPUS_CLAUDE_BIN="claude",
                             OCTO_ALLOWED_PROVIDERS="claude")
             # Source a real file: the previous process-substitution fixture left
@@ -443,7 +443,8 @@ esac
             project = self.base / "project"
             project.mkdir()
             (project / "opencode.json").write_text('{"plugin":["./project-plugin.js"]}')
-            self.env.update(CLI_VERSION="2.0.23", PROJECT_ROOT=str(project), MISTRAL_API_KEY="fixture")
+            self.env.update(CLI_VERSION="2.0.23", PROJECT_ROOT=str(project), MISTRAL_API_KEY="fixture",
+                            XINDU_API_KEY="other-fixture")
             login_marker = self.base / "isolated-login-ran"
             self.cli.write_text(self.cli.read_text().replace(
                 'printf called >>',
@@ -452,6 +453,7 @@ esac
                 '  [ "$OPENCODE_CONFIG_PROJECT_DISABLE" = 1 ] || exit 80\n'
                 '  [ "$OPENCODE_DISABLE_PROJECT_CONFIG" = 1 ] || exit 81\n'
                 '  [ "$MISTRAL_API_KEY" = fixture ] || exit 82\n'
+                '  [ -z "${XINDU_API_KEY+x}" ] || exit 83\n'
                 '  touch ' + shlex.quote(str(login_marker)) + '\n'
                 'fi\nprintf called >>', 1))
             result = self.shell('source "$PLUGIN_DIR/scripts/lib/auth.sh"; _octo_opencode_has_saved_login', root=project)

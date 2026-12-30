@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Source-safe helpers for generic OpenAI-compatible provider availability.
+# Source-safe helpers for OpenAI-compatible provider availability.
 
 _openai_compatible_lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 if ! declare -f _octo_value_has_nonwhitespace >/dev/null 2>&1; then
@@ -23,4 +23,43 @@ openai_compatible_is_available() {
     _octo_value_has_nonwhitespace "${OPENAI_COMPAT_BASE_URL:-}" && \
         { _octo_value_has_nonwhitespace "${OPENAI_COMPAT_API_KEY:-}" || \
           _octo_value_has_nonwhitespace "$compat_key_value"; }
+}
+
+# Xindu has no built-in default. A pin must survive the allowlist unchanged.
+octo_xindu_model() {
+    local model config_file
+    if [[ $# -gt 0 ]]; then
+        model="$1"
+    else
+        model="${XINDU_MODEL:-${OCTOPUS_XINDU_MODEL:-}}"
+        if [[ -z "$model" ]]; then
+            config_file="${OCTOPUS_PROVIDERS_CONFIG:-${HOME}/.claude-octopus/config/providers.json}"
+            [[ -f "$config_file" ]] || return 1
+            model="$(jq -er '(.overrides.xindu // .providers.xindu.default)
+                | select(type == "string" and (test("[\u0000-\u0020\u007f]") | not))' "$config_file" 2>/dev/null)" || return 1
+            octo_model_automatic_target_allowed "$model" xindu || return 1
+        fi
+    fi
+    [[ "$model" =~ ^[A-Za-z0-9][A-Za-z0-9._:/@-]*$ ]] || return 1
+    [[ -z "${XINDU_ALLOWED_MODELS:-}" || ",$XINDU_ALLOWED_MODELS," == *",$model,"* ]] || return 1
+    printf '%s\n' "$model"
+}
+
+octo_xindu_available() {
+    if [[ -z "${XINDU_API_KEY:-}" ]] && declare -f resolve_provider_env >/dev/null 2>&1; then
+        resolve_provider_env XINDU_API_KEY 2>/dev/null || true
+    fi
+    _octo_value_has_nonwhitespace "${XINDU_API_KEY:-}" || return 1
+    # An explicit review can select a phase model without a provider default.
+    # Check that route through the same resolver as dispatch, including pins
+    # and restrictions. The caller still owns quota and provider admission.
+    if [[ $# -eq 0 && -n "${OCTOPUS_REVIEW_SINGLE_PROVIDER:-}" ]] &&
+       [[ "$(octo_provider_canonical "$OCTOPUS_REVIEW_SINGLE_PROVIDER" 2>/dev/null)" == xindu ]]; then
+        if ! declare -f resolve_octopus_model >/dev/null 2>&1; then
+            source "${_openai_compatible_lib_dir}/model-resolver.sh" || return 1
+        fi
+        resolve_octopus_model xindu xindu-agent review "" >/dev/null
+        return $?
+    fi
+    octo_xindu_model "$@" >/dev/null
 }

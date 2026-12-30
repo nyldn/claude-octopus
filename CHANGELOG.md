@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- The OpenAI-compatible agent accepts complete Chat Completions URLs and stops on gateway errors even when the response includes partial choices.
+
+### Added
+
+- [Xindu](docs/PROVIDERS.md#xindu-setup) is available as an explicit OpenAI-compatible agent with a dedicated API key and no default model.
+
 ## [12.3.14] - 2026-12-30
 
 ### Fixed

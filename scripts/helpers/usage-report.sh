@@ -158,6 +158,7 @@ def pricing_provider(provider):
         ("atlascloud", "atlascloud"),
         ("cheaperinference", "cheaperinference"),
         ("uberllm", "uberllm"),
+        ("xindu", "xindu"),
         ("api-route", "api-route"),
         ("litellm", "litellm"),
         ("perplexity", "perplexity"),

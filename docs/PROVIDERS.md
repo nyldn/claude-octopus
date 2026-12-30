@@ -3,7 +3,8 @@
 Named OpenAI-compatible presets use their own endpoint and credential name.
 The generic slot's `OPENAI_COMPAT_BASE_URL` and `OPENAI_COMPAT_API_KEY_ENV`
 do not override them, including when the helper is invoked directly. Explicit
-`--base-url` and `--api-key-env` arguments still override a preset.
+`--base-url` and `--api-key-env` arguments still override a preset except
+for Xindu, which binds both settings.
 
 Provider Registry 2.0 owns shared identity and runtime policy. Adding or
 modifying a provider starts with two parity-enforced rows in
@@ -289,6 +290,29 @@ Cost reports use shared model estimates. DeepSeek Flash uses its published
 [peak, uncached input and output rates](https://api-docs.deepseek.com/quick_start/pricing/)
 as a fallback; UberLLM's live price can differ.
 
+## Xindu setup
+
+[Get an API key](https://xindu.xyz) and export it as `XINDU_API_KEY`.
+Select `xindu-agent` explicitly and set `XINDU_MODEL` to a model available
+to your key. The shared helper sends Chat Completions to
+`https://xindu.xyz/v1/chat/completions`. There is no built-in model.
+
+An exact seat such as `xindu-agent:gpt-6.3-astra` takes precedence over
+`XINDU_MODEL` and then `OCTOPUS_XINDU_MODEL`. Without these pins, the
+resolver checks saved overrides and role or phase routes before
+`providers.xindu.default` in `~/.claude-octopus/config/providers.json`.
+For example, `/octo:model-config xindu gemini-4-argon` writes the
+home default. `OCTOPUS_PROVIDERS_CONFIG` selects a different file for dispatch.
+Use an environment pin or an exact seat for `gpt-6.3-astra`. Octopus
+does not admit it as a saved default or automatic model selection.
+Other example IDs include `claude-opus-5-6` and `gemini-4-argon`.
+`XINDU_ALLOWED_MODELS` can restrict selection to a comma-separated list.
+Blocked selections fail without substituting a different model.
+
+Read-only roles disable tools. Xindu is excluded from automatic fleet
+selection and Council. Local checks do not establish model access,
+tool support, quota or billed cost.
+
 ## Perplexity Agent API
 
 Perplexity requests use `POST /v1/agent`. Legacy Sonar model names map to
@@ -488,7 +512,7 @@ Use `VERTEXAI_API_KEY` or `GOOGLE_API_KEY` inside the selected provider's
 
 codex, commandcode, claude, claude-sdk (Agent SDK seat), anthropic-api (text-only Messages seat), agy (Antigravity,
 Google seat), perplexity, opencode, openrouter, orcarouter, atlascloud,
-cheaperinference, api-route, litellm, uberllm, openai-compatible, openai-tools, openai-compatible-agent, cursor-agent, grok,
+cheaperinference, api-route, litellm, uberllm, [Xindu](#xindu-setup), openai-compatible, openai-tools, openai-compatible-agent, cursor-agent, grok,
 qwen, ollama, copilot, vibe, and kimi.
 
 An explicit `vibe` readiness or health check accepts `MISTRAL_API_KEY`,

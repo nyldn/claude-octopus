@@ -220,6 +220,11 @@ validate_model() {
     if [[ "$provider" == agy ]]; then
         model="${model//[ ()]/}"
     fi
+    if [[ "$provider" == xindu ]]; then
+        source "${SCRIPT_DIR}/../lib/openai-compatible.sh" || return 1
+        octo_xindu_model "$model" >/dev/null
+        return $?
+    fi
     [[ -n "$model" && "$model" != /* && "${model#*:}" != /* && "$model" != *: ]] || return 1
     # In a negated ERE class, ] must come first to be treated literally.
     # Require a successful match so compilation errors also reject the input.

@@ -57,7 +57,9 @@ if ! declare -f copilot_is_available >/dev/null 2>&1; then
 fi
 if ! declare -f is_claude_agent_type >/dev/null 2>&1; then
     source "${_model_resolver_lib_dir}/routing.sh" 2>/dev/null || true
-source "${_model_resolver_lib_dir}/openai-compatible.sh" 2>/dev/null || true
+fi
+if ! declare -f octo_xindu_model >/dev/null 2>&1; then
+    source "${_model_resolver_lib_dir}/openai-compatible.sh" 2>/dev/null || true
 fi
 if ! declare -f is_claude_agent_type >/dev/null 2>&1; then
     is_claude_agent_type() {
@@ -285,6 +287,9 @@ validate_model_name_for_provider() {
         uberllm)
             octo_uberllm_model "$model" >/dev/null
             ;;
+        xindu)
+            octo_xindu_model "$model" >/dev/null
+            ;;
         api-route)
             octo_api_route_model "$model" >/dev/null
             ;;
@@ -483,6 +488,7 @@ resolve_octopus_model() {
     fi
     local env_model="${!env_var:-}"
     [[ "$canonical_provider" != atlascloud ]] || env_model="${ATLASCLOUD_MODEL:-$env_model}"
+    [[ "$canonical_provider" != xindu ]] || env_model="${XINDU_MODEL:-$env_model}"
     if [[ -z "$env_model" && "$canonical_provider" == "claude" && -n "${CLAUDE_MODEL:-}" ]]; then
         env_var="CLAUDE_MODEL"
         env_model="$CLAUDE_MODEL"
@@ -896,6 +902,8 @@ resolve_octopus_model() {
         if [[ -z "$resolved_model" || "$resolved_model" == "null" ]]; then
             if [[ "$canonical_provider" == atlascloud ]]; then
                 resolved_model="$(octo_atlascloud_model)" || return 1
+            elif [[ "$canonical_provider" == xindu ]]; then
+                resolved_model="$(octo_xindu_model)" || return 1
             else
                 resolved_model=$(echo "$config_data" | jq -r --arg p "$canonical_provider" '.providers[$p].default // .providers[$p].model // empty' 2>/dev/null)
             fi
@@ -927,6 +935,9 @@ resolve_octopus_model() {
 
     # Fallback to hard-coded defaults (Priority 7)
     if [[ -z "$resolved_model" || "$resolved_model" == "null" ]]; then
+        # A capability name may also reach this branch. Never infer a model
+        # from another executor when an explicit Xindu selection is missing.
+        [[ "$canonical_provider" != xindu ]] || return 1
         case "$agent_type" in
             codex*)          resolved_model="$(codex_default_model)" ;;
             gemini*|agy*|antigravity) resolved_model="default" ;;
@@ -1134,7 +1145,7 @@ is_agent_available_v2() {
             [[ -z "$cc_bin" ]] && command -v command-code &>/dev/null && cc_bin="command-code"
             [[ -z "$cc_bin" ]] && command -v cmd &>/dev/null && cc_bin="cmd"
             [[ -n "$cc_bin" ]] && { [[ -x "$cc_bin" ]] || command -v "$cc_bin" &>/dev/null; } && \
-                { [[ -n "${COMMAND_CODE_API_KEY:-}" ]] || (unset MISTRAL_API_KEY && "$cc_bin" status --json) &>/dev/null; }
+                { [[ -n "${COMMAND_CODE_API_KEY:-}" ]] || (unset MISTRAL_API_KEY XINDU_API_KEY && "$cc_bin" status --json) &>/dev/null; }
             ;;
         atlascloud|atlascloud-*)
             if [[ -z "${ATLASCLOUD_API_KEY:-}" ]] && declare -f resolve_provider_env >/dev/null 2>&1; then
@@ -1159,6 +1170,8 @@ is_agent_available_v2() {
                 octo_cheaperinference_model >/dev/null
             fi
             ;;
+        xindu|xindu-agent) octo_xindu_available ;;
+        xindu:*|xindu-agent:*) octo_xindu_available "${agent#*:}" ;;
         uberllm|uberllm-*)
             if [[ -z "${UBERLLM_API_KEY:-}" ]] && declare -f resolve_provider_env >/dev/null 2>&1; then
                 resolve_provider_env "UBERLLM_API_KEY" 2>/dev/null || true

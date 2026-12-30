@@ -42,6 +42,7 @@ octo_agent_spec_provider() {
         atlascloud|atlascloud-*) echo atlascloud ;;
         cheaperinference|cheaperinference-*) echo cheaperinference ;;
         uberllm|uberllm-*) echo uberllm ;;
+        xindu|xindu-agent) echo xindu ;;
         api-route|api-route-*) echo api-route ;;
         litellm|litellm-*) echo litellm ;;
         qwen|qwen-*) echo qwen ;;
@@ -127,6 +128,7 @@ octo_agent_spec_canonicalize_exact() {
         atlascloud) canonical_executor="atlascloud-agent" ;;
         cheaperinference) canonical_executor="cheaperinference-agent" ;;
         uberllm) canonical_executor="uberllm-agent" ;;
+        xindu) canonical_executor="xindu-agent" ;;
         api-route) canonical_executor="api-route-agent" ;;
         litellm) canonical_executor="litellm-agent" ;;
         *) canonical_executor="$provider" ;;
@@ -164,6 +166,7 @@ octo_provider_model_allowlist_var() {
         atlascloud|atlascloud-agent) echo "ATLASCLOUD_ALLOWED_MODELS" ;;
         cheaperinference|cheaperinference-agent) echo "CHEAPER_INFERENCE_ALLOWED_MODELS" ;;
         uberllm|uberllm-agent) echo "UBERLLM_ALLOWED_MODELS" ;;
+        xindu|xindu-agent) echo "XINDU_ALLOWED_MODELS" ;;
         api-route|api-route-agent) echo "API_ROUTE_ALLOWED_MODELS" ;;
         litellm|litellm-agent) echo "LITELLM_ALLOWED_MODELS" ;;
         openai-compatible|openai-tools|openai-compatible-agent) echo "OPENAI_COMPAT_ALLOWED_MODELS" ;;
@@ -255,6 +258,16 @@ octo_agent_spec_model_family() {
     fi
 
     case "$executor" in
+        xindu|xindu-agent)
+            if [[ -z "$effective_model" ]]; then
+                if ! declare -f octo_xindu_model >/dev/null 2>&1; then
+                    source "${_octo_agent_spec_lib_dir}/openai-compatible.sh" || { echo unknown; return; }
+                fi
+                model="$(octo_xindu_model ${model:+"$model"})" || model=""
+            fi
+            octo_model_family "$model"
+            return
+            ;;
         api-route|api-route-*|apiroute)
             if [[ -z "$effective_model" ]]; then
                 if ! declare -f octo_api_route_effective_model >/dev/null 2>&1; then

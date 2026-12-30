@@ -31,6 +31,12 @@ PROVIDERS = {
         "model": "",
         "headers": {},
     },
+    "xindu": {
+        "base_url": "https://xindu.xyz/v1",
+        "api_key_env": "XINDU_API_KEY",
+        "model": "",
+        "headers": {},
+    },
     "api-route": {
         "base_url": "https://global.api-route.com/v1",
         "api_key_env": "API_ROUTE_API_KEY",
@@ -453,10 +459,14 @@ def main() -> int:
         print(f"ERROR: invalid custom provider configuration ({type(error).__name__}); check the file, endpoint, key name and model allowlist", file=sys.stderr)
         return 2
     # Generic-slot configuration must not redirect a named preset or select
-    # another vendor's credential. Explicit command arguments still take priority.
+    # another vendor's credential. Xindu always binds the preset endpoint and key.
     generic = custom is None and args.provider == "generic"
     base_url = args.base_url or (os.environ.get("OPENAI_COMPAT_BASE_URL") if generic else None) or cfg["base_url"]
     key_env = args.api_key_env or (os.environ.get("OPENAI_COMPAT_API_KEY_ENV") if generic else None) or cfg["api_key_env"]
+    if (custom is None and args.provider == "xindu"
+            and (key_env != cfg["api_key_env"] or base_url != cfg["base_url"])):
+        print("ERROR: Xindu requires its preset endpoint and XINDU_API_KEY", file=sys.stderr)
+        return 2
     if custom is not None:
         model = args.model or cfg["model"]
     elif args.provider == "atlascloud":
@@ -465,6 +475,13 @@ def main() -> int:
         model = args.model or os.environ.get("CHEAPER_INFERENCE_MODEL") or os.environ.get("OCTOPUS_CHEAPERINFERENCE_MODEL") or cfg["model"]
     elif args.provider == "uberllm":
         model = args.model or os.environ.get("UBERLLM_MODEL") or os.environ.get("OCTOPUS_UBERLLM_MODEL") or cfg["model"]
+    elif args.provider == "xindu":
+        model = args.model or os.environ.get("XINDU_MODEL") or os.environ.get("OCTOPUS_XINDU_MODEL") or cfg["model"]
+        allowed = os.environ.get("XINDU_ALLOWED_MODELS", "")
+        if model and (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@-]*", model)
+                      or (allowed and model not in allowed.split(","))):
+            print("ERROR: invalid or disallowed Xindu model", file=sys.stderr)
+            return 2
     elif args.provider == "api-route":
         model = args.model or os.environ.get("API_ROUTE_MODEL") or os.environ.get("OCTOPUS_API_ROUTE_MODEL") or cfg["model"]
     elif args.provider == "litellm":
@@ -478,6 +495,8 @@ def main() -> int:
             model_hint = "CHEAPER_INFERENCE_MODEL, OCTOPUS_CHEAPERINFERENCE_MODEL, or --model"
         elif args.provider == "uberllm":
             model_hint = "UBERLLM_MODEL, OCTOPUS_UBERLLM_MODEL, or --model"
+        elif args.provider == "xindu":
+            model_hint = "XINDU_MODEL, OCTOPUS_XINDU_MODEL, or --model"
         elif args.provider == "api-route":
             model_hint = "API_ROUTE_MODEL, OCTOPUS_API_ROUTE_MODEL, or --model"
         elif args.provider == "litellm":
@@ -495,7 +514,7 @@ def main() -> int:
     if custom is None and args.provider == "litellm":
         base_url = litellm_base_url(base_url)
     key = os.environ.get(key_env)
-    if not key or (custom is not None and not key.strip()):
+    if not key or not key.strip():
         print(f"ERROR: missing {key_env}", file=sys.stderr); return 2
     _SCRUB_ENV_KEYS.clear()
     _SCRUB_ENV_KEYS.add(key_env)

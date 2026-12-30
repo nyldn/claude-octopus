@@ -611,9 +611,12 @@ for provider, cfg in module.PROVIDERS.items():
         with patch.dict(os.environ, env, clear=True), patch.object(sys, "argv", argv), \
                 patch.object(module, "api_call", fake_call), contextlib.redirect_stdout(io.StringIO()), \
                 contextlib.redirect_stderr(io.StringIO()):
+            if provider == "xindu" and explicit:
+                assert module.main() == 2 and not calls
+                continue
             assert module.main() == 0, provider
         assert calls == [(expected_url, expected_key)], (provider, explicit, calls)
-print("12 preset/generic/explicit cases passed")
+print("preset/generic/explicit cases passed")
 PY
     then test_pass; else test_fail "generic configuration crossed preset boundary"; fi
     test_case "named preset models ignore generic-slot pins and preserve explicit choices"
@@ -629,7 +632,8 @@ spec = importlib.util.spec_from_file_location("compat_agent", sys.argv[1])
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 model_envs = {"atlascloud": "ATLASCLOUD_MODEL", "cheaperinference": "CHEAPER_INFERENCE_MODEL",
-              "uberllm": "UBERLLM_MODEL", "api-route": "API_ROUTE_MODEL", "litellm": "LITELLM_MODEL"}
+              "uberllm": "UBERLLM_MODEL", "api-route": "API_ROUTE_MODEL", "litellm": "LITELLM_MODEL",
+              "xindu": "XINDU_MODEL"}
 for provider, cfg in module.PROVIDERS.items():
     for mode in ("generic-only", "provider", "octopus", "explicit"):
         env = {"OPENAI_COMPAT_MODEL": "generic/model", "OPENAI_COMPAT_BASE_URL": "https://generic.invalid/v1",
@@ -657,10 +661,10 @@ for provider, cfg in module.PROVIDERS.items():
         assert (rc, calls) == ((0, [expected]) if expected else (2, [])), (provider, mode, rc, calls)
         if expected is None:
             assert "OPENAI_COMPAT_MODEL" not in err.getvalue(), err.getvalue()
-print("24 generic/preset/explicit model cases passed without network access")
+print("generic/preset/explicit model cases passed without network access")
 PYTEST
     then test_pass; else test_fail "generic model crossed preset boundary"; fi
-    for preset_pair in atlascloud:ATLASCLOUD_API_KEY cheaperinference:CHEAPER_INFERENCE_API_KEY uberllm:UBERLLM_API_KEY api-route:API_ROUTE_API_KEY; do
+    for preset_pair in atlascloud:ATLASCLOUD_API_KEY cheaperinference:CHEAPER_INFERENCE_API_KEY uberllm:UBERLLM_API_KEY api-route:API_ROUTE_API_KEY xindu:XINDU_API_KEY; do
         preset="${preset_pair%%:*}"
         key_name="${preset_pair#*:}"
         test_case "$preset admissions reject a model configured only for the generic slot"

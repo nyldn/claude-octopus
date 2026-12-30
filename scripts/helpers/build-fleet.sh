@@ -124,6 +124,11 @@ is_available() {
 review_single_provider_is_available() {
     local canonical="$1" executor="$2" status_provider="$1" available_executor="$2"
     case "$canonical" in
+        xindu)
+            # Admit only an explicit single-provider review, never the automatic fleet.
+            provider_status_is_available xindu
+            return $?
+            ;;
         claude)
             # Claude is the host runtime and is intentionally absent from
             # AVAILABLE_CLI/check-providers admission.

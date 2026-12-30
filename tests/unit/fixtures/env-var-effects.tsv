@@ -137,6 +137,7 @@ OCTOPUS_TANGLE_RUN_WORKTREE	covered-by	test-tangle-run-worktree.sh
 OCTOPUS_TRACE_MODELS	skip	emits trace lines to stderr; covered indirectly by model-resolver suites
 OCTOPUS_WORKFLOW_STATE_DIR	covered-by	test-process-control.sh
 OCTOPUS_WORKSPACE	covered-by	test-post-tool-dispatch.sh
+OCTOPUS_XINDU_MODEL	covered-by	test-openai-compatible-agent.sh
 OCTOPUS_X_MODEL	placeholder	doc template fragment, not a real variable
 OCTOPUS_CURSOR_AGENT_MODE	covered-by	test-cursor-agent-provider.sh
 OCTOPUS_CURSOR_AGENT_STATUS_TIMEOUT	covered-by	test-cursor-agent-provider.sh
