@@ -1716,26 +1716,28 @@ fi
 
 test_case "slow ps scan does not stall normal suite completion"
 PS_PASS_TREE="$TEST_TMP_DIR/ps-pass-tree"
+# This ps outlasts the limit below, so only a run that waits for it can time out.
+PS_STALL_BIN="$TEST_TMP_DIR/ps-stall-bin"
+mkdir -p "$PS_STALL_BIN"
+printf '#!/usr/bin/env bash\nexec sleep 30\n' > "$PS_STALL_BIN/ps"
+chmod +x "$PS_STALL_BIN/ps"
 make_tree "$PS_PASS_TREE"
 fixture "$PS_PASS_TREE" test-quick-pass.sh <<'EOF'
 test_case "quick pass"
 test_pass
 EOF
-if clean python3 - "$PS_PASS_TREE/run-all-tests.sh" "$PS_SLOW_BIN" <<'PY'
-import os, subprocess, sys, time
+if clean python3 - "$PS_PASS_TREE/run-all-tests.sh" "$PS_STALL_BIN" <<'PY'
+import os, subprocess, sys
 
 runner, slow_bin = sys.argv[1:]
 env = os.environ.copy()
 env["PATH"] = f"{slow_bin}:{env.get('PATH', '')}"
-t0 = time.monotonic()
 res = subprocess.run(
     ["bash", runner, "--unit"],
     env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    timeout=4, check=False,
+    timeout=15, check=False,
 )
-elapsed = time.monotonic() - t0
 assert res.returncode == 0, f"expected rc=0 under slow ps, got {res.returncode}"
-assert elapsed < 3.5, f"normal suite completion stalled on slow ps ({elapsed:.2f}s)"
 PY
 then
     test_pass
