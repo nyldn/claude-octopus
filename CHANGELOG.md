@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Define stops before phase discussion if it cannot read saved workflow state or record its phase. Malformed saved decisions also stop the workflow. ([#1865][v12.3.11-1865], [#1304])
+- Design Shotgun credits each variant to its confirmed provider route. It uses a single design direction when fewer than three routes can receive the approved brief. ([#1869][v12.3.11-1869], [#1304])
+
+### Changed
+
+- Test suites refuse to use a shared directory as their temporary workspace. ([#1867][v12.3.11-1867])
+
+[v12.3.11-1865]: https://github.com/nyldn/claude-octopus/pull/1865
+[v12.3.11-1867]: https://github.com/nyldn/claude-octopus/pull/1867
+[v12.3.11-1869]: https://github.com/nyldn/claude-octopus/pull/1869
+
 ## [12.3.10] - 2026-12-29
 
 ### Fixed
