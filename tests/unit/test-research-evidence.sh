@@ -1097,6 +1097,49 @@ for research_command in research-resume research-verify; do
     done
 done
 
+for retained_snapshot in unchanged replaced missing; do
+    test_case "research-resume checks its saved draft's source ledger ($retained_snapshot snapshot)"
+    if (
+        log() { :; }
+        fixture="$tmp_root/resume-ledger-$retained_snapshot"
+        WORKSPACE_DIR="$fixture/workspace"
+        RESULTS_DIR="$fixture/results"
+        mkdir -p "$RESULTS_DIR" || exit 1
+        OCTOPUS_RESEARCH_RUN_ID=resume-ledger
+        OCTOPUS_RESEARCH_RESUME=false
+        OCTOPUS_RESEARCH_FETCH=true
+        OCTOPUS_RESEARCH_FETCH_MAX=1
+        research_run_begin 1700000001 'Resume a previously drafted synthesis' standard || exit 1
+        printf '%s\n' 'See https://example.com/evidence' > "$RESULTS_DIR/codex-probe-1700000001-0.md"
+        research_fetch_url() { printf '%s\n' 'Adoption reached 41%.' > "$2"; }
+        research_collect_sources 1700000001 || exit 1
+        snapshot="$RESEARCH_RUN_DIR/snapshots/S001.body"
+        [[ -s "$snapshot" ]] || exit 1
+        draft="$RESEARCH_RUN_DIR/synthesis-draft.md"
+        printf '%s\n' 'The sources discuss adoption [source:S001].' > "$draft" || exit 1
+        research_run_update drafting running || exit 1
+        final="$RESULTS_DIR/probe-synthesis-resume-ledger.md"
+        cp "$RESEARCH_RUN_DIR/manifest.json" "$fixture/before.json" || exit 1
+        case "$retained_snapshot" in
+            replaced) printf '%s\n' 'Other evidence.' > "$snapshot" || exit 1 ;;
+            missing) rm "$snapshot" || exit 1 ;;
+        esac
+        status=0
+        output=$(research_dispatch_command research-resume resume-ledger) || status=$?
+        if [[ "$retained_snapshot" == unchanged ]]; then
+            [[ "$status" == 0 && "$output" == "$final" ]] && cmp -s "$draft" "$final"
+        else
+            [[ "$status" == 1 && -z "$output" && ! -e "$final" && -s "$draft" ]] &&
+                cmp -s "$RESEARCH_RUN_DIR/manifest.json" "$fixture/before.json"
+        fi
+    ) > "$tmp_root/resume-ledger.log" 2>&1; then
+        test_pass
+    else
+        cat "$tmp_root/resume-ledger.log"
+        test_fail "resume published with inconsistent evidence or rejected an intact snapshot"
+    fi
+done
+
 test_case "completed recovery requires the published path and the verified bytes"
 if (
     log() { printf '%s\n' "$2" >&2; }

@@ -2028,6 +2028,10 @@ research_resume_run() {
     final="$RESULTS_DIR/probe-synthesis-${RESEARCH_RUN_ID}.md"
     local draft="$RESEARCH_RUN_DIR/synthesis-draft.md"
     if [[ -r "$draft" ]]; then
+        # A saved draft can outlive an interrupted collection that changed its snapshots.
+        if [[ -e "$RESEARCH_RUN_DIR/sources.jsonl" || -L "$RESEARCH_RUN_DIR/sources.jsonl" ]]; then
+            research_publish_source_catalog "$RESEARCH_RUN_DIR" check || return 1
+        fi
         research_synthesis_publish "$draft" "$final" || return 1
         printf '%s\n' "$final"
         return 0
