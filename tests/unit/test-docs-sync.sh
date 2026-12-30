@@ -979,12 +979,14 @@ class DocSyncCommit(unittest.TestCase):
             text = (root / tree / 'skill-doc-sync/SKILL.md').read_text()
             step = text.split('## Step 9: Commit Doc Changes', 1)[1]
             recipe = re.search(r'```bash\n(.*?)\n```', step, re.S)[1]
+            comparison = re.search(r'```bash\n(.*?)\n```', text.split('## Step 2:', 1)[1], re.S)[1]
             for scenario in ('updated', 'new', 'removed', 'staged removal', 'staged rename',
-                             'missing', 'no edits', 'rejected'):
+                             'missing', 'no edits', 'rejected', 'switched branch', 'advanced head',
+                             'missing comparison'):
                 with self.subTest(tree=tree, scenario=scenario):
-                    self.check_recipe(recipe, scenario)
+                    self.check_recipe(comparison, recipe, scenario)
 
-    def check_recipe(self, recipe, scenario):
+    def check_recipe(self, comparison, recipe, scenario):
         with tempfile.TemporaryDirectory(dir=sys.argv[2]) as directory:
             repo = Path(directory)
             env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
@@ -1009,6 +1011,14 @@ class DocSyncCommit(unittest.TestCase):
                 target.write_text('baseline\n')
             git('add', '.')
             git('commit', '-qm', 'base')
+            git('commit', '-qm', 'comparison target', '--allow-empty')
+            compared = subprocess.run(['bash', '-uc', comparison], cwd=repo, env=env,
+                                      capture_output=True, text=True, timeout=10)
+            self.assertEqual(compared.returncode, 0, compared.stderr)
+            if scenario == 'switched branch':
+                git('switch', '-qc', 'unrelated')
+            elif scenario == 'advanced head':
+                git('commit', '-qm', 'another change', '--allow-empty')
             before = git('rev-parse', 'HEAD')
             staged.write_text('user staged change\n')
             git('add', '--', staged.name)
@@ -1033,14 +1043,23 @@ class DocSyncCommit(unittest.TestCase):
                 hook.write_text('#!/bin/sh\nexit 1\n')
                 hook.chmod(0o755)
 
+            context = '\n'.join(line for line in compared.stdout.splitlines() if line.startswith('DOC_SYNC_'))
+            if scenario == 'missing comparison':
+                context = ''
             result = subprocess.run(
-                ['bash', '-uc', recipe + '\nprintf continued > reached-state'],
+                ['bash', '-uc', context + '\n' + recipe + '\nprintf continued > reached-state'],
                 cwd=repo, env=env, capture_output=True, text=True, timeout=10,
             )
             self.assertEqual(git('show', ':work.txt'), 'user staged change')
             self.assertEqual(staged.read_text(), 'user unstaged change\n')
             self.assertEqual(draft.read_text(), 'unrelated doc changes\n')
-            if scenario == 'rejected':
+            if scenario in ('switched branch', 'advanced head', 'missing comparison'):
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(git('rev-parse', 'HEAD'), before)
+                self.assertEqual(git('diff', '--cached', '--name-only'), 'work.txt')
+                self.assertFalse((repo / 'reached-state').exists())
+                self.assertEqual(target.read_text(), 'doc-sync change\n')
+            elif scenario == 'rejected':
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertEqual(git('rev-parse', 'HEAD'), before)
                 self.assertFalse((repo / 'reached-state').exists())
