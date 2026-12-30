@@ -10,8 +10,10 @@
 # Weight = max(1, longest observed duration) using framework duration totals
 # and runner slowest-suite wall-clock reports. The three that report no time keep
 # their earlier weight.
+# test-ship-checkpoint-finalization.sh is an estimate: 830s measured before it stopped
+# repeating its cases for five identical skill copies.
 # Suites in serial-only-suites.txt count double: each one uses both macOS job slots.
-unit/test-ship-checkpoint-finalization.sh	698
+unit/test-ship-checkpoint-finalization.sh	170
 unit/test-ship-checkpoint-provenance.sh	433
 unit/test-refinement-efficiency.sh	344
 unit/test-council-command.sh	259
