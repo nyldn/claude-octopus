@@ -48,6 +48,10 @@ octo_xindu_model() {
 # A qualified saved route can reference a configured capability or a literal ID.
 octo_xindu_route_model() {
     local target="$1" config_data="$2" model
+    if [[ "$target" == *:* ]] &&
+       [[ "$(octo_provider_canonical "${target%%:*}" 2>/dev/null)" == xindu ]]; then
+        target="${target#*:}"
+    fi
     [[ "$target" =~ ^[A-Za-z0-9][A-Za-z0-9._:/@-]*$ ]] || return 1
     model=$(jq -r --arg target "$target" '
         .providers.xindu[$target] |

@@ -870,7 +870,9 @@ resolve_octopus_model() {
                     log ERROR "Invalid tier profile for $cost_mode/$canonical_provider"
                     return 1
                 fi
-                if [[ -n "$resolved_model" && "$resolved_model" == *:* ]]; then
+                if [[ -n "$resolved_model" && "$canonical_provider" == xindu ]]; then
+                    resolved_model=$(octo_xindu_route_model "$resolved_model" "$config_data") || return 1
+                elif [[ "$resolved_model" == *:* ]]; then
                     resolved_model="$(_octo_tier_target_model "$canonical_provider" "$resolved_model" 2>/dev/null || true)"
                 fi
                 local opus_pin=""

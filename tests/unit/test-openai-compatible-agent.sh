@@ -1133,6 +1133,23 @@ group_xindu_agent() {
         test_fail "qualified route fell back to a different Xindu model or bypassed its allowlist"
     fi
 
+    test_case "Xindu tiers resolve qualified and bare capabilities before enforcing allowlists"
+    if (
+        export OCTOPUS_PROVIDERS_CONFIG="$HOME/.claude-octopus/config/providers.json"
+        export XINDU_ALLOWED_MODELS=vendor/fast-1
+        printf '%s\n' '{"providers":{"xindu":{"fast":"vendor/fast-1"}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+        for tier_target in fast xindu:fast; do
+            bash "$config_helper" tier budget xindu "$tier_target" >/dev/null || exit 1
+            [[ "$(OCTOPUS_COST_MODE=budget get_agent_command xindu-agent review)" == *"--model vendor/fast-1 "* ]] || exit 1
+        done
+        ! bash "$config_helper" set xindu fast >/dev/null 2>&1 &&
+            ! XINDU_ALLOWED_MODELS=vendor/other OCTOPUS_COST_MODE=budget get_agent_command xindu-agent review >/dev/null 2>&1
+    ); then
+        test_pass
+    else
+        test_fail "Xindu tier capability resolution or allowlist enforcement failed"
+    fi
+
     test_case "a saved Xindu string route resolves without a default"
     printf '%s\n' '{"routing":{"phases":{"review":"xindu:gemini-4-argon"}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
     if [[ "$(get_agent_command xindu-agent review)" == *"--model gemini-4-argon "* ]]; then
@@ -1188,6 +1205,23 @@ JSON
         "${PROVIDER_ENV_ARRAY[@]}" bash -c '[[ -z "${XINDU_API_KEY+x}" ]]' || { test_fail "$other inherited the Xindu credential"; return 1; }
     done
     test_pass
+
+    test_case "full-environment CLI routes preserve unrelated settings while isolating Xindu"
+    if (
+        export OCTOPUS_ALLOW_FULL_AGY_ENV=true OCTOPUS_ALLOW_FULL_KIMI_ENV=true
+        export OCTOPUS_ALLOW_FULL_GROK_ENV=true OCTOPUS_ALLOW_FULL_CURSOR_AGENT_ENV=true
+        export XINDU_TEST_UNRELATED=retained
+        for other in agy kimi grok cursor-agent; do
+            build_provider_env "$other" || exit 1
+            "${PROVIDER_ENV_ARRAY[@]}" bash -c '
+                [[ -z "${XINDU_API_KEY+x}" && "$XINDU_TEST_UNRELATED" == retained ]]
+            ' || exit 1
+        done
+    ); then
+        test_pass
+    else
+        test_fail "CLI inheritance kept a foreign credential or lost an unrelated setting"
+    fi
 
     test_case "shell gateways isolate the Xindu key and preserve the parent's copy"
     gateway_fixture() { bash -c '[[ -z "${XINDU_API_KEY+x}" ]]'; }

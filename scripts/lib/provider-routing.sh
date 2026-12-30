@@ -378,6 +378,11 @@ _octo_build_provider_env_impl() {
         return 0
     fi
 
+    local -a inherited_cli_env=()
+    if [[ -n "${XINDU_API_KEY+x}" ]]; then
+        inherited_cli_env=(env -u XINDU_API_KEY)
+    fi
+
     # v9.23: Propagate W3C trace headers into isolated env when present so
     # external CLIs (codex/agy/perplexity) participate in distributed traces.
     # SUPPORTS_TRACEPARENT was detected in v2.1.98+ (Bash subprocesses) and
@@ -457,10 +462,7 @@ _octo_build_provider_env_impl() {
                 if [[ "${OCTOPUS_SECURITY_V870:-true}" == "true" ]] && declare -f log_warn >/dev/null 2>&1; then
                     log_warn "Antigravity CLI inherits the parent shell environment because OCTOPUS_ALLOW_FULL_AGY_ENV=true."
                 fi
-                PROVIDER_ENV_ARRAY=()
-                if [[ -n "${XINDU_API_KEY+x}" ]]; then
-                    PROVIDER_ENV_ARRAY=(env -u XINDU_API_KEY)
-                fi
+                PROVIDER_ENV_ARRAY=(${inherited_cli_env[@]+"${inherited_cli_env[@]}"})
             else
                 PROVIDER_ENV_ARRAY=(env -i "PATH=$PATH" "HOME=$HOME" "TERM=${TERM:-dumb}" "TMPDIR=${TMPDIR:-/tmp}")
                 if [[ -n "${AGY_AUTH_TOKEN:-}" ]]; then
@@ -506,7 +508,7 @@ _octo_build_provider_env_impl() {
                 if [[ "${OCTOPUS_SECURITY_V870:-true}" == "true" ]] && declare -f log_warn >/dev/null 2>&1; then
                     log_warn "Kimi Code CLI inherits the parent shell environment because OCTOPUS_ALLOW_FULL_KIMI_ENV=true."
                 fi
-                PROVIDER_ENV_ARRAY=()
+                PROVIDER_ENV_ARRAY=(${inherited_cli_env[@]+"${inherited_cli_env[@]}"})
             else
                 octopus_build_kimi_provider_env
                 PROVIDER_ENV_ARRAY=("${KIMI_PROVIDER_ENV_ARRAY[@]}")
@@ -522,7 +524,7 @@ _octo_build_provider_env_impl() {
                 if [[ "${OCTOPUS_SECURITY_V870:-true}" == "true" ]] && declare -f log_warn >/dev/null 2>&1; then
                     log_warn "Grok CLI inherits the parent shell environment because OCTOPUS_ALLOW_FULL_GROK_ENV=true."
                 fi
-                PROVIDER_ENV_ARRAY=()
+                PROVIDER_ENV_ARRAY=(${inherited_cli_env[@]+"${inherited_cli_env[@]}"})
             else
                 if [[ -z "${XAI_API_KEY:-}" ]] && declare -f resolve_provider_env >/dev/null 2>&1; then
                     resolve_provider_env "XAI_API_KEY" 2>/dev/null || true
@@ -544,7 +546,7 @@ _octo_build_provider_env_impl() {
                 if [[ "${OCTOPUS_SECURITY_V870:-true}" == "true" ]] && declare -f log_warn >/dev/null 2>&1; then
                     log_warn "Cursor CLI inherits the parent shell environment because OCTOPUS_ALLOW_FULL_CURSOR_AGENT_ENV=true."
                 fi
-                PROVIDER_ENV_ARRAY=()
+                PROVIDER_ENV_ARRAY=(${inherited_cli_env[@]+"${inherited_cli_env[@]}"})
             else
                 if [[ -z "${CURSOR_API_KEY:-}" ]] && declare -f resolve_provider_env >/dev/null 2>&1; then
                     resolve_provider_env "CURSOR_API_KEY" 2>/dev/null || true

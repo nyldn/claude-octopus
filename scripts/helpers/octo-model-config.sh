@@ -497,7 +497,12 @@ cmd_tier() {
         return 1
     fi
 
-    if ! validate_model "$target" "$provider"; then
+    local validation_target="$target" validation_provider="$provider"
+    if [[ "$provider" == xindu ]]; then
+        validation_target="xindu:$target"
+        validation_provider=""
+    fi
+    if ! validate_model "$validation_target" "$validation_provider"; then
         log_error "Invalid tier target: '$target'"
         return 1
     fi
