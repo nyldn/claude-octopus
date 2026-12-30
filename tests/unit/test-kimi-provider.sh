@@ -37,6 +37,9 @@ test_suite "Moonshot Kimi Code CLI Provider"
 # the network and keeps credential values inside the child process.
 export KIMI_TEST_NODE="$(command -v node)"
 export KIMI_TEST_DRIVER="$PROJECT_ROOT/tests/fixtures/kimi-code-cli-mock.mjs"
+# The 5s default stops a probe after 3s, and each one starts Node several times.
+# A busy CI runner can exceed that. The timeout case below sets its own limit.
+export OCTOPUS_KIMI_HEALTH_TIMEOUT=30
 
 _kimi_emit_test_runtime_env() {
     printf 'KIMI_TEST_NODE=%q\n' "$KIMI_TEST_NODE"
