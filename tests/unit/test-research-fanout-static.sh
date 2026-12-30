@@ -133,7 +133,8 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
     setup = setup.split('```bash\n', 1)[1].split('```', 1)[0]
     for shell in shells:
         setup_env = dict(env, TMPDIR=sys.argv[2])
-        for missing_roster in ('unset DISCOVER_TASK_IDS', 'DISCOVER_TASK_IDS=()'):
+        for missing_roster in ('unset DISCOVER_TASK_IDS', 'DISCOVER_TASK_IDS=()',
+                               'DISCOVER_TASK_IDS=("" second)'):
             rejected = subprocess.run([shell, '-uc', missing_roster + '\n' + setup],
                                       env=setup_env, capture_output=True, text=True)
             assert (rejected.returncode, rejected.stdout) == (78, ''), (tree, shell, rejected)

@@ -54,7 +54,7 @@ exit "$probe_rc"
 Set up strict seat receipts before dispatch:
 
 ```bash
-if [[ -z "${DISCOVER_TASK_IDS[*]:-}" ]]; then
+if [[ -z "${DISCOVER_TASK_IDS[@]+set}" || -z "${DISCOVER_TASK_IDS[@]:0:1}" ]]; then
   printf '%s\n' 'Record the planned Discover seat roster before dispatch.' >&2
   exit 78
 fi
