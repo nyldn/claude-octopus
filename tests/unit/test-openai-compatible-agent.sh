@@ -614,6 +614,40 @@ PYTEST
         test_fail "expected transient HTTP failure to be retried"
     fi
 
+    test_case "chat accepts a base or complete endpoint and rejects error envelopes before consuming choices"
+    if python3 -I -B - "$HELPER" <<'PYTEST'
+import importlib.util, io, json, sys
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location("compat_agent", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+root = "https://example.invalid/gateway/v1"
+endpoint = root + "/chat/completions"
+choice = {"message": {"content": "partial"}}
+for base in (root, root + "///", endpoint, endpoint + "///"):
+    result = {"error": None, "choices": [choice]}
+    with patch.object(mod, "open_credentialed_request", return_value=io.BytesIO(json.dumps(result).encode())) as send:
+        assert mod.api_call(base + "?v=1", "fixture", "model", {}, []) == result
+        assert send.call_args.args[0].full_url == endpoint + "?v=1"
+
+for result in ({"error": {"message": "private detail"}, "choices": [choice]},
+               {"error": "private detail"}, {"choices": []}, {"choices": [None]}, []):
+    with patch.object(mod, "open_credentialed_request", return_value=io.BytesIO(json.dumps(result).encode())) as send:
+        try:
+            mod.api_call(root, "fixture", "model", {}, [])
+        except RuntimeError as error:
+            assert "private detail" not in str(error)
+        else:
+            raise AssertionError("accepted a failed or malformed completion")
+        send.assert_called_once()
+PYTEST
+    then
+        test_pass
+    else
+        test_fail "chat endpoint or completion validation failed"
+    fi
+
     test_case "openai-compatible-agent rejects unsafe non-loopback URLs before transport"
     if HELPER="$HELPER" python3 -I -B - <<'PYTEST'
 import importlib.util, os

@@ -336,8 +336,11 @@ def api_call(base_url, key, model, headers_extra, messages, max_tokens=0, reques
         payload["max_tokens"] = max_tokens
     headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json", **headers_extra}
     body = json.dumps(payload).encode()
-    endpoint = base_url.rstrip("/") + "/chat/completions"
-    parsed_endpoint = urllib.parse.urlparse(endpoint)
+    parsed_endpoint = urllib.parse.urlsplit(base_url)
+    path = parsed_endpoint.path.rstrip("/")
+    if not path.endswith("/chat/completions"):
+        path += "/chat/completions"
+    endpoint = parsed_endpoint._replace(path=path).geturl()
     scheme = parsed_endpoint.scheme
     if scheme not in {"http", "https"}:
         raise ValueError(f"unsupported OPENAI-compatible base URL scheme: {scheme or '<missing>'}")
@@ -352,8 +355,7 @@ def api_call(base_url, key, model, headers_extra, messages, max_tokens=0, reques
         try:
             with open_credentialed_request(req, timeout=request_timeout) as r:
                 raw = r.read().decode()
-                print(f"chat_done attempt={attempt}/{max(1, max_retries)} status=200 elapsed={time.time() - started:.2f}s bytes={len(raw)}", file=sys.stderr)
-                return json.loads(raw)
+                result = json.loads(raw)
         except urllib.error.HTTPError as e:
             body_text = e.read().decode(errors="replace")[:2000]
             if (
@@ -388,6 +390,17 @@ def api_call(base_url, key, model, headers_extra, messages, max_tokens=0, reques
             print(f"chat_error attempt={attempt}/{max(1, max_retries)} error={type(e).__name__}: {str(e)[:300]}", file=sys.stderr)
             if attempt >= max(1, max_retries):
                 raise RuntimeError(f"request failed after {attempt} attempt(s): {e}") from e
+        else:
+            # Some gateways return an error alongside partial choices. Do not
+            # retry the request, expose its body, or act on those choices.
+            if not isinstance(result, dict) or result.get("error") is not None:
+                raise RuntimeError("OpenAI-compatible chat returned an error or invalid response")
+            choices = result.get("choices")
+            if (not isinstance(choices, list) or not choices
+                    or not isinstance(choices[0], dict) or not isinstance(choices[0].get("message"), dict)):
+                raise RuntimeError("OpenAI-compatible chat returned no valid message")
+            print(f"chat_done attempt={attempt}/{max(1, max_retries)} status=200 elapsed={time.time() - started:.2f}s bytes={len(raw)}", file=sys.stderr)
+            return result
         time.sleep(min(float(attempt), 5.0))
     raise RuntimeError(f"request failed after retries: {last_error}")
 
