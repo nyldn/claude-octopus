@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "12.3.13",
-  "description": "v12.3.13 \u2014 Preserve saved Develop state and keep Staged Review on current changes. Run /octo:setup.",
+  "version": "12.3.14",
+  "description": "v12.3.14 \u2014 Keep Doc Sync on the compared checkout and require valid Develop checkpoint timestamps. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"
