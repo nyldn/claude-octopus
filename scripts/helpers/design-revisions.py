@@ -35,7 +35,8 @@ def read_frontmatter(document):
             continue
         if key in fields:
             raise ValueError(f"multiple {key} fields")
-        fields[key] = value.strip()
+        # Remove ASCII field padding without normalizing Git branch names.
+        fields[key] = value.strip(" \t")
     raise ValueError("unclosed frontmatter")
 
 

@@ -353,8 +353,8 @@ if [ "$mode" = blinded ]; then
     rounds=$(jq -er '.rounds_total | select(type == "number" and . == floor and . >= 1 and . <= 10)' "$state_file") || exit 1
     for ((round = 1; round <= rounds; round++)); do
         moderator_file="${DEBATE_DIR}/rounds/$(printf 'r%03d_claude.md' "$round")"
-        if [ ! -f "$moderator_file" ] || [ ! -s "$moderator_file" ]; then
-            printf 'Save the blinded moderator analysis for round %s before reading advisor responses.\n' "$round" >&2
+        if [ ! -f "$moderator_file" ] || ! grep -q '[^[:space:]]' "$moderator_file"; then
+            printf 'Save a nonblank blinded moderator analysis for round %s before reading advisor responses.\n' "$round" >&2
             exit 1
         fi
     done

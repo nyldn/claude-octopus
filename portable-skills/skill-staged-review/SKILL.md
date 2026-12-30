@@ -59,6 +59,11 @@ OID from `Review snapshot: base tree <base>, staged tree <staged>`, and save
 the printed `OCTOPUS_STAGED_REVIEW_DIR` assignment with this review. Restore it
 before running Stage 2 in a fresh shell or after resuming.
 
+Working-tree review stops if the selected scope includes paths marked
+`skip-worktree` or `assume-unchanged`, since Git can omit their current contents.
+Use a complete checkout for the intended scope before retrying. Review
+uncommitted submodule changes separately inside the submodule.
+
 ```bash
 # Admit the complete review snapshot for the selected scope before any review.
 # Supported scopes via OCTOPUS_STAGED_REVIEW_SCOPE:
@@ -110,46 +115,71 @@ if scope == 'staged':
     staged = subprocess.check_output(['git', 'write-tree']).decode().strip()
     base = resolve_head_base()
 elif scope == 'working-tree':
-    # Freeze the full working tree via a private temporary index (never mutating .git/index).
+    # Freeze the working tree using a private copy of Git's active index.
     base = resolve_head_base()
-    git_dir = subprocess.check_output(['git', 'rev-parse', '--git-dir']).decode().strip()
-    real_index = os.path.join(git_dir, 'index')
+    index_path = subprocess.check_output(['git', 'rev-parse', '--git-path', 'index'])
+    real_index = os.fsdecode(index_path.removesuffix(b'\n'))
     with tempfile.TemporaryDirectory(prefix='octo-wt-index-') as tmpdir:
         tmp_index = os.path.join(tmpdir, 'index')
-        if os.path.exists(real_index):
-            shutil.copy2(real_index, tmp_index)
+        try:
+            shutil.copyfile(real_index, tmp_index)
+        except FileNotFoundError:
+            # Git can start with no index. Other read errors must stop review.
+            pass
         wt_env = git_env.copy()
         wt_env['GIT_INDEX_FILE'] = tmp_index
+        # Without an explicit path, git add -A covers the whole checkout even
+        # when called from a subdirectory. Use a top-level pathspec for that case.
+        scope_git = ['git'] if scope_path else ['git', '--no-literal-pathspecs']
+        worktree_pathspec = pathspec if scope_path else ['--', ':/']
+        index_entries = subprocess.check_output(
+            scope_git + ['ls-files', '-v', '-z'] + worktree_pathspec, env=wt_env).split(b'\0')
+        if any(entry[:1].upper() == b'S' or entry[:1].islower() for entry in index_entries):
+            sys.exit('Review incomplete: the selected working-tree scope contains skip-worktree or assume-unchanged paths. '
+                     'Preserve local changes and make the selected scope complete before retrying.')
         if scope_path:
             # A path already removed via `git rm` is absent from both the copied
             # index and the worktree, so `git add -A -- <path>` would fail with
             # an unmatched pathspec even though the cached deletion is already
             # recorded in tmp_index. Only invoke `git add` when the pathspec
             # matches an existing index entry or an untracked worktree entry.
-            in_index = subprocess.run(
-                ['git', 'ls-files', '--error-unmatch', '--', scope_path],
-                env=wt_env, capture_output=True
-            ).returncode == 0
-            in_worktree = bool(subprocess.run(
-                ['git', 'ls-files', '--others', '--exclude-standard', '--', scope_path],
-                env=wt_env, capture_output=True
-            ).stdout)
-            if in_index or in_worktree:
+            selected_paths = subprocess.run(
+                ['git', 'ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', scope_path],
+                env=wt_env, stdout=subprocess.PIPE,
+            )
+            if selected_paths.returncode != 0:
+                sys.exit('Review incomplete: Git could not list paths in the selected working-tree scope.')
+            if selected_paths.stdout:
                 subprocess.check_call(['git', 'add', '-A', '--', scope_path], env=wt_env)
         else:
             subprocess.check_call(['git', 'add', '-A'], env=wt_env)
+        # A tree can record a submodule commit ID but cannot record pending
+        # changes inside it. Inspect the live checkout before admitting the tree.
+        raw_worktree = subprocess.check_output(
+            scope_git + ['diff-files', '--raw', '-z', '--no-renames', '--ignore-submodules=none']
+            + worktree_pathspec, env=wt_env).split(b'\0')
+        for header, path in zip(raw_worktree[::2], raw_worktree[1::2]):
+            if header.startswith(b':160000 '):
+                sys.exit(f'Review incomplete: working-tree submodule {os.fsdecode(path)!r} has changes '
+                         'that need separate source review inside the submodule.')
         staged = subprocess.check_output(['git', 'write-tree'], env=wt_env).decode().strip()
 else:  # commit (HEAD~1..HEAD)
-    head_tree = subprocess.run(['git', 'rev-parse', '--verify', '--quiet', 'HEAD^{tree}'],
+    # Resolve HEAD once so a concurrent checkout or commit cannot mix trees.
+    selected = subprocess.run(['git', 'rev-parse', '--verify', '--quiet', 'HEAD^{commit}'],
+                              capture_output=True, text=True)
+    if selected.returncode != 0:
+        sys.exit('Review incomplete: cannot resolve HEAD commit for commit-scope review.')
+    commit = selected.stdout.strip()
+    head_tree = subprocess.run(['git', 'rev-parse', '--verify', '--quiet', f'{commit}^{{tree}}'],
                                capture_output=True, text=True)
     if head_tree.returncode != 0:
         sys.exit('Review incomplete: cannot resolve HEAD commit for commit-scope review.')
     staged = head_tree.stdout.strip()
-    head_commit = subprocess.check_output(['git', 'cat-file', 'commit', 'HEAD'])
+    head_commit = subprocess.check_output(['git', 'cat-file', 'commit', commit])
     header = head_commit.split(b'\n\n', 1)[0]
     has_parent = any(line.startswith(b'parent ') for line in header.splitlines())
     if has_parent:
-        parent_tree = subprocess.run(['git', 'rev-parse', '--verify', '--quiet', 'HEAD^^{tree}'],
+        parent_tree = subprocess.run(['git', 'rev-parse', '--verify', '--quiet', f'{commit}^^{{tree}}'],
                                      capture_output=True, text=True)
         if parent_tree.returncode != 0:
             sys.exit('Review incomplete: HEAD has a parent commit whose tree is unavailable (for example, a shallow clone).')

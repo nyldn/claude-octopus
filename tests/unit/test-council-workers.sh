@@ -25,7 +25,7 @@ council_workers_cases() {
     OCTOPUS_COUNCIL_DEADLINE_SECS=0
     council_seat_timeout() {
         if [[ "${INERT_WAIT_TEST:-0}" == 1 ]]; then
-            case "$1" in codex) echo 4 ;; *) echo 1 ;; esac
+            case "$1" in codex) echo 12 ;; *) echo 3 ;; esac
         else echo "${INERT_TIMEOUT:-10}"; fi
     }
     record_agent_call() {
@@ -131,7 +131,8 @@ CHECK
     prepare preparation-wait
     roster_before="$COUNCIL_ROSTER_JSON"
     COUNCIL_ROSTER_JSON='[{"persona":"one","provider":"codex","seat":"member"},{"persona":"two","provider":"gemini","seat":"member"}]'
-    INERT_WAIT_TEST=1 INERT_PREPARE_FIRST=2 INERT_SLEEP=0.7 council_run_seat_pool independent-advice responses
+    # Seat two waits 4s, longer than its 3s budget, then works for 0.7s. The rest is slack for slow runners.
+    INERT_WAIT_TEST=1 INERT_PREPARE_FIRST=4 INERT_SLEEP=0.7 council_run_seat_pool independent-advice responses
     if [[ "$(head -1 "$COUNCIL_RUN_DIR/responses/00-one.md.pool-result")" == 0 && "$(head -1 "$COUNCIL_RUN_DIR/responses/01-two.md.pool-result")" == 0 ]] &&
        grep -c '^end two ' "$COUNCIL_RUN_DIR/events" >/dev/null; then test_pass; else test_fail "reservation waiting exhausted the provider budget"; fi
     COUNCIL_ROSTER_JSON="$roster_before"

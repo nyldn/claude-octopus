@@ -138,16 +138,19 @@ the absolute root derived from this loaded skill's path.
 
 ```bash
 OCTO_ROOT="${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}"
+OCTO_ROOT=$(cd -- "$OCTO_ROOT" && pwd -P) || exit 1
 RUN_MARKER=$(mktemp) || exit 1
 RUN_STATUS=0
 OCTOPUS_WORKFLOW_INVOCATION_ID="${RUN_MARKER##*/}" "$OCTO_ROOT/scripts/orchestrate.sh" --intensity="${research_intensity:?}" probe \
   "${research_question:?} (focus: ${focus_choice}; output: ${format_choice})" || RUN_STATUS=$?
 REPORT_STATUS=0
-SYNTHESIS_FILE=$("$OCTO_ROOT/scripts/helpers/workflow-result.sh" probe "$RUN_MARKER" "$RUN_STATUS") || REPORT_STATUS=$?
+REPORT_IDENTITY=$("$OCTO_ROOT/scripts/helpers/workflow-result.sh" probe "$RUN_MARKER" "$RUN_STATUS" --identity) || REPORT_STATUS=$?
 rm -f "$RUN_MARKER"
 [[ "$REPORT_STATUS" == 0 ]] || exit "$REPORT_STATUS"
-echo "VALIDATION PASSED: $SYNTHESIS_FILE"
-cat "$SYNTHESIS_FILE"
+SYNTHESIS_SHA256=${REPORT_IDENTITY%%$'\n'*}
+SYNTHESIS_FILE=${REPORT_IDENTITY#*$'\n'}
+"$OCTO_ROOT/scripts/helpers/workflow-result.sh" --read-verified "$SYNTHESIS_FILE" "$SYNTHESIS_SHA256" || exit 1
+printf '\nVALIDATION PASSED: %s\n' "$SYNTHESIS_FILE"
 ```
 
 orchestrate.sh takes the intensity only as the `--intensity=` flag. It has no `--depth`, `--focus` or `--format` options, and a bracket token such as `[intensity=deep]` is not an option either: either form would be read as prompt text and the probe would run at standard intensity.
@@ -166,10 +169,10 @@ orchestrate.sh takes the intensity only as the `--intensity=` flag. It has no `-
 Step 3 must exit successfully and validate a fresh synthesis owned by its
 invocation in the current host session's results directory. A failed command,
 missing report, another session's report, or a recent unrelated synthesis cannot
-pass. Use only the exact validated `SYNTHESIS_FILE` path printed by Step 3.
-Carry that literal path into later shell calls; never rediscover it by age or
-filename ordering. Cached or resumed reports without current invocation
-ownership require a fresh run before presenting them through this skill.
+pass. Use the verified synthesis text returned by Step 3 and keep the
+printed path for attribution. If the synthesis changes before it can be read,
+the command fails without printing its contents. Cached or resumed reports
+without current invocation ownership require a fresh run before presentation.
 
 **If validation fails:**
 1. Report error to user
@@ -180,7 +183,7 @@ ownership require a fresh run before presenting them through this skill.
 
 ### STEP 5: Present Results (Only After Steps 1-4 Complete)
 
-Read the synthesis file and present the final report using the canonical 5-section contract (aligned with `commands/research.md`) in exact top-level order:
+Use the verified synthesis from Step 3 to present the final report using the canonical 5-section contract (aligned with `commands/research.md`) in exact top-level order:
 
 1. **`## Executive Summary`** — Concise 2-4 sentence synthesis directly answering the research prompt, paired with an explicit confidence level (`High`, `Medium`, or `Low`) and rationale.
 2. **`## Themes`** — Grouped findings across key themes with cross-provider agreement and preserved dissent markers (any claim of independent corroboration requires at least two independent sources). Alternate views requested via `format_choice` (such as comparison matrices, side-by-side tables, or deep-dive breakdowns) render as `###` subsections inside `## Themes` rather than replacing the 5 canonical top-level headings.

@@ -390,3 +390,54 @@ Before writing code, ensure:
 Tangle workflows typically cost 0.02-0.10 USD per task depending on complexity and code length.
 
 ---
+
+## Record Develop state
+
+```bash
+# Use the report path validated in Step 4, including in a fresh shell.
+synthesis_file=${SYNTHESIS_FILE:-}
+if [[ ! -f "$synthesis_file" || ! -r "$synthesis_file" ]]; then
+  printf '%s\n' 'Cannot update Develop state without the readable synthesis from Step 4.' >&2
+  exit 1
+fi
+
+# Read through EOF to catch I/O errors, but keep only approach text from the first 50 lines.
+if ! implementation_approach=$(
+  set -o pipefail
+  cat -- "$synthesis_file" | awk '
+    NR > 50 { next }
+    /## (Implementation|Approach)/ { through = NR + 3 }
+    NR <= through {
+      oldest = previous
+      previous = latest
+      latest = $(0) " "
+    }
+    END { printf "%s%s%s", oldest, previous, latest }
+  '
+); then
+  printf '%s\n' 'Cannot read the Develop synthesis from Step 4.' >&2
+  exit 1
+fi
+
+# A readable report may have no approach heading or decision phrase.
+decision_made=
+decision_pattern='implemented|using [A-Za-z0-9 ]*|chose to|pattern:'
+if [[ "$implementation_approach" =~ $decision_pattern ]]; then
+  decision_made="${BASH_REMATCH[0]}"
+fi
+
+if [[ -n "$decision_made" ]]; then
+  "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" write_decision \
+    "develop" \
+    "$decision_made" \
+    "Multi-AI implementation consensus" || exit 1
+fi
+
+# Update develop phase context
+"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" update_context \
+  "develop" \
+  "$implementation_approach" || exit 1
+
+# Update metrics
+"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" update_metrics "phases_completed" "1" || exit 1
+```

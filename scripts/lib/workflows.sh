@@ -4921,7 +4921,7 @@ tangle_report_gate() {
         NR == 2 && /^<!-- octopus-workflow-invocation: .* -->$/ { invocation = 1; next }
         (NR == 2 || (NR == 3 && invocation)) && /^<!-- octopus-task-bytes: [0-9]+ -->$/ { framed = 1; skip = $3 + length("## Task: ") + 1; next }
         skip > 0 { skip -= length($0) + 1; next }
-        /^### Quality Gate: / && (framed || $4 == "FAILED") { print $4; exit }' "$1" 2>/dev/null
+        /^### Quality Gate: / && (framed || $4 == "FAILED") { print $4; exit }' 2>/dev/null < "$1"
 }
 
 tangle_extract_plan_file_ref() {
@@ -6468,58 +6468,9 @@ tangle_contextual_review_gate() {
     return 0
 }
 
-ink_delivery_sanitize_context() {
-    sed -e 's/\[Synthesis failed - raw results attached\]/[Upstream phase synthesis failed; raw fallback omitted from compact delivery context]/g'
-}
-
-ink_delivery_file_label() {
-    local file="$1"
-    local base
-    base=$(basename "$file")
-
-    case "$base" in
-        probe-synthesis-*) echo "Probe Synthesis" ;;
-        grasp-consensus-*) echo "Grasp Consensus" ;;
-        tangle-validation-*) echo "Tangle Validation" ;;
-        *aggregate*) echo "Aggregate Result" ;;
-        *) echo "Supporting Result" ;;
-    esac
-}
-
-ink_delivery_append_excerpt() {
-    local file="$1"
-    local max_chars="$2"
-    local label
-    local size
-
-    [[ -f "$file" ]] || return 0
-    label=$(ink_delivery_file_label "$file")
-    size=$(wc -c < "$file" 2>/dev/null | tr -d '[:space:]')
-    size="${size:-0}"
-
-    echo "## Source: ${label}"
-    echo "- File: ${file}"
-    echo "- Size: ${size} bytes"
-    if [[ "$size" =~ ^[0-9]+$ && "$size" -gt "$max_chars" ]]; then
-        echo "- Included: first ${max_chars} bytes (truncated)"
-    else
-        echo "- Included: full file"
-    fi
-    echo ""
-    echo '```markdown'
-    if [[ "$size" =~ ^[0-9]+$ && "$size" -gt "$max_chars" ]]; then
-        head -c "$max_chars" "$file" 2>/dev/null | ink_delivery_sanitize_context
-        echo ""
-        echo "[... truncated by ink delivery context: original ${size} bytes, included ${max_chars} bytes ...]"
-    else
-        ink_delivery_sanitize_context < "$file"
-    fi
-    echo '```'
-    echo ""
-}
-
 build_ink_delivery_context() {
     local tangle_results="${1:-}"
+    local tangle_snapshot="${2:-$tangle_results}"
     local max_file="${OCTOPUS_INK_FILE_CONTEXT_CHARS:-12000}"
     local max_total="${OCTOPUS_INK_CONTEXT_CHARS:-60000}"
 
@@ -6544,7 +6495,12 @@ build_ink_delivery_context() {
         "${tangle_results:-$(ls -t "$RESULTS_DIR"/tangle-validation-*.md 2>/dev/null | head -1)}" \
         "$(ls -t "$RESULTS_DIR"/grasp-consensus-*.md 2>/dev/null | head -1)" \
         "$(ls -t "$RESULTS_DIR"/probe-synthesis-*.md 2>/dev/null | head -1)"; do
-        [[ -n "$candidate" && -f "$candidate" ]] || continue
+        [[ -n "$candidate" ]] || continue
+        if [[ "$candidate" == "$tangle_results" ]]; then
+            [[ -f "$tangle_snapshot" ]] || continue
+        else
+            [[ -f "$candidate" ]] || continue
+        fi
         if [[ "$seen" != *"|$candidate|"* ]]; then
             files+=("$candidate")
             seen="${seen}${candidate}|"
@@ -6560,7 +6516,7 @@ build_ink_delivery_context() {
             [[ -n "$own_run" && "$candidate_run" =~ -wave-[0-9]+$ && "${candidate_run%-wave-*}" == "$own_run" ]] || continue
             # A reused run ID can leave waves of an earlier run behind.
             [[ "$(sed -n '2{/octopus-workflow-invocation/p;q;}' "$candidate")" == \
-               "$(sed -n '2{/octopus-workflow-invocation/p;q;}' "$tangle_results")" ]] || continue
+               "$(sed -n '2{/octopus-workflow-invocation/p;q;}' "$tangle_snapshot")" ]] || continue
         fi
         [[ "$seen" == *"|$candidate|"* ]] && continue
         files+=("$candidate")
@@ -6568,40 +6524,47 @@ build_ink_delivery_context() {
         [[ ${#files[@]} -ge 10 ]] && break
     done
 
-    local tmp_context
-    tmp_context=$(mktemp "${TMPDIR:-/tmp}/octo-ink-context.XXXXXX") || return 1
-
-    {
-        echo "# Compact Delivery Context"
-        echo ""
-        echo "This context is bounded before synthesis. Full raw artifacts remain on disk in RESULTS_DIR."
-        echo ""
-        echo "## Context Budget"
-        echo "- Max per source file: ${max_file} bytes"
-        echo "- Max total context: ${max_total} bytes"
-        echo "- Source files selected: ${#files[@]}"
-        echo ""
-
-        for candidate in "${files[@]}"; do
-            ink_delivery_append_excerpt "$candidate" "$max_file"
-        done
-    } > "$tmp_context"
-
-    local total_size
-    total_size=$(wc -c < "$tmp_context" 2>/dev/null | tr -d '[:space:]')
-    total_size="${total_size:-0}"
-
-    if [[ "$total_size" =~ ^[0-9]+$ && "$total_size" -gt "$max_total" ]]; then
-        head -c "$max_total" "$tmp_context" 2>/dev/null
-        echo ""
-        echo ""
-        echo "[... compact delivery context truncated: original ${total_size} bytes, included ${max_total} bytes ...]"
+    local context total_size excerpt excerpts="" included=0
+    local LC_ALL=C
+    # Assemble each bounded excerpt independently so a failed read leaves no
+    # partial header or body in the review context. The sentinel keeps newlines.
+    for candidate in "${files[@]}"; do
+        if [[ "$candidate" == "$tangle_results" ]]; then
+            excerpt=$(ink_delivery_append_excerpt "$tangle_snapshot" "$max_file" "$tangle_results" && printf '.') || return 1
+        elif ! excerpt=$(ink_delivery_append_excerpt "$candidate" "$max_file" && printf '.'); then
+            printf 'Skipping unreadable supporting delivery report: %q\n' "$candidate" >&2
+            continue
+        fi
+        excerpts+="${excerpt%.}"
+        included=$((included + 1))
+    done
+    printf -v context '%s\n' '# Compact Delivery Context' '' \
+        'This context is bounded before synthesis. Full raw artifacts remain on disk in RESULTS_DIR.' '' \
+        '## Context Budget' "- Max per source file: ${max_file} bytes" \
+        "- Max total context: ${max_total} bytes" "- Source files included: ${included}" ''
+    context+="$excerpts"
+    total_size=${#context}
+    if [[ "$total_size" -gt "$max_total" ]]; then
+        printf '%s\n\n[... compact delivery context truncated: original %s bytes, included %s bytes ...]\n' \
+            "${context:0:max_total}" "$total_size" "$max_total"
     else
-        cat "$tmp_context"
+        printf '%s' "$context"
+    fi
+}
+
+ink_context_with_develop_gate() (
+    local report="$1" snapshot gate
+    snapshot=$(mktemp "${TMPDIR:-/tmp}/octo-ink-develop.XXXXXX") || return 1
+    trap 'rm -f -- "$snapshot"' EXIT
+    if [[ ! -f "$report" || ! -r "$report" ]] ||
+       ! cat < "$report" > "$snapshot" || [[ ! -s "$snapshot" ]] ||
+       ! gate=$(tangle_report_gate "$snapshot"); then
+        return 1
     fi
 
-    rm -f "$tmp_context"
-}
+    printf '%s\n' "$gate"
+    build_ink_delivery_context "$report" "$snapshot"
+)
 
 build_ink_fallback_delivery() {
     local context_policy="$1"
@@ -6633,8 +6596,8 @@ ink_deliver() {
     local prompt="$1"
     local tangle_results="${2:-}"
     local audit_mode="${3:-}"
-    local task_group
-    task_group=$(date +%s)
+    INK_DELIVERY_FILE=""
+    INK_DELIVERY_COMPLETE=false
 
     echo ""
     octopus_phase_banner "DELIVER (Phase 4/4)" "Final Quality Gates" "$MAGENTA"
@@ -6648,6 +6611,12 @@ ink_deliver() {
         return 0
     fi
 
+    if [[ "$audit_mode" != --committed-audit && -n "$tangle_results" ]] &&
+       [[ ! -f "$tangle_results" || ! -r "$tangle_results" || ! -s "$tangle_results" ]]; then
+        log ERROR "Develop validation report must be a readable, non-empty regular file: $tangle_results"
+        return 1
+    fi
+
     # Cost transparency (v7.18.0 - P0.0)
     if ! display_workflow_cost_estimate "Ink (Deliver Phase)" 1 2 1500; then
         log "WARN" "Workflow cancelled by user after cost review"
@@ -6658,7 +6627,7 @@ ink_deliver() {
         begin_progress_phase "deliver"
     fi
 
-    mkdir -p "$RESULTS_DIR"
+    mkdir -p "$RESULTS_DIR" || return 1
 
     # Step 1: Pre-delivery quality checks
     log INFO "Step 1: Running quality checks..."
@@ -6671,24 +6640,41 @@ ink_deliver() {
         return 1
     fi
 
-    # Check 2: No critical failures from tangle phase
-    if [[ "$audit_mode" != --committed-audit && -n "$tangle_results" && -f "$tangle_results" ]]; then
-        if [[ "$(tangle_report_gate "$tangle_results")" == FAILED ]]; then
-            log WARN "Development phase has failed quality gate. Proceeding with caution."
-            checks_passed=false
-
-            # v8.18.0: Run retrospective on quality gate failure
-            retrospective_ceremony "$prompt" "Quality gate FAILED in tangle phase"
+    local all_results="" tangle_gate=""
+    if [[ "$audit_mode" != --committed-audit ]]; then
+        if [[ -n "$tangle_results" ]]; then
+            # Take one snapshot after approval so the gate and excerpts use the same bytes.
+            local gated_context
+            if ! gated_context=$(ink_context_with_develop_gate "$tangle_results"); then
+                log ERROR "Could not capture Develop validation report and delivery context: $tangle_results"
+                return 1
+            fi
+            tangle_gate="${gated_context%%$'\n'*}"
+            all_results="${gated_context#*$'\n'}"
+        else
+            all_results=$(build_ink_delivery_context) || return 1
         fi
+    fi
+
+    # Check 2: No critical failures from tangle phase
+    if [[ "$tangle_gate" == FAILED ]]; then
+        log WARN "Development phase has failed quality gate. Proceeding with caution."
+        checks_passed=false
+
+        # v8.18.0: Run retrospective on quality gate failure
+        retrospective_ceremony "$prompt" "Quality gate FAILED in tangle phase"
+    elif [[ "$audit_mode" != --committed-audit && -n "$tangle_results" &&
+            ! "$tangle_gate" =~ ^(PASSED|WARNING|CHALLENGED)$ ]]; then
+        log WARN "The supplied Develop report has an unrecognized or missing quality gate. Delivery requires review."
+        checks_passed=false
     fi
 
     # Step 2: Synthesize final output
     log INFO "Step 2: Synthesizing final deliverable..."
 
-    local all_results="" result_count=0 simplification_source="$prompt"
+    local result_count=0 simplification_source="$prompt"
     local context_policy="committed audit prompt only"
     if [[ "$audit_mode" != --committed-audit ]]; then
-        all_results=$(build_ink_delivery_context "$tangle_results")
         simplification_source="$all_results"
         result_count=$(grep -c '^## Source:' <<< "$all_results" 2>/dev/null || true)
         result_count="${result_count:-0}"
@@ -6837,37 +6823,20 @@ $all_results"
         delivery=$(build_ink_fallback_delivery "$context_policy" "$sonnet_review" "$all_results")
     fi
 
-    # Step 3: Generate final document
-    local delivery_file="${RESULTS_DIR}/delivery-${task_group}.md"
-
-    local delivery_task_bytes
-    delivery_task_bytes=$(LC_ALL=C printf '%s' "$prompt" | wc -c | tr -d '[:space:]')
-    cat > "$delivery_file" << EOF
-# DELIVERY DOCUMENT
-<!-- octopus-workflow-invocation: ${OCTOPUS_WORKFLOW_INVOCATION_ID:-} -->
-<!-- octopus-task-bytes: ${delivery_task_bytes} -->
-## Task: $prompt
-## Generated: $(date)
-## Status: $([[ "$checks_passed" == "true" ]] && echo "COMPLETE" || echo "PARTIAL - Review Required")
-
----
-
-$delivery
-
----
-
-## Quality Certification
-- Pre-delivery checks: $([[ "$checks_passed" == "true" ]] && echo "PASSED" || echo "NEEDS REVIEW")
-- Results synthesized: $result_count compact source files
-- Context policy: $context_policy
-- Generated by: Claude Octopus Double Diamond
-- Timestamp: $(date -u +"%Y-%m-%dT%H:%M:%SZ")
-EOF
-
-    log INFO "Delivery document: $delivery_file"
+    if ! INK_DELIVERY_FILE=$(octo_publish_delivery_report "$RESULTS_DIR" "$prompt" "$delivery" \
+        "$checks_passed" "$result_count" "$context_policy"); then
+        log ERROR "Could not publish the delivery report in $RESULTS_DIR"
+        return 1
+    fi
+    INK_DELIVERY_COMPLETE="$checks_passed"
+    log INFO "Delivery document: $INK_DELIVERY_FILE"
     echo ""
-    octopus_complete "Delivery"
-    echo -e "Final document: ${CYAN}$delivery_file${NC}"
+    if [[ "$INK_DELIVERY_COMPLETE" == true ]]; then
+        octopus_complete "Delivery"
+    else
+        log WARN "Delivery is partial. Review the checks recorded in $INK_DELIVERY_FILE"
+    fi
+    echo -e "Final document: ${CYAN}$INK_DELIVERY_FILE${NC}"
     echo ""
 }
 
@@ -7667,6 +7636,7 @@ ${obs_ctx}"
     echo ""
     echo -e "${CYAN}[4/4] Starting INK phase (Deliver)...${NC}"
     echo ""
+    local INK_DELIVERY_FILE="" INK_DELIVERY_COMPLETE=false
     if ! ink_deliver "$prompt" "$tangle_validation"; then
         _abort_embrace_phase "ink" "ink_deliver returned non-zero" "$tangle_validation"
         return 1
@@ -7678,10 +7648,13 @@ ${obs_ctx}"
     fi
 
     # v8.14.0: Capture phase context in persistent state
-    local ink_output
-    ink_output=$(_latest_embrace_output "$RESULTS_DIR"/delivery-*.md)
-    if [[ -z "$ink_output" ]]; then
-        _abort_embrace_phase "ink" "missing delivery artifact (expected delivery-*.md)" "$tangle_validation"
+    local ink_output="$INK_DELIVERY_FILE"
+    if [[ ! -s "$ink_output" ]]; then
+        _abort_embrace_phase "ink" "missing delivery artifact from this run" "$tangle_validation"
+        return 1
+    fi
+    if [[ "$INK_DELIVERY_COMPLETE" != true ]]; then
+        _abort_embrace_phase "ink" "delivery quality checks did not pass" "$ink_output"
         return 1
     fi
     update_context "deliver" "$(head -20 "$ink_output" 2>/dev/null | tr '\n' ' ')" 2>/dev/null || true
@@ -7730,7 +7703,7 @@ ${obs_ctx}"
     [[ -n "$define_gate_output" ]] && echo -e "  Gate:   $define_gate_output"
     [[ -n "$tangle_validation" ]] && echo -e "  Tangle: $tangle_validation"
     [[ -n "$develop_gate_output" ]] && echo -e "  Gate:   $develop_gate_output"
-    echo -e "  Ink:    $(ls -t "$RESULTS_DIR"/delivery-*.md 2>/dev/null | head -1)"
+    echo -e "  Ink:    $ink_output"
     echo ""
 
     # v7.25.0: Display session metrics

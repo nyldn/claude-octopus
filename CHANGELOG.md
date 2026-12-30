@@ -2,6 +2,198 @@
 
 ## [Unreleased]
 
+## [12.3.14] - 2026-12-30
+
+### Fixed
+
+- Doc Sync stops if the checkout, branch, or commit changes before it stages or commits. ([#1878])
+- Develop checks the timestamp before creating a checkpoint or recording completion. ([#1880], [#1304])
+
+### Changed
+
+- Give the Kimi readiness tests more time on busy runners. ([#1879])
+
+[#1878]: https://github.com/nyldn/claude-octopus/pull/1878
+[#1879]: https://github.com/nyldn/claude-octopus/pull/1879
+[#1880]: https://github.com/nyldn/claude-octopus/pull/1880
+
+## [12.3.13] - 2026-12-30
+
+### Fixed
+
+- The Develop skill keeps the prior phase if a state read fails. ([#1875][v12.3.13-1875], [#1304])
+- Staged Review stops when Git cannot list selected working-tree paths. ([#1876][v12.3.13-1876], [#1304])
+
+### Changed
+
+- Avoid duplicate Ship finalization tests by running each distinct recipe once. ([#1874][v12.3.13-1874])
+
+[v12.3.13-1874]: https://github.com/nyldn/claude-octopus/pull/1874
+[v12.3.13-1875]: https://github.com/nyldn/claude-octopus/pull/1875
+[v12.3.13-1876]: https://github.com/nyldn/claude-octopus/pull/1876
+
+## [12.3.12] - 2026-12-30
+
+### Fixed
+
+- The Define and Deliver skills reject non-object entries in saved decision lists. ([#1868][v12.3.12-1868], [#1304])
+- Blinded Debate checks every round for nonblank notes before showing replies. ([#1872][v12.3.12-1872], [#1304])
+
+### Changed
+
+- Improve macOS CI reliability by balancing unit shards and fixing the Council timing test. ([#1871][v12.3.12-1871])
+
+[v12.3.12-1868]: https://github.com/nyldn/claude-octopus/pull/1868
+[v12.3.12-1871]: https://github.com/nyldn/claude-octopus/pull/1871
+[v12.3.12-1872]: https://github.com/nyldn/claude-octopus/pull/1872
+
+## [12.3.11] - 2026-12-29
+
+### Fixed
+
+- Define stops on invalid decisions, unreadable state, or a failed phase write. ([#1865][v12.3.11-1865], [#1304])
+- Design Shotgun credits confirmed providers and can use one direction. ([#1869][v12.3.11-1869], [#1304])
+
+### Changed
+
+- Tests reject sticky or protected temp paths. Use a new, empty directory per run. ([#1867][v12.3.11-1867])
+
+[v12.3.11-1865]: https://github.com/nyldn/claude-octopus/pull/1865
+[v12.3.11-1867]: https://github.com/nyldn/claude-octopus/pull/1867
+[v12.3.11-1869]: https://github.com/nyldn/claude-octopus/pull/1869
+
+## [12.3.10] - 2026-12-29
+
+### Fixed
+
+- Quick Mode, task checkpoints, and Doc Sync keep file names literal. ([#1863][v12.3.10-1863], [#1304])
+- Spec stops when it cannot load workflow state or record its phase. ([#1864][v12.3.10-1864], [#1304])
+  It stops before feature preparation or provider research.
+
+### Changed
+
+- Run the Tangle missing-marker test in a disposable checkout so it cannot affect other tests. ([#1861][v12.3.10-1861])
+
+[v12.3.10-1861]: https://github.com/nyldn/claude-octopus/pull/1861
+[v12.3.10-1863]: https://github.com/nyldn/claude-octopus/pull/1863
+[v12.3.10-1864]: https://github.com/nyldn/claude-octopus/pull/1864
+
+## [12.3.9] - 2026-12-29
+
+### Fixed
+
+- Develop requires a readable synthesis before saving state. ([#1857][v12.3.9-1857], [#1304])
+- Task checkpoints commit only confirmed files and preserve unrelated staged work. ([#1858][v12.3.9-1858], [#1304])
+- Provider dispatch stops if the active allowlist is unreadable. ([#1860][v12.3.9-1860], [#1304])
+
+### Changed
+
+- Workflow contract tests follow relative links to skill references. ([#1859][v12.3.9-1859])
+
+[v12.3.9-1857]: https://github.com/nyldn/claude-octopus/pull/1857
+[v12.3.9-1858]: https://github.com/nyldn/claude-octopus/pull/1858
+[v12.3.9-1859]: https://github.com/nyldn/claude-octopus/pull/1859
+[v12.3.9-1860]: https://github.com/nyldn/claude-octopus/pull/1860
+
+## [12.3.8] - 2026-12-28
+
+### Fixed
+
+- Ship audits commits from the branch's common ancestor with its target. ([#1848][v12.3.8-1848], [#1304])
+  Fetch full history before auditing diverged branches in a shallow checkout.
+- Ship stops if sparse checkout or index flags can hide edits. ([#1850][v12.3.8-1850], [#1304])
+  Preserve local work before clearing those settings.
+- Direct Develop and Deliver stop when workflow state cannot initialize. ([#1843][v12.3.8-1843], [#1304])
+  Deliver verifies its report before completion. Embrace can retry reading that report without rerunning Deliver.
+- Ship stops if its validated audit report changes or cannot be read. ([#1853][v12.3.8-1853], [#1304])
+- Council can ground quotes in an evidence directory with an empty `.git` above it. ([#1854][v12.3.8-1854])
+- Staged Review keeps the selected commit and its parent if `HEAD` moves. ([#1855][v12.3.8-1855], [#1304])
+- Finish Branch reviews against the advertised default, including remapped refs. ([#1847][v12.3.8-1847], [#1304])
+  It checks the comparison before opening a PR or merging locally. Local merges preserve the earlier `FETCH_HEAD`.
+
+### Changed
+
+- Make Council quote-grounding tests more reliable by running them in isolation. ([#1851][v12.3.8-1851])
+  The fixtures ignore personal Git settings.
+- Show captured output when Tangle execution fails in the missing-marker test. ([#1852][v12.3.8-1852])
+
+[v12.3.8-1843]: https://github.com/nyldn/claude-octopus/pull/1843
+[v12.3.8-1847]: https://github.com/nyldn/claude-octopus/pull/1847
+[v12.3.8-1848]: https://github.com/nyldn/claude-octopus/pull/1848
+[v12.3.8-1850]: https://github.com/nyldn/claude-octopus/pull/1850
+[v12.3.8-1851]: https://github.com/nyldn/claude-octopus/pull/1851
+[v12.3.8-1852]: https://github.com/nyldn/claude-octopus/pull/1852
+[v12.3.8-1853]: https://github.com/nyldn/claude-octopus/pull/1853
+[v12.3.8-1854]: https://github.com/nyldn/claude-octopus/pull/1854
+[v12.3.8-1855]: https://github.com/nyldn/claude-octopus/pull/1855
+
+## [12.3.7] - 2026-12-28
+
+### Fixed
+
+- Doc Sync compares committed changes so staged and unstaged work stays outside its documentation analysis. ([#1844](https://github.com/nyldn/claude-octopus/pull/1844))
+- Doc Sync can commit its own staged deletions and renames without including unrelated staged work. ([#1845](https://github.com/nyldn/claude-octopus/pull/1845))
+- Doc Sync compares feature commits with the fetched default branch. It stops when the selected branch has no common history and names the ref used when it falls back offline. The lookup does not prompt through OpenSSH. ([#1846](https://github.com/nyldn/claude-octopus/pull/1846), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+
+## [12.3.6] - 2026-12-27
+
+### Fixed
+
+- Doc Sync preserves unusual filenames and warns when its 30-file limit skips Markdown files. ([#1839])
+- The Develop skill stops before implementation when a workflow state check reports an error. ([#1840], [#1304])
+- The Deliver skill stops before validation when a workflow state check reports an error. ([#1841], [#1304])
+
+[#1839]: https://github.com/nyldn/claude-octopus/pull/1839
+[#1840]: https://github.com/nyldn/claude-octopus/pull/1840
+[#1841]: https://github.com/nyldn/claude-octopus/pull/1841
+[#1304]: https://github.com/nyldn/claude-octopus/issues/1304
+
+## [12.3.5] - 2026-12-27
+
+### Fixed
+
+- Design Lineage keeps saved designs on the exact Git branch that created them, including branch names with non-breaking spaces. The recovery guide explains how to separate revisions that an older version linked across branches. ([#1833](https://github.com/nyldn/claude-octopus/pull/1833), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+- Quick Mode can commit task files already staged for deletion or rename while preserving unrelated staged and unstaged edits. ([#1835](https://github.com/nyldn/claude-octopus/pull/1835), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+
+### Tests
+
+- Split the slowest Ship tests across CI shards and refreshed shard weights using measured run times. ([#1832](https://github.com/nyldn/claude-octopus/pull/1832), [#1834](https://github.com/nyldn/claude-octopus/pull/1834))
+- Run the Council evidence tests in isolation to keep their time-sensitive checks reliable. ([#1836](https://github.com/nyldn/claude-octopus/pull/1836))
+
+## [12.3.4] - 2026-12-27
+
+### Fixed
+
+- Staged Review stops when a working-tree review would omit uncommitted changes inside a selected submodule. ([#1828](https://github.com/nyldn/claude-octopus/pull/1828), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+- Ship reports a single zero when there are no saved lesson headings. ([#1830](https://github.com/nyldn/claude-octopus/pull/1830), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+
+### Tests
+
+- The macOS test runner comparison ignores a transient Bash process-group notice. ([#1829](https://github.com/nyldn/claude-octopus/pull/1829))
+
+## [12.3.3] - 2026-12-26
+
+### Fixed
+
+- Research stops if its validated synthesis changes before display. ([#1824][v12.3.3-1824])
+- Staged Review snapshots the working tree using Git's active index. ([#1825][v12.3.3-1825])
+- Staged Review stops for selected paths with index flags that hide edits. ([#1826][v12.3.3-1826])
+- Ship checks archives and submodules before tagging and supports state retries. ([#1806][v12.3.3-1806])
+
+[v12.3.3-1824]: https://github.com/nyldn/claude-octopus/pull/1824
+[v12.3.3-1825]: https://github.com/nyldn/claude-octopus/pull/1825
+[v12.3.3-1826]: https://github.com/nyldn/claude-octopus/pull/1826
+[v12.3.3-1806]: https://github.com/nyldn/claude-octopus/pull/1806
+
+## [12.3.2] - 2026-12-26
+
+### Fixed
+
+- Audit uses the available task tools or keeps its checklist in the conversation when the host does not provide them. ([#1819](https://github.com/nyldn/claude-octopus/pull/1819))
+- Rollback stops before creating a safety checkpoint when it cannot read a valid timestamp. ([#1820](https://github.com/nyldn/claude-octopus/pull/1820))
+- Ship summaries count resolved issues from the saved issue table, still support older checklists, and display a single zero when there are no entries. ([#1821](https://github.com/nyldn/claude-octopus/pull/1821))
+- Resume keeps looking for a saved handoff when it cannot resolve the host state path. ([#1822](https://github.com/nyldn/claude-octopus/pull/1822))
+
 ## [12.3.1] - 2026-12-26
 
 ### Changed

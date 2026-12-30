@@ -31,54 +31,128 @@ Automated documentation synchronization for the Deliver phase. After code is com
 
 ## Step 1: Discover Docs
 
-Find all `.md` files in the project root (max depth 2), skipping `node_modules/` and `.git/`.
+Find regular Markdown files in the project root and one level of subdirectories.
+Skip the dependency, Git and Claude Code directories at the project root.
 
 ```bash
-# Discover all markdown files (max depth 2, skip noise directories)
-DOC_FILES=$(find . -maxdepth 2 -name '*.md' \
-  -not -path './node_modules/*' \
-  -not -path './.git/*' \
-  -not -path './vendor/*' \
-  -not -path './.claude/*' \
-  2>/dev/null | head -30)
+python3 -I - <<'PY_DISCOVER' || exit 1
+from itertools import islice
+import json
+import os
 
-DOC_COUNT=$(echo "$DOC_FILES" | wc -l | tr -d ' ')
-echo "Found $DOC_COUNT doc files to scan (cap: 30)"
+excluded = {".git", ".claude", "node_modules", "vendor"}
+limit = 30
 
-if [[ "$DOC_COUNT" -ge 30 ]]; then
-  echo "WARNING: Doc file cap reached (30). Some files may be skipped."
-fi
+
+def documents(directory, scan_children):
+    with os.scandir(directory) as entries:
+        ordered = sorted(entries, key=lambda entry: entry.name)
+    for entry in ordered:
+        if entry.name.endswith(".md") and entry.is_file(follow_symlinks=False):
+            yield entry.path
+        elif scan_children and entry.name not in excluded and entry.is_dir(follow_symlinks=False):
+            yield from documents(entry.path, scan_children=False)
+
+
+paths = list(islice(documents(".", scan_children=True), limit + 1))
+print(f"Found {min(len(paths), limit)} doc files to scan (cap: {limit})")
+if len(paths) > limit:
+    print(f"WARNING: Doc file cap reached ({limit}). Some files were skipped.")
+for path in paths[:limit]:
+    print(json.dumps(path))
+PY_DISCOVER
 ```
 
-Read each discovered doc file so you have their current content in context.
+Read the listed paths as JSON strings so filenames containing whitespace or
+newlines stay intact. If discovery fails, report the error and stop before
+editing documentation.
 
 
 ## Step 2: Cross-Reference Diff
 
-Compare with the previous commit on `main` or `master`. On a feature
-branch, use a merge base with a local or fetched default branch. If the
-comparison fails, stop before editing documentation.
+Compare the current commit with its parent on the default branch. With an
+`origin` remote, make a bounded, noninteractive lookup of the default branch
+name and use its already-fetched ref. The lookup does not fetch or change Git
+refs. If the lookup is unavailable, fall back to the cached `origin/HEAD`,
+or use a conventional fetched or local `main` or `master` when the cache is
+missing. Report the local ref used when the lookup is unavailable. On a feature
+branch, use the merge base with the selected default. If that ref shares no
+history with the current commit, stop before editing documentation. Both
+comparisons use committed content.
+
+Keep the printed Bash assignments for the checkout, branch and commit. Restore
+them in Step 9 if it runs in a fresh shell.
 
 ```bash
-BRANCH=$(git rev-parse --abbrev-ref HEAD) || exit 1
-if [[ "$BRANCH" == "main" || "$BRANCH" == "master" ]]; then
-  comparison=HEAD~1
+# Keep any trailing newlines in the path through command substitution.
+checkout_root=$(git rev-parse --show-toplevel && printf '.') || exit 1
+checkout_root=${checkout_root%$'\n.'}
+branch_ref=$(git symbolic-ref --quiet HEAD 2>/dev/null) || branch_ref=
+head_commit=$(git rev-parse --verify HEAD^{commit}) || exit 1
+default_ref=
+offline_comparison=
+if git remote get-url origin >/dev/null 2>&1; then
+  advertised_refs=$(
+    plugin_root="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+    if ! source "$plugin_root/scripts/lib/heartbeat.sh" >/dev/null 2>&1; then
+      printf '%s\n' 'Doc Sync could not load the helper for the remote lookup.' >&2
+      exit 1
+    fi
+    # OpenSSH can read from the controlling terminal even with stdin closed.
+    GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=false SSH_ASKPASS=false SSH_ASKPASS_REQUIRE=force \
+      run_with_timeout --portable-supervisor 5 \
+      git -c credential.interactive=never ls-remote --symref origin HEAD </dev/null 2>/dev/null
+  ) || advertised_refs=
+  while IFS=$'\t' read -r advertised head_label; do
+    if [[ "$head_label" == HEAD && "$advertised" == 'ref: refs/heads/'?* ]]; then
+      default_ref=refs/remotes/origin/${advertised#ref: refs/heads/}
+      if ! git rev-parse --verify --quiet "${default_ref}^{commit}" >/dev/null; then
+        printf '%s\n' 'Doc Sync could not find the advertised default branch locally. Fetch it and retry.' >&2
+        exit 1
+      fi
+      break
+    fi
+  done <<< "$advertised_refs"
+  [[ -n "$default_ref" ]] || offline_comparison=1
+fi
+if [[ -z "$default_ref" ]]; then
+  default_ref=$(git symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null) || default_ref=
+fi
+default_branch_ref=
+if [[ "$default_ref" == refs/remotes/origin/?* ]] &&
+   git rev-parse --verify --quiet "${default_ref}^{commit}" >/dev/null; then
+  default_branch_ref=refs/heads/${default_ref#refs/remotes/origin/}
 else
-  comparison=
-  for base_ref in refs/heads/main refs/heads/master refs/remotes/origin/HEAD \
-                  refs/remotes/origin/main refs/remotes/origin/master; do
-    if base_commit=$(git merge-base HEAD "$base_ref" 2>/dev/null); then
-      comparison="$base_commit..HEAD"
+  default_ref=
+fi
+if [[ -n "$default_branch_ref" && "$branch_ref" == "$default_branch_ref" ]] ||
+   [[ -z "$default_branch_ref" && ( "$branch_ref" == refs/heads/main || "$branch_ref" == refs/heads/master ) ]]; then
+  base_commit=$(git rev-parse --verify "${head_commit}^") || exit 1
+  base_ref=$branch_ref
+elif [[ -n "$default_ref" ]]; then
+  base_ref=$default_ref
+  if ! base_commit=$(git merge-base "$head_commit" "$base_ref" 2>/dev/null); then
+    printf 'Doc Sync could not find a comparison base with %s. Fetch the default branch and retry.\n' "$base_ref" >&2
+    exit 1
+  fi
+else
+  base_commit=
+  for base_ref in refs/remotes/origin/main refs/remotes/origin/master refs/heads/main refs/heads/master; do
+    if base_commit=$(git merge-base "$head_commit" "$base_ref" 2>/dev/null); then
       break
     fi
   done
-  if [[ -z "$comparison" ]]; then
+  if [[ -z "$base_commit" ]]; then
     printf '%s\n' 'Doc Sync could not find a comparison base. Fetch the default branch and retry.' >&2
     exit 1
   fi
 fi
-DIFF_STAT=$(git diff --stat "$comparison" --) || exit 1
-DIFF_FULL=$(git diff "$comparison" --) || exit 1
+if [[ -n "$offline_comparison" ]]; then
+  printf "Doc Sync could not verify origin's default branch. Using %s, which may be stale.\n" "$base_ref" >&2
+fi
+DIFF_STAT=$(git diff --stat "$base_commit" "$head_commit" --) || exit 1
+DIFF_FULL=$(git diff "$base_commit" "$head_commit" --) || exit 1
+printf 'DOC_SYNC_ROOT=%q\nDOC_SYNC_REF=%q\nDOC_SYNC_HEAD=%q\n' "$checkout_root" "$branch_ref" "$head_commit"
 printf '%s\n' "$DIFF_STAT"
 ```
 
@@ -219,15 +293,49 @@ fi
 ## Step 9: Commit Doc Changes
 
 Commit the files recorded during this run. Add each repository-relative file
-path as a separately quoted argument after `set --`. Leave the list empty if
-this run made no edits.
+path as a separate single-quoted argument after `set --`, and write a single
+quote inside a path as `'\''`. Leave the list empty if this run made no edits.
+Restore the three `DOC_SYNC_*` assignments printed by Step 2 before committing.
+If the checkout, branch or commit changed, preserve the edits and rerun the
+comparison before committing them.
 
 ```bash
 set --
 if [ "$#" -eq 0 ]; then
   printf '%s\n' 'No documentation changes needed.'
 else
-  git --literal-pathspecs add -- "$@" || exit 1
+  doc_sync_check_checkout() {
+    local current_root current_ref current_head
+    current_root=$(git rev-parse --show-toplevel && printf '.') || return 1
+    current_root=${current_root%$'\n.'}
+    current_ref=$(git symbolic-ref --quiet HEAD 2>/dev/null) || current_ref=
+    current_head=$(git rev-parse --verify 'HEAD^{commit}') || return 1
+    if [[ -z "${DOC_SYNC_ROOT:-}" || -z "${DOC_SYNC_HEAD:-}" ||
+          "${DOC_SYNC_REF+x}" != x || "$current_root" != "$DOC_SYNC_ROOT" ||
+          "$current_ref" != "$DOC_SYNC_REF" || "$current_head" != "$DOC_SYNC_HEAD" ]]; then
+      printf '%s\n' 'Doc Sync needs a comparison for this checkout, branch and commit. Rerun Step 2.' >&2
+      return 1
+    fi
+  }
+  doc_sync_check_checkout || exit 1
+  doc_stage_paths=()
+  for doc_path in "$@"; do
+    if [[ ! -e "$doc_path" && ! -L "$doc_path" ]]; then
+      deletion_status=0
+      git --literal-pathspecs diff --cached --no-renames --diff-filter=D --quiet -- "$doc_path" ||
+        deletion_status=$?
+      case "$deletion_status" in
+        0) ;;
+        1) continue ;; # Git already recorded the deletion, including the old side of a rename.
+        *) exit "$deletion_status" ;;
+      esac
+    fi
+    doc_stage_paths+=("$doc_path")
+  done
+  if [[ -n "${doc_stage_paths[0]+set}" ]]; then
+    git --literal-pathspecs add -- "${doc_stage_paths[@]}" || exit 1
+  fi
+  doc_sync_check_checkout || exit 1
   git --literal-pathspecs commit --only -m "docs: post-ship documentation sync" -- "$@" || exit 1
   printf '%s\n' 'Documentation sync committed.'
 fi

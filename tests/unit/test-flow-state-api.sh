@@ -2070,6 +2070,38 @@ if (
     [[ "$failures" -eq 0 ]]
 ); then test_pass; else test_fail "a state query accepted invalid saved data"; fi
 
+test_case "Saved decision queries reject invalid collections before printing any results"
+if (
+    fixture="$TEST_TMP_DIR/decision-query"
+    mkdir -p "$fixture"
+    query=(env "OCTOPUS_WORKFLOW_STATE_DIR=$fixture" "$PROJECT_ROOT/scripts/state-manager.sh" get_decisions)
+    saved_decision='{"phase":"3","decision":"Keep the current interface"}'
+
+    for saved in '{}' '{"decisions":null}'; do
+        printf '%s\n' "$saved" > "$fixture/state.json"
+        [[ "$("${query[@]}" all)" == null ]] || exit 1
+    done
+    printf '%s\n' '{"decisions":[]}' > "$fixture/state.json"
+    [[ "$("${query[@]}" all)" == '[]' && -z "$("${query[@]}" 3)" ]] || exit 1
+    printf '{"decisions":[%s,{"phase":"2","decision":"Keep prior notes"}]}\n' "$saved_decision" > "$fixture/state.json"
+    "${query[@]}" all | jq -e 'length == 2' >/dev/null || exit 1
+    "${query[@]}" 3 | jq -e --argjson expected "$saved_decision" '. == $expected' >/dev/null || exit 1
+
+    for decisions in false 1 '"text"' "{\"old\":$saved_decision}" "[$saved_decision,null]" "[$saved_decision,false]"; do
+        printf '{"decisions":%s}\n' "$decisions" > "$fixture/original"
+        cp "$fixture/original" "$fixture/state.json"
+        for phase in all 3; do
+            if "${query[@]}" "$phase" > "$fixture/stdout" 2> "$fixture/stderr" ||
+               [[ -s "$fixture/stdout" ]] ||
+               ! grep -Fq 'Expected a workflow decision' "$fixture/stderr"; then
+                printf 'Decision query %s accepted or partially printed %s\n' "$phase" "$decisions"
+                exit 1
+            fi
+        done
+        cmp -s "$fixture/original" "$fixture/state.json" || exit 1
+    done
+); then test_pass; else test_fail "a decision query accepted malformed saved decisions"; fi
+
 test_case "Saved workflow context exposes only the requested phase text"
 if (
     fixture="$TEST_TMP_DIR/context-query"

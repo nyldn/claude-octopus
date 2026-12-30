@@ -7,6 +7,9 @@
 # citation) against the cited files; when none verify, the seat is blind.
 set -euo pipefail
 
+# Serial suites keep the caller's HOME, so ignore personal Git signing and hooks.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+
 # Shard mode is internal: the pool below re-executes this file once per shard.
 _B2_SHARD="${_B2_SHARD:-}"
 if [[ -n "$_B2_SHARD" ]]; then
@@ -368,6 +371,26 @@ VERDICT: APPROVE")"
 r="$(_report "$fab")"
 if jq -e '.citations == 1 and .quotes_checked == 1 and .quotes_verified == 0 and .quotes_unverified == 1 and .fabricated == true' <<< "$r" >/dev/null &&
    jq -e '.unverified_samples == []' <<< "$r" >/dev/null; then test_pass; else test_fail "report: $r"; fi
+
+marker_parent="$TEST_TMP_DIR/marker-parent"
+mkdir -p "$marker_parent/.git" "$marker_parent/evidence"
+cp -R "$ROOT/src" "$marker_parent/evidence/"
+test_case "an empty .git above the evidence keeps a fabricated quote fabricated"
+r="$(council_response_quote_verification_json "$fab" "$marker_parent/evidence")"
+if jq -e '.diff_unavailable == false and .quotes_unverified == 1 and .fabricated == true' <<< "$r" >/dev/null; then
+    test_pass
+else
+    test_fail "empty Git marker hid a fabricated quote: $r"
+fi
+
+test_case "a damaged repository above the evidence preserves uncertainty"
+printf 'damaged\n' > "$marker_parent/.git/HEAD"
+r="$(council_response_quote_verification_json "$fab" "$marker_parent/evidence")"
+if jq -e '.diff_unavailable == true and .quotes_unverifiable_diff_incomplete == 1 and .fabricated == false' <<< "$r" >/dev/null; then
+    test_pass
+else
+    test_fail "damaged repository became definitive negative evidence: $r"
+fi
 
 test_case "a seat whose only citation quotes are fabricated is blind and not substantive"
 if council_response_is_blind "$fab" "$ROOT" && ! council_response_is_substantive "$fab" "$ROOT"; then test_pass; else test_fail "fabricated-quote seat still counted"; fi

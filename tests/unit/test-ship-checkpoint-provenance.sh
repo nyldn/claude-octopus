@@ -66,18 +66,30 @@ failures = []
 checked = 0
 for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills'):
     entry = root / tree / 'skill-ship/SKILL.md'
-    if not entry.exists():
+    if not entry.is_file():
+        failures.append(f'{tree}: missing Ship skill')
         continue
-    section = entry.read_text().split('#### Step 2: Create Shipped Checkpoint', 1)[1]
+    section = entry.read_text().split('#### Step 1: Create Shipped Checkpoint and Update STATE.md', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+    recipe = recipe.split('# Publish shipment state', 1)[0]
+    archive_section = entry.read_text().split('### Phase 4: Archive Project State', 1)[1]
+    archive_recipe = re.search(r'```bash\n(.*?)\n```', archive_section, re.S)[1]
     for strict in (False, True):
         for scenario, nested in itertools.product(('clean', 'missing head', 'missing root', 'advanced head',
                          'unstaged', 'staged', 'untracked', 'wrong root', 'tag exists',
                          'assume modified', 'assume deleted', 'skip modified',
                          'skip deleted', 'sparse config', 'submodule clean', 'submodule hidden',
                          'submodule nested hidden', 'submodule skip', 'submodule dirty',
+                         'submodule clean parent context', 'submodule nested hidden parent context',
                          'concurrent commit', 'missing archive timestamp', 'empty archive timestamp',
-                         'checkpoint clock failure', 'empty checkpoint clock'), (False, True)):
+                         'checkpoint clock failure', 'empty checkpoint clock',
+                         'archive missing', 'archive parent link', 'archive directory link',
+                         'archive state missing', 'archive state link', 'archive state fifo',
+                         'archive state hard link', 'archive state empty', 'archive state invalid UTF-8',
+                         'archive state NUL', 'archive state historical status only',
+                         'archive state canonical status', 'nested project archive',
+                         'archive project outside', 'archive project link',
+                         'archive project submodule', 'archive project below submodule'), (False, True)):
             with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
                 physical = Path(temporary) / 'physical'
                 physical.mkdir()
@@ -89,26 +101,34 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                 env.update(GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1',
                            GIT_AUTHOR_NAME='Fixture', GIT_AUTHOR_EMAIL='fixture@example.invalid',
                            GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.invalid',
-                           ARCHIVE_TIMESTAMP='fixture')
+                           ARCHIVE_TIMESTAMP='fixture', VALIDATION_FILE='validation.md')
+                env.pop('ARCHIVE_PROJECT_DIR', None)
+                env.pop('CHECKPOINT_TAG_OBJECT', None)
 
                 def git(*args):
                     return subprocess.check_output(['git', *args], cwd=project, env=env,
                                                    stderr=subprocess.DEVNULL, text=True).strip()
 
                 git('init', '-q', '-b', 'main')
-                (project / '.gitignore').write_text('.octo/\ncompleted\n')
+                (project / '.gitignore').write_text('.octo/\ncompleted\n/linked-project\n')
                 (project / 'source.txt').write_text('audited source\n')
                 git('add', '.')
                 git('commit', '-qm', 'audited revision')
-                if scenario.startswith('submodule '):
+                submodule_archive = scenario in ('archive project submodule', 'archive project below submodule')
+                if scenario.startswith('submodule ') or submodule_archive:
                     child = Path(temporary) / 'child'
                     child.mkdir()
                     subprocess.run(['git', 'init', '-q', str(child)], env=env, check=True)
                     (child / 'child.txt').write_text('audited child\n')
+                    if submodule_archive:
+                        (child / '.gitignore').write_text('**/.octo/archive/\n')
+                        state_project = child / 'nested app' if scenario.endswith('below submodule') else child
+                        (state_project / '.octo').mkdir(parents=True)
+                        (state_project / '.octo/STATE.md').write_text('status: delivery_pending\nphase: audit\n')
                     subprocess.run(['git', '-C', str(child), 'add', '.'], env=env, check=True)
                     subprocess.run(['git', '-C', str(child), 'commit', '-qm', 'child'], env=env, check=True)
                     git('-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', str(child), 'sub')
-                    if scenario == 'submodule nested hidden':
+                    if scenario.startswith('submodule nested hidden'):
                         git('-C', 'sub', '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', str(child), 'nested')
                         git('-C', 'sub', 'commit', '-qam', 'nested child')
                     git('add', '.')
@@ -117,6 +137,63 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                 env.update(AUDIT_HEAD=audited, AUDIT_REPO=git('rev-parse', '--show-toplevel'))
                 (project / '.octo').mkdir()
                 (project / '.octo/STATE.md').write_text('status: delivery_pending\n')
+                archive_parent = project / '.octo/archive'
+                archive = archive_parent / 'fixture'
+                archived_state = archive / 'STATE.md'
+                if submodule_archive or scenario in ('nested project archive', 'archive project outside', 'archive project link'):
+                    if submodule_archive:
+                        archive_project = project / 'sub' / state_project.relative_to(child)
+                    else:
+                        archive_project = (Path(temporary) / 'external-project' if scenario == 'archive project outside'
+                                           else project / 'packages' / 'nested app')
+                        (archive_project / '.octo').mkdir(parents=True)
+                        (archive_project / '.octo/STATE.md').write_text('status: delivery_pending\n')
+                    archive_result = subprocess.run(['bash', '-eu', '-c', archive_recipe], cwd=archive_project,
+                                                    env=env, capture_output=True, text=True, check=True, timeout=10)
+                    archive_fields = dict(line.split('=', 1) for line in archive_result.stdout.splitlines())
+                    assert archive_fields['ARCHIVE_PROJECT_DIR'] == str(archive_project.resolve()), archive_result
+                    assert (archive_project / archive_fields['ARCHIVE_DIR'] / 'STATE.md').is_file(), archive_result
+                    env.update(archive_fields)
+                    if submodule_archive:
+                        child_state = archive_project / '.octo/STATE.md'
+                        audited_state = child_state.read_bytes()
+                        archived_state = archive_project / archive_fields['ARCHIVE_DIR'] / 'STATE.md'
+                        archived_state.write_text('status: delivery_pending\nphase: deliver\n')
+                        archive_before = archived_state.read_bytes()
+                        assert git('status', '--porcelain=v1', '--ignore-submodules=none') == ''
+                    if scenario == 'archive project link':
+                        linked_project = project / 'linked-project'
+                        linked_project.symlink_to(archive_project.resolve(), target_is_directory=True)
+                        env['ARCHIVE_PROJECT_DIR'] = str(project.resolve() / linked_project.name)
+                elif scenario != 'archive missing':
+                    archive.mkdir(parents=True)
+                    if scenario == 'archive state link':
+                        archived_state.symlink_to(project / '.octo/STATE.md')
+                    elif scenario == 'archive state fifo':
+                        os.mkfifo(archived_state)
+                    elif scenario == 'archive state hard link':
+                        os.link(project / '.octo/STATE.md', archived_state)
+                    elif scenario == 'archive state invalid UTF-8':
+                        archived_state.write_bytes(b'status: delivery_pending\n\n## History\n\xff\n')
+                    elif scenario == 'archive state NUL':
+                        archived_state.write_bytes(b'status: delivery_pending\x00\n')
+                    elif scenario == 'archive state historical status only':
+                        archived_state.write_text('# State\n\n## History\nstatus: delivery_pending\n')
+                    elif scenario == 'archive state canonical status':
+                        archived_state.write_text('# State\n\n**Status:** delivery_pending\n'
+                                                  '\n## History\nEarlier checkpoint: déjà vu\n',
+                                                  encoding='utf-8')
+                    elif scenario != 'archive state missing':
+                        archived_state.write_text('' if scenario == 'archive state empty'
+                                                  else 'status: delivery_pending\n')
+                    if scenario == 'archive parent link':
+                        outside = Path(temporary) / 'external-archives'
+                        archive_parent.rename(outside)
+                        archive_parent.symlink_to(outside, target_is_directory=True)
+                    elif scenario == 'archive directory link':
+                        outside = Path(temporary) / 'external-archive'
+                        archive.rename(outside)
+                        archive.symlink_to(outside, target_is_directory=True)
                 if scenario == 'missing head':
                     env.pop('AUDIT_HEAD')
                 elif scenario == 'missing root':
@@ -147,8 +224,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                     assert git('status', '--porcelain=v1') == ''
                 elif scenario == 'sparse config':
                     git('config', 'core.sparseCheckout', 'true')
-                if scenario.startswith('submodule ') and scenario != 'submodule clean':
-                    sub = 'sub/nested' if scenario == 'submodule nested hidden' else 'sub'
+                if scenario.startswith('submodule ') and not scenario.startswith('submodule clean'):
+                    sub = 'sub/nested' if scenario.startswith('submodule nested hidden') else 'sub'
                     if scenario != 'submodule dirty':
                         flag = '--skip-worktree' if scenario == 'submodule skip' else '--assume-unchanged'
                         git('-C', sub, 'update-index', flag, 'child.txt')
@@ -182,9 +259,16 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                     'checkpoint clock failure': "date() { printf '%s\\n' 'partial date'; return 7; }\n",
                     'empty checkpoint clock': 'date() { return 0; }\n',
                 }.get(scenario, '')
+                recipe_env = env.copy()
+                if scenario.endswith('parent context'):
+                    recipe_env.update(GIT_DIR=git('rev-parse', '--absolute-git-dir'),
+                                      GIT_WORK_TREE=str(project.resolve()),
+                                      GIT_INDEX_FILE=str(project.resolve() / '.git/index'))
                 result = subprocess.run(command + [clock + recipe + '\nprintf done > completed'],
-                                        cwd=invocation_directory, env=env, capture_output=True, text=True, timeout=10)
-                accepted = scenario in ('clean', 'submodule clean')
+                                        cwd=invocation_directory, env=recipe_env, capture_output=True,
+                                        text=True, timeout=10)
+                accepted = scenario in ('clean', 'submodule clean', 'submodule clean parent context', 'nested project archive',
+                                        'archive state canonical status')
                 valid = ((result.returncode == 0) == accepted
                          and (invocation_directory / 'completed').exists() == accepted
                          and (git('rev-parse', 'HEAD') != before_head if scenario == 'concurrent commit'
@@ -193,9 +277,20 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
                          and git('ls-files', '-v') == before_flags
                          and git('status', '--porcelain=v1') == before_status)
                 if accepted:
-                    valid = valid and git('rev-parse', 'octo-checkpoint-shipped-fixture^{}') == audited
+                    checkpoint = 'octo-checkpoint-shipped-' + env['ARCHIVE_TIMESTAMP']
+                    valid = valid and git('rev-parse', checkpoint + '^{}') == audited
+                elif scenario.startswith('archive '):
+                    valid = (valid and git('tag') == '' and 'Checkpoint pending:' in result.stderr
+                             and 'state archive' in result.stderr and 'Checkpoint created:' not in result.stdout)
+                    if submodule_archive:
+                        valid = (valid and 'different Git checkout' in result.stderr
+                                 and child_state.read_bytes() == audited_state
+                                 and archived_state.read_bytes() == archive_before)
                 elif scenario == 'tag exists':
                     valid = valid and git('show-ref', '--tags') == before_tags
+                elif scenario == 'submodule nested hidden parent context':
+                    valid = (valid and git('tag') == ''
+                             and 'assume-unchanged exclusions' in result.stderr)
                 else:
                     valid = valid and git('tag') == ''
                 if not valid:
@@ -467,8 +562,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
             failures.append(f'{tree}: missing skill-ship entry')
             controls += 1
         continue
-    section = entry.read_text().split('#### Step 1: Update STATE.md', 1)[1]
-    recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+    section = entry.read_text().split('# Publish shipment state', 1)[1]
+    recipe = 'python3 -I - ' + section.split('python3 -I - ', 1)[1].split('\nPY_STATE\n', 1)[0] + '\nPY_STATE'
     reader_section = entry.read_text().split('#### Step 2: Read STATE.md Status', 1)[1]
     reader = re.search(r'```bash\n(.*?)\n```', reader_section, re.S)[1]
     for scenario in ('regular', 'other group', 'ownership failure', 'metadata failure', 'acl', 'inherited acl', 'private preparation', 'permission race', 'partial write', 'legacy status', 'historical status', 'historical legacy status',
@@ -554,11 +649,14 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
             environment = dict(os.environ, ARCHIVE_TIMESTAMP='fixture-archive',
                                VALIDATION_FILE='literal $(touch executed) `touch executed`',
                                CLAUDE_PLUGIN_ROOT=str(root), CODEX_PLUGIN_ROOT=str(root))
+            for key in ('CHECKPOINT_CREATED', 'CHECKPOINT_DIRTY_STATE', 'CHECKPOINT_REPO', 'CHECKPOINT_COMMIT'):
+                environment.pop(key, None)
             if scenario == 'missing archive':
                 environment.pop('ARCHIVE_TIMESTAMP')
             if scenario == 'missing validation':
                 environment.pop('VALIDATION_FILE')
             executed_recipe = recipe
+            instrumentation = ''
             if scenario == 'private preparation':
                 target.chmod(0o640)
                 expected_mode = 0o640
@@ -572,16 +670,12 @@ def private_copy_access_metadata(source, destination):
     original_copy_access_metadata(source, destination)
 copy_access_metadata = private_copy_access_metadata
 '''
-                executed_recipe = recipe.replace('archive, validation = sys.argv[1:]',
-                                                 instrumentation + '\narchive, validation = sys.argv[1:]')
             if scenario == 'metadata failure':
                 instrumentation = '''
 def denied_metadata(*args):
     raise PermissionError('injected access metadata preservation failure')
 copy_access_metadata = denied_metadata
 '''
-                executed_recipe = recipe.replace('archive, validation = sys.argv[1:]',
-                                                 instrumentation + '\narchive, validation = sys.argv[1:]')
             if scenario == 'permission race':
                 instrumentation = '''
 real_stat = os.stat
@@ -591,16 +685,12 @@ def revoking_stat(path, *args, **kwargs):
     return real_stat(path, *args, **kwargs)
 os.stat = revoking_stat
 '''
-                executed_recipe = recipe.replace('archive, validation = sys.argv[1:]',
-                                                 instrumentation + '\narchive, validation = sys.argv[1:]')
             if scenario == 'ownership failure':
                 instrumentation = '''
 def denied_fchown(*args):
     raise PermissionError('injected ownership preservation failure')
 os.fchown = denied_fchown
 '''
-                executed_recipe = recipe.replace('archive, validation = sys.argv[1:]',
-                                                 instrumentation + '\narchive, validation = sys.argv[1:]')
             if scenario in ('file sync failure', 'publication sync failure'):
                 instrumentation = '''
 original_sync_state_file = sync_state_file
@@ -613,8 +703,6 @@ def failing_sync(descriptor):
         raise OSError('injected file persistence failure')
 sync_state_file = failing_sync
 '''
-                executed_recipe = recipe.replace('archive, validation = sys.argv[1:]',
-                                                 instrumentation + '\narchive, validation = sys.argv[1:]')
                 environment['FAIL_FILE_SYNC_AT'] = '1' if scenario == 'file sync failure' else '2'
             if scenario.startswith('directory sync'):
                 # Instrument only fsync; execute the otherwise unchanged recipe.
@@ -631,9 +719,11 @@ def checked_fsync(fd):
     real_fsync(fd)
 os.fsync = checked_fsync
 '''
-                executed_recipe = recipe.replace('archive, validation = sys.argv[1:]',
-                                                 instrumentation + '\narchive, validation = sys.argv[1:]')
                 environment['FAIL_DIRECTORY_SYNC'] = '1' if scenario.endswith(('failure', 'retry')) else '0'
+            if instrumentation:
+                anchor = '\narchive, validation = '
+                assert recipe.count(anchor) == 1, 'state instrumentation anchor changed'
+                executed_recipe = recipe.replace(anchor, instrumentation + anchor)
             def limit_write():
                 signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
                 limit = original.index('**Status:**') + 64
@@ -863,5 +953,88 @@ test_summary
 group_status=$?
 set -e
 record_group ship-state-boundary "$group_status"
+
+set +e
+(
+prepare_group 6 || exit 1
+set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+test_suite "Shipping summary metrics"
+test_case "shipped metrics count resolved table rows, legacy checklists, and empty files"
+if python3 -IB - "$PROJECT_ROOT" <<'PY_SHIP_METRICS'
+from pathlib import Path
+import os
+import subprocess
+import sys
+import tempfile
+
+root = Path(sys.argv[1])
+fixture_env = os.environ.copy()
+fixture_env.pop('ARCHIVE_PROJECT_DIR', None)
+empty_ledger = (root / 'config/templates/ISSUES.md.template').read_text()
+empty_with_example = empty_ledger.replace(
+    '| <!-- Resolved issues moved here --> |',
+    '| <!-- Resolved issues moved here --> |\n'
+    '| ISS-202612-01 | Invalid example |\n'
+    '- [x] Checklist example',
+)
+populated_ledger = empty_ledger.replace(
+    '| <!-- Issues will be appended here --> |',
+    '| ISS-20261226-001 | medium | logic-error | Open issue | 2026-12-26 | Develop |',
+).replace(
+    '| <!-- Resolved issues moved here --> |',
+    '| ISS-20261226-002 | high | logic-error | Fixed | 2026-12-26 | 2026-12-26 | Reviewed |\n'
+    '| ISS-20261226-1003 | low | ux | Fixed | 2026-12-26 | 2026-12-26 | Checked |',
+) + '\n| ISS-20261226-004 | Example outside the table |\n- [x] Checklist note\n'
+legacy_ledger = '- [x] Saved old issue\n- [ ] Open old issue\n'
+cases = {
+    'missing files': (None, None, 0, 0),
+    'empty files': ('', '', 0, 0),
+    'empty tables': (empty_ledger, '# Lessons\n', 0, 0),
+    'empty resolved table with examples': (empty_with_example, None, 0, 0),
+    'resolved rows only': (populated_ledger, '# Lessons\n## First lesson\n## Second lesson\n', 2, 2),
+    'Windows ledger': (populated_ledger.replace('\n', '\r\n'), None, 2, 0),
+    'legacy checklist': (legacy_ledger, '## First lesson\n', 1, 1),
+}
+failures = []
+for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills'):
+    source = (root / tree / 'skill-ship/SKILL.md').read_text()
+    metrics = next(line for line in source.splitlines() if line.endswith(': Count Metrics'))
+    recipe = source.split(metrics, 1)[1].split('\x60\x60\x60bash\n', 1)[1]
+    recipe = recipe.split('\x60\x60\x60', 1)[0]
+    capture_recipe = source.split('**Count total lessons:**', 1)[1].split('\x60\x60\x60bash\n', 1)[1]
+    capture_recipe = capture_recipe.split('\x60\x60\x60', 1)[0]
+    for name, (issues, lessons, resolved, captured) in cases.items():
+        with tempfile.TemporaryDirectory() as temporary:
+            checkout = Path(temporary).resolve()
+            subprocess.run(['git', 'init', '-q', str(checkout)], check=True, timeout=5)
+            state = checkout / '.octo'
+            state.mkdir()
+            for filename, content in (('ISSUES.md', issues), ('LESSONS.md', lessons)):
+                if content is not None:
+                    (state / filename).write_bytes(content.encode())
+            result = subprocess.run(['bash', '-euo', 'pipefail', '-c', recipe], cwd=temporary,
+                                    env=fixture_env, capture_output=True, text=True, timeout=5)
+            wanted = f'Issues resolved: {resolved}\nLessons captured: {captured}\n'
+            if result.returncode or result.stdout != wanted or result.stderr:
+                failures.append(f'{tree} / {name}: {result.returncode}, {result.stdout!r}, {result.stderr!r}')
+            capture = subprocess.run(['bash', '-euo', 'pipefail', '-c', capture_recipe], cwd=temporary,
+                                     env=fixture_env, capture_output=True, text=True, timeout=5)
+            wanted_capture = f'Total lessons captured: {captured}\n'
+            if capture.returncode or capture.stdout != wanted_capture or capture.stderr:
+                failures.append(f'{tree} / {name} (capture): {capture.returncode}, '
+                                f'{capture.stdout!r}, {capture.stderr!r}')
+if failures:
+    sys.exit('\n'.join(failures))
+print(f'{len(cases) * 5 * 2} shipping count controls passed')
+PY_SHIP_METRICS
+then test_pass; else test_fail "shipping metrics differ from the saved records"; fi
+test_summary
+)
+group_status=$?
+set -e
+record_group ship-summary-metrics "$group_status"
 
 (( group_failures == 0 ))

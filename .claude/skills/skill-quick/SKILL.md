@@ -125,7 +125,8 @@ Quickly assess:
 Inspect the existing index and working-tree diff before editing. Select only
 task-owned paths. If a selected file already contains unrelated changes, use a
 deliberate partial-commit workflow instead of quick mode. Leave unrelated files
-and their staged changes intact.
+and their staged changes intact. Do not use quick mode if a path contains a line
+break or matches the closing marker in Step 3.
 
 ### Step 2: Make the Change
 
@@ -139,9 +140,31 @@ Implement directly using appropriate tools:
 **Always create a descriptive commit:**
 
 ```bash
-# Replace this array with the exact task-owned paths, including deletions.
-QUICK_FILES=("path/to/task-file")
-git --literal-pathspecs add -- "${QUICK_FILES[@]}" || exit 1
+# Replace the example line with the exact task-owned paths, one per line, including
+# deletions. Paste them unquoted and unescaped; this block never expands them.
+QUICK_FILES=()
+while IFS= read -r quick_file; do
+    QUICK_FILES+=("$quick_file")
+done <<'OCTO_QUICK_PATHS'
+path/to/task-file
+OCTO_QUICK_PATHS
+quick_stage_paths=()
+for quick_file in "${QUICK_FILES[@]}"; do
+    if [[ ! -e "$quick_file" && ! -L "$quick_file" ]]; then
+        deletion_status=0
+        git --literal-pathspecs diff --cached --no-renames --diff-filter=D --quiet -- "$quick_file" ||
+            deletion_status=$?
+        case "$deletion_status" in
+            0) ;;
+            1) continue ;; # The deletion is already staged.
+            *) exit "$deletion_status" ;;
+        esac
+    fi
+    quick_stage_paths+=("$quick_file")
+done
+if [[ -n "${quick_stage_paths[0]+set}" ]]; then
+    git --literal-pathspecs add -- "${quick_stage_paths[@]}" || exit 1
+fi
 
 # Commit only those paths; preserve unrelated staged files in the index.
 git --literal-pathspecs commit --only -m "quick: [brief description]
