@@ -418,6 +418,35 @@ else
     test_fail "expected the reader to reject bad metadata with the file's current identity"
 fi
 
+test_case "a saved mixed-branch chain is rejected and can be separated in a copy"
+if (
+    linked_dir="$fixture/mixed-branch-legacy"
+    corrected_dir="$fixture/mixed-branch-corrected"
+    mkdir -p "$linked_dir" "$corrected_dir" || exit 1
+    parent=reviewer-first-design-20261227-000000.md
+    child=reviewer-next-design-20261227-000001.md
+    spaced_branch=$'\302\240feature/auth\302\240'
+    printf '%s\n' '---' "branch: $spaced_branch" '---' 'First design' > "$linked_dir/$parent" || exit 1
+    printf '%s\n' '---' 'branch: feature/auth' "supersedes: $parent" '---' 'Next design' > "$linked_dir/$child" || exit 1
+    helper="$PROJECT_ROOT/scripts/helpers/design-revisions.py"
+    if python3 -I "$helper" "$linked_dir" > "$fixture/mixed-branch-out" 2> "$fixture/mixed-branch-error"; then
+        exit 1
+    fi
+    [[ ! -s "$fixture/mixed-branch-out" ]] || exit 1
+    grep -Fq 'name different branches' "$fixture/mixed-branch-error" || exit 1
+    cp "$linked_dir/$parent" "$corrected_dir/$parent" || exit 1
+    sed '/^supersedes: /d' "$linked_dir/$child" > "$corrected_dir/$child" || exit 1
+    python3 -I "$helper" "$corrected_dir" >/dev/null || exit 1
+    native=$(python3 -I "$helper" "$corrected_dir" --branch-designs="$spaced_branch") || exit 1
+    plain=$(python3 -I "$helper" "$corrected_dir" --branch-designs=feature/auth) || exit 1
+    [[ "$native" == "$parent" && "$plain" == "$child" ]] || exit 1
+    grep -Fxq "supersedes: $parent" "$linked_dir/$child"
+); then
+    test_pass
+else
+    test_fail "the incompatible link must be reported and the independent copies discoverable"
+fi
+
 for tree in skills .claude/skills codex-skills; do
     skill="$PROJECT_ROOT/$tree/skill-design-lineage/SKILL.md"
     save=$(design_recipe "$skill" 1)
@@ -669,6 +698,34 @@ for tree in skills .claude/skills codex-skills; do
             test_fail "expected a filename for $expected_branch and matching revision lookup"
         fi
     done
+
+    test_case "$tree keeps non-ASCII whitespace in the exact Git branch name"
+    if (
+        unicode_project="$fixture/$tree-unicode-branch-project"
+        mkdir -p "$unicode_project" || exit 1
+        cd "$unicode_project" || exit 1
+        git init -q || exit 1
+        branch=$'\302\240feature/auth\302\240'
+        git symbolic-ref HEAD "refs/heads/$branch" || exit 1
+        git -c user.name=Test -c user.email=test@example.invalid \
+            -c commit.gpgsign=false -c core.hooksPath=/dev/null \
+            commit -q --allow-empty -m 'Initial commit' || exit 1
+        export HOME="$fixture/$tree-unicode-branch-home" USER=reviewer
+        output=$(bash -c "$save") || exit 1
+        saved_path=${output#Design saved to }
+        grep -Fxq "branch: $branch" "$saved_path" || exit 1
+        chosen=$(bash -c "$lookup"$'\nprintf "%s" "$SUPERSEDES"') || exit 1
+        [[ "$chosen" == "${saved_path##*/}" ]] || exit 1
+        context=$(bash -c "$discovery"$'\nprintf "%s" "$DESIGN_CONTEXT"') || exit 1
+        [[ "$context" == *'# Design: [Title]'* ]] || exit 1
+        git -c core.hooksPath=/dev/null checkout -qb feature/auth || exit 1
+        chosen=$(bash -c "$lookup"$'\nprintf "%s" "$SUPERSEDES"') || exit 1
+        [[ -z "$chosen" ]]
+    ); then
+        test_pass
+    else
+        test_fail "a saved design must belong to the exact branch used at save time"
+    fi
 
     test_case "$tree stops before publishing when the design clock fails"
     if (

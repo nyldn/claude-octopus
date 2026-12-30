@@ -93,9 +93,10 @@ council_benchmark_signal() {
     model_name="${model##*/}"
     awk -F, \
         -v provider="$provider_org" \
-        -v model="$model_name" \
+        -v model="${model_name//./-}" \
         -v weight="${COUNCIL_BENCHMARK_FRESHNESS_WEIGHT:-0}" \
-        'NR > 1 && $1 == provider && $2 == model {
+        '{ name = $2; gsub(/\./, "-", name) }
+         NR > 1 && $1 == provider && name == model {
             signal = ($4 + 0) * (1.0 - ($5 + 0)) * (weight + 0)
             if (signal < 0) signal = 0
             if (signal > 1) signal = 1

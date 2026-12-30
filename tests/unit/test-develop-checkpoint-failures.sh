@@ -51,10 +51,10 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
         continue
     section = entry.read_text().split('## Post-Development: Checkpoint', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
-    pre_develop = entry.read_text().split('## Pre-Development: State Check', 1)[1]
+    pre_develop = entry.read_text().split('### STEP 3: Read Prior State', 1)[1]
     start = re.search(r'```bash\n(.*?)\n```', pre_develop, re.S)[1]
     deliver = (entry.parent.parent / 'flow-deliver/SKILL.md').read_text()
-    deliver_check = deliver.split('## Pre-Delivery: State Check', 1)[1]
+    deliver_check = deliver.split('### STEP 3: Read Prior State', 1)[1]
     handoff = re.search(r'```bash\n(.*?)\n```', deliver_check, re.S)[1]
     for strict in (False, True):
         for nested in (False, True):
@@ -76,6 +76,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                                GIT_AUTHOR_NAME='Fixture', GIT_AUTHOR_EMAIL='fixture@example.invalid',
                                GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.invalid',
                                CLAUDE_PLUGIN_ROOT=str(root), CODEX_PLUGIN_ROOT=str(root),
+                               OCTOPUS_WORKFLOW_STATE_DIR=str(Path(temporary) / 'workflow'),
                                OCTOPUS_PROJECT_PERSISTENCE='true' if scenario in ('opted in', 'missing state') else 'false',
                                PATH=str(binaries) + os.pathsep + env['PATH'])
                     if scenario == 'Git trace':
@@ -212,8 +213,9 @@ sys.exit(bool(failures))
 PY_CONTROLS
 then test_pass; else test_fail "development recorded incorrect checkpoint or phase state"; fi
 
-test_case "delivery entry rejects missing or unusable required Markdown state"
+test_case "delivery entry rejects invalid project state or saved decisions before phase writes"
 if python3 -I -B - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_DELIVERY'
+import json
 import os
 from pathlib import Path
 import re
@@ -225,17 +227,21 @@ root = Path(sys.argv[1])
 env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(root), CODEX_PLUGIN_ROOT=str(root))
 failures = []
 checked = 0
-for tree in ('.claude/skills', 'skills', 'codex-skills'):
+native_trees = ('.claude/skills', 'skills', 'codex-skills')
+bad_decisions = ('decision object instead of array', 'null decision record')
+project_cases = ('host only', 'traced host only', 'opted in', 'roadmap only', 'state directory',
+                 'dangling state', 'complete Develop', 'invalid Develop status',
+                 'missing phase', 'later phase', 'nested Develop', 'nested roadmap',
+                 'broken repository', 'incomplete git directory', 'incomplete nested checkout')
+for tree in (*native_trees, 'portable-skills', 'adapters/factory/skills'):
     entry = root / tree / 'flow-deliver/SKILL.md'
     if not entry.exists():
         continue
-    section = entry.read_text().split('## Pre-Delivery: State Check', 1)[1]
+    section = entry.read_text().split('### STEP 3: Read Prior State', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+    scenarios = (*project_cases, *bad_decisions) if tree in native_trees else bad_decisions
     for shell in ('-c', '-euc'):
-        for scenario in ('host only', 'traced host only', 'opted in', 'roadmap only', 'state directory',
-                         'dangling state', 'complete Develop', 'invalid Develop status',
-                         'missing phase', 'later phase', 'nested Develop', 'nested roadmap',
-                         'broken repository', 'incomplete git directory', 'incomplete nested checkout'):
+        for scenario in scenarios:
             with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
                 project = Path(temporary)
                 cwd = project
@@ -256,6 +262,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                     (cwd / '.octo').mkdir()
                     (cwd / '.octo/ROADMAP.md').write_text('nested project roadmap\n')
                 state = project / '.octo/STATE.md'
+                workflow_state = project / 'workflow/state.json'
+                malformed_decisions = scenario in bad_decisions
                 if scenario not in ('host only', 'traced host only', 'opted in', 'broken repository',
                                     'incomplete git directory', 'incomplete nested checkout'):
                     state.parent.mkdir()
@@ -265,8 +273,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                     state.mkdir()
                 if scenario == 'dangling state':
                     state.symlink_to('missing.md')
-                if scenario in ('complete Develop', 'invalid Develop status',
-                                'missing phase', 'later phase', 'nested Develop'):
+                if malformed_decisions or scenario in ('complete Develop', 'invalid Develop status',
+                                                        'missing phase', 'later phase', 'nested Develop'):
                     status = 'invalid' if scenario == 'invalid Develop status' else 'complete'
                     phase = '**Current Phase:** 5\n' if scenario == 'later phase' else '**Current Phase:** 3\n'
                     if scenario == 'missing phase':
@@ -275,8 +283,19 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                                      '**Current Position:** Development\n'
                                      f'**Status:** {status}\n\n## History\n')
                     initial = state.read_bytes()
-                env['OCTOPUS_PROJECT_PERSISTENCE'] = str(scenario == 'opted in').lower()
-                recipe_env = dict(env, GIT_TRACE='1') if scenario == 'traced host only' else env
+                if malformed_decisions:
+                    decision = {'phase': 'develop', 'decision': 'Keep the previous choice'}
+                    decisions = {'previous': decision} if scenario == 'decision object instead of array' else [decision, None]
+                    workflow_state.parent.mkdir()
+                    workflow_state.write_text(json.dumps({
+                        'current_workflow': 'flow-develop', 'current_phase': 'develop',
+                        'decisions': decisions, 'context': {},
+                    }))
+                    initial_workflow_state = workflow_state.read_bytes()
+                recipe_env = dict(env, OCTOPUS_PROJECT_PERSISTENCE=str(scenario == 'opted in').lower(),
+                                  OCTOPUS_WORKFLOW_STATE_DIR=str(workflow_state.parent))
+                if scenario == 'traced host only':
+                    recipe_env['GIT_TRACE'] = '1'
                 result = subprocess.run(['bash', shell, recipe + '\nprintf "delivery entered\\n"'],
                                         cwd=cwd, env=recipe_env, capture_output=True, text=True, timeout=10)
                 enters = scenario in ('host only', 'traced host only', 'complete Develop', 'nested Develop')
@@ -286,7 +305,13 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                 if scenario in ('host only', 'traced host only'):
                     valid = valid and not state.parent.exists()
                 elif scenario in ('complete Develop', 'nested Develop'):
-                    valid = valid and '**Current Phase:** 4' in state.read_text()
+                    valid = (valid and '**Current Phase:** 4' in state.read_text()
+                             and json.loads(workflow_state.read_text())['current_phase'] == 'deliver')
+                elif malformed_decisions:
+                    valid = (valid and state.read_bytes() == initial
+                             and workflow_state.read_bytes() == initial_workflow_state
+                             and 'Expected a workflow decision' in result.stderr
+                             and 'Validation Context Summary:' not in result.stdout)
                 elif scenario == 'invalid Develop status':
                     valid = valid and state.read_bytes() == initial and 'Invalid status' in result.stderr
                 elif scenario in ('missing phase', 'later phase'):
@@ -304,7 +329,7 @@ for failure in failures:
     print(failure, file=sys.stderr)
 sys.exit(bool(failures))
 PY_DELIVERY
-then test_pass; else test_fail "delivery entered without required Markdown state"; fi
+then test_pass; else test_fail "delivery advanced without valid project state and decisions"; fi
 
 test_case "project updates use a writable lock file and reject linked locks"
 if python3 -I -B - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_LOCK'
@@ -371,7 +396,141 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
 test_suite "Develop implementation state failures"
-test_case "failed state writes stop before later writes or completion"
+test_case "Develop stops before dispatch when prior workflow state cannot be loaded"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_PREFLIGHT'
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+root, scratch = map(Path, sys.argv[1:])
+trees = ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills')
+operations = ('init_state', 'get_decisions', 'get_context discover', 'get_context define', 'set_current_workflow')
+failures = []
+checked = 0
+with tempfile.TemporaryDirectory(dir=scratch) as directory:
+    project = Path(directory)
+    fixture = project / 'fixture'
+    manager = fixture / 'scripts/state-manager.sh'
+    manager.parent.mkdir(parents=True)
+    manager.write_text("""#!/bin/bash
+operation="$1"
+if [[ "$operation" == get_context ]]; then operation="$1 $2"; fi
+printf '%s\n' "$operation" >> "$STATE_CALLS"
+if [[ "$FAIL_OPERATION" == real-init ]]; then exec "$REAL_STATE_MANAGER" "$@"; fi
+[[ "$operation" != "$FAIL_OPERATION" ]] || exit 23
+case "$operation" in
+    get_decisions) printf '%s\n' '[{"decision":"Saved decision"}]' ;;
+    'get_context discover') printf '%s\n' 'Saved discovery' ;;
+    'get_context define') printf '%s\n' 'Saved scope' ;;
+esac
+""")
+    manager.chmod(0o755)
+    project_state_tool = fixture / 'scripts/octo-state.sh'
+    project_state_tool.write_text('#!/bin/sh\n[ "$1" = project_root ] && pwd -P\n')
+    project_state_tool.chmod(0o755)
+    state = project / 'state'
+    (state / 'state.json').mkdir(parents=True)
+    calls = project / 'calls'
+    for tree in trees:
+        entry = (root / tree / 'flow-develop/SKILL.md').read_text()
+        recipe = re.search(r'```bash\n(.*?)\n```', entry.split('### STEP 3: Read Prior State', 1)[1], re.S)[1]
+        for options in (('-c',), ('-euo', 'pipefail', '-c')):
+            for failing in ('none', 'real-init', *operations):
+                calls.write_text('')
+                env = dict(os.environ, OCTO_ROOT=str(fixture), CLAUDE_PLUGIN_ROOT=str(fixture),
+                           CODEX_PLUGIN_ROOT=str(fixture), OCTOPUS_WORKFLOW_STATE_DIR=str(state),
+                           REAL_STATE_MANAGER=str(root / 'scripts/state-manager.sh'),
+                           STATE_CALLS=str(calls), FAIL_OPERATION=failing)
+                program = recipe + '\nprintf "dispatch reached: %s\\n" "$prior_decisions"'
+                if options[0] == '-euo':
+                    program = '(\n' + program + '\n) && exit 0; exit $?'
+                result = subprocess.run(['bash', *options, program], cwd=project, env=env,
+                                        text=True, capture_output=True, timeout=10)
+                success = failing == 'none'
+                if success:
+                    expected = operations
+                elif failing == 'real-init':
+                    expected = ('init_state',)
+                else:
+                    expected = operations[:operations.index(failing) + 1]
+                observed = tuple(calls.read_text().splitlines())
+                if not ((result.returncode == 0) == success and observed == expected
+                        and all((value in result.stdout) == success for value in
+                                ('dispatch reached', 'Saved decision', 'Saved discovery', 'Saved scope'))
+                        and (failing != 'real-init' or 'not a regular file' in result.stderr)):
+                    failures.append(f'{tree}: {options=} {failing=} exit={result.returncode} calls={observed}')
+                checked += 1
+    assert (state / 'state.json').is_dir(), 'initialization modified the existing directory'
+print(f'{checked - len(failures)}/{checked} Develop preflight controls passed')
+for failure in failures:
+    print(failure, file=sys.stderr)
+sys.exit(bool(failures))
+PY_PREFLIGHT
+then test_pass; else test_fail "Develop continued without its saved workflow state"; fi
+test_case "Develop reads saved state before advancing either phase record"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_ADMISSION'
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+root, scratch = map(Path, sys.argv[1:])
+trees = ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills')
+decision = {'phase': 'define', 'decision': 'Keep the saved choice'}
+scenarios = {
+    'non-list decisions': ({'one': decision}, {}),
+    'malformed decision entry': ([decision, None], {}),
+    'malformed context': ([decision], {'discover': []}),
+    'legacy null decisions': (None, {}),
+    'valid decisions': ([decision], {}),
+}
+failures = []
+checked = 0
+for tree in trees:
+    entry = (root / tree / 'flow-develop/SKILL.md').read_text()
+    step = entry.split('### STEP 3: Read Prior State', 1)[1]
+    recipe = re.search(r'```bash\n(.*?)\n```', step, re.S)[1]
+    for options in (('-c',), ('-euo', 'pipefail', '-c')):
+        for scenario, (decisions, context) in scenarios.items():
+            with tempfile.TemporaryDirectory(dir=scratch) as directory:
+                project = Path(directory)
+                markdown = project / '.octo/STATE.md'
+                markdown.parent.mkdir()
+                markdown.write_text('# Octo State\n\n**Schema:** 2.0\n**Current Phase:** 2\n'
+                                    '**Current Position:** Definition\n**Status:** complete\n\n## History\n')
+                workflow = project / 'workflow/state.json'
+                workflow.parent.mkdir()
+                workflow.write_text(json.dumps({'current_workflow': 'flow-define',
+                                                'current_phase': 'define',
+                                                'decisions': decisions, 'context': context}))
+                before = (markdown.read_bytes(), workflow.read_bytes())
+                env = dict(os.environ, OCTO_ROOT=str(root), CLAUDE_PLUGIN_ROOT=str(root),
+                           CODEX_PLUGIN_ROOT=str(root), OCTOPUS_WORKFLOW_STATE_DIR=str(workflow.parent))
+                result = subprocess.run(['bash', *options, recipe + '\nprintf "dispatch reached\\n"'],
+                                        cwd=project, env=env, text=True, capture_output=True, timeout=10)
+                if scenario in ('legacy null decisions', 'valid decisions'):
+                    valid = (result.returncode == 0 and 'dispatch reached' in result.stdout
+                             and '**Current Phase:** 3' in markdown.read_text()
+                             and json.loads(workflow.read_text())['current_phase'] == 'develop')
+                else:
+                    valid = (result.returncode != 0 and 'dispatch reached' not in result.stdout
+                             and before == (markdown.read_bytes(), workflow.read_bytes()))
+                if not valid:
+                    failures.append(f'{tree}: {options=} {scenario=} exit={result.returncode}')
+                checked += 1
+print(f'{checked - len(failures)}/{checked} actual Develop phase-state controls passed')
+for failure in failures:
+    print(failure, file=sys.stderr)
+sys.exit(bool(failures))
+PY_ADMISSION
+then test_pass; else test_fail "Develop changed phase state before validating saved inputs"; fi
+test_case "Develop requires a readable report and stops after a failed state write"
 if python3 -I -B - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_CONTROLS'
 import os
 from pathlib import Path
@@ -383,15 +542,21 @@ import tempfile
 root = Path(sys.argv[1])
 failures = []
 checked = 0
-for tree in ('.claude/skills', 'skills', 'codex-skills'):
+for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills'):
     entry = root / tree / 'flow-develop/SKILL.md'
-    if not entry.exists():
-        continue
-    section = entry.read_text().split('### STEP 6: Update State', 1)[1]
+    step = entry.read_text().split('### STEP 6: Update State', 1)[1].split('### STEP 7:', 1)[0]
+    reference_link = 'references/reference.md#record-develop-state'
+    assert reference_link in step, f'{tree}: Step 6 must direct callers to the state recipe'
+    reference_path = entry.parent / reference_link.split('#', 1)[0]
+    section = reference_path.read_text().split('## Record Develop state', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
     for strict in (False, True):
-        for with_decision in (False, True):
-            operations = (['write_decision'] if with_decision else []) + ['update_context', 'update_metrics']
+        for report in ('with-decision', 'without-decision', 'no-approach', 'long-report',
+                       'missing', 'unset', 'directory', 'read-error'):
+            report_ok = report in ('with-decision', 'without-decision', 'no-approach', 'long-report')
+            operations = ['update_context', 'update_metrics'] if report_ok else []
+            if report == 'with-decision':
+                operations.insert(0, 'write_decision')
             for failing in ['none'] + operations:
                 with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
                     temporary = Path(temporary)
@@ -404,26 +569,48 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                                       '[ "$1" != "$FAIL_OPERATION" ] || exit 23\n')
                     helper.chmod(0o755)
                     synthesis = temporary / 'synthesis.md'
-                    synthesis.write_text('## Implementation\n' +
-                                         ('implemented the request\n' if with_decision else 'plain design description\n'))
-                    env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(plugin), CODEX_PLUGIN_ROOT=str(plugin),
-                               SYNTHESIS_FILE=str(synthesis), STATE_CALLS=str(calls), FAIL_OPERATION=failing)
+                    if report_ok:
+                        report_text = {
+                            'with-decision': '## Implementation\nimplemented the request\n',
+                            'without-decision': '## Implementation\nplain design description\n',
+                            'no-approach': '# Results\nThe changes passed their tests.\n',
+                            'long-report': '## Approach\nplain design description\n' +
+                                           ('Detailed results\n' * 20000) +
+                                           '## Implementation\nimplemented out of scope\n',
+                        }[report]
+                        synthesis.write_text(report_text)
+                    elif report == 'directory':
+                        synthesis.mkdir()
+                    elif report == 'read-error':
+                        synthesis.write_text('## Implementation\nimplemented before the read error\n')
+                    env = dict(os.environ, OCTO_ROOT=str(plugin), CLAUDE_PLUGIN_ROOT=str(plugin),
+                               CODEX_PLUGIN_ROOT=str(plugin), SYNTHESIS_FILE=str(synthesis),
+                               STATE_CALLS=str(calls), FAIL_OPERATION=failing)
+                    if report == 'unset':
+                        env.pop('SYNTHESIS_FILE')
                     # Tool hosts may evaluate a whole recipe as a conditional;
                     # that disables errexit even when the shell used -e.
                     for conditional in (False, True):
                         if calls.exists():
                             calls.unlink()
                         program = recipe + '\nprintf "completion reached\\n"'
+                        if report == 'read-error':
+                            # Model a reader that fails after returning a valid-looking prefix.
+                            program = 'cat() { command cat "$@"; return 23; }\n' + program
                         if conditional:
                             program = '(\n' + program + '\n) && exit 0; exit $?'
-                        result = subprocess.run(['bash', '-euc' if strict else '-c', program],
+                        options = ['-eu', '-o', 'pipefail'] if strict else []
+                        result = subprocess.run(['bash', *options, '-c', program],
                                                 env=env, cwd=temporary, capture_output=True, text=True, timeout=10)
                         observed = calls.read_text().splitlines() if calls.exists() else []
                         expected = operations if failing == 'none' else operations[:operations.index(failing) + 1]
-                        valid = ((result.returncode == 0) == (failing == 'none') and observed == expected and
-                                 ('completion reached' in result.stdout) == (failing == 'none'))
+                        should_complete = report_ok and failing == 'none'
+                        valid = ((result.returncode == 0) == should_complete and observed == expected and
+                                 ('completion reached' in result.stdout) == should_complete and
+                                 (report_ok or 'readable synthesis from Step 4' in result.stderr
+                                  or (report == 'read-error' and 'Cannot read the Develop synthesis' in result.stderr)))
                         if not valid:
-                            failures.append(f'{tree}: fail={failing}, decision={with_decision}, '
+                            failures.append(f'{tree}: fail={failing}, report={report}, '
                                             f'strict={strict}, conditional={conditional}, '
                                             f'exit={result.returncode}, writes={observed}')
                         checked += 1
@@ -432,7 +619,7 @@ for failure in failures:
     print(failure, file=sys.stderr)
 sys.exit(bool(failures))
 PY_CONTROLS
-then test_pass; else test_fail "Develop continued after failed implementation-state writes"; fi
+then test_pass; else test_fail "Develop report admission or implementation-state writes failed"; fi
 test_summary
 ;;
 

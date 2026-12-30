@@ -180,9 +180,12 @@ clean() {
 unset OCTO_TEST_JOBS
 
 # Drop second-granularity durations (and the duration-sorted slowest list) so
-# two runs compare byte for byte.
+# two runs compare byte for byte. Also drop the harmless notice macOS Bash prints
+# when a job-control child exits before its parent sets the process group.
 normalize() {
-    sed -E '/^  [0-9]+s /d; s/\([0-9]+s\)/(Ns)/; s/^Duration: [0-9]+s/Duration: Ns/'
+    # Basic syntax here: BSD sed has no backreferences under -E.
+    sed '/run-all-tests\.sh: child setpgid (\([0-9][0-9]*\) to \1): Operation not permitted$/d' |
+        sed -E '/^  [0-9]+s /d; s/\([0-9]+s\)/(Ns)/; s/^Duration: [0-9]+s/Duration: Ns/'
 }
 
 REPORT="$TEST_TMP_DIR/report.jsonl"
@@ -218,6 +221,13 @@ then
 else
     test_fail "unexpected report (rc=$rc): $(cat "$REPORT" 2>/dev/null)"
 fi
+
+test_case "normalize drops only the macOS same-process setpgid notice"
+notice="$TREE/run-all-tests.sh: child setpgid"
+assert_equals "$notice (7 to 8): Operation not permitted
+kept" "$(printf '%s\n' "$notice (7 to 7): Operation not permitted" \
+    "$notice (7 to 8): Operation not permitted" kept | normalize)"
+test_pass
 
 test_case "reporting leaves default runner output unchanged"
 plain_rc=0
@@ -1835,5 +1845,28 @@ then
 else
     test_fail "cleanup_now_ms failed monotonic check or non-/proc fallback"
 fi
+
+test_case "an inherited shared, home, or checkout TEST_TMP_DIR is refused before anything is deleted"
+guard_failures=""
+mkdir -p "$TEST_TMP_DIR/guard/tests/helpers" "$TEST_TMP_DIR/guard-shared" "$TEST_TMP_DIR/guard-home" "$TEST_TMP_DIR/guard-own"
+cp "$PROJECT_ROOT/tests/helpers/test-framework.sh" "$TEST_TMP_DIR/guard/tests/helpers/"
+chmod +t "$TEST_TMP_DIR/guard-shared"
+ln -s "$TEST_TMP_DIR/guard/tests/helpers/test-framework.sh" "$TEST_TMP_DIR/guard-link.sh"
+for guard_dir in guard guard-bare guard-link guard-shared guard-home guard-own; do
+    guard_source="$TEST_TMP_DIR/guard/tests/helpers/test-framework.sh"
+    if [[ "$guard_dir" == guard-bare ]]; then guard_dir=guard guard_source=test-framework.sh; fi
+    if [[ "$guard_dir" == guard-link ]]; then guard_dir=guard guard_source="$TEST_TMP_DIR/guard-link.sh"; fi
+    touch "$TEST_TMP_DIR/$guard_dir/keep"
+    guard_rc=0
+    HOME="$TEST_TMP_DIR/guard-home" TEST_TMP_DIR="$TEST_TMP_DIR/$guard_dir" \
+        bash -c 'cd "$1"; source "$2"; test_suite guard; rm -rf "$TEST_TMP_DIR"' _ \
+        "$TEST_TMP_DIR/guard/tests/helpers" "$guard_source" >/dev/null 2>&1 || guard_rc=$?
+    if [[ "$guard_dir" == guard-own ]]; then
+        [[ "$guard_rc" -eq 0 && ! -e "$TEST_TMP_DIR/$guard_dir" ]] || guard_failures+=" $guard_dir"
+    else
+        [[ "$guard_rc" -eq 2 && -e "$TEST_TMP_DIR/$guard_dir/keep" ]] || guard_failures+=" $guard_dir($guard_source)"
+    fi
+done
+if [[ -z "$guard_failures" ]]; then test_pass; else test_fail "wrong temp-directory decision:$guard_failures"; fi
 
 test_summary

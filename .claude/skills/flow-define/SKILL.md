@@ -37,33 +37,6 @@ to the current design artifact. Do not create a parallel context or memory file.
 Keep installation, authentication, entitlement, readiness, billing, quota, seat,
 contribution, and vote distinct.
 
-## Pre-Definition: State Check
-
-Before starting definition:
-1. Read `.octo/STATE.md` to verify Discover phase complete
-2. Update STATE.md:
-   - current_phase: 2
-   - phase_position: "Definition"
-   - status: "in_progress"
-
-```bash
-# Verify Discover phase is complete
-if [[ -f ".octo/STATE.md" ]]; then
-  discover_status=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" get_phase_status 1)
-  if [[ "$discover_status" != "complete" ]]; then
-    echo "⚠️ Warning: Discover phase not marked complete. Consider running discovery first."
-  fi
-fi
-
-# Update state for Definition phase
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_state \
-  --phase 2 \
-  --position "Definition" \
-  --status "in_progress"
-```
-
----
-
 ## Execution Contract
 
 This skill uses **ENFORCED execution mode**. You MUST follow this exact sequence.
@@ -147,30 +120,55 @@ ${provider_availability}
 
 ### STEP 2: Read Prior State
 
-**Before executing the workflow, read any prior context:**
+Read and validate prior context before recording the Definition phase. If the
+project has Markdown state, check Discover's status and update the phase there
+as well.
 
 ```bash
-# Initialize state if needed
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" init_state
-
-# Set current workflow
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" set_current_workflow "flow-define" "define"
-
-# Get prior decisions (if any)
-prior_decisions=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" get_decisions "all")
-
-# Get context from discover phase
-discover_context=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" get_context "discover") || exit 1
-
-# Display what you found (if any)
-if [[ "$discover_context" != "null" ]]; then
-  echo "📋 Building on discovery findings:"
-  echo "  $discover_context"
+define_plugin_root="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+state_manager="$define_plugin_root/scripts/state-manager.sh"
+if ! "$state_manager" init_state ||
+   ! prior_decisions=$("$state_manager" get_decisions all) ||
+   ! discover_context=$("$state_manager" get_context discover); then
+  printf '%s\n' 'Define workflow stopped: could not load prior workflow state.' >&2
+  exit 1
 fi
 
-if [[ "$prior_decisions" != "[]" && "$prior_decisions" != "null" ]]; then
-  echo "📋 Respecting prior decisions:"
-  echo "$prior_decisions" | jq -r '.[] | "  - \(.decision) (\(.phase)): \(.rationale)"'
+if ! decision_summary=$(jq -ers '
+    if length != 1 then error("Expected one saved decision value") else .[0] end
+    | if . == null then []
+      elif type == "array" then .
+      else error("Expected a saved decision array")
+      end
+    | if any(.[]; type != "object") then error("Expected a saved decision object") else . end
+    | map("  - \(.decision) (\(.phase)): \(.rationale)") | join("\n")
+  ' <<< "$prior_decisions"); then
+  printf '%s\n' 'Define workflow stopped: could not read prior decisions.' >&2
+  exit 1
+fi
+
+if [[ -f ".octo/STATE.md" ]]; then
+  project_state_tool="$define_plugin_root/scripts/octo-state.sh"
+  discover_status=$("$project_state_tool" get_phase_status 1) || exit 1
+  if [[ "$discover_status" != "complete" ]]; then
+    echo "⚠️ Warning: Discover phase not marked complete. Consider running discovery first."
+  fi
+  "$project_state_tool" update_state \
+    --phase 2 \
+    --position "Definition" \
+    --status "in_progress" || exit 1
+fi
+if ! "$state_manager" set_current_workflow flow-define define; then
+  printf '%s\n' 'Define workflow stopped: could not record the Define phase.' >&2
+  exit 1
+fi
+
+if [[ "$discover_context" != "null" ]]; then
+  printf '%s\n' '📋 Building on discovery findings:' "  $discover_context"
+fi
+
+if [[ -n "$decision_summary" ]]; then
+  printf '%s\n' '📋 Respecting prior decisions:' "$decision_summary"
 fi
 ```
 
