@@ -40,8 +40,9 @@ scenarios = ('host only', 'existing state', 'Git trace', 'opted in', 'unborn', '
              'missing state', 'roadmap only', 'unsupported history', 'later phase',
              'missing phase', 'invalid phase', 'duplicate phase',
              'phase advances after tag', 'root lookup failure', 'invalid nested checkout',
-             'revision moves before tag', 'revision moves after tag', 'detached HEAD')
-moving_revisions = ('revision moves before tag', 'revision moves after tag')
+             'revision moves before tag', 'revision moves during tag', 'revision moves after tag',
+             'detached HEAD')
+moving_revisions = ('revision moves before tag', 'revision moves during tag', 'revision moves after tag')
 bad_timestamps = {
     'failed timestamp': 'exit 7',
     'failed timestamp with output': 'printf "20261117-071700\\n"; exit 7',
@@ -117,15 +118,17 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                             '  cp .octo/STATE.md state-after-deliver.md\n'
                             'fi\n')
                         git_wrapper.chmod(0o755)
-                    if scenario == 'revision moves after tag':
+                    if scenario in ('revision moves during tag', 'revision moves after tag'):
                         env['FIXTURE_GIT'] = shutil.which('git')
                         git_wrapper = binaries / 'git'
+                        run_tag = '"$FIXTURE_GIT" "$@" || exit $?'
+                        advance = '"$FIXTURE_GIT" commit --allow-empty -qm "concurrent change" || exit $?'
+                        steps = (advance, run_tag) if scenario == 'revision moves during tag' else (run_tag, advance)
                         git_wrapper.write_text(
                             '#!/bin/sh\n'
-                            '"$FIXTURE_GIT" "$@" || exit $?\n'
                             'if [ "$1" = tag ] && [ "$#" -gt 1 ]; then\n'
-                            '  "$FIXTURE_GIT" commit --allow-empty -qm "concurrent change" || exit $?\n'
-                            'fi\n')
+                            + ''.join(f'  {step}\n' for step in steps)
+                            + 'else\n  exec "$FIXTURE_GIT" "$@"\nfi\n')
                         git_wrapper.chmod(0o755)
                     if scenario == 'root lookup failure':
                         env['FIXTURE_GIT'] = shutil.which('git')
@@ -160,8 +163,9 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                     initial_state = ('# Octo State\n\n**Schema:** 2.0\n**Current Phase:** 2\n'
                                      '**Current Position:** Definition\n**Status:** in_progress\n'
                                      '\n## History\n\n- earlier note\n')
-                    if scenario in ('existing state', 'Git trace', 'opted in', 'unsupported history', 'later phase',
-                                    'phase advances after tag') or scenario in bad_phase_headers or scenario in bad_timestamps or scenario in moving_revisions:
+                    if (scenario in ('existing state', 'Git trace', 'opted in', 'unsupported history',
+                                     'later phase', 'phase advances after tag', *moving_revisions)
+                            or scenario in bad_phase_headers or scenario in bad_timestamps):
                         state.parent.mkdir()
                         if scenario in bad_phase_headers:
                             initial_state = initial_state.replace('**Current Phase:** 2\n', bad_phase_headers[scenario])
@@ -183,7 +187,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                     valid = ((result.returncode == 0) == completes
                              and ('recipe completed' in result.stdout) == completes)
                     if completes or scenario in ('unsupported history', 'phase advances after tag',
-                                                 'revision moves after tag'):
+                                                 'revision moves during tag', 'revision moves after tag'):
                         valid = valid and git('tag') == tag
                         valid = valid and git('rev-parse', tag + '^{}') == admitted_head
                     else:
