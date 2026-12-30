@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [12.3.11] - 2026-12-29
+
 ### Fixed
 
 - Define stops before phase discussion if it cannot read saved workflow state or record its phase. Malformed saved decisions also stop the workflow. ([#1865][v12.3.11-1865], [#1304])

@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "12.3.10",
-  "description": "v12.3.10 \u2014 Keep file names literal in commit steps and stop Spec when workflow state is unavailable. Run /octo:setup.",
+  "version": "12.3.11",
+  "description": "v12.3.11 \u2014 Stop Define when workflow state is unavailable and credit Design Shotgun variants to verified providers. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"

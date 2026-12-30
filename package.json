@@ -1,6 +1,6 @@
 {
   "name": "@nyldn/octopus",
-  "version": "12.3.10",
+  "version": "12.3.11",
   "description": "Claude Octopus - Multi-AI orchestration plugin for Claude Code. Three brains, one workflow.",
   "main": "scripts/orchestrate.sh",
   "bin": {
