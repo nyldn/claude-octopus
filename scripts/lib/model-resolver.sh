@@ -541,7 +541,7 @@ resolve_octopus_model() {
     # Config checksums cannot invalidate an old no-config default after an upgrade.
     local cache_revision=MC_V2
     [[ "$canonical_provider" == qwen ]] && cache_revision=MC_V4
-    [[ "$canonical_provider" == xindu ]] && cache_revision="MC_V4_${xindu_review_stage}"
+    [[ "$canonical_provider" == xindu ]] && cache_revision="MC_V5_${xindu_review_stage}"
     # V4: V3 entries predate reading saved Spark settings as Luna.
     [[ "$canonical_provider" == codex ]] && cache_revision=MC_V4
     # Claude defaults follow the installed CLI, which can change during a session.

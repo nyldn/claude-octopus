@@ -54,7 +54,8 @@ octo_xindu_route_model() {
     fi
     [[ "$target" =~ ^[A-Za-z0-9][A-Za-z0-9._:/@-]*$ ]] || return 1
     model=$(jq -r --arg target "$target" '
-        .providers.xindu[$target] |
+        .providers.xindu |
+        (if .[$target] == null then .[$target + "_model"] else .[$target] end) |
         if . == null then empty
         elif type == "string" and length > 0 and (test("[\u0000-\u0020\u007f]") | not)
         then . else error("invalid Xindu capability model") end
@@ -72,16 +73,20 @@ octo_xindu_available() {
         resolve_provider_env XINDU_API_KEY 2>/dev/null || true
     fi
     _octo_value_has_nonwhitespace "${XINDU_API_KEY:-}" || return 1
-    # An explicit review can select a phase model without a provider default.
-    # Check that route through the same resolver as dispatch, including pins
-    # and restrictions. The caller still owns quota and provider admission.
-    if [[ $# -eq 0 && -n "${OCTOPUS_REVIEW_SINGLE_PROVIDER:-}" ]] &&
-       [[ "$(octo_provider_canonical "$OCTOPUS_REVIEW_SINGLE_PROVIDER" 2>/dev/null)" == xindu ]]; then
-        if ! declare -f resolve_octopus_model >/dev/null 2>&1; then
-            source "${_openai_compatible_lib_dir}/model-resolver.sh" || return 1
-        fi
-        resolve_octopus_model xindu xindu-agent review general-reviewer >/dev/null
+    if [[ $# -gt 0 ]]; then
+        octo_xindu_model "$1" >/dev/null
         return $?
     fi
-    octo_xindu_model "$@" >/dev/null
+
+    # Match dispatch for unqualified seats, including configured tiers and
+    # the first-round role used to admit explicit single-provider review.
+    if ! declare -f resolve_octopus_model >/dev/null 2>&1; then
+        source "${_openai_compatible_lib_dir}/model-resolver.sh" || return 1
+    fi
+    if [[ -n "${OCTOPUS_REVIEW_SINGLE_PROVIDER:-}" ]] &&
+       [[ "$(octo_provider_canonical "$OCTOPUS_REVIEW_SINGLE_PROVIDER" 2>/dev/null)" == xindu ]]; then
+        OCTOPUS_MODEL_READ_ONLY=true resolve_octopus_model xindu xindu-agent review general-reviewer >/dev/null
+        return $?
+    fi
+    OCTOPUS_MODEL_READ_ONLY=true resolve_octopus_model xindu xindu-agent >/dev/null
 }

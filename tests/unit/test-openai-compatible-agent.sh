@@ -1133,6 +1133,40 @@ group_xindu_agent() {
         test_fail "qualified route fell back to a different Xindu model or bypassed its allowlist"
     fi
 
+    test_case "Xindu route and tier capabilities accept the _model alias after an exact key"
+    if (
+        export OCTOPUS_PROVIDERS_CONFIG="$HOME/.claude-octopus/config/providers.json"
+        export XINDU_ALLOWED_MODELS=vendor/alias
+        printf '%s\n' '{"providers":{"xindu":{"fast_model":"vendor/alias"}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+        bash "$config_helper" route review xindu:fast >/dev/null &&
+            bash "$config_helper" tier budget xindu fast >/dev/null &&
+            [[ "$(get_agent_command xindu-agent review)" == *"--model vendor/alias "* ]] &&
+            [[ "$(OCTOPUS_COST_MODE=budget get_agent_command xindu-agent develop)" == *"--model vendor/alias "* ]] &&
+            printf '%s\n' '{"providers":{"xindu":{"fast":"vendor/exact","fast_model":"vendor/alias"}},"routing":{"phases":{"review":"xindu:fast"}}}' > "$OCTOPUS_PROVIDERS_CONFIG" &&
+            ! get_agent_command xindu-agent review >/dev/null 2>&1 &&
+            [[ "$(XINDU_ALLOWED_MODELS=vendor/exact get_agent_command xindu-agent review)" == *"--model vendor/exact "* ]]
+    ); then
+        test_pass
+    else
+        test_fail "Xindu capability aliases did not respect exact-key precedence and the allowlist"
+    fi
+
+    test_case "tier-only Xindu configuration admits unqualified seats and preserves exact selection"
+    printf '%s\n' '{"tiers":{"standard":{"xindu":"vendor/tier"}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+    if (
+        export OCTOPUS_COST_MODE=standard XINDU_ALLOWED_MODELS=vendor/tier
+        [[ "$(get_agent_model xindu-agent)" == vendor/tier ]] &&
+            is_agent_available_v2 xindu-agent && check_provider_health xindu &&
+            [[ "$(detect_providers)" == *xindu:api-key* ]] &&
+            [[ "$(_octo_provider_static_readiness xindu)" == available\|ready\|* ]] &&
+            ! is_agent_available_v2 xindu-agent:vendor/other &&
+            ! XINDU_ALLOWED_MODELS=vendor/other is_agent_available_v2 xindu-agent
+    ); then
+        test_pass
+    else
+        test_fail "Xindu availability disagreed with tier dispatch or replaced a blocked model"
+    fi
+
     test_case "Xindu tiers resolve qualified and bare capabilities before enforcing allowlists"
     if (
         export OCTOPUS_PROVIDERS_CONFIG="$HOME/.claude-octopus/config/providers.json"
