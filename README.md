@@ -183,7 +183,7 @@ Octopus aligns with the **Agent Plugins v1.0.0** open `plugin.json` specificatio
 [Staged Review](docs/COMMAND-REFERENCE.md#octostaged-review) stops when Git cannot list the selected working-tree paths and keeps commit reviews on the selected commit even if HEAD moves. Review uncommitted submodule changes inside the submodule.
 [Ship](docs/COMMAND-REFERENCE.md#ship) audits the delivery branch from its common ancestor with the target. It checks the saved report before displaying its findings and stops if Git settings can hide local edits.
 [Doc Sync](skills/skill-doc-sync/SKILL.md) documents committed changes and leaves unrelated staged work in the index when it commits its own edits.
-[Develop](skills/flow-develop/SKILL.md) reads saved decisions and context before advancing the phase and requires a readable synthesis before saving implementation state.
+The [`flow-develop` skill](skills/flow-develop/SKILL.md) reads saved decisions and context before advancing the phase and requires a readable synthesis before saving implementation state.
 [Task Management](skills/skill-task-management/SKILL.md) checkpoints the files you confirm and preserves unrelated staged work.
 Octopus stops provider dispatch when it cannot read your active provider allowlist.
 
