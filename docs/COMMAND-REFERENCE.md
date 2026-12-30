@@ -710,6 +710,8 @@ merge base with the fetched default branch advertised by `origin`. It reads the
 remote branch name without fetching or prompting. If the lookup is unavailable,
 it reports the cached or local ref it uses. If the selected default has no
 common history with the feature branch, Doc Sync stops before editing.
+Doc Sync checks the original checkout, branch, and commit before staging or
+committing. If any changes, rerun Doc Sync from the intended checkout.
 If the current branch has an open pull request, Doc Sync adds a documentation
 summary to the description. A repeat run updates the same section. If Doc Sync
 detects that the description changed while it was working, it asks you to retry.
