@@ -19,38 +19,6 @@ disable-model-invocation: true
 
 {{PREAMBLE}}
 
-## Pre-Delivery: State Check
-
-If `.octo/STATE.md` exists at the project root, check Develop's status and
-mark phase 4 in progress. Stop if either operation fails or the saved phase
-is missing, invalid or past phase 4. Projects using only host state can
-continue without project Markdown. Projects that enable persistence or have
-a roadmap must restore missing project state before continuing.
-
-```bash
-project_state_tool="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh"
-project_dir=$("$project_state_tool" project_root) || exit 1
-cd -- "$project_dir" || exit 1
-if [[ -f ".octo/STATE.md" ]]; then
-  develop_status=$("$project_state_tool" get_phase_status 3) || exit 1
-  if [[ "$develop_status" != "complete" ]]; then
-    echo "⚠️ Warning: Develop phase not marked complete. Consider completing development first."
-  fi
-
-  "$project_state_tool" update_state \
-    --max-current-phase 4 \
-    --phase 4 \
-    --position "Delivery" \
-    --status "in_progress" || exit 1
-elif [[ "${OCTOPUS_PROJECT_PERSISTENCE:-false}" == true ||
-        -e ".octo/STATE.md" || -L ".octo/STATE.md" ||
-        -e ".octo/ROADMAP.md" || -L ".octo/ROADMAP.md" ]]; then
-  printf '%s\n' 'Delivery project state is missing or is not a regular file: .octo/STATE.md' >&2
-  exit 1
-fi
-```
-
-
 ## ⚠️ EXECUTION CONTRACT (MANDATORY - CANNOT SKIP)
 
 This skill uses **ENFORCED execution mode**. You MUST follow this exact sequence.
@@ -144,22 +112,47 @@ Provider Availability:
 
 ### STEP 3: Read Prior State (MANDATORY - State Management)
 
-**Before executing the workflow, read full project context:**
+Check project state and load the saved decisions and context before recording
+Deliver in either state file. Projects using only host state can continue
+without project Markdown. Projects with persistence enabled or a roadmap must
+restore missing project state before continuing.
 
 ```bash
-# Initialize state if needed
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" init_state || exit 1
+plugin_root="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+project_state_tool="$plugin_root/scripts/octo-state.sh"
+workflow_state_tool="$plugin_root/scripts/state-manager.sh"
+project_dir=$("$project_state_tool" project_root) || exit 1
+cd -- "$project_dir" || exit 1
 
-# Set current workflow
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" set_current_workflow "flow-deliver" "deliver" || exit 1
+has_project_state=false
+if [[ -f ".octo/STATE.md" ]]; then
+  "$project_state_tool" check_current_phase 4 || exit 1
+  develop_status=$("$project_state_tool" get_phase_status 3) || exit 1
+  if [[ "$develop_status" != "complete" ]]; then
+    echo "⚠️ Warning: Develop phase not marked complete. Consider completing development first."
+  fi
+  has_project_state=true
+elif [[ "${OCTOPUS_PROJECT_PERSISTENCE:-false}" == true ||
+        -e ".octo/STATE.md" || -L ".octo/STATE.md" ||
+        -e ".octo/ROADMAP.md" || -L ".octo/ROADMAP.md" ]]; then
+  printf '%s\n' 'Delivery project state is missing or is not a regular file: .octo/STATE.md' >&2
+  exit 1
+fi
 
-# Get all prior decisions (critical for validation)
-prior_decisions=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" get_decisions "all") || exit 1
+"$workflow_state_tool" init_state || exit 1
+prior_decisions=$("$workflow_state_tool" get_decisions all) || exit 1
+discover_context=$("$workflow_state_tool" get_context discover) || exit 1
+define_context=$("$workflow_state_tool" get_context define) || exit 1
+develop_context=$("$workflow_state_tool" get_context develop) || exit 1
 
-# Get context from all prior phases
-discover_context=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" get_context "discover") || exit 1
-define_context=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" get_context "define") || exit 1
-develop_context=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" get_context "develop") || exit 1
+if [[ "$has_project_state" == true ]]; then
+  "$project_state_tool" update_state \
+    --max-current-phase 4 \
+    --phase 4 \
+    --position "Delivery" \
+    --status "in_progress" || exit 1
+fi
+"$workflow_state_tool" set_current_workflow flow-deliver deliver || exit 1
 
 # Display what you found (validation needs full context)
 echo "📋 Validation Context Summary:"

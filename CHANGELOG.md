@@ -2,6 +2,54 @@
 
 ## [Unreleased]
 
+## [12.3.11] - 2026-12-29
+
+### Fixed
+
+- Define stops on invalid decisions, unreadable state, or a failed phase write. ([#1865][v12.3.11-1865], [#1304])
+- Design Shotgun credits confirmed providers and can use one direction. ([#1869][v12.3.11-1869], [#1304])
+
+### Changed
+
+- Tests reject sticky or protected temp paths. Use a new, empty directory per run. ([#1867][v12.3.11-1867])
+
+[v12.3.11-1865]: https://github.com/nyldn/claude-octopus/pull/1865
+[v12.3.11-1867]: https://github.com/nyldn/claude-octopus/pull/1867
+[v12.3.11-1869]: https://github.com/nyldn/claude-octopus/pull/1869
+
+## [12.3.10] - 2026-12-29
+
+### Fixed
+
+- Quick Mode, task checkpoints, and Doc Sync keep file names literal. ([#1863][v12.3.10-1863], [#1304])
+- Spec stops when it cannot load workflow state or record its phase. ([#1864][v12.3.10-1864], [#1304])
+  It stops before feature preparation or provider research.
+
+### Changed
+
+- Run the Tangle missing-marker test in a disposable checkout so it cannot affect other tests. ([#1861][v12.3.10-1861])
+
+[v12.3.10-1861]: https://github.com/nyldn/claude-octopus/pull/1861
+[v12.3.10-1863]: https://github.com/nyldn/claude-octopus/pull/1863
+[v12.3.10-1864]: https://github.com/nyldn/claude-octopus/pull/1864
+
+## [12.3.9] - 2026-12-29
+
+### Fixed
+
+- Develop requires a readable synthesis before saving state. ([#1857][v12.3.9-1857], [#1304])
+- Task checkpoints commit only confirmed files and preserve unrelated staged work. ([#1858][v12.3.9-1858], [#1304])
+- Provider dispatch stops if the active allowlist is unreadable. ([#1860][v12.3.9-1860], [#1304])
+
+### Changed
+
+- Workflow contract tests follow relative links to skill references. ([#1859][v12.3.9-1859])
+
+[v12.3.9-1857]: https://github.com/nyldn/claude-octopus/pull/1857
+[v12.3.9-1858]: https://github.com/nyldn/claude-octopus/pull/1858
+[v12.3.9-1859]: https://github.com/nyldn/claude-octopus/pull/1859
+[v12.3.9-1860]: https://github.com/nyldn/claude-octopus/pull/1860
+
 ## [12.3.8] - 2026-12-28
 
 ### Fixed

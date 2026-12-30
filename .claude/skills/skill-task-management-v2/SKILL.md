@@ -115,10 +115,34 @@ git diff --stat
 
 **Option A: Git-based checkpoint (if git repo)**
 
+Use this option when the user requests a Git checkpoint. From the repository
+root, inspect staged and unstaged changes and review the contents of any new
+files. Confirm the individual paths to commit with the user. If a file mixes
+checkpoint changes with unrelated edits, use the task checkpoint until those
+changes can be separated. For a rename, include both the old and new path. Use the
+task checkpoint if a path contains a line break or matches the closing marker.
+
 ```bash
-# Create a work-in-progress commit
-git add .
-git commit -m "WIP: [description of current state]
+# Replace the example line with the confirmed paths, one per line, relative to the
+# repository root. Paste them unquoted and unescaped; this block never expands them.
+CHECKPOINT_FILES=()
+while IFS= read -r checkpoint_file; do
+  CHECKPOINT_FILES+=("$checkpoint_file")
+done <<'OCTO_CHECKPOINT_PATHS'
+path/to/checkpoint-file
+OCTO_CHECKPOINT_PATHS
+[[ -n "${CHECKPOINT_FILES[0]:-}" ]] || exit 1
+
+for checkpoint_file in "${CHECKPOINT_FILES[@]}"; do
+  if [[ -f "$checkpoint_file" || -L "$checkpoint_file" ]]; then
+    git --literal-pathspecs add --intent-to-add -- "$checkpoint_file" || exit 1
+  elif [[ -e "$checkpoint_file" || "$(git cat-file -t "HEAD:$checkpoint_file" 2>/dev/null)" != blob ]]; then
+    printf 'Checkpoint needs an individual file path: %s\n' "$checkpoint_file" >&2
+    exit 1
+  fi
+done
+
+git --literal-pathspecs commit --only -m "WIP: [description of current state]
 
 Progress checkpoint - work in progress
 Not ready for review or merge
@@ -128,8 +152,11 @@ Current state:
 - [What's in progress]
 - [What's next]
 
-Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>"
+Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>" -- "${CHECKPOINT_FILES[@]}" || exit 1
 ```
+
+If Git refuses the checkpoint, report the failure and keep the work available
+for retry.
 
 **Option B: Task-based checkpoint (preferred for tracking)**
 
@@ -663,7 +690,7 @@ Action:
 | User Intent | Skill Action | Tool Used |
 |-------------|--------------|-----------|
 | "add to todos" | Gather details, create task | TaskCreate |
-| "save progress" | Create checkpoint task + WIP commit | TaskCreate + git |
+| "save progress" | Create a checkpoint task. Create a WIP commit when requested. | TaskCreate, git |
 | "resume tasks" | Load task state, show status, ask direction | TaskList |
 | "proceed to next" | Complete current, start next | TaskUpdate |
 | "checkpoint this" | Create detailed checkpoint task | TaskCreate |

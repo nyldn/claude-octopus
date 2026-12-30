@@ -37,6 +37,41 @@ check() {
     if "$@" >/dev/null 2>&1; then test_pass; else test_fail "$name"; fi
 }
 
+for allowlist_scope in session global; do
+    test_case "provider policy denies dispatch when the $allowlist_scope allowlist cannot be read"
+    if (
+        unset OCTO_ALLOWED_PROVIDERS CLAUDE_CODE_SESSION_ID CLAUDE_CODE_SESSION
+        export OCTOPUS_CONFIG_DIR="$TEST_TMP_DIR/allowlist-$allowlist_scope"
+        export OCTOPUS_SESSION_ID=allowlist-fixture
+        source "$PROJECT_ROOT/scripts/lib/provider-allowlist.sh"
+        mkdir -p "$OCTOPUS_CONFIG_DIR" || exit 1
+        path="$OCTOPUS_CONFIG_DIR/provider-allowlist"
+        if [[ "$allowlist_scope" == session ]]; then
+            printf 'agy\n' > "$path" || exit 1
+            path+=.allowlist-fixture
+        fi
+        printf 'codex\n' > "$path" || exit 1
+        octo_provider_allowed codex && ! octo_provider_allowed agy || exit 1
+
+        tr() {
+            if [[ "${1:-}" == '\n' && "${2:-}" == ' ' ]]; then
+                # Simulate a read that fails after already producing some output.
+                printf 'codex '
+                return 1
+            fi
+            command tr "$@"
+        }
+        if octo_provider_allowed codex || octo_provider_allowed agy; then exit 1; fi
+        OCTO_ALLOWED_PROVIDERS=agy octo_provider_allowed agy || exit 1
+
+        export -f tr
+        model_config="$PROJECT_ROOT/scripts/helpers/octo-model-config.sh"
+        if bash "$model_config" providers || bash "$model_config" enable agy ||
+           bash "$model_config" disable codex; then exit 1; fi
+        [[ "$(cat "$path")" == codex ]]
+    ); then test_pass; else test_fail "failed $allowlist_scope policy was treated as usable"; fi
+done
+
 # ════════════════════════════════════════════════════════════════════════════
 # Dynamic fleet diversity. Admission is stubbed so the fleet is deterministic on
 # a runner with no provider CLI installed.

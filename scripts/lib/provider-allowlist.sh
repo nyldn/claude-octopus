@@ -82,7 +82,7 @@ octo_provider_allowlist_value() {
     local session_file
     session_file="$(octo_provider_allowlist_session_file)"
     if [[ -f "$session_file" ]]; then
-        tr '\n' ' ' < "$session_file"
+        tr '\n' ' ' < "$session_file" || return 1
         printf '\n'
         return 0
     fi
@@ -90,7 +90,7 @@ octo_provider_allowlist_value() {
     local global_file
     global_file="$(octo_provider_allowlist_global_file)"
     if [[ -f "$global_file" ]]; then
-        tr '\n' ' ' < "$global_file"
+        tr '\n' ' ' < "$global_file" || return 1
         printf '\n'
         return 0
     fi
@@ -107,7 +107,7 @@ octo_provider_allowed() {
     requested_canonical="$(octo_provider_canonical "$provider" 2>/dev/null || printf '%s' "$provider")"
 
     local allowed
-    allowed="$(octo_provider_allowlist_value)"
+    allowed="$(octo_provider_allowlist_value)" || return 1
     if [[ -z "$allowed" ]]; then
         return 0
     fi

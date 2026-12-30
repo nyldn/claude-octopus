@@ -620,6 +620,10 @@ Definition phase — Clarify requirements and scope with multi-AI consensus.
 - `octo clarify scope of Y`
 - `octo scope out Z feature`
 
+Define stops before phase discussion when it cannot load workflow state,
+read valid saved decisions, or record its phase. Correct the reported
+state error before retrying.
+
 ---
 
 ### `/octo:develop`
@@ -969,6 +973,10 @@ NLSpec authoring — structured specification from multi-AI research.
 Spec shows whether Codex and Antigravity are available, need setup, or are
 missing. If the readiness check fails or neither provider is available, run
 `/octo:setup` before retrying Spec.
+
+Spec also stops before feature preparation or provider research if it cannot
+load workflow state or record its phase. Fix the reported state error and
+retry Spec.
 
 **When to use:** Starting a new project from scratch, defining requirements before implementation, creating a specification for handoff.
 
@@ -1501,6 +1509,14 @@ Full UI/UX design workflow with BM25 design intelligence and optional Figma inte
 - 🔵 Claude (ui-ux-designer persona) — Design synthesis and specification
 - 🎨 Figma MCP — Design context when a Figma URL is provided
 - 🧩 shadcn MCP — Component suggestions when available
+
+**Design Shotgun** starts variant dispatch when at least three distinct
+provider routes are ready, permitted by the allowlist, and able to receive the
+approved brief in isolation. Each displayed variant is credited to the route
+that returned it. The comparison board appears when at least two usable
+variants return. If only one returns, use that direction. If no usable
+variants return or fewer than three routes qualify, develop one direction
+from the design research.
 
 **Multi-LLM design critique**: Between Define and Develop, the host and any
 available external reviewers allowed by the current provider allowlist review
