@@ -498,7 +498,7 @@ research_synthesis_result() {
 # verification and the optional repair, which reads the verification report.
 research_synthesize_probe() {
     local task_group="$2" prompt="$3" usable="${4:-0}"
-    local mode="${5:-recover}" failed_providers="${6:-}" collect_sources=false
+    local mode="${5:-recover}" failed_providers="${6:-}" collect_sources=false stage
     case "$mode" in
         resume)
             # A direct verification could have completed between the workflow's
@@ -509,7 +509,8 @@ research_synthesize_probe() {
         collect) collect_sources=true ;;
         recover)
             if research_synthesis_already_complete "$task_group" true; then return 0; fi
-            case "$(research_manifest_value "$RESEARCH_RUN_DIR/manifest.json" stage)" in
+            stage=$(research_manifest_value "$RESEARCH_RUN_DIR/manifest.json" stage) || return 1
+            case "$stage" in
                 initialized|providers_complete)
                     # Collection publishes the ledger before advancing the manifest.
                     # Preserve any fetched evidence even if catalog publication stopped.
@@ -518,6 +519,13 @@ research_synthesize_probe() {
                     else
                         # Standalone recovery does not fetch new evidence.
                         OCTOPUS_RESEARCH_FETCH=false research_collect_sources "$task_group" || return 1
+                    fi
+                    ;;
+                *)
+                    # A subsequent interrupted collection can leave newer snapshots
+                    # behind even when a previous catalog was already published.
+                    if [[ -e "$RESEARCH_RUN_DIR/sources.jsonl" || -L "$RESEARCH_RUN_DIR/sources.jsonl" ]]; then
+                        research_publish_source_catalog "$RESEARCH_RUN_DIR" check || return 1
                     fi
                     ;;
             esac
@@ -1197,14 +1205,19 @@ research_collect_sources() {
 }
 
 research_publish_source_catalog() (
-    local run_dir="$1" sources="$1/sources.jsonl" catalog="$1/source-catalog.md"
+    local run_dir="$1" sources="$1/sources.jsonl" catalog="$1/source-catalog.md" mode="${2:-publish}"
     local staged source_ids sid surl spub sind sstatus snapshot expected_sha actual_sha index=0 fetched=0
-    [[ -f "$sources" && -r "$sources" && ! -d "$catalog" ]] || return 1
+    [[ -f "$sources" && -r "$sources" ]] || return 1
     source_ids=$(sed -n 's/.*"source_id":"\([^"]*\)".*/\1/p' "$sources") || return 1
-    staged=$(mktemp "$run_dir/.source-catalog.XXXXXXXX") || return 1
-    # Bash 3.2 can drop function locals before running the EXIT trap.
-    # shellcheck disable=SC2064
-    trap "rm -f -- $(printf '%q' "$staged")" EXIT
+    if [[ "$mode" == check ]]; then
+        staged=/dev/null
+    else
+        [[ ! -d "$catalog" ]] || return 1
+        staged=$(mktemp "$run_dir/.source-catalog.XXXXXXXX") || return 1
+        # Bash 3.2 can drop function locals before running the EXIT trap.
+        # shellcheck disable=SC2064
+        trap "rm -f -- $(printf '%q' "$staged")" EXIT
+    fi
     {
         printf '%s\n\n' '# Research Source Catalog' || return 1
         if [[ -z "$source_ids" ]]; then
@@ -1233,6 +1246,7 @@ research_publish_source_catalog() (
             done <<< "$source_ids"
         fi
     } > "$staged" || return 1
+    [[ "$mode" != check ]] || return 0
     mv -f "$staged" "$catalog" || return 1
     research_run_update "evidence_ready" "running" "sources=$index fetched=$fetched"
 )

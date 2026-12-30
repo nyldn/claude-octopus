@@ -293,10 +293,12 @@ else
     test_fail "standalone synthesis skipped evidence collection"
 fi
 
-for recovered_snapshot in unchanged replaced missing; do
-    test_case "offline recovery checks retained evidence before reusing the ledger ($recovered_snapshot)"
+for recovery_case in {providers_complete,evidence_ready,drafting}:{unchanged,replaced,missing}; do
+    recovery_stage="${recovery_case%:*}"
+    recovered_snapshot="${recovery_case#*:}"
+    test_case "offline recovery checks retained evidence before reusing the ledger ($recovery_stage, $recovered_snapshot)"
     if (
-        RESULTS_DIR="$TEST_ROOT/committed-evidence-$recovered_snapshot"
+        RESULTS_DIR="$TEST_ROOT/committed-evidence-$recovery_stage-$recovered_snapshot"
         OCTOPUS_RESEARCH_ROOT="$RESULTS_DIR/research"
         mkdir -p "$RESULTS_DIR" || exit 1
         OCTOPUS_RESEARCH_EVIDENCE=true
@@ -308,14 +310,20 @@ for recovered_snapshot in unchanged replaced missing; do
         printf '%s\n' 'See https://example.com/research' > "$RESULTS_DIR/codex-probe-committed-evidence-0.md"
         probe_result_file_is_usable() { return 0; }
         research_fetch_url() { printf '%s\n' 'Adoption reached 41%.' > "$2"; }
-        (
-            research_run_update() { return 73; }
-            research_collect_sources committed-evidence
-        ) && exit 1
+        if [[ "$recovery_stage" == providers_complete ]]; then
+            (
+                research_run_update() { return 73; }
+                research_collect_sources committed-evidence
+            ) && exit 1
+            rm "$RESEARCH_RUN_DIR/source-catalog.md" || exit 1
+        else
+            research_collect_sources committed-evidence || exit 1
+            research_run_update "$recovery_stage" running || exit 1
+            cp "$RESEARCH_RUN_DIR/source-catalog.md" "$RESULTS_DIR/original-catalog" || exit 1
+        fi
         ledger="$RESEARCH_RUN_DIR/sources.jsonl"
         cp "$ledger" "$RESULTS_DIR/original-ledger" || exit 1
         [[ "$(research_source_field "$ledger" S001 fetch_status)" == fetched ]] || exit 1
-        rm "$RESEARCH_RUN_DIR/source-catalog.md" || exit 1
         snapshot="$RESEARCH_RUN_DIR/snapshots/S001.body"
         case "$recovered_snapshot" in
             replaced) printf '%s\n' 'Adoption reached 42%.' > "$snapshot" || exit 1 ;;
@@ -337,11 +345,17 @@ for recovered_snapshot in unchanged replaced missing; do
         cmp -s "$ledger" "$RESULTS_DIR/original-ledger" || exit 1
         stage=$(research_manifest_value "$RESEARCH_RUN_DIR/manifest.json" stage) || exit 1
         if [[ "$recovered_snapshot" == unchanged ]]; then
-            [[ "$result" == 0 && "$stage" == evidence_ready && -f "$RESULTS_DIR/synthesis-started" ]] &&
+            expected_stage="$recovery_stage"
+            if [[ "$recovery_stage" == providers_complete ]]; then expected_stage=evidence_ready; fi
+            [[ "$result" == 0 && "$stage" == "$expected_stage" && -f "$RESULTS_DIR/synthesis-started" ]] &&
                 grep -Fq 'snapshot: fetched' "$RESEARCH_RUN_DIR/source-catalog.md"
         else
-            [[ "$result" == 1 && "$stage" == providers_complete && ! -e "$RESULTS_DIR/synthesis-started" &&
-               ! -e "$RESEARCH_RUN_DIR/source-catalog.md" ]] &&
+            if [[ "$recovery_stage" == providers_complete ]]; then
+                [[ ! -e "$RESEARCH_RUN_DIR/source-catalog.md" ]] || exit 1
+            else
+                cmp -s "$RESULTS_DIR/original-catalog" "$RESEARCH_RUN_DIR/source-catalog.md" || exit 1
+            fi
+            [[ "$result" == 1 && "$stage" == "$recovery_stage" && ! -e "$RESULTS_DIR/synthesis-started" ]] &&
                 grep -Fq 'Fetched research snapshot does not match the source ledger: S001' "$RESULTS_DIR/recovery.log"
         fi
     ); then
