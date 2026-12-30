@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [12.3.13] - 2026-12-30
+
 ### Fixed
 
 - Develop leaves the previous phase recorded if saved decisions or context cannot be read. ([#1875][v12.3.13-1875], [#1304])
