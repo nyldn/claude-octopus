@@ -1332,6 +1332,49 @@ PY
         test_fail "an unconfigured stage lost its review model or exposed it outside single-provider review"
     fi
 
+    test_case "other providers' routes do not block the admitted Xindu reviewer"
+    printf '%s\n' '{"routing":{"roles":{"general-reviewer":"xindu:gemini-4-argon","implementation-verifier":{"provider":"claude","model":"sonnet"}},"phases":{"review":"codex:default"}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+    if fleet="$(bash "$builder" review quick fixture)" && [[ "$fleet" == *'xindu-agent|'* ]] && (
+        local stage
+        for stage in implementation-verifier implementation-debater implementation-synthesizer; do
+            [[ "$(get_agent_command xindu-agent review "$stage")" == *"--model gemini-4-argon "* ]] || exit 1
+        done
+    ); then
+        test_pass
+    else
+        test_fail "foreign routes hid the admitted Xindu review model"
+    fi
+
+    test_case "Xindu's local reviewer models participate in single-provider review"
+    printf '%s\n' '{"providers":{"xindu":{"roles":{"general-reviewer":"vendor/local","implementation-verifier":"vendor/verifier"}}},"routing":{"phases":{"review":"codex:default"}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+    if fleet="$(bash "$builder" review quick fixture)" && [[ "$fleet" == *'xindu-agent|'* ]] &&
+        [[ "$(get_agent_command xindu-agent review implementation-synthesizer)" == *"--model vendor/local "* ]] &&
+        [[ "$(get_agent_command xindu-agent review implementation-verifier)" == *"--model vendor/verifier "* ]] &&
+        ! XINDU_ALLOWED_MODELS=vendor/verifier get_agent_command xindu-agent review implementation-synthesizer >/dev/null 2>&1; then
+        test_pass
+    else
+        test_fail "single-provider review did not use the provider-local reviewer model"
+    fi
+
+    test_case "a stage's provider-local model takes precedence over the first-round route"
+    printf '%s\n' '{"providers":{"xindu":{"roles":{"implementation-verifier":"vendor/verifier"}}},"routing":{"roles":{"general-reviewer":"xindu:gemini-4-argon"}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+    if [[ "$(get_agent_command xindu-agent review implementation-verifier)" == *"--model vendor/verifier "* ]] &&
+        ! XINDU_ALLOWED_MODELS=gemini-4-argon get_agent_command xindu-agent review implementation-verifier >/dev/null 2>&1; then
+        test_pass
+    else
+        test_fail "single-provider review replaced the stage's provider-local model"
+    fi
+
+    test_case "single-provider review and normal review retain distinct cached selections"
+    printf '%s\n' '{"providers":{"xindu":{"default":"vendor/default"}},"routing":{"roles":{"general-reviewer":"xindu:gemini-4-argon"},"phases":{"review":"codex:default"}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+    if [[ "$(OCTOPUS_REVIEW_SINGLE_PROVIDER= resolve_octopus_model xindu xindu-agent review implementation-debater)" == vendor/default ]] &&
+        [[ "$(resolve_octopus_model xindu xindu-agent review implementation-debater)" == gemini-4-argon ]] &&
+        [[ "$(OCTOPUS_REVIEW_SINGLE_PROVIDER= resolve_octopus_model xindu xindu-agent review implementation-debater)" == vendor/default ]]; then
+        test_pass
+    else
+        test_fail "review mode did not select its own model"
+    fi
+
     test_case "explicit later review roles and phases retain precedence and enforce policy"
     printf '%s\n' '{"routing":{"roles":{"general-reviewer":"xindu:gemini-4-argon","implementation-verifier":{"provider":"xindu","model":"vendor/verifier"}},"phases":{"review":"xindu:vendor/phase"}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
     if [[ "$(get_agent_command xindu-agent review implementation-verifier)" == *"--model vendor/verifier "* ]] &&

@@ -511,18 +511,12 @@ resolve_octopus_model() {
         return 0
     fi
 
-    # One review seat may be configured only by its first-round role. Use that
-    # same route for later rounds without a role or phase target of their own.
-    # Bind it before cache lookup so other reviews cannot reuse this choice.
-    if [[ "$canonical_provider" == xindu && "$phase" == review && -f "$config_file" &&
+    local xindu_review_stage=false
+    if [[ "$canonical_provider" == xindu && "$phase" == review &&
           -n "${OCTOPUS_REVIEW_SINGLE_PROVIDER:-}" &&
           "$role" =~ ^implementation-(verifier|debater|synthesizer)$ ]] &&
-       [[ "$(octo_provider_canonical "$OCTOPUS_REVIEW_SINGLE_PROVIDER" 2>/dev/null)" == xindu ]] &&
-       jq -e --arg role "$role" '
-           .routing.roles[$role] == null and .routing.phases.review == null and
-           .routing.roles["general-reviewer"] != null
-       ' "$config_file" >/dev/null; then
-        role=general-reviewer
+       [[ "$(octo_provider_canonical "$OCTOPUS_REVIEW_SINGLE_PROVIDER" 2>/dev/null)" == xindu ]]; then
+        xindu_review_stage=true
     fi
 
     # 0. Session Cache (v8.53.0)
@@ -547,8 +541,7 @@ resolve_octopus_model() {
     # Config checksums cannot invalidate an old no-config default after an upgrade.
     local cache_revision=MC_V2
     [[ "$canonical_provider" == qwen ]] && cache_revision=MC_V4
-    # Older Xindu tier entries could resolve a capability twice.
-    [[ "$canonical_provider" == xindu ]] && cache_revision=MC_V3
+    [[ "$canonical_provider" == xindu ]] && cache_revision="MC_V4_${xindu_review_stage}"
     # V4: V3 entries predate reading saved Spark settings as Luna.
     [[ "$canonical_provider" == codex ]] && cache_revision=MC_V4
     # Claude defaults follow the installed CLI, which can change during a session.
@@ -814,6 +807,15 @@ resolve_octopus_model() {
             else
                 [[ -n "$_trace" ]] && echo "[model-trace] Tier 3a (provider role default): —" >&2
             fi
+        fi
+
+        # First resolve the stage's applicable routes and provider-local model.
+        # An unconfigured stage can then reuse the first-round reviewer route.
+        if [[ "$xindu_review_stage" == true && ( -z "$resolved_model" || "$resolved_model" == "null" ) ]] &&
+           jq -e '(.routing.roles["general-reviewer"] // .providers.xindu.roles["general-reviewer"]) != null' \
+               <<< "$config_data" >/dev/null; then
+            resolve_octopus_model "$canonical_provider" "$agent_type" "$phase" general-reviewer "$resolution_field" "$dispatch_model"
+            return $?
         fi
 
         # An explicitly enabled eval policy is more specific than generic
