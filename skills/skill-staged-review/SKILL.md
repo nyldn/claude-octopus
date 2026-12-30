@@ -140,15 +140,13 @@ elif scope == 'working-tree':
             # an unmatched pathspec even though the cached deletion is already
             # recorded in tmp_index. Only invoke `git add` when the pathspec
             # matches an existing index entry or an untracked worktree entry.
-            in_index = subprocess.run(
-                ['git', 'ls-files', '--error-unmatch', '--', scope_path],
-                env=wt_env, capture_output=True
-            ).returncode == 0
-            in_worktree = bool(subprocess.run(
-                ['git', 'ls-files', '--others', '--exclude-standard', '--', scope_path],
-                env=wt_env, capture_output=True
-            ).stdout)
-            if in_index or in_worktree:
+            selected_paths = subprocess.run(
+                ['git', 'ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', scope_path],
+                env=wt_env, stdout=subprocess.PIPE,
+            )
+            if selected_paths.returncode != 0:
+                sys.exit('Review incomplete: Git could not list paths in the selected working-tree scope.')
+            if selected_paths.stdout:
                 subprocess.check_call(['git', 'add', '-A', '--', scope_path], env=wt_env)
         else:
             subprocess.check_call(['git', 'add', '-A'], env=wt_env)
