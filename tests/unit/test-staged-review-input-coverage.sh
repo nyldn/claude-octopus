@@ -580,10 +580,12 @@ exec "$REAL_GIT" "$@"
         assert missing_handoff.returncode != 0, (tree, 'missing handoff admitted a new diff', missing_handoff.stdout)
         assert 'Review incomplete:' in missing_handoff.stderr, missing_handoff.stderr
         assert set(snapshot_temp.glob('octopus-staged-review.*')) == before_tmp
-        snapshot_assignment = next(line for line in res4_step1b.stdout.splitlines()
-                                   if line.startswith('OCTOPUS_STAGED_REVIEW_DIR='))
+        snapshot_handoff = '\n'.join(
+            line for line in res4_step1b.stdout.splitlines()
+            if line.startswith(('OCTOPUS_STAGED_REVIEW_DIR=', 'OCTOPUS_STAGED_REVIEW_SHA256='))
+        )
         res4 = subprocess.run(
-            ['bash', '-c', provider_stub + snapshot_assignment + '\n' + stage2_code],
+            ['bash', '-c', provider_stub + snapshot_handoff + '\n' + stage2_code],
             cwd=repo2,
             env=env,
             capture_output=True, text=True, timeout=10,
@@ -591,6 +593,26 @@ exec "$REAL_GIT" "$@"
         assert res4.returncode == 0, (tree, 'admitted snapshot reuse failed', res4.stderr)
         assert res4.stdout.strip() == f'Staged review input: {diff_path4}'
         assert '+second commit' in diff_path4.read_text() and 'uncommitted drift' not in diff_path4.read_text()
+
+        original_diff = diff_path4.read_bytes()
+        diff_path4.write_bytes(original_diff + b'\nunrelated replacement content\n')
+        changed_snapshot = subprocess.run(
+            ['bash', '-c', provider_stub + snapshot_handoff + '\n' + stage2_code],
+            cwd=repo2, env=env, capture_output=True, text=True, timeout=10,
+        )
+        if (changed_snapshot.returncode == 0 or changed_snapshot.stdout or
+                'Review incomplete:' not in changed_snapshot.stderr):
+            failures.append(f'{tree}: Stage 2 accepted a changed admitted diff')
+        diff_path4.write_bytes(original_diff)
+
+        missing_digest = subprocess.run(
+            ['bash', '-c', provider_stub + stage2_code],
+            cwd=repo2, env=dict(env, OCTOPUS_STAGED_REVIEW_DIR=str(diff_path4.parent)),
+            capture_output=True, text=True, timeout=10,
+        )
+        if (missing_digest.returncode == 0 or missing_digest.stdout or
+                'Review incomplete:' not in missing_digest.stderr):
+            failures.append(f'{tree}: Stage 2 accepted a handoff without an expected digest')
 
         # 5. Stage 2 MUST stop as INCOMPLETE (never silently admit a fresh snapshot)
         # when OCTOPUS_STAGED_REVIEW_DIR is set but staged.diff is missing.
