@@ -751,10 +751,10 @@ resolve_octopus_model() {
                         # Route targets a different provider — skip for this resolution
                         [[ -n "$_trace" ]] && echo "[model-trace] Tier 3 (phase/role routing): SKIP (route $routed targets $ref_provider, resolving for $provider)" >&2
                         routed=""
+                    elif [[ "$canonical_ref_provider" == xindu ]]; then
+                        resolved_model=$(octo_xindu_route_model "$ref_type" "$config_data") || return 1
                     else
-                        if ! resolved_model=$(resolve_octopus_model "$canonical_ref_provider" "$ref_type" "" ""); then
-                            return 1
-                        fi
+                        resolved_model=$(resolve_octopus_model "$canonical_ref_provider" "$ref_type" "" "") || return 1
                     fi
                 else
                     # Bare provider names in routing values are provider routes, not

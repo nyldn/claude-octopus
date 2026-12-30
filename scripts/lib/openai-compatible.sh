@@ -45,6 +45,24 @@ octo_xindu_model() {
     printf '%s\n' "$model"
 }
 
+# A qualified saved route can reference a configured capability or a literal ID.
+octo_xindu_route_model() {
+    local target="$1" config_data="$2" model
+    [[ "$target" =~ ^[A-Za-z0-9][A-Za-z0-9._:/@-]*$ ]] || return 1
+    model=$(jq -r --arg target "$target" '
+        .providers.xindu[$target] |
+        if . == null then empty
+        elif type == "string" and length > 0 and (test("[\u0000-\u0020\u007f]") | not)
+        then . else error("invalid Xindu capability model") end
+    ' <<< "$config_data") || return 1
+    if [[ -z "$model" ]]; then
+        [[ "$target" != default ]] || return 1
+        model="$target"
+    fi
+    octo_model_automatic_target_allowed "$model" xindu || return 1
+    octo_xindu_model "$model"
+}
+
 octo_xindu_available() {
     if [[ -z "${XINDU_API_KEY:-}" ]] && declare -f resolve_provider_env >/dev/null 2>&1; then
         resolve_provider_env XINDU_API_KEY 2>/dev/null || true
@@ -58,7 +76,7 @@ octo_xindu_available() {
         if ! declare -f resolve_octopus_model >/dev/null 2>&1; then
             source "${_openai_compatible_lib_dir}/model-resolver.sh" || return 1
         fi
-        resolve_octopus_model xindu xindu-agent review "" >/dev/null
+        resolve_octopus_model xindu xindu-agent review general-reviewer >/dev/null
         return $?
     fi
     octo_xindu_model "$@" >/dev/null

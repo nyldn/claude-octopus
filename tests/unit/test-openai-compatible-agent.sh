@@ -1116,6 +1116,31 @@ group_xindu_agent() {
     else
         test_fail "inconsistent Xindu model admission"
     fi
+    test_case "qualified Xindu routes use the literal or configured model"
+    if (
+        export OCTOPUS_PROVIDERS_CONFIG="$HOME/.claude-octopus/config/providers.json"
+        export XINDU_ALLOWED_MODELS=gemini-4-argon
+        printf '%s\n' '{"providers":{"xindu":{"default":"claude-opus-5-6","fast":"gemini-4-argon"}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+        bash "$config_helper" route review xindu:gemini-4-argon >/dev/null &&
+            bash "$config_helper" route-role general-reviewer xindu-agent:fast >/dev/null &&
+            ! bash "$config_helper" route review xindu:claude-opus-5-6 >/dev/null 2>&1 &&
+            ! bash "$config_helper" route review xindu:default >/dev/null 2>&1 &&
+            [[ "$(get_agent_command xindu-agent review)" == *"--model gemini-4-argon "* ]] &&
+            [[ "$(get_agent_command xindu-agent develop general-reviewer)" == *"--model gemini-4-argon "* ]]
+    ); then
+        test_pass
+    else
+        test_fail "qualified route fell back to a different Xindu model or bypassed its allowlist"
+    fi
+
+    test_case "a saved Xindu string route resolves without a default"
+    printf '%s\n' '{"routing":{"phases":{"review":"xindu:gemini-4-argon"}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+    if [[ "$(get_agent_command xindu-agent review)" == *"--model gemini-4-argon "* ]]; then
+        test_pass
+    else
+        test_fail "a literal Xindu route was treated as an unset capability"
+    fi
+
     test_case "role and phase routes precede a saved Xindu default and respect explicit pins"
     cat >"$OCTOPUS_PROVIDERS_CONFIG" <<'JSON'
 {"providers":{"xindu":{"default":"gemini-4-argon"}},
@@ -1233,6 +1258,15 @@ PY
         test_pass
     else
         test_fail "review-only admission ignored routing, provider policy or quota"
+    fi
+
+    test_case "single-provider review admits the general-reviewer role without a provider default"
+    printf '%s\n' '{"routing":{"roles":{"general-reviewer":"xindu:gemini-4-argon"}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+    if fleet="$(bash "$builder" review quick fixture)" && [[ "$fleet" == *'xindu-agent|'* ]] &&
+        [[ "$(get_agent_command xindu-agent review general-reviewer)" == *"--model gemini-4-argon "* ]]; then
+        test_pass
+    else
+        test_fail "single-provider review ignored its round-one role"
     fi
 
     test_case "an allowed default cannot mask a blocked review phase"

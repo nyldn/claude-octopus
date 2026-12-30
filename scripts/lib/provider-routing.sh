@@ -458,6 +458,9 @@ _octo_build_provider_env_impl() {
                     log_warn "Antigravity CLI inherits the parent shell environment because OCTOPUS_ALLOW_FULL_AGY_ENV=true."
                 fi
                 PROVIDER_ENV_ARRAY=()
+                if [[ -n "${XINDU_API_KEY+x}" ]]; then
+                    PROVIDER_ENV_ARRAY=(env -u XINDU_API_KEY)
+                fi
             else
                 PROVIDER_ENV_ARRAY=(env -i "PATH=$PATH" "HOME=$HOME" "TERM=${TERM:-dumb}" "TMPDIR=${TMPDIR:-/tmp}")
                 if [[ -n "${AGY_AUTH_TOKEN:-}" ]]; then

@@ -213,6 +213,15 @@ validate_model() {
     local model="$1" provider="${2:-}"
     if [[ -z "$provider" && "$model" == *:* ]]; then
         provider="$(canonical_provider "${model%%:*}")"
+        if [[ "$provider" == xindu ]]; then
+            local config_data='{}'
+            if [[ -f "$CONFIG_FILE" ]]; then
+                config_data=$(< "$CONFIG_FILE") || return 1
+            fi
+            source "${SCRIPT_DIR}/../lib/openai-compatible.sh" || return 1
+            octo_xindu_route_model "${model#*:}" "$config_data" >/dev/null
+            return $?
+        fi
     fi
     # Antigravity uses display labels such as "Gemini 3.1 Pro (High)".
     # Remove only those display characters for validation; callers save the
