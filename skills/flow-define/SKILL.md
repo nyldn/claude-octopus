@@ -37,33 +37,6 @@ to the current design artifact. Do not create a parallel context or memory file.
 Keep installation, authentication, entitlement, readiness, billing, quota, seat,
 contribution, and vote distinct.
 
-## Pre-Definition: State Check
-
-Before starting definition:
-1. Read `.octo/STATE.md` to verify Discover phase complete
-2. Update STATE.md:
-   - current_phase: 2
-   - phase_position: "Definition"
-   - status: "in_progress"
-
-```bash
-# Verify Discover phase is complete
-if [[ -f ".octo/STATE.md" ]]; then
-  discover_status=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" get_phase_status 1)
-  if [[ "$discover_status" != "complete" ]]; then
-    echo "⚠️ Warning: Discover phase not marked complete. Consider running discovery first."
-  fi
-fi
-
-# Update state for Definition phase
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_state \
-  --phase 2 \
-  --position "Definition" \
-  --status "in_progress"
-```
-
----
-
 ## Execution Contract
 
 This skill uses **ENFORCED execution mode**. You MUST follow this exact sequence.
@@ -147,16 +120,17 @@ ${provider_availability}
 
 ### STEP 2: Read Prior State
 
-**Before executing the workflow, read any prior context:**
+Read and validate prior context before recording the Definition phase. If the
+project has Markdown state, check Discover's status and update the phase there
+as well.
 
 ```bash
 define_plugin_root="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
 state_manager="$define_plugin_root/scripts/state-manager.sh"
 if ! "$state_manager" init_state ||
-   ! "$state_manager" set_current_workflow flow-define define ||
    ! prior_decisions=$("$state_manager" get_decisions all) ||
    ! discover_context=$("$state_manager" get_context discover); then
-  printf '%s\n' 'Define workflow stopped: could not load prior workflow state or record the Define phase.' >&2
+  printf '%s\n' 'Define workflow stopped: could not load prior workflow state.' >&2
   exit 1
 fi
 
@@ -170,6 +144,22 @@ if ! decision_summary=$(jq -ers '
     | map("  - \(.decision) (\(.phase)): \(.rationale)") | join("\n")
   ' <<< "$prior_decisions"); then
   printf '%s\n' 'Define workflow stopped: could not read prior decisions.' >&2
+  exit 1
+fi
+
+if [[ -f ".octo/STATE.md" ]]; then
+  project_state_tool="$define_plugin_root/scripts/octo-state.sh"
+  discover_status=$("$project_state_tool" get_phase_status 1) || exit 1
+  if [[ "$discover_status" != "complete" ]]; then
+    echo "⚠️ Warning: Discover phase not marked complete. Consider running discovery first."
+  fi
+  "$project_state_tool" update_state \
+    --phase 2 \
+    --position "Definition" \
+    --status "in_progress" || exit 1
+fi
+if ! "$state_manager" set_current_workflow flow-define define; then
+  printf '%s\n' 'Define workflow stopped: could not record the Define phase.' >&2
   exit 1
 fi
 
