@@ -11,7 +11,7 @@
 
 ### Changed
 
-- Rebalance macOS test shards and make the Council worker timing check more reliable. ([#1871][v12.3.12-1871])
+- Improve macOS CI reliability by balancing unit shards and fixing the Council timing test. ([#1871][v12.3.12-1871])
 
 [v12.3.12-1868]: https://github.com/nyldn/claude-octopus/pull/1868
 [v12.3.12-1871]: https://github.com/nyldn/claude-octopus/pull/1871
