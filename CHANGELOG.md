@@ -10,6 +10,21 @@
 
 - Add [Xindu](docs/PROVIDERS.md#xindu-setup) as an opt-in agent with its own API key and no default model.
 
+## [12.3.15] - 2026-12-30
+
+### Fixed
+
+- Develop pins its tag to HEAD when the checkpoint step starts. ([#1882], [#1304])
+- Quick Mode saves summaries at the checkout root and lists all task files from subdirectories. ([#1884], [#1304])
+
+### Changed
+
+- Give the runner's slow process-listing test more room on busy macOS workers. ([#1883])
+
+[#1882]: https://github.com/nyldn/claude-octopus/pull/1882
+[#1883]: https://github.com/nyldn/claude-octopus/pull/1883
+[#1884]: https://github.com/nyldn/claude-octopus/pull/1884
+
 ## [12.3.14] - 2026-12-30
 
 ### Fixed

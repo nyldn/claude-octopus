@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "12.3.14",
-  "description": "v12.3.14 \u2014 Keep Doc Sync on the compared checkout and require valid Develop checkpoint timestamps. Run /octo:setup.",
+  "version": "12.3.15",
+  "description": "v12.3.15 \u2014 Pin Develop checkpoints to HEAD at checkpoint start and save Quick Mode summaries at the checkout root. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"
