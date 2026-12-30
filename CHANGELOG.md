@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [12.3.15] - 2026-12-30
+
 ### Fixed
 
 - Develop pins new checkpoints to the commit it started from and stops if HEAD moves before it records completion. ([#1882], [#1304])
