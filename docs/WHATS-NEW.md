@@ -10,7 +10,7 @@ This page archives the detailed release highlights moved out of the top of `READ
 
 | Version | Highlights |
 |---------|------------|
-| **v12.3.15** | Develop keeps checkpoints on the commit it started from. Quick Mode saves summaries in the checkout root and includes the full task file list from any subdirectory. |
+| **v12.3.15** | Develop pins the checkpoint to the commit read at the start of the checkpoint step. Quick Mode saves summaries in the checkout root and includes the full task file list from any subdirectory. |
 | **v12.3.14** | Doc Sync checks the original checkout, branch, and commit before staging or committing. Develop checks the timestamp before creating a checkpoint or recording completion. |
 | **v12.3.12** | The Define and Deliver skills reject saved decisions that are neither a list of objects nor null. Blinded Debate waits for a nonblank moderator note for every round before showing advisor responses. |
 | **v12.3.11** | Define stops before phase discussion if it cannot read saved state, validate saved decisions, or record its phase. Design Shotgun credits each variant to the provider that returned it and uses a single direction when fewer than three routes qualify. |

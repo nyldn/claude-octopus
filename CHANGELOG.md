@@ -6,7 +6,7 @@
 
 ### Fixed
 
-- Develop pins checkpoints to the starting commit and checks HEAD before and after tagging. ([#1882], [#1304])
+- Develop pins its tag to HEAD when the checkpoint step starts. ([#1882], [#1304])
 - Quick Mode saves summaries at the checkout root and lists all task files from subdirectories. ([#1884], [#1304])
 
 ### Changed
