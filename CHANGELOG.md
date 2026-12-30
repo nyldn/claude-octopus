@@ -6,8 +6,8 @@
 
 ### Fixed
 
-- Define and Deliver stop before discussion or validation when saved workflow decisions are malformed. ([#1868][v12.3.12-1868], [#1304])
-- Blinded Debate requires a nonblank moderator note for every round before displaying advisor responses. ([#1872][v12.3.12-1872], [#1304])
+- The Define and Deliver skills stop on malformed saved decisions. ([#1868][v12.3.12-1868], [#1304])
+- Blinded Debate checks every round for nonblank notes before showing replies. ([#1872][v12.3.12-1872], [#1304])
 
 ### Changed
 
