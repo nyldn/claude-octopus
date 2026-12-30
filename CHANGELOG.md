@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+## [12.3.11] - 2026-12-29
+
+### Fixed
+
+- Define stops on invalid decisions, unreadable state, or a failed phase write. ([#1865][v12.3.11-1865], [#1304])
+- Design Shotgun credits confirmed providers and can use one direction. ([#1869][v12.3.11-1869], [#1304])
+
+### Changed
+
+- Tests reject sticky or protected temp paths. Use a new, empty directory per run. ([#1867][v12.3.11-1867])
+
+[v12.3.11-1865]: https://github.com/nyldn/claude-octopus/pull/1865
+[v12.3.11-1867]: https://github.com/nyldn/claude-octopus/pull/1867
+[v12.3.11-1869]: https://github.com/nyldn/claude-octopus/pull/1869
+
 ## [12.3.10] - 2026-12-29
 
 ### Fixed
