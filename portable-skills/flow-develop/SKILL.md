@@ -467,7 +467,7 @@ After writing code, ensure:
 After development completes:
 1. Run fresh targeted tests for the changed behavior through
    `skill-verification-gate`; stop if they fail.
-2. Create checkpoint: `git tag octo-checkpoint-post-develop-$(date +%Y%m%d-%H%M%S)`
+2. Create the checkpoint with the guarded recipe below.
 3. If project persistence is enabled or its state or roadmap already exists,
    record phase 3 completion and the modified files in `.octo/STATE.md`.
 
@@ -493,7 +493,12 @@ if [[ "${OCTOPUS_PROJECT_PERSISTENCE:-false}" == true ||
   project_state_required=true
 fi
 
-checkpoint_tag="octo-checkpoint-post-develop-$(date +%Y%m%d-%H%M%S)"
+if ! checkpoint_timestamp=$(LC_ALL=C date +%Y%m%d-%H%M%S) ||
+   [[ ! "$checkpoint_timestamp" =~ ^[0-9]{8}-[0-9]{6}$ ]]; then
+  printf '%s\n' 'Develop stopped: could not determine the checkpoint timestamp.' >&2
+  exit 1
+fi
+checkpoint_tag="octo-checkpoint-post-develop-$checkpoint_timestamp"
 git tag "$checkpoint_tag" -m "Post-develop checkpoint from embrace workflow" || exit 1
 echo "📌 Created checkpoint: $checkpoint_tag"
 

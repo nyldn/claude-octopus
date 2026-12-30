@@ -40,6 +40,13 @@ scenarios = ('host only', 'existing state', 'Git trace', 'opted in', 'unborn', '
              'missing state', 'roadmap only', 'unsupported history', 'later phase',
              'missing phase', 'invalid phase', 'duplicate phase',
              'phase advances after tag', 'root lookup failure', 'invalid nested checkout')
+bad_timestamps = {
+    'failed timestamp': 'exit 7',
+    'failed timestamp with output': 'printf "20261117-071700\\n"; exit 7',
+    'empty timestamp': 'exit 0',
+    'malformed timestamp': 'printf "invalid\\n"',
+}
+scenarios += tuple(bad_timestamps)
 bad_phase_headers = {
     'missing phase': '',
     'invalid phase': '**Current Phase:** unknown\n',
@@ -67,9 +74,10 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                     binaries = Path(temporary) / 'bin'
                     binaries.mkdir()
                     date = binaries / 'date'
+                    checkpoint_date = bad_timestamps.get(scenario, 'printf "20261117-071700\\n"')
                     date.write_text('#!/bin/sh\n'
                                     'if [ "$1" = -u ]; then printf "2026-11-17T07:17:00Z\\n"; '
-                                    'else printf "20261117-071700\\n"; fi\n')
+                                    f'else {checkpoint_date}; fi\n')
                     date.chmod(0o755)
                     env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
                     env.update(GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1',
@@ -134,7 +142,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                                      '**Current Position:** Definition\n**Status:** in_progress\n'
                                      '\n## History\n\n- earlier note\n')
                     if scenario in ('existing state', 'Git trace', 'opted in', 'unsupported history', 'later phase',
-                                    'phase advances after tag') or scenario in bad_phase_headers:
+                                    'phase advances after tag') or scenario in bad_phase_headers or scenario in bad_timestamps:
                         state.parent.mkdir()
                         if scenario in bad_phase_headers:
                             initial_state = initial_state.replace('**Current Phase:** 2\n', bad_phase_headers[scenario])
@@ -171,6 +179,9 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                         valid = valid and lock.is_file()
                     elif scenario in ('unsupported history', 'later phase'):
                         valid = valid and state.read_text() == initial_state
+                    elif scenario in bad_timestamps:
+                        valid = (valid and state.read_text() == initial_state
+                                 and 'could not determine the checkpoint timestamp' in result.stderr)
                     elif scenario in bad_phase_headers:
                         valid = (valid and state.read_text() == initial_state
                                  and 'Cannot verify the current project phase' in result.stderr)
