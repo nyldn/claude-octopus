@@ -31,6 +31,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 test_case "Define stops before phase discussion when prior workflow state cannot be loaded"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_DEFINE_PREPARE'
+import json
 import os
 from pathlib import Path
 import re
@@ -40,9 +41,10 @@ import tempfile
 
 root, scratch = map(Path, sys.argv[1:])
 trees = ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills')
-operations = ('init_state', 'set_current_workflow', 'get_decisions', 'get_context')
+operations = ('init_state', 'get_decisions', 'get_context', 'set_current_workflow')
 failures = []
 checked = 0
+actual_checked = 0
 
 with tempfile.TemporaryDirectory(dir=scratch) as directory:
     project = Path(directory)
@@ -83,7 +85,12 @@ esac
             result = subprocess.run(['bash', '-c', program], cwd=project, env=env,
                                     text=True, capture_output=True, timeout=10)
             success = failing in valid
-            expected = operations if failing not in operations else operations[:operations.index(failing) + 1]
+            if success:
+                expected = operations
+            elif failing in operations:
+                expected = operations[:operations.index(failing) + 1]
+            else:
+                expected = operations[:-1]
             observed = tuple(calls.read_text().splitlines())
             if not ((result.returncode == 0) == success and observed == expected
                     and ('phase discussion reached' in result.stdout) == success
@@ -94,7 +101,42 @@ esac
                 failures.append(f'{tree}: {failing=} exit={result.returncode} calls={observed}')
             checked += 1
 
-print(f'{checked - len(failures)}/{checked} Define preparation controls passed')
+        for shell in ('-c', '-euc'):
+            for malformed in (False, True):
+                with tempfile.TemporaryDirectory(dir=scratch) as case_dir:
+                    case_root = Path(case_dir)
+                    state = case_root / 'state.json'
+                    markdown = case_root / '.octo/STATE.md'
+                    markdown.parent.mkdir()
+                    markdown.write_text('# Octo State\n\n**Schema:** 2.0\n**Current Phase:** 1\n'
+                                        '**Current Position:** Discovery\n**Status:** complete\n\n## History\n')
+                    decision = {'phase': 'discover', 'decision': 'Keep exports local'}
+                    state.write_text(json.dumps({
+                        'current_workflow': 'flow-discover', 'current_phase': 'discover',
+                        'context': {}, 'decisions': [decision, None] if malformed else [decision],
+                    }))
+                    original_state, original_markdown = state.read_bytes(), markdown.read_bytes()
+                    env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(root), CODEX_PLUGIN_ROOT=str(root),
+                               OCTOPUS_WORKFLOW_STATE_DIR=str(case_root))
+                    result = subprocess.run(['bash', shell, recipe + '\nprintf "phase discussion reached\\n"'],
+                                            env=env, cwd=case_root, text=True, capture_output=True, timeout=10)
+                    reached_discussion = 'phase discussion reached' in result.stdout
+                    if malformed:
+                        valid = (result.returncode != 0 and not reached_discussion
+                                 and 'Expected a workflow decision object' in result.stderr
+                                 and state.read_bytes() == original_state
+                                 and markdown.read_bytes() == original_markdown)
+                    else:
+                        valid = (result.returncode == 0 and reached_discussion
+                                 and json.loads(state.read_text())['current_phase'] == 'define'
+                                 and '**Current Phase:** 2' in markdown.read_text())
+                    if not valid:
+                        failures.append(f'{tree}: real Define recipe, {shell}, {malformed=}, '
+                                        f'exit={result.returncode}, stderr={result.stderr}')
+                    actual_checked += 1
+
+total = checked + actual_checked
+print(f'{total - len(failures)}/{total} Define preparation controls passed ({actual_checked} with real state files)')
 for failure in failures:
     print(failure, file=sys.stderr)
 sys.exit(bool(failures))
