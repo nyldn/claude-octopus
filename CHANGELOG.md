@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [12.3.14] - 2026-12-30
+
 ### Fixed
 
 - Doc Sync stops if the checkout, branch, or commit changes before it stages or commits. ([#1878])
