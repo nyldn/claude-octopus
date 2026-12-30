@@ -51,7 +51,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
         continue
     section = entry.read_text().split('## Post-Development: Checkpoint', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
-    pre_develop = entry.read_text().split('## Pre-Development: State Check', 1)[1]
+    pre_develop = entry.read_text().split('### STEP 3: Read Prior State', 1)[1]
     start = re.search(r'```bash\n(.*?)\n```', pre_develop, re.S)[1]
     deliver = (entry.parent.parent / 'flow-deliver/SKILL.md').read_text()
     deliver_check = deliver.split('### STEP 3: Read Prior State', 1)[1]
@@ -407,7 +407,7 @@ import tempfile
 
 root, scratch = map(Path, sys.argv[1:])
 trees = ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills')
-operations = ('init_state', 'set_current_workflow', 'get_decisions', 'get_context discover', 'get_context define')
+operations = ('init_state', 'get_decisions', 'get_context discover', 'get_context define', 'set_current_workflow')
 failures = []
 checked = 0
 with tempfile.TemporaryDirectory(dir=scratch) as directory:
@@ -428,6 +428,9 @@ case "$operation" in
 esac
 """)
     manager.chmod(0o755)
+    project_state_tool = fixture / 'scripts/octo-state.sh'
+    project_state_tool.write_text('#!/bin/sh\n[ "$1" = project_root ] && pwd -P\n')
+    project_state_tool.chmod(0o755)
     state = project / 'state'
     (state / 'state.json').mkdir(parents=True)
     calls = project / 'calls'
@@ -467,6 +470,66 @@ for failure in failures:
 sys.exit(bool(failures))
 PY_PREFLIGHT
 then test_pass; else test_fail "Develop continued without its saved workflow state"; fi
+test_case "Develop reads saved state before advancing either phase record"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_ADMISSION'
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+root, scratch = map(Path, sys.argv[1:])
+trees = ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills')
+decision = {'phase': 'define', 'decision': 'Keep the saved choice'}
+scenarios = {
+    'non-list decisions': ({'one': decision}, {}),
+    'malformed decision entry': ([decision, None], {}),
+    'malformed context': ([decision], {'discover': []}),
+    'legacy null decisions': (None, {}),
+    'valid decisions': ([decision], {}),
+}
+failures = []
+checked = 0
+for tree in trees:
+    entry = (root / tree / 'flow-develop/SKILL.md').read_text()
+    step = entry.split('### STEP 3: Read Prior State', 1)[1]
+    recipe = re.search(r'```bash\n(.*?)\n```', step, re.S)[1]
+    for options in (('-c',), ('-euo', 'pipefail', '-c')):
+        for scenario, (decisions, context) in scenarios.items():
+            with tempfile.TemporaryDirectory(dir=scratch) as directory:
+                project = Path(directory)
+                markdown = project / '.octo/STATE.md'
+                markdown.parent.mkdir()
+                markdown.write_text('# Octo State\n\n**Schema:** 2.0\n**Current Phase:** 2\n'
+                                    '**Current Position:** Definition\n**Status:** complete\n\n## History\n')
+                workflow = project / 'workflow/state.json'
+                workflow.parent.mkdir()
+                workflow.write_text(json.dumps({'current_workflow': 'flow-define',
+                                                'current_phase': 'define',
+                                                'decisions': decisions, 'context': context}))
+                before = (markdown.read_bytes(), workflow.read_bytes())
+                env = dict(os.environ, OCTO_ROOT=str(root), CLAUDE_PLUGIN_ROOT=str(root),
+                           CODEX_PLUGIN_ROOT=str(root), OCTOPUS_WORKFLOW_STATE_DIR=str(workflow.parent))
+                result = subprocess.run(['bash', *options, recipe + '\nprintf "dispatch reached\\n"'],
+                                        cwd=project, env=env, text=True, capture_output=True, timeout=10)
+                if scenario in ('legacy null decisions', 'valid decisions'):
+                    valid = (result.returncode == 0 and 'dispatch reached' in result.stdout
+                             and '**Current Phase:** 3' in markdown.read_text()
+                             and json.loads(workflow.read_text())['current_phase'] == 'develop')
+                else:
+                    valid = (result.returncode != 0 and 'dispatch reached' not in result.stdout
+                             and before == (markdown.read_bytes(), workflow.read_bytes()))
+                if not valid:
+                    failures.append(f'{tree}: {options=} {scenario=} exit={result.returncode}')
+                checked += 1
+print(f'{checked - len(failures)}/{checked} actual Develop phase-state controls passed')
+for failure in failures:
+    print(failure, file=sys.stderr)
+sys.exit(bool(failures))
+PY_ADMISSION
+then test_pass; else test_fail "Develop changed phase state before validating saved inputs"; fi
 test_case "Develop requires a readable report and stops after a failed state write"
 if python3 -I -B - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_CONTROLS'
 import os
