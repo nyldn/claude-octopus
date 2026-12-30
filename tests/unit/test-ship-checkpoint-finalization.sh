@@ -69,6 +69,7 @@ import tempfile
 root = Path(sys.argv[1])
 failures = []
 checked = 0
+tested = {}
 ready = '**Current Phase:** 4\n**Status:** ready\n'
 for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills'):
     entry = root / tree / 'skill-ship/SKILL.md'
@@ -81,6 +82,11 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
     steps, metrics_section = re.split(r'^#### Step \d+: Count Metrics$', finalization, maxsplit=1, flags=re.M)
     recipe = '\n'.join(re.findall(r'```bash\n(.*?)\n```', steps, re.S))
     metrics_recipe = re.search(r'```bash\n(.*?)\n```', metrics_section, re.S)[1]
+    # The cases below use only these three recipes, so an identical copy would repeat them.
+    first = tested.setdefault((archive_recipe, recipe, metrics_recipe), tree)
+    if first != tree:
+        print(f'{tree}: recipes identical to {first}, covered by its cases')
+        continue
     scenarios = ['success', 'archive missing', 'tag collision', 'changed source',
                  'retry', 'stale checkpoint object', 'tracked state retry', 'tracked state retry CRLF',
                  'tracked state retry CRLF under LF checkout rules', 'tracked state retry binary rules',
