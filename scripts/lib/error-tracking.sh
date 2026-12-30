@@ -673,7 +673,9 @@ def reject_constant(value):
 seen = False
 try:
     # JSON Lines records end at LF. A bare CR cannot separate records.
-    with open(sys.argv[1], encoding="utf-8", newline="\n") as ledger:
+    # Match jq's replacement decoding for provider diagnostics cut at a byte
+    # boundary. The JSON structure and required fields are still validated.
+    with open(sys.argv[1], encoding="utf-8", errors="replace", newline="\n") as ledger:
         for line in ledger:
             if not line.strip(" \t\r\n"):
                 continue

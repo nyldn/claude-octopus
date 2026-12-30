@@ -585,6 +585,17 @@ EOF
         ' "$ledger" >/dev/null || exit 1
         summary="$(render_agent_summary "" null ledger --require-readable)" || exit 1
         [[ "$summary" == *"$ledger"* ]] || exit 1
+
+        # A provider diagnostic can end mid-character when truncated in the C locale.
+        stderr="$TEST_TMP_DIR/discover-provider.stderr"
+        for prefix_length in 238 239; do
+            cp "$TEST_TMP_DIR/healthy.jsonl" "$ledger"
+            printf 'ERROR: %0*d\303\251\n' "$prefix_length" 0 > "$stderr"
+            truncated_reason=$(LC_ALL=C octo_failure_reason 1 '' "$stderr") || exit 1
+            LC_ALL=C write_agent_status claude failed 1 0 "$truncated_reason" 0 '' researcher spawn-failure || exit 1
+            render_agent_summary "" null ledger --require-readable || exit 1
+        done
+
         row='{"agent":"codex","status":"ok"}'
         printf '%s\r\n \t\r\n%s' "$row" "$row" > "$ledger"
         render_agent_summary "" null ledger --require-readable || exit 1
@@ -593,7 +604,7 @@ EOF
         summary="$(render_agent_summary "" null ledger --require-readable)" || summary_rc=$?
         [[ "$summary_rc" == 78 && "$summary" == *'cannot read agent status ledger'* ]] || exit 1
         cp "$TEST_TMP_DIR/healthy.jsonl" "$ledger"
-        for corrupt_row in '{"agent":' '[]' '{"agent":"codex","status":NaN}'; do
+        for corrupt_row in '{"agent":' '[]' '{"agent":"codex","status":NaN}' $'{"agent":"codex","status":\303}'; do
             printf '%s\n' "$corrupt_row" >> "$ledger"
             summary_rc=0
             summary="$(render_agent_summary "" null ledger --require-readable)" || summary_rc=$?
