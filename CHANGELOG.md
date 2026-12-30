@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Doc Sync stops if the checkout, branch, or commit changes before it stages or commits. ([#1878])
+- Develop checks the timestamp before creating a checkpoint or recording completion. ([#1880], [#1304])
+
+### Changed
+
+- Give the Kimi readiness tests more time on busy runners. ([#1879])
+
+[#1878]: https://github.com/nyldn/claude-octopus/pull/1878
+[#1879]: https://github.com/nyldn/claude-octopus/pull/1879
+[#1880]: https://github.com/nyldn/claude-octopus/pull/1880
+
 ## [12.3.13] - 2026-12-30
 
 ### Fixed
