@@ -54,12 +54,19 @@ group_grok_provider() {
     # ── 3. provider-routing env isolation parity ──────────────────────────────────
     test_grok_env_isolation() {
         test_case "provider routing isolates grok by default with full-env opt-in"
-        local block
-        block="$(sed -n '/grok\*)/,/;;/p' "$PROJECT_ROOT/scripts/lib/provider-routing.sh")"
-        if [[ "$block" == *"OCTOPUS_ALLOW_FULL_GROK_ENV"* ]] &&
-            [[ "$block" == *"PROVIDER_ENV_ARRAY=(env -i"* ]] &&
-            [[ "$block" == *"XAI_API_KEY"* ]] &&
-            [[ "$block" == *"PROVIDER_ENV_ARRAY=()"* ]]; then
+        if (
+            source "$PROJECT_ROOT/scripts/lib/provider-routing.sh" || exit 1
+            export "XAI_API_KEY=grok-fixture" "XINDU_API_KEY=foreign-fixture" DESKTOP_MARKER=retained
+            unset OCTOPUS_ALLOW_FULL_GROK_ENV
+            build_provider_env grok || exit 1
+            "${PROVIDER_ENV_ARRAY[@]}" bash -c '
+                [[ "$XAI_API_KEY" == grok-fixture && -z "${DESKTOP_MARKER+x}" && -z "${XINDU_API_KEY+x}" ]]
+            ' || exit 1
+            OCTOPUS_ALLOW_FULL_GROK_ENV=true build_provider_env grok || exit 1
+            "${PROVIDER_ENV_ARRAY[@]}" bash -c '
+                [[ "$DESKTOP_MARKER" == retained && "$XAI_API_KEY" == grok-fixture && -z "${XINDU_API_KEY+x}" ]]
+            '
+        ); then
             test_pass
         else
             test_fail "grok should isolate by default (env -i + XAI_API_KEY) and honor OCTOPUS_ALLOW_FULL_GROK_ENV=true"

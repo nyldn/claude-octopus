@@ -820,16 +820,21 @@ test_agy_provider_detection() {
 
 test_agy_inherits_environment() {
     test_case "provider routing isolates agy by default with full-env opt-in"
-
-    local agy_block
-    agy_block="$(sed -n '/agy\*|antigravity)/,/;;/p' "$PROJECT_ROOT/scripts/lib/provider-routing.sh")"
-
-    if [[ "$agy_block" == *"OCTOPUS_ALLOW_FULL_AGY_ENV"* ]] && \
-       [[ "$agy_block" == *"PROVIDER_ENV_ARRAY=(env -i"* ]] && \
-       [[ "$agy_block" == *"AGY_AUTH_TOKEN"* ]] && \
-       [[ "$agy_block" == *"AGY_CONFIG"* ]] && \
-       [[ "$agy_block" == *"ANTIGRAVITY_API_KEY"* ]] && \
-       [[ "$agy_block" == *"PROVIDER_ENV_ARRAY=()"* ]]; then
+    if (
+        source "$PROJECT_ROOT/scripts/lib/provider-routing.sh" || exit 1
+        export "ANTIGRAVITY_API_KEY=agy-fixture" AGY_AUTH_TOKEN=auth-fixture AGY_CONFIG=fixture
+        export "XINDU_API_KEY=foreign-fixture" DESKTOP_MARKER=retained
+        unset OCTOPUS_ALLOW_FULL_AGY_ENV
+        build_provider_env agy || exit 1
+        "${PROVIDER_ENV_ARRAY[@]}" bash -c '
+            [[ "$AGY_AUTH_TOKEN" == auth-fixture && "$AGY_CONFIG" == fixture &&
+               "$ANTIGRAVITY_API_KEY" == agy-fixture && -z "${DESKTOP_MARKER+x}" && -z "${XINDU_API_KEY+x}" ]]
+        ' || exit 1
+        OCTOPUS_ALLOW_FULL_AGY_ENV=true build_provider_env agy || exit 1
+        "${PROVIDER_ENV_ARRAY[@]}" bash -c '
+            [[ "$DESKTOP_MARKER" == retained && "$ANTIGRAVITY_API_KEY" == agy-fixture && -z "${XINDU_API_KEY+x}" ]]
+        '
+    ); then
         test_pass
     else
         test_fail "agy should isolate by default and support OCTOPUS_ALLOW_FULL_AGY_ENV=true"
