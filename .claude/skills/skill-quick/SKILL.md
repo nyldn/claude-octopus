@@ -226,10 +226,11 @@ case "$QUICK_COMMIT" in
 esac
 QUICK_COMMIT=$(git rev-parse --verify "$QUICK_COMMIT^{commit}") || exit 1
 quick_subject="$(git show --no-show-signature -s --format=%s "$QUICK_COMMIT" --)" || exit 1
-# Anchor the summary and its file list to the checkout containing this shell.
-quick_root=$(git rev-parse --show-toplevel) || exit 1
-quick_stat="$(git -C "$quick_root" show --no-show-signature --format= --stat "$QUICK_COMMIT" --)" || exit 1
-quick_files="$(git -C "$quick_root" show --no-show-signature --format= --name-only "$QUICK_COMMIT" --)" || exit 1
+# Preserve the full checkout path, including any trailing newlines in its name.
+quick_root=$(git rev-parse --show-toplevel && printf '.') || exit 1
+quick_root=${quick_root%$'\n.'}
+quick_stat="$(git show --no-show-signature --no-relative --format= --stat "$QUICK_COMMIT" --)" || exit 1
+quick_files="$(git show --no-show-signature --no-relative --format= --name-only "$QUICK_COMMIT" --)" || exit 1
 
 summary_dir="$quick_root/.claude-octopus/quick"
 summary_time=$(date +%Y%m%d-%H%M%S) || exit 1
