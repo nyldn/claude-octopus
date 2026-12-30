@@ -1150,6 +1150,20 @@ group_xindu_agent() {
         test_fail "Xindu tier capability resolution or allowlist enforcement failed"
     fi
 
+    test_case "a resolved Xindu tier model is never reinterpreted as another capability"
+    if (
+        export OCTOPUS_PROVIDERS_CONFIG="$HOME/.claude-octopus/config/providers.json"
+        printf '%s\n' '{"providers":{"xindu":{"fast":"alpha","alpha":"vendor/other"}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+        bash "$config_helper" tier budget xindu fast >/dev/null &&
+            [[ "$(OCTOPUS_COST_MODE=budget get_agent_command xindu-agent review)" == *"--model alpha "* ]] &&
+            [[ "$(XINDU_ALLOWED_MODELS=alpha OCTOPUS_COST_MODE=budget get_agent_command xindu-agent review)" == *"--model alpha "* ]] &&
+            ! XINDU_ALLOWED_MODELS=vendor/other OCTOPUS_COST_MODE=budget get_agent_command xindu-agent review >/dev/null 2>&1
+    ); then
+        test_pass
+    else
+        test_fail "the model selected by a tier was resolved twice"
+    fi
+
     test_case "a saved Xindu string route resolves without a default"
     printf '%s\n' '{"routing":{"phases":{"review":"xindu:gemini-4-argon"}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
     if [[ "$(get_agent_command xindu-agent review)" == *"--model gemini-4-argon "* ]]; then
@@ -1301,6 +1315,32 @@ PY
         test_pass
     else
         test_fail "single-provider review ignored its round-one role"
+    fi
+
+    test_case "single-provider verification, debate and synthesis use the admitted review route"
+    if (
+        local stage
+        for stage in implementation-verifier implementation-debater implementation-synthesizer; do
+            [[ "$(get_agent_command xindu-agent review "$stage")" == *"--model gemini-4-argon "* ]] || exit 1
+            ! XINDU_ALLOWED_MODELS=claude-opus-5-6 get_agent_command xindu-agent review "$stage" >/dev/null 2>&1 || exit 1
+        done
+        ! OCTOPUS_REVIEW_SINGLE_PROVIDER= get_agent_command xindu-agent review implementation-verifier >/dev/null 2>&1 &&
+            ! get_agent_command xindu-agent develop implementation-verifier >/dev/null 2>&1
+    ); then
+        test_pass
+    else
+        test_fail "an unconfigured stage lost its review model or exposed it outside single-provider review"
+    fi
+
+    test_case "explicit later review roles and phases retain precedence and enforce policy"
+    printf '%s\n' '{"routing":{"roles":{"general-reviewer":"xindu:gemini-4-argon","implementation-verifier":{"provider":"xindu","model":"vendor/verifier"}},"phases":{"review":"xindu:vendor/phase"}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+    if [[ "$(get_agent_command xindu-agent review implementation-verifier)" == *"--model vendor/verifier "* ]] &&
+        [[ "$(get_agent_command xindu-agent review implementation-synthesizer)" == *"--model vendor/phase "* ]] &&
+        ! XINDU_ALLOWED_MODELS=gemini-4-argon get_agent_command xindu-agent review implementation-verifier >/dev/null 2>&1 &&
+        ! XINDU_ALLOWED_MODELS=gemini-4-argon get_agent_command xindu-agent review implementation-synthesizer >/dev/null 2>&1; then
+        test_pass
+    else
+        test_fail "single-provider review replaced a configured later-stage target"
     fi
 
     test_case "an allowed default cannot mask a blocked review phase"

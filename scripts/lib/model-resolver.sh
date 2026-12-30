@@ -511,6 +511,20 @@ resolve_octopus_model() {
         return 0
     fi
 
+    # One review seat may be configured only by its first-round role. Use that
+    # same route for later rounds without a role or phase target of their own.
+    # Bind it before cache lookup so other reviews cannot reuse this choice.
+    if [[ "$canonical_provider" == xindu && "$phase" == review && -f "$config_file" &&
+          -n "${OCTOPUS_REVIEW_SINGLE_PROVIDER:-}" &&
+          "$role" =~ ^implementation-(verifier|debater|synthesizer)$ ]] &&
+       [[ "$(octo_provider_canonical "$OCTOPUS_REVIEW_SINGLE_PROVIDER" 2>/dev/null)" == xindu ]] &&
+       jq -e --arg role "$role" '
+           .routing.roles[$role] == null and .routing.phases.review == null and
+           .routing.roles["general-reviewer"] != null
+       ' "$config_file" >/dev/null; then
+        role=general-reviewer
+    fi
+
     # 0. Session Cache (v8.53.0)
     # Uses a process-local memory cache + optional file-based cache for cross-process speed
     local cache_key
@@ -533,6 +547,8 @@ resolve_octopus_model() {
     # Config checksums cannot invalidate an old no-config default after an upgrade.
     local cache_revision=MC_V2
     [[ "$canonical_provider" == qwen ]] && cache_revision=MC_V4
+    # Older Xindu tier entries could resolve a capability twice.
+    [[ "$canonical_provider" == xindu ]] && cache_revision=MC_V3
     # V4: V3 entries predate reading saved Spark settings as Luna.
     [[ "$canonical_provider" == codex ]] && cache_revision=MC_V4
     # Claude defaults follow the installed CLI, which can change during a session.
@@ -879,7 +895,7 @@ resolve_octopus_model() {
                 if [[ "$canonical_provider:$resolved_model" == claude:opus || "$canonical_provider:$resolved_model" == claude:opus_model ]]; then
                     opus_pin="${OCTOPUS_OPUS_MODEL:-}"
                     resolved_model="$(opus_default_model "$resolved_model")"
-                elif [[ -n "$resolved_model" && "$resolved_model" =~ ^[a-z_]+$ ]]; then
+                elif [[ "$canonical_provider" != xindu && -n "$resolved_model" && "$resolved_model" =~ ^[a-z_]+$ ]]; then
                     # Capability ref in tier map
                     local tier_mapped_model
                     tier_mapped_model=$(echo "$config_data" | jq -r --arg p "$canonical_provider" --arg model "$resolved_model" '.providers[$p][$model] // .providers[$p][($model + "_model")] // empty' 2>/dev/null)
