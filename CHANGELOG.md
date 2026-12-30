@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Develop pins new checkpoints to the commit it started from and stops if HEAD moves before it records completion. ([#1882], [#1304])
+- Quick Mode saves summaries in the checkout root and includes the full list of changed files when started from a subdirectory. ([#1884], [#1304])
+
+### Changed
+
+- Give the runner's slow process-listing test more room on busy macOS workers. ([#1883])
+
+[#1882]: https://github.com/nyldn/claude-octopus/pull/1882
+[#1883]: https://github.com/nyldn/claude-octopus/pull/1883
+[#1884]: https://github.com/nyldn/claude-octopus/pull/1884
+
 ## [12.3.14] - 2026-12-30
 
 ### Fixed
