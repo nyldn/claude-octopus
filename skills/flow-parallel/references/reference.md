@@ -45,7 +45,8 @@ available for retry. Initial publication and wave assignment share a
 publication lock. Wait for other editors to finish before saving because
 edits outside this workflow can still be overwritten during replacement.
 Both writes require write access to an existing plan, plus write and search
-access to its directory so they can stage and replace it. For a symlinked
+access to its directory so they can stage and replace it. On macOS, saving
+also requires read access to the existing plan to preserve its ACL. For a symlinked
 `wbs.json`, those permissions apply to the resolved target and its directory.
 An existing plan must have a single hard link, and the
 runner must be able to preserve its owner, group, and permissions. If the
@@ -125,7 +126,11 @@ If any work package has non-empty `dependencies`, validate the dependency graph 
 
 **Run dependency validation and wave assignment:**
 
-The runner needs write access to the WBS directory and must be able to preserve the file’s owner, group, and permissions. If ownership cannot be preserved, have the plan owner run wave assignment. Use a WBS file with a single hard link, and wait for other editors to finish changing the plan or its permissions.
+Wave assignment reads and updates the saved WBS. It requires read and write
+access to the plan, write and search access to its directory, and permission to
+preserve its owner, group, and access settings. If ownership cannot be preserved,
+have the plan owner run wave assignment. Use a WBS file with a single hard link,
+and wait for other editors to finish changing the plan or its permissions.
 
 ```bash
 python3 -I - "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/helpers/publish-parallel-wbs.py" <<'DEPEOF' || exit 1

@@ -34,11 +34,14 @@ def publish_wbs(wbs_path, original, write):
     if original is not None:
         if not stat.S_ISREG(original.st_mode) or original.st_nlink != 1:
             raise OSError('saved WBS must be a regular file with a single hard link')
-        # Replacing the directory entry alone does not check write access to the
-        # plan. Open it without truncation so the filesystem checks that access.
+        # Replacing the directory entry alone does not check access to the plan.
+        # On macOS, copying the existing ACL also requires read access.
+        access = os.O_RDWR if sys.platform == 'darwin' else os.O_WRONLY
         try:
-            writable = os.open(wbs_path, os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            writable = os.open(wbs_path, access | os.O_NOFOLLOW | os.O_NONBLOCK)
         except PermissionError as exc:
+            if sys.platform == 'darwin':
+                raise OSError('read and write access to the saved WBS is required on macOS') from exc
             raise OSError('write access to the saved WBS is required') from exc
         try:
             opened = os.fstat(writable)

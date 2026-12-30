@@ -545,6 +545,24 @@ class PublicationTests(unittest.TestCase):
         finally:
             self.root.chmod(0o700)
 
+    def test_darwin_requires_plan_read_access_before_staging(self):
+        self.plan.write_text('original plan')
+        original = self.plan.stat()
+        open_path = os.open
+
+        def deny_read(path, flags, *args, **kwargs):
+            if Path(path) == self.plan and flags & os.O_ACCMODE != os.O_WRONLY:
+                raise PermissionError(errno.EACCES, 'saved plan permits writes only', path)
+            return open_path(path, flags, *args, **kwargs)
+
+        with patch.object(sys, 'platform', 'darwin'), \
+             patch.object(os, 'open', side_effect=deny_read), \
+             self.assertRaisesRegex(OSError, 'read and write access to the saved WBS is required on macOS'):
+            publish(self.plan, original, lambda _: self.fail('staging began before access was checked'))
+
+        self.assertEqual(self.plan.read_text(), 'original plan')
+        self.assertEqual(list(self.root.iterdir()), [self.plan])
+
     def test_elevated_save_does_not_transfer_an_existing_lock(self):
         self.plan.write_text('original')
         original = self.plan.stat()
