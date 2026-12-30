@@ -392,7 +392,7 @@ class QuickCommit(unittest.TestCase):
             recipe = re.search(r'```bash\n(.*?)\n```', summary, re.S)[1]
             state_recipe = re.search(r'```bash\n(.*?)\n```', state, re.S)[1]
             for scenario in ('root commit', 'head advanced', 'same-second summaries',
-                             'same-second summary retry',
+                             'same-second summary retry', 'nested checkout directory',
                              'failed summary write', 'legacy Git', 'missing commit',
                              'option-like commit',
                              'failed decision write', 'failed metric write'):
@@ -503,9 +503,16 @@ class QuickCommit(unittest.TestCase):
                     '    command git "$@"\n'
                     '}\n' + recipe
                 )
-            result = subprocess.run(['bash', '-c', recipe], cwd=repo, env=env,
+            summary_cwd = repo
+            if scenario == 'nested checkout directory':
+                summary_cwd = repo / 'nested directory'
+                summary_cwd.mkdir()
+                git('config', 'diff.relative', 'true')
+            result = subprocess.run(['bash', '-c', recipe], cwd=summary_cwd, env=env,
                                     capture_output=True, text=True, timeout=10)
             summaries = list(repo.glob('.claude-octopus/quick/*-summary.md'))
+            if scenario == 'nested checkout directory':
+                self.assertFalse((summary_cwd / '.claude-octopus').exists())
             if scenario in ('missing commit', 'option-like commit', 'failed summary write'):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(summaries)
