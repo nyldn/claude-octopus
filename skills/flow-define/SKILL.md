@@ -150,27 +150,35 @@ ${provider_availability}
 **Before executing the workflow, read any prior context:**
 
 ```bash
-# Initialize state if needed
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" init_state
-
-# Set current workflow
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" set_current_workflow "flow-define" "define"
-
-# Get prior decisions (if any)
-prior_decisions=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" get_decisions "all")
-
-# Get context from discover phase
-discover_context=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" get_context "discover") || exit 1
-
-# Display what you found (if any)
-if [[ "$discover_context" != "null" ]]; then
-  echo "📋 Building on discovery findings:"
-  echo "  $discover_context"
+define_plugin_root="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+state_manager="$define_plugin_root/scripts/state-manager.sh"
+if ! "$state_manager" init_state ||
+   ! "$state_manager" set_current_workflow flow-define define ||
+   ! prior_decisions=$("$state_manager" get_decisions all) ||
+   ! discover_context=$("$state_manager" get_context discover); then
+  printf '%s\n' 'Define workflow stopped: could not load prior workflow state or record the Define phase.' >&2
+  exit 1
 fi
 
-if [[ "$prior_decisions" != "[]" && "$prior_decisions" != "null" ]]; then
-  echo "📋 Respecting prior decisions:"
-  echo "$prior_decisions" | jq -r '.[] | "  - \(.decision) (\(.phase)): \(.rationale)"'
+if ! decision_summary=$(jq -ers '
+    if length != 1 then error("Expected one saved decision value") else .[0] end
+    | if . == null then []
+      elif type == "array" then .
+      else error("Expected a saved decision array")
+      end
+    | if any(.[]; type != "object") then error("Expected a saved decision object") else . end
+    | map("  - \(.decision) (\(.phase)): \(.rationale)") | join("\n")
+  ' <<< "$prior_decisions"); then
+  printf '%s\n' 'Define workflow stopped: could not read prior decisions.' >&2
+  exit 1
+fi
+
+if [[ "$discover_context" != "null" ]]; then
+  printf '%s\n' '📋 Building on discovery findings:' "  $discover_context"
+fi
+
+if [[ -n "$decision_summary" ]]; then
+  printf '%s\n' '📋 Respecting prior decisions:' "$decision_summary"
 fi
 ```
 
