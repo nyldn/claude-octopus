@@ -183,13 +183,15 @@ python3 "$SEARCH_PY" "<user's product description>" --design-system \
 
 **Collect all search results before proceeding to Phase 2.**
 
-### STEP 4b: Design Shotgun Mode (Auto-Activated When 3+ Providers Available)
+### STEP 4b: Design Shotgun Mode
 
-**This step runs automatically when the provider check in Step 2 detected 3 or more available providers (using only providers returned by readiness checks).** When fewer than 3 providers are available, skip to Step 5 and use standard single-direction mode.
+Count only distinct routes with an available readiness result, allowlist approval,
+and a dispatch tool that can explicitly select that provider and restrict its
+input to the approved design brief. A host subagent counts as one route for its
+actual provider. If fewer than three routes meet these conditions, use standard single-direction mode in Step 5.
 
-Dispatch the same design brief to multiple providers in parallel. Each provider generates an independent design direction without seeing the others' work.
-
-**Launch 3+ variant agents in parallel using the host subagent tool with `run_in_background: true`:**
+Launch the eligible routes in parallel with the provider selected explicitly.
+Give each route the same approved brief and collect its response independently.
 
 Each agent receives:
 ```
@@ -213,13 +215,9 @@ and do not default to Inter, Roboto, Space Grotesk, Fraunces, or Instrument Seri
 without a brief-tied reason.
 ```
 
-**Dispatch to different providers for maximum diversity:**
-- 🔴 Codex: implementation-pragmatic direction (what builds fast and scales)
-- 🧭 Antigravity: trend-aware direction (what's current in the design ecosystem)
-- 🔵 Claude: user-centered direction (what serves the audience best)
-- 🟤 OpenCode / 🟢 Copilot / 🟣 Qwen: additional variants if available
-
 **Collect completed variants and record the provider that returned each one.**
+Use the dispatch route as the source of the provider label.
+Omit results whose provider route cannot be confirmed.
 Require a style name, palette, fonts, layout philosophy, and feel. If a result
 is missing a field, ask that agent once to complete it if it is still reachable.
 Omit failed, timed-out, or still-incomplete results. Give the usable results
