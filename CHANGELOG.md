@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Define and Deliver stop before discussion or validation when saved workflow decisions are malformed. ([#1868][v12.3.12-1868], [#1304])
+- Blinded Debate requires a nonblank moderator note for every round before displaying advisor responses. ([#1872][v12.3.12-1872], [#1304])
+
+### Changed
+
+- Rebalance macOS test shards and make the Council worker timing check more reliable. ([#1871][v12.3.12-1871])
+
+[v12.3.12-1868]: https://github.com/nyldn/claude-octopus/pull/1868
+[v12.3.12-1871]: https://github.com/nyldn/claude-octopus/pull/1871
+[v12.3.12-1872]: https://github.com/nyldn/claude-octopus/pull/1872
+
 ## [12.3.11] - 2026-12-29
 
 ### Fixed
