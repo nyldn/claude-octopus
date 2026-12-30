@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [12.3.12] - 2026-12-30
+
 ### Fixed
 
 - Define and Deliver stop before discussion or validation when saved workflow decisions are malformed. ([#1868][v12.3.12-1868], [#1304])

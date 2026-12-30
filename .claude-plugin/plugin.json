@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "12.3.11",
-  "description": "v12.3.11 \u2014 Stop Define when workflow state is unavailable and credit Design Shotgun variants to verified providers. Run /octo:setup.",
+  "version": "12.3.12",
+  "description": "v12.3.12 \u2014 Stop on malformed saved decisions and require moderator notes in blinded Debate. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"
