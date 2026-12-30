@@ -6,15 +6,12 @@
 
 ### Fixed
 
-- Define stops if it cannot load state or record its phase. ([#1865][v12.3.11-1865], [#1304])
-  Malformed saved decisions also stop Define before phase discussion.
-- Design Shotgun credits variants to their confirmed provider routes. ([#1869][v12.3.11-1869], [#1304])
-  It uses a single direction when fewer than three routes qualify.
+- Define stops on invalid decisions, unreadable state, or a failed phase write. ([#1865][v12.3.11-1865], [#1304])
+- Design Shotgun credits confirmed providers and can use one direction. ([#1869][v12.3.11-1869], [#1304])
 
 ### Changed
 
-- Test suites reject sticky and protected paths for `TEST_TMP_DIR`. ([#1867][v12.3.11-1867])
-  Give each test run a new, empty directory for its exclusive use.
+- Tests reject sticky or protected temp paths. Use a new, empty directory per run. ([#1867][v12.3.11-1867])
 
 [v12.3.11-1865]: https://github.com/nyldn/claude-octopus/pull/1865
 [v12.3.11-1867]: https://github.com/nyldn/claude-octopus/pull/1867
