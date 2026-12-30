@@ -706,8 +706,9 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
     entry = root / tree / 'flow-deliver/SKILL.md'
     text = entry.read_text()
     for section, operations in (
-        ('### STEP 3: Read Prior State', ['init_state', 'set_current_workflow', 'get_decisions',
-                                         'get_context discover', 'get_context define', 'get_context develop']),
+        ('### STEP 3: Read Prior State', ['project_root', 'init_state', 'get_decisions',
+                                         'get_context discover', 'get_context define', 'get_context develop',
+                                         'set_current_workflow']),
         ('### STEP 6: Update State', ['update_context', 'update_metrics', 'show_summary']),
         ('## Post-Delivery: Route to Ship', ['update_state']),
     ):
@@ -733,6 +734,7 @@ printf '%s\n' "$operation" >> "$STATE_CALLS"
 [ "$operation" != "$FAIL_OPERATION" ] || exit 23
 printf '%s\n' "$operation" >> "$SAVED_STATE"
 case "$operation" in
+    project_root) pwd ;;
     get_decisions) printf '%s\n' '[{"decision":"Saved decision","phase":"develop"}]' ;;
     get_context*) printf '%s\n' "Saved $2 context" ;;
 esac
@@ -745,7 +747,7 @@ esac
                         validation.write_text('## Summary\nPass\nreview accepted\n')
                         env = dict(os.environ, OCTO_ROOT=str(plugin),
                                    CLAUDE_PLUGIN_ROOT=str(plugin), CODEX_PLUGIN_ROOT=str(plugin),
-                                   VALIDATION_PLUGIN_ROOT=str(plugin),
+                                   VALIDATION_PLUGIN_ROOT=str(plugin), OCTOPUS_PROJECT_PERSISTENCE='false',
                                    VALIDATION_FILE=str(validation),
                                    VALIDATION_SHA256=hashlib.sha256(validation.read_bytes()).hexdigest(), STATE_CALLS=str(calls),
                                    SAVED_STATE=str(saved), FAIL_OPERATION=failing)
