@@ -12,6 +12,8 @@
 # their earlier weight.
 # test-ship-checkpoint-finalization.sh is an estimate: 830s measured before it stopped
 # repeating its cases for five identical skill copies.
+# test-wave3-map-bench-prgate.test.mjs is from PR #1892 run 52906476384 (macOS), after its
+# large map test got smaller.
 # Suites in serial-only-suites.txt count double: each one uses both macOS job slots.
 unit/test-ship-checkpoint-finalization.sh	170
 unit/test-ship-checkpoint-provenance.sh	433
@@ -34,7 +36,7 @@ unit/test-staged-review-input-coverage.sh	115
 unit/test-openai-compatible-provider-config.sh	103
 unit/test-provider-readiness-contract.sh	96
 unit/test-cli-flag-after-subcommand.sh	95
-unit/test-wave3-map-bench-prgate.test.mjs	95
+unit/test-wave3-map-bench-prgate.test.mjs	76
 unit/test-flow-state-api.sh	92
 unit/test-parallel-aggregation-scope.sh	86
 unit/test-council-seat-telemetry.sh	83
