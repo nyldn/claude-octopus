@@ -1462,6 +1462,38 @@ PY
         test_fail "single-provider review ignored its round-one role"
     fi
 
+    test_case "design-review seats dispatch the admitted Xindu model without a default"
+    if (
+        source "$PLUGIN_DIR/scripts/lib/quality.sh"
+        local defaults i
+        local -a roles=(design-feasibility-reviewer design-research-reviewer design-code-reviewer design-synthesizer)
+        defaults="$(design_review_default_agents fixture)" || exit 1
+        [[ "$defaults" == $'xindu-agent\nxindu-agent\nxindu-agent\nxindu-agent' ]] || exit 1
+        i=0
+        while IFS= read -r seat; do
+            [[ "$(get_agent_command "$seat" ceremony "${roles[i]}")" == *"--model gemini-4-argon "* ]] || exit 1
+            i=$((i + 1))
+        done <<< "$defaults"
+        ! OCTOPUS_REVIEW_SINGLE_PROVIDER= get_agent_command xindu-agent ceremony design-code-reviewer >/dev/null 2>&1
+    ); then
+        test_pass
+    else
+        test_fail "design review did not dispatch its admitted reviewer model"
+    fi
+
+    test_case "explicit ceremony routes take precedence over the admitted Xindu review model"
+    if (
+        printf '%s\n' '{"providers":{"xindu":{"default":"vendor/default"}},"routing":{"roles":{"design-code-reviewer":"xindu:vendor/design"},"phases":{"review":"xindu:vendor/review"}}}' > "$TEST_TMP_DIR/ceremony-providers.json"
+        export OCTOPUS_PROVIDERS_CONFIG="$TEST_TMP_DIR/ceremony-providers.json"
+        [[ "$(get_agent_command xindu-agent ceremony design-code-reviewer)" == *"--model vendor/design "* ]] &&
+            [[ "$(get_agent_command xindu-agent ceremony design-synthesizer)" == *"--model vendor/review "* ]] &&
+            ! XINDU_ALLOWED_MODELS=vendor/default get_agent_command xindu-agent ceremony design-synthesizer >/dev/null 2>&1
+    ); then
+        test_pass
+    else
+        test_fail "design review lost an explicit route or fell through a blocked admitted model"
+    fi
+
     test_case "single-provider verification, debate and synthesis use the admitted review route"
     if (
         local stage
