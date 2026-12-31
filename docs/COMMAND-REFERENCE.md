@@ -1024,11 +1024,15 @@ Equivalent to `review --staged`: two-stage review pipeline validating spec compl
 3. **Stage 2 — Code Quality**: Stub detection and quality review
 4. **Combined report**: Unified verdict with PR comment posting when applicable
 
-Stage 2 saves the admitted staged diff in a private directory and gives that
-same snapshot to the local reviewer and each available external reviewer.
-An external review stays incomplete if the input exceeds the provider's
-prompt limit or the provider fails to return an answer. If you stage more
-changes, run Staged Review again.
+Stage 1 stops as incomplete if the saved intent contract is blank or lacks
+success criteria or boundary text. State explicitly when there are no
+boundaries. Use the code review skill for a code-quality review alone.
+
+Staged Review saves the admitted diff in a private directory and verifies it
+before Stage 2 gives the same snapshot to the local reviewer and each available
+external reviewer. An external review stays incomplete if the input exceeds
+the provider's prompt limit or the provider fails to return an answer. If you
+stage more changes, run Staged Review again.
 
 At snapshot admission, commit scope resolves HEAD once and compares that
 commit with its first parent, or with the empty tree if it is a root commit.

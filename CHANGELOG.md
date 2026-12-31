@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Staged Review verifies that both review stages use the same saved diff. ([#1887], [#1304])
+- Staged Review stops before spec compliance when the saved intent contract is blank or lacks success criteria or boundaries. ([#1888], [#1889], [#1304])
+
+### Changed
+
+- Give process-cleanup tests more time for their worker to start on busy runners. ([#1890])
+
+[#1887]: https://github.com/nyldn/claude-octopus/pull/1887
+[#1888]: https://github.com/nyldn/claude-octopus/pull/1888
+[#1889]: https://github.com/nyldn/claude-octopus/pull/1889
+[#1890]: https://github.com/nyldn/claude-octopus/pull/1890
+
 ## [12.3.15] - 2026-12-30
 
 ### Fixed
