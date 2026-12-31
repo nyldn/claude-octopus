@@ -1871,10 +1871,11 @@ start in a subdirectory. Supply a feature directory or its saved spec path when
 the checkout contains multiple features. Resume uses the saved plan for
 implementation when available. It preserves an optional follow-up prompt.
 The session handoff lists up to five hyphen bullets in file order from sections
-with unindented level-two headings starting with Pending, Tasks, or Remaining.
-Checked tasks and bullets under nested headings count toward the limit. When
-restoring saved project state, Resume separately displays recent entries from
-the top-level `## History` section.
+with unindented level-two headings. It recognizes `Pending`, `Tasks`, or
+`Remaining` at the start of the heading text when the name is followed by a
+space, a tab, or the end of the line. Checked tasks and bullets under nested
+headings count toward the limit. When restoring saved project state, Resume
+separately displays recent entries from the `## History` section.
 
 To continue an explicit Claude agent ID, use a host with Agent Teams and
 `SendMessage`, and select `--timeout 0` for native continuation. Check
