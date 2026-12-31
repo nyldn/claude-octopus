@@ -153,7 +153,11 @@ octo_fallback_role_agent_spec() {
                 route_model="${route_value#*:}"
                 [[ -n "$route_provider" && -n "$route_model" ]] || return 1
                 declare -f resolve_octopus_model >/dev/null 2>&1 || return 1
-                model="$(resolve_octopus_model "$route_provider" "$route_model" "" "")" || return 1
+                if [[ "$(octo_provider_canonical "$route_provider" 2>/dev/null)" == xindu ]]; then
+                    model="$(resolve_octopus_model xindu xindu-agent "$phase" "$role")" || return 1
+                else
+                    model="$(resolve_octopus_model "$route_provider" "$route_model" "" "")" || return 1
+                fi
                 provider="$route_provider"
             elif [[ -n "$route_value" ]]; then
                 if route_provider="$(_octo_fallback_bare_route_provider "$route_value" 2>/dev/null)"; then

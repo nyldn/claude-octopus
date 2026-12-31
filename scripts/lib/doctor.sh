@@ -286,7 +286,7 @@ doctor_check_agy_live() {
         term_timeout=$((probe_timeout - kill_grace))
     fi
 
-    catalog="$(_octo_run_bare_probe_with_timeout \
+    catalog="$(unset XINDU_API_KEY && _octo_run_bare_probe_with_timeout \
         "$probe_timeout" "$term_timeout" "$kill_grace" \
         agy models </dev/null 2>&1)" || catalog_rc=$?
     if [[ "$catalog_rc" -ne 0 || ! "$catalog" =~ [^[:space:]] ]]; then
@@ -323,7 +323,7 @@ doctor_check_agy_live() {
         "AGY configured model resolved: ${model}" \
         "Validated against the live agy models catalog"
 
-    output="$(_octo_run_bare_probe_with_timeout \
+    output="$(unset XINDU_API_KEY && _octo_run_bare_probe_with_timeout \
         "$probe_timeout" "$term_timeout" "$kill_grace" \
         env "OCTOPUS_AGY_MODEL=${model}" \
             "OCTOPUS_AGY_PRINT_TIMEOUT=${probe_timeout}s" \

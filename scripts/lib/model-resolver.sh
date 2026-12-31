@@ -212,7 +212,7 @@ validate_agy_model_name() {
         catalog_kill_grace=2
         catalog_term_timeout=$((catalog_timeout - catalog_kill_grace))
     fi
-    if ! available_models="$(_octo_run_bare_probe_with_timeout \
+    if ! available_models="$(unset XINDU_API_KEY && _octo_run_bare_probe_with_timeout \
         "$catalog_timeout" "$catalog_term_timeout" "$catalog_kill_grace" \
         agy models </dev/null 2>/dev/null)" || [[ -z "$available_models" ]]; then
         if [[ "$strict" == "1" ]]; then
@@ -397,6 +397,8 @@ resolve_octopus_model() {
     case "$canonical_provider" in
         antigravity|agy-research|gemini|gemini-*) canonical_provider="agy" ;;
     esac
+    # Both public Xindu executor names use the same configured agent capability.
+    [[ "$canonical_provider:$agent_type" != xindu:xindu ]] || agent_type=xindu-agent
     provider="$canonical_provider"
     if [[ "$canonical_provider" == cheaperinference ]]; then
         octo_cheaperinference_model

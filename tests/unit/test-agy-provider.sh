@@ -1126,6 +1126,7 @@ test_agy_doctor_live_probe() {
     mkdir -p "$tmp_bin" "$tmp_home"
     cat > "$tmp_bin/agy" <<'MOCK_AGY'
 #!/usr/bin/env bash
+[[ -z "${XINDU_API_KEY+x}" ]] || exit 77
 case "${1:-}" in
     --version)
         printf '%s\n' 'agy version 1.1.12'
@@ -1151,6 +1152,7 @@ MOCK_AGY
     output="$(
         HOME="$tmp_home" \
         OCTO_ROOT="$PROJECT_ROOT" \
+        XINDU_API_KEY=unrelated-fixture \
         OCTOPUS_AGY_MODEL='gemini-test' \
         PATH="$tmp_bin:$PATH" \
             bash "$PROJECT_ROOT/scripts/doctor.sh" providers --live --json

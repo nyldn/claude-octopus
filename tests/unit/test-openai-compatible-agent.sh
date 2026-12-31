@@ -1230,6 +1230,28 @@ group_xindu_agent() {
         test_fail "a literal Xindu route was treated as an unset capability"
     fi
 
+    test_case "a role fallback resolves the same saved Xindu model as direct dispatch"
+    if (
+        printf '%s\n' '{"routing":{"roles":{"code-reviewer":"xindu:gemini-4-argon"}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+        [[ "$(octo_fallback_role_agent_spec code-reviewer review)" == xindu-agent:gemini-4-argon ]] &&
+            [[ "$(get_agent_command xindu-agent review code-reviewer)" == *"--model gemini-4-argon "* ]] &&
+            ! XINDU_ALLOWED_MODELS=vendor/other octo_fallback_role_agent_spec code-reviewer review
+    ); then
+        test_pass
+    else
+        test_fail "fallback lost the saved reviewer model or ignored the Xindu allowlist"
+    fi
+
+    test_case "both Xindu executor names admit and dispatch the configured agent model"
+    printf '%s\n' '{"providers":{"xindu":{"agent":"vendor/agent"}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+    if is_agent_available_v2 xindu && is_agent_available_v2 xindu-agent &&
+        [[ "$(get_agent_command xindu review)" == *"--model vendor/agent "* ]] &&
+        [[ "$(get_agent_command xindu-agent review)" == *"--model vendor/agent "* ]]; then
+        test_pass
+    else
+        test_fail "Xindu executor aliases disagreed on the configured agent model"
+    fi
+
     test_case "role and phase routes precede a saved Xindu default and respect explicit pins"
     cat >"$OCTOPUS_PROVIDERS_CONFIG" <<'JSON'
 {"providers":{"xindu":{"default":"gemini-4-argon"}},
@@ -1305,6 +1327,21 @@ FIXTURE
         test_pass
     else
         test_fail "Claude version probe inherited the Xindu key or lost an unrelated setting"
+    fi
+
+    cat > "$version_bin/agy" <<'FIXTURE'
+#!/bin/sh
+[ "$1" = models ] && [ "${XINDU_PROBE_MARKER:-}" = retained ] && [ -z "${XINDU_API_KEY+x}" ] || exit 77
+printf '%s\n' 'fixture-model'
+FIXTURE
+    chmod +x "$version_bin/agy"
+    test_case "AGY dispatch-time catalog probe excludes Xindu credentials"
+    if [[ "$(PATH="$version_bin:$PATH" XINDU_PROBE_MARKER=retained OCTOPUS_AGY_MODEL_STRICT=1 \
+              get_agent_command agy:fixture-model)" == *"OCTOPUS_AGY_MODEL=fixture-model "* &&
+          "$XINDU_API_KEY" == xindu-fixture ]]; then
+        test_pass
+    else
+        test_fail "AGY catalog probe inherited the Xindu key or lost an unrelated setting"
     fi
 
     test_case "full-environment CLI routes preserve unrelated settings while isolating Xindu"
