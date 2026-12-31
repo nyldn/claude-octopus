@@ -76,13 +76,15 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
             $'## Success Criteria\n- Preserve the draft.' \
             $'## Boundaries\n- Leave settings alone.' \
             $'## Success Criteria\n\n### Good Enough\n\n## Boundaries\n- Leave settings alone.' \
-            $'## Success Criteria\n- Preserve the draft.\n\n## Boundaries\nWhat this should NOT be:'; do
+            $'## Success Criteria\n- Preserve the draft.\n\n## Boundaries\nWhat this should NOT be:' \
+            $'## Success Criteria\n### Good Enough\n-\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n1) Preserve the draft.\n\n## Boundaries\n  +\t\r\n\t*\r\n  1.\t\r\n  2)\r'; do
             printf '%s\n' "$partial" > "$plan_dir/session-intent.md" || exit 1
             if output=$(bash -c "$stage_one" 2>&1) || [[ "$output" != *"Stage 1 incomplete:"* ]]; then
                 exit 1
             fi
         done
-        contract=$'# Intent Contract\r\n\r\n## Success Criteria\r\n### Good Enough\r\n- Save the draft.\r\n\r\n## Boundaries\r\nNone.\r'
+        contract=$'# Intent Contract\r\n\r\n## Success Criteria\r\n### Good Enough\r\n-\r\n1. Save the draft.\r\n\r\n## Boundaries\r\n*\r\nNone.\r'
         printf '%s\n' "$contract" > "$plan_dir/session-intent.md" || exit 1
         output=$(bash -c "$stage_one") && [[ "$output" == "$contract" ]]
     ) && test_pass || test_fail "Stage 1 accepted a partial contract or changed a complete contract"
