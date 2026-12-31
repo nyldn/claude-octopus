@@ -176,7 +176,7 @@ if ! awk '
     return match(text, /^(```+|~~~+)/) &&
       (text ~ /^~/ || !index(substr(text, RLENGTH + 1), "`"))
   }
-  function scan_quote_line(text,    margin, level, indented, marker, tail) {
+  function scan_quote_line(text,    margin, level, indented, marker, tail, in_paragraph) {
     while (sub(/^>[[:blank:]]?/, "", text)) {
       level++
       match(text, /^[[:blank:]]*/)
@@ -187,25 +187,38 @@ if ! awk '
         break
       }
     }
-    # The fence ends when its quote container ends, even without a closing marker.
-    if (level < quote_fence_level) quote_fence = ""
+    # Literal blocks end when their quote container ends.
+    if (level < quote_literal_level) quote_fence = quote_html_end = ""
+    in_paragraph = paragraph && level == quote_paragraph_level
+    paragraph = quote_paragraph_level = 0
+    if (quote_html_end != "") {
+      if ((quote_html_end != "^$" || level == quote_literal_level) &&
+          tolower(text) ~ quote_html_end) quote_html_end = ""
+      return 1
+    }
+    if (!indented && quote_fence == "" &&
+        (quote_html_end = literal_html_end(text, in_paragraph)) != "") {
+      quote_literal_level = level
+      if (tolower(text) ~ quote_html_end) quote_html_end = ""
+      return 1
+    }
     if (!indented && match(text, /^(```+|~~~+)/)) {
       marker = substr(text, 1, RLENGTH)
       tail = substr(text, RLENGTH + 1)
       if (quote_fence != "") {
-        if (level == quote_fence_level && index(marker, quote_fence) == 1 &&
+        if (level == quote_literal_level && index(marker, quote_fence) == 1 &&
             tail ~ /^[[:blank:]]*$/) quote_fence = ""
         return 1
       }
       if (marker ~ /^~/ || !index(tail, "`")) {
         quote_fence = marker
-        quote_fence_level = level
+        quote_literal_level = level
         return 1
       }
     }
     if (quote_fence != "" || text == "") return 1
-    paragraph = !indented && !opens_nonlist_block(text) &&
-      literal_html_end(text, 0) == "" && list_prefix(text) == ""
+    paragraph = !indented && !opens_nonlist_block(text) && list_prefix(text) == ""
+    if (paragraph) quote_paragraph_level = level
     return 0
   }
   function continues_list_paragraph(text, column, level,    prefix) {
@@ -227,15 +240,18 @@ if ! awk '
     if ($(0) ~ /^[[:blank:]]*$/) {
       if (html_end == "^$") html_end = ""
       if (depth && list_empty[depth]) depth--
-      quote_fence = ""
-      paragraph = 0
+      quote_fence = quote_html_end = ""
+      paragraph = quote_paragraph_level = 0
       return
     }
     match($(0), /^[[:blank:]]*/)
     margin = substr($(0), 1, RLENGTH)
     indent = columns(margin, 0)
     line = substr($(0), length(margin) + 1)
-    if (line !~ /^>/) quote_fence = ""
+    if (line !~ /^>/) {
+      quote_fence = quote_html_end = ""
+      quote_paragraph_level = 0
+    }
     enclosing_depth = depth
     while (enclosing_depth && indent < list_indent[enclosing_depth]) enclosing_depth--
     # Unindented continuation text keeps its list item open. Actual block
@@ -245,8 +261,8 @@ if ! awk '
       depth = enclosing_depth
       fence = ""
       html_end = ""
-      quote_fence = ""
-      paragraph = 0
+      quote_fence = quote_html_end = ""
+      paragraph = quote_paragraph_level = 0
     }
     if (depth) list_empty[depth] = 0
     if (!lazy && fence == "" && html_end == "") {
@@ -306,7 +322,6 @@ if ! awk '
       if (indent <= list_indent[depth] + 3) {
         # A block-quote paragraph may continue on an unquoted line.
         if (line ~ /^>/) {
-          paragraph = 0
           if (scan_quote_line(line)) return
         } else paragraph = line != "" && line !~ /^##?#?#?#?#?([[:blank:]]|$)/ && !thematic_break(line)
       }
