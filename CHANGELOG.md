@@ -11,7 +11,7 @@
 
 ### Changed
 
-- Give two test fixtures more time on slow runners. ([#1892])
+- Reduce slow-runner timeouts with a longer Vibe test deadline and fewer files in the map test. ([#1892])
 
 [#1892]: https://github.com/nyldn/claude-octopus/pull/1892
 [#1895]: https://github.com/nyldn/claude-octopus/pull/1895
