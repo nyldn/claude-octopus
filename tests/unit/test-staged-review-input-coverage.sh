@@ -64,6 +64,28 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
         printf '%s\n' "$contract" > "$plan_dir/session-intent.md" || exit 1
         [[ "$(bash -c "$stage_one")" == "$contract" ]]
     ) && test_pass || test_fail "Stage 1 did not distinguish missing, blank and readable intent inputs"
+
+    test_case "$tree rejects a readable intent contract missing review requirements"
+    (
+        cd "$fixture/project" || exit 1
+        export HOME="$fixture/home" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT"
+        export OCTOPUS_SESSION_PLANS="$fixture/plans" CLAUDE_CODE_SESSION_ID=staged-review-fixture
+        plan_dir=$("$PROJECT_ROOT/scripts/plan-storage.sh" current "$PWD") || exit 1
+        for partial in \
+            $'# Intent Contract\n\n## Job Statement\nSave the draft.' \
+            $'## Success Criteria\n- Preserve the draft.' \
+            $'## Boundaries\n- Leave settings alone.' \
+            $'## Success Criteria\n\n### Good Enough\n\n## Boundaries\n- Leave settings alone.' \
+            $'## Success Criteria\n- Preserve the draft.\n\n## Boundaries\nWhat this should NOT be:'; do
+            printf '%s\n' "$partial" > "$plan_dir/session-intent.md" || exit 1
+            if output=$(bash -c "$stage_one" 2>&1) || [[ "$output" != *"Stage 1 incomplete:"* ]]; then
+                exit 1
+            fi
+        done
+        contract=$'# Intent Contract\r\n\r\n## Success Criteria\r\n### Good Enough\r\n- Save the draft.\r\n\r\n## Boundaries\r\nNone.\r'
+        printf '%s\n' "$contract" > "$plan_dir/session-intent.md" || exit 1
+        [[ "$(bash -c "$stage_one")" == "$contract" ]]
+    ) && test_pass || test_fail "Stage 1 accepted a partial contract or changed a complete contract"
 done
 
 test_case "only complete staged text reaches the quick review"
