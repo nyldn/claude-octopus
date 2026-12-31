@@ -55,47 +55,67 @@ if [[ "$INTENT_CONTENT" != *[![:space:]]* ]]; then
   exit 1
 fi
 if ! awk '
-  function columns(prefix,    i, width) {
+  function columns(prefix, width,    i) {
     for (i = 1; i <= length(prefix); i++) {
       width += substr(prefix, i, 1) == "\t" ? 4 - width % 4 : 1
     }
     return width
   }
+  function literal_html_end(text,    lower) {
+    lower = tolower(text)
+    if (lower ~ /^<(pre|script|style|textarea)([[:blank:]>]|$)/)
+      return "</(pre|script|style|textarea)>"
+    if (text ~ /^<!--/) return "-->"
+    if (text ~ /^<[?]/) return "[?]>"
+    if (text ~ /^<![A-Za-z]/) return ">"
+    if (text ~ /^<!\[CDATA\[/) return "]]>"
+    return ""
+  }
   {
     sub(/\r$/, "")
+    if ($(0) ~ /^[[:blank:]]*$/) next
     match($(0), /^[[:blank:]]*/)
     margin = substr($(0), 1, RLENGTH)
-    indent = columns(margin)
-    # Dedenting out of a list item also ends a fence inside it.
-    if (list_indent && indent < list_indent && /[^[:blank:]]/) {
+    indent = columns(margin, 0)
+    # A dedent ends any open literal block in the list item being left.
+    while (depth && indent < list_indent[depth]) {
+      depth--
       fence = ""
-      list_indent = 0
+      html_end = ""
     }
-    line = $(0)
-    if (list_indent) {
-      line = indent <= list_indent + 3 ? substr(line, length(margin) + 1) : ""
-    } else {
-      sub(/^ ? ? ?/, "", line)
+    line = substr($(0), length(margin) + 1)
+    if (fence == "" && html_end == "") {
+      # Record list items even when their fence opens on a later line.
+      while (indent <= list_indent[depth] + 3 &&
+          match(line, /^([-+*]|[0-9]+[.)])([[:blank:]]+|$)/)) {
+        prefix = substr(line, 1, RLENGTH)
+        line = substr(line, RLENGTH + 1)
+        match(prefix, /[[:blank:]]*$/)
+        marker_end = indent + RSTART - 1
+        indent = columns(prefix, indent)
+        padding = indent - marker_end
+        list_indent[++depth] = padding >= 1 && padding <= 4 && line != "" ? indent : marker_end + 1
+      }
     }
-    opener_indent = 0
-    if (fence == "" && indent <= 3 && match(line, /^([-+*]|[0-9]+[.)])[[:blank:]]+/)) {
-      opener_indent = columns(margin substr(line, 1, RLENGTH))
-      line = substr(line, RLENGTH + 1)
+    if (fence == "" && html_end == "" && indent <= list_indent[depth] + 3) {
+      html_end = literal_html_end(line)
+    }
+    if (html_end != "") {
+      if (tolower(line) ~ html_end) html_end = ""
+      next
     }
   }
-  match(line, /^(```+|~~~+)/) {
+  indent <= list_indent[depth] + 3 && match(line, /^(```+|~~~+)/) {
     marker = substr(line, 1, RLENGTH)
     tail = substr(line, RLENGTH + 1)
     if (fence != "") {
       if (index(marker, fence) == 1 && tail ~ /^[[:blank:]]*$/) {
         fence = ""
-        list_indent = 0
       }
       next
     }
     if (marker ~ /^~/ || !index(tail, "`")) {
       fence = marker
-      list_indent = opener_indent
       next
     }
   }
