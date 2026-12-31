@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [12.3.16] - 2026-12-30
+
 ### Fixed
 
 - Staged Review verifies that both review stages use the same saved diff. ([#1887], [#1304])
