@@ -82,6 +82,12 @@ spec_provider_status() {
 }
 codex_status=$(spec_provider_status codex)
 agy_status=$(spec_provider_status agy)
+
+if [[ "$codex_status" != Available && "$agy_status" != Available ]]; then
+    printf 'Spec needs a ready Codex or Antigravity provider.\nCodex CLI: %s\nAntigravity CLI: %s\n' \
+        "$codex_status" "$agy_status" >&2
+    exit 1
+fi
 ```
 
 **Display this banner BEFORE orchestrate.sh execution:**
@@ -100,7 +106,7 @@ Estimated Time: 3-7 minutes
 ```
 
 **Validation:**
-- If neither provider reports `Available`, stop and suggest `/octo:setup`.
+- If neither provider is ready, show the readiness diagnostic and suggest `/octo:setup`.
 - If the check fails, stop, show its diagnostic, and suggest `/octo:setup`.
 - If one or more external providers are available -> Continue with available provider(s)
 
