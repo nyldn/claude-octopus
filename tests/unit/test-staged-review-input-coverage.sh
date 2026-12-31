@@ -120,7 +120,9 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
             $'```markdown\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.\n```' \
             $'## Success Criteria\n- Save the draft.\n## Boundaries\n~~~text\nOnly an example.\n~~~' \
             $'   ````markdown\r\n```\r\n~~~\r\n```` suffix\r\n## Success Criteria\r\n- Sample only.\r\n## Boundaries\r\nNone.\r\n   `````\r' \
-            $'## Success Criteria\n~~~text\nAn unclosed example.\n## Boundaries\nNone.'; do
+            $'## Success Criteria\n~~~text\nAn unclosed example.\n## Boundaries\nNone.' \
+            $'## Success Criteria\n- Save the draft.\n## Boundaries\n- ```text\n  Example only.\n  ```' \
+            $'## Success Criteria\n- Save the draft.\n## Boundaries\n12. ~~~~text\n    ~~~\n    Example only.\n    ~~~~~'; do
             printf '%s\n' "$partial" > "$plan_dir/session-intent.md" || exit 1
             if output=$(bash -c "$stage_one" 2>&1) || [[ "$output" != *"Stage 1 incomplete:"* ]]; then
                 printf 'Stage 1 accepted an example as a requirement: %s\n' "$partial" >&2
@@ -130,7 +132,11 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
         for contract in \
             $'## Success Criteria\n~~~markdown\n## Sample heading\n~~~~  \n- Save the draft.\n## Boundaries\nNone.' \
             $'## Success Criteria\n- Save the draft.\n\n## Boundaries\n    ```\nNone.' \
-            $'## Success Criteria\n```inline`\n- Save the draft.\n## Boundaries\nNone.'; do
+            $'## Success Criteria\n```inline`\n- Save the draft.\n## Boundaries\nNone.' \
+            $'## Success Criteria\n- Save the draft.\n- ```text\n  sample\n  ```\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n- Save the draft.\n12. ~~~text\n    sample\n    ~~~\n## Boundaries\nNone.' \
+            $'## Success Criteria\n- Save the draft.\n-\t~~~text\n\tsample\n\t~~~\n## Boundaries\nNone.' \
+            $'## Success Criteria\n- Save the draft.\n- ```text\n  sample\n\n## Boundaries\nNone.'; do
             printf '%s\n' "$contract" > "$plan_dir/session-intent.md" || exit 1
             if ! output=$(bash -c "$stage_one") || [[ "$output" != "$contract" ]]; then
                 printf 'Stage 1 rejected a contract with real requirements: %s\n' "$contract" >&2

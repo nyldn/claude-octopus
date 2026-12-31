@@ -45,20 +45,52 @@ if [[ "$INTENT_CONTENT" != *[![:space:]]* ]]; then
   exit 1
 fi
 if ! awk '
-  { sub(/\r$/, ""); sub(/^ ? ? ?/, "") }
-  match($(0), /^(```+|~~~+)/) {
-    marker = substr($(0), 1, RLENGTH)
-    tail = substr($(0), RLENGTH + 1)
+  function columns(prefix,    i, width) {
+    for (i = 1; i <= length(prefix); i++) {
+      width += substr(prefix, i, 1) == "\t" ? 4 - width % 4 : 1
+    }
+    return width
+  }
+  {
+    sub(/\r$/, "")
+    match($(0), /^[[:blank:]]*/)
+    margin = substr($(0), 1, RLENGTH)
+    indent = columns(margin)
+    # Dedenting out of a list item also ends a fence inside it.
+    if (list_indent && indent < list_indent && /[^[:blank:]]/) {
+      fence = ""
+      list_indent = 0
+    }
+    line = $(0)
+    if (list_indent) {
+      line = indent <= list_indent + 3 ? substr(line, length(margin) + 1) : ""
+    } else {
+      sub(/^ ? ? ?/, "", line)
+    }
+    opener_indent = 0
+    if (fence == "" && indent <= 3 && match(line, /^([-+*]|[0-9]+[.)])[[:blank:]]+/)) {
+      opener_indent = columns(margin substr(line, 1, RLENGTH))
+      line = substr(line, RLENGTH + 1)
+    }
+  }
+  match(line, /^(```+|~~~+)/) {
+    marker = substr(line, 1, RLENGTH)
+    tail = substr(line, RLENGTH + 1)
     if (fence != "") {
-      if (index(marker, fence) == 1 && tail ~ /^[[:blank:]]*$/) fence = ""
+      if (index(marker, fence) == 1 && tail ~ /^[[:blank:]]*$/) {
+        fence = ""
+        list_indent = 0
+      }
       next
     }
     if (marker ~ /^~/ || !index(tail, "`")) {
       fence = marker
+      list_indent = opener_indent
       next
     }
   }
   fence != "" { next }
+  { sub(/^ ? ? ?/, "") }
   /^##[[:blank:]]+Success Criteria([[:blank:]]+#+)?[[:blank:]]*$/ { section = "criteria"; next }
   /^##[[:blank:]]+Boundaries([[:blank:]]+#+)?[[:blank:]]*$/ { section = "boundaries"; next }
   /^##?([[:blank:]]|$)/ { section = ""; next }
