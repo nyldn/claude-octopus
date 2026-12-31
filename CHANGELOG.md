@@ -8,7 +8,7 @@
 
 - Freeze accepts Codex patches with blank context lines inside the selected directory. ([#1897])
 - Debate uses accepted replies in final synthesis and cross-critique analysis. ([#1900], [#1304])
-- Resume handoff task lists skip History and take up to five hyphen bullets. ([#1901], [#1304])
+- Resume handoffs build their task list from Pending, Tasks, and Remaining sections. ([#1901], [#1304])
 
 [#1897]: https://github.com/nyldn/claude-octopus/pull/1897
 [#1900]: https://github.com/nyldn/claude-octopus/pull/1900
