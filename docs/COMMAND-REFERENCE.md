@@ -1870,8 +1870,9 @@ Resume looks for saved project state at the checkout root, including when you
 start in a subdirectory. Supply a feature directory or its saved spec path when
 the checkout contains multiple features. Resume uses the saved plan for
 implementation when available. It preserves an optional follow-up prompt.
-The session handoff lists up to five pending tasks in the order they appear
-in saved project state.
+The session handoff lists the first five bullets from Pending, Tasks, and
+Remaining sections in saved project state, in file order. Checked task bullets
+in those sections still count toward the limit. The History section is skipped.
 
 To continue an explicit Claude agent ID, use a host with Agent Teams and
 `SendMessage`, and select `--timeout 0` for native continuation. Check
