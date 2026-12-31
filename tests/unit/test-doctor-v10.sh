@@ -358,6 +358,39 @@ else
     test_fail "elapsed=${elapsed}s result=${DOCTOR_RESULTS_STATUS[0]:-missing}"
 fi
 
+test_case "Claude Doctor commands exclude unrelated Xindu credentials"
+if (
+    probe_bin="$TEST_TMP_DIR/claude-doctor-credential-bin"
+    mkdir -p "$probe_bin"
+    cat > "$probe_bin/claude" <<'SH'
+#!/usr/bin/env bash
+[[ -z "${XINDU_API_KEY+x}" && "${DOCTOR_PROBE_MARKER:-}" == retained ]] || exit 77
+case "${1:-} ${2:-} ${3:-}" in
+    'plugin validate --help')
+        if [[ "$DOCTOR_VALIDATE_MODE" == strict ]]; then printf '%s\n' '--strict'; fi ;;
+    'plugin validate --strict') [[ "$DOCTOR_VALIDATE_MODE" == strict ]] ;;
+    'plugin validate '*) [[ "$DOCTOR_VALIDATE_MODE" == plain ]] ;;
+    'agents --json ') printf '%s\n' '[]' ;;
+    *) exit 2 ;;
+esac
+SH
+    chmod +x "$probe_bin/claude"
+    export PATH="$probe_bin:$PATH" DOCTOR_PROBE_MARKER=retained "XINDU_API_KEY=xindu-fixture"
+    failures=0
+    for mode in strict plain; do
+        DOCTOR_RESULTS_NAME=() DOCTOR_RESULTS_CAT=() DOCTOR_RESULTS_STATUS=() DOCTOR_RESULTS_MSG=() DOCTOR_RESULTS_DETAIL=()
+        DOCTOR_VALIDATE_MODE="$mode" doctor_check_plugin_validation "$PROJECT_ROOT"
+        [[ "${DOCTOR_RESULTS_STATUS[0]}" == pass ]] || failures=1
+    done
+    DOCTOR_RESULTS_NAME=() DOCTOR_RESULTS_CAT=() DOCTOR_RESULTS_STATUS=() DOCTOR_RESULTS_MSG=() DOCTOR_RESULTS_DETAIL=()
+    PLUGIN_DIR="$PROJECT_ROOT" SUPPORTS_AGENTS_CLI=true doctor_check_agents
+    [[ "${DOCTOR_RESULTS_STATUS[2]}" == pass && "$XINDU_API_KEY" == xindu-fixture && "$failures" == 0 ]]
+); then
+    test_pass
+else
+    test_fail "Claude Doctor commands inherited the Xindu credential or lost unrelated settings"
+fi
+
 test_case "agents CLI accepts a JSON array and reports its exact jq count"
 agents_plugin_root="$TEST_TMP_DIR/agents-plugin"
 agents_bin="$TEST_TMP_DIR/agents-bin"

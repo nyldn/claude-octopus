@@ -101,7 +101,8 @@ _doctor_provider_result_name() {
 
 doctor_check_plugin_validation() {
     local plugin_root="${1:-${PLUGIN_DIR:-}}" output="" help_output="" rc=0 detail=""
-    local strict_flag="" probe_timeout term_timeout kill_grace=0
+    local probe_timeout term_timeout kill_grace=0
+    local -a validate_command=(claude plugin validate)
     [[ -n "$plugin_root" ]] || plugin_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
     if ! command -v claude >/dev/null 2>&1; then
@@ -116,19 +117,13 @@ doctor_check_plugin_validation() {
         kill_grace=2
         term_timeout=$((probe_timeout - kill_grace))
     fi
-    help_output="$(_octo_run_bare_probe_with_timeout \
+    help_output="$(unset XINDU_API_KEY && _octo_run_bare_probe_with_timeout \
         "$probe_timeout" "$term_timeout" "$kill_grace" \
-        claude plugin validate --help </dev/null 2>&1 || true)"
-    [[ "$help_output" == *"--strict"* ]] && strict_flag="--strict"
-    if [[ -n "$strict_flag" ]]; then
-        output="$(_octo_run_bare_probe_with_timeout \
-            "$probe_timeout" "$term_timeout" "$kill_grace" \
-            claude plugin validate "$strict_flag" "$plugin_root" </dev/null 2>&1)" || rc=$?
-    else
-        output="$(_octo_run_bare_probe_with_timeout \
-            "$probe_timeout" "$term_timeout" "$kill_grace" \
-            claude plugin validate "$plugin_root" </dev/null 2>&1)" || rc=$?
-    fi
+        "${validate_command[@]}" --help </dev/null 2>&1 || true)"
+    [[ "$help_output" == *"--strict"* ]] && validate_command+=(--strict)
+    output="$(unset XINDU_API_KEY && _octo_run_bare_probe_with_timeout \
+        "$probe_timeout" "$term_timeout" "$kill_grace" \
+        "${validate_command[@]}" "$plugin_root" </dev/null 2>&1)" || rc=$?
     detail="$(printf '%s\n' "$output" | sed -n '1,5p')"
     if [[ "$rc" -eq 0 ]]; then
         doctor_add "plugin-validation" "config" "pass" \
@@ -1693,7 +1688,7 @@ doctor_check_agents() {
 
     if [[ "$SUPPORTS_AGENTS_CLI" == "true" ]]; then
         local cli_output cli_rc=0
-        cli_output=$(claude agents --json 2>/dev/null) || cli_rc=$?
+        cli_output=$(unset XINDU_API_KEY && claude agents --json 2>/dev/null) || cli_rc=$?
         if [[ $cli_rc -eq 0 && -n "$cli_output" ]]; then
             local cli_count
             if command -v jq >/dev/null 2>&1; then

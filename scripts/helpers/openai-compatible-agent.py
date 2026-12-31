@@ -405,6 +405,9 @@ def api_call(base_url, key, model, headers_extra, messages, max_tokens=0, reques
             if (not isinstance(choices, list) or not choices
                     or not isinstance(choices[0], dict) or not isinstance(choices[0].get("message"), dict)):
                 raise RuntimeError("OpenAI-compatible chat returned no valid message")
+            choice = choices[0]
+            if choice.get("error") is not None or choice.get("finish_reason") == "error":
+                raise RuntimeError("OpenAI-compatible chat returned a choice-level error")
             print(f"chat_done attempt={attempt}/{max(1, max_retries)} status=200 elapsed={time.time() - started:.2f}s bytes={len(raw)}", file=sys.stderr)
             return result
         time.sleep(min(float(attempt), 5.0))

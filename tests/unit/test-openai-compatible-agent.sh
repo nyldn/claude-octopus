@@ -641,6 +641,27 @@ for result in ({"error": {"message": "private detail"}, "choices": [choice]},
         else:
             raise AssertionError("accepted a failed or malformed completion")
         send.assert_called_once()
+
+accepted_failures = []
+for failure in ({"error": {"message": "private detail"}}, {"finish_reason": "error"}):
+    result = {"choices": [{**choice, **failure}]}
+    with patch.object(mod, "open_credentialed_request", return_value=io.BytesIO(json.dumps(result).encode())) as send:
+        try:
+            mod.api_call(root, "fixture", "model", {}, [])
+        except RuntimeError as error:
+            assert "private detail" not in str(error)
+        else:
+            accepted_failures.extend(failure)
+        send.assert_called_once()
+assert not accepted_failures, f"accepted failed choices: {accepted_failures}"
+
+tool_choice = {"finish_reason": "tool_calls", "message": {"content": None, "tool_calls": [
+    {"id": "call-1", "type": "function", "function": {"name": "git_diff", "arguments": "{}"}}
+]}}
+result = {"choices": [tool_choice]}
+with patch.object(mod, "open_credentialed_request", return_value=io.BytesIO(json.dumps(result).encode())) as send:
+    assert mod.api_call(root, "fixture", "model", {}, []) == result
+    send.assert_called_once()
 PYTEST
     then
         test_pass
