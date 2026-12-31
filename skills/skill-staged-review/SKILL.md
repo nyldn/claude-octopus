@@ -125,8 +125,14 @@ if ! awk '
     }
     return 0
   }
-  function link_reference_end(at, text,    label, tail, destination_end, title_end) {
-    if (!match(text, /^\[([^][\\]|\\.)+\]:[[:blank:]]*/)) return 0
+  function link_reference_end(at, text,    label, continuation, tail, destination_end, title_end) {
+    # A reference label may continue on the next line of the paragraph.
+    while (!match(text, /^\[([^][\\]|\\.)+\]:[[:blank:]]*/)) {
+      if (length(text) > 1000 || text !~ /^\[([^][\\]|\\.)*$/) return 0
+      continuation = reference_continuation(++at)
+      if (continuation == "") return 0
+      text = text " " continuation
+    }
     label = substr(text, 2, RLENGTH - 1)
     sub(/\]:[[:blank:]]*$/, "", label)
     if (label !~ /[^[:space:]]/ || length(label) > 999) return 0

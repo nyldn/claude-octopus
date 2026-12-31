@@ -129,6 +129,7 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
             $'## Success Criteria\n- Save the draft.\n## Boundaries\n<span data-example="a > b">\nExample only.\n</span>' \
             $'Intro.\n<span>\n```markdown\n\n## Success Criteria\n- Example only.\n## Boundaries\nNone.' \
             $'## Success Criteria\n- Save the draft.\n## Boundaries\n[docs]: /guide' \
+            $'## Success Criteria\n- Save the draft.\n## Boundaries\n[docs\n  label]: /guide' \
             $'## Success Criteria\n- Save the draft.\n## Boundaries\n[docs]:\n  /guide\n  "Guide title\n  on two lines"' \
             $'> Intro.\n2. Example:\n   ~~~text\n   ## Success Criteria\n   - Example only.\n   ## Boundaries\n   None.\n~~~' \
             $'## Success Criteria\n- Save the draft.\n## Boundaries\n-\n  ~~~text\n  Sample only.\n  ~~~'; do
@@ -176,6 +177,8 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
             $'Intro.\n1. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
             $'Intro.\n\n2) Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
             $'[docs]: /guide\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'[docs\n  label]: /guide\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'[unfinished label\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
             $'[docs]:\n  /guide\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
             $'[docs]: /guide\n  "Guide title\n  on two lines"\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
             $'[docs]:\n  /guide\n  "Guide title"\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
