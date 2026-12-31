@@ -7,7 +7,7 @@
 ### Fixed
 
 - Finish Branch runs the checkout's tests before review, including when opened from a subdirectory. ([#1896], [#1304])
-- Spec reports readiness and stops before writes when neither Codex nor Antigravity is ready. ([#1895], [#1304])
+- Spec stops before writing state or feature files if neither Codex nor Antigravity is ready. ([#1895], [#1304])
 
 ### Changed
 
