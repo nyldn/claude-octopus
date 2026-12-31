@@ -249,8 +249,10 @@ if ! awk '
         paragraph = 0
         return
       }
-      paragraph = (paragraph || indent <= list_indent[depth] + 3) && line != "" &&
-        line !~ /^(##?#?#?#?#?([[:blank:]]|$)|>)/ && !thematic_break(line)
+      # Extra indentation can continue a paragraph but cannot start a block.
+      if (indent <= list_indent[depth] + 3) {
+        paragraph = line != "" && line !~ /^(##?#?#?#?#?([[:blank:]]|$)|>)/ && !thematic_break(line)
+      }
     }
     sub(/^ ? ? ?/, "")
     if ($(0) ~ /^##[[:blank:]]+Success Criteria([[:blank:]]+#+)?[[:blank:]]*$/) {
