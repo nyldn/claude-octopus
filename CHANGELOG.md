@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+## [12.3.17] - 2026-12-31
+
+### Fixed
+
+- Finish Branch runs the checkout's tests before review, including when opened from a subdirectory. ([#1896], [#1304])
+- Spec stops before writing state or feature files if neither Codex nor Antigravity is ready. ([#1895], [#1304])
+
+### Changed
+
+- Reduce slow-runner timeouts with a longer Vibe test deadline and fewer files in the map test. ([#1892])
+
+[#1892]: https://github.com/nyldn/claude-octopus/pull/1892
+[#1895]: https://github.com/nyldn/claude-octopus/pull/1895
+[#1896]: https://github.com/nyldn/claude-octopus/pull/1896
+
 ## [12.3.16] - 2026-12-30
 
 ### Fixed
