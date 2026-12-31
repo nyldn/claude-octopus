@@ -6,9 +6,13 @@
 
 ### Fixed
 
-- Freeze accepts Codex patches with blank context lines when the edits stay inside the selected directory. ([#1897](https://github.com/nyldn/claude-octopus/pull/1897))
-- Debate uses only advisor answers that pass the quality check. An accepted follow-up replaces the original answer in moderator analysis and final synthesis. ([#1900](https://github.com/nyldn/claude-octopus/pull/1900), [#1304])
-- Resume handoffs list pending tasks in document order and leave completed history out of the pending work summary. ([#1901](https://github.com/nyldn/claude-octopus/pull/1901), [#1304])
+- Freeze accepts Codex patches with blank context lines inside the selected directory. ([#1897])
+- Debate uses accepted replies in final synthesis and cross-critique analysis. ([#1900], [#1304])
+- Resume handoffs keep pending tasks separate from completed history. ([#1901], [#1304])
+
+[#1897]: https://github.com/nyldn/claude-octopus/pull/1897
+[#1900]: https://github.com/nyldn/claude-octopus/pull/1900
+[#1901]: https://github.com/nyldn/claude-octopus/pull/1901
 
 ## [12.3.17] - 2026-12-31
 

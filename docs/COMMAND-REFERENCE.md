@@ -852,8 +852,9 @@ Council preset (`AI Debate Hub`) — structured debates between Claude and avail
 - Claude, Antigravity CLI, and Codex CLI debate the topic
 - Claude acts as both participant and moderator
 - Anti-sycophancy gate prevents consensus from forming too easily
-- Requests one elaboration for a low-scoring answer and checks the reply before using it in synthesis
-- Shows passing advisor answers in moderator analysis and final synthesis. A passing elaboration replaces the original reply.
+- Requests one elaboration for a low-scoring answer. A passing elaboration replaces the original reply.
+- Uses accepted replies in final synthesis in both modes and in moderator analysis in cross-critique mode.
+  Blinded analysis uses the notes saved before advisors respond.
 - Reports incomplete rounds when fewer than two providers have accepted answers
 - Produces synthesis with concrete recommendation
 
