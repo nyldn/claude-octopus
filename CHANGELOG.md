@@ -11,7 +11,7 @@
 
 ### Changed
 
-- Give process-cleanup tests more time for their worker to start on busy runners. ([#1890])
+- Reduce process-cleanup test flakes on busy runners by allowing more worker startup time. ([#1890])
 
 [#1887]: https://github.com/nyldn/claude-octopus/pull/1887
 [#1888]: https://github.com/nyldn/claude-octopus/pull/1888
