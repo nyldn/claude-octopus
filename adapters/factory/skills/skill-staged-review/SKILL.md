@@ -54,7 +54,7 @@ if ! awk '
     }
     return width
   }
-  function literal_html_end(text,    lower) {
+  function literal_html_end(text,    lower, tag, name, attribute, value) {
     lower = tolower(text)
     if (lower ~ /^<(pre|script|style|textarea)([[:blank:]>]|$)/)
       return "</(pre|script|style|textarea)>"
@@ -62,15 +62,44 @@ if ! awk '
     if (text ~ /^<[?]/) return "[?]>"
     if (text ~ /^<![A-Za-z]/) return ">"
     if (text ~ /^<!\[CDATA\[/) return "]]>"
+
+    # CommonMark block tags can interrupt a paragraph and end at a blank line.
+    if (match(lower, /^<\/?[a-z][a-z0-9-]*/) &&
+        substr(lower, RLENGTH + 1) ~ /^([[:blank:]>]|\/>|$)/) {
+      tag = substr(lower, 1, RLENGTH)
+      sub(/^<\/?/, "", tag)
+      if (index(block_tags, " " tag " ")) return "^$"
+    }
+
+    # Other tags must be complete, standalone, and outside a paragraph.
+    if (paragraph || text !~ /^<\/?[A-Za-z]/ || lower ~ /^<(pre|script|style|textarea)\/>/)
+      return ""
+    name = "[A-Za-z][A-Za-z0-9-]*"
+    attribute = "[A-Za-z_:][A-Za-z0-9_.:-]*"
+    value = "([^[:space:]\"\047=<>`]+|\"[^\"]*\"|\047[^\047]*\047)"
+    if (text ~ ("^</" name "[[:blank:]]*>[[:blank:]]*$") ||
+        text ~ ("^<" name "([[:blank:]]+" attribute \
+          "([[:blank:]]*=[[:blank:]]*" value ")?)*[[:blank:]]*/?>[[:blank:]]*$")) return "^$"
     return ""
   }
   function thematic_break(text) {
     gsub(/[[:blank:]]/, "", text)
     return text ~ /^(---+|\*\*\*+|___+)$/
   }
+  BEGIN {
+    block_tags = " address article aside base basefont blockquote body caption center col colgroup " \
+      "dd details dialog dir div dl dt fieldset figcaption figure footer form frame frameset " \
+      "h1 h2 h3 h4 h5 h6 head header hr html iframe legend li link main menu menuitem nav noframes " \
+      "ol optgroup option p param search section summary table tbody td tfoot th thead title tr track ul "
+  }
   {
     sub(/\r$/, "")
-    if ($(0) ~ /^[[:blank:]]*$/) next
+    if ($(0) ~ /^[[:blank:]]*$/) {
+      if (html_end == "^$") html_end = ""
+      if (depth && list_empty[depth]) depth--
+      paragraph = 0
+      next
+    }
     match($(0), /^[[:blank:]]*/)
     margin = substr($(0), 1, RLENGTH)
     indent = columns(margin, 0)
@@ -79,7 +108,9 @@ if ! awk '
       depth--
       fence = ""
       html_end = ""
+      paragraph = 0
     }
+    if (depth) list_empty[depth] = 0
     line = substr($(0), length(margin) + 1)
     if (fence == "" && html_end == "") {
       # Record list items even when their fence opens on a later line.
@@ -94,6 +125,8 @@ if ! awk '
         indent = columns(prefix, indent)
         padding = indent - marker_end
         list_indent[++depth] = padding >= 1 && padding <= 4 && line != "" ? indent : marker_end + 1
+        list_empty[depth] = line == ""
+        paragraph = 0
       }
     }
     if (fence == "" && html_end == "" && indent <= list_indent[depth] + 3) {
@@ -101,6 +134,7 @@ if ! awk '
     }
     if (html_end != "") {
       if (tolower(line) ~ html_end) html_end = ""
+      paragraph = 0
       next
     }
   }
@@ -115,11 +149,16 @@ if ! awk '
     }
     if (marker ~ /^~/ || !index(tail, "`")) {
       fence = marker
+      paragraph = 0
       next
     }
   }
   fence != "" { next }
-  { sub(/^ ? ? ?/, "") }
+  {
+    paragraph = (paragraph || indent <= list_indent[depth] + 3) && line != "" &&
+      line !~ /^(##?#?#?#?#?([[:blank:]]|$)|=+[[:blank:]]*$|>)/ && !thematic_break(line)
+    sub(/^ ? ? ?/, "")
+  }
   /^##[[:blank:]]+Success Criteria([[:blank:]]+#+)?[[:blank:]]*$/ { section = "criteria"; next }
   /^##[[:blank:]]+Boundaries([[:blank:]]+#+)?[[:blank:]]*$/ { section = "boundaries"; next }
   /^##?([[:blank:]]|$)/ { section = ""; next }
