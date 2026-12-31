@@ -46,10 +46,11 @@ if [[ "$INTENT_CONTENT" != *[![:space:]]* ]]; then
 fi
 if ! awk '
   { sub(/\r$/, "") }
-  /^##[[:blank:]]+Success Criteria[[:blank:]]*$/ { section = "criteria"; next }
-  /^##[[:blank:]]+Boundaries[[:blank:]]*$/ { section = "boundaries"; next }
-  /^#[[:blank:]]|^##[[:blank:]]/ { section = ""; next }
-  /^[[:blank:]]*(#|What this should NOT be:[[:blank:]]*$)/ { next }
+  /^ {0,3}##[[:blank:]]+Success Criteria([[:blank:]]+#+)?[[:blank:]]*$/ { section = "criteria"; next }
+  /^ {0,3}##[[:blank:]]+Boundaries([[:blank:]]+#+)?[[:blank:]]*$/ { section = "boundaries"; next }
+  /^ {0,3}#{1,2}([[:blank:]]|$)/ { section = ""; next }
+  /^ {0,3}#{3,6}([[:blank:]]|$)/ { next }
+  /^[[:blank:]]*What this should NOT be:[[:blank:]]*$/ { next }
   /[^[:space:]]/ && section != "" { present[section] = 1 }
   END { exit !(present["criteria"] && present["boundaries"]) }
 ' <<< "$INTENT_CONTENT"; then

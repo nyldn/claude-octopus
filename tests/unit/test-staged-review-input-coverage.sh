@@ -86,6 +86,26 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
         printf '%s\n' "$contract" > "$plan_dir/session-intent.md" || exit 1
         [[ "$(bash -c "$stage_one")" == "$contract" ]]
     ) && test_pass || test_fail "Stage 1 accepted a partial contract or changed a complete contract"
+
+    test_case "$tree accepts closing hashes on intent headings and hash-prefixed requirement text"
+    (
+        cd "$fixture/project" || exit 1
+        export HOME="$fixture/home" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT"
+        export OCTOPUS_SESSION_PLANS="$fixture/plans" CLAUDE_CODE_SESSION_ID=staged-review-fixture
+        plan_dir=$("$PROJECT_ROOT/scripts/plan-storage.sh" current "$PWD") || exit 1
+        failed=0
+        for contract in \
+            $'  ## Success Criteria ###\n- Save the draft.\n\n ## Boundaries ##\nNone.' \
+            $'## Success Criteria\n#123 must save the draft.\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n- Save the draft.\n\n## Boundaries\n#456 remains out of scope.'; do
+            printf '%s\n' "$contract" > "$plan_dir/session-intent.md" || exit 1
+            if [[ "$(bash -c "$stage_one")" != "$contract" ]]; then
+                printf 'Stage 1 rejected: %s\n' "$contract" >&2
+                failed=1
+            fi
+        done
+        exit "$failed"
+    ) && test_pass || test_fail "Stage 1 rejected a complete Markdown intent contract"
 done
 
 test_case "only complete staged text reaches the quick review"
