@@ -2098,7 +2098,6 @@ research_verify_run() (
     [[ -r "$draft" ]] || { printf 'Synthesis draft is not readable: %s\n' "$draft" >&2; return 2; }
     OCTOPUS_RESEARCH_RUN_ID="$run_id" OCTOPUS_RESEARCH_RESUME=true \
         research_run_begin "$run_id" "" "standard" || return $?
-    research_collect_sources "$RESEARCH_TASK_GROUP" || return 1
     local staging_dir snapshot final
     staging_dir=$(mktemp -d "$RESEARCH_RUN_DIR/.synthesis.XXXXXX") || return 1
     snapshot="$staging_dir/input.md"
@@ -2106,8 +2105,16 @@ research_verify_run() (
     trap "rm -f -- $(printf '%q' "$snapshot"); rmdir -- $(printf '%q' "$staging_dir")" EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    if ! (umask 077; cat < "$draft" > "$snapshot") ||
-        ! research_save_verification_draft "$snapshot" "$RESEARCH_RUN_DIR"; then
+    if ! (umask 077; cat < "$draft" > "$snapshot"); then
+        printf 'Could not read research synthesis draft: %s\n' "$draft" >&2
+        return 1
+    fi
+    if [[ ! -s "$snapshot" ]]; then
+        printf 'Cannot verify an empty research synthesis draft: %s\n' "$draft" >&2
+        return 1
+    fi
+    research_collect_sources "$RESEARCH_TASK_GROUP" || return 1
+    if ! research_save_verification_draft "$snapshot" "$RESEARCH_RUN_DIR"; then
         printf 'Could not save research synthesis draft in: %s\n' "$RESEARCH_RUN_DIR" >&2
         return 1
     fi

@@ -749,7 +749,7 @@ else
     test_fail "verification published outside the unique run path: $verify_output"
 fi
 
-for saved_draft_case in same-file literal-dash destination-directory read-error replaced-after-save; do
+for saved_draft_case in same-file literal-dash destination-directory read-error empty-input replaced-after-save; do
     test_case "research-verify preserves the saved draft contract ($saved_draft_case)"
     if (
         fixture="$tmp_root/saved-draft-$saved_draft_case"
@@ -766,6 +766,12 @@ for saved_draft_case in same-file literal-dash destination-directory read-error 
             same-file) command cp -- "$input" "$saved" || exit 1; input="$saved" ;;
             literal-dash) cd "$fixture" && mv -- "$input" ./- || exit 1; input=- ;;
             destination-directory) mkdir -- "$saved" || exit 1 ;;
+            empty-input)
+                research_dispatch_command research-verify saved-draft "$input" >/dev/null || exit 1
+                cp -- "$input" "$fixture/expected.md" || exit 1
+                cp -- "$RESEARCH_RUN_DIR/manifest.json" "$fixture/expected.json" || exit 1
+                : > "$input" || exit 1
+                ;;
             read-error)
                 printf '%s\n' 'Previous draft' > "$saved" || exit 1
                 cat() {
@@ -810,6 +816,13 @@ for saved_draft_case in same-file literal-dash destination-directory read-error 
                 ;;
             destination-directory)
                 [[ "$status" != 0 && ! -e "$final" && -z "$(ls -A "$saved")" ]]
+                ;;
+            empty-input)
+                [[ "$status" != 0 && -z "$output" ]] &&
+                    cmp -s "$fixture/expected.md" "$saved" &&
+                    cmp -s "$fixture/expected.md" "$final" &&
+                    cmp -s "$fixture/expected.json" "$RESEARCH_RUN_DIR/manifest.json" &&
+                    ! compgen -G "$RESEARCH_RUN_DIR/.synthesis.*" >/dev/null
                 ;;
             read-error)
                 [[ "$status" != 0 && ! -e "$final" ]] && grep -qxF 'Previous draft' "$saved" &&
