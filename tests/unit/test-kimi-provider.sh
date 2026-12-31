@@ -2247,6 +2247,9 @@ test_kimi_readiness_env_isolation() {
 if [[ -n "${UNRELATED_PROVIDER_SECRET:-}" ]]; then
     printf 'leaked\n' > "${KIMI_LEAK_MARKER:?}"
 fi
+if [[ "${OCTOPUS_ALLOW_FULL_KIMI_ENV:-}" == true ]]; then
+    [[ -z "${XINDU_API_KEY+x}" && "${KIMI_FULL_ENV_MARKER:-}" == retained ]] || exit 77
+fi
 case "${1:-}" in
     __plugin_run_node) shift; exec "${KIMI_TEST_NODE:?}" "$@" ;;
     doctor|provider) exec "${KIMI_TEST_NODE:?}" "${KIMI_TEST_DRIVER:?}" "$@" ;;
@@ -2267,7 +2270,7 @@ api_key = "fixture-not-a-secret"
 TOML
     old_path="$PATH"; PATH="$tmp_bin:$PATH"
     rc=0
-    KIMI_CODE_HOME="$root" KIMI_LEAK_MARKER="$marker" \
+    OCTOPUS_ALLOW_FULL_KIMI_ENV=false KIMI_CODE_HOME="$root" KIMI_LEAK_MARKER="$marker" \
         UNRELATED_PROVIDER_SECRET="must-not-leak" \
         kimi_configured_credential_method >/dev/null 2>&1 || rc=$?
     PATH="$old_path"
@@ -2275,6 +2278,18 @@ TOML
         test_pass
     else
         test_fail "readiness leaked an unrelated credential or failed: rc=$rc marker=$([[ -e "$marker" ]] && echo yes || echo no)"
+    fi
+
+    test_case "Kimi full-environment readiness retains settings and excludes the Xindu credential"
+    if (
+        export PATH="$tmp_bin:$PATH" KIMI_CODE_HOME="$root" KIMI_FULL_ENV_MARKER=retained
+        export OCTOPUS_ALLOW_FULL_KIMI_ENV=true "XINDU_API_KEY=xindu-fixture"
+        unset UNRELATED_PROVIDER_SECRET
+        [[ "$(kimi_configured_credential_method)" == config:api-key && "$XINDU_API_KEY" == xindu-fixture ]]
+    ); then
+        test_pass
+    else
+        test_fail "full-environment readiness did not preserve the provider boundary"
     fi
 }
 

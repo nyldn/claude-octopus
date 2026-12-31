@@ -353,9 +353,9 @@ cmd_update_clis() {
 
     # Update Codex CLI
     echo -e "  ${YELLOW}→${NC} Updating Codex CLI (@openai/codex)..."
-    if npm install -g @openai/codex 2>&1 | sed 's/^/    /'; then
+    if (unset XINDU_API_KEY && npm install -g @openai/codex) 2>&1 | sed 's/^/    /'; then
         local codex_ver
-        codex_ver=$(codex --version 2>/dev/null | head -1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' || echo "unknown")
+        codex_ver=$( (unset XINDU_API_KEY && codex --version) 2>/dev/null | head -1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' || echo "unknown")
         echo -e "  ${GREEN}✓${NC} Codex CLI updated to v${codex_ver}"
         updated=$((updated + 1))
     else
@@ -366,9 +366,9 @@ cmd_update_clis() {
 
     # Update Antigravity CLI (the sole Google seat)
     echo -e "  ${YELLOW}→${NC} Updating Antigravity CLI..."
-    if command -v agy >/dev/null 2>&1 && agy update 2>&1 | sed 's/^/    /'; then
+    if command -v agy >/dev/null 2>&1 && (unset XINDU_API_KEY && agy update) 2>&1 | sed 's/^/    /'; then
         local agy_ver
-        agy_ver=$(agy --version 2>/dev/null | head -1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' || echo "unknown")
+        agy_ver=$( (unset XINDU_API_KEY && agy --version) 2>/dev/null | head -1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' || echo "unknown")
         echo -e "  ${GREEN}✓${NC} Antigravity CLI updated to v${agy_ver}"
         updated=$((updated + 1))
     else

@@ -504,17 +504,14 @@ _octo_build_provider_env_impl() {
             ;;
         kimi*)
             # Kimi defaults to a minimal environment (parity with codex/grok/agy).
+            octopus_build_kimi_provider_env
+            PROVIDER_ENV_ARRAY=(${KIMI_PROVIDER_ENV_ARRAY[@]+"${KIMI_PROVIDER_ENV_ARRAY[@]}"})
             if [[ "${OCTOPUS_ALLOW_FULL_KIMI_ENV:-false}" == "true" ]]; then
                 if [[ "${OCTOPUS_SECURITY_V870:-true}" == "true" ]] && declare -f log_warn >/dev/null 2>&1; then
                     log_warn "Kimi Code CLI inherits the parent shell environment because OCTOPUS_ALLOW_FULL_KIMI_ENV=true."
                 fi
-                PROVIDER_ENV_ARRAY=(${inherited_cli_env[@]+"${inherited_cli_env[@]}"})
-            else
-                octopus_build_kimi_provider_env
-                PROVIDER_ENV_ARRAY=("${KIMI_PROVIDER_ENV_ARRAY[@]}")
-                if [[ ${#_trace_env[@]} -gt 0 ]]; then
-                    PROVIDER_ENV_ARRAY+=("${_trace_env[@]}")
-                fi
+            elif [[ ${#_trace_env[@]} -gt 0 ]]; then
+                PROVIDER_ENV_ARRAY+=("${_trace_env[@]}")
             fi
             ;;
         grok*)
