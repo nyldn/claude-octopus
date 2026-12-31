@@ -51,6 +51,7 @@ if ! awk '
   /^##?([[:blank:]]|$)/ { section = ""; next }
   /^####?#?#?([[:blank:]]|$)/ { next }
   /^[[:blank:]]*What this should NOT be:[[:blank:]]*$/ { next }
+  /^[[:blank:]]*([-+*]|[0-9]+[.)])[[:blank:]]*$/ { next }
   /[^[:space:]]/ && section != "" { present[section] = 1 }
   END { exit !(present["criteria"] && present["boundaries"]) }
 ' <<< "$INTENT_CONTENT"; then
