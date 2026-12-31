@@ -42,19 +42,27 @@ Full ship pipeline: tests → multi-provider review → version bump → changel
 
 ### Step 1: Verify Tests Pass
 
-**Before anything else, verify tests pass:**
+**Before anything else, verify the checkout's tests pass.** Use the project's
+documented test command when it differs from the standard commands below.
 
 ```bash
-# Detect and run project's test suite
-if [[ -f "package.json" ]]; then npm test
-elif [[ -f "pytest.ini" ]] || [[ -f "pyproject.toml" ]]; then pytest
-elif [[ -f "Cargo.toml" ]]; then cargo test
-elif [[ -f "go.mod" ]]; then go test ./...
-elif [[ -f "Makefile" ]] && grep -q '^test:' Makefile; then make test
-fi
+(
+  # Keep any trailing newlines in the checkout path.
+  checkout_root=$(git rev-parse --show-toplevel && printf '.') || exit 1
+  cd -- "${checkout_root%$'\n.'}" || exit 1
+  if [[ -f "package.json" ]]; then npm test
+  elif [[ -f "pytest.ini" ]] || [[ -f "pyproject.toml" ]]; then pytest
+  elif [[ -f "Cargo.toml" ]]; then cargo test
+  elif [[ -f "go.mod" ]]; then go test ./...
+  elif [[ -f "Makefile" ]] && grep -q '^test:' Makefile; then make test
+  else
+    printf '%s\n' 'Finish Branch could not detect a test suite. Run the project test command before continuing.' >&2
+    exit 1
+  fi
+)
 ```
 
-**If tests fail:** STOP. Show failures. Do not proceed.
+**If tests fail or no command is available:** Stop before review and report the reason.
 
 **If tests pass:** Continue to Step 2.
 
