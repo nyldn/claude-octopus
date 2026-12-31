@@ -5,6 +5,7 @@
 ### Fixed
 
 - Accept complete Chat Completions URLs and reject gateway errors, even when they include partial choices.
+- The freeze hook accepts Codex update hunks with blank context lines inside the freeze boundary.
 
 ### Added
 

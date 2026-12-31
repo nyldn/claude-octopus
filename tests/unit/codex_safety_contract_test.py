@@ -161,6 +161,23 @@ class SafetyContract(unittest.TestCase):
                    '*** Update File: old.txt\n*** Move to: moved.txt\n@@\n-old\n+new\n'
                    '*** Delete File: deleted.txt\n*** End Patch', cwd=self.inside)
 
+    def test_patch_blank_context_lines_inside(self):
+        # Codex reads an empty line in an update hunk as an empty context line.
+        for body in ("@@\n def first():\n\n-    return 1\n+    return 2\n",
+                     "@@\n\n-old\n+new\n"):
+            with self.subTest(body=body):
+                self.patch("*** Begin Patch\n*** Update File: old.py\n" + body +
+                           "*** End Patch", cwd=self.inside)
+                self.patch("*** Begin Patch\n*** Update File: ../outside/old.py\n" +
+                           body + "*** End Patch", "deny", cwd=self.inside)
+
+    def test_blank_context_preserves_later_patch_targets(self):
+        patch = ("*** Begin Patch\n*** Update File: old.py\n"
+                 "@@\n\n-old\n+new\n"
+                 "*** Delete File: {}\n*** End Patch")
+        self.patch(patch.format("unused.py"), cwd=self.inside)
+        self.patch(patch.format("../outside/unused.py"), "deny", cwd=self.inside)
+
     def test_every_patch_target_is_checked(self):
         for action in ("*** Add File: ../outside/new.txt\n+new",
                        "*** Update File: ../outside/old.txt\n@@\n-old\n+new",
