@@ -1718,13 +1718,15 @@ test('runProcess waits for a worker with its own stdio before it reports cleanup
   ];
   const size = (/** @type {string} */ log) => (fs.existsSync(log) ? fs.statSync(log).size : 0);
 
+  // The worker starts two Node processes deep, so a slow runner needs seconds before the wall timeout.
+  const startupMs = 3000;
   for (const reason of ['wall', 'abort']) {
     const log = path.join(dir, `${reason}.log`);
     const controller = new AbortController();
-    if (reason === 'abort') setTimeout(() => controller.abort(), 700);
+    if (reason === 'abort') setTimeout(() => controller.abort(), startupMs);
     const res = await runProcess(process.execPath, start(log), {
       signal: controller.signal,
-      timeoutMs: reason === 'wall' ? 700 : 10000,
+      timeoutMs: reason === 'wall' ? startupMs : 10000,
       killGraceMs: 300,
       cleanupDeadlineMs: 5000,
     });
@@ -1738,7 +1740,7 @@ test('runProcess waits for a worker with its own stdio before it reports cleanup
 
   // The deadline comes before SIGKILL: the result must say that cleanup was not confirmed.
   const late = await runProcess(process.execPath, start(path.join(dir, 'late.log')), {
-    timeoutMs: 700,
+    timeoutMs: startupMs,
     killGraceMs: 5000,
     cleanupDeadlineMs: 100,
   });

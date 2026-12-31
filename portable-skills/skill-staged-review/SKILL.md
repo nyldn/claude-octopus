@@ -47,10 +47,25 @@ if [[ "$INTENT_CONTENT" != *[![:space:]]* ]]; then
   printf 'Stage 1 incomplete: the intent contract at %s is blank.\n' "$INTENT_FILE" >&2
   exit 1
 fi
+if ! awk '
+  { sub(/\r$/, ""); sub(/^ ? ? ?/, "") }
+  /^##[[:blank:]]+Success Criteria([[:blank:]]+#+)?[[:blank:]]*$/ { section = "criteria"; next }
+  /^##[[:blank:]]+Boundaries([[:blank:]]+#+)?[[:blank:]]*$/ { section = "boundaries"; next }
+  /^##?([[:blank:]]|$)/ { section = ""; next }
+  /^####?#?#?([[:blank:]]|$)/ { next }
+  /^[[:blank:]]*What this should NOT be:[[:blank:]]*$/ { next }
+  /^[[:blank:]]*([-+*]|[0-9]+[.)])[[:blank:]]*$/ { next }
+  /[^[:space:]]/ && section != "" { present[section] = 1 }
+  END { exit !(present["criteria"] && present["boundaries"]) }
+' <<< "$INTENT_CONTENT"; then
+  printf 'Stage 1 incomplete: the intent contract at %s needs success criteria and boundaries.\n' "$INTENT_FILE" >&2
+  exit 1
+fi
 printf '%s\n' "$INTENT_CONTENT"
 ```
 
-If the contract is missing, unreadable, or blank, stop at the incomplete gate.
+If the contract is missing, unreadable, blank, or missing its review
+requirements, stop at the incomplete gate.
 To review code quality alone, use the code-review skill.
 
 ### Step 1b: Admit the Selected Snapshot (Before Stage 1 Validation)

@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "12.3.15",
-  "description": "v12.3.15 \u2014 Pin Develop checkpoints to HEAD at checkpoint start and save Quick Mode summaries at the checkout root. Run /octo:setup.",
+  "version": "12.3.17",
+  "description": "v12.3.17 \u2014 Finish Branch runs checkout tests and Spec stops when providers are unavailable. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"
