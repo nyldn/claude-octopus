@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [12.3.17] - 2026-12-31
+
 ### Fixed
 
 - Finish Branch runs the checkout's tests before review, including when opened from a subdirectory. ([#1896], [#1304])
