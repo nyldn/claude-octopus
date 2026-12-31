@@ -129,6 +129,8 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
             $'## Success Criteria\n- Save the draft.\n## Boundaries\n<span data-example="a > b">\nExample only.\n</span>' \
             $'Intro.\n<span>\n```markdown\n\n## Success Criteria\n- Example only.\n## Boundaries\nNone.' \
             $'## Success Criteria\n- Save the draft.\n## Boundaries\n[docs]: /guide' \
+            $'## Success Criteria\n- Save the draft.\n## Boundaries\n[docs]:\n  /guide\n  "Guide title\n  on two lines"' \
+            $'> Intro.\n2. Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Example only.\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n- Save the draft.\n## Boundaries\n-\n  ~~~text\n  Sample only.\n  ~~~'; do
             printf '%s\n' "$partial" > "$plan_dir/session-intent.md" || exit 1
             if output=$(bash -c "$stage_one" 2>&1) || [[ "$output" != *"Stage 1 incomplete:"* ]]; then
@@ -163,6 +165,11 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
             $'Intro.\n1. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
             $'Intro.\n\n2) Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
             $'[docs]: /guide\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'[docs]:\n  /guide\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'[docs]: /guide\n  "Guide title\n  on two lines"\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'[docs]:\n  /guide\n  "Guide title"\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'[docs]:\n2. Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'[docs]: /guide\n  "Guide title starts\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.\n"' \
             $'[docs]: <docs/intro page.md> \"Guide\"\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
             $'[docs]: guide(section) (Guide)\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
             $'Intro.\n[docs]: /guide\n2. Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \

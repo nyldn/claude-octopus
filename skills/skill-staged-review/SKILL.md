@@ -51,7 +51,7 @@ if ! awk '
     }
     return width
   }
-  function literal_html_end(text,    lower, tag, name, attribute, value) {
+  function literal_html_end(text, in_paragraph,    lower, tag, name, attribute, value) {
     lower = tolower(text)
     if (lower ~ /^<(pre|script|style|textarea)([[:blank:]>]|$)/)
       return "</(pre|script|style|textarea)>"
@@ -69,7 +69,7 @@ if ! awk '
     }
 
     # Other tags must be complete, standalone, and outside a paragraph.
-    if (paragraph || text !~ /^<\/?[A-Za-z]/ || lower ~ /^<(pre|script|style|textarea)\/>/)
+    if (in_paragraph || text !~ /^<\/?[A-Za-z]/ || lower ~ /^<(pre|script|style|textarea)\/>/)
       return ""
     name = "[A-Za-z][A-Za-z0-9-]*"
     attribute = "[A-Za-z_:][A-Za-z0-9_.:-]*"
@@ -83,27 +83,64 @@ if ! awk '
     gsub(/[[:blank:]]/, "", text)
     return text ~ /^(---+|\*\*\*+|___+)$/
   }
-  function link_reference(text,    label, i, char, nesting) {
+  function reference_continuation(at,    text, column, prefix) {
+    text = lines[at]
+    match(text, /^[[:blank:]]*/)
+    column = columns(substr(text, 1, RLENGTH), 0)
+    if (column < list_indent[depth]) return ""
+    text = substr(text, RLENGTH + 1)
+    if (column <= list_indent[depth] + 3) {
+      if (opens_nonlist_block(text)) return ""
+      prefix = list_prefix(text)
+      if (prefix != "" && list_interrupts(text, prefix)) return ""
+    }
+    return text
+  }
+  function reference_destination_end(text,    i, char, nesting) {
+    if (match(text, /^<([^<>\\]|\\.)*>/)) return RLENGTH + 1
+    for (i = 1; i <= length(text); i++) {
+      char = substr(text, i, 1)
+      if (char ~ /[[:blank:]]/) break
+      if (char ~ /[<>[:cntrl:]]/) return 0
+      if (char == "\\" && substr(text, i + 1, 1) ~ /[[:punct:]]/) i++
+      else if (char == "(") nesting++
+      else if (char == ")" && --nesting < 0) return 0
+    }
+    return i > 1 && !nesting ? i : 0
+  }
+  function reference_title_end(at, text,    opener, closer, i, char) {
+    opener = substr(text, 1, 1)
+    if (opener != "\"" && opener != "\047" && opener != "(") return 0
+    closer = opener == "(" ? ")" : opener
+    i = 2
+    while (text != "") {
+      for (; i <= length(text); i++) {
+        char = substr(text, i, 1)
+        if (char == "\\" && substr(text, i + 1, 1) ~ /[[:punct:]]/) i++
+        else if (char == closer) return substr(text, i + 1) ~ /^[[:blank:]]*$/ ? at : 0
+        else if (opener == "(" && char == "(") return 0
+      }
+      text = reference_continuation(++at)
+      i = 1
+    }
+    return 0
+  }
+  function link_reference_end(at, text,    label, tail, destination_end, title_end) {
     if (!match(text, /^\[([^][\\]|\\.)+\]:[[:blank:]]*/)) return 0
     label = substr(text, 2, RLENGTH - 1)
     sub(/\]:[[:blank:]]*$/, "", label)
     if (label !~ /[^[:space:]]/ || length(label) > 999) return 0
 
     text = substr(text, RLENGTH + 1)
-    if (match(text, /^<([^<>\\]|\\.)*>/)) {
-      i = RLENGTH + 1
-    } else {
-      for (i = 1; i <= length(text); i++) {
-        char = substr(text, i, 1)
-        if (char ~ /[[:blank:]]/) break
-        if (char ~ /[<>[:cntrl:]]/) return 0
-        if (char == "\\" && substr(text, i + 1, 1) ~ /[[:punct:]]/) i++
-        else if (char == "(") nesting++
-        else if (char == ")" && --nesting < 0) return 0
-      }
-      if (i == 1 || nesting) return 0
-    }
-    return substr(text, i) ~ /^([[:blank:]]+("([^"\\]|\\.)*"|\047([^\047\\]|\\.)*\047|\(([^()\\]|\\.)*\)))?[[:blank:]]*$/
+    if (text == "") text = reference_continuation(++at)
+    destination_end = reference_destination_end(text)
+    if (!destination_end) return 0
+    tail = substr(text, destination_end)
+    if (tail != "" && tail !~ /^[[:blank:]]/) return 0
+    sub(/^[[:blank:]]+/, "", tail)
+    if (tail != "") return reference_title_end(at, tail)
+    title_end = reference_title_end(at + 1, reference_continuation(at + 1))
+    return title_end ? title_end : at
   }
   function list_prefix(text) {
     return match(text, /^([-+*]|[0-9]+[.)])([[:blank:]]+|$)/) ? substr(text, 1, RLENGTH) : ""
@@ -115,12 +152,15 @@ if ! awk '
   function list_interrupts(text, prefix) {
     return text != prefix && (prefix !~ /^[0-9]/ || prefix ~ /^0*1[.)]/)
   }
+  function opens_nonlist_block(text) {
+    if (text ~ /^(##?#?#?#?#?([[:blank:]]|$)|>)/ ||
+        thematic_break(text) || literal_html_end(text, 1) != "") return 1
+    return match(text, /^(```+|~~~+)/) &&
+      (text ~ /^~/ || !index(substr(text, RLENGTH + 1), "`"))
+  }
   function continues_list_paragraph(text, column, level,    prefix) {
     if (column > list_indent[level] + 3) return 1
-    if (text ~ /^(##?#?#?#?#?([[:blank:]]|$)|>)/ ||
-        thematic_break(text) || literal_html_end(text) != "") return 0
-    if (match(text, /^(```+|~~~+)/) &&
-        (text ~ /^~/ || !index(substr(text, RLENGTH + 1), "`"))) return 0
+    if (opens_nonlist_block(text)) return 0
     prefix = list_prefix(text)
     # A sibling item can continue its list even if its marker could not
     # begin a new list in the middle of a paragraph.
@@ -132,13 +172,13 @@ if ! awk '
       "h1 h2 h3 h4 h5 h6 head header hr html iframe legend li link main menu menuitem nav noframes " \
       "ol optgroup option p param search section summary table tbody td tfoot th thead title tr track ul "
   }
-  {
-    sub(/\r$/, "")
+  function scan_contract_line(    margin, indent, enclosing_depth, lazy, prefix, marker_end, padding, marker, tail, reference_end) {
+    $(0) = lines[record]
     if ($(0) ~ /^[[:blank:]]*$/) {
       if (html_end == "^$") html_end = ""
       if (depth && list_empty[depth]) depth--
       paragraph = 0
-      next
+      return
     }
     match($(0), /^[[:blank:]]*/)
     margin = substr($(0), 1, RLENGTH)
@@ -175,52 +215,61 @@ if ! awk '
       }
     }
     if (!lazy && fence == "" && html_end == "" && indent <= list_indent[depth] + 3) {
-      html_end = literal_html_end(line)
+      html_end = literal_html_end(line, paragraph)
     }
     if (html_end != "") {
       if (tolower(line) ~ html_end) html_end = ""
       paragraph = 0
-      next
+      return
     }
-  }
-  !lazy && indent <= list_indent[depth] + 3 && match(line, /^(```+|~~~+)/) {
-    marker = substr(line, 1, RLENGTH)
-    tail = substr(line, RLENGTH + 1)
-    if (fence != "") {
-      if (index(marker, fence) == 1 && tail ~ /^[[:blank:]]*$/) {
-        fence = ""
+    if (!lazy && indent <= list_indent[depth] + 3 && match(line, /^(```+|~~~+)/)) {
+      marker = substr(line, 1, RLENGTH)
+      tail = substr(line, RLENGTH + 1)
+      if (fence != "") {
+        if (index(marker, fence) == 1 && tail ~ /^[[:blank:]]*$/) {
+          fence = ""
+        }
+        return
       }
-      next
+      if (marker ~ /^~/ || !index(tail, "`")) {
+        fence = marker
+        paragraph = 0
+        return
+      }
     }
-    if (marker ~ /^~/ || !index(tail, "`")) {
-      fence = marker
-      paragraph = 0
-      next
-    }
-  }
-  fence != "" { next }
-  {
+    if (fence != "") return
     if (!lazy) {
-      # A standalone reference definition adds no paragraph content.
-      if (!paragraph && indent <= list_indent[depth] + 3 && link_reference(line)) next
+      # Skip a complete definition, including any destination or title continuation.
+      if (!paragraph && indent <= list_indent[depth] + 3 && (reference_end = link_reference_end(record, line))) {
+        record = reference_end
+        return
+      }
       # A setext underline closes a paragraph at its current indentation.
       if (paragraph && indent <= list_indent[depth] + 3 && line ~ /^(-+|=+)[[:blank:]]*$/) {
         paragraph = 0
-        next
+        return
       }
       paragraph = (paragraph || indent <= list_indent[depth] + 3) && line != "" &&
         line !~ /^(##?#?#?#?#?([[:blank:]]|$)|>)/ && !thematic_break(line)
     }
     sub(/^ ? ? ?/, "")
+    if ($(0) ~ /^##[[:blank:]]+Success Criteria([[:blank:]]+#+)?[[:blank:]]*$/) {
+      section = "criteria"
+    } else if ($(0) ~ /^##[[:blank:]]+Boundaries([[:blank:]]+#+)?[[:blank:]]*$/) {
+      section = "boundaries"
+    } else if ($(0) ~ /^##?([[:blank:]]|$)/) {
+      section = ""
+    } else if (section != "" && $(0) ~ /[^[:space:]]/ &&
+        $(0) !~ /^(####?#?#?([[:blank:]]|$)|[[:blank:]]*What this should NOT be:[[:blank:]]*$)/ &&
+        $(0) !~ /^[[:blank:]]*([-+*]|[0-9]+[.)])[[:blank:]]*$/) {
+      present[section] = 1
+    }
   }
-  /^##[[:blank:]]+Success Criteria([[:blank:]]+#+)?[[:blank:]]*$/ { section = "criteria"; next }
-  /^##[[:blank:]]+Boundaries([[:blank:]]+#+)?[[:blank:]]*$/ { section = "boundaries"; next }
-  /^##?([[:blank:]]|$)/ { section = ""; next }
-  /^####?#?#?([[:blank:]]|$)/ { next }
-  /^[[:blank:]]*What this should NOT be:[[:blank:]]*$/ { next }
-  /^[[:blank:]]*([-+*]|[0-9]+[.)])[[:blank:]]*$/ { next }
-  /[^[:space:]]/ && section != "" { present[section] = 1 }
-  END { exit !(present["criteria"] && present["boundaries"]) }
+  { sub(/\r$/, ""); lines[NR] = $(0) }
+  END {
+    for (record = 1; record <= NR; record++) scan_contract_line()
+    exit !(present["criteria"] && present["boundaries"])
+  }
 ' <<< "$INTENT_CONTENT"; then
   printf 'Stage 1 incomplete: the intent contract at %s needs success criteria and boundaries.\n' "$INTENT_FILE" >&2
   exit 1
