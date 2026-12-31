@@ -853,6 +853,7 @@ Council preset (`AI Debate Hub`) — structured debates between Claude and avail
 - Claude acts as both participant and moderator
 - Anti-sycophancy gate prevents consensus from forming too easily
 - Requests one elaboration for a low-scoring answer and checks the reply before using it in synthesis
+- Shows passing advisor answers in moderator analysis and final synthesis. A passing elaboration replaces the original reply.
 - Reports incomplete rounds when fewer than two providers have accepted answers
 - Produces synthesis with concrete recommendation
 
@@ -1664,6 +1665,7 @@ Restrict Edit and Write operations to a specific directory boundary.
 
 **What it does:**
 - Blocks Edit/Write to files **outside** the specified directory
+- Accepts Codex patches with blank context lines when the edits stay within the boundary
 - Read, Bash, Glob, Grep remain unrestricted (investigation is not blocked)
 - Session-scoped
 
@@ -1867,6 +1869,8 @@ Resume looks for saved project state at the checkout root, including when you
 start in a subdirectory. Supply a feature directory or its saved spec path when
 the checkout contains multiple features. Resume uses the saved plan for
 implementation when available. It preserves an optional follow-up prompt.
+The session handoff lists up to five pending tasks in the order they appear
+in saved project state.
 
 To continue an explicit Claude agent ID, use a host with Agent Teams and
 `SendMessage`, and select `--timeout 0` for native continuation. Check
