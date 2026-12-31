@@ -62,7 +62,7 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
         fi
         contract=$'## Success Criteria\n- Preserve the saved draft.\n\n## Boundaries\n- Leave settings alone.'
         printf '%s\n' "$contract" > "$plan_dir/session-intent.md" || exit 1
-        [[ "$(bash -c "$stage_one")" == "$contract" ]]
+        output=$(bash -c "$stage_one") && [[ "$output" == "$contract" ]]
     ) && test_pass || test_fail "Stage 1 did not distinguish missing, blank and readable intent inputs"
 
     test_case "$tree rejects a readable intent contract missing review requirements"
@@ -84,7 +84,7 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
         done
         contract=$'# Intent Contract\r\n\r\n## Success Criteria\r\n### Good Enough\r\n- Save the draft.\r\n\r\n## Boundaries\r\nNone.\r'
         printf '%s\n' "$contract" > "$plan_dir/session-intent.md" || exit 1
-        [[ "$(bash -c "$stage_one")" == "$contract" ]]
+        output=$(bash -c "$stage_one") && [[ "$output" == "$contract" ]]
     ) && test_pass || test_fail "Stage 1 accepted a partial contract or changed a complete contract"
 
     test_case "$tree accepts closing hashes on intent headings and hash-prefixed requirement text"
@@ -99,7 +99,7 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
             $'## Success Criteria\n#123 must save the draft.\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n- Save the draft.\n\n## Boundaries\n#456 remains out of scope.'; do
             printf '%s\n' "$contract" > "$plan_dir/session-intent.md" || exit 1
-            if [[ "$(bash -c "$stage_one")" != "$contract" ]]; then
+            if ! output=$(bash -c "$stage_one") || [[ "$output" != "$contract" ]]; then
                 printf 'Stage 1 rejected: %s\n' "$contract" >&2
                 failed=1
             fi
