@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- The freeze hook accepts Codex patches whose update hunks contain empty
+  context lines. Codex reads such a line as an empty context line, so the
+  hook no longer denies these patches inside the boundary.
+
 ## [12.3.16] - 2026-12-30
 
 ### Fixed
