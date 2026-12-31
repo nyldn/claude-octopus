@@ -209,6 +209,61 @@ else
     test_fail "handoff did not read the active agent from progress.json's agents array"
 fi
 
+test_case "write-handoff lists pending work without completed history"
+cat > "$TEST_ROOT/work/.octo/STATE.md" <<'EOF'
+## Pending Work
+- Save the draft
+
+## History
+- Published last week's report
+EOF
+fixture_handoff="$(resume_handoff_path "$TEST_ROOT/work" "$TEST_ROOT/home")"
+if run_as_hook "$TEST_ROOT/work" "$TEST_ROOT/home" "$PLUGIN_DATA" "$HANDOFF" &&
+   grep -Fxq -- '- Save the draft' "$fixture_handoff" &&
+   ! grep -Fq -- "Published last week's report" "$fixture_handoff"; then
+    test_pass
+else
+    test_fail "the pending summary omitted the draft or included completed history"
+fi
+
+test_case "write-handoff keeps the first five tasks across pending sections"
+cat > "$TEST_ROOT/work/.octo/STATE.md" <<'EOF'
+## Pending Tasks
+- First task
+
+## History
+- Completed task
+
+## Remaining Work
+  - Second task
+- Third task
+- Fourth task
+- Fifth task
+- Sixth task
+EOF
+if run_as_hook "$TEST_ROOT/work" "$TEST_ROOT/home" "$PLUGIN_DATA" "$HANDOFF" &&
+   pending_items=$(awk '/^## Pending Work$/ { pending = 1; next } /^## / { pending = 0 } pending && /^[[:blank:]]*-/ { print }' "$fixture_handoff") &&
+   [[ "$pending_items" == $'- First task\n  - Second task\n- Third task\n- Fourth task\n- Fifth task' ]]; then
+    test_pass
+else
+    test_fail "pending work did not contain exactly the first five tasks"
+fi
+
+test_case "write-handoff omits the pending section when there are no pending bullets"
+cat > "$TEST_ROOT/work/.octo/STATE.md" <<'EOF'
+## Tasks
+No open work.
+
+## History
+- Completed task
+EOF
+if run_as_hook "$TEST_ROOT/work" "$TEST_ROOT/home" "$PLUGIN_DATA" "$HANDOFF" &&
+   ! grep -Fxq -- '## Pending Work' "$fixture_handoff"; then
+    test_pass
+else
+    test_fail "an empty task section was filled with completed history"
+fi
+
 test_case "pre-compact hook writes the relocated handoff"
 HOOK_ROOT="$TEST_TMP_DIR/hook-fixture"
 mkdir -p "$HOOK_ROOT/home/.claude-octopus" "$HOOK_ROOT/plugin-data" "$HOOK_ROOT/project"
