@@ -162,6 +162,10 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
             $'-\n\n  ```text\n  sample\n```\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
             $'1.\n\t\n  ~~~text\n  sample\n~~~\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
             $'Intro.\n2. Example:\n   ```text\n   sample\n```\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'1234567890. Example:\n2. Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'1234567890) Example:\n2) Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'123456789) ~~~text\n           sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n- Save the draft.\n\n## Boundaries\n1234567890.' \
             $'Intro.\n    # Example\n2. Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
             $'Intro.\n    ---\n2. Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
             $'Intro.\n\t> Example\n2. Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \

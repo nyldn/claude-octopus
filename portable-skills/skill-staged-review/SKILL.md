@@ -146,6 +146,8 @@ if ! awk '
     return title_end ? title_end : at
   }
   function list_prefix(text) {
+    # CommonMark limits ordered list markers to nine digits.
+    if (match(text, /^[0-9]+/) && RLENGTH > 9) return ""
     return match(text, /^([-+*]|[0-9]+[.)])([[:blank:]]+|$)/) ? substr(text, 1, RLENGTH) : ""
   }
   function list_type(prefix) {
@@ -175,7 +177,7 @@ if ! awk '
       "h1 h2 h3 h4 h5 h6 head header hr html iframe legend li link main menu menuitem nav noframes " \
       "ol optgroup option p param search section summary table tbody td tfoot th thead title tr track ul "
   }
-  function scan_contract_line(    margin, indent, enclosing_depth, lazy, prefix, marker_end, padding, marker, tail, reference_end) {
+  function scan_contract_line(    margin, indent, enclosing_depth, lazy, prefix, marker_end, padding, marker, tail, reference_end, trimmed) {
     $(0) = lines[record]
     if ($(0) ~ /^[[:blank:]]*$/) {
       if (html_end == "^$") html_end = ""
@@ -258,6 +260,8 @@ if ! awk '
       }
     }
     sub(/^ ? ? ?/, "")
+    trimmed = $(0)
+    sub(/^[[:blank:]]+/, "", trimmed)
     if ($(0) ~ /^##[[:blank:]]+Success Criteria([[:blank:]]+#+)?[[:blank:]]*$/) {
       section = "criteria"
     } else if ($(0) ~ /^##[[:blank:]]+Boundaries([[:blank:]]+#+)?[[:blank:]]*$/) {
@@ -266,7 +270,7 @@ if ! awk '
       section = ""
     } else if (section != "" && $(0) ~ /[^[:space:]]/ &&
         $(0) !~ /^(####?#?#?([[:blank:]]|$)|[[:blank:]]*What this should NOT be:[[:blank:]]*$)/ &&
-        $(0) !~ /^[[:blank:]]*([-+*]|[0-9]+[.)])[[:blank:]]*$/) {
+        list_prefix(trimmed) != trimmed) {
       present[section] = 1
     }
   }
