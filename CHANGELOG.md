@@ -2,6 +2,58 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- The freeze hook accepts Codex update hunks with blank context lines inside the freeze boundary.
+
+## [12.3.17] - 2026-12-31
+
+### Fixed
+
+- Finish Branch runs the checkout's tests before review, including when opened from a subdirectory. ([#1896], [#1304])
+- Spec stops before writing state or feature files if neither Codex nor Antigravity is ready. ([#1895], [#1304])
+
+### Changed
+
+- Reduce slow-runner timeouts with a longer Vibe test deadline and fewer files in the map test. ([#1892])
+
+[#1892]: https://github.com/nyldn/claude-octopus/pull/1892
+[#1895]: https://github.com/nyldn/claude-octopus/pull/1895
+[#1896]: https://github.com/nyldn/claude-octopus/pull/1896
+
+## [12.3.16] - 2026-12-30
+
+### Fixed
+
+- Staged Review verifies that both review stages use the same saved diff. ([#1887], [#1304])
+- Staged Review checks both required sections of the saved intent contract. ([#1888], [#1889], [#1304])
+- Staged Review requires text beyond list markers in both intent sections. ([#1893], [#1304])
+
+### Changed
+
+- Reduce process-cleanup test flakes on busy runners by allowing more worker startup time. ([#1890])
+
+[#1887]: https://github.com/nyldn/claude-octopus/pull/1887
+[#1888]: https://github.com/nyldn/claude-octopus/pull/1888
+[#1889]: https://github.com/nyldn/claude-octopus/pull/1889
+[#1890]: https://github.com/nyldn/claude-octopus/pull/1890
+[#1893]: https://github.com/nyldn/claude-octopus/pull/1893
+
+## [12.3.15] - 2026-12-30
+
+### Fixed
+
+- Develop pins its tag to HEAD when the checkpoint step starts. ([#1882], [#1304])
+- Quick Mode saves summaries at the checkout root and lists all task files from subdirectories. ([#1884], [#1304])
+
+### Changed
+
+- Give the runner's slow process-listing test more room on busy macOS workers. ([#1883])
+
+[#1882]: https://github.com/nyldn/claude-octopus/pull/1882
+[#1883]: https://github.com/nyldn/claude-octopus/pull/1883
+[#1884]: https://github.com/nyldn/claude-octopus/pull/1884
+
 ## [12.3.14] - 2026-12-30
 
 ### Fixed

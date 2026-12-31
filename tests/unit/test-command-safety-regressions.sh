@@ -392,7 +392,8 @@ class QuickCommit(unittest.TestCase):
             recipe = re.search(r'```bash\n(.*?)\n```', summary, re.S)[1]
             state_recipe = re.search(r'```bash\n(.*?)\n```', state, re.S)[1]
             for scenario in ('root commit', 'head advanced', 'same-second summaries',
-                             'same-second summary retry',
+                             'same-second summary retry', 'nested checkout directory',
+                             'relative Git environment', 'checkout root ending in newline',
                              'failed summary write', 'legacy Git', 'missing commit',
                              'option-like commit',
                              'failed decision write', 'failed metric write'):
@@ -402,6 +403,9 @@ class QuickCommit(unittest.TestCase):
     def check_summary(self, recipe, state_recipe, request, scenario):
         with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
             repo = Path(temporary)
+            if scenario == 'checkout root ending in newline':
+                repo = repo / 'checkout root\n'
+                repo.mkdir()
             env = dict(os.environ, GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1',
                        GIT_AUTHOR_NAME='Fixture', GIT_AUTHOR_EMAIL='fixture@example.invalid',
                        GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.invalid')
@@ -503,9 +507,18 @@ class QuickCommit(unittest.TestCase):
                     '    command git "$@"\n'
                     '}\n' + recipe
                 )
-            result = subprocess.run(['bash', '-c', recipe], cwd=repo, env=env,
+            summary_cwd = repo
+            if scenario in ('nested checkout directory', 'relative Git environment'):
+                summary_cwd = repo / 'nested directory'
+                summary_cwd.mkdir()
+                git('config', 'diff.relative', 'true')
+                if scenario == 'relative Git environment':
+                    env.update(GIT_DIR='../.git', GIT_WORK_TREE='..')
+            result = subprocess.run(['bash', '-c', recipe], cwd=summary_cwd, env=env,
                                     capture_output=True, text=True, timeout=10)
             summaries = list(repo.glob('.claude-octopus/quick/*-summary.md'))
+            if summary_cwd != repo:
+                self.assertFalse((summary_cwd / '.claude-octopus').exists())
             if scenario in ('missing commit', 'option-like commit', 'failed summary write'):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(summaries)
