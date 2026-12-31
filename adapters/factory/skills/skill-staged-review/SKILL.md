@@ -86,18 +86,30 @@ if ! awk '
     gsub(/[[:blank:]]/, "", text)
     return text ~ /^(---+|\*\*\*+|___+)$/
   }
-  function reference_continuation(at, level,    text, column, prefix, marker, content_indent) {
+  function quote_body(text, marker_column,    padding) {
+    if (substr(text, 2, 1) == "\t") {
+      # The delimiter consumes one column of the expanded tab.
+      padding = 3 - (marker_column + 1) % 4
+      return substr("   ", 1, padding) substr(text, 3)
+    }
+    sub(/^> ?/, "", text)
+    return text
+  }
+  function reference_continuation(at, level,    text, column, prefix, marker, content_indent, body_column, indent) {
     text = lines[at]
     for (marker = 0; marker < level; marker++) {
       match(text, /^[[:blank:]]*/)
-      column = columns(substr(text, 1, RLENGTH), 0)
-      if (marker == 0 && (column < list_indent[depth] || column > list_indent[depth] + 3)) return ""
-      if (marker > 0 && column > 3) return ""
+      column = columns(substr(text, 1, RLENGTH), body_column)
+      indent = column - body_column
+      if (marker == 0 && (indent < list_indent[depth] || indent > list_indent[depth] + 3)) return ""
+      if (marker > 0 && indent > 3) return ""
       text = substr(text, RLENGTH + 1)
-      if (!sub(/^>[[:blank:]]?/, "", text)) return ""
+      if (text !~ /^>/) return ""
+      body_column = column + 1 + (substr(text, 2, 1) ~ /[[:blank:]]/)
+      text = quote_body(text, column)
     }
     match(text, /^[[:blank:]]*/)
-    column = columns(substr(text, 1, RLENGTH), 0)
+    column = columns(substr(text, 1, RLENGTH), body_column) - body_column
     content_indent = level ? quote_indent[quote_depth] : list_indent[depth]
     if (column < content_indent) return ""
     text = substr(text, RLENGTH + 1)
@@ -178,11 +190,14 @@ if ! awk '
     return match(text, /^(```+|~~~+)/) &&
       (text ~ /^~/ || !index(substr(text, RLENGTH + 1), "`"))
   }
-  function scan_quote_line(text,    level, indent, prefix, marker_end, padding, indented, marker, tail, in_paragraph, reference_end) {
-    while (sub(/^>[[:blank:]]?/, "", text)) {
+  function scan_quote_line(text, column,    level, indent, body_column, prefix, marker_end, padding, indented, marker, tail, in_paragraph, reference_end) {
+    while (text ~ /^>/) {
       level++
+      body_column = column + 1 + (substr(text, 2, 1) ~ /[[:blank:]]/)
+      text = quote_body(text, column)
       match(text, /^[[:blank:]]*/)
-      indent = columns(substr(text, 1, RLENGTH), 0)
+      column = columns(substr(text, 1, RLENGTH), body_column)
+      indent = column - body_column
       text = substr(text, RLENGTH + 1)
       if (indent > 3 || (level == quote_literal_level && (quote_fence != "" || quote_html_end != ""))) break
     }
@@ -206,7 +221,7 @@ if ! awk '
         text = substr(text, length(prefix) + 1)
         match(prefix, /[[:blank:]]*$/)
         marker_end = indent + RSTART - 1
-        indent = columns(prefix, indent)
+        indent = columns(prefix, body_column + indent) - body_column
         padding = indent - marker_end
         quote_indent[++quote_depth] = padding >= 1 && padding <= 4 && text != "" ? indent : marker_end + 1
         in_paragraph = 0
@@ -354,7 +369,7 @@ if ! awk '
       if (indent <= list_indent[depth] + 3) {
         # A block-quote paragraph may continue on an unquoted line.
         if (line ~ /^>/) {
-          if (scan_quote_line(line)) return
+          if (scan_quote_line(line, indent)) return
         } else paragraph = line != "" && line !~ /^##?#?#?#?#?([[:blank:]]|$)/ && !thematic_break(line)
       }
     }
