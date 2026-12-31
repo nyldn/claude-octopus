@@ -253,7 +253,7 @@ if ! awk '
         return 1
       }
     }
-    paragraph = !indented && !opens_nonlist_block(text) && list_prefix(text) == ""
+    paragraph = !indented && !opens_nonlist_block(text) && (in_paragraph || list_prefix(text) == "")
     if (paragraph) quote_paragraph_level = level
     return 0
   }
