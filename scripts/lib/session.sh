@@ -436,7 +436,7 @@ init_session() {
     # v8.8: Auto-name session via claude rename (non-blocking, best-effort)
     if [[ "$SUPPORTS_AUTH_CLI" == "true" ]] && [[ -n "$CLAUDE_CODE_SESSION" ]]; then
         # Use /rename auto-naming by setting a meaningful name
-        claude --no-input --print "Session: ${session_name}" &>/dev/null &
+        (unset XINDU_API_KEY && exec claude --no-input --print "Session: ${session_name}") &>/dev/null &
         log "DEBUG" "Auto-naming session: ${session_name}"
     fi
 

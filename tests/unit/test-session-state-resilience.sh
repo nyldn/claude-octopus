@@ -208,6 +208,30 @@ else
     test_fail "init_session must render to a unique temporary file and rename it"
 fi
 
+test_case "Claude session naming receives no Xindu credential"
+(
+    mkdir -p "$sandbox/session-bin"
+    cat > "$sandbox/session-bin/claude" <<'EOF'
+#!/usr/bin/env bash
+[[ "$*" == '--no-input --print Session: discover: save-the-draft' ]] || exit 1
+[[ -z "${XINDU_API_KEY+x}" ]] || exit 1
+touch "$OCTO_SESSION_NAMING_RECEIPT"
+EOF
+    chmod +x "$sandbox/session-bin/claude"
+    export PATH="$sandbox/session-bin:$PATH"
+    export XINDU_API_KEY=fixture OCTO_SESSION_NAMING_RECEIPT="$sandbox/naming-receipt"
+    SUPPORTS_AUTH_CLI=true
+    CLAUDE_CODE_SESSION=fixture
+    SESSION_FILE="$sandbox/named-session.json"
+    check_config_reload() { :; }
+    log() { :; }
+    source "$PROJECT_ROOT/scripts/lib/session.sh"
+
+    init_session discover 'Save the draft' &&
+        wait "$!" &&
+        [[ -f "$OCTO_SESSION_NAMING_RECEIPT" && "$XINDU_API_KEY" == fixture ]]
+) && test_pass || test_fail "Session naming must omit unrelated credentials and preserve the parent environment"
+
 test_case "Embrace state publishes through an atomic rename"
 embrace_writer_source="$(awk '
     /^    _write_embrace_session_state\(\)/ { capture=1 }
