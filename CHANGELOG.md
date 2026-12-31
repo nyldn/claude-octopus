@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Finish Branch runs the checkout's tests before review, including when opened from a subdirectory. ([#1896], [#1304])
+- Spec reports provider readiness and stops before changing workflow state or creating feature files if neither Codex nor Antigravity is ready. ([#1895], [#1304])
+
+### Changed
+
+- Give two test fixtures more time on slow runners. ([#1892])
+
+[#1892]: https://github.com/nyldn/claude-octopus/pull/1892
+[#1895]: https://github.com/nyldn/claude-octopus/pull/1895
+[#1896]: https://github.com/nyldn/claude-octopus/pull/1896
+
 ## [12.3.16] - 2026-12-30
 
 ### Fixed

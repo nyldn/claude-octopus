@@ -689,6 +689,10 @@ installation before retrying the failed step.
 When you request shipping, project state must record the Deliver phase.
 If it records a different phase, Deliver stops and preserves that state.
 
+Finish Branch runs the project's tests from the checkout root, even when started
+in a subdirectory. If it cannot detect a test suite, use the project's documented
+test command before continuing to review.
+
 Finish Branch reviews against origin's advertised default using the configured
 fetch mapping. If the lookup is unavailable, it reports the cached or local
 ref used for review. Before creating a PR or merging locally, it verifies the
@@ -973,9 +977,9 @@ NLSpec authoring — structured specification from multi-AI research.
 - Gives a fresh reader the draft to flag missing references, unclear requirements, or first-step questions
 - Saves specification file for downstream workflows (e.g., `/octo:factory`)
 
-Spec shows whether Codex and Antigravity are available, need setup, or are
-missing. If the readiness check fails or neither provider is available, run
-`/octo:setup` before retrying Spec.
+Spec shows the readiness of Codex and Antigravity. If the readiness check fails
+or neither provider is ready, Spec stops before recording the phase, preparing
+feature files, or starting research. Run `/octo:setup` before retrying.
 
 Spec also stops before feature preparation or provider research if it cannot
 load workflow state or record its phase. Fix the reported state error and

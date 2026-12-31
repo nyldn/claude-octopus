@@ -10,6 +10,7 @@ This page archives the detailed release highlights moved out of the top of `READ
 
 | Version | Highlights |
 |---------|------------|
+| **v12.3.17** | Finish Branch runs the checkout's tests before review, even from a subdirectory. Spec reports provider readiness and stops before saving state or preparing a feature when neither Codex nor Antigravity is ready. |
 | **v12.3.16** | Staged Review verifies that spec compliance and code quality use the same diff. It checks both required sections of the saved intent contract before spec compliance. |
 | **v12.3.15** | Develop pins the checkpoint to the commit read at the start of the checkpoint step. Quick Mode saves summaries in the checkout root and includes the full task file list from any subdirectory. |
 | **v12.3.14** | Doc Sync checks the original checkout, branch, and commit before staging or committing. Develop checks the timestamp before creating a checkpoint or recording completion. |
