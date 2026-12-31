@@ -143,7 +143,9 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
             $'- Example:\n  ```text\n  sample\n    ```\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
             $'<pre>\n```\n</pre>\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
             $'<!--\n~~~text\n-->\n<PRE class="snippet">\n\n```\n</PRE>\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
-            $'- Outer:\n  1. Inner:\n     ~~~text\n     sample\n  ~~~text\n  sample\n  ~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.'; do
+            $'- Outer:\n  1. Inner:\n     ~~~text\n     sample\n  ~~~text\n  sample\n  ~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'* * *\n  ```text\n  sample\n```\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'- - -\n  ```text\n  sample\n```\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.'; do
             printf '%s\n' "$contract" > "$plan_dir/session-intent.md" || exit 1
             if ! output=$(bash -c "$stage_one") || [[ "$output" != "$contract" ]]; then
                 printf 'Stage 1 rejected a contract with real requirements: %s\n' "$contract" >&2

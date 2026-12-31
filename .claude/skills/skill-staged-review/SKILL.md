@@ -61,6 +61,10 @@ if ! awk '
     if (text ~ /^<!\[CDATA\[/) return "]]>"
     return ""
   }
+  function thematic_break(text) {
+    gsub(/[[:blank:]]/, "", text)
+    return text ~ /^(---+|\*\*\*+|___+)$/
+  }
   {
     sub(/\r$/, "")
     if ($(0) ~ /^[[:blank:]]*$/) next
@@ -76,7 +80,9 @@ if ! awk '
     line = substr($(0), length(margin) + 1)
     if (fence == "" && html_end == "") {
       # Record list items even when their fence opens on a later line.
+      # Thematic breaks take precedence over sequences of list markers.
       while (indent <= list_indent[depth] + 3 &&
+          !thematic_break(line) &&
           match(line, /^([-+*]|[0-9]+[.)])([[:blank:]]+|$)/)) {
         prefix = substr(line, 1, RLENGTH)
         line = substr(line, RLENGTH + 1)
