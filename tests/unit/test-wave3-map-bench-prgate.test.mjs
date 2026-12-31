@@ -399,8 +399,9 @@ test('map.mjs bounds a large Git inventory and reserves focus outside the retain
     writeFile(path.join(repo, 'z[focus].mjs'), 'export function focused() {}\n');
     fixtureGit(repo, ['add', '.']);
     const oid = fixtureGit(repo, ['rev-parse', ':a.mjs']).stdout.trim();
-    const entries = Array.from({length: 38000}, (_, i) =>
-        `100644 ${oid}\tm-${'x'.repeat(220)}-${i}.mjs\0`).join('');
+    // Long paths pass the output limit with fewer files, so a slow runner stays within the Git time limit.
+    const entries = Array.from({length: 13000}, (_, i) =>
+        `100644 ${oid}\tm-${`${'x'.repeat(220)}/`.repeat(3)}${i}.mjs\0`).join('');
     fixtureGit(repo, ['update-index', '-z', '--index-info'], entries);
 
     for (const trackedOnly of [false, true]) {
