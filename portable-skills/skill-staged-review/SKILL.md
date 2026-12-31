@@ -119,6 +119,8 @@ if ! awk '
           !thematic_break(line) &&
           match(line, /^([-+*]|[0-9]+[.)])([[:blank:]]+|$)/)) {
         prefix = substr(line, 1, RLENGTH)
+        # Only an ordered list starting at 1 can interrupt a paragraph.
+        if (paragraph && prefix ~ /^[0-9]/ && prefix !~ /^0*1[.)]/) break
         line = substr(line, RLENGTH + 1)
         match(prefix, /[[:blank:]]*$/)
         marker_end = indent + RSTART - 1

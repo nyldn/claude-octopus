@@ -158,6 +158,9 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
             $'Intro.\n<span>\n```markdown\n## Not a real heading\n```\n</span> continues the introduction.\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
             $'-\n\n  ```text\n  sample\n```\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
             $'1.\n\t\n  ~~~text\n  sample\n~~~\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
+            $'Intro.\n2. Example:\n   ```text\n   sample\n```\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'Intro.\n1. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
+            $'Intro.\n\n2) Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
             $'- Example:\n\n  ~~~text\n  sample\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.'; do
             printf '%s\n' "$contract" > "$plan_dir/session-intent.md" || exit 1
             if ! output=$(bash -c "$stage_one") || [[ "$output" != "$contract" ]]; then
