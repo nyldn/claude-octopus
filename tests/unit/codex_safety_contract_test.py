@@ -171,6 +171,13 @@ class SafetyContract(unittest.TestCase):
                 self.patch("*** Begin Patch\n*** Update File: ../outside/old.py\n" +
                            body + "*** End Patch", "deny", cwd=self.inside)
 
+    def test_blank_context_preserves_later_patch_targets(self):
+        patch = ("*** Begin Patch\n*** Update File: old.py\n"
+                 "@@\n\n-old\n+new\n"
+                 "*** Delete File: {}\n*** End Patch")
+        self.patch(patch.format("unused.py"), cwd=self.inside)
+        self.patch(patch.format("../outside/unused.py"), "deny", cwd=self.inside)
+
     def test_every_patch_target_is_checked(self):
         for action in ("*** Add File: ../outside/new.txt\n+new",
                        "*** Update File: ../outside/old.txt\n@@\n-old\n+new",
