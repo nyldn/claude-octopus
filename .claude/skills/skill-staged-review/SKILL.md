@@ -83,13 +83,22 @@ if ! awk '
     gsub(/[[:blank:]]/, "", text)
     return text ~ /^(---+|\*\*\*+|___+)$/
   }
-  function reference_continuation(at,    text, column, prefix) {
+  function reference_continuation(at, level,    text, column, prefix, marker, content_indent) {
     text = lines[at]
+    for (marker = 0; marker < level; marker++) {
+      match(text, /^[[:blank:]]*/)
+      column = columns(substr(text, 1, RLENGTH), 0)
+      if (marker == 0 && (column < list_indent[depth] || column > list_indent[depth] + 3)) return ""
+      if (marker > 0 && column > 3) return ""
+      text = substr(text, RLENGTH + 1)
+      if (!sub(/^>[[:blank:]]?/, "", text)) return ""
+    }
     match(text, /^[[:blank:]]*/)
     column = columns(substr(text, 1, RLENGTH), 0)
-    if (column < list_indent[depth]) return ""
+    content_indent = level ? quote_indent[quote_depth] : list_indent[depth]
+    if (column < content_indent) return ""
     text = substr(text, RLENGTH + 1)
-    if (column <= list_indent[depth] + 3) {
+    if (column <= content_indent + 3) {
       if (opens_nonlist_block(text)) return ""
       prefix = list_prefix(text)
       if (prefix != "" && list_interrupts(text, prefix)) return ""
@@ -108,7 +117,7 @@ if ! awk '
     }
     return i > 1 && !nesting ? i : 0
   }
-  function reference_title_end(at, text,    opener, closer, i, char) {
+  function reference_title_end(at, text, level,    opener, closer, i, char) {
     opener = substr(text, 1, 1)
     if (opener != "\"" && opener != "\047" && opener != "(") return 0
     closer = opener == "(" ? ")" : opener
@@ -120,16 +129,16 @@ if ! awk '
         else if (char == closer) return substr(text, i + 1) ~ /^[[:blank:]]*$/ ? at : 0
         else if (opener == "(" && char == "(") return 0
       }
-      text = reference_continuation(++at)
+      text = reference_continuation(++at, level)
       i = 1
     }
     return 0
   }
-  function link_reference_end(at, text,    label, continuation, tail, destination_end, title_end) {
+  function link_reference_end(at, text, level,    label, continuation, tail, destination_end, title_end) {
     # A reference label may continue on the next line of the paragraph.
     while (!match(text, /^\[([^][\\]|\\.)+\]:[[:blank:]]*/)) {
       if (length(text) > 1000 || text !~ /^\[([^][\\]|\\.)*$/) return 0
-      continuation = reference_continuation(++at)
+      continuation = reference_continuation(++at, level)
       if (continuation == "") return 0
       text = text " " continuation
     }
@@ -138,14 +147,14 @@ if ! awk '
     if (label !~ /[^[:space:]]/ || length(label) > 999) return 0
 
     text = substr(text, RLENGTH + 1)
-    if (text == "") text = reference_continuation(++at)
+    if (text == "") text = reference_continuation(++at, level)
     destination_end = reference_destination_end(text)
     if (!destination_end) return 0
     tail = substr(text, destination_end)
     if (tail != "" && tail !~ /^[[:blank:]]/) return 0
     sub(/^[[:blank:]]+/, "", tail)
-    if (tail != "") return reference_title_end(at, tail)
-    title_end = reference_title_end(at + 1, reference_continuation(at + 1))
+    if (tail != "") return reference_title_end(at, tail, level)
+    title_end = reference_title_end(at + 1, reference_continuation(at + 1, level), level)
     return title_end ? title_end : at
   }
   function list_prefix(text) {
@@ -166,21 +175,41 @@ if ! awk '
     return match(text, /^(```+|~~~+)/) &&
       (text ~ /^~/ || !index(substr(text, RLENGTH + 1), "`"))
   }
-  function scan_quote_line(text,    margin, level, indented, marker, tail, in_paragraph) {
+  function scan_quote_line(text,    level, indent, prefix, marker_end, padding, indented, marker, tail, in_paragraph, reference_end) {
     while (sub(/^>[[:blank:]]?/, "", text)) {
       level++
       match(text, /^[[:blank:]]*/)
-      margin = substr(text, 1, RLENGTH)
+      indent = columns(substr(text, 1, RLENGTH), 0)
       text = substr(text, RLENGTH + 1)
-      if (columns(margin, 0) > 3) {
-        indented = 1
-        break
-      }
+      if (indent > 3 || (level == quote_literal_level && (quote_fence != "" || quote_html_end != ""))) break
     }
     # Literal blocks end when their quote container ends.
     if (level < quote_literal_level) quote_fence = quote_html_end = ""
     in_paragraph = paragraph && level == quote_paragraph_level
     paragraph = quote_paragraph_level = 0
+    # Keep quoted list indentation separate from the outer document.
+    if (level != quote_list_level) {
+      quote_depth = 0
+      quote_list_level = level
+    }
+    while (text != "" && quote_depth && indent < quote_indent[quote_depth]) {
+      if (level == quote_literal_level) quote_fence = quote_html_end = ""
+      quote_depth--
+    }
+    if (quote_fence == "" && quote_html_end == "") {
+      while (indent <= quote_indent[quote_depth] + 3 &&
+          !thematic_break(text) && (prefix = list_prefix(text)) != "") {
+        if (in_paragraph && !list_interrupts(text, prefix)) break
+        text = substr(text, length(prefix) + 1)
+        match(prefix, /[[:blank:]]*$/)
+        marker_end = indent + RSTART - 1
+        indent = columns(prefix, indent)
+        padding = indent - marker_end
+        quote_indent[++quote_depth] = padding >= 1 && padding <= 4 && text != "" ? indent : marker_end + 1
+        in_paragraph = 0
+      }
+    }
+    indented = indent > quote_indent[quote_depth] + 3
     if (quote_html_end != "") {
       if ((quote_html_end != "^$" || level == quote_literal_level) &&
           tolower(text) ~ quote_html_end) quote_html_end = ""
@@ -207,6 +236,13 @@ if ! awk '
       }
     }
     if (quote_fence != "" || text == "") return 1
+    if (!indented) {
+      if (in_paragraph && text ~ /^(-+|=+)[[:blank:]]*$/) return 1
+      if (!in_paragraph && (reference_end = link_reference_end(record, text, level))) {
+        record = reference_end
+        return 1
+      }
+    }
     paragraph = !indented && !opens_nonlist_block(text) && list_prefix(text) == ""
     if (paragraph) quote_paragraph_level = level
     return 0
@@ -231,6 +267,7 @@ if ! awk '
       if (html_end == "^$") html_end = ""
       if (depth && list_empty[depth]) depth--
       quote_fence = quote_html_end = ""
+      quote_depth = quote_list_level = 0
       paragraph = quote_paragraph_level = 0
       return
     }
@@ -240,6 +277,7 @@ if ! awk '
     line = substr($(0), length(margin) + 1)
     if (line !~ /^>/) {
       quote_fence = quote_html_end = ""
+      quote_depth = quote_list_level = 0
       quote_paragraph_level = 0
     }
     enclosing_depth = depth
@@ -252,6 +290,7 @@ if ! awk '
       fence = ""
       html_end = ""
       quote_fence = quote_html_end = ""
+      quote_depth = quote_list_level = 0
       paragraph = quote_paragraph_level = 0
     }
     if (depth) list_empty[depth] = 0
