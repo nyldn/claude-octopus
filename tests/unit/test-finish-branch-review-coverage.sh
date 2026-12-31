@@ -5,6 +5,52 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
 test_suite "Branch review coverage"
+
+test_case "Finish Branch runs the checkout test suite before review"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_TEST_GATE'
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+root = Path(sys.argv[1])
+trees = ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills')
+failures = []
+for tree in trees:
+    skill = (root / tree / 'skill-finish-branch/SKILL.md').read_text()
+    section = skill.split('### Step 1: Verify Tests Pass', 1)[1]
+    recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+    with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
+        fixture = Path(temporary)
+        project = fixture / 'branch checkout\n'
+        nested = project / 'src'
+        nested.mkdir(parents=True)
+        env = {name: value for name, value in os.environ.items() if not name.startswith('GIT_')}
+        env['GIT_CEILING_DIRECTORIES'] = str(fixture.parent)
+        subprocess.run(['git', 'init', '-q', str(project)], check=True, env=env)
+        makefile = project / 'Makefile'
+        for label, cwd, target, should_pass, should_run in (
+            ('passing root', project, '@true', True, True),
+            ('passing nested', nested, '@true', True, True),
+            ('failing nested', nested, '@false', False, True),
+            ('no test target', nested, '', False, False),
+            ('outside checkout', fixture, '', False, False),
+        ):
+            makefile.write_text(f'test:\n\t@echo root-suite-ran\n\t{target}\n' if target else '')
+            result = subprocess.run(['bash', '-c', recipe], cwd=cwd, env=env, text=True,
+                                    capture_output=True, timeout=10)
+            if (result.returncode == 0) != should_pass or ('root-suite-ran' in result.stdout) != should_run:
+                failures.append(f'{tree}: {label} returned {result.returncode}: {result.stdout}{result.stderr}')
+
+print(f'{5 * len(trees) - len(failures)}/{5 * len(trees)} test gate controls passed')
+for failure in failures:
+    print(failure, file=sys.stderr)
+sys.exit(bool(failures))
+PY_TEST_GATE
+then test_pass; else test_fail "Finish Branch did not verify checkout tests"; fi
+
 if python3 - "$PROJECT_ROOT" "$TEST_TMP_DIR" > "$TEST_TMP_DIR/controls.tsv" <<'PY'
 import json
 import os

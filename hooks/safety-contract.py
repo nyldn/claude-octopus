@@ -101,8 +101,9 @@ def patch_paths(command):
                     raise ValueError("empty update hunk")
                 hunk_count = 0
                 i += 1
-                # A hunk marker must be followed by patch content.
-                if i >= len(lines) - 1 or not lines[i].startswith((" ", "+", "-")):
+                # A hunk marker must be followed by patch content. Codex reads an
+                # empty line in an update hunk as an empty context line.
+                if i >= len(lines) - 1 or not (lines[i] == "" or lines[i].startswith((" ", "+", "-"))):
                     raise ValueError("empty update hunk")
                 continue
             elif line == "*** End of File":
@@ -110,7 +111,7 @@ def patch_paths(command):
                     raise ValueError("misplaced end-of-file marker")
                 i += 1
                 break
-            elif not line.startswith((" ", "+", "-")):
+            elif line and not line.startswith((" ", "+", "-")):
                 raise ValueError("invalid Update File body")
             body_count += 1
             hunk_count += 1

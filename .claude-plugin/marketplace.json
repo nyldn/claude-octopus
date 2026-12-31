@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "nyldn plugins for Claude Code workflows.",
-    "version": "12.3.14"
+    "version": "12.3.17"
   },
   "plugins": [
     {
@@ -15,8 +15,8 @@
         "source": "url",
         "url": "https://github.com/nyldn/claude-octopus.git"
       },
-      "description": "v12.3.14 - Keep Doc Sync on the compared checkout and require valid Develop checkpoint timestamps. 31 personas, 49 commands, 64 skills. Run /octo:setup.",
-      "version": "12.3.14",
+      "description": "v12.3.17 - Finish Branch runs checkout tests and Spec stops when providers are unavailable. 31 personas, 49 commands, 64 skills. Run /octo:setup.",
+      "version": "12.3.17",
       "author": {
         "name": "nyldn",
         "url": "https://github.com/nyldn"
