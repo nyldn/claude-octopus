@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- The freeze hook accepts Codex update hunks with blank context lines inside the freeze boundary.
+
 ## [12.3.17] - 2026-12-31
 
 ### Fixed
