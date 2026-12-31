@@ -223,7 +223,7 @@ handle_auth_command() {
             echo ""
 
             # Run codex login
-            if codex login; then
+            if (unset XINDU_API_KEY && codex login); then
                 echo ""
                 echo -e "${GREEN}✓ Successfully authenticated with OpenAI${NC}"
                 echo ""

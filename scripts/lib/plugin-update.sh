@@ -218,8 +218,9 @@ octo_plugin_update_run() {
                 return 1
             fi
             printf 'Refreshing the nyldn-plugins marketplace with Claude Code...\n'
-            claude plugin marketplace update nyldn-plugins || return $?
-            claude plugin update octo@nyldn-plugins || return $?
+            (unset XINDU_API_KEY &&
+                claude plugin marketplace update nyldn-plugins &&
+                claude plugin update octo@nyldn-plugins) || return $?
             octo_plugin_update_load "$plugin_root" claude
             expected_after="$(octo_plugin_newest_version "${expected_before}
 ${OCTO_PLUGIN_CATALOG_VERSION}")"
@@ -250,8 +251,9 @@ ${OCTO_PLUGIN_CATALOG_VERSION}")"
                 return 1
             fi
             printf 'Refreshing the nyldn-plugins marketplace with Codex...\n'
-            codex plugin marketplace upgrade nyldn-plugins || return $?
-            codex plugin add claude-octopus@nyldn-plugins || return $?
+            (unset XINDU_API_KEY &&
+                codex plugin marketplace upgrade nyldn-plugins &&
+                codex plugin add claude-octopus@nyldn-plugins) || return $?
             octo_plugin_update_load "$plugin_root" codex
             expected_after="$(octo_plugin_newest_version "${expected_before}
 ${OCTO_PLUGIN_CATALOG_VERSION}")"

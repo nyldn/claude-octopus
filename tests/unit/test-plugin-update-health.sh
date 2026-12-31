@@ -131,6 +131,9 @@ for command_name in claude codex curl wget npm npx git; do
     cat > "$FAKE_BIN/$command_name" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$0 $*" >> "$OCTO_TEST_CALL_LOG"
+if [[ -n "${OCTO_TEST_UPDATE_ENV_LOG:-}" ]]; then
+    printf '%s %s\n' "${XINDU_API_KEY+present}" "${OCTO_TEST_UPDATE_ENV_MARKER:-missing}" >> "$OCTO_TEST_UPDATE_ENV_LOG"
+fi
 if [[ "${OCTO_TEST_UPDATE_MODE:-apply}" == "apply" ]]; then
     case "${0##*/}:$*" in
         "claude:plugin update octo@nyldn-plugins")
@@ -385,6 +388,16 @@ if assert_not_contains "$CODEX_CALLS" "/claude "; then test_pass; fi
 test_case "Codex update metadata confirms the installed version"
 octo_plugin_update_load "$PLUGIN_ROOT" codex
 if assert_equals "1.2.0" "$OCTO_PLUGIN_INSTALLED_VERSION"; then test_pass; fi
+
+test_case "explicit plugin updates keep ordinary settings and omit the unrelated Xindu key"
+if (
+    export OCTOPUS_CODEX_ACTIVE_SESSION=false OCTO_TEST_UPDATE_ENV_MARKER=retained
+    export OCTO_TEST_UPDATE_ENV_LOG="$TEST_TMP_DIR/update-env.log" "XINDU_API_KEY=xindu-fixture"
+    octo_plugin_update_run "$PLUGIN_ROOT" claude >/dev/null &&
+        octo_plugin_update_run "$PLUGIN_ROOT" codex >/dev/null &&
+        [[ "$(cat "$OCTO_TEST_UPDATE_ENV_LOG")" == $' retained\n retained\n retained\n retained' ]] &&
+        [[ "$XINDU_API_KEY" == xindu-fixture ]]
+); then test_pass; else test_fail "host CLI updates did not preserve the provider boundary"; fi
 
 # A host CLI returning zero is not sufficient when its metadata remains behind
 # the refreshed catalog.
