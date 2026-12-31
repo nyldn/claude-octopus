@@ -108,6 +108,37 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
         done
         exit "$failed"
     ) && test_pass || test_fail "Stage 1 rejected a complete Markdown intent contract"
+
+    test_case "$tree distinguishes actual requirements from fenced Markdown examples"
+    (
+        cd "$fixture/project" || exit 1
+        export HOME="$fixture/home" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT"
+        export OCTOPUS_SESSION_PLANS="$fixture/plans" CLAUDE_CODE_SESSION_ID=staged-review-fixture
+        plan_dir=$("$PROJECT_ROOT/scripts/plan-storage.sh" current "$PWD") || exit 1
+        failed=0
+        for partial in \
+            $'```markdown\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.\n```' \
+            $'## Success Criteria\n- Save the draft.\n## Boundaries\n~~~text\nOnly an example.\n~~~' \
+            $'   ````markdown\r\n```\r\n~~~\r\n```` suffix\r\n## Success Criteria\r\n- Sample only.\r\n## Boundaries\r\nNone.\r\n   `````\r' \
+            $'## Success Criteria\n~~~text\nAn unclosed example.\n## Boundaries\nNone.'; do
+            printf '%s\n' "$partial" > "$plan_dir/session-intent.md" || exit 1
+            if output=$(bash -c "$stage_one" 2>&1) || [[ "$output" != *"Stage 1 incomplete:"* ]]; then
+                printf 'Stage 1 accepted an example as a requirement: %s\n' "$partial" >&2
+                failed=1
+            fi
+        done
+        for contract in \
+            $'## Success Criteria\n~~~markdown\n## Sample heading\n~~~~  \n- Save the draft.\n## Boundaries\nNone.' \
+            $'## Success Criteria\n- Save the draft.\n\n## Boundaries\n    ```\nNone.' \
+            $'## Success Criteria\n```inline`\n- Save the draft.\n## Boundaries\nNone.'; do
+            printf '%s\n' "$contract" > "$plan_dir/session-intent.md" || exit 1
+            if ! output=$(bash -c "$stage_one") || [[ "$output" != "$contract" ]]; then
+                printf 'Stage 1 rejected a contract with real requirements: %s\n' "$contract" >&2
+                failed=1
+            fi
+        done
+        exit "$failed"
+    ) && test_pass || test_fail "Stage 1 misclassified fenced Markdown examples"
 done
 
 test_case "only complete staged text reaches the quick review"

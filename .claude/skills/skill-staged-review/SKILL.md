@@ -46,6 +46,19 @@ if [[ "$INTENT_CONTENT" != *[![:space:]]* ]]; then
 fi
 if ! awk '
   { sub(/\r$/, ""); sub(/^ ? ? ?/, "") }
+  match($(0), /^(```+|~~~+)/) {
+    marker = substr($(0), 1, RLENGTH)
+    tail = substr($(0), RLENGTH + 1)
+    if (fence != "") {
+      if (index(marker, fence) == 1 && tail ~ /^[[:blank:]]*$/) fence = ""
+      next
+    }
+    if (marker ~ /^~/ || !index(tail, "`")) {
+      fence = marker
+      next
+    }
+  }
+  fence != "" { next }
   /^##[[:blank:]]+Success Criteria([[:blank:]]+#+)?[[:blank:]]*$/ { section = "criteria"; next }
   /^##[[:blank:]]+Boundaries([[:blank:]]+#+)?[[:blank:]]*$/ { section = "boundaries"; next }
   /^##?([[:blank:]]|$)/ { section = ""; next }
@@ -62,7 +75,8 @@ printf '%s\n' "$INTENT_CONTENT"
 ```
 
 If the contract is missing, unreadable, blank, or missing its review
-requirements, stop at the incomplete gate.
+requirements, stop at the incomplete gate. Fenced code blocks do not supply
+requirement headings or text.
 To review code quality alone, use the code-review skill.
 
 ### Step 1b: Admit the Selected Snapshot (Before Stage 1 Validation)
