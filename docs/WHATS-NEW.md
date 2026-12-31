@@ -10,7 +10,7 @@ This page archives the detailed release highlights moved out of the top of `READ
 
 | Version | Highlights |
 |---------|------------|
-| **v12.3.16** | Staged Review verifies that spec compliance and code quality use the same diff. It stops before spec compliance if the saved intent contract lacks success criteria or boundaries. |
+| **v12.3.16** | Staged Review verifies that spec compliance and code quality use the same diff. It checks both required sections of the saved intent contract before spec compliance. |
 | **v12.3.15** | Develop pins the checkpoint to the commit read at the start of the checkpoint step. Quick Mode saves summaries in the checkout root and includes the full task file list from any subdirectory. |
 | **v12.3.14** | Doc Sync checks the original checkout, branch, and commit before staging or committing. Develop checks the timestamp before creating a checkpoint or recording completion. |
 | **v12.3.12** | The Define and Deliver skills reject saved decisions that are neither a list of objects nor null. Blinded Debate waits for a nonblank moderator note for every round before showing advisor responses. |

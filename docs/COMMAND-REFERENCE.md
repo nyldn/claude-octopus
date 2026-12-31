@@ -1024,8 +1024,9 @@ Equivalent to `review --staged`: two-stage review pipeline validating spec compl
 3. **Stage 2 — Code Quality**: Stub detection and quality review
 4. **Combined report**: Unified verdict with PR comment posting when applicable
 
-Stage 1 stops as incomplete if the saved intent contract is blank or lacks
-success criteria or boundary text. State explicitly when there are no
+Stage 1 checks that the saved intent contract is readable and that both
+`Success Criteria` and `Boundaries` have a nonblank line under their headings.
+Write concrete success criteria and state explicitly when there are no
 boundaries. Use the code review skill for a code-quality review alone.
 
 Staged Review saves the admitted diff in a private directory and verifies it

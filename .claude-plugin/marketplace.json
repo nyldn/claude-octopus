@@ -15,7 +15,7 @@
         "source": "url",
         "url": "https://github.com/nyldn/claude-octopus.git"
       },
-      "description": "v12.3.16 - Staged Review keeps both stages on the same diff and stops when its intent contract is incomplete. 31 personas, 49 commands, 64 skills. Run /octo:setup.",
+      "description": "v12.3.16 - Staged Review verifies the saved diff and checks both required intent sections. 31 personas, 49 commands, 64 skills. Run /octo:setup.",
       "version": "12.3.16",
       "author": {
         "name": "nyldn",

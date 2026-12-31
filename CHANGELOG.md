@@ -7,7 +7,7 @@
 ### Fixed
 
 - Staged Review verifies that both review stages use the same saved diff. ([#1887], [#1304])
-- Staged Review stops before spec compliance when the saved intent contract is blank or lacks success criteria or boundaries. ([#1888], [#1889], [#1304])
+- Staged Review checks both required sections of the saved intent contract. ([#1888], [#1889], [#1304])
 
 ### Changed
 

@@ -1,7 +1,7 @@
 {
   "name": "octo",
   "version": "12.3.16",
-  "description": "v12.3.16 \u2014 Staged Review keeps both stages on the same diff and stops when its intent contract is incomplete. Run /octo:setup.",
+  "description": "v12.3.16 \u2014 Staged Review verifies the saved diff and checks both required intent sections. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"
