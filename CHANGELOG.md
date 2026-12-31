@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [12.3.18] - 2026-12-31
+
 ### Fixed
 
 - Freeze accepts Codex patches with blank context lines when the edits stay inside the selected directory. ([#1897](https://github.com/nyldn/claude-octopus/pull/1897))

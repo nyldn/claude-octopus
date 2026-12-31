@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "12.3.17",
-  "description": "v12.3.17 \u2014 Finish Branch runs checkout tests and Spec stops when providers are unavailable. Run /octo:setup.",
+  "version": "12.3.18",
+  "description": "v12.3.18 \u2014 Debate uses accepted replies, Resume lists pending work, and Freeze accepts blank patch context. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"
