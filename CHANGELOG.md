@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+## [12.3.16] - 2026-12-30
+
+### Fixed
+
+- Staged Review verifies that both review stages use the same saved diff. ([#1887], [#1304])
+- Staged Review checks both required sections of the saved intent contract. ([#1888], [#1889], [#1304])
+- Staged Review requires text beyond list markers in both intent sections. ([#1893], [#1304])
+
+### Changed
+
+- Reduce process-cleanup test flakes on busy runners by allowing more worker startup time. ([#1890])
+
+[#1887]: https://github.com/nyldn/claude-octopus/pull/1887
+[#1888]: https://github.com/nyldn/claude-octopus/pull/1888
+[#1889]: https://github.com/nyldn/claude-octopus/pull/1889
+[#1890]: https://github.com/nyldn/claude-octopus/pull/1890
+[#1893]: https://github.com/nyldn/claude-octopus/pull/1893
+
 ## [12.3.15] - 2026-12-30
 
 ### Fixed
