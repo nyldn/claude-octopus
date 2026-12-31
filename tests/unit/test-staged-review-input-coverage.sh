@@ -128,6 +128,7 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
             $'<section>\n## Success Criteria\n- Example only.\n## Boundaries\nNone.\n</section>' \
             $'## Success Criteria\n- Save the draft.\n## Boundaries\n<span data-example="a > b">\nExample only.\n</span>' \
             $'Intro.\n<span>\n```markdown\n\n## Success Criteria\n- Example only.\n## Boundaries\nNone.' \
+            $'## Success Criteria\n- Save the draft.\n## Boundaries\n[docs]: /guide' \
             $'## Success Criteria\n- Save the draft.\n## Boundaries\n-\n  ~~~text\n  Sample only.\n  ~~~'; do
             printf '%s\n' "$partial" > "$plan_dir/session-intent.md" || exit 1
             if output=$(bash -c "$stage_one" 2>&1) || [[ "$output" != *"Stage 1 incomplete:"* ]]; then
@@ -161,6 +162,11 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
             $'Intro.\n2. Example:\n   ```text\n   sample\n```\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
             $'Intro.\n1. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
             $'Intro.\n\n2) Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
+            $'[docs]: /guide\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'[docs]: <docs/intro page.md> \"Guide\"\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'[docs]: guide(section) (Guide)\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'Intro.\n[docs]: /guide\n2. Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'[docs]: /guide \"Guide\" trailing prose\n2. Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
             $'Introduction\n--\n<span>\n```\n</span>\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
             $'Intro.\n+\n  ```text\n  sample\n```\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
             $'Intro.\n1.\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \

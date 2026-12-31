@@ -86,6 +86,28 @@ if ! awk '
     gsub(/[[:blank:]]/, "", text)
     return text ~ /^(---+|\*\*\*+|___+)$/
   }
+  function link_reference(text,    label, i, char, nesting) {
+    if (!match(text, /^\[([^][\\]|\\.)+\]:[[:blank:]]*/)) return 0
+    label = substr(text, 2, RLENGTH - 1)
+    sub(/\]:[[:blank:]]*$/, "", label)
+    if (label !~ /[^[:space:]]/ || length(label) > 999) return 0
+
+    text = substr(text, RLENGTH + 1)
+    if (match(text, /^<([^<>\\]|\\.)*>/)) {
+      i = RLENGTH + 1
+    } else {
+      for (i = 1; i <= length(text); i++) {
+        char = substr(text, i, 1)
+        if (char ~ /[[:blank:]]/) break
+        if (char ~ /[<>[:cntrl:]]/) return 0
+        if (char == "\\" && substr(text, i + 1, 1) ~ /[[:punct:]]/) i++
+        else if (char == "(") nesting++
+        else if (char == ")" && --nesting < 0) return 0
+      }
+      if (i == 1 || nesting) return 0
+    }
+    return substr(text, i) ~ /^([[:blank:]]+("([^"\\]|\\.)*"|\047([^\047\\]|\\.)*\047|\(([^()\\]|\\.)*\)))?[[:blank:]]*$/
+  }
   function list_prefix(text) {
     return match(text, /^([-+*]|[0-9]+[.)])([[:blank:]]+|$)/) ? substr(text, 1, RLENGTH) : ""
   }
@@ -182,6 +204,8 @@ if ! awk '
   fence != "" { next }
   {
     if (!lazy) {
+      # A standalone reference definition adds no paragraph content.
+      if (!paragraph && indent <= list_indent[depth] + 3 && link_reference(line)) next
       # A setext underline closes a paragraph at its current indentation.
       if (paragraph && indent <= list_indent[depth] + 3 && line ~ /^(-+|=+)[[:blank:]]*$/) {
         paragraph = 0
