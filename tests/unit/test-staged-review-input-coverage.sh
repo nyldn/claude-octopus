@@ -161,6 +161,12 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
             $'Intro.\n2. Example:\n   ```text\n   sample\n```\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
             $'Intro.\n1. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
             $'Intro.\n\n2) Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
+            $'Introduction\n--\n<span>\n```\n</span>\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
+            $'Intro.\n+\n  ```text\n  sample\n```\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
+            $'Intro.\n1.\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
+            $'- Example:\ncontinued paragraph\n  ~~~text\n  sample\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'1. Example:\n2. ~~~text\n   sample\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'- Example:\n<div>\n```\n</div>\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
             $'- Example:\n\n  ~~~text\n  sample\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.'; do
             printf '%s\n' "$contract" > "$plan_dir/session-intent.md" || exit 1
             if ! output=$(bash -c "$stage_one") || [[ "$output" != "$contract" ]]; then

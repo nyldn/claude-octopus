@@ -86,6 +86,27 @@ if ! awk '
     gsub(/[[:blank:]]/, "", text)
     return text ~ /^(---+|\*\*\*+|___+)$/
   }
+  function list_prefix(text) {
+    return match(text, /^([-+*]|[0-9]+[.)])([[:blank:]]+|$)/) ? substr(text, 1, RLENGTH) : ""
+  }
+  function list_type(prefix) {
+    sub(/[[:blank:]]+$/, "", prefix)
+    return substr(prefix, length(prefix), 1)
+  }
+  function list_interrupts(text, prefix) {
+    return text != prefix && (prefix !~ /^[0-9]/ || prefix ~ /^0*1[.)]/)
+  }
+  function continues_list_paragraph(text, column, level,    prefix) {
+    if (column > list_indent[level] + 3) return 1
+    if (text ~ /^(##?#?#?#?#?([[:blank:]]|$)|>)/ ||
+        thematic_break(text) || literal_html_end(text) != "") return 0
+    if (match(text, /^(```+|~~~+)/) &&
+        (text ~ /^~/ || !index(substr(text, RLENGTH + 1), "`"))) return 0
+    prefix = list_prefix(text)
+    # A sibling item can continue its list even if its marker could not
+    # begin a new list in the middle of a paragraph.
+    return prefix == "" || (!list_interrupts(text, prefix) && list_type(prefix) != list_delimiter[level + 1])
+  }
   BEGIN {
     block_tags = " address article aside base basefont blockquote body caption center col colgroup " \
       "dd details dialog dir div dl dt fieldset figcaption figure footer form frame frameset " \
@@ -103,35 +124,38 @@ if ! awk '
     match($(0), /^[[:blank:]]*/)
     margin = substr($(0), 1, RLENGTH)
     indent = columns(margin, 0)
-    # A dedent ends any open literal block in the list item being left.
-    while (depth && indent < list_indent[depth]) {
-      depth--
+    line = substr($(0), length(margin) + 1)
+    enclosing_depth = depth
+    while (enclosing_depth && indent < list_indent[enclosing_depth]) enclosing_depth--
+    # Unindented continuation text keeps its list item open. Actual block
+    # exits close any open literal block in the list item being left.
+    lazy = enclosing_depth < depth && paragraph && continues_list_paragraph(line, indent, enclosing_depth)
+    if (enclosing_depth < depth && !lazy) {
+      depth = enclosing_depth
       fence = ""
       html_end = ""
       paragraph = 0
     }
     if (depth) list_empty[depth] = 0
-    line = substr($(0), length(margin) + 1)
-    if (fence == "" && html_end == "") {
+    if (!lazy && fence == "" && html_end == "") {
       # Record list items even when their fence opens on a later line.
       # Thematic breaks take precedence over sequences of list markers.
-      while (indent <= list_indent[depth] + 3 &&
-          !thematic_break(line) &&
-          match(line, /^([-+*]|[0-9]+[.)])([[:blank:]]+|$)/)) {
-        prefix = substr(line, 1, RLENGTH)
-        # Only an ordered list starting at 1 can interrupt a paragraph.
-        if (paragraph && prefix ~ /^[0-9]/ && prefix !~ /^0*1[.)]/) break
-        line = substr(line, RLENGTH + 1)
+      while (indent <= list_indent[depth] + 3 && !thematic_break(line) &&
+          (prefix = list_prefix(line)) != "") {
+        # An empty item or a list starting above 1 cannot interrupt prose.
+        if (paragraph && !list_interrupts(line, prefix)) break
+        line = substr(line, length(prefix) + 1)
         match(prefix, /[[:blank:]]*$/)
         marker_end = indent + RSTART - 1
         indent = columns(prefix, indent)
         padding = indent - marker_end
         list_indent[++depth] = padding >= 1 && padding <= 4 && line != "" ? indent : marker_end + 1
         list_empty[depth] = line == ""
+        list_delimiter[depth] = list_type(prefix)
         paragraph = 0
       }
     }
-    if (fence == "" && html_end == "" && indent <= list_indent[depth] + 3) {
+    if (!lazy && fence == "" && html_end == "" && indent <= list_indent[depth] + 3) {
       html_end = literal_html_end(line)
     }
     if (html_end != "") {
@@ -140,7 +164,7 @@ if ! awk '
       next
     }
   }
-  indent <= list_indent[depth] + 3 && match(line, /^(```+|~~~+)/) {
+  !lazy && indent <= list_indent[depth] + 3 && match(line, /^(```+|~~~+)/) {
     marker = substr(line, 1, RLENGTH)
     tail = substr(line, RLENGTH + 1)
     if (fence != "") {
@@ -157,8 +181,15 @@ if ! awk '
   }
   fence != "" { next }
   {
-    paragraph = (paragraph || indent <= list_indent[depth] + 3) && line != "" &&
-      line !~ /^(##?#?#?#?#?([[:blank:]]|$)|=+[[:blank:]]*$|>)/ && !thematic_break(line)
+    if (!lazy) {
+      # A setext underline closes a paragraph at its current indentation.
+      if (paragraph && indent <= list_indent[depth] + 3 && line ~ /^(-+|=+)[[:blank:]]*$/) {
+        paragraph = 0
+        next
+      }
+      paragraph = (paragraph || indent <= list_indent[depth] + 3) && line != "" &&
+        line !~ /^(##?#?#?#?#?([[:blank:]]|$)|>)/ && !thematic_break(line)
+    }
     sub(/^ ? ? ?/, "")
   }
   /^##[[:blank:]]+Success Criteria([[:blank:]]+#+)?[[:blank:]]*$/ { section = "criteria"; next }
