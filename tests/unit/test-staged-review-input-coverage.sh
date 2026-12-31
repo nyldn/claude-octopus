@@ -130,7 +130,7 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
             $'Intro.\n<span>\n```markdown\n\n## Success Criteria\n- Example only.\n## Boundaries\nNone.' \
             $'## Success Criteria\n- Save the draft.\n## Boundaries\n[docs]: /guide' \
             $'## Success Criteria\n- Save the draft.\n## Boundaries\n[docs]:\n  /guide\n  "Guide title\n  on two lines"' \
-            $'> Intro.\n2. Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Example only.\n\n## Boundaries\nNone.' \
+            $'> Intro.\n2. Example:\n   ~~~text\n   ## Success Criteria\n   - Example only.\n   ## Boundaries\n   None.\n~~~' \
             $'## Success Criteria\n- Save the draft.\n## Boundaries\n-\n  ~~~text\n  Sample only.\n  ~~~'; do
             printf '%s\n' "$partial" > "$plan_dir/session-intent.md" || exit 1
             if output=$(bash -c "$stage_one" 2>&1) || [[ "$output" != *"Stage 1 incomplete:"* ]]; then
@@ -162,6 +162,10 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
             $'-\n\n  ```text\n  sample\n```\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
             $'1.\n\t\n  ~~~text\n  sample\n~~~\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
             $'Intro.\n2. Example:\n   ```text\n   sample\n```\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'> Intro.\n2. Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'> > Intro.\n2) Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'> # Intro\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'> Intro.\n\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
             $'1234567890. Example:\n2. Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
             $'1234567890) Example:\n2) Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
             $'123456789) ~~~text\n           sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \

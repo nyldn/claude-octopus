@@ -170,6 +170,16 @@ if ! awk '
     return match(text, /^(```+|~~~+)/) &&
       (text ~ /^~/ || !index(substr(text, RLENGTH + 1), "`"))
   }
+  function opens_quote_paragraph(text,    margin) {
+    while (sub(/^>[[:blank:]]?/, "", text)) {
+      match(text, /^[[:blank:]]*/)
+      margin = substr(text, 1, RLENGTH)
+      if (columns(margin, 0) > 3) return 0
+      text = substr(text, RLENGTH + 1)
+    }
+    return text != "" && !opens_nonlist_block(text) &&
+      literal_html_end(text, 0) == "" && list_prefix(text) == ""
+  }
   function continues_list_paragraph(text, column, level,    prefix) {
     if (column > list_indent[level] + 3) return 1
     if (opens_nonlist_block(text)) return 0
@@ -263,7 +273,9 @@ if ! awk '
       }
       # Extra indentation can continue a paragraph but cannot start a block.
       if (indent <= list_indent[depth] + 3) {
-        paragraph = line != "" && line !~ /^(##?#?#?#?#?([[:blank:]]|$)|>)/ && !thematic_break(line)
+        # A block-quote paragraph may continue on an unquoted line.
+        if (line ~ /^>/) paragraph = opens_quote_paragraph(line)
+        else paragraph = line != "" && line !~ /^##?#?#?#?#?([[:blank:]]|$)/ && !thematic_break(line)
       }
     }
     sub(/^ ? ? ?/, "")
