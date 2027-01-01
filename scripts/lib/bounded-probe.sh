@@ -43,6 +43,11 @@ _octo_bare_probe_budget() {
     printf '%s %s %s\n' "$total_timeout" "$term_timeout" "$kill_grace"
 }
 
+_octo_run_probe_without_aiapi_key() {
+    unset AIAPI_NETWORK_API_KEY || return 125
+    "$@"
+}
+
 # Keep the provider process group inside a strict wall-clock budget. The shared
 # portable supervisor creates and owns a private process group without reading
 # the process table, so startup latency and cleanup cannot postpone the deadline.
@@ -61,9 +66,7 @@ _octo_run_bare_probe_with_timeout() {
     if [[ "${1:-}" == --aiapi-health-check ]]; then
         shift
     elif [[ -n "${AIAPI_NETWORK_API_KEY+x}" ]]; then
-        local env_bin
-        env_bin="$(command -p -v env)" || return 125
-        set -- "$env_bin" -u AIAPI_NETWORK_API_KEY "$@"
+        set -- _octo_run_probe_without_aiapi_key "$@"
     fi
 
     OCTOPUS_TIMEOUT_KILL_GRACE="$kill_grace" \

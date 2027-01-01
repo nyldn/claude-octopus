@@ -163,6 +163,44 @@ else
     test_fail "the bounded AI API health probe did not report available: $aiapi_live_result"
 fi
 
+test_case "AI API exact dispatch admits the requested model without setting a discovery default"
+if (
+    source "$PROJECT_ROOT/scripts/lib/config-display.sh"
+    export "AIAPI_NETWORK_API_KEY=fixture-value" OCTO_ALLOWED_PROVIDERS=aiapi-network
+    export OCTOPUS_PROVIDERS_CONFIG="$TEST_TMP_DIR/no-providers.json"
+    unset AIAPI_NETWORK_MODEL OCTOPUS_AIAPI_NETWORK_MODEL AIAPI_NETWORK_ALLOWED_MODELS
+    unset OCTOPUS_COUNCIL_DEFAULT_PROVIDERS OCTOPUS_PREFLIGHT_PROVIDERS
+    RED="" GREEN="" YELLOW="" CYAN="" DIM="" NC=""
+    PREFLIGHT_CACHE_FILE="$WORKSPACE_DIR/exact-seat-cache"
+    PREFLIGHT_CACHE_TTL=3600
+    detect_enterprise_backend() { :; }
+    provider_smoke_test() { return 0; }
+
+    preflight_check false aiapi-network-agent:vendor/model dispatch >/dev/null || exit 1
+    [[ ! -e "$PREFLIGHT_CACHE_FILE" && -z "${AIAPI_NETWORK_MODEL+x}" ]] || exit 1
+    if preflight_check false "" dispatch >/dev/null || [[ "$(preflight_cache_read)" != 1 ]]; then
+        exit 1
+    fi
+    preflight_cache_write 0
+    if AIAPI_NETWORK_ALLOWED_MODELS=vendor/other \
+        preflight_check false aiapi-network-agent:vendor/model dispatch >/dev/null; then
+        exit 1
+    fi
+    if AIAPI_NETWORK_API_KEY="" \
+        preflight_check false aiapi-network-agent:vendor/model dispatch >/dev/null; then
+        exit 1
+    fi
+    if OCTO_ALLOWED_PROVIDERS=codex \
+        preflight_check false aiapi-network-agent:vendor/model dispatch >/dev/null; then
+        exit 1
+    fi
+    [[ "$(preflight_cache_read)" == 0 ]]
+); then
+    test_pass
+else
+    test_fail "exact AI API admission depended on a default or accepted disallowed or unauthenticated seats"
+fi
+
 test_case "live readiness explicitly runs a bounded registry health handler"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$fake_bin/ollama"
 printf '#!/usr/bin/env bash\nprintf called > %q\nexit 0\n' "$network_sentinel" > "$fake_bin/curl"

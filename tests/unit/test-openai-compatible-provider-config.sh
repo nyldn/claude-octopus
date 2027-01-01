@@ -38,6 +38,17 @@ group_openai_compatible_provider_config() {
 
     test_suite "OpenAI-compatible provider configuration"
 
+    test_case "model-config accepts AI API's full provider ID and rejects its prefix"
+    if bash "$PROJECT_ROOT/scripts/helpers/octo-model-config.sh" set aiapi vendor/model >/dev/null 2>&1; then
+        test_fail "model-config accepted a partial provider ID"
+    elif bash "$PROJECT_ROOT/scripts/helpers/octo-model-config.sh" set aiapi-network vendor/model >/dev/null &&
+         jq -e '.providers["aiapi-network"].default == "vendor/model" and (.providers.aiapi == null)' \
+            "$HOME/.claude-octopus/config/providers.json" >/dev/null; then
+        test_pass
+    else
+        test_fail "model-config did not save the full provider ID"
+    fi
+
     write_config() {
         cat >"$HOME/.claude-octopus/config/providers.json"
     }

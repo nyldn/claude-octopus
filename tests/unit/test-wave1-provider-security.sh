@@ -109,6 +109,63 @@ else
     test_fail "a metadata probe did not run without the AI API credential or changed the parent environment"
 fi
 
+test_case "bounded metadata probes can still invoke a shell-function launcher"
+if (
+    export "AIAPI_NETWORK_API_KEY=fixture-aiapi" OCTOPUS_CLAUDE_BIN=fixture_claude
+    source "$PROJECT_ROOT/scripts/lib/provider-versions.sh"
+    fixture_claude() {
+        [[ "$1" == --version && -z "${AIAPI_NETWORK_API_KEY+x}" ]] || return 1
+        printf 'claude 2.1.0\n'
+    }
+    [[ "$(octo_claude_installed_version)" == 2.1.0 && "$AIAPI_NETWORK_API_KEY" == fixture-aiapi ]]
+); then
+    test_pass
+else
+    test_fail "filtered metadata probe could not invoke its shell launcher"
+fi
+
+test_case "Cursor, Command Code, and Copilot discovery keep the AI API credential out of their clients"
+cat > "$probe_bin/agent" <<'PROBE'
+#!/bin/bash
+[[ -z "${AIAPI_NETWORK_API_KEY+x}" ]] || exit 1
+case "$1" in
+    --version) printf '2026.04.14-fixture\n' ;;
+    status) printf '{"isAuthenticated":true}\n' ;;
+    *) exit 1 ;;
+esac
+PROBE
+cat > "$probe_bin/command-code" <<'PROBE'
+#!/bin/bash
+[[ -z "${AIAPI_NETWORK_API_KEY+x}" && "$*" == "status --json" ]]
+PROBE
+cat > "$probe_bin/copilot" <<'PROBE'
+#!/bin/bash
+[[ -z "${AIAPI_NETWORK_API_KEY+x}" && "$1" == --help ]] || exit 1
+printf '%s\n' '--prompt --model --silent --no-ask-user --disable-builtin-mcps'
+PROBE
+cat > "$probe_bin/gh" <<'PROBE'
+#!/bin/bash
+[[ -z "${AIAPI_NETWORK_API_KEY+x}" && "$*" == "auth status" ]]
+PROBE
+chmod +x "$probe_bin/"{agent,command-code,copilot,gh}
+if (
+    export PATH="$probe_bin:$PATH" HOME="$TEST_TMP_DIR/discovery-home"
+    export "AIAPI_NETWORK_API_KEY=fixture-aiapi" OCTOPUS_CURSOR_AGENT_AUTH_CACHE_TTL=0
+    export OCTOPUS_COMMANDCODE_BIN="$probe_bin/command-code"
+    unset CURSOR_API_KEY COMMAND_CODE_API_KEY COPILOT_GITHUB_TOKEN GH_TOKEN GITHUB_TOKEN
+    source "$PROJECT_ROOT/scripts/lib/model-resolver.sh"
+    source "$PROJECT_ROOT/scripts/lib/cursor-agent.sh"
+    source "$PROJECT_ROOT/scripts/lib/copilot.sh"
+    cursor_agent_is_available || exit 1
+    is_agent_available_v2 commandcode || exit 1
+    copilot_is_available || exit 1
+    [[ "$(copilot_auth_method)" == gh-cli && "$AIAPI_NETWORK_API_KEY" == fixture-aiapi ]]
+); then
+    test_pass
+else
+    test_fail "one of the unrelated discovery clients received the AI API key"
+fi
+
 test_case "SEC-3: inheriting providers strip foreign API keys and webhook tokens while keeping own keys"
 sec3_home="$TEST_TMP_DIR/sec3-home"
 sec3_codex_home="$TEST_TMP_DIR/sec3-codex-home"

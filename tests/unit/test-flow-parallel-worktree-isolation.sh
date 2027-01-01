@@ -477,11 +477,20 @@ run_package() {
 
 test_case "Claude and Codex launchers load the selected Octopus plugin without the AI API credential"
 make_stub '[[ -z "${AIAPI_NETWORK_API_KEY+x}" ]] || exit 91; printf "%s\n" "$@"'
+checkout_hook="$FIXTURE/.git/hooks/post-checkout"
+cat > "$checkout_hook" <<'HOOK'
+#!/bin/bash
+[[ -z "${AIAPI_NETWORK_API_KEY+x}" && -z "${OPENROUTER_API_KEY+x}" ]] || exit 91
+: > "$CHECKOUT_HOOK_RECEIPT"
+HOOK
+chmod +x "$checkout_hook"
 for index in "${!SKILL_FILES[@]}"; do
     skill="${SKILL_FILES[$index]}"
     wp="WP-PLUGIN-$index"
     (
         export "AIAPI_NETWORK_API_KEY=fixture-aiapi"
+        export "OPENROUTER_API_KEY=fixture-openrouter"
+        export CHECKOUT_HOOK_RECEIPT="$TEST_TMP_DIR/$wp/checkout-hook-ran"
         case "$skill" in
             */.claude/skills/*)
                 CLAUDE_PLUGIN_ROOT="$PLUGIN_FIXTURE" CODEX_PLUGIN_ROOT="$TEST_TMP_DIR/missing" \
@@ -492,12 +501,14 @@ for index in "${!SKILL_FILES[@]}"; do
                 ;;
         esac
     )
-    if [[ "$(cat "$TEST_TMP_DIR/$wp/output.md" 2>/dev/null)" == "-p"$'\n'"--plugin-dir"$'\n'"$PLUGIN_PHYSICAL" ]]; then
+    if [[ "$(cat "$TEST_TMP_DIR/$wp/output.md" 2>/dev/null)" == "-p"$'\n'"--plugin-dir"$'\n'"$PLUGIN_PHYSICAL" &&
+          -f "$TEST_TMP_DIR/$wp/checkout-hook-ran" ]]; then
         test_pass
     else
         test_fail "launch did not pass the selected plugin root as one argument: $skill"
     fi
 done
+rm -f "$checkout_hook"
 
 test_case "a missing or unrelated plugin fails before worker launch"
 WRONG_PLUGIN="$TEST_TMP_DIR/unrelated"

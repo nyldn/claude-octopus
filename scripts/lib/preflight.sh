@@ -836,6 +836,31 @@ preflight_check() {
     local check_context="${3:-static}"
     local workflow_dispatch=false
     case "$check_context" in dispatch|auto-dispatch|non-roster-dispatch) workflow_dispatch=true ;; esac
+    local exact_aiapi=false
+    if [[ "$workflow_dispatch" == true ]]; then
+        case "$selected_provider" in
+            aiapi-network:*|aiapi-network-agent:*)
+                local pinned_model effective_model readiness_state readiness_status readiness_reason readiness_hint
+                pinned_model="${selected_provider#*:}"
+                if ! effective_model="$(octo_aiapi_network_effective_model "$pinned_model")" ||
+                   [[ "$effective_model" != "$pinned_model" ]]; then
+                    log ERROR "The requested AI API model is invalid or excluded by the model allowlist."
+                    return 1
+                fi
+                # Use the selected model for readiness only. Do not seed a
+                # default for later discovery or reuse a broad cache entry.
+                local AIAPI_NETWORK_MODEL="$pinned_model"
+                export AIAPI_NETWORK_MODEL
+                readiness_state="$(_octo_provider_static_readiness aiapi-network)" || return 1
+                IFS='|' read -r readiness_status readiness_reason readiness_hint <<< "$readiness_state"
+                if [[ "$readiness_status" != available ]]; then
+                    log ERROR "AI API seat is not ready ($readiness_reason). $readiness_hint"
+                    return 1
+                fi
+                exact_aiapi=true
+                ;;
+        esac
+    fi
     if [[ "$check_context" == non-roster-dispatch ]]; then
         # These workflows select their own seats. The local value also keeps
         # their broad cache separate from evidence for a pinned council roster.
@@ -875,7 +900,7 @@ preflight_check() {
     fi
 
     local broad_cache=true
-    if [[ "$selected_provider" == vibe || "$opencode_admission" == true ]]; then
+    if [[ "$selected_provider" == vibe || "$opencode_admission" == true || "$exact_aiapi" == true ]]; then
         broad_cache=false
     fi
 
@@ -915,7 +940,7 @@ preflight_check() {
 
     # Performance: Return cached result if valid (unless forced)
     # Selected Vibe checks inspect the keyring that automatic scans defer.
-    if [[ "$force_check" != "true" && "$selected_provider" != vibe && "$opencode_admission" != true ]] && preflight_cache_valid; then
+    if [[ "$force_check" != "true" && "$broad_cache" == true ]] && preflight_cache_valid; then
         local cached_status
         cached_status=$(preflight_cache_read)
         if [[ "$cached_status" == "0" ]]; then
@@ -1166,7 +1191,7 @@ preflight_check() {
     fi
 
     # A selected-only result cannot replace the general discovery cache.
-    [[ "$selected_provider" != vibe && "$opencode_admission" != true ]] || return 0
+    [[ "$broad_cache" == true ]] || return 0
 
     # A provider that failed inconclusively is excluded only in this process, so
     # do not cache a pass that would let the next run skip checking it again.

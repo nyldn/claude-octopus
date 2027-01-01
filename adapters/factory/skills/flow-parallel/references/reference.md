@@ -391,6 +391,9 @@ while IFS= read -r git_var; do unset "$git_var"; done < <(git rev-parse --local-
 # Each package checks out its OWN branch. git refuses to check one branch out
 # in two worktrees, so reusing the session branch fails every package after the
 # first, and a shared branch would also pile unrelated packages onto one ref.
+# Work packages and their checkout hooks do not need provider credentials.
+unset OPENAI_API_KEY AGY_AUTH_TOKEN ANTIGRAVITY_API_KEY OPENROUTER_API_KEY PERPLEXITY_API_KEY AIAPI_NETWORK_API_KEY ||
+    fail "ERROR: cannot isolate provider credentials"
 cd "$PROJECT_ROOT" || fail "ERROR: cannot enter $PROJECT_ROOT"
 PROJECT_ROOT="$(pwd -P)"
 RESOLVED_BASE=$(git rev-parse --verify "$BASE_REF^{commit}") || fail "ERROR: shared base commit is unavailable"
@@ -433,8 +436,6 @@ fi
 
 cd "$WORKTREE_DIR" || fail "ERROR: cannot enter $WORKTREE_DIR"
 unset CLAUDECODE
-# v8.32.0: Credential isolation — work packages don't need provider keys
-unset OPENAI_API_KEY AGY_AUTH_TOKEN ANTIGRAVITY_API_KEY OPENROUTER_API_KEY PERPLEXITY_API_KEY AIAPI_NETWORK_API_KEY
 # No `set -e` around this call: a non-zero claude -p must still record its exit
 # code and .done rather than abort the script before either is written.
 claude -p --plugin-dir "$RESOLVED_PLUGIN_ROOT" < "$SCRIPT_DIR/instructions.md" > "$SCRIPT_DIR/output.md" 2>"$SCRIPT_DIR/agent.log"
