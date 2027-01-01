@@ -130,6 +130,11 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
             $'## Success Criteria\n- Save the draft.\n## Boundaries\n- ```text\n  Example only.\n  ```' \
             $'## Success Criteria\n- Save the draft.\n## Boundaries\n12. ~~~~text\n    ~~~\n    Example only.\n    ~~~~~' \
             $'## Success Criteria\n- Save the draft.\n## Boundaries\n<pre>\nExample only.\n</pre>' \
+            $'## Success Criteria\n~~~html\n<p>Example only.</p>\n~~~\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<!--\n<p>Example only.</p>\n-->\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<pre>\n<p>Example only.</p>\n</pre>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p> \t </p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n- Save the draft.\n\n## Boundaries\n<p>What this should NOT be:</p>' \
             $'<!--\n## Success Criteria\n- Example only.\n## Boundaries\nNone.\n-->' \
             $'<section>\n## Success Criteria\n- Example only.\n## Boundaries\nNone.\n</section>' \
             $'## Success Criteria\n- Save the draft.\n## Boundaries\n<span data-example="a > b">\nExample only.\n</span>' \
@@ -146,6 +151,8 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
             fi
         done
         for contract in \
+            $'## Success Criteria\n<p>Save the draft.</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n- Save the draft.\n\n## Boundaries\n   <P> Leave settings alone. </P>  ' \
             $'> Note.\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
             $'> [docs]:\n>   /guide\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
             $'> Intro.\nlazy\n>     continuation\n2. Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \

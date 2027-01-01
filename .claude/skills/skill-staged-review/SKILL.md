@@ -360,6 +360,13 @@ if ! awk '
     }
     if (!lazy && fence == "" && html_end == "" && indent <= list_indent[depth] + 3) {
       html_end = literal_html_end(line, paragraph)
+      # A complete plain-text paragraph can supply a requirement. Keep
+      # scanning the rest of its HTML block as HTML, including any headings.
+      if (section != "" && html_end == "^$" &&
+          tolower(line) ~ /^<p>[^<>]*[^<>[:space:]][^<>]*<\/p>[[:blank:]]*$/ &&
+          line !~ /^<[pP]>[[:blank:]]*What this should NOT be:[[:blank:]]*<\/[pP]>/) {
+        present[section] = 1
+      }
     }
     if (html_end != "") {
       if (tolower(line) ~ html_end) html_end = ""
