@@ -4,10 +4,22 @@
 
 ### Fixed
 
-- Cancelling Refine stops both judges, including one that is still starting.
-- Run non-interactive Codex commands with root options such as `-m MODEL` or `-c key=value`.
-- List saved designs whose filenames are not valid UTF-8 under locales such as `en_US.UTF-8`.
-- Develop detects changed files and resolved findings correctly under locales such as `en_US.UTF-8`.
+- Cancelling Refine stops both judges, including one that is still starting. ([#1904])
+- Design Lineage keeps saved designs on their Git branch and rejects unreadable text before saving. ([#1838], [#1304])
+- The Codex hook recognizes non-interactive commands that use root options such as `-m MODEL` or `-c key=value`. ([#1905])
+- Design Lineage lists legacy filenames that contain invalid UTF-8 bytes. Develop detects changed files and counts resolved findings consistently across locales. ([#1908])
+
+### Changed
+
+- Give timing-sensitive test fixtures more time on busy runners. ([#1903], [#1906], [#1907])
+
+[#1838]: https://github.com/nyldn/claude-octopus/pull/1838
+[#1903]: https://github.com/nyldn/claude-octopus/pull/1903
+[#1904]: https://github.com/nyldn/claude-octopus/pull/1904
+[#1905]: https://github.com/nyldn/claude-octopus/pull/1905
+[#1906]: https://github.com/nyldn/claude-octopus/pull/1906
+[#1907]: https://github.com/nyldn/claude-octopus/pull/1907
+[#1908]: https://github.com/nyldn/claude-octopus/pull/1908
 
 ## [12.3.18] - 2026-12-31
 
