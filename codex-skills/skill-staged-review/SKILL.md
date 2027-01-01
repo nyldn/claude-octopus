@@ -135,7 +135,7 @@ if ! awk '
   }
   function reference_continuation(at, quoted,    text, indent, prefix) {
     if (quoted) {
-      if (match_quote_path(lines[at], 0, list_indent[depth]) != quote_count) return ""
+      if (match_quote_path(lines[at], 0, list_indent[depth] + 0) != quote_count) return ""
       text = container_text
       indent = container_column - container_base
     } else {
@@ -223,7 +223,7 @@ if ! awk '
       (text ~ /^~/ || !index(substr(text, RLENGTH + 1), "`"))
   }
   function scan_quote_line(text, column,    matched, in_paragraph, sibling, prefix, marker_end, padding, content_column, indent, marker, tail, reference_end) {
-    matched = match_quote_path(text, column, list_indent[depth])
+    matched = match_quote_path(text, column, list_indent[depth] + 0)
     in_paragraph = paragraph && quote_count > 0
     paragraph = 0
     if (matched < quote_count) {

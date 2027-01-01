@@ -145,6 +145,8 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
             fi
         done
         for contract in \
+            $'> Note.\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'> [docs]:\n>   /guide\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
             $'> Intro.\n>     continued\n2. Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
             $'> Intro.\n> \t continued\n2. Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
             $'> 1. Example:\n> 2. ~~~text\n>    sample\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
