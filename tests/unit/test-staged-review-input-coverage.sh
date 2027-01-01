@@ -28,8 +28,8 @@ staged-review-input-coverage)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-for tree in .claude/skills skills codex-skills; do
-    test_case "$tree requires a readable Stage 1 intent contract"
+for tree in skills .claude/skills codex-skills portable-skills adapters/factory/skills; do
+    test_case "$tree requires a readable, nonblank Stage 1 intent contract"
     stage_one=$(awk '
         /^### Step 1: Load Intent Contract/ { step = 1 }
         step && /^```bash$/ { code = 1; next }
@@ -52,9 +52,62 @@ for tree in .claude/skills skills codex-skills; do
         if output=$(bash -c "$stage_one" 2>&1) || [[ "$output" != *"$plan_dir/session-intent.md"* ]]; then
             exit 1
         fi
-        printf '%s\n' '## Success Criteria' > "$plan_dir/session-intent.md" || exit 1
-        [[ "$(bash -c "$stage_one")" == '## Success Criteria' ]]
-    ) && test_pass || test_fail "Stage 1 did not distinguish missing and readable intent inputs"
+        : > "$plan_dir/session-intent.md" || exit 1
+        if output=$(bash -c "$stage_one" 2>&1) || [[ "$output" != *"Stage 1 incomplete:"* ]]; then
+            exit 1
+        fi
+        printf ' \t\r\n\n' > "$plan_dir/session-intent.md" || exit 1
+        if output=$(bash -c "$stage_one" 2>&1) || [[ "$output" != *"Stage 1 incomplete:"* ]]; then
+            exit 1
+        fi
+        contract=$'## Success Criteria\n- Preserve the saved draft.\n\n## Boundaries\n- Leave settings alone.'
+        printf '%s\n' "$contract" > "$plan_dir/session-intent.md" || exit 1
+        output=$(bash -c "$stage_one") && [[ "$output" == "$contract" ]]
+    ) && test_pass || test_fail "Stage 1 did not distinguish missing, blank and readable intent inputs"
+
+    test_case "$tree rejects a readable intent contract missing review requirements"
+    (
+        cd "$fixture/project" || exit 1
+        export HOME="$fixture/home" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT"
+        export OCTOPUS_SESSION_PLANS="$fixture/plans" CLAUDE_CODE_SESSION_ID=staged-review-fixture
+        plan_dir=$("$PROJECT_ROOT/scripts/plan-storage.sh" current "$PWD") || exit 1
+        for partial in \
+            $'# Intent Contract\n\n## Job Statement\nSave the draft.' \
+            $'## Success Criteria\n- Preserve the draft.' \
+            $'## Boundaries\n- Leave settings alone.' \
+            $'## Success Criteria\n\n### Good Enough\n\n## Boundaries\n- Leave settings alone.' \
+            $'## Success Criteria\n- Preserve the draft.\n\n## Boundaries\nWhat this should NOT be:' \
+            $'## Success Criteria\n### Good Enough\n-\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n1) Preserve the draft.\n\n## Boundaries\n  +\t\r\n\t*\r\n  1.\t\r\n  2)\r'; do
+            printf '%s\n' "$partial" > "$plan_dir/session-intent.md" || exit 1
+            if output=$(bash -c "$stage_one" 2>&1) || [[ "$output" != *"Stage 1 incomplete:"* ]]; then
+                exit 1
+            fi
+        done
+        contract=$'# Intent Contract\r\n\r\n## Success Criteria\r\n### Good Enough\r\n-\r\n1. Save the draft.\r\n\r\n## Boundaries\r\n*\r\nNone.\r'
+        printf '%s\n' "$contract" > "$plan_dir/session-intent.md" || exit 1
+        output=$(bash -c "$stage_one") && [[ "$output" == "$contract" ]]
+    ) && test_pass || test_fail "Stage 1 accepted a partial contract or changed a complete contract"
+
+    test_case "$tree accepts closing hashes on intent headings and hash-prefixed requirement text"
+    (
+        cd "$fixture/project" || exit 1
+        export HOME="$fixture/home" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT"
+        export OCTOPUS_SESSION_PLANS="$fixture/plans" CLAUDE_CODE_SESSION_ID=staged-review-fixture
+        plan_dir=$("$PROJECT_ROOT/scripts/plan-storage.sh" current "$PWD") || exit 1
+        failed=0
+        for contract in \
+            $'  ## Success Criteria ###\n- Save the draft.\n\n ## Boundaries ##\nNone.' \
+            $'## Success Criteria\n#123 must save the draft.\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n- Save the draft.\n\n## Boundaries\n#456 remains out of scope.'; do
+            printf '%s\n' "$contract" > "$plan_dir/session-intent.md" || exit 1
+            if ! output=$(bash -c "$stage_one") || [[ "$output" != "$contract" ]]; then
+                printf 'Stage 1 rejected: %s\n' "$contract" >&2
+                failed=1
+            fi
+        done
+        exit "$failed"
+    ) && test_pass || test_fail "Stage 1 rejected a complete Markdown intent contract"
 done
 
 test_case "only complete staged text reaches the quick review"
@@ -416,7 +469,7 @@ print('5/5 staged review production spawn controls passed')
 PY_SPAWN
 then test_pass; else test_fail "production spawn changed or omitted staged-review input"; fi
 
-test_case "staged review handles git-rm working-tree paths, root and shallow commits, a moving HEAD, and snapshot reuse"
+test_case "staged review handles working-tree path errors, deletions, root and shallow commits, a moving HEAD, and snapshot reuse"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_SCOPE_EDGE'
 import os
 from pathlib import Path
@@ -437,7 +490,7 @@ command() {
 }
 '''
 
-race_failures = []
+failures = []
 for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills'):
     entry = root / tree / 'skill-staged-review/SKILL.md'
     text = entry.read_text()
@@ -485,6 +538,42 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
         diff_path1 = Path(res1.stdout.strip().removeprefix('Staged review input: '))
         diff_text1 = diff_path1.read_text()
         assert '-goodbye' in diff_text1 and 'gone.txt' in diff_text1, diff_text1
+
+        # The selected path has different live and staged bytes. If Git fails
+        # to enumerate it, the review must not fall back to the stale index.
+        (repo1 / 'keep.txt').write_text('staged version\n')
+        git(repo1, 'add', 'keep.txt')
+        (repo1 / 'keep.txt').write_text('working-tree version\n')
+        index = repo1 / '.git/index'
+        before_index = index.read_bytes()
+        enumeration_bin = base_dir / 'enumeration-bin'
+        enumeration_bin.mkdir()
+        enumeration_shim = enumeration_bin / 'git'
+        enumeration_shim.write_text("""#!/bin/sh
+case "$*" in
+    'ls-files --error-unmatch '*|'ls-files --others '*|'ls-files --cached --others '*)
+        echo 'fixture: Git could not enumerate selected path' >&2
+        exit 128 ;;
+esac
+exec "$REAL_GIT" "$@"
+""")
+        enumeration_shim.chmod(0o755)
+        selected_env = dict(env, OCTOPUS_STAGED_REVIEW_SCOPE='working-tree', OCTOPUS_STAGED_REVIEW_PATH='keep.txt')
+        healthy = subprocess.run(['bash', '-c', provider_stub + standalone_recipe], cwd=repo1,
+                                 env=selected_env, capture_output=True, text=True, timeout=10, check=True)
+        healthy_diff = Path(healthy.stdout.strip().removeprefix('Staged review input: ')).read_text()
+        assert '+working-tree version' in healthy_diff and '+staged version' not in healthy_diff, (tree, healthy_diff)
+        failed = subprocess.run(['bash', '-c', provider_stub + standalone_recipe], cwd=repo1,
+                                env=dict(selected_env, REAL_GIT=shutil.which('git'),
+                                         PATH=str(enumeration_bin) + os.pathsep + env['PATH']),
+                                capture_output=True, text=True, timeout=10)
+        if failed.returncode == 0:
+            stale_diff = Path(failed.stdout.strip().removeprefix('Staged review input: ')).read_text()
+            failures.append(f'{tree}: accepted a snapshot after Git enumeration failed: {stale_diff!r}')
+        else:
+            assert not failed.stdout and 'Review incomplete:' in failed.stderr, (tree, failed)
+            assert 'Git could not enumerate selected path' in failed.stderr, (tree, failed)
+        assert index.read_bytes() == before_index, (tree, 'working-tree review changed the active index')
 
         # 2. Commit scope on a true root commit uses empty tree and succeeds
         repo2 = base_dir / 'repo-root-commit'
@@ -544,10 +633,12 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
         assert missing_handoff.returncode != 0, (tree, 'missing handoff admitted a new diff', missing_handoff.stdout)
         assert 'Review incomplete:' in missing_handoff.stderr, missing_handoff.stderr
         assert set(snapshot_temp.glob('octopus-staged-review.*')) == before_tmp
-        snapshot_assignment = next(line for line in res4_step1b.stdout.splitlines()
-                                   if line.startswith('OCTOPUS_STAGED_REVIEW_DIR='))
+        snapshot_handoff = '\n'.join(
+            line for line in res4_step1b.stdout.splitlines()
+            if line.startswith(('OCTOPUS_STAGED_REVIEW_DIR=', 'OCTOPUS_STAGED_REVIEW_SHA256='))
+        )
         res4 = subprocess.run(
-            ['bash', '-c', provider_stub + snapshot_assignment + '\n' + stage2_code],
+            ['bash', '-c', provider_stub + snapshot_handoff + '\n' + stage2_code],
             cwd=repo2,
             env=env,
             capture_output=True, text=True, timeout=10,
@@ -555,6 +646,26 @@ for tree in ('.claude/skills', 'skills', 'codex-skills', 'portable-skills', 'ada
         assert res4.returncode == 0, (tree, 'admitted snapshot reuse failed', res4.stderr)
         assert res4.stdout.strip() == f'Staged review input: {diff_path4}'
         assert '+second commit' in diff_path4.read_text() and 'uncommitted drift' not in diff_path4.read_text()
+
+        original_diff = diff_path4.read_bytes()
+        diff_path4.write_bytes(original_diff + b'\nunrelated replacement content\n')
+        changed_snapshot = subprocess.run(
+            ['bash', '-c', provider_stub + snapshot_handoff + '\n' + stage2_code],
+            cwd=repo2, env=env, capture_output=True, text=True, timeout=10,
+        )
+        if (changed_snapshot.returncode == 0 or changed_snapshot.stdout or
+                'Review incomplete:' not in changed_snapshot.stderr):
+            failures.append(f'{tree}: Stage 2 accepted a changed admitted diff')
+        diff_path4.write_bytes(original_diff)
+
+        missing_digest = subprocess.run(
+            ['bash', '-c', provider_stub + stage2_code],
+            cwd=repo2, env=dict(env, OCTOPUS_STAGED_REVIEW_DIR=str(diff_path4.parent)),
+            capture_output=True, text=True, timeout=10,
+        )
+        if (missing_digest.returncode == 0 or missing_digest.stdout or
+                'Review incomplete:' not in missing_digest.stderr):
+            failures.append(f'{tree}: Stage 2 accepted a handoff without an expected digest')
 
         # 5. Stage 2 MUST stop as INCOMPLETE (never silently admit a fresh snapshot)
         # when OCTOPUS_STAGED_REVIEW_DIR is set but staged.diff is missing.
@@ -601,18 +712,19 @@ exec "$REAL_GIT" "$@"
         )
         assert git(repo2, 'rev-parse', 'HEAD') == later, (tree, 'fixture did not move HEAD')
         if raced.returncode:
-            race_failures.append(f'{tree}: selected commit review failed: {raced.stderr.strip()}')
+            failures.append(f'{tree}: selected commit review failed: {raced.stderr.strip()}')
         else:
             diff_path = Path(raced.stdout.strip().removeprefix('Staged review input: '))
             diff_text = diff_path.read_text()
             if '+second commit' not in diff_text or 'uncommitted drift' in diff_text:
-                race_failures.append(f'{tree}: diff did not match the originally selected commit')
+                failures.append(f'{tree}: diff did not match the originally selected commit')
 
-if race_failures:
-    sys.exit('\n'.join(race_failures))
+if failures:
+    sys.exit('\n'.join(failures))
+print('10/10 working-tree path enumeration controls passed')
 print('staged review edge controls passed')
 PY_SCOPE_EDGE
-then test_pass; else test_fail "staged review git-rm, shallow-clone, or snapshot-reuse check failed"; fi
+then test_pass; else test_fail "staged review path admission, commit selection, or snapshot reuse failed"; fi
 
 test_case "review path whitespace is literal in staged, working-tree, and commit scopes"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_LITERAL_PATH'

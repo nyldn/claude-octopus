@@ -2,6 +2,126 @@
 
 ## [Unreleased]
 
+## [12.3.18] - 2026-12-31
+
+### Fixed
+
+- Freeze accepts Codex patches with blank context lines inside the selected directory. ([#1897])
+- Debate uses accepted replies in final synthesis and cross-critique analysis. ([#1900], [#1304])
+- Resume handoffs build their task list from Pending, Tasks, and Remaining sections. ([#1901], [#1304])
+
+[#1897]: https://github.com/nyldn/claude-octopus/pull/1897
+[#1900]: https://github.com/nyldn/claude-octopus/pull/1900
+[#1901]: https://github.com/nyldn/claude-octopus/pull/1901
+
+## [12.3.17] - 2026-12-31
+
+### Fixed
+
+- Finish Branch runs the checkout's tests before review, including when opened from a subdirectory. ([#1896], [#1304])
+- Spec stops before writing state or feature files if neither Codex nor Antigravity is ready. ([#1895], [#1304])
+
+### Changed
+
+- Reduce slow-runner timeouts with a longer Vibe test deadline and fewer files in the map test. ([#1892])
+
+[#1892]: https://github.com/nyldn/claude-octopus/pull/1892
+[#1895]: https://github.com/nyldn/claude-octopus/pull/1895
+[#1896]: https://github.com/nyldn/claude-octopus/pull/1896
+
+## [12.3.16] - 2026-12-30
+
+### Fixed
+
+- Staged Review verifies that both review stages use the same saved diff. ([#1887], [#1304])
+- Staged Review checks both required sections of the saved intent contract. ([#1888], [#1889], [#1304])
+- Staged Review requires text beyond list markers in both intent sections. ([#1893], [#1304])
+
+### Changed
+
+- Reduce process-cleanup test flakes on busy runners by allowing more worker startup time. ([#1890])
+
+[#1887]: https://github.com/nyldn/claude-octopus/pull/1887
+[#1888]: https://github.com/nyldn/claude-octopus/pull/1888
+[#1889]: https://github.com/nyldn/claude-octopus/pull/1889
+[#1890]: https://github.com/nyldn/claude-octopus/pull/1890
+[#1893]: https://github.com/nyldn/claude-octopus/pull/1893
+
+## [12.3.15] - 2026-12-30
+
+### Fixed
+
+- Develop pins its tag to HEAD when the checkpoint step starts. ([#1882], [#1304])
+- Quick Mode saves summaries at the checkout root and lists all task files from subdirectories. ([#1884], [#1304])
+
+### Changed
+
+- Give the runner's slow process-listing test more room on busy macOS workers. ([#1883])
+
+[#1882]: https://github.com/nyldn/claude-octopus/pull/1882
+[#1883]: https://github.com/nyldn/claude-octopus/pull/1883
+[#1884]: https://github.com/nyldn/claude-octopus/pull/1884
+
+## [12.3.14] - 2026-12-30
+
+### Fixed
+
+- Doc Sync stops if the checkout, branch, or commit changes before it stages or commits. ([#1878])
+- Develop checks the timestamp before creating a checkpoint or recording completion. ([#1880], [#1304])
+
+### Changed
+
+- Give the Kimi readiness tests more time on busy runners. ([#1879])
+
+[#1878]: https://github.com/nyldn/claude-octopus/pull/1878
+[#1879]: https://github.com/nyldn/claude-octopus/pull/1879
+[#1880]: https://github.com/nyldn/claude-octopus/pull/1880
+
+## [12.3.13] - 2026-12-30
+
+### Fixed
+
+- The Develop skill keeps the prior phase if a state read fails. ([#1875][v12.3.13-1875], [#1304])
+- Staged Review stops when Git cannot list selected working-tree paths. ([#1876][v12.3.13-1876], [#1304])
+
+### Changed
+
+- Avoid duplicate Ship finalization tests by running each distinct recipe once. ([#1874][v12.3.13-1874])
+
+[v12.3.13-1874]: https://github.com/nyldn/claude-octopus/pull/1874
+[v12.3.13-1875]: https://github.com/nyldn/claude-octopus/pull/1875
+[v12.3.13-1876]: https://github.com/nyldn/claude-octopus/pull/1876
+
+## [12.3.12] - 2026-12-30
+
+### Fixed
+
+- The Define and Deliver skills reject non-object entries in saved decision lists. ([#1868][v12.3.12-1868], [#1304])
+- Blinded Debate checks every round for nonblank notes before showing replies. ([#1872][v12.3.12-1872], [#1304])
+
+### Changed
+
+- Improve macOS CI reliability by balancing unit shards and fixing the Council timing test. ([#1871][v12.3.12-1871])
+
+[v12.3.12-1868]: https://github.com/nyldn/claude-octopus/pull/1868
+[v12.3.12-1871]: https://github.com/nyldn/claude-octopus/pull/1871
+[v12.3.12-1872]: https://github.com/nyldn/claude-octopus/pull/1872
+
+## [12.3.11] - 2026-12-29
+
+### Fixed
+
+- Define stops on invalid decisions, unreadable state, or a failed phase write. ([#1865][v12.3.11-1865], [#1304])
+- Design Shotgun credits confirmed providers and can use one direction. ([#1869][v12.3.11-1869], [#1304])
+
+### Changed
+
+- Tests reject sticky or protected temp paths. Use a new, empty directory per run. ([#1867][v12.3.11-1867])
+
+[v12.3.11-1865]: https://github.com/nyldn/claude-octopus/pull/1865
+[v12.3.11-1867]: https://github.com/nyldn/claude-octopus/pull/1867
+[v12.3.11-1869]: https://github.com/nyldn/claude-octopus/pull/1869
+
 ## [12.3.10] - 2026-12-29
 
 ### Fixed

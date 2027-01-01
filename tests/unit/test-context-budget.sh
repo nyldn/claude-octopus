@@ -735,10 +735,11 @@ raw="$TEST_TMP_DIR/progress.raw"
 err="$TEST_TMP_DIR/progress.err"
 hint="$TEST_TMP_DIR/progress.in"
 rc=0
-OCTOPUS_PROVIDER_STALL_WINDOW=2 OCTOPUS_PROVIDER_STALL_POLL_SECS=1 \
+# The run outlasts the window, which leaves a slow runner time to start the provider.
+OCTOPUS_PROVIDER_STALL_WINDOW=4 OCTOPUS_PROVIDER_STALL_POLL_SECS=1 \
     octopus_capture_provider_output "prompt" 0 "$hint" "$raw" "$err" \
-        /bin/sh -c 'printf a; sleep 1; printf b; sleep 1; printf c; sleep 1; printf done' || rc=$?
-if [[ "$rc" -eq 0 && "$(cat "$raw")" == abcdone ]]; then
+        /bin/sh -c 'for c in a b c d e f g; do printf "$c"; sleep 1; done; printf done' || rc=$?
+if [[ "$rc" -eq 0 && "$(cat "$raw")" == abcdefgdone ]]; then
     test_pass
 else
     test_fail "progressing provider was stalled or output was lost (rc=$rc)"

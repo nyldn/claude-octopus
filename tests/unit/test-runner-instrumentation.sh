@@ -1716,26 +1716,28 @@ fi
 
 test_case "slow ps scan does not stall normal suite completion"
 PS_PASS_TREE="$TEST_TMP_DIR/ps-pass-tree"
+# This ps outlasts the limit below, so only a run that waits for it can time out.
+PS_STALL_BIN="$TEST_TMP_DIR/ps-stall-bin"
+mkdir -p "$PS_STALL_BIN"
+printf '#!/usr/bin/env bash\nexec sleep 30\n' > "$PS_STALL_BIN/ps"
+chmod +x "$PS_STALL_BIN/ps"
 make_tree "$PS_PASS_TREE"
 fixture "$PS_PASS_TREE" test-quick-pass.sh <<'EOF'
 test_case "quick pass"
 test_pass
 EOF
-if clean python3 - "$PS_PASS_TREE/run-all-tests.sh" "$PS_SLOW_BIN" <<'PY'
-import os, subprocess, sys, time
+if clean python3 - "$PS_PASS_TREE/run-all-tests.sh" "$PS_STALL_BIN" <<'PY'
+import os, subprocess, sys
 
 runner, slow_bin = sys.argv[1:]
 env = os.environ.copy()
 env["PATH"] = f"{slow_bin}:{env.get('PATH', '')}"
-t0 = time.monotonic()
 res = subprocess.run(
     ["bash", runner, "--unit"],
     env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    timeout=4, check=False,
+    timeout=15, check=False,
 )
-elapsed = time.monotonic() - t0
 assert res.returncode == 0, f"expected rc=0 under slow ps, got {res.returncode}"
-assert elapsed < 3.5, f"normal suite completion stalled on slow ps ({elapsed:.2f}s)"
 PY
 then
     test_pass
@@ -1845,5 +1847,28 @@ then
 else
     test_fail "cleanup_now_ms failed monotonic check or non-/proc fallback"
 fi
+
+test_case "an inherited shared, home, or checkout TEST_TMP_DIR is refused before anything is deleted"
+guard_failures=""
+mkdir -p "$TEST_TMP_DIR/guard/tests/helpers" "$TEST_TMP_DIR/guard-shared" "$TEST_TMP_DIR/guard-home" "$TEST_TMP_DIR/guard-own"
+cp "$PROJECT_ROOT/tests/helpers/test-framework.sh" "$TEST_TMP_DIR/guard/tests/helpers/"
+chmod +t "$TEST_TMP_DIR/guard-shared"
+ln -s "$TEST_TMP_DIR/guard/tests/helpers/test-framework.sh" "$TEST_TMP_DIR/guard-link.sh"
+for guard_dir in guard guard-bare guard-link guard-shared guard-home guard-own; do
+    guard_source="$TEST_TMP_DIR/guard/tests/helpers/test-framework.sh"
+    if [[ "$guard_dir" == guard-bare ]]; then guard_dir=guard guard_source=test-framework.sh; fi
+    if [[ "$guard_dir" == guard-link ]]; then guard_dir=guard guard_source="$TEST_TMP_DIR/guard-link.sh"; fi
+    touch "$TEST_TMP_DIR/$guard_dir/keep"
+    guard_rc=0
+    HOME="$TEST_TMP_DIR/guard-home" TEST_TMP_DIR="$TEST_TMP_DIR/$guard_dir" \
+        bash -c 'cd "$1"; source "$2"; test_suite guard; rm -rf "$TEST_TMP_DIR"' _ \
+        "$TEST_TMP_DIR/guard/tests/helpers" "$guard_source" >/dev/null 2>&1 || guard_rc=$?
+    if [[ "$guard_dir" == guard-own ]]; then
+        [[ "$guard_rc" -eq 0 && ! -e "$TEST_TMP_DIR/$guard_dir" ]] || guard_failures+=" $guard_dir"
+    else
+        [[ "$guard_rc" -eq 2 && -e "$TEST_TMP_DIR/$guard_dir/keep" ]] || guard_failures+=" $guard_dir($guard_source)"
+    fi
+done
+if [[ -z "$guard_failures" ]]; then test_pass; else test_fail "wrong temp-directory decision:$guard_failures"; fi
 
 test_summary

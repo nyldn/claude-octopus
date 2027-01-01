@@ -66,6 +66,25 @@ octo_consultative_provider_count_is_sufficient() {
     [[ $((external_count + host_count)) -ge 2 ]]
 }
 
+octo_debate_response_quality() {
+    local response_file="${1}"
+    local word_count has_citations has_code addresses_others score=0
+
+    word_count=$(wc -w < "$response_file") || return 1
+    # grep -c prints 0 and exits 1 when there are no matches.
+    has_citations=$(grep -c '\[' "$response_file") || [[ $? -eq 1 ]] || return 1
+    has_code=$(grep -c '```' "$response_file") || [[ $? -eq 1 ]] || return 1
+    addresses_others=$(grep -ciE '(gemini|codex|agy|antigravity|claude|sonnet)' "$response_file") ||
+        [[ $? -eq 1 ]] || return 1
+
+    (( word_count >= 50 && word_count <= 1000 )) && (( score += 25 ))
+    (( has_citations > 0 )) && (( score += 25 ))
+    (( has_code > 0 )) && (( score += 25 ))
+    (( addresses_others > 0 )) && (( score += 25 ))
+
+    echo "$score"
+}
+
 # Print the provider's answer from a spawn result file. A length-framed file
 # (Prompt-Format: octopus-length-v1) is read from just past its embedded prompt,
 # skipped by exact byte count as tangle_result_output_excerpt does, so prompt

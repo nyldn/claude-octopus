@@ -1,6 +1,6 @@
 {
   "name": "claude-octopus",
-  "version": "12.3.10",
+  "version": "12.3.18",
   "description": "Multi-LLM orchestration with Double Diamond workflows, adversarial review, and consensus gates.",
   "author": {
     "name": "nyldn",

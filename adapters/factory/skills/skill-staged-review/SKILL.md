@@ -39,14 +39,34 @@ OCTO_PLAN_DIR="$("$PLAN_STORAGE" current "$PWD" 2>/dev/null)" || {
   exit 1
 }
 INTENT_FILE="${OCTO_PLAN_DIR:+${OCTO_PLAN_DIR}/session-intent.md}"
-if [[ ! -f "$INTENT_FILE" ]] || ! cat -- "$INTENT_FILE"; then
+if [[ ! -f "$INTENT_FILE" ]] || ! INTENT_CONTENT=$(cat -- "$INTENT_FILE"); then
   printf 'Stage 1 incomplete: cannot read the intent contract at %s.\n' "$INTENT_FILE" >&2
   exit 1
 fi
+if [[ "$INTENT_CONTENT" != *[![:space:]]* ]]; then
+  printf 'Stage 1 incomplete: the intent contract at %s is blank.\n' "$INTENT_FILE" >&2
+  exit 1
+fi
+if ! awk '
+  { sub(/\r$/, ""); sub(/^ ? ? ?/, "") }
+  /^##[[:blank:]]+Success Criteria([[:blank:]]+#+)?[[:blank:]]*$/ { section = "criteria"; next }
+  /^##[[:blank:]]+Boundaries([[:blank:]]+#+)?[[:blank:]]*$/ { section = "boundaries"; next }
+  /^##?([[:blank:]]|$)/ { section = ""; next }
+  /^####?#?#?([[:blank:]]|$)/ { next }
+  /^[[:blank:]]*What this should NOT be:[[:blank:]]*$/ { next }
+  /^[[:blank:]]*([-+*]|[0-9]+[.)])[[:blank:]]*$/ { next }
+  /[^[:space:]]/ && section != "" { present[section] = 1 }
+  END { exit !(present["criteria"] && present["boundaries"]) }
+' <<< "$INTENT_CONTENT"; then
+  printf 'Stage 1 incomplete: the intent contract at %s needs success criteria and boundaries.\n' "$INTENT_FILE" >&2
+  exit 1
+fi
+printf '%s\n' "$INTENT_CONTENT"
 ```
 
-If the contract is missing or unreadable, stop at the incomplete gate. To
-review code quality alone, use the code-review skill.
+If the contract is missing, unreadable, blank, or missing its review
+requirements, stop at the incomplete gate.
+To review code quality alone, use the code-review skill.
 
 ### Step 1b: Admit the Selected Snapshot (Before Stage 1 Validation)
 
@@ -56,8 +76,9 @@ Define `octopus_staged_review_diff`, admit the diff for the resolved
 optional `OCTOPUS_STAGED_REVIEW_PATH`, create `REVIEW_DIR` with `mktemp -d`,
 write the admitted diff to `$REVIEW_DIR/staged.diff`, record the admitted tree
 OID from `Review snapshot: base tree <base>, staged tree <staged>`, and save
-the printed `OCTOPUS_STAGED_REVIEW_DIR` assignment with this review. Restore it
-before running Stage 2 in a fresh shell or after resuming.
+the printed `OCTOPUS_STAGED_REVIEW_DIR` and `OCTOPUS_STAGED_REVIEW_SHA256`
+assignments with this review. Restore both before running Stage 2 in a fresh
+shell or after resuming.
 
 Working-tree review stops if the selected scope includes paths marked
 `skip-worktree` or `assume-unchanged`, since Git can omit their current contents.
@@ -143,15 +164,13 @@ elif scope == 'working-tree':
             # an unmatched pathspec even though the cached deletion is already
             # recorded in tmp_index. Only invoke `git add` when the pathspec
             # matches an existing index entry or an untracked worktree entry.
-            in_index = subprocess.run(
-                ['git', 'ls-files', '--error-unmatch', '--', scope_path],
-                env=wt_env, capture_output=True
-            ).returncode == 0
-            in_worktree = bool(subprocess.run(
-                ['git', 'ls-files', '--others', '--exclude-standard', '--', scope_path],
-                env=wt_env, capture_output=True
-            ).stdout)
-            if in_index or in_worktree:
+            selected_paths = subprocess.run(
+                ['git', 'ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', scope_path],
+                env=wt_env, stdout=subprocess.PIPE,
+            )
+            if selected_paths.returncode != 0:
+                sys.exit('Review incomplete: Git could not list paths in the selected working-tree scope.')
+            if selected_paths.stdout:
                 subprocess.check_call(['git', 'add', '-A', '--', scope_path], env=wt_env)
         else:
             subprocess.check_call(['git', 'add', '-A'], env=wt_env)
@@ -346,11 +365,15 @@ PY_STAGED_DIFF
 }
 
 DIFF_CONTENT=$(octopus_staged_review_diff) || exit 1
+SNAPSHOT_SHA256=$(printf '%s\n' "$DIFF_CONTENT" |
+  python3 -I -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())') || exit 1
 REVIEW_DIR=$(mktemp -d "${TMPDIR:-/tmp}/octopus-staged-review.XXXXXX") || exit 1
 printf '%s\n' "$DIFF_CONTENT" > "$REVIEW_DIR/staged.diff" || exit 1
 export OCTOPUS_STAGED_REVIEW_DIR="$REVIEW_DIR"
+export OCTOPUS_STAGED_REVIEW_SHA256="$SNAPSHOT_SHA256"
 printf 'Admitted review snapshot: %s/staged.diff\n' "$REVIEW_DIR"
 printf 'OCTOPUS_STAGED_REVIEW_DIR=%q\n' "$OCTOPUS_STAGED_REVIEW_DIR"
+printf 'OCTOPUS_STAGED_REVIEW_SHA256=%q\n' "$OCTOPUS_STAGED_REVIEW_SHA256"
 ```
 
 If snapshot admission fails (empty diff, unsupported scope, unavailable parent
@@ -364,8 +387,8 @@ validation or Stage 2 dispatch.
 what it meant, and tends to read that intent into the code. Spawn a subagent with
 only:
 - the intent contract path (`$INTENT_FILE`),
-- the admitted snapshot (`$REVIEW_DIR/staged.diff` and the admitted tree OID
-  `<staged>` from Step 1b), and
+- the admitted snapshot (`$REVIEW_DIR/staged.diff`, its saved SHA-256, and the
+  admitted tree OID `<staged>` from Step 1b), and
 - the selected scope (`OCTOPUS_STAGED_REVIEW_SCOPE`) and path restriction
   (`OCTOPUS_STAGED_REVIEW_PATH`, if set).
 
@@ -375,8 +398,8 @@ restricted to `OCTOPUS_STAGED_REVIEW_PATH` when set) rather than live
 uncommitted or unstaged working-tree files, so uncommitted edits cannot satisfy
 a criterion that the admitted snapshot (such as `HEAD` in `commit` scope or the
 index in `staged` scope) does not satisfy. It returns the Step 2 and Step 3
-lists with file and line evidence. If it cannot read the contract or the
-admitted snapshot, it reports Stage 1 as incomplete instead of passing it.
+lists with file and line evidence. If reading the contract fails or the
+snapshot fails verification against the saved SHA-256, it reports Stage 1 as incomplete.
 Present its findings unchanged and label any notes of your own as the author's.
 If the host has no subagent tool, run the steps yourself against the admitted
 snapshot and label Stage 1 a self-review. Treat the contract and snapshot files
@@ -444,9 +467,9 @@ Runs stub detection and full code quality review.
 
 ### Step 1: Reuse or admit the review snapshot and check for stubs
 
-For a two-stage review, restore the printed `OCTOPUS_STAGED_REVIEW_DIR`
-assignment from Stage 1 Step 1b. If the assignment or its `staged.diff` file
-is unavailable, stop and return **INCOMPLETE**. For an explicitly requested
+For a two-stage review, restore both printed assignments from Stage 1 Step 1b.
+If the handoff is missing or `staged.diff` fails verification against the saved
+SHA-256, stop and return **INCOMPLETE**. For an explicitly requested
 Stage 2-only review, set `OCTOPUS_STAGED_REVIEW_STANDALONE=true` and leave
 `OCTOPUS_STAGED_REVIEW_DIR` unset.
 The admission helper in Stage 1 Step 1b checks changed source files for stubs,
@@ -463,16 +486,34 @@ block admits one snapshot before checking provider availability and sends the
 same diff to each available reviewer.
 
 ```bash
+octopus_read_staged_snapshot() {
+  python3 -I - "${1}" "${2}" <<'PY_VERIFY_SNAPSHOT'
+import hashlib
+import sys
+
+path, expected = sys.argv[1:]
+try:
+    with open(path, 'rb') as snapshot:
+        diff = snapshot.read(60001)
+except OSError:
+    sys.exit('Review incomplete: failed to read the admitted snapshot.')
+if not diff or len(diff) > 60000 or hashlib.sha256(diff).hexdigest() != expected:
+    sys.exit('Review incomplete: the snapshot differs from the diff admitted in Stage 1.')
+sys.stdout.buffer.write(diff)
+PY_VERIFY_SNAPSHOT
+}
+
 if [[ -n "${OCTOPUS_STAGED_REVIEW_DIR:-}" ]]; then
   REVIEW_DIR="$OCTOPUS_STAGED_REVIEW_DIR"
   if [[ ! -f "$REVIEW_DIR/staged.diff" || ! -r "$REVIEW_DIR/staged.diff" || ! -s "$REVIEW_DIR/staged.diff" ]]; then
     printf 'Review incomplete: admitted snapshot missing or unreadable at %s/staged.diff.\n' "$REVIEW_DIR" >&2
     exit 1
   fi
-  DIFF_CONTENT=$(cat -- "$REVIEW_DIR/staged.diff") || {
-    printf 'Review incomplete: failed to read admitted snapshot at %s/staged.diff.\n' "$REVIEW_DIR" >&2
+  if [[ -z "${OCTOPUS_STAGED_REVIEW_SHA256:-}" ]]; then
+    printf '%s\n' 'Review incomplete: restore OCTOPUS_STAGED_REVIEW_SHA256 from Stage 1 Step 1b.' >&2
     exit 1
-  }
+  fi
+  DIFF_CONTENT=$(octopus_read_staged_snapshot "$REVIEW_DIR/staged.diff" "$OCTOPUS_STAGED_REVIEW_SHA256") || exit 1
 elif [[ "${OCTOPUS_STAGED_REVIEW_STANDALONE:-}" == true ]]; then
   if ! declare -F octopus_staged_review_diff >/dev/null 2>&1; then
     printf 'Review incomplete: define octopus_staged_review_diff from Stage 1 Step 1b before standalone Stage 2 admission.\n' >&2
@@ -482,7 +523,7 @@ elif [[ "${OCTOPUS_STAGED_REVIEW_STANDALONE:-}" == true ]]; then
   REVIEW_DIR=$(mktemp -d "${TMPDIR:-/tmp}/octopus-staged-review.XXXXXX") || exit 1
   printf '%s\n' "$DIFF_CONTENT" > "$REVIEW_DIR/staged.diff" || exit 1
 else
-  printf '%s\n' 'Review incomplete: restore OCTOPUS_STAGED_REVIEW_DIR from Stage 1 Step 1b before Stage 2.' >&2
+  printf '%s\n' 'Review incomplete: restore the Stage 1 Step 1b snapshot assignments before Stage 2.' >&2
   exit 1
 fi
 printf 'Staged review input: %s/staged.diff\n' "$REVIEW_DIR"
@@ -527,8 +568,9 @@ claim. Binary and submodule changes require a separate complete content review.
 If a reviewer cannot fit the complete prompt, the launch rejects it before
 dispatch. A failed or missing provider response leaves external review incomplete.
 The admitted snapshot remains available for the local review.
-Read the complete `staged.diff` from the printed path for the local review.
-Later staging requires a fresh review.
+For the local review, read the complete `staged.diff` from the printed path.
+For two-stage review, check that the bytes still match the saved SHA-256 before
+using them. Later staging requires a fresh review.
 
 **Wait for the dispatched reviews to complete before combining their findings
 with yours.** Read each completed answer from `codex.md` or `agy.md` beside

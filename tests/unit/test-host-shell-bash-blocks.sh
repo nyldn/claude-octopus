@@ -452,12 +452,13 @@ for tree in ('.claude/skills', 'skills'):
             (directory / 'rounds/r001_codex.md').write_text('codex [source]\n```code\nanswer\n```\n')
             question = "What's the cache? Keep $HOME literal"
             for name, value in [('DEBATE_DIR', str(directory)), ('QUESTION', question)]:
-                block = re.sub(rf'(?m)^{name}=.*$', lambda match: name + '=' + shlex.quote(value), block)
-            environment = dict(os.environ)
+                block = re.sub(rf'(?m)^(export )?{name}=.*$',
+                               lambda match: (match[1] or '') + name + '=' + shlex.quote(value), block)
+            environment = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(root))
             environment.pop('DEBATE_DIR', None)
             environment.pop('QUESTION', None)
             if kind == 'quality':
-                block += '\nprintf "quality=%s\\n" "$quality_score"'
+                block = block.replace('\nOCTO_BASH', '\nprintf "quality=%s\\n" "$quality_score"\nOCTO_BASH')
             result = subprocess.run(['bash', '-uc', block], cwd=temporary, env=environment,
                                     capture_output=True, text=True, timeout=5)
             assert result.returncode == 0, (tree, kind, result.stderr)

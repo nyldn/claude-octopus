@@ -216,7 +216,8 @@ using the same commit SHA. If the decision was saved, resume with the metric.
 Use the SHA recorded in Step 3 and set the task description to the user's
 request. Pass the description as a safely quoted shell string. The summary
 filename identifies the commit and the individual save so tasks and retries
-completed in the same second keep separate records.
+completed in the same second keep separate records. Quick Mode saves summaries
+under the current checkout root, including when run from a subdirectory.
 
 ```bash
 QUICK_COMMIT="<quick-commit-sha>"
@@ -226,10 +227,13 @@ case "$QUICK_COMMIT" in
 esac
 QUICK_COMMIT=$(git rev-parse --verify "$QUICK_COMMIT^{commit}") || exit 1
 quick_subject="$(git show --no-show-signature -s --format=%s "$QUICK_COMMIT" --)" || exit 1
-quick_stat="$(git show --no-show-signature --format= --stat "$QUICK_COMMIT" --)" || exit 1
-quick_files="$(git show --no-show-signature --format= --name-only "$QUICK_COMMIT" --)" || exit 1
+# Preserve the full checkout path, including any trailing newlines in its name.
+quick_root=$(git rev-parse --show-toplevel && printf '.') || exit 1
+quick_root=${quick_root%$'\n.'}
+quick_stat="$(git show --no-show-signature --no-relative --format= --stat "$QUICK_COMMIT" --)" || exit 1
+quick_files="$(git show --no-show-signature --no-relative --format= --name-only "$QUICK_COMMIT" --)" || exit 1
 
-summary_dir=.claude-octopus/quick
+summary_dir="$quick_root/.claude-octopus/quick"
 summary_time=$(date +%Y%m%d-%H%M%S) || exit 1
 summary_created_at=$(date -u +%Y-%m-%dT%H:%M:%SZ) || exit 1
 mkdir -p "$summary_dir" || exit 1

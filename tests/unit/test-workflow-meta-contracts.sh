@@ -367,6 +367,29 @@ else
     test_fail "UI/UX comparison or five-dimension critique is incomplete in ${ui_skill#"$PROJECT_ROOT/"}"
 fi
 
+test_case "Design Shotgun admits and credits only explicitly selected provider routes"
+shotgun_contract_ok=true
+for ui_skill in "${UI_UX_DESIGNS[@]}" \
+    "$PROJECT_ROOT/codex-skills/octopus-ui-ux-design/SKILL.md" \
+    "$PROJECT_ROOT/portable-skills/octopus-ui-ux-design/SKILL.md" \
+    "$PROJECT_ROOT/adapters/factory/skills/octopus-ui-ux-design/SKILL.md"; do
+    variants=$(sed -n '/^### STEP 4b:/,/^### STEP 5:/p' "$ui_skill" | tr '\n' ' ')
+    if ! grep -Fq 'readiness result, allowlist approval' <<< "$variants" ||
+       ! grep -Fq 'explicitly select that provider' <<< "$variants" ||
+       ! grep -Fq 'If fewer than three routes meet these conditions, use standard single-direction mode in Step 5.' <<< "$variants" ||
+       ! grep -Fq 'Use the dispatch route as the source of the provider label.' <<< "$variants" ||
+       ! grep -Fq 'Omit results whose provider route cannot be confirmed.' <<< "$variants" ||
+       grep -Eq 'run_in_background: true|counting Claude as always available' <<< "$variants"; then
+        printf 'Inconsistent provider routing or attribution in %s\n' "${ui_skill#"$PROJECT_ROOT/"}" >&2
+        shotgun_contract_ok=false
+    fi
+done
+if [[ "$shotgun_contract_ok" == true ]]; then
+    test_pass
+else
+    test_fail "Design Shotgun can credit a provider that never received the brief"
+fi
+
 critique_fixture="$TEST_TMP_DIR/design critique"
 mkdir -p "$critique_fixture"/{bin,config,plugin/scripts,tmp}
 ln -s "$PROJECT_ROOT/scripts/lib" "$critique_fixture/plugin/scripts/lib"
