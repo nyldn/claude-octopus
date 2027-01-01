@@ -1233,8 +1233,10 @@ group_xindu_agent() {
         classify_task() { printf 'research'; }
         match_routing_rule() { printf 'fixture-researcher'; }
         research_probe_single_begin() { touch "$TEST_TMP_DIR/admitted"; return 1; }
-        for route in '{"roles":{"fixture-researcher":"vendor/researcher"}}' '{"phases":{"probe":"vendor/probe"}}'; do
-            printf '{"providers":{"xindu":%s}}\n' "$route" > "$OCTOPUS_PROVIDERS_CONFIG" || exit 1
+        for config in \
+            '{"providers":{"xindu":{"roles":{"fixture-researcher":"vendor/researcher"}}}}' \
+            '{"routing":{"phases":{"probe":"xindu:vendor/probe"}}}'; do
+            printf '%s\n' "$config" > "$OCTOPUS_PROVIDERS_CONFIG" || exit 1
             rm -f "$TEST_TMP_DIR/admitted"
             ! probe_single_agent xindu-agent 'Read the draft.' probe-fixture >/dev/null || exit 1
             [[ -f "$TEST_TMP_DIR/admitted" && -z "${XINDU_MODEL+x}" ]] || exit 1
