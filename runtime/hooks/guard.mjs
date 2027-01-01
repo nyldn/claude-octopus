@@ -36,7 +36,7 @@ const CODEX_ROOT_VALUE_OPTIONS = new Set([
   '-s', '--sandbox', '-C', '--cd', '--add-dir', '--local-provider',
 ]);
 const CODEX_ROOT_FLAGS = new Set(['--oss', '--strict-config', '--search']);
-const CODEX_ROOT_SHELL_EXPANSION = /[$*?\[]/;
+const CODEX_ROOT_SHELL_SYNTAX = /[$*?\[<>]/;
 
 const SAFE_INSPECT_ARGS = new Set(['--version', '--help', '-h', '-v', 'version', 'help']);
 
@@ -1031,8 +1031,8 @@ function detectDirectProviderInSegment(segment) {
     let k = 0;
     while (k < rest.length) {
       const arg = rest[k];
-      // Quoting is lost during segmentation. Expansions can change arity.
-      if (CODEX_ROOT_SHELL_EXPANSION.test(arg)) break;
+      // Quoting is lost during segmentation. Shell syntax can change arity.
+      if (CODEX_ROOT_SHELL_SYNTAX.test(arg)) break;
       const [option] = arg.split('=', 1);
       if (option === '-i' || option === '--image') {
         // A separate image list can swallow the subcommand.
@@ -1042,7 +1042,7 @@ function detectDirectProviderInSegment(segment) {
         k += 1;
       } else if (CODEX_ROOT_VALUE_OPTIONS.has(arg)) {
         const value = rest[k + 1];
-        if (!value || value.startsWith('-') || CODEX_ROOT_SHELL_EXPANSION.test(value)) break;
+        if (!value || value.startsWith('-') || CODEX_ROOT_SHELL_SYNTAX.test(value)) break;
         k += 2;
       } else {
         break;

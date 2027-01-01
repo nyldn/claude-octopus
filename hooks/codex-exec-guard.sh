@@ -832,9 +832,9 @@ _octo_segment_provider() {
             local k=0
             while [[ $k -lt ${#root_args[@]} ]]; do
                 option="${root_args[k]}"
-                # The scanner strips shell quoting, so an expansion may
-                # change the number of arguments before the subcommand.
-                case "$option" in *[\$\*\?\[]*) break ;; esac
+                # Quoting is lost during segmentation, and shell expansions
+                # and redirections can change which words become arguments.
+                case "$option" in *[\$\*\?\[\<\>]*) break ;; esac
                 case "${option%%=*}" in
                     -i|--image)
                         # A separate image list can swallow the subcommand.
@@ -847,7 +847,7 @@ _octo_segment_provider() {
                             k=$((k + 1))
                         else
                             value="${root_args[k+1]:-}"
-                            case "$value" in ''|-*|*[\$\*\?\[]*) break ;; esac
+                            case "$value" in ''|-*|*[\$\*\?\[\<\>]*) break ;; esac
                             k=$((k + 2))
                         fi
                         ;;

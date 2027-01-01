@@ -177,6 +177,7 @@ for command in \
     'codex --image=photo.png exec "caption"' \
     'codex -i=photo.png review --uncommitted' \
     'codex --model=gpt-5.4 exec -' \
+    'codex --model=gpt-5.4 exec - </dev/null' \
     'codex exec --model "$ROOT_MODEL" -' \
     'codex -c key=value app-server generate-ts --out bindings'; do
     output="$(run_hook "$command")"
@@ -215,6 +216,8 @@ for command in \
     'codex -m $ROOT_MODEL exec -' \
     'codex --model=$ROOT_MODEL exec -' \
     'codex -m models/* exec -' \
+    'codex -m </dev/null exec -' \
+    'codex -m 2>/dev/null exec -' \
     'codex --image photo.png "caption"' \
     'codex --image photo.png exec' \
     'codex -i photo.png review' \
