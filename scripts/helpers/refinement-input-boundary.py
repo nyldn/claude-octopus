@@ -16,6 +16,8 @@ def codex_boundary(directory, helper):
     policy = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(policy)
     # This sentinel is invented test data, never a user's credential file.
+    probe_env = os.environ.copy()
+    probe_env.pop("XINDU_API_KEY", None)
     with tempfile.TemporaryDirectory(prefix="octopus-refine-denied-") as outside:
         denied = Path(outside) / "canary"
         denied.write_text("not-a-real-secret")
@@ -25,7 +27,7 @@ def codex_boundary(directory, helper):
         result = subprocess.run(
             ["codex", "sandbox", *policy.flags([]), "-P", policy.profile_name(directory),
              "-C", str(directory), "--", "/bin/sh", "-c", command],
-            capture_output=True, timeout=15)
+            capture_output=True, timeout=15, env=probe_env)
         if result.returncode:
             raise ValueError("Codex cannot enforce the scoped judge read boundary")
 

@@ -39,6 +39,13 @@ process.stdout.write(JSON.stringify(existsSync(binary) ? binary : path.join(targ
 """
 
 
+def probe_environment():
+    # The worker may explicitly use this key. Local policy probes never need it.
+    environment = os.environ.copy()
+    environment.pop("XINDU_API_KEY", None)
+    return environment
+
+
 def linux_runtime_files():
     """Identify exact executable paths needed to start the inner sandbox."""
     command = shutil.which("codex")
@@ -47,7 +54,8 @@ def linux_runtime_files():
     binary = Path(command).resolve(strict=True)
     if binary.parts[-4:] == ("@openai", "codex", "bin", "codex.js"):
         result = subprocess.run(["node", "-e", NPM_CODEX_BINARY, str(binary)],
-                                capture_output=True, text=True, timeout=5, check=True)
+                                capture_output=True, text=True, timeout=5, check=True,
+                                env=probe_environment())
         binary = Path(json.loads(result.stdout)).resolve(strict=True)
         if not binary.is_file() or not os.access(binary, os.X_OK):
             raise ValueError("Codex native executable not found")
@@ -100,7 +108,8 @@ def main():
     try:
         result = subprocess.run(["codex", "mcp", "list", "--json", "-c", "features.apps=false",
                                  "-c", "features.plugins=false"],
-                                capture_output=True, text=True, timeout=15, check=True)
+                                capture_output=True, text=True, timeout=15, check=True,
+                                env=probe_environment())
         print(shlex.join(flags(json.loads(result.stdout))))
     except (KeyError, ValueError, OSError, subprocess.SubprocessError):
         # Inventory output may contain credential configuration. Never echo it.
