@@ -238,7 +238,8 @@ Given saved data, when export starts, then an export and index exist.
         provider.write_text(PROVIDER)
         env = dict(self.env, PLUGIN=str(self.plugin), FIXTURE_RUNTIME=str(runtime), PROVIDER=str(provider),
                    OCTOPUS_FEATURE=self.context['feature'], RUN_ID=name, FAIL_TASK=fail or '')
-        process = self.command(['/bin/bash', '-c', RUNTIME], env=env, success=success)
+        # A full local run shares a few cores between many suites; this step has needed 90 seconds there.
+        process = self.command(['/bin/bash', '-c', RUNTIME], env=env, success=success, timeout=240)
         reports = re.findall(r'^DELIVERY_REPORT=(.+)$', process.stdout, re.M)
         self.assertEqual(len(reports), 1, process.stdout + process.stderr)
         return runtime, json.loads(Path(reports[0]).read_text())
