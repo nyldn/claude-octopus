@@ -135,8 +135,8 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
             $'## Success Criteria\n<pre>\n<p>Example only.</p>\n</pre>\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n<p> \t </p>\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n> <p class="example">\n> <!-- An example only. -->\n> </p>\n\n## Boundaries\nNone.' \
-            $'## Success Criteria\n> <p>\n> Save the draft.\n</p>\n\n## Boundaries\nNone.' \
-            $'## Success Criteria\n- <p>\n  Save the draft.\n</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p> </p>\n<!--\n<p>Example only.</p>\n-->\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n> <p> </p>\n> <pre>\n> <p>Example only.</p>\n> </pre>\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n<p>\n\n</p>\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n- Save the draft.\n\n## Boundaries\n<p>What this should NOT be:</p>' \
             $'## Success Criteria\n- Save the draft.\n\n## Boundaries\n> <p data-kind="label">\n> What this should\n> NOT be:\n> </p>' \
@@ -162,6 +162,8 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
             $'## Success Criteria\n> <p>Save the draft.</p>\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n> - <P class=criterion>\n>   Save the draft.\n>   </P>\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n- <p>\n  Save the draft.\n  </p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n- Save the draft.\n\n## Boundaries\n<p>What this should NOT be:</p>\n<p>Leave settings alone.</p>' \
+            $'## Success Criteria\n> <p> </p>\n> <p class="criterion">\n> Save the draft.\n> </p>\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n- Save the draft.\n\n## Boundaries\n   <P> Leave settings alone. </P>  ' \
             $'> Note.\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
             $'> [docs]:\n>   /guide\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \

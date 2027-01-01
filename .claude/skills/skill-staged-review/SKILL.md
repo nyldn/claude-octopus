@@ -120,7 +120,9 @@ if ! awk '
     }
     return i - 1
   }
-  function visible_html_paragraph(text, quoted,    at, content, closed) {
+  # Record plain text and return the next record after a complete paragraph.
+  # A caller may follow another paragraph in the same literal HTML block.
+  function scan_html_paragraph(text, quoted,    at, content, closed) {
     if (section == "" || !match(text, "^<[pP]" html_attributes "[[:blank:]]*>")) return 0
     text = substr(text, RLENGTH + 1)
     for (at = record; at <= NR; at++) {
@@ -143,7 +145,8 @@ if ! awk '
         gsub(/[[:space:]]+/, " ", content)
         sub(/^ /, "", content)
         sub(/ $/, "", content)
-        return content != "" && content != "What this should NOT be:"
+        if (content != "" && content != "What this should NOT be:") present[section] = 1
+        return at + 1
       }
     }
     return 0
@@ -281,12 +284,14 @@ if ! awk '
     text = container_text
     indent = container_column - container_base
     if (quote_html_end != "") {
+      if (quote_html_end == "^$" && record == next_quote_paragraph)
+        next_quote_paragraph = scan_html_paragraph(text, 1)
       if (tolower(text) ~ quote_html_end) quote_html_end = ""
       return 1
     }
     if (indent <= 3 && quote_fence == "" &&
         (quote_html_end = literal_html_end(text, in_paragraph)) != "") {
-      if (quote_html_end == "^$" && visible_html_paragraph(text, 1)) present[section] = 1
+      next_quote_paragraph = quote_html_end == "^$" ? scan_html_paragraph(text, 1) : 0
       if (tolower(text) ~ quote_html_end) quote_html_end = ""
       return 1
     }
@@ -391,7 +396,9 @@ if ! awk '
       html_end = literal_html_end(line, paragraph)
       # A complete plain-text paragraph can supply a requirement. Keep
       # scanning the rest of its HTML block as HTML, including any headings.
-      if (html_end == "^$" && visible_html_paragraph(line, 0)) present[section] = 1
+      next_html_paragraph = html_end == "^$" ? scan_html_paragraph(line, 0) : 0
+    } else if (html_end == "^$" && record == next_html_paragraph) {
+      next_html_paragraph = scan_html_paragraph(line, 0)
     }
     if (html_end != "") {
       if (tolower(line) ~ html_end) html_end = ""
