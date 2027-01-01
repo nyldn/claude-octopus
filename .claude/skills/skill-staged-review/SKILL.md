@@ -288,13 +288,14 @@ if ! awk '
     else paragraph = !opens_nonlist_block(text) && (in_paragraph || list_prefix(text) == "")
     return 0
   }
-  function continues_list_paragraph(text, column, level,    prefix) {
+  function continues_paragraph(text, column, level, check_sibling,    prefix) {
     if (column > list_indent[level] + 3) return 1
     if (opens_nonlist_block(text)) return 0
     prefix = list_prefix(text)
     # A sibling item can continue its list even if its marker could not
     # begin a new list in the middle of a paragraph.
-    return prefix == "" || (!list_interrupts(text, prefix) && list_type(prefix) != list_delimiter[level + 1])
+    return prefix == "" || (!list_interrupts(text, prefix) &&
+      (!check_sibling || list_type(prefix) != list_delimiter[level + 1]))
   }
   BEGIN {
     block_tags = " address article aside base basefont blockquote body caption center col colgroup " \
@@ -315,21 +316,28 @@ if ! awk '
     margin = substr($(0), 1, RLENGTH)
     indent = columns(margin, 0)
     line = substr($(0), length(margin) + 1)
-    if (line !~ /^>/) {
-      quote_fence = quote_html_end = ""
-      quote_count = 0
-    }
     enclosing_depth = depth
     while (enclosing_depth && indent < list_indent[enclosing_depth]) enclosing_depth--
     # Unindented continuation text keeps its list item open. Actual block
     # exits close any open literal block in the list item being left.
-    lazy = enclosing_depth < depth && paragraph && continues_list_paragraph(line, indent, enclosing_depth)
+    lazy = enclosing_depth < depth && paragraph &&
+      continues_paragraph(line, indent, enclosing_depth, 1)
     if (enclosing_depth < depth && !lazy) {
       depth = enclosing_depth
       fence = ""
       html_end = ""
       quote_fence = quote_html_end = ""
       quote_count = paragraph = 0
+    }
+    if (line !~ /^>/) {
+      # A quote paragraph can continue without its marker. A new block
+      # or a closed list ends the quote path before scanning the line.
+      if (quote_count && paragraph && (lazy || continues_paragraph(line, indent, depth, 0))) {
+        lazy = 1
+      } else {
+        quote_fence = quote_html_end = ""
+        quote_count = 0
+      }
     }
     if (depth) list_empty[depth] = 0
     if (!lazy && fence == "" && html_end == "") {

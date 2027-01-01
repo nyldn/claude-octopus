@@ -118,6 +118,7 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
         failed=0
         for partial in \
             $'```markdown\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.\n```' \
+            $'> Intro.\nlazy\n~~~markdown\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.\n~~~' \
             $'## Success Criteria\n- Save the draft.\n## Boundaries\n> <pre>\n> Example only.\n> </pre>' \
             $'## Success Criteria\n- Save the draft.\n## Boundaries\n> ~~~text\n> Example only.\n> ~~~' \
             $'## Success Criteria\n- Save the draft.\n## Boundaries\n> - > ~~~text\n>   > Example only.\n>   > ~~~' \
@@ -147,6 +148,8 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
         for contract in \
             $'> Note.\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
             $'> [docs]:\n>   /guide\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'> Intro.\nlazy\n>     continuation\n2. Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'> Intro.\nlazy\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
             $'> Intro.\n>     continued\n2. Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
             $'> Intro.\n> \t continued\n2. Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
             $'> 1. Example:\n> 2. ~~~text\n>    sample\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
