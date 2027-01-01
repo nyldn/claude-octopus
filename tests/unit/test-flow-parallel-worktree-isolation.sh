@@ -616,13 +616,16 @@ REGISTRY_STUB
 chmod +x "$PLUGIN_DIR/scripts/agent-registry.sh"
 for skill in "${SKILL_FILES[@]}" "$PROJECT_ROOT/portable-skills/flow-parallel/SKILL.md" \
     "$PROJECT_ROOT/adapters/factory/skills/flow-parallel/SKILL.md"; do
-    for scenario in commit-count exit-code .done existing-marker failed-worker-commit-count failed-worker-exit-code failed-worker-marker; do
+    for scenario in commit-count exit-code .done existing-marker failed-worker-commit-count failed-worker-exit-code failed-worker-marker wave-failed-worker-commit-count wave-failed-worker-exit-code wave-successful-worker-commit-count; do
         worker_status=0
         blocked_file="$scenario"
         case "$scenario" in
             failed-worker-commit-count) worker_status=42; blocked_file=commit-count ;;
             failed-worker-exit-code) worker_status=42; blocked_file=exit-code ;;
             failed-worker-marker) worker_status=42; blocked_file=existing-marker ;;
+            wave-failed-worker-commit-count) worker_status=42; blocked_file=commit-count ;;
+            wave-failed-worker-exit-code) worker_status=42; blocked_file=exit-code ;;
+            wave-successful-worker-commit-count) blocked_file=commit-count ;;
         esac
         expected_status=${worker_status}
         if [[ "$expected_status" == 0 ]]; then expected_status=1; fi
@@ -639,10 +642,16 @@ for skill in "${SKILL_FILES[@]}" "$PROJECT_ROOT/portable-skills/flow-parallel/SK
         fi
         make_stub "printf 'committed\\n' > wp.txt && git add wp.txt && git commit --quiet -m 'worker commit' && $obstruct || exit 97
 exit $worker_status"
+        launch_args=()
+        if [[ "$scenario" == wave-* ]]; then
+            invocation="${dir##*/}"
+            mkdir -p "$FIXTURE/.octo/parallel/$invocation/.pending-$wp"
+            launch_args=(--defer-cleanup "$invocation" "$(git -C "$FIXTURE" rev-parse main)")
+        fi
         rc=0
         PATH="$STUB_BIN:$PATH" HOME="$TEST_TMP_DIR/home" OCTO_ROOT="$PLUGIN_DIR" \
             REGISTRY_LOG="$dir/registry.log" \
-            bash "$dir/launch.sh" > "$dir/stdout" 2> "$dir/stderr" || rc=$?
+            bash "$dir/launch.sh" ${launch_args[@]+"${launch_args[@]}"} > "$dir/stdout" 2> "$dir/stderr" || rc=$?
         retained="$TEST_TMP_DIR/.octo-worktree-repo-$wp"
         if [[ "$rc" == "$expected_status" && -f "$retained/wp.txt" ]] &&
             { [[ -d "$expected_path" ]] || [[ "$(cat "$expected_path")" == 'preserve me' ]]; } &&
