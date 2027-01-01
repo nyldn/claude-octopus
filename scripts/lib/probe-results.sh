@@ -88,6 +88,8 @@ probe_result_file_status() {
         else
             echo "failed:empty-output"
         fi
+    elif [[ "$status_line" == "## Status: STALLED" || "$status_line" == "## Status: STALLED "* ]]; then
+        echo "failed:stalled"
     elif [[ "$status_line" == "## Status: TIMEOUT (RESEARCH PROBE)" ]]; then
         echo "timeout:research-probe"
     elif [[ "$status_line" == "## Status: TIMEOUT"* ]]; then

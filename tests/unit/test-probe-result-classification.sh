@@ -128,15 +128,28 @@ else
     test_fail "typed contributed artifact was rejected"
 fi
 
-test_case "partial synthesis skips header-only artifacts"
+stalled_body="$RESULT_DIR/codex-probe-stalled.md"
+sed 's/^## Status: SUCCESS$/## Status: STALLED - PARTIAL RESULTS (exit code: 76)/; s/The hybrid threshold remains valid./Unfinished evidence from the stalled seat./' \
+    "$success_body" > "$stalled_body"
+test_case "a stalled result cannot enter synthesis without a seat ledger"
+classification="$(probe_result_file_status "$stalled_body")"
+if [[ "$classification" == "failed:stalled" ]] && ! probe_result_file_is_usable "$stalled_body"; then
+    test_pass
+else
+    test_fail "stalled result remained synthesis eligible: $classification"
+fi
+
+test_case "partial synthesis skips header-only and stalled artifacts"
 RESULTS_DIR="$RESULT_DIR/progressive"
 mkdir -p "$RESULTS_DIR"
 cp "$header_only" "$RESULTS_DIR/codex-probe-999-0.md"
 cp "$success_body" "$RESULTS_DIR/gemini-probe-999-1.md"
+cp "$stalled_body" "$RESULTS_DIR/claude-sonnet-probe-999-2.md"
 partial="$(synthesize_probe_results_partial 999 "prompt" 1)"
 if [[ "$partial" == *"Partial Synthesis (1/1 results)"* && \
       "$partial" == *"The hybrid threshold remains valid."* && \
-      "$partial" != *"Validate Writer claims"* ]]; then
+      "$partial" != *"Validate Writer claims"* && \
+      "$partial" != *"Unfinished evidence from the stalled seat."* ]]; then
     test_pass
 else
     test_fail "expected partial synthesis to include only usable output, got: ${partial:-<empty>}"

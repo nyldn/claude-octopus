@@ -220,6 +220,23 @@ EOF
         test_fail "expected exit 78 when all providers required, got: $rc"
     fi
 
+    test_case "a stalled seat counts as a failure under both summary policies"
+    if (
+        export OCTOPUS_RUN_ID=summary-stalled-seat
+        write_agent_status codex ok 100 50 '' 1000 '' researcher completed-seat
+        write_agent_status claude-sonnet stalled 100 0 'No observable progress' 2000 '' researcher stalled-seat
+        for require_all in false true; do
+            rc=0
+            summary="$(OCTOPUS_REQUIRE_ALL="$require_all" render_agent_summary)" || rc=$?
+            [[ "$summary" == *'1 of 2 agents failed'* && "$summary" == *'No observable progress'* ]] || exit 1
+            if [[ "$require_all" == true ]]; then
+                [[ "$rc" == 78 ]] || exit 1
+            else
+                [[ "$rc" == 0 ]] || exit 1
+            fi
+        done
+    ); then test_pass; else test_fail "the summary missed a stalled provider"; fi
+
     seat_statuses() {
         printf '%s\n' "$1" | grep "^$2 " | awk -F '|' '{ gsub(/[^a-z]/, "", $2); print $2 }' | sort | paste -sd, -
     }

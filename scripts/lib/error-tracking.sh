@@ -788,7 +788,7 @@ PY_AGENT_LEDGER
 
     ok=$(awk -F '\t' '$2 == "ok" { n++ } END { print n + 0 }' <<< "$rows")
     degraded=$(awk -F '\t' '$2 == "degraded" { n++ } END { print n + 0 }' <<< "$rows")
-    failed=$(awk -F '\t' '$2 == "failed" { n++ } END { print n + 0 }' <<< "$rows")
+    failed=$(awk -F '\t' '$2 == "failed" || $2 == "stalled" { n++ } END { print n + 0 }' <<< "$rows")
     timeout=$(awk -F '\t' '$2 == "timeout" { n++ } END { print n + 0 }' <<< "$rows")
     cancelled=$(awk -F '\t' '$2 == "cancelled" { n++ } END { print n + 0 }' <<< "$rows")
     total=$((ok + degraded + failed + timeout + cancelled))
@@ -804,7 +804,7 @@ PY_AGENT_LEDGER
         case "$status" in
             ok) glyph="✓" ;;
             degraded) glyph="⚠" ;;
-            failed) glyph="✗" ;;
+            failed|stalled) glyph="✗" ;;
             timeout) glyph="⏱" ;;
             cancelled) glyph="⊘" ;;
             running) glyph="…" ;;
