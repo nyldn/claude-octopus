@@ -149,6 +149,20 @@ else
     test_fail "with Python: [$aiapi_network_with_python], without: [$aiapi_network_without_python]"
 fi
 
+test_case "AI API keeps its own credential during the bounded live health check"
+aiapi_live_result="$(
+    export "AIAPI_NETWORK_API_KEY=fixture-value" AIAPI_NETWORK_MODEL="fixture-aiapi-model" \
+        OCTO_ALLOWED_PROVIDERS=aiapi-network
+    unset AIAPI_NETWORK_ALLOWED_MODELS OCTOPUS_PROVIDERS_CONFIG
+    octo_provider_readiness_result aiapi-network live 2>/dev/null
+)"
+if jq -e '.provider == "aiapi-network" and .check_kind == "live" and
+    .status == "available" and .reason_code == "ready"' <<< "$aiapi_live_result" >/dev/null; then
+    test_pass
+else
+    test_fail "the bounded AI API health probe did not report available: $aiapi_live_result"
+fi
+
 test_case "live readiness explicitly runs a bounded registry health handler"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$fake_bin/ollama"
 printf '#!/usr/bin/env bash\nprintf called > %q\nexit 0\n' "$network_sentinel" > "$fake_bin/curl"

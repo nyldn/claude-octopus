@@ -15,6 +15,16 @@ def install(root, scripts):
     binaries.mkdir()
     for name in ("codex", "claude", "custom-claude"):
         binary = binaries / name
-        binary.write_text("#!/bin/sh\ncase \"$1\" in\n--help) echo --restricted --safe-mode;;\nsandbox) exit \"${TEST_BOUNDARY_FAILURE:-0}\";;\n*) exit 90;;\nesac\n")
+        binary.write_text('''#!/bin/sh
+if [ "${TEST_REQUIRE_AIAPI_ISOLATION:-0}" = 1 ] && [ -n "${AIAPI_NETWORK_API_KEY+x}" ]; then
+    exit 91
+fi
+case "$1" in
+--help) echo --restricted --safe-mode;;
+sandbox) exit "${TEST_BOUNDARY_FAILURE:-0}";;
+mcp) [ "${2:-}" = list ] || exit 90; printf '[]\\n';;
+*) exit 90;;
+esac
+''')
         binary.chmod(0o755)
     return str(binaries)

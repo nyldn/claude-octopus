@@ -475,20 +475,23 @@ run_package() {
     ( PATH="$STUB_BIN:$PATH" HOME="$TEST_TMP_DIR/home" bash "$dir/launch.sh" ) >/dev/null 2>&1 || true
 }
 
-test_case "Claude and Codex launchers load the selected Octopus plugin explicitly"
-make_stub 'printf "%s\n" "$@"'
+test_case "Claude and Codex launchers load the selected Octopus plugin without the AI API credential"
+make_stub '[[ -z "${AIAPI_NETWORK_API_KEY+x}" ]] || exit 91; printf "%s\n" "$@"'
 for index in "${!SKILL_FILES[@]}"; do
     skill="${SKILL_FILES[$index]}"
     wp="WP-PLUGIN-$index"
-    case "$skill" in
-        */.claude/skills/*)
-            CLAUDE_PLUGIN_ROOT="$PLUGIN_FIXTURE" CODEX_PLUGIN_ROOT="$TEST_TMP_DIR/missing" \
+    (
+        export "AIAPI_NETWORK_API_KEY=fixture-aiapi"
+        case "$skill" in
+            */.claude/skills/*)
+                CLAUDE_PLUGIN_ROOT="$PLUGIN_FIXTURE" CODEX_PLUGIN_ROOT="$TEST_TMP_DIR/missing" \
+                    run_package "$wp" "octo/$wp" "$FIXTURE" main "$skill"
+                ;;
+            *)
                 run_package "$wp" "octo/$wp" "$FIXTURE" main "$skill"
-            ;;
-        *)
-            run_package "$wp" "octo/$wp" "$FIXTURE" main "$skill"
-            ;;
-    esac
+                ;;
+        esac
+    )
     if [[ "$(cat "$TEST_TMP_DIR/$wp/output.md" 2>/dev/null)" == "-p"$'\n'"--plugin-dir"$'\n'"$PLUGIN_PHYSICAL" ]]; then
         test_pass
     else

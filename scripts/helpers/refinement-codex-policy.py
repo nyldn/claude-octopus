@@ -97,6 +97,7 @@ def flags(servers):
 
 def main():
     """Read the local inventory and emit flags without exposing credentials."""
+    os.environ.pop("AIAPI_NETWORK_API_KEY", None)
     try:
         result = subprocess.run(["codex", "mcp", "list", "--json", "-c", "features.apps=false",
                                  "-c", "features.plugins=false"],

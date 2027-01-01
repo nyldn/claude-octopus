@@ -627,7 +627,11 @@ EOF
         (( live_timeout > 30 )) && live_timeout=30
         (( live_timeout < 1 )) && live_timeout=1
         if declare -f _octo_run_bare_probe_with_timeout >/dev/null 2>&1; then
+            local -a health_probe_flags=()
+            # Only the registered AI API health handler needs this credential.
+            [[ "$provider" != aiapi-network ]] || health_probe_flags+=(--aiapi-health-check)
             _octo_run_bare_probe_with_timeout "$live_timeout" "$live_timeout" 0 \
+                ${health_probe_flags[@]+"${health_probe_flags[@]}"} \
                 "$readiness_env" -u BASH_ENV "_octo_vibe_check_context=${_octo_vibe_check_context:-selected}" \
                 "$readiness_bash" -c '
                     source "$1" 2>/dev/null || exit 125

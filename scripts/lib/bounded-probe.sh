@@ -58,7 +58,9 @@ _octo_run_bare_probe_with_timeout() {
     declare -f run_with_timeout >/dev/null 2>&1 || return 125
     # Keep the supervisor's interrupt trap in the calling shell. Its probe
     # process drops this key before starting the unrelated CLI.
-    if [[ -n "${AIAPI_NETWORK_API_KEY+x}" ]]; then
+    if [[ "${1:-}" == --aiapi-health-check ]]; then
+        shift
+    elif [[ -n "${AIAPI_NETWORK_API_KEY+x}" ]]; then
         local env_bin
         env_bin="$(command -p -v env)" || return 125
         set -- "$env_bin" -u AIAPI_NETWORK_API_KEY "$@"
