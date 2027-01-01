@@ -1383,6 +1383,8 @@ exec(sys.argv.pop(1))
             if (
                 cd "$fixture/project" || exit 1
                 export HOME="$fixture/$tree-legacy-bytes-$writer-home" USER=reviewer DESIGN_BODY='UI design fixture'
+                # Python rejects such names on output here but not in the C locales.
+                export LC_ALL=en_US.UTF-8
                 store=$(design_store "$PWD" "$HOME") || exit 1
                 mkdir -p "$store" || exit 1
                 predecessor=$'legacy-\377-design-1.md'
