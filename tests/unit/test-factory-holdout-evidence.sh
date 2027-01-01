@@ -2713,6 +2713,49 @@ for scoring_case in primary fallback oversize reserved-marker marker-lookalike; 
     ); then test_pass; else test_fail "satisfaction scoring omitted a constraint or sent a truncated prompt"; fi
 done
 
+for scoring_case in capped-stock capped-configured capped-chain persistence-failure changed-spec; do
+    test_case "satisfaction scoring retries only eligible capped replies: $scoring_case"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
+        case_dir="$TEST_TMP_DIR/satisfaction-retry-$scoring_case"
+        mkdir -p "$case_dir" && cd "$case_dir" || exit 1
+        expected_spec=$'## Purpose\nCheck the output.\n'
+        printf '%s' "$expected_spec" > spec.md
+        OCTOPUS_PROVIDERS_CONFIG="$PWD/providers.json"
+        if [[ "$scoring_case" != capped-stock ]]; then
+            OCTOPUS_FACTORY_SATISFACTION_AGENT=claude-sonnet
+            printf '%s\n' '{"routing":{"fallbackChains":{"factory":[{"provider":"codex"}]}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+        fi
+        run_agent_sync() {
+            printf '%s\n' "$1" >> attempts
+            if [[ "$1" == claude-sonnet ]]; then
+                case "$scoring_case" in
+                    persistence-failure) return 74 ;;
+                    changed-spec) printf '\nChanged specification.\n' >> spec.md ;;
+                esac
+                printf 'behavior_coverage: 0\nconstraint_adherence: 0\nquality: 0\n'
+                return 65
+            fi
+            [[ "$scoring_case" != capped-chain ]] || return 65
+            printf 'behavior_coverage: 1\nconstraint_adherence: 1\nquality: 1\n'
+        }
+        status=0
+        score_satisfaction . 0.90 1 "$expected_spec" > result 2> errors || status=$?
+        case "$scoring_case" in
+            capped-configured)
+                [[ "$status" == 0 && "$(<attempts)" == $'claude-sonnet\ncodex' && "$(<result)" == '1|PASS' ]] &&
+                    jq -e '.composite == 1 and .verdict == "PASS"' satisfaction-scores.json >/dev/null
+                ;;
+            capped-chain)
+                [[ "$status" == 1 && "$(<attempts)" == $'claude-sonnet\ncodex' && ! -s result && ! -e satisfaction-scores.json ]]
+                ;;
+            *)
+                [[ "$status" == 1 && "$(<attempts)" == claude-sonnet && ! -s result && ! -e satisfaction-scores.json ]]
+                ;;
+        esac
+    ); then test_pass; else test_fail "unexpected satisfaction retry for $scoring_case"; fi
+done
+
 test_case "Factory rejects a reserved marker before contacting a provider"
 if (
     source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"

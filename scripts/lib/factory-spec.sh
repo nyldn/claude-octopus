@@ -97,7 +97,9 @@ _factory_routes() {
         [[ "$agent" == "$primary" ]] || factory_agents+=("$agent")
     done <<< "$alternatives"
     if [[ "$operation" == scenarios ]]; then factory_supplement=false; fi
-    if [[ "$operation" == quality ]]; then factory_configured_quality=true; fi
+    if [[ "$operation" == quality || "$operation" == satisfaction ]]; then
+        factory_configured_evaluation=true
+    fi
     log INFO "Factory $operation requested $primary" >&2
 }
 
@@ -544,7 +546,7 @@ ${spec_content}
 {\"completeness\":0.0,\"clarity\":0.0,\"testability\":0.0,\"feasibility\":0.0,\"specificity\":0.0,\"structure\":0.0,\"consistency\":0.0,\"behavioral_coverage\":0.0,\"constraint_clarity\":0.0,\"dependency_completeness\":0.0,\"acceptance_criteria\":0.0,\"complexity_match\":0.0}"
 
     # Only configured alternatives may retry capped replies or health refusals.
-    local nqs_result provider dispatch_status factory_configured_quality=false
+    local nqs_result provider dispatch_status factory_configured_evaluation=false
     local -a factory_agents
     _factory_routes quality spec-quality-analyst claude-sonnet agy || return 1
     for provider in "${factory_agents[@]}"; do
@@ -560,12 +562,12 @@ ${spec_content}
         case "$dispatch_status" in
             65)
                 nqs_result=""
-                [[ "$factory_configured_quality" == true ]] || break
+                [[ "$factory_configured_evaluation" == true ]] || break
                 continue
                 ;;
             74) return 1 ;;  # A persistence failure must stop scoring.
         esac
-        if [[ "$factory_configured_quality" == true && "$dispatch_status" == 1 &&
+        if [[ "$factory_configured_evaluation" == true && "$dispatch_status" == 1 &&
               "$nqs_result" == "[Provider "*" unavailable: "*"]" ]]; then
             continue
         fi
@@ -883,7 +885,7 @@ constraint_adherence: X.XX
 quality: X.XX
 justification: <2-3 sentences>"
 
-    local scoring_result="" evaluator evaluator_status
+    local scoring_result="" evaluator evaluator_status factory_configured_evaluation=false
     local -a factory_agents
     _factory_routes satisfaction evaluator claude-sonnet claude || return 1
     for evaluator in "${factory_agents[@]}"; do
@@ -907,8 +909,13 @@ justification: <2-3 sentences>"
             return 1
         fi
         if [[ "$evaluator_status" -eq 65 ]]; then
-            log ERROR "Satisfaction evaluation output was truncated"
-            return 1
+            scoring_result=""
+            if [[ "$factory_configured_evaluation" != true ]]; then
+                log ERROR "Satisfaction evaluation output was truncated"
+                return 1
+            fi
+            log WARN "Satisfaction evaluation output from $evaluator was truncated"
+            continue
         fi
         if [[ "$evaluator_status" -eq 0 && "$scoring_result" == *[![:space:]]* ]]; then
             break
