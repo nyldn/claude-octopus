@@ -167,7 +167,7 @@ if ! awk '
         tag = tolower(substr(text, RSTART, RLENGTH))
         sub(/^<\/?/, "", tag)
         sub(/[[:blank:]\/>].*$/, "", tag)
-        if (tag == "p" && substr(text, RSTART, 2) == "</") {
+        if (substr(text, RSTART, 2) == "</" && index(block_tags, " " tag " ")) {
           text = substr(text, 1, RSTART - 1)
           closed = 1
           break
@@ -175,7 +175,8 @@ if ! awk '
         if (!index(inline_tags, " " tag " ")) return
         text = substr(text, 1, RSTART - 1) (tag == "br" ? " " : "") substr(text, RSTART + RLENGTH)
       }
-      if (text ~ /[<>]/) return
+      # A comparison operator is text. Unparsed markup is not evidence.
+      if (text ~ /<([[:alpha:]!?]|\/)/) return
       content = content " " text
       if (closed) break
     }
