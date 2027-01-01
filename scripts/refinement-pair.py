@@ -70,17 +70,19 @@ def terminate_owned_children(children):
     # Unreaped leaders reserve their PIDs and process-group IDs. Reaping a leader
     # before the final group signal could target a subsequently reused group ID.
     """Signal owned process groups before reaping their session leaders."""
+    # macOS answers EPERM when every process in a group has exited. The wait below
+    # still fails if a judge is alive.
     for child in children:
         try:
             os.killpg(child.pid, signal.SIGTERM)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
             pass
     if children:
         time.sleep(0.2)
     for child in children:
         try:
             os.killpg(child.pid, signal.SIGKILL)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
             pass
     for child in children:
         child.wait(timeout=1)
@@ -223,9 +225,14 @@ def main():
     finally:
         lock.rmdir()
     children, streams, statuses = [], [], []
+    launching = cancelled = False
     def cancel(signum, frame):
         """Enter finalization so every owned judge process is stopped."""
-        raise InterruptedError("paired dispatch cancelled")
+        nonlocal cancelled
+        cancelled = True
+        # Raising inside Popen would lose the PID of a judge that already started.
+        if not launching:
+            raise InterruptedError("paired dispatch cancelled")
     signal.signal(signal.SIGTERM, cancel)
     signal.signal(signal.SIGINT, cancel)
     signal.signal(signal.SIGHUP, cancel)
@@ -255,10 +262,14 @@ def main():
                        'printf "%s\\n" "$seat_status" > "$OCTOPUS_REFINEMENT_EXIT_FILE.tmp" && '
                        'mv "$OCTOPUS_REFINEMENT_EXIT_FILE.tmp" "$OCTOPUS_REFINEMENT_EXIT_FILE"; '
                        'while :; do sleep 60; done')
+            launching = True
             children.append(subprocess.Popen(["/bin/sh", "-c", wrapper, "refinement-seat",
                 str(Path(__file__).with_name("refinement-judge.sh")), provider,
                 str(remaining), str(request), f"{pair}-{index}", str(seat)], env=env,
                 stdout=stdout, stderr=stderr, start_new_session=True))
+            launching = False
+            if cancelled:
+                raise InterruptedError("paired dispatch cancelled")
         while True:
             codes = [int(path.read_text()) if path.exists() else None for path in statuses]
             # A real failure ends the pair at once. A seat refused before its
