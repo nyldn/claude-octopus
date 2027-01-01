@@ -126,8 +126,7 @@ if ! awk '
   # A paragraph can end at its closing tag or at the boundary of its HTML
   # block or Markdown container.
   function scan_html_paragraph(text, quoted,    at, content, closed, comment_start, comment_end, in_comment, tag) {
-    if (section == "" || present[section] || !match(tolower(text), "^<p" html_attributes "[[:blank:]]*>")) return
-    text = substr(text, RLENGTH + 1)
+    if (section == "" || present[section]) return
     for (at = record; at <= NR; at++) {
       if (at != record) {
         text = lines[at]
@@ -200,9 +199,19 @@ if ! awk '
   }
   # Follow tags in an HTML block, skipping opaque regions even when their
   # opening token follows another tag or paragraph text on the same line.
-  function scan_html_block_line(text, quoted,    tag, raw_end, next_tag, tag_end) {
+  function scan_html_block_line(text, quoted,    tag, raw_end, next_tag, tag_end, paragraph_tag) {
     if (html_tag_pending[quoted]) {
       tag_end = skip_html_tag(text, quoted)
+      if (html_paragraph_tag[quoted] != "") {
+        if (!tag_end) {
+          html_paragraph_tag[quoted] = html_paragraph_tag[quoted] " " text
+        } else {
+          paragraph_tag = html_paragraph_tag[quoted] " " substr(text, 1, tag_end)
+          html_paragraph_tag[quoted] = ""
+          if (tolower(paragraph_tag) ~ ("^<p" html_attributes "[[:blank:]]*>$"))
+            scan_html_paragraph(substr(text, tag_end + 1), quoted)
+        }
+      }
       if (!tag_end) return
       text = substr(text, tag_end + 1)
     }
@@ -215,7 +224,8 @@ if ! awk '
       next_tag = index(text, "<")
       if (!next_tag) return
       text = substr(text, next_tag)
-      if (tolower(text) ~ /^<p([[:blank:]>]|$)/) scan_html_paragraph(text, quoted)
+      if (match(tolower(text), "^<p" html_attributes "[[:blank:]]*>"))
+        scan_html_paragraph(substr(text, RLENGTH + 1), quoted)
       raw_end = literal_html_end(text, 1)
       if (raw_end != "" && raw_end != "^$") {
         if (match(tolower(text), /^<(pre|script|style|textarea)/)) {
@@ -227,7 +237,10 @@ if ! awk '
         text = substr(text, RLENGTH + 1)
       } else if (text ~ /^<\/?[A-Za-z][A-Za-z0-9-]*([[:blank:]\/>]|$)/) {
         tag_end = skip_html_tag(text, quoted)
-        if (!tag_end) return
+        if (!tag_end) {
+          if (tolower(text) ~ /^<p([[:blank:]]|$)/) html_paragraph_tag[quoted] = text
+          return
+        }
         text = substr(text, tag_end + 1)
       } else {
         text = substr(text, 2)
@@ -373,7 +386,7 @@ if ! awk '
     }
     if (indent <= 3 && quote_fence == "" &&
         (quote_html_end = literal_html_end(text, in_paragraph)) != "") {
-      nested_html_end[1] = html_tag_quote[1] = ""
+      nested_html_end[1] = html_tag_quote[1] = html_paragraph_tag[1] = ""
       html_tag_pending[1] = 0
       if (quote_html_end == "^$") scan_html_block_line(text, 1)
       if (tolower(text) ~ quote_html_end) quote_html_end = ""
@@ -411,6 +424,18 @@ if ! awk '
     # begin a new list in the middle of a paragraph.
     return prefix == "" || (!list_interrupts(text, prefix) &&
       (!check_sibling || list_type(prefix) != list_delimiter[level + 1]))
+  }
+  # Formatting delimiters around comments contribute no requirement text.
+  # Retain backticks and escapes so literal comment syntax still counts.
+  function has_markdown_requirement(text,    opener, closer, visible) {
+    if (!index(text, "<!--")) return 1
+    while ((opener = index(text, "<!--"))) {
+      closer = index(substr(text, opener + 4), "-->")
+      if (!closer) break
+      visible = visible substr(text, 1, opener - 1)
+      text = substr(text, opener + closer + 6)
+    }
+    return (visible text) ~ /[^[:space:]*_~]/
   }
   BEGIN {
     attribute = "[A-Za-z_:][A-Za-z0-9_.:-]*"
@@ -480,7 +505,7 @@ if ! awk '
     }
     if (!lazy && fence == "" && html_end == "" && indent <= list_indent[depth] + 3) {
       html_end = literal_html_end(line, paragraph)
-      nested_html_end[0] = html_tag_quote[0] = ""
+      nested_html_end[0] = html_tag_quote[0] = html_paragraph_tag[0] = ""
       html_tag_pending[0] = 0
     }
     if (html_end != "") {
@@ -535,7 +560,8 @@ if ! awk '
       section = ""
     } else if (section != "" && $(0) ~ /[^[:space:]]/ &&
         $(0) !~ /^(####?#?#?([[:blank:]]|$)|[[:blank:]]*What this should NOT be:[[:blank:]]*$)/ &&
-        list_prefix(trimmed) != trimmed) {
+        list_prefix(trimmed) != trimmed &&
+        has_markdown_requirement(line ~ /^>/ && !lazy ? container_text : line)) {
       present[section] = 1
     }
   }
