@@ -41,16 +41,16 @@ council_parallel_perf_cases() {
     council_response_has_verdict() { grep -q 'VERDICT: APPROVE' "$1" 2>/dev/null; }
     council_run_chair_fallback() { return 0; }
 
-    # Stubbed 1-second seats finishing in reverse order (seat 2 < seat 1 < seat 0)
+    # Stubbed 2-second seats finishing in reverse order (seat 2 < seat 1 < seat 0)
     # to verify deterministic index ordering under parallel execution.
     council_dispatch_member() {
         local persona
         persona="$(jq -r '.persona' <<< "$1")"
         case "$persona" in
-            backend-architect) sleep 1.05 ;;
-            security-auditor)  sleep 1.00 ;;
-            strategy-analyst)  sleep 0.95 ;;
-            *)                 sleep 1.00 ;;
+            backend-architect) sleep 2.10 ;;
+            security-auditor)  sleep 2.00 ;;
+            strategy-analyst)  sleep 1.90 ;;
+            *)                 sleep 2.00 ;;
         esac
         printf '## Review by %s\n\nDetailed independent assessment from %s.\n\nVERDICT: APPROVE\n' "$persona" "$persona"
     }
@@ -73,7 +73,7 @@ council_parallel_perf_cases() {
         test_fail "expected default=4 startup=4 explicit=(1,2,3,4) low=2 serial=1, got default=$default_limit startup=$startup_limit explicit=($explicit_1,$explicit_2,$explicit_3,$explicit_4) low=$explicit_low_limit serial=$serial_limit"
     fi
 
-    test_case "3 stubbed 1s council seats run >=30% faster in parallel than serial with deterministic seat ordering"
+    test_case "3 stubbed 2s council seats all overlap in parallel, with deterministic seat ordering"
     COUNCIL_RUN_DIR="$TEST_TMP_DIR/council-parallel"
     mkdir -p "$COUNCIL_RUN_DIR/responses" "$COUNCIL_RUN_DIR/stderr" "$COUNCIL_RUN_DIR/models"
     local t0 t1 parallel_ms
@@ -95,7 +95,9 @@ council_parallel_perf_cases() {
     serial_ms=$((s1 - s0))
     serial_order="$(jq -r '[.[] | "\(.index):\(.persona):\(.provider):\(.status)"] | join(",")' <<< "$COUNCIL_SEAT_RECORDS_JSON")"
 
-    if (( parallel_ms * 10 < serial_ms * 7 && parallel_ms < 2800 )) \
+    # Full overlap saves 3.9s of sleep and two at a time saves 2s. Comparing the saving
+    # cancels the fixed overhead that a slow runner adds to both runs.
+    if (( serial_ms - parallel_ms > 2700 )) \
         && [[ "$seat_order" == "0:backend-architect:codex:responded,1:security-auditor:agy:responded,2:strategy-analyst:claude:responded" ]] \
         && [[ "$file_order" == "00-backend-architect.md,01-security-auditor.md,02-strategy-analyst.md" ]] \
         && [[ "$COUNCIL_RESPONSES_RECEIVED" == "3" ]]; then
@@ -104,8 +106,8 @@ council_parallel_perf_cases() {
         test_fail "parallel_ms=${parallel_ms}ms serial_ms=${serial_ms}ms seat_order=${seat_order} file_order=${file_order} received=${COUNCIL_RESPONSES_RECEIVED}"
     fi
 
-    test_case "OCTOPUS_COUNCIL_MAX_PARALLEL=1 preserves serial execution (>=3s) with identical ordering"
-    if (( serial_ms >= 3000 )) \
+    test_case "OCTOPUS_COUNCIL_MAX_PARALLEL=1 preserves serial execution (>=6s) with identical ordering"
+    if (( serial_ms >= 6000 )) \
         && [[ "$serial_order" == "$seat_order" ]] \
         && [[ "$COUNCIL_RESPONSES_RECEIVED" == "3" ]]; then
         test_pass

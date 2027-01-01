@@ -852,7 +852,9 @@ Council preset (`AI Debate Hub`) — structured debates between Claude and avail
 - Claude, Antigravity CLI, and Codex CLI debate the topic
 - Claude acts as both participant and moderator
 - Anti-sycophancy gate prevents consensus from forming too easily
-- Requests one elaboration for a low-scoring answer and checks the reply before using it in synthesis
+- Requests one elaboration for a low-scoring answer. A passing elaboration replaces the original reply.
+- Uses accepted replies in final synthesis in both modes and in moderator analysis in cross-critique mode.
+  Blinded analysis uses the notes saved before advisors respond.
 - Reports incomplete rounds when fewer than two providers have accepted answers
 - Produces synthesis with concrete recommendation
 
@@ -1664,6 +1666,7 @@ Restrict Edit and Write operations to a specific directory boundary.
 
 **What it does:**
 - Blocks Edit/Write to files **outside** the specified directory
+- Accepts Codex patches with blank context lines when the edits stay within the boundary
 - Read, Bash, Glob, Grep remain unrestricted (investigation is not blocked)
 - Session-scoped
 
@@ -1867,6 +1870,12 @@ Resume looks for saved project state at the checkout root, including when you
 start in a subdirectory. Supply a feature directory or its saved spec path when
 the checkout contains multiple features. Resume uses the saved plan for
 implementation when available. It preserves an optional follow-up prompt.
+The session handoff lists up to five hyphen bullets in file order from sections
+with unindented level-two headings. It recognizes `Pending`, `Tasks`, or
+`Remaining` at the start of the heading text when the name is followed by a
+space, a tab, or the end of the line. Checked tasks and bullets under nested
+headings count toward the limit. When restoring saved project state, Resume
+separately displays recent entries from the `## History` section.
 
 To continue an explicit Claude agent ID, use a host with Agent Teams and
 `SendMessage`, and select `--timeout 0` for native continuation. Check
