@@ -825,10 +825,28 @@ _octo_segment_provider() {
             return 0
             ;;
         codex)
+            # Root options may come before the subcommand, e.g.
+            # `codex -m MODEL exec ...` or `codex -c key=value review`. Codex
+            # applies them to the subcommand, so skip them (and their values)
+            # to find the word that picks the mode.
+            local -a root_args=("$@")
+            local k=0
+            while [[ $k -lt ${#root_args[@]} ]]; do
+                case "${root_args[k]}" in
+                    -c|--config|--enable|--disable|-m|--model|-p|--profile|-s|--sandbox|\
+                    -C|--cd|--add-dir|--local-provider)
+                        k=$((k + 2))
+                        ;;
+                    --|--version|-V|--help|-h) break ;;
+                    -*) k=$((k + 1)) ;;
+                    *) break ;;
+                esac
+            done
+            local root_arg="${root_args[k]:-}" next_arg="${root_args[k+1]:-}"
             # Subcommands that run to completion without a TTY. Bare prompts,
             # the interactive entry points (resume, fork, app, cloud, agents),
             # the long-running servers and anything unknown stay blocked.
-            case "$first_arg" in
+            case "$root_arg" in
                 exec|e|review|--version|-V|--help|-h|help|login|logout|auth|completion|\
                 mcp|plugin|doctor|features|apply|a|sandbox|debug|archive|unarchive|\
                 queue|migrate-rollouts)
@@ -837,8 +855,8 @@ _octo_segment_provider() {
             esac
             # `app-server` itself is a long-running server, but its schema
             # generators write files and exit.
-            if [[ "$first_arg" == "app-server" ]]; then
-                case "${2:-}" in
+            if [[ "$root_arg" == "app-server" ]]; then
+                case "$next_arg" in
                     generate-json-schema|generate-ts) return 1 ;;
                 esac
             fi

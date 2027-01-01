@@ -165,6 +165,25 @@ else
     test_fail "expected Codex help requests to be allowed, denied:$denied"
 fi
 
+test_case "allows Codex subcommands after root options"
+denied=""
+for command in \
+    'codex -m gpt-5.4 exec --skip-git-repo-check "hello"' \
+    'codex --model gpt-5.4 e -' \
+    'codex -c model_reasoning_effort=high exec "hello"' \
+    'codex --config sandbox_mode=read-only --enable web_search exec -' \
+    'codex --cd repo review --uncommitted' \
+    'codex -s read-only --dangerously-bypass-hook-trust exec "hello"' \
+    'codex -c key=value app-server generate-ts --out bindings'; do
+    output="$(run_hook "$command")"
+    [[ -z "$output" ]] || denied="$denied [$command]"
+done
+if [[ -z "$denied" ]]; then
+    test_pass
+else
+    test_fail "expected subcommands after root options to be allowed, denied:$denied"
+fi
+
 test_case "allows Codex app-server schema generators"
 denied=""
 for command in \
@@ -186,6 +205,11 @@ for command in \
     'codex' \
     'codex "fix the bug"' \
     'codex --model gpt-5.4 "fix the bug"' \
+    'codex -m gpt-5.4 -c key=value "fix the bug"' \
+    'codex -m exec' \
+    'codex -c key=value -- exec' \
+    'codex --full-auto resume --last' \
+    'codex -m gpt-5.4 app-server' \
     'codex "explain what --help does"' \
     'codex resume --last' \
     'codex fork' \

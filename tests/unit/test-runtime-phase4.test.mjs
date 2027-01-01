@@ -679,6 +679,13 @@ test('guard.mjs direct provider CLI guard blocks unsafe codex/qwen/gemini and al
   // Allowed
   assert.equal(runBash('codex exec --skip-git-repo-check "write a script"'), 'allow');
   assert.equal(runBash('codex review --uncommitted'), 'allow');
+  // Root options before the subcommand
+  assert.equal(runBash('codex -m gpt-5.4 exec --skip-git-repo-check "hi"'), 'allow');
+  assert.equal(runBash('codex -c model_reasoning_effort=high exec -'), 'allow');
+  assert.equal(runBash('codex --cd repo review --uncommitted'), 'allow');
+  assert.equal(runBash('codex -m gpt-5.4 "prompt"'), 'deny');
+  assert.equal(runBash('codex -m exec'), 'deny');
+  assert.equal(runBash('codex -c key=value -- exec'), 'deny');
   assert.equal(runBash('codex --version'), 'allow');
   assert.equal(runBash('qwen --version'), 'allow');
   assert.equal(runBash('gemini --help'), 'allow');

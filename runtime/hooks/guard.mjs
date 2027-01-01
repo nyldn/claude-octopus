@@ -30,6 +30,12 @@ const CODEX_ALLOWED_SUBCOMMANDS = new Set([
   'queue', 'migrate-rollouts',
 ]);
 
+// Root options that take a value and may come before a Codex subcommand.
+const CODEX_ROOT_VALUE_OPTIONS = new Set([
+  '-c', '--config', '--enable', '--disable', '-m', '--model', '-p', '--profile',
+  '-s', '--sandbox', '-C', '--cd', '--add-dir', '--local-provider',
+]);
+
 const SAFE_INSPECT_ARGS = new Set(['--version', '--help', '-h', '-v', 'version', 'help']);
 
 /**
@@ -1020,8 +1026,19 @@ function detectDirectProviderInSegment(segment) {
   }
 
   if (provider === 'codex') {
-    if (CODEX_ALLOWED_SUBCOMMANDS.has(firstArg)) return '';
-    if (firstArg === 'app-server' && ['generate-json-schema', 'generate-ts'].includes(rest[1] || '')) {
+    // Skip root options such as `-m MODEL` or `-c key=value`; Codex applies
+    // them to the subcommand that follows.
+    let k = 0;
+    while (k < rest.length) {
+      const arg = rest[k];
+      if (CODEX_ROOT_VALUE_OPTIONS.has(arg)) k += 2;
+      else if (['--', '--version', '-V', '--help', '-h'].includes(arg)) break;
+      else if (arg.startsWith('-')) k += 1;
+      else break;
+    }
+    const rootArg = rest[k] || '';
+    if (CODEX_ALLOWED_SUBCOMMANDS.has(rootArg)) return '';
+    if (rootArg === 'app-server' && ['generate-json-schema', 'generate-ts'].includes(rest[k + 1] || '')) {
       return '';
     }
     for (const arg of rest) {
