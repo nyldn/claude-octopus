@@ -4,13 +4,33 @@
 
 ### Fixed
 
-- Cancelling Refine stops both judges, including one that is still starting.
-- Run non-interactive Codex commands with root options such as `-m MODEL` or `-c key=value`.
 - Accept complete Chat Completions URLs and reject gateway errors, even when they include partial choices.
 
 ### Added
 
 - Add [Xindu](docs/PROVIDERS.md#xindu-setup) as an opt-in agent with its own API key and no default model.
+
+## [12.3.19] - 2027-01-01
+
+### Fixed
+
+- Cancelling Refine stops both judges, including one that is still starting. ([#1904])
+- Design Lineage keeps saved designs on their Git branch and rejects unreadable text before saving. ([#1838], [#1304])
+- The Codex hook accepts root options such as `-m MODEL` and `-c key=value`. ([#1905])
+- Design Lineage lists saved designs with non-UTF-8 filenames. ([#1908])
+- Develop detects file changes and resolved findings consistently across locales. ([#1908])
+
+### Changed
+
+- Give timing-sensitive test fixtures more time on busy runners. ([#1903], [#1906], [#1907])
+
+[#1838]: https://github.com/nyldn/claude-octopus/pull/1838
+[#1903]: https://github.com/nyldn/claude-octopus/pull/1903
+[#1904]: https://github.com/nyldn/claude-octopus/pull/1904
+[#1905]: https://github.com/nyldn/claude-octopus/pull/1905
+[#1906]: https://github.com/nyldn/claude-octopus/pull/1906
+[#1907]: https://github.com/nyldn/claude-octopus/pull/1907
+[#1908]: https://github.com/nyldn/claude-octopus/pull/1908
 
 ## [12.3.18] - 2026-12-31
 

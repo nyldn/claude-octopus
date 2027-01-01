@@ -3240,13 +3240,17 @@ tangle_normal_finding_keys() {
               | sub(" $"; ""))
           ]
         | @json
-    ''' "$findings_file" 2>/dev/null | sort -u || true
+    ''' "$findings_file" 2>/dev/null | LC_ALL=C sort -u || true
 }
 
 tangle_resolved_finding_count() {
     local previous_keys="$1"
     local current_keys="$2"
-    comm -23         <(printf '%s\n' "$previous_keys" | sed '/^$/d' | sort -u)         <(printf '%s\n' "$current_keys" | sed '/^$/d' | sort -u)         | awk 'NF { n++ } END { print n + 0 }'
+    # Byte order, because sort and comm can disagree about order in other locales.
+    LC_ALL=C comm -23 \
+        <(printf '%s\n' "$previous_keys" | sed '/^$/d' | LC_ALL=C sort -u) \
+        <(printf '%s\n' "$current_keys" | sed '/^$/d' | LC_ALL=C sort -u) \
+        | awk 'NF { n++ } END { print n + 0 }'
 }
 
 # Fingerprint only the actionable validation-gate decision. This lets the

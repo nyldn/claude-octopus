@@ -226,6 +226,8 @@ def publish(staged, store):
 
 
 def main():
+    # Print filenames that are not valid UTF-8 byte for byte; most locales reject them by default.
+    sys.stdout.reconfigure(errors="surrogateescape")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     operation = parser.add_mutually_exclusive_group()
