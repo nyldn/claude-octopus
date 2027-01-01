@@ -825,20 +825,32 @@ _octo_segment_provider() {
             return 0
             ;;
         codex)
-            # Root options may come before the subcommand, e.g.
-            # `codex -m MODEL exec ...` or `codex -c key=value review`. Codex
-            # applies them to the subcommand, so skip them (and their values)
-            # to find the word that picks the mode.
+            # Only skip recognized root options with known arity. Keep this
+            # list in sync with runtime/hooks/guard.mjs.
             local -a root_args=("$@")
+            local option
             local k=0
             while [[ $k -lt ${#root_args[@]} ]]; do
-                case "${root_args[k]}" in
+                option="${root_args[k]}"
+                case "${option%%=*}" in
+                    -i|--image)
+                        # A separate image list can swallow the subcommand.
+                        [[ "$option" == *=?* ]] || break
+                        k=$((k + 1))
+                        ;;
                     -c|--config|--enable|--disable|-m|--model|-p|--profile|-s|--sandbox|\
                     -C|--cd|--add-dir|--local-provider)
-                        k=$((k + 2))
+                        if [[ "$option" == *=* ]]; then
+                            k=$((k + 1))
+                        else
+                            [[ -n "${root_args[k+1]:-}" && "${root_args[k+1]}" != -* ]] || break
+                            k=$((k + 2))
+                        fi
                         ;;
-                    --|--version|-V|--help|-h) break ;;
-                    -*) k=$((k + 1)) ;;
+                    --oss|--strict-config|--search)
+                        [[ "$option" != *=* ]] || break
+                        k=$((k + 1))
+                        ;;
                     *) break ;;
                 esac
             done

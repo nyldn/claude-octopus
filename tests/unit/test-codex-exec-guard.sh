@@ -173,7 +173,10 @@ for command in \
     'codex -c model_reasoning_effort=high exec "hello"' \
     'codex --config sandbox_mode=read-only --enable web_search exec -' \
     'codex --cd repo review --uncommitted' \
-    'codex -s read-only --dangerously-bypass-hook-trust exec "hello"' \
+    'codex -s read-only --oss exec "hello"' \
+    'codex --image=photo.png exec "caption"' \
+    'codex -i=photo.png review --uncommitted' \
+    'codex --model=gpt-5.4 exec -' \
     'codex -c key=value app-server generate-ts --out bindings'; do
     output="$(run_hook "$command")"
     [[ -z "$output" ]] || denied="$denied [$command]"
@@ -207,6 +210,11 @@ for command in \
     'codex --model gpt-5.4 "fix the bug"' \
     'codex -m gpt-5.4 -c key=value "fix the bug"' \
     'codex -m exec' \
+    'codex --fictitious-root-option exec "hello"' \
+    'codex --image photo.png "caption"' \
+    'codex --image photo.png exec' \
+    'codex -i photo.png review' \
+    'codex -i photo.png' \
     'codex -c key=value -- exec' \
     'codex --full-auto resume --last' \
     'codex -m gpt-5.4 app-server' \

@@ -683,8 +683,17 @@ test('guard.mjs direct provider CLI guard blocks unsafe codex/qwen/gemini and al
   assert.equal(runBash('codex -m gpt-5.4 exec --skip-git-repo-check "hi"'), 'allow');
   assert.equal(runBash('codex -c model_reasoning_effort=high exec -'), 'allow');
   assert.equal(runBash('codex --cd repo review --uncommitted'), 'allow');
+  assert.equal(runBash('codex -s read-only --oss exec "hi"'), 'allow');
+  assert.equal(runBash('codex --image=photo.png exec "caption"'), 'allow');
+  assert.equal(runBash('codex -i=photo.png review --uncommitted'), 'allow');
+  assert.equal(runBash('codex --model=gpt-5.4 exec -'), 'allow');
   assert.equal(runBash('codex -m gpt-5.4 "prompt"'), 'deny');
   assert.equal(runBash('codex -m exec'), 'deny');
+  assert.equal(runBash('codex --fictitious-root-option exec "hi"'), 'deny');
+  assert.equal(runBash('codex --image photo.png "caption"'), 'deny');
+  assert.equal(runBash('codex --image photo.png exec'), 'deny');
+  assert.equal(runBash('codex -i photo.png review'), 'deny');
+  assert.equal(runBash('codex -i photo.png'), 'deny');
   assert.equal(runBash('codex -c key=value -- exec'), 'deny');
   assert.equal(runBash('codex --version'), 'allow');
   assert.equal(runBash('qwen --version'), 'allow');

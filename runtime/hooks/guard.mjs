@@ -30,11 +30,12 @@ const CODEX_ALLOWED_SUBCOMMANDS = new Set([
   'queue', 'migrate-rollouts',
 ]);
 
-// Root options that take a value and may come before a Codex subcommand.
+// Keep root option arity in sync with hooks/codex-exec-guard.sh.
 const CODEX_ROOT_VALUE_OPTIONS = new Set([
   '-c', '--config', '--enable', '--disable', '-m', '--model', '-p', '--profile',
   '-s', '--sandbox', '-C', '--cd', '--add-dir', '--local-provider',
 ]);
+const CODEX_ROOT_FLAGS = new Set(['--oss', '--strict-config', '--search']);
 
 const SAFE_INSPECT_ARGS = new Set(['--version', '--help', '-h', '-v', 'version', 'help']);
 
@@ -1026,15 +1027,21 @@ function detectDirectProviderInSegment(segment) {
   }
 
   if (provider === 'codex') {
-    // Skip root options such as `-m MODEL` or `-c key=value`; Codex applies
-    // them to the subcommand that follows.
     let k = 0;
     while (k < rest.length) {
       const arg = rest[k];
-      if (CODEX_ROOT_VALUE_OPTIONS.has(arg)) k += 2;
-      else if (['--', '--version', '-V', '--help', '-h'].includes(arg)) break;
-      else if (arg.startsWith('-')) k += 1;
-      else break;
+      const [option] = arg.split('=', 1);
+      if (option === '-i' || option === '--image') {
+        // A separate image list can swallow the subcommand.
+        if (arg.length <= option.length + 1) break;
+        k += 1;
+      } else if (CODEX_ROOT_FLAGS.has(arg) || (arg !== option && CODEX_ROOT_VALUE_OPTIONS.has(option))) {
+        k += 1;
+      } else if (CODEX_ROOT_VALUE_OPTIONS.has(arg) && rest[k + 1] && !rest[k + 1].startsWith('-')) {
+        k += 2;
+      } else {
+        break;
+      }
     }
     const rootArg = rest[k] || '';
     if (CODEX_ALLOWED_SUBCOMMANDS.has(rootArg)) return '';
