@@ -1160,6 +1160,44 @@ group_xindu_agent() {
     fi
 
     export "XINDU_API_KEY=xindu-fixture"
+    test_case "dispatch preflight admits an exact Xindu seat without saving a default"
+    if (
+        export WORKSPACE_DIR="$TEST_TMP_DIR" XINDU_ALLOWED_MODELS=vendor/model
+        local CYAN="" GREEN="" RED="" YELLOW="" DIM="" NC=""
+        unset XINDU_MODEL OCTOPUS_XINDU_MODEL OCTOPUS_COUNCIL_DEFAULT_PROVIDERS OCTOPUS_PREFLIGHT_PROVIDERS
+        printf '%s\n' '{}' > "$OCTOPUS_PROVIDERS_CONFIG"
+        provider_smoke_test() { return 0; }
+        detect_enterprise_backend() { return 0; }
+        preflight_cache_valid() { return 1; }
+        preflight_cache_write() { [[ "$2" == false ]]; }
+        preflight_check false xindu-agent:vendor/model dispatch >/dev/null || exit 1
+        preflight_check false xindu:vendor/model dispatch >/dev/null || exit 1
+        OCTOPUS_PREFLIGHT_PROVIDERS=xindu preflight_check false xindu-agent:vendor/model dispatch >/dev/null || exit 1
+        [[ -z "${XINDU_MODEL+x}" && "$(_octo_provider_static_readiness xindu)" == degraded\|model-missing\|* ]]
+    ); then
+        test_pass
+    else
+        test_fail "an explicit Xindu seat needed a default or changed broad readiness"
+    fi
+
+    test_case "exact Xindu preflight refuses disabled, disallowed and keyless seats despite a warm cache"
+    if (
+        export WORKSPACE_DIR="$TEST_TMP_DIR" XINDU_MODEL=vendor/default
+        preflight_cache_valid() { return 0; }
+        preflight_cache_read() { printf '0\n'; }
+        if XINDU_ALLOWED_MODELS=vendor/default preflight_check false xindu-agent:vendor/model dispatch >/dev/null ||
+            XINDU_API_KEY='' preflight_check false xindu-agent:vendor/default dispatch >/dev/null ||
+            OCTO_ALLOWED_PROVIDERS=codex preflight_check false xindu-agent:vendor/default dispatch >/dev/null ||
+            preflight_check false xindu-agent: dispatch >/dev/null; then
+            exit 1
+        fi
+        [[ "$XINDU_MODEL" == vendor/default ]]
+    ); then
+        test_pass
+    else
+        test_fail "a broad preflight cache overrode the explicit Xindu seat"
+    fi
+
     test_case "model-config saves allowed defaults and refuses invalid or explicit-only defaults"
     local config_helper="$PLUGIN_DIR/scripts/helpers/octo-model-config.sh"
     if bash "$config_helper" set xindu gemini-4-argon >/dev/null &&

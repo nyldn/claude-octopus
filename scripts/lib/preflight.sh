@@ -828,6 +828,24 @@ preflight_check() {
     local check_context="${3:-static}"
     local workflow_dispatch=false
     case "$check_context" in dispatch|auto-dispatch|non-roster-dispatch) workflow_dispatch=true ;; esac
+    local exact_xindu=false
+    if [[ "$workflow_dispatch" == true && ( "$selected_provider" == xindu:* || "$selected_provider" == xindu-agent:* ) ]]; then
+        # Use the explicit model in readiness (including a fixed panel) without
+        # leaving a default behind or treating it as broad discovery evidence.
+        local XINDU_MODEL="${selected_provider#*:}"
+        export XINDU_MODEL
+        if ! octo_xindu_model "$XINDU_MODEL" >/dev/null; then
+            log ERROR "The requested Xindu model is invalid or excluded by the model allowlist."
+            return 1
+        fi
+        local xindu_readiness
+        xindu_readiness="$(_octo_provider_static_readiness xindu)" || return 1
+        if [[ "$xindu_readiness" != available\|ready\|* ]]; then
+            log ERROR "The requested Xindu seat is not ready. Check its credential and provider allowlist."
+            return 1
+        fi
+        exact_xindu=true
+    fi
     if [[ "$check_context" == non-roster-dispatch ]]; then
         # These workflows select their own seats. The local value also keeps
         # their broad cache separate from evidence for a pinned council roster.
@@ -867,7 +885,7 @@ preflight_check() {
     fi
 
     local broad_cache=true
-    if [[ "$selected_provider" == vibe || "$opencode_admission" == true ]]; then
+    if [[ "$selected_provider" == vibe || "$opencode_admission" == true || "$exact_xindu" == true ]]; then
         broad_cache=false
     fi
 
@@ -907,7 +925,7 @@ preflight_check() {
 
     # Performance: Return cached result if valid (unless forced)
     # Selected Vibe checks inspect the keyring that automatic scans defer.
-    if [[ "$force_check" != "true" && "$selected_provider" != vibe && "$opencode_admission" != true ]] && preflight_cache_valid; then
+    if [[ "$force_check" != "true" && "$broad_cache" == true ]] && preflight_cache_valid; then
         local cached_status
         cached_status=$(preflight_cache_read)
         if [[ "$cached_status" == "0" ]]; then
@@ -1158,7 +1176,7 @@ preflight_check() {
     fi
 
     # A selected-only result cannot replace the general discovery cache.
-    [[ "$selected_provider" != vibe && "$opencode_admission" != true ]] || return 0
+    [[ "$broad_cache" == true ]] || return 0
 
     # A provider that failed inconclusively is excluded only in this process, so
     # do not cache a pass that would let the next run skip checking it again.
