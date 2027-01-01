@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Cancelling Refine stops both judges, including one that is still starting.
 - Accept complete Chat Completions URLs and reject gateway errors, even when they include partial choices.
 
 ### Added
