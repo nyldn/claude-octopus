@@ -65,7 +65,8 @@ octo_codex_installed_version() {
     return 0
   fi
   local version
-  version="$(codex --version 2>/dev/null | head -1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' || true)"
+  version="$(unset AIAPI_NETWORK_API_KEY || exit 1
+    codex --version 2>/dev/null | head -1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' || true)" || version=""
   printf '%s\n' "${version:-unknown}"
 }
 

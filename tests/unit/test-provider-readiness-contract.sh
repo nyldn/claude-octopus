@@ -549,6 +549,7 @@ interrupt_probe="$TEST_TMP_DIR/interrupted-probe.sh"
 interrupt_runner="$TEST_TMP_DIR/interrupted-runner.sh"
 cat > "$interrupt_probe" <<'SH'
 #!/bin/sh
+test -z "${AIAPI_NETWORK_API_KEY+x}" || exit 1
 trap '' TERM
 printf '%s\n' "$$" > "$OCTO_INTERRUPT_CHILD_PID_FILE"
 while :; do sleep 1; done
@@ -560,9 +561,10 @@ source "$OCTO_BOUNDED_PROBE_LIB"
 _octo_run_bare_probe_with_timeout 30 28 2 "$OCTO_INTERRUPT_PROBE"
 SH
 chmod +x "$interrupt_probe" "$interrupt_runner"
-OCTO_BOUNDED_PROBE_LIB="$PROJECT_ROOT/scripts/lib/bounded-probe.sh" \
-OCTO_INTERRUPT_PROBE="$interrupt_probe" \
-OCTO_INTERRUPT_CHILD_PID_FILE="$interrupt_child_pid_file" \
+env "OCTO_BOUNDED_PROBE_LIB=$PROJECT_ROOT/scripts/lib/bounded-probe.sh" \
+    "OCTO_INTERRUPT_PROBE=$interrupt_probe" \
+    "OCTO_INTERRUPT_CHILD_PID_FILE=$interrupt_child_pid_file" \
+    "AIAPI_NETWORK_API_KEY=fixture-aiapi" \
     "$interrupt_runner" >/dev/null 2>&1 &
 interrupt_runner_pid=$!
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do

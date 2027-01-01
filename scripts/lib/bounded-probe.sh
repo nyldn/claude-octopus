@@ -56,6 +56,13 @@ _octo_run_bare_probe_with_timeout() {
 
     [[ "$total_timeout" -eq $((term_timeout + kill_grace)) ]] || return 125
     declare -f run_with_timeout >/dev/null 2>&1 || return 125
+    # Keep the supervisor's interrupt trap in the calling shell. Its probe
+    # process drops this key before starting the unrelated CLI.
+    if [[ -n "${AIAPI_NETWORK_API_KEY+x}" ]]; then
+        local env_bin
+        env_bin="$(command -p -v env)" || return 125
+        set -- "$env_bin" -u AIAPI_NETWORK_API_KEY "$@"
+    fi
 
     OCTOPUS_TIMEOUT_KILL_GRACE="$kill_grace" \
         run_with_timeout --portable-supervisor "$term_timeout" "$@"

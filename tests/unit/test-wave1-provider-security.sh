@@ -86,6 +86,29 @@ fi
 # SEC-3 & M-4: Cross-provider credential isolation & $PWD/.env opt-in
 # ═════════════════════════════════════════════════════════════════════════════
 
+test_case "local provider metadata probes omit the AI API credential"
+probe_bin="$TEST_TMP_DIR/probe-bin"
+mkdir -p "$probe_bin"
+cat > "$probe_bin/codex" <<'PROBE'
+#!/bin/bash
+[[ "$1" == --version && -z "${AIAPI_NETWORK_API_KEY+x}" ]] || exit 1
+printf 'codex-cli 0.171.0\n'
+PROBE
+chmod +x "$probe_bin/codex"
+if (
+    export PATH="$probe_bin:$PATH"
+    export "AIAPI_NETWORK_API_KEY=fixture-aiapi"
+    source "$PROJECT_ROOT/scripts/lib/provider-versions.sh"
+    source "$PROJECT_ROOT/scripts/lib/bounded-probe.sh"
+    [[ "$(octo_codex_installed_version)" == 0.171.0 ]] || exit 1
+    _octo_run_bare_probe_with_timeout 3 2 1 codex --version >/dev/null || exit 1
+    [[ "$AIAPI_NETWORK_API_KEY" == fixture-aiapi ]]
+); then
+    test_pass
+else
+    test_fail "a metadata probe did not run without the AI API credential or changed the parent environment"
+fi
+
 test_case "SEC-3: inheriting providers strip foreign API keys and webhook tokens while keeping own keys"
 sec3_home="$TEST_TMP_DIR/sec3-home"
 sec3_codex_home="$TEST_TMP_DIR/sec3-codex-home"

@@ -956,7 +956,7 @@ detect_enterprise_backend() {
     # Auth CLI detection (v2.1.41+): parse `claude auth status` output
     if [[ "$SUPPORTS_AUTH_CLI" == "true" ]]; then
         local auth_output
-        auth_output=$(unset MISTRAL_API_KEY || exit 1
+        auth_output=$(unset MISTRAL_API_KEY AIAPI_NETWORK_API_KEY || exit 1
             claude auth status 2>/dev/null || true)
         if [[ "$auth_output" == *"bedrock"* || "$auth_output" == *"Bedrock"* ]]; then
             OCTOPUS_BACKEND="bedrock"
@@ -1036,9 +1036,8 @@ _commandcode_auth_mode() {
         printf '%s\n' "api-key"
         return 0
     fi
-    # OpenCode's MCP transport may forward this key. Health probes run before
-    # dispatch filtering, so isolate the unrelated CLI without changing the parent.
-    if (unset MISTRAL_API_KEY && "$cc_bin" status --json) >/dev/null 2>&1; then
+    # Health probes run before dispatch filtering. Keep other seats' keys in the parent.
+    if (unset MISTRAL_API_KEY AIAPI_NETWORK_API_KEY && "$cc_bin" status --json) >/dev/null 2>&1; then
         printf '%s\n' "cli"
         return 0
     fi
@@ -1637,7 +1636,7 @@ detect_providers() {
         local claude_auth="oauth"
         # v8.8: Use claude auth status for reliable auth verification
         if [[ "$SUPPORTS_AUTH_CLI" == "true" ]]; then
-            if (unset MISTRAL_API_KEY && claude auth status) &>/dev/null; then
+            if (unset MISTRAL_API_KEY AIAPI_NETWORK_API_KEY && claude auth status) &>/dev/null; then
                 claude_auth="verified"
             else
                 claude_auth="oauth"  # Fallback: assume oauth in Claude Code context
@@ -1748,7 +1747,7 @@ detect_providers() {
             copilot_auth="env-token"
         elif [[ -f "${HOME}/.copilot/config.json" ]]; then
             copilot_auth="keychain"
-        elif command -v gh &>/dev/null && (unset MISTRAL_API_KEY && gh auth status) &>/dev/null 2>&1; then
+        elif command -v gh &>/dev/null && (unset MISTRAL_API_KEY AIAPI_NETWORK_API_KEY && gh auth status) &>/dev/null 2>&1; then
             copilot_auth="gh-cli"
         fi
         result="${result}copilot:${copilot_auth} "
