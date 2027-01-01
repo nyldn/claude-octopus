@@ -212,7 +212,7 @@ if ! awk '
     return match(text, /^(```+|~~~+)/) &&
       (text ~ /^~/ || !index(substr(text, RLENGTH + 1), "`"))
   }
-  function scan_quote_line(text, column,    matched, in_paragraph, sibling, prefix, marker_end, padding, indent, marker, tail, reference_end) {
+  function scan_quote_line(text, column,    matched, in_paragraph, sibling, prefix, marker_end, padding, content_column, indent, marker, tail, reference_end) {
     matched = match_quote_path(text, column, list_indent[depth])
     in_paragraph = paragraph && quote_count > 0
     paragraph = 0
@@ -245,9 +245,9 @@ if ! awk '
           container_column = columns(prefix, container_column)
           padding = container_column - marker_end
           quote_list_type[++quote_count] = list_type(prefix)
-          quote_list_width[quote_count] = (padding >= 1 && padding <= 4 && container_text != "" ?
-            container_column : marker_end + 1) - container_base
-          container_base += quote_list_width[quote_count]
+          content_column = padding >= 1 && padding <= 4 && container_text != "" ? container_column : marker_end + 1
+          quote_list_width[quote_count] = content_column - container_base
+          container_base = content_column
           if (container_column < container_base) container_column = container_base
         }
         in_paragraph = 0
