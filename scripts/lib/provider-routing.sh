@@ -180,6 +180,11 @@ _octo_run_model_without_mistral_key() (
     "$@"
 )
 
+_octo_run_model_without_aiapi_key() (
+    unset AIAPI_NETWORK_API_KEY || return 1
+    "$@"
+)
+
 _octo_run_model_without_earned_skills_nonce() (
     unset OCTOPUS_EARNED_SKILLS_NONCE || return 1
     "$@"
@@ -362,6 +367,16 @@ build_provider_env() {
                     fi ;;
             esac
         fi
+    fi
+    if [[ -n "${AIAPI_NETWORK_API_KEY+x}" ]]; then
+        local aiapi_peer="${1:-}"
+        aiapi_peer="$(octo_provider_canonical "${aiapi_peer%%:*}" 2>/dev/null || printf '%s' "${aiapi_peer%%:*}")"
+        case "$aiapi_peer" in
+            perplexity|openrouter|orcarouter)
+                # The CLI credential filter cannot wrap shell functions with env.
+                PROVIDER_ENV_ARRAY=(_octo_run_model_without_aiapi_key ${PROVIDER_ENV_ARRAY[@]+"${PROVIDER_ENV_ARRAY[@]}"})
+                ;;
+        esac
     fi
     return "$_rc"
 }

@@ -166,6 +166,27 @@ else
     test_fail "one of the unrelated discovery clients received the AI API key"
 fi
 
+test_case "shell-based model providers keep the AI API credential out of their transport children"
+if (
+    source "$PROJECT_ROOT/scripts/lib/provider-routing.sh"
+    export "AIAPI_NETWORK_API_KEY=fixture-aiapi"
+    export "OPENROUTER_API_KEY=fixture-openrouter" "ORCAROUTER_API_KEY=fixture-orcarouter"
+    export "PERPLEXITY_API_KEY=fixture-perplexity"
+    unset OCTOPUS_SECURITY_V870 KEENABLE_API_KEY MISTRAL_API_KEY OCTOPUS_EARNED_SKILLS_NONCE
+    fixture_execute() {
+        bash -c '[[ -z "${AIAPI_NETWORK_API_KEY+x}" ]] && [[ -n "${!1:-}" ]]' _ "$1"
+    }
+    for route in openrouter:OPENROUTER_API_KEY orcarouter:ORCAROUTER_API_KEY perplexity:PERPLEXITY_API_KEY; do
+        build_provider_env "${route%%:*}" || exit 1
+        "${PROVIDER_ENV_ARRAY[@]}" fixture_execute "${route#*:}" || exit 1
+    done
+    [[ "$AIAPI_NETWORK_API_KEY" == fixture-aiapi ]]
+); then
+    test_pass
+else
+    test_fail "a shell-model transport inherited the AI API key or lost its selected credential"
+fi
+
 test_case "SEC-3: inheriting providers strip foreign API keys and webhook tokens while keeping own keys"
 sec3_home="$TEST_TMP_DIR/sec3-home"
 sec3_codex_home="$TEST_TMP_DIR/sec3-codex-home"

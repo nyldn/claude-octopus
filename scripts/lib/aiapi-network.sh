@@ -19,7 +19,7 @@ octo_aiapi_network_model() {
             | select(type == "string" and length > 0)
             | select(test("[\u0000-\u0020\u007f]") | not)' "$config_file" 2>/dev/null)" || return 1
     fi
-    [[ -n "$model" && "$model" != /* ]] || return 1
+    [[ -n "$model" && "$model" != /* && "$model" != -* ]] || return 1
     [[ "$model" =~ [[:cntrl:]] ]] && return 1
     # Commas delimit allowlist entries; one model must remain one token.
     case "$model" in

@@ -201,6 +201,26 @@ else
     test_fail "exact AI API admission depended on a default or accepted disallowed or unauthenticated seats"
 fi
 
+test_case "AI API fallback selection admits its model pin and rejects option-like model IDs"
+if (
+    source "$PROJECT_ROOT/scripts/lib/model-resolver.sh"
+    source "$PROJECT_ROOT/scripts/lib/fallback-chain.sh"
+    export "AIAPI_NETWORK_API_KEY=fixture-value" OCTO_ALLOWED_PROVIDERS=aiapi-network
+    export OCTOPUS_PROVIDERS_CONFIG="$TEST_TMP_DIR/aiapi-fallback.json"
+    unset AIAPI_NETWORK_MODEL OCTOPUS_AIAPI_NETWORK_MODEL AIAPI_NETWORK_ALLOWED_MODELS
+    printf '%s\n' '{"routing":{"fallbackChains":{"default":[{"agent":"aiapi-network-agent:vendor/model"}]}}}' \
+        > "$OCTOPUS_PROVIDERS_CONFIG"
+    if validate_model_name_for_provider aiapi-network -model || AIAPI_NETWORK_MODEL=-model is_agent_available_v2 aiapi-network; then
+        exit 1
+    fi
+    [[ "$(octo_fallback_first_available default codex)" == aiapi-network-agent:vendor/model ]] || exit 1
+    ! AIAPI_NETWORK_ALLOWED_MODELS=vendor/other octo_fallback_first_available default codex
+); then
+    test_pass
+else
+    test_fail "AI API fallback lost the exact pin or admitted an invalid model"
+fi
+
 test_case "live readiness explicitly runs a bounded registry health handler"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$fake_bin/ollama"
 printf '#!/usr/bin/env bash\nprintf called > %q\nexit 0\n' "$network_sentinel" > "$fake_bin/curl"
