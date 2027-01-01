@@ -41,7 +41,17 @@ BLOCKERS=$(jq -r '(.blockers // [])[:3][] | "- " + .' "$SESSION_FILE" 2>/dev/nul
 # Extract pending tasks from STATE.md if available
 PENDING=""
 if [[ -f "$STATE_FILE" ]]; then
-    PENDING=$(grep -A 20 '## Pending\|## Tasks\|## Remaining' "$STATE_FILE" 2>/dev/null | grep '^\s*-' | head -5) || PENDING=""
+    PENDING=$(LC_ALL=C awk '
+        { sub(/\r$/, "") }
+        /^##?[[:blank:]]+/ {
+            pending = /^##[[:blank:]]+(Pending|Tasks|Remaining)([[:blank:]]|$)/
+            next
+        }
+        pending && /^[[:blank:]]*-[[:blank:]]+[^[:space:]]/ {
+            print
+            if (++count == 5) exit
+        }
+    ' "$STATE_FILE" 2>/dev/null) || PENDING=""
 fi
 
 # Get active agent name from progress file

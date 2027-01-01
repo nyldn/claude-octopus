@@ -329,14 +329,15 @@ passes and the quality follow-ups in Step 5.4 are complete. Then write your own
 analysis to `rounds/r001_claude.md` based on the accepted advisor perspectives.
 For blinded mode, skip this step during the rounds.
 During final synthesis, keep the saved moderator notes as written.
-This block displays the original responses. Use the Step 5.4 results to
-exclude failed answers and read accepted elaborations from their retry files.
+This block displays the answers that passed Step 5.4, including accepted
+elaborations. Use its output for analysis and synthesis.
 
 Restore the run directory and use the appropriate round prefix in the block.
 
 ```bash
-DEBATE_DIR='[DEBATE_DIR printed by Step 4]'
-ROUND_PREFIX=r001
+export DEBATE_DIR='[DEBATE_DIR printed by Step 4]'
+export ROUND_PREFIX=r001
+OCTO_ALLOWED_PROVIDERS="${OCTO_ALLOWED_PROVIDERS:-}" bash <<'OCTO_BASH'
 state_file="${DEBATE_DIR}/state.json"
 if ! mode=$(jq -er '.mode | select(. == "blinded" or . == "cross-critique")' "$state_file"); then
     printf '%s\n' 'Recover the saved debate mode before reading advisor responses.' >&2
@@ -344,7 +345,7 @@ if ! mode=$(jq -er '.mode | select(. == "blinded" or . == "cross-critique")' "$s
 fi
 if [ "$mode" = blinded ]; then
     rounds=$(jq -er '.rounds_total | select(type == "number" and . == floor and . >= 1 and . <= 10)' "$state_file") || exit 1
-    for ((round = 1; round <= rounds; round++)); do
+    for ((round=1; round <= rounds; round++)); do
         moderator_file="${DEBATE_DIR}/rounds/$(printf 'r%03d_claude.md' "$round")"
         if [ ! -f "$moderator_file" ] || ! grep -q '[^[:space:]]' "$moderator_file"; then
             printf 'Save a nonblank blinded moderator analysis for round %s before reading advisor responses.\n' "$round" >&2
@@ -352,12 +353,22 @@ if [ "$mode" = blinded ]; then
         fi
     done
 fi
+source "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/lib/consultative-advisors.sh" || exit 1
 for response_file in "${DEBATE_DIR}/rounds/${ROUND_PREFIX}_"*.md; do
     [ -f "$response_file" ] || continue
-    [ "$response_file" = "${DEBATE_DIR}/rounds/${ROUND_PREFIX}_claude.md" ] && continue
-    printf '\n## %s\n' "$(basename "$response_file" .md)"
+    response_name=$(basename "$response_file" .md)
+    [ "$response_name" = "${ROUND_PREFIX}_claude" ] && continue
+    score=$(octo_debate_response_quality "$response_file") || exit 1
+    if (( score < 50 )); then
+        response_file="${DEBATE_DIR}/retries/${response_name}/response.md"
+        [ -f "$response_file" ] && [ -s "$response_file" ] || continue
+        score=$(octo_debate_response_quality "$response_file") || exit 1
+        (( score >= 50 )) || continue
+    fi
+    printf '\n## %s\n' "$response_name"
     cat "$response_file" || exit 1
 done
+OCTO_BASH
 ```
 
 #### 5.4: Quality Gates (Claude-Octopus Enhancement)
@@ -383,38 +394,22 @@ answers. If fewer than two providers have accepted answers, report an
 incomplete round.
 
 ```bash
-DEBATE_DIR='[DEBATE_DIR printed by Step 4]'
-ROUND_PREFIX=r001
-evaluate_response_quality() {
-    local response_file="${1}"
-    local word_count has_citations has_code addresses_others score=0
-
-    word_count=$(wc -w < "$response_file") || return 1
-    # grep -c prints 0 and exits 1 when there are no matches.
-    has_citations=$(grep -c '\[' "$response_file") || [[ $? -eq 1 ]] || return 1
-    has_code=$(grep -c '```' "$response_file") || [[ $? -eq 1 ]] || return 1
-    addresses_others=$(grep -ciE '(gemini|codex|agy|antigravity|claude|sonnet)' "$response_file") ||
-        [[ $? -eq 1 ]] || return 1
-
-    (( word_count >= 50 && word_count <= 1000 )) && (( score += 25 ))
-    (( has_citations > 0 )) && (( score += 25 ))
-    (( has_code > 0 )) && (( score += 25 ))
-    (( addresses_others > 0 )) && (( score += 25 ))
-
-    echo "$score"
-}
+export DEBATE_DIR='[DEBATE_DIR printed by Step 4]'
+export ROUND_PREFIX=r001
+OCTO_ALLOWED_PROVIDERS="${OCTO_ALLOWED_PROVIDERS:-}" bash <<'OCTO_BASH'
+source "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/lib/consultative-advisors.sh" || exit 1
 
 for response_file in "${DEBATE_DIR}/rounds/${ROUND_PREFIX}_"*.md; do
     [ -f "$response_file" ] || continue
     response_name=$(basename "$response_file" .md)
     advisor="${response_name#"${ROUND_PREFIX}_"}"
     [ "$advisor" = claude ] && continue
-    quality_score=$(evaluate_response_quality "$response_file") || exit 1
+    quality_score=$(octo_debate_response_quality "$response_file") || exit 1
     if (( quality_score < 50 )); then
         retry_dir="${DEBATE_DIR}/retries/${response_name}"
         retry_file="${retry_dir}/response.md"
         if [ -s "$retry_file" ] && [ -f "$retry_file" ]; then
-            retry_score=$(evaluate_response_quality "$retry_file") || exit 1
+            retry_score=$(octo_debate_response_quality "$retry_file") || exit 1
             if (( retry_score >= 50 )); then
                 printf '%s %s: retry scored %d/100. Use the elaboration.\n' "$ROUND_PREFIX" "$advisor" "$retry_score"
             else
@@ -429,6 +424,7 @@ for response_file in "${DEBATE_DIR}/rounds/${ROUND_PREFIX}_"*.md; do
         printf '%s %s: score %d/100. Flag limitations in synthesis.\n' "$ROUND_PREFIX" "$advisor" "$quality_score"
     fi
 done
+OCTO_BASH
 ```
 
 ### Step 6: Final Synthesis & Step 7: Present Results
