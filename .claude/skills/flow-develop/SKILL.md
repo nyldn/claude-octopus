@@ -405,20 +405,23 @@ After writing code, ensure:
 After development completes:
 1. Run fresh targeted tests for the changed behavior through
    `skill-verification-gate`; stop if they fail.
-2. Create checkpoint: `git tag octo-checkpoint-post-develop-$(date +%Y%m%d-%H%M%S)`
+2. Create the checkpoint with the guarded recipe below.
 3. If project persistence is enabled or its state or roadmap already exists,
    record phase 3 completion and the modified files in `.octo/STATE.md`.
 
 Stop before creating the checkpoint if required project state is missing, its
-saved phase is invalid, or it already records a later phase. The state update
-checks the phase again while holding the writer lock. If it fails after tagging,
-preserve the checkpoint and inspect the project state before retrying.
+saved phase is invalid, it already records a later phase, or HEAD changes while
+preparing the checkpoint. The tag names the commit read when this block starts.
+If HEAD changes after tagging, preserve the checkpoint and stop before recording
+completion. The state update also checks the phase while holding the writer lock.
+If it fails, inspect the project state before retrying.
 
 ```bash
 # Enter this block only after fresh targeted tests pass.
 project_state_tool="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh"
 project_dir=$("$project_state_tool" project_root) || exit 1
 cd -- "$project_dir" || exit 1
+checkpoint_head=$(git rev-parse --verify 'HEAD^{commit}') || exit 1
 project_state_required=false
 if [[ "${OCTOPUS_PROJECT_PERSISTENCE:-false}" == true ||
       -e ".octo/STATE.md" || -L ".octo/STATE.md" ||
@@ -431,12 +434,25 @@ if [[ "${OCTOPUS_PROJECT_PERSISTENCE:-false}" == true ||
   project_state_required=true
 fi
 
-checkpoint_tag="octo-checkpoint-post-develop-$(date +%Y%m%d-%H%M%S)"
-git tag "$checkpoint_tag" -m "Post-develop checkpoint from embrace workflow" || exit 1
+if ! checkpoint_timestamp=$(LC_ALL=C date +%Y%m%d-%H%M%S) ||
+   [[ ! "$checkpoint_timestamp" =~ ^[0-9]{8}-[0-9]{6}$ ]]; then
+  printf '%s\n' 'Develop stopped: could not determine the checkpoint timestamp.' >&2
+  exit 1
+fi
+checkpoint_tag="octo-checkpoint-post-develop-$checkpoint_timestamp"
+if [[ $(git rev-parse --verify 'HEAD^{commit}') != "$checkpoint_head" ]]; then
+  printf '%s\n' 'Develop stopped: HEAD changed before the checkpoint was created.' >&2
+  exit 1
+fi
+git tag "$checkpoint_tag" "$checkpoint_head" -m "Post-develop checkpoint from embrace workflow" || exit 1
 echo "📌 Created checkpoint: $checkpoint_tag"
 
+if [[ $(git rev-parse --verify 'HEAD^{commit}') != "$checkpoint_head" ]]; then
+  printf '%s\n' 'Develop stopped: HEAD changed after the checkpoint was created.' >&2
+  exit 1
+fi
 if [[ "$project_state_required" == true ]]; then
-  modified_files=$(git diff --name-only HEAD~1 2>/dev/null || echo "See git log")
+  modified_files=$(git diff --name-only "$checkpoint_head~1" 2>/dev/null || echo "See git log")
   "$project_state_tool" update_state \
     --phase 3 \
     --max-current-phase 3 \

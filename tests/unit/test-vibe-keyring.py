@@ -73,9 +73,10 @@ class VibeKeyringTest(unittest.TestCase):
                                + '\n'.join('    ' + line for line in body.splitlines()) + '\n')
 
     def shell(self, command):
+        # This only stops a hang. Slow macOS runners can need over 30 seconds for the setup flow.
         return subprocess.run(['bash', '-c', f'source {shlex.quote(str(ROOT / "scripts/lib/preflight.sh"))}; '
                                f'source {shlex.quote(str(ROOT / "scripts/lib/providers.sh"))}; {command}'],
-                              cwd=self.home, env=self.env, capture_output=True, text=True, timeout=30)
+                              cwd=self.home, env=self.env, capture_output=True, text=True, timeout=120)
 
     def test_keyring_only_auth_reaches_every_readiness_consumer(self):
         result = self.shell('octo_provider_readiness_result vibe static; check_provider_health vibe && detect_providers')

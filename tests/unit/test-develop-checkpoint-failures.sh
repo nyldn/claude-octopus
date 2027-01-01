@@ -39,7 +39,17 @@ checked = 0
 scenarios = ('host only', 'existing state', 'Git trace', 'opted in', 'unborn', 'tag collision',
              'missing state', 'roadmap only', 'unsupported history', 'later phase',
              'missing phase', 'invalid phase', 'duplicate phase',
-             'phase advances after tag', 'root lookup failure', 'invalid nested checkout')
+             'phase advances after tag', 'root lookup failure', 'invalid nested checkout',
+             'revision moves before tag', 'revision moves during tag', 'revision moves after tag',
+             'detached HEAD')
+moving_revisions = ('revision moves before tag', 'revision moves during tag', 'revision moves after tag')
+bad_timestamps = {
+    'failed timestamp': 'exit 7',
+    'failed timestamp with output': 'printf "20261117-071700\\n"; exit 7',
+    'empty timestamp': 'exit 0',
+    'malformed timestamp': 'printf "invalid\\n"',
+}
+scenarios += tuple(bad_timestamps)
 bad_phase_headers = {
     'missing phase': '',
     'invalid phase': '**Current Phase:** unknown\n',
@@ -67,9 +77,14 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                     binaries = Path(temporary) / 'bin'
                     binaries.mkdir()
                     date = binaries / 'date'
+                    checkpoint_date = bad_timestamps.get(scenario, 'printf "20261117-071700\\n"')
+                    if scenario == 'revision moves before tag':
+                        checkpoint_date = (
+                            'git commit --allow-empty -qm "concurrent change" && ' + checkpoint_date
+                        )
                     date.write_text('#!/bin/sh\n'
                                     'if [ "$1" = -u ]; then printf "2026-11-17T07:17:00Z\\n"; '
-                                    'else printf "20261117-071700\\n"; fi\n')
+                                    f'else {checkpoint_date}; fi\n')
                     date.chmod(0o755)
                     env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
                     env.update(GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1',
@@ -103,6 +118,18 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                             '  cp .octo/STATE.md state-after-deliver.md\n'
                             'fi\n')
                         git_wrapper.chmod(0o755)
+                    if scenario in ('revision moves during tag', 'revision moves after tag'):
+                        env['FIXTURE_GIT'] = shutil.which('git')
+                        git_wrapper = binaries / 'git'
+                        run_tag = '"$FIXTURE_GIT" "$@" || exit $?'
+                        advance = '"$FIXTURE_GIT" commit --allow-empty -qm "concurrent change" || exit $?'
+                        steps = (advance, run_tag) if scenario == 'revision moves during tag' else (run_tag, advance)
+                        git_wrapper.write_text(
+                            '#!/bin/sh\n'
+                            'if [ "$1" = tag ] && [ "$#" -gt 1 ]; then\n'
+                            + ''.join(f'  {step}\n' for step in steps)
+                            + 'else\n  exec "$FIXTURE_GIT" "$@"\nfi\n')
+                        git_wrapper.chmod(0o755)
                     if scenario == 'root lookup failure':
                         env['FIXTURE_GIT'] = shutil.which('git')
                         git_wrapper = binaries / 'git'
@@ -126,6 +153,9 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                         (project / 'source.txt').write_text('committed source\n')
                         git('add', 'source.txt')
                         git('commit', '-qm', 'source')
+                        admitted_head = git('rev-parse', 'HEAD')
+                        if scenario == 'detached HEAD':
+                            git('switch', '--detach', admitted_head)
                     if scenario == 'tag collision':
                         git('tag', '-a', tag, '-m', 'preserve existing checkpoint')
                     before_tags = git('show-ref', '--tags') if scenario == 'tag collision' else ''
@@ -133,8 +163,9 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                     initial_state = ('# Octo State\n\n**Schema:** 2.0\n**Current Phase:** 2\n'
                                      '**Current Position:** Definition\n**Status:** in_progress\n'
                                      '\n## History\n\n- earlier note\n')
-                    if scenario in ('existing state', 'Git trace', 'opted in', 'unsupported history', 'later phase',
-                                    'phase advances after tag') or scenario in bad_phase_headers:
+                    if (scenario in ('existing state', 'Git trace', 'opted in', 'unsupported history',
+                                     'later phase', 'phase advances after tag', *moving_revisions)
+                            or scenario in bad_phase_headers or scenario in bad_timestamps):
                         state.parent.mkdir()
                         if scenario in bad_phase_headers:
                             initial_state = initial_state.replace('**Current Phase:** 2\n', bad_phase_headers[scenario])
@@ -152,12 +183,13 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                     result = subprocess.run(['bash', '-euc' if strict else '-c',
                                              recipe + '\nprintf "recipe completed\\n"'],
                                             cwd=cwd, env=env, capture_output=True, text=True, timeout=10)
-                    completes = scenario in ('host only', 'existing state', 'Git trace', 'opted in')
+                    completes = scenario in ('host only', 'existing state', 'Git trace', 'opted in', 'detached HEAD')
                     valid = ((result.returncode == 0) == completes
                              and ('recipe completed' in result.stdout) == completes)
-                    if completes or scenario in ('unsupported history', 'phase advances after tag'):
+                    if completes or scenario in ('unsupported history', 'phase advances after tag',
+                                                 'revision moves during tag', 'revision moves after tag'):
                         valid = valid and git('tag') == tag
-                        valid = valid and git('rev-parse', tag + '^{}') == git('rev-parse', 'HEAD')
+                        valid = valid and git('rev-parse', tag + '^{}') == admitted_head
                     else:
                         valid = valid and 'Created checkpoint:' not in result.stdout
                         valid = valid and (git('show-ref', '--tags') == before_tags if before_tags else git('tag') == '')
@@ -171,6 +203,13 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                         valid = valid and lock.is_file()
                     elif scenario in ('unsupported history', 'later phase'):
                         valid = valid and state.read_text() == initial_state
+                    elif scenario in bad_timestamps:
+                        valid = (valid and state.read_text() == initial_state
+                                 and 'could not determine the checkpoint timestamp' in result.stderr)
+                    elif scenario in moving_revisions:
+                        valid = (valid and state.read_text() == initial_state
+                                 and git('rev-parse', 'HEAD') != admitted_head
+                                 and 'Develop stopped: HEAD changed' in result.stderr)
                     elif scenario in bad_phase_headers:
                         valid = (valid and state.read_text() == initial_state
                                  and 'Cannot verify the current project phase' in result.stderr)

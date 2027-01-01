@@ -689,6 +689,10 @@ installation before retrying the failed step.
 When you request shipping, project state must record the Deliver phase.
 If it records a different phase, Deliver stops and preserves that state.
 
+Finish Branch runs the project's tests from the checkout root, even when started
+in a subdirectory. If it cannot detect a test suite, use the project's documented
+test command before continuing to review.
+
 Finish Branch reviews against origin's advertised default using the configured
 fetch mapping. If the lookup is unavailable, it reports the cached or local
 ref used for review. Before creating a PR or merging locally, it verifies the
@@ -710,6 +714,8 @@ merge base with the fetched default branch advertised by `origin`. It reads the
 remote branch name without fetching or prompting. If the lookup is unavailable,
 it reports the cached or local ref it uses. If the selected default has no
 common history with the feature branch, Doc Sync stops before editing.
+Doc Sync checks the original checkout, branch, and commit before staging or
+committing. If any changes, rerun Doc Sync from the intended checkout.
 If the current branch has an open pull request, Doc Sync adds a documentation
 summary to the description. A repeat run updates the same section. If Doc Sync
 detects that the description changed while it was working, it asks you to retry.
@@ -846,7 +852,9 @@ Council preset (`AI Debate Hub`) — structured debates between Claude and avail
 - Claude, Antigravity CLI, and Codex CLI debate the topic
 - Claude acts as both participant and moderator
 - Anti-sycophancy gate prevents consensus from forming too easily
-- Requests one elaboration for a low-scoring answer and checks the reply before using it in synthesis
+- Requests one elaboration for a low-scoring answer. A passing elaboration replaces the original reply.
+- Uses accepted replies in final synthesis in both modes and in moderator analysis in cross-critique mode.
+  Blinded analysis uses the notes saved before advisors respond.
 - Reports incomplete rounds when fewer than two providers have accepted answers
 - Produces synthesis with concrete recommendation
 
@@ -971,9 +979,9 @@ NLSpec authoring — structured specification from multi-AI research.
 - Gives a fresh reader the draft to flag missing references, unclear requirements, or first-step questions
 - Saves specification file for downstream workflows (e.g., `/octo:factory`)
 
-Spec shows whether Codex and Antigravity are available, need setup, or are
-missing. If the readiness check fails or neither provider is available, run
-`/octo:setup` before retrying Spec.
+Spec shows the readiness of Codex and Antigravity. If the readiness check fails
+or neither provider is ready, Spec stops before recording the phase, preparing
+feature files, or starting research. Run `/octo:setup` before retrying.
 
 Spec also stops before feature preparation or provider research if it cannot
 load workflow state or record its phase. Fix the reported state error and
@@ -1022,11 +1030,16 @@ Equivalent to `review --staged`: two-stage review pipeline validating spec compl
 3. **Stage 2 — Code Quality**: Stub detection and quality review
 4. **Combined report**: Unified verdict with PR comment posting when applicable
 
-Stage 2 saves the admitted staged diff in a private directory and gives that
-same snapshot to the local reviewer and each available external reviewer.
-An external review stays incomplete if the input exceeds the provider's
-prompt limit or the provider fails to return an answer. If you stage more
-changes, run Staged Review again.
+Stage 1 checks that the saved intent contract is readable. Both
+`Success Criteria` and `Boundaries` need text beyond empty list markers.
+Write concrete success criteria and state explicitly when there are no
+boundaries. Use the code review skill for a code-quality review alone.
+
+Staged Review saves the admitted diff in a private directory and verifies it
+before Stage 2 gives the same snapshot to the local reviewer and each available
+external reviewer. An external review stays incomplete if the input exceeds
+the provider's prompt limit or the provider fails to return an answer. If you
+stage more changes, run Staged Review again.
 
 At snapshot admission, commit scope resolves HEAD once and compares that
 commit with its first parent, or with the empty tree if it is a root commit.
@@ -1653,6 +1666,7 @@ Restrict Edit and Write operations to a specific directory boundary.
 
 **What it does:**
 - Blocks Edit/Write to files **outside** the specified directory
+- Accepts Codex patches with blank context lines when the edits stay within the boundary
 - Read, Bash, Glob, Grep remain unrestricted (investigation is not blocked)
 - Session-scoped
 
@@ -1856,6 +1870,12 @@ Resume looks for saved project state at the checkout root, including when you
 start in a subdirectory. Supply a feature directory or its saved spec path when
 the checkout contains multiple features. Resume uses the saved plan for
 implementation when available. It preserves an optional follow-up prompt.
+The session handoff lists up to five hyphen bullets in file order from sections
+with unindented level-two headings. It recognizes `Pending`, `Tasks`, or
+`Remaining` at the start of the heading text when the name is followed by a
+space, a tab, or the end of the line. Checked tasks and bullets under nested
+headings count toward the limit. When restoring saved project state, Resume
+separately displays recent entries from the `## History` section.
 
 To continue an explicit Claude agent ID, use a host with Agent Teams and
 `SendMessage`, and select `--timeout 0` for native continuation. Check

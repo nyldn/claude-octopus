@@ -434,13 +434,15 @@ class SpecInstructionAcceptance(unittest.TestCase):
         plugin = self.root / 'plugin'
         helper = plugin / 'scripts/helpers/check-providers.sh'
         helper.parent.mkdir(parents=True)
-        for skill_root in ('skills', '.claude/skills', 'codex-skills'):
+        for skill_root in ('skills', '.claude/skills', 'codex-skills', 'portable-skills',
+                           'adapters/factory/skills'):
             self.text = (REPO / skill_root / 'flow-spec/SKILL.md').read_text()
-            for rows, expected in [
-                ('codex:degraded\nagy:available', 'Not ready|Available'),
-                ('codex:available\nagy:missing', 'Available|Not installed'),
-                ('codex:available-extra\nagy:degraded', 'Unknown|Not ready'),
-                ('PROVIDER_CHECK_START', 'Unknown|Unknown'),
+            for rows, expected, ready in [
+                ('codex:degraded\nagy:available', 'Not ready|Available', True),
+                ('codex:available\nagy:missing', 'Available|Not installed', True),
+                ('codex:available-extra\nagy:degraded', 'Unknown|Not ready', False),
+                ('codex:missing\nagy:degraded', 'Not installed|Not ready', False),
+                ('PROVIDER_CHECK_START', 'Unknown|Unknown', False),
             ]:
                 with self.subTest(skill_root=skill_root, rows=rows):
                     helper.write_text("cat <<'STATUS'\n" + rows + "\nSTATUS\n")
@@ -449,14 +451,29 @@ class SpecInstructionAcceptance(unittest.TestCase):
                         'set -euo pipefail',
                         {'CLAUDE_PLUGIN_ROOT': str(plugin)},
                     )
-                    self.assertEqual(ran.returncode, 0, ran.stderr)
-                    self.assertEqual(ran.stdout, expected)
+                    if ready:
+                        self.assertEqual(ran.returncode, 0, ran.stderr)
+                        self.assertEqual(ran.stdout, expected)
+                        self.assertEqual(ran.stderr, '')
+                    else:
+                        codex, agy = expected.split('|')
+                        self.assertEqual(ran.returncode, 1)
+                        self.assertEqual(ran.stdout, '')
+                        self.assertEqual(
+                            ran.stderr,
+                            'Spec needs a ready Codex or Antigravity provider.\n'
+                            f'Codex CLI: {codex}\nAntigravity CLI: {agy}\n',
+                        )
             helper.write_text('printf "%s\\n" codex:available; exit 2\n')
             ran = self.execute(self.snippet('2'), 'set -euo pipefail',
                                {'CLAUDE_PLUGIN_ROOT': str(plugin)})
             self.assertNotEqual(ran.returncode, 0)
             self.assertEqual(ran.stderr, 'Provider readiness check failed.\n')
-            setup = '$sys-configure' if skill_root == 'codex-skills' else '/octo:setup'
+            setup = {
+                'codex-skills': '$sys-configure',
+                'portable-skills': 'sys-configure',
+                'adapters/factory/skills': 'sys-configure',
+            }.get(skill_root, '/octo:setup')
             self.assertIn(f'If the check fails, stop, show its diagnostic, and suggest `{setup}`.', self.text)
 
     def test_saved_state_failures_stop_before_feature_preparation(self):
