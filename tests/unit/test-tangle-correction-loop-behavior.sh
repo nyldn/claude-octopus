@@ -333,8 +333,9 @@ fi
 test_case "delimiter-containing file and title tuples cannot collide"
 previous_keys="$(finding_identity_probe '{"findings":[{"severity":"normal","file":"src/a|b.ts","title":"c"},{"severity":"normal","file":"src/a","title":"b.ts|c"}]}')"
 current_keys="$(finding_identity_probe '{"findings":[{"severity":"normal","file":"src/a","title":"b.ts|c"}]}')"
-resolved_count="$(bash -c 'source "$1/scripts/lib/testing.sh" 2>/dev/null; source "$1/scripts/lib/workflows.sh" 2>/dev/null; tangle_resolved_finding_count "$2" "$3"' \
-    _ "$PROJECT_ROOT" "$previous_keys" "$current_keys")"
+# en_US.UTF-8 makes some sort and comm builds disagree; where it is missing, this runs in the C locale.
+resolved_count="$(LC_ALL=en_US.UTF-8 bash -c 'source "$1/scripts/lib/testing.sh" 2>/dev/null; source "$1/scripts/lib/workflows.sh" 2>/dev/null; tangle_resolved_finding_count "$2" "$3"' \
+    _ "$PROJECT_ROOT" "$previous_keys" "$current_keys" 2>/dev/null)"
 if [[ "$(printf '%s\n' "$previous_keys" | sed '/^$/d' | wc -l | tr -d ' ')" -eq 2 && "$resolved_count" -eq 1 ]]; then
     test_pass
 else
