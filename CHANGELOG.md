@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- Cancelling Refine while a judge is starting now stops that judge too.
+- Cancelling Refine stops both judges, including one that is still starting.
 
 ## [12.3.18] - 2026-12-31
 

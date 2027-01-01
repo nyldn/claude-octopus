@@ -315,6 +315,31 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertIn(b'paired dispatch cancelled', result.stderr)
         self.assertFalse(survived, 'judge outlived the cancelled pair')
 
+    def test_cleanup_continues_past_an_exited_group(self):
+        """Stop the second judge when macOS answers EPERM for an exited first one."""
+        spec = importlib.util.spec_from_file_location('refinement_pair', ROOT / 'scripts/refinement-pair.py')
+        pair = importlib.util.module_from_spec(spec); spec.loader.exec_module(pair)
+        exited = subprocess.Popen(['true'], start_new_session=True)
+        os.waitid(os.P_PID, exited.pid, os.WEXITED | os.WNOWAIT)
+        running = subprocess.Popen(['/bin/sh', '-c', 'trap : TERM; echo ready; while :; do sleep 1; done'],
+                                   stdout=subprocess.PIPE, start_new_session=True)
+        running.stdout.readline()
+        real = os.killpg
+        def killpg(group, signum):
+            if group == exited.pid:
+                raise PermissionError(1, 'Operation not permitted')
+            real(group, signum)
+        pair.os.killpg = killpg
+        try:
+            pair.terminate_owned_children([exited, running])
+            self.assertEqual(running.returncode, -signal.SIGKILL)
+        finally:
+            pair.os.killpg = real
+            if running.poll() is None:
+                real(running.pid, signal.SIGKILL); running.wait()
+            exited.wait()
+            running.stdout.close()
+
     def test_explicit_rubric_correction_retains_run_limits(self):
         """Version a corrected rubric without resetting calls, time or model pins."""
         run = self.pair_fixture(budget=6)

@@ -70,17 +70,19 @@ def terminate_owned_children(children):
     # Unreaped leaders reserve their PIDs and process-group IDs. Reaping a leader
     # before the final group signal could target a subsequently reused group ID.
     """Signal owned process groups before reaping their session leaders."""
+    # macOS answers EPERM when every process in a group has exited. The wait below
+    # still fails if a judge is alive.
     for child in children:
         try:
             os.killpg(child.pid, signal.SIGTERM)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
             pass
     if children:
         time.sleep(0.2)
     for child in children:
         try:
             os.killpg(child.pid, signal.SIGKILL)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
             pass
     for child in children:
         child.wait(timeout=1)
