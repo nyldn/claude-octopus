@@ -467,9 +467,9 @@ unset OPENAI_API_KEY AGY_AUTH_TOKEN ANTIGRAVITY_API_KEY OPENROUTER_API_KEY PERPL
 # Record a nonzero provider exit before reporting completion.
 claude -p --plugin-dir "$RESOLVED_PLUGIN_ROOT" < "$SCRIPT_DIR/instructions.md" > "$EVIDENCE_DIR/output.md" 2>"$EVIDENCE_DIR/agent.log"
 EXIT_CODE=$?
-# Preserve a direct worker failure even if inspection or evidence writing also fails.
-# A monitored launch reports a failed handoff when completion evidence is incomplete.
-if [[ "$MODE" != --defer-cleanup && "$EXIT_CODE" != 0 ]]; then
+# Preserve a worker failure even if inspection or evidence writing also fails.
+# An incomplete handoff after a successful worker still returns failure.
+if [[ "$EXIT_CODE" != 0 ]]; then
     failure_status="$EXIT_CODE"
 fi
 # Revalidate after the worker can change the repository or branch.
