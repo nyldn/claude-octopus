@@ -1198,6 +1198,53 @@ group_xindu_agent() {
         test_fail "a broad preflight cache overrode the explicit Xindu seat"
     fi
 
+    test_case "bare Xindu probes require admission even when discovery is cached"
+    if (
+        source "$PLUGIN_DIR/scripts/lib/workflows.sh"
+        export WORKSPACE_DIR="$TEST_TMP_DIR" XINDU_MODEL=vendor/default OCTO_ALLOWED_PROVIDERS=codex
+        export RESULTS_DIR="$TEST_TMP_DIR/results" LOGS_DIR="$TEST_TMP_DIR/logs"
+        preflight_cache_valid() { return 0; }
+        preflight_cache_read() { printf '0\n'; }
+        classify_task() { printf 'research'; }
+        match_routing_rule() { return 1; }
+        research_probe_single_begin() { touch "$TEST_TMP_DIR/admitted"; return 1; }
+        rm -f "$TEST_TMP_DIR/admitted"
+        for seat in xindu xindu-agent; do
+            ! probe_single_agent "$seat" 'Read the draft.' probe-fixture >/dev/null || exit 1
+            [[ ! -e "$TEST_TMP_DIR/admitted" ]] || exit 1
+        done
+    ); then
+        test_pass
+    else
+        test_fail "a bare Xindu probe bypassed the provider allowlist"
+    fi
+
+    test_case "bare Xindu probe admission uses the effective phase and role model"
+    if (
+        source "$PLUGIN_DIR/scripts/lib/workflows.sh"
+        export WORKSPACE_DIR="$TEST_TMP_DIR" XINDU_ALLOWED_MODELS=vendor/researcher,vendor/probe
+        export RESULTS_DIR="$TEST_TMP_DIR/results" LOGS_DIR="$TEST_TMP_DIR/logs"
+        local CYAN="" GREEN="" RED="" YELLOW="" DIM="" NC=""
+        unset XINDU_MODEL OCTOPUS_XINDU_MODEL OCTOPUS_COUNCIL_DEFAULT_PROVIDERS OCTOPUS_PREFLIGHT_PROVIDERS
+        preflight_cache_valid() { return 1; }
+        preflight_cache_write() { [[ "$2" == false ]]; }
+        provider_smoke_test() { return 0; }
+        detect_enterprise_backend() { return 0; }
+        classify_task() { printf 'research'; }
+        match_routing_rule() { printf 'fixture-researcher'; }
+        research_probe_single_begin() { touch "$TEST_TMP_DIR/admitted"; return 1; }
+        for route in '{"roles":{"fixture-researcher":"vendor/researcher"}}' '{"phases":{"probe":"vendor/probe"}}'; do
+            printf '{"providers":{"xindu":%s}}\n' "$route" > "$OCTOPUS_PROVIDERS_CONFIG" || exit 1
+            rm -f "$TEST_TMP_DIR/admitted"
+            ! probe_single_agent xindu-agent 'Read the draft.' probe-fixture >/dev/null || exit 1
+            [[ -f "$TEST_TMP_DIR/admitted" && -z "${XINDU_MODEL+x}" ]] || exit 1
+        done
+    ); then
+        test_pass
+    else
+        test_fail "bare Xindu preflight ignored its routing context or exported a default"
+    fi
+
     test_case "model-config saves allowed defaults and refuses invalid or explicit-only defaults"
     local config_helper="$PLUGIN_DIR/scripts/helpers/octo-model-config.sh"
     if bash "$config_helper" set xindu gemini-4-argon >/dev/null &&

@@ -828,11 +828,17 @@ preflight_check() {
     local check_context="${3:-static}"
     local workflow_dispatch=false
     case "$check_context" in dispatch|auto-dispatch|non-roster-dispatch) workflow_dispatch=true ;; esac
-    local exact_xindu=false
-    if [[ "$workflow_dispatch" == true && ( "$selected_provider" == xindu:* || "$selected_provider" == xindu-agent:* ) ]]; then
-        # Use the explicit model in readiness (including a fixed panel) without
-        # leaving a default behind or treating it as broad discovery evidence.
-        local XINDU_MODEL="${selected_provider#*:}"
+    local selected_xindu=false
+    if [[ "$workflow_dispatch" == true && ( "${selected_provider%%:*}" == xindu || "${selected_provider%%:*}" == xindu-agent ) ]]; then
+        local xindu_model="${selected_provider#*:}"
+        if [[ "$selected_provider" != *:* ]] &&
+           ! xindu_model="$(OCTOPUS_MODEL_READ_ONLY=true get_agent_model "$selected_provider" "${4:-}" "${5:-}")"; then
+            log ERROR "The requested Xindu seat has no valid model for this workflow."
+            return 1
+        fi
+        # Use the selected model in readiness without saving a default or
+        # treating a single seat as broad discovery evidence.
+        local XINDU_MODEL="$xindu_model"
         export XINDU_MODEL
         if ! octo_xindu_model "$XINDU_MODEL" >/dev/null; then
             log ERROR "The requested Xindu model is invalid or excluded by the model allowlist."
@@ -844,7 +850,7 @@ preflight_check() {
             log ERROR "The requested Xindu seat is not ready. Check its credential and provider allowlist."
             return 1
         fi
-        exact_xindu=true
+        selected_xindu=true
     fi
     if [[ "$check_context" == non-roster-dispatch ]]; then
         # These workflows select their own seats. The local value also keeps
@@ -885,7 +891,7 @@ preflight_check() {
     fi
 
     local broad_cache=true
-    if [[ "$selected_provider" == vibe || "$opencode_admission" == true || "$exact_xindu" == true ]]; then
+    if [[ "$selected_provider" == vibe || "$opencode_admission" == true || "$selected_xindu" == true ]]; then
         broad_cache=false
     fi
 
