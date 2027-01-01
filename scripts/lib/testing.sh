@@ -267,13 +267,14 @@ tangle_state_manifest_paths_changed() {
         rm -f "$before_entries" "$current_entries"
         return 1
     }
-    tangle_state_manifest_entries "$before_state" | sort > "$before_entries"
-    tangle_state_manifest_entries "$current_state" | sort > "$current_entries"
-    comm -23 "$before_entries" "$current_entries" > "$changed_entries" || {
+    # Byte order, because sort and comm can disagree about order in other locales.
+    tangle_state_manifest_entries "$before_state" | LC_ALL=C sort > "$before_entries"
+    tangle_state_manifest_entries "$current_state" | LC_ALL=C sort > "$current_entries"
+    LC_ALL=C comm -23 "$before_entries" "$current_entries" > "$changed_entries" || {
         rm -f "$before_entries" "$current_entries" "$changed_entries"
         return 1
     }
-    comm -13 "$before_entries" "$current_entries" >> "$changed_entries" || {
+    LC_ALL=C comm -13 "$before_entries" "$current_entries" >> "$changed_entries" || {
         rm -f "$before_entries" "$current_entries" "$changed_entries"
         return 1
     }
@@ -397,7 +398,7 @@ check_tangle_worktree_changes() {
         baseline_paths=$(printf '%s\n%s\n' "$committed_paths" "$working_paths" | sed '/^$/d' | sort -u)
         baseline_new_paths="$baseline_paths"
         if [[ -f "$before_file" ]]; then
-            baseline_new_paths=$(comm -23 <(printf '%s\n' "$baseline_paths" | sort -u) <(sort -u "$before_file"))
+            baseline_new_paths=$(LC_ALL=C comm -23 <(printf '%s\n' "$baseline_paths" | LC_ALL=C sort -u) <(LC_ALL=C sort -u "$before_file"))
         fi
         # An empty clean snapshot can return grep's no-match status under
         # pipefail; the Git repository and immutable baseline were already
@@ -405,7 +406,7 @@ check_tangle_worktree_changes() {
         snapshot_tangle_worktree_paths > "$current_file" 2>/dev/null || true
         new_paths=""
         if [[ -f "$before_file" ]]; then
-            new_paths=$(comm -13 <(sort -u "$before_file") <(sort -u "$current_file"))
+            new_paths=$(LC_ALL=C comm -13 <(LC_ALL=C sort -u "$before_file") <(LC_ALL=C sort -u "$current_file"))
         else
             new_paths=$(<"$current_file")
         fi
@@ -434,7 +435,7 @@ check_tangle_worktree_changes() {
 
     snapshot_tangle_worktree_paths > "$current_file" 2>/dev/null || true
     if [[ -f "$before_file" ]]; then
-        comm -13 <(sort -u "$before_file") <(sort -u "$current_file")
+        LC_ALL=C comm -13 <(LC_ALL=C sort -u "$before_file") <(LC_ALL=C sort -u "$current_file")
     fi
     if [[ -n "$before_state_file" && -f "$before_state_file" ]]; then
         local current_state state_delta

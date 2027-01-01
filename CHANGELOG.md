@@ -6,6 +6,8 @@
 
 - Cancelling Refine stops both judges, including one that is still starting.
 - Run non-interactive Codex commands with root options such as `-m MODEL` or `-c key=value`.
+- List saved designs whose filenames are not valid UTF-8 under locales such as `en_US.UTF-8`.
+- Develop detects changed files and resolved findings correctly under locales such as `en_US.UTF-8`.
 
 ## [12.3.18] - 2026-12-31
 
