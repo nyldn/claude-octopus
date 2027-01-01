@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Cancelling Refine stops both judges, including one that is still starting.
+
 ## [12.3.18] - 2026-12-31
 
 ### Fixed
