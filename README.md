@@ -7,7 +7,7 @@
 
 <p align="center">
   <a href="https://github.com/nyldn/claude-octopus/actions/workflows/test.yml"><img src="https://github.com/nyldn/claude-octopus/actions/workflows/test.yml/badge.svg" alt="Tests"></a>
-  <img src="https://img.shields.io/badge/Version-12.3.9-blue" alt="Version 12.3.9">
+  <img src="https://img.shields.io/badge/Version-12.3.18-blue" alt="Version 12.3.18">
   <img src="https://img.shields.io/badge/Claude_Code-v2.1.346+_required-blueviolet" alt="Requires Claude Code v2.1.346+">
   <img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License">
 </p>
@@ -175,15 +175,17 @@ Octopus aligns with the **Agent Plugins v1.0.0** open `plugin.json` specificatio
 <summary>Release roster, model defaults, pricing assumptions, and comparison</summary>
 
 <!-- BEGIN CURRENT RELEASE -->
-> 🆕 **v12.3.9 — Stop Develop on unreadable synthesis, keep task commits scoped, and stop dispatch when provider allowlists cannot be read.**
+> 🆕 **v12.3.18 — Debate uses accepted replies, Resume handoffs use saved task sections, and Freeze accepts blank patch context.**
 >
 > **Default roster:** Claude Opus 5.6 leads architecture, planning, security reasoning, and final judgment; GPT-6.2 Sol is the independent implementation/review peer; Claude Sonnet 5.6 is the standard Claude seat; Claude Code before v2.1.354, detected Amazon Bedrock setups and Codex hosts use earlier Claude defaults; Fable 5.1 remains an opt-in judgment escalation. Existing model pins and provider configuration still win, except for `providers.claude.opus` saved as `claude-opus-5`, which setup wrote (pin it with `OCTOPUS_OPUS_MODEL`) and the saved Codex model migration that `/octo:model-config` describes; it also lists the settings and files you must update yourself. See [the routing strategy](docs/MODEL-ROUTING-STRATEGY.md).
 <!-- END CURRENT RELEASE -->
 
-[Staged Review](docs/COMMAND-REFERENCE.md#octostaged-review) keeps commit reviews on the selected commit even if HEAD moves. Review uncommitted submodule changes inside the submodule.
+[Finish Branch](skills/skill-finish-branch/SKILL.md) runs tests from the checkout root before review, including when started from a subdirectory. [Spec](docs/COMMAND-REFERENCE.md#octospec) shows provider readiness and stops before creating feature files or updating workflow state if neither Codex nor Antigravity is ready.
+
+[Staged Review](docs/COMMAND-REFERENCE.md#octostaged-review) checks the saved diff before reusing it for code quality review. Spec compliance requires text beyond list markers under both Success Criteria and Boundaries in the saved intent contract. Review uncommitted submodule changes inside the submodule.
 [Ship](docs/COMMAND-REFERENCE.md#ship) audits the delivery branch from its common ancestor with the target. It checks the saved report before displaying its findings and stops if Git settings can hide local edits.
-[Doc Sync](skills/skill-doc-sync/SKILL.md) documents committed changes and leaves unrelated staged work in the index when it commits its own edits.
-[Develop](skills/flow-develop/SKILL.md) requires a readable synthesis before saving workflow state.
+[Doc Sync](skills/skill-doc-sync/SKILL.md) checks the checkout, branch, and commit before staging or committing documentation edits. It leaves unrelated staged work in the index.
+The [`flow-develop` skill](skills/flow-develop/SKILL.md) checks the timestamp before creating its completion checkpoint. It reads saved decisions and context before advancing the phase and requires a readable synthesis before saving implementation state.
 [Task Management](skills/skill-task-management/SKILL.md) checkpoints the files you confirm and preserves unrelated staged work.
 Octopus stops provider dispatch when it cannot read your active provider allowlist.
 
@@ -193,7 +195,7 @@ Octopus stops provider dispatch when it cannot read your active provider allowli
 
 | Version | Best Features |
 |---------|--------------|
-| **v12.3.9** (new) | Stop Develop on unreadable synthesis, keep task commits scoped, and stop dispatch when provider allowlists cannot be read. |
+| **v12.3.18** (new) | Debate uses accepted replies, Resume handoffs use saved task sections, and Freeze accepts blank patch context. |
 | **v9** | Up to 10 external provider integrations (Codex, Antigravity CLI, Copilot, Qwen, Ollama, Perplexity, OpenRouter, OrcaRouter, OpenCode, and Grok) — expanded to 12 in v11. See [What's New](docs/WHATS-NEW.md). |
 
 | | Claude Code alone | [Superpowers](https://github.com/obra/superpowers) | Claude Octopus |

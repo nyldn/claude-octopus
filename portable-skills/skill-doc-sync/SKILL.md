@@ -73,7 +73,13 @@ branch, use the merge base with the selected default. If that ref shares no
 history with the current commit, stop before editing documentation. Both
 comparisons use committed content.
 
+Keep the printed Bash assignments for the checkout, branch and commit. Restore
+them in Step 9 if it runs in a fresh shell.
+
 ```bash
+# Keep any trailing newlines in the path through command substitution.
+checkout_root=$(git rev-parse --show-toplevel && printf '.') || exit 1
+checkout_root=${checkout_root%$'\n.'}
 branch_ref=$(git symbolic-ref --quiet HEAD 2>/dev/null) || branch_ref=
 head_commit=$(git rev-parse --verify HEAD^{commit}) || exit 1
 default_ref=
@@ -139,6 +145,7 @@ if [[ -n "$offline_comparison" ]]; then
 fi
 DIFF_STAT=$(git diff --stat "$base_commit" "$head_commit" --) || exit 1
 DIFF_FULL=$(git diff "$base_commit" "$head_commit" --) || exit 1
+printf 'DOC_SYNC_ROOT=%q\nDOC_SYNC_REF=%q\nDOC_SYNC_HEAD=%q\n' "$checkout_root" "$branch_ref" "$head_commit"
 printf '%s\n' "$DIFF_STAT"
 ```
 
@@ -281,12 +288,29 @@ fi
 Commit the files recorded during this run. Add each repository-relative file
 path as a separate single-quoted argument after `set --`, and write a single
 quote inside a path as `'\''`. Leave the list empty if this run made no edits.
+Restore the three `DOC_SYNC_*` assignments printed by Step 2 before committing.
+If the checkout, branch or commit changed, preserve the edits and rerun the
+comparison before committing them.
 
 ```bash
 set --
 if [ "$#" -eq 0 ]; then
   printf '%s\n' 'No documentation changes needed.'
 else
+  doc_sync_check_checkout() {
+    local current_root current_ref current_head
+    current_root=$(git rev-parse --show-toplevel && printf '.') || return 1
+    current_root=${current_root%$'\n.'}
+    current_ref=$(git symbolic-ref --quiet HEAD 2>/dev/null) || current_ref=
+    current_head=$(git rev-parse --verify 'HEAD^{commit}') || return 1
+    if [[ -z "${DOC_SYNC_ROOT:-}" || -z "${DOC_SYNC_HEAD:-}" ||
+          "${DOC_SYNC_REF+x}" != x || "$current_root" != "$DOC_SYNC_ROOT" ||
+          "$current_ref" != "$DOC_SYNC_REF" || "$current_head" != "$DOC_SYNC_HEAD" ]]; then
+      printf '%s\n' 'Doc Sync needs a comparison for this checkout, branch and commit. Rerun Step 2.' >&2
+      return 1
+    fi
+  }
+  doc_sync_check_checkout || exit 1
   doc_stage_paths=()
   for doc_path in "$@"; do
     if [[ ! -e "$doc_path" && ! -L "$doc_path" ]]; then
@@ -304,6 +328,7 @@ else
   if [[ -n "${doc_stage_paths[0]+set}" ]]; then
     git --literal-pathspecs add -- "${doc_stage_paths[@]}" || exit 1
   fi
+  doc_sync_check_checkout || exit 1
   git --literal-pathspecs commit --only -m "docs: post-ship documentation sync" -- "$@" || exit 1
   printf '%s\n' 'Documentation sync committed.'
 fi

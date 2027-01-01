@@ -918,7 +918,7 @@ then test_pass; else test_fail "debate state recipe did not preserve valid JSON"
 test_case "debate quality scoring handles absent and present signals on every host"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_QUALITY'
 from pathlib import Path
-import re
+import shlex
 import subprocess
 import sys
 
@@ -936,8 +936,9 @@ scenarios = {
 errors = []
 for tree in ("skills", ".claude/skills", "codex-skills"):
     text = (root / tree / "skill-debate/SKILL.md").read_text()
-    scorer = re.search(r"(?ms)^evaluate_response_quality\(\) \{\n.*?^\}", text)[0]
-    command = scorer + '\nevaluate_response_quality "$1"'
+    assert "octo_debate_response_quality" in text, tree
+    library = shlex.quote(str(root / "scripts/lib/consultative-advisors.sh"))
+    command = f'source {library} && octo_debate_response_quality "$1"'
     for name, (body, expected) in scenarios.items():
         response.write_text(body, encoding="utf-8")
         result = subprocess.run(["/bin/bash", "-euo", "pipefail", "-c", command,
@@ -971,12 +972,14 @@ scenarios = (
     ("blinded", (), False),
     ("blinded", ("moderator round one",), False),
     ("blinded", ("moderator round one", ""), False),
+    ("blinded", ("moderator round one", " \t\r\n\n"), False),
     ("blinded", ("moderator round one", "moderator round two"), True),
     ("cross-critique", (), True),
     (None, (), False),
 )
 errors = []
-for tree in (".claude/skills", "skills", "codex-skills"):
+trees = (".claude/skills", "skills", "codex-skills", "portable-skills", "adapters/factory/skills")
+for tree in trees:
     text = (root / tree / "skill-debate/SKILL.md").read_text()
     section = text.split("#### 5.3:", 1)[1]
     reader = re.search(r"```bash\n(.*?)\n```", section, re.S)[1]
@@ -985,29 +988,46 @@ for tree in (".claude/skills", "skills", "codex-skills"):
             debate = Path(directory)
             rounds = debate / "rounds"
             rounds.mkdir()
-            (rounds / "r001_codex.md").write_text("ADVISOR ANSWER\n", encoding="utf-8")
+            (rounds / "r001_codex.md").write_text(
+                "ADVISOR ANSWER [ref] ```\n", encoding="utf-8"
+            )
+            (rounds / "r001_agy.md").write_text("ORIGINAL SHORT ANSWER", encoding="utf-8")
+            (rounds / "r001_grok.md").write_text("UNRETRIED SHORT ANSWER", encoding="utf-8")
+            (rounds / "r001_sonnet.md").write_text("FAILED ORIGINAL", encoding="utf-8")
+            for seat, reply in (
+                ("agy", "ACCEPTED ELABORATION [ref] ```"),
+                ("sonnet", "FAILED ELABORATION"),
+            ):
+                retry = debate / "retries" / f"r001_{seat}"
+                retry.mkdir(parents=True)
+                (retry / "response.md").write_text(reply, encoding="utf-8")
             for number, analysis in enumerate(notes, 1):
                 (rounds / f"r{number:03d}_claude.md").write_text(analysis, encoding="utf-8")
             state = {"rounds_total": 2}
             if mode is not None:
                 state["mode"] = mode
             (debate / "state.json").write_text(json.dumps(state), encoding="utf-8")
-            recipe = re.sub(r"^DEBATE_DIR=.*$", lambda _: "DEBATE_DIR=" + shlex.quote(directory),
+            recipe = re.sub(r"^export DEBATE_DIR=.*$", lambda _: "export DEBATE_DIR=" + shlex.quote(directory),
                             reader, flags=re.M)
+            recipe = "export CLAUDE_PLUGIN_ROOT=" + shlex.quote(str(root)) + "\n" + recipe
             result = subprocess.run(["/bin/bash", "-euo", "pipefail", "-c", recipe],
                                     capture_output=True, text=True, timeout=5)
+            excluded = ("ORIGINAL SHORT ANSWER", "UNRETRIED SHORT ANSWER",
+                        "FAILED ORIGINAL", "FAILED ELABORATION", "moderator round")
             if ((result.returncode == 0) != allowed or
                     ("ADVISOR ANSWER" in result.stdout) != allowed or
-                    "moderator round" in result.stdout):
-                errors.append(f"{tree}, {mode}, {len(notes)} notes: "
+                    ("ACCEPTED ELABORATION" in result.stdout) != allowed or
+                    (not allowed and result.stdout) or
+                    any(answer in result.stdout for answer in excluded)):
+                errors.append(f"{tree}, {mode}, {notes!r}: "
                               f"rc={result.returncode}, stdout={result.stdout!r}")
             for number, analysis in enumerate(notes, 1):
-                if (rounds / f"r{number:03d}_claude.md").read_text(encoding="utf-8") != analysis:
+                if (rounds / f"r{number:03d}_claude.md").read_bytes() != analysis.encode("utf-8"):
                     errors.append(f"{tree}, {mode}: rewrote the moderator note for round {number}")
 if errors:
     print("\n".join(errors), file=sys.stderr)
     sys.exit(1)
-print("18 executable Debate response-order scenarios passed")
+print(f"{len(scenarios) * len(trees)} executable Debate response-order scenarios passed")
 PY_BLIND
 then test_pass; else test_fail "Debate response reading did not preserve independent analysis"; fi
 test_case "Debate reports actionable quality findings for the selected round"
@@ -1034,10 +1054,11 @@ for tree in (".claude/skills", "skills", "codex-skills"):
             (rounds / f"{prefix}_adequate.md").write_text(plain + "[ref]", encoding="utf-8")
             (rounds / f"{prefix}_strong.md").write_text(plain + "[ref] ```", encoding="utf-8")
             (rounds / f"{prefix}_claude.md").write_text("moderator analysis", encoding="utf-8")
-        scorer = re.sub(r"^DEBATE_DIR=.*$", lambda _: "DEBATE_DIR=" + shlex.quote(directory),
+        scorer = re.sub(r"^export DEBATE_DIR=.*$", lambda _: "export DEBATE_DIR=" + shlex.quote(directory),
                         scorer, flags=re.M)
         def score_round(prefix, expected):
-            recipe = re.sub(r"^ROUND_PREFIX=.*$", "ROUND_PREFIX=" + prefix, scorer, flags=re.M)
+            recipe = re.sub(r"^export ROUND_PREFIX=.*$", "export ROUND_PREFIX=" + prefix, scorer, flags=re.M)
+            recipe = "export CLAUDE_PLUGIN_ROOT=" + shlex.quote(str(root)) + "\n" + recipe
             result = subprocess.run(["/bin/bash", "-euo", "pipefail", "-c", recipe],
                                     capture_output=True, text=True, timeout=5)
             lines = result.stdout.splitlines()

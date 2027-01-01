@@ -434,13 +434,15 @@ class SpecInstructionAcceptance(unittest.TestCase):
         plugin = self.root / 'plugin'
         helper = plugin / 'scripts/helpers/check-providers.sh'
         helper.parent.mkdir(parents=True)
-        for skill_root in ('skills', '.claude/skills', 'codex-skills'):
+        for skill_root in ('skills', '.claude/skills', 'codex-skills', 'portable-skills',
+                           'adapters/factory/skills'):
             self.text = (REPO / skill_root / 'flow-spec/SKILL.md').read_text()
-            for rows, expected in [
-                ('codex:degraded\nagy:available', 'Not ready|Available'),
-                ('codex:available\nagy:missing', 'Available|Not installed'),
-                ('codex:available-extra\nagy:degraded', 'Unknown|Not ready'),
-                ('PROVIDER_CHECK_START', 'Unknown|Unknown'),
+            for rows, expected, ready in [
+                ('codex:degraded\nagy:available', 'Not ready|Available', True),
+                ('codex:available\nagy:missing', 'Available|Not installed', True),
+                ('codex:available-extra\nagy:degraded', 'Unknown|Not ready', False),
+                ('codex:missing\nagy:degraded', 'Not installed|Not ready', False),
+                ('PROVIDER_CHECK_START', 'Unknown|Unknown', False),
             ]:
                 with self.subTest(skill_root=skill_root, rows=rows):
                     helper.write_text("cat <<'STATUS'\n" + rows + "\nSTATUS\n")
@@ -449,15 +451,86 @@ class SpecInstructionAcceptance(unittest.TestCase):
                         'set -euo pipefail',
                         {'CLAUDE_PLUGIN_ROOT': str(plugin)},
                     )
-                    self.assertEqual(ran.returncode, 0, ran.stderr)
-                    self.assertEqual(ran.stdout, expected)
+                    if ready:
+                        self.assertEqual(ran.returncode, 0, ran.stderr)
+                        self.assertEqual(ran.stdout, expected)
+                        self.assertEqual(ran.stderr, '')
+                    else:
+                        codex, agy = expected.split('|')
+                        self.assertEqual(ran.returncode, 1)
+                        self.assertEqual(ran.stdout, '')
+                        self.assertEqual(
+                            ran.stderr,
+                            'Spec needs a ready Codex or Antigravity provider.\n'
+                            f'Codex CLI: {codex}\nAntigravity CLI: {agy}\n',
+                        )
             helper.write_text('printf "%s\\n" codex:available; exit 2\n')
             ran = self.execute(self.snippet('2'), 'set -euo pipefail',
                                {'CLAUDE_PLUGIN_ROOT': str(plugin)})
             self.assertNotEqual(ran.returncode, 0)
             self.assertEqual(ran.stderr, 'Provider readiness check failed.\n')
-            setup = '$sys-configure' if skill_root == 'codex-skills' else '/octo:setup'
+            setup = {
+                'codex-skills': '$sys-configure',
+                'portable-skills': 'sys-configure',
+                'adapters/factory/skills': 'sys-configure',
+            }.get(skill_root, '/octo:setup')
             self.assertIn(f'If the check fails, stop, show its diagnostic, and suggest `{setup}`.', self.text)
+
+    def test_saved_state_failures_stop_before_feature_preparation(self):
+        plugin = self.root / 'plugin'
+        scripts = plugin / 'scripts'
+        (scripts / 'helpers').mkdir(parents=True)
+        manager = scripts / 'state-manager.sh'
+        manager.write_text(
+            '#!/usr/bin/env bash\n'
+            'printf "%s\\n" "$1" >> "$STATE_CALLS"\n'
+            'if [[ "$1" == set_current_workflow && "$1" == "$FAIL_STATE" ]]; then exit 73; fi\n'
+            'bash "$REAL_STATE_MANAGER" "$@" || exit $?\n'
+            'if [[ "$1" == read_state && "$1" == "$FAIL_STATE" ]]; then exit 74; fi\n'
+        )
+        manager.chmod(0o755)
+        calls = self.root / 'state-calls'
+        state_calls = ('init_state', 'set_current_workflow', 'read_state')
+        (scripts / 'helpers/feature-workflow.sh').write_text(
+            'printf "%s\\n" prepare >> "$STATE_CALLS"\n'
+            'printf "%s\\n" "$FEATURE_CONTEXT_FIXTURE"\n'
+        )
+        context = dict(feature='', spec_path='spec.md', runtime_dir=str(self.runtime))
+        for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills',
+                     'adapters/factory/skills'):
+            self.text = (REPO / tree / 'flow-spec/SKILL.md').read_text()
+            for index, failure in enumerate((*state_calls, 'none')):
+                with self.subTest(tree=tree, failure=failure):
+                    calls.write_text('')
+                    with tempfile.TemporaryDirectory(dir=self.root) as state_dir:
+                        state = Path(state_dir) / 'state.json'
+                        if failure == 'init_state':
+                            state.mkdir()
+                        else:
+                            state.write_text(json.dumps({
+                                'decisions': [{'decision': 'Keep exports local', 'phase': 'discover',
+                                               'rationale': 'Prior decision'}],
+                                'context': {'discover': 'Prior context'},
+                            }))
+                        ran = self.execute(self.snippet('3') + '\n' + self.binding(), overrides={
+                            'CLAUDE_PLUGIN_ROOT': str(plugin),
+                            'OCTOPUS_WORKFLOW_STATE_DIR': state_dir,
+                            'REAL_STATE_MANAGER': str(REPO / 'scripts/state-manager.sh'),
+                            'FAIL_STATE': failure,
+                            'STATE_CALLS': str(calls),
+                            'FEATURE_CONTEXT_FIXTURE': json.dumps(context),
+                        })
+                    observed = calls.read_text().splitlines()
+                    if failure == 'none':
+                        self.assertEqual(ran.returncode, 0, ran.stderr)
+                        self.assertIn('Keep exports local (discover): Prior decision', ran.stdout)
+                        self.assertIn('SPEC_RESEARCH_RUN=spec-', ran.stdout)
+                        self.assertEqual(observed[-1:], ['prepare'])
+                    else:
+                        self.assertNotEqual(ran.returncode, 0, ran.stdout)
+                        self.assertIn('Spec workflow stopped', ran.stderr)
+                        self.assertNotIn('SPEC_RESEARCH_RUN=', ran.stdout)
+                        self.assertEqual(observed, list(state_calls[:index + 1]))
 
     def test_prepare_missing_context_or_paths_stops_before_research(self):
         valid = dict(feature='', spec_path='spec.md', runtime_dir=str(self.runtime))
