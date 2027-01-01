@@ -133,6 +133,14 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
             $'## Success Criteria\n~~~html\n<p>Example only.</p>\n~~~\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n<!--\n<p>Example only.</p>\n-->\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n<pre>\n<p>Example only.</p>\n</pre>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<div>\n<!--\n<p>Only an example.</p>\n-->\n</div>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n> <div>\n> <pre>\n> <p>Only an example.</p>\n> </pre>\n> </div>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n- Save the draft.\n\n## Boundaries\n<p><strong>What this should NOT be:</strong></p>' \
+            $'## Success Criteria\n<p><!-- Only a note. --></p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<div><pre>\n<p>Only an example.</p>\n</pre></div>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<div title="\n<p>Only an example.</p>\n">\n</div>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n> <div title=\047\n> <p>Only an example.</p>\n> \047>\n> </div>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p><!--\n<p>Only a comment.</p>\n--></p>\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n<p> \t </p>\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n> <p class="example">\n> <!-- An example only. -->\n> </p>\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n<p> </p>\n<!--\n<p>Example only.</p>\n-->\n\n## Boundaries\nNone.' \
@@ -156,6 +164,16 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
             fi
         done
         for contract in \
+            $'## Success Criteria\n<p>Save the draft.\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p>Save <strong>the draft</strong>.</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<div>\n<p>Save the draft.</p>\n</div>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n> <p>Save the draft.\n</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n- <p>Save the draft.\n</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n- Save the draft.\n\n## Boundaries\n<p>What this should NOT be:</p>\n<!-- Note. -->\n<p>Leave settings alone.</p>' \
+            $'## Success Criteria\n> <div>\n> <!--\n> <p>Ignored example.</p>\n> -->\n> <p>Save the draft.</p>\n> </div>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<div>\n<pre>\n<p>Ignored example.</p>\n</pre>\n<p>Save the draft.</p>\n</div>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<div title="\n<p>Attribute example.</p>\n"><p>Save the draft.</p>\n</div>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p>Save<!--\n<p>Only a comment.</p>\n--> the draft.</p>\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n<p>Save the draft.</p>\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n<p class="criterion" data-text="a > b">Save the draft.</p>\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n<p>\nSave the draft.\n</p>\n\n## Boundaries\nNone.' \

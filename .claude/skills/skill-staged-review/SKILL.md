@@ -120,36 +120,115 @@ if ! awk '
     }
     return i - 1
   }
-  # Record plain text and return the next record after a complete paragraph.
-  # A caller may follow another paragraph in the same literal HTML block.
-  function scan_html_paragraph(text, quoted,    at, content, closed) {
-    if (section == "" || !match(text, "^<[pP]" html_attributes "[[:blank:]]*>")) return 0
+  # A paragraph can end at its closing tag or at the boundary of its HTML
+  # block or Markdown container.
+  function scan_html_paragraph(text, quoted,    at, content, closed, comment_start, comment_end, in_comment, tag) {
+    if (section == "" || present[section] || !match(tolower(text), "^<p" html_attributes "[[:blank:]]*>")) return
     text = substr(text, RLENGTH + 1)
     for (at = record; at <= NR; at++) {
       if (at != record) {
         text = lines[at]
         if (quoted) {
-          if (match_quote_path(text, 0, list_indent[depth] + 0) != quote_count) return 0
+          if (match_quote_path(text, 0, list_indent[depth] + 0) != quote_count) break
           text = container_text
         } else {
           match(text, /^[[:blank:]]*/)
-          if (columns(substr(text, 1, RLENGTH), 0) < list_indent[depth]) return 0
+          if (columns(substr(text, 1, RLENGTH), 0) < list_indent[depth]) break
+          text = substr(text, RLENGTH + 1)
         }
-        if (text ~ /^[[:blank:]]*$/) return 0
+        if (!in_comment && (text == "" || (text !~ /^<!--/ && literal_html_end(text, 1) != ""))) break
       }
-      closed = match(text, /<\/[pP][[:blank:]]*>[[:blank:]]*$/)
-      if (closed) text = substr(text, 1, closed - 1)
-      if (text ~ /[<>]/) return 0
+      if (in_comment) {
+        comment_end = index(text, "-->")
+        if (!comment_end) continue
+        text = substr(text, comment_end + 3)
+        in_comment = 0
+      }
+      while ((comment_start = index(text, "<!--"))) {
+        comment_end = index(substr(text, comment_start + 4), "-->")
+        if (!comment_end) {
+          text = substr(text, 1, comment_start - 1)
+          in_comment = 1
+          break
+        }
+        text = substr(text, 1, comment_start - 1) substr(text, comment_start + comment_end + 6)
+      }
+      while (match(text, html_tag)) {
+        tag = tolower(substr(text, RSTART, RLENGTH))
+        sub(/^<\/?/, "", tag)
+        sub(/[[:blank:]\/>].*$/, "", tag)
+        if (tag == "p" && substr(text, RSTART, 2) == "</") {
+          text = substr(text, 1, RSTART - 1)
+          closed = 1
+          break
+        }
+        if (!index(inline_tags, " " tag " ")) return
+        text = substr(text, 1, RSTART - 1) (tag == "br" ? " " : "") substr(text, RSTART + RLENGTH)
+      }
+      if (text ~ /[<>]/) return
       content = content " " text
-      if (closed) {
-        gsub(/[[:space:]]+/, " ", content)
-        sub(/^ /, "", content)
-        sub(/ $/, "", content)
-        if (content != "" && content != "What this should NOT be:") present[section] = 1
-        return at + 1
+      if (closed) break
+    }
+    gsub(/[[:space:]]+/, " ", content)
+    sub(/^ /, "", content)
+    sub(/ $/, "", content)
+    if (content != "" && content != "What this should NOT be:") present[section] = 1
+  }
+  # Skip an opening or closing tag that spans lines. Only an unquoted
+  # closing angle bracket ends the tag.
+  function skip_html_tag(text, quoted,    i, char, quote) {
+    quote = html_tag_quote[quoted]
+    for (i = 1; i <= length(text); i++) {
+      char = substr(text, i, 1)
+      if (quote != "") {
+        if (char == quote) quote = ""
+      } else if (char == "\"" || char == "\047") {
+        quote = char
+      } else if (char == ">") {
+        html_tag_pending[quoted] = 0
+        html_tag_quote[quoted] = ""
+        return i
       }
     }
+    html_tag_pending[quoted] = 1
+    html_tag_quote[quoted] = quote
     return 0
+  }
+  # Follow tags in an HTML block, skipping opaque regions even when their
+  # opening token follows another tag or paragraph text on the same line.
+  function scan_html_block_line(text, quoted,    tag, raw_end, next_tag, tag_end) {
+    if (html_tag_pending[quoted]) {
+      tag_end = skip_html_tag(text, quoted)
+      if (!tag_end) return
+      text = substr(text, tag_end + 1)
+    }
+    while (text != "") {
+      if (nested_html_end[quoted] != "") {
+        if (!match(tolower(text), nested_html_end[quoted])) return
+        text = substr(text, RSTART + RLENGTH)
+        nested_html_end[quoted] = ""
+      }
+      next_tag = index(text, "<")
+      if (!next_tag) return
+      text = substr(text, next_tag)
+      if (tolower(text) ~ /^<p([[:blank:]>]|$)/) scan_html_paragraph(text, quoted)
+      raw_end = literal_html_end(text, 1)
+      if (raw_end != "" && raw_end != "^$") {
+        if (match(tolower(text), /^<(pre|script|style|textarea)/)) {
+          tag = substr(tolower(text), 2, RLENGTH - 1)
+          raw_end = "</" tag "[[:blank:]]*>"
+        }
+        nested_html_end[quoted] = raw_end
+      } else if (match(text, html_tag) && RSTART == 1) {
+        text = substr(text, RLENGTH + 1)
+      } else if (text ~ /^<\/?[A-Za-z][A-Za-z0-9-]*([[:blank:]\/>]|$)/) {
+        tag_end = skip_html_tag(text, quoted)
+        if (!tag_end) return
+        text = substr(text, tag_end + 1)
+      } else {
+        text = substr(text, 2)
+      }
+    }
   }
   function reference_continuation(at, quoted,    text, indent, prefix) {
     if (quoted) {
@@ -284,14 +363,15 @@ if ! awk '
     text = container_text
     indent = container_column - container_base
     if (quote_html_end != "") {
-      if (quote_html_end == "^$" && record == next_quote_paragraph)
-        next_quote_paragraph = scan_html_paragraph(text, 1)
-      if (tolower(text) ~ quote_html_end) quote_html_end = ""
+      if (quote_html_end == "^$") scan_html_block_line(text, 1)
+      if (tolower(text) ~ quote_html_end && nested_html_end[1] == "") quote_html_end = ""
       return 1
     }
     if (indent <= 3 && quote_fence == "" &&
         (quote_html_end = literal_html_end(text, in_paragraph)) != "") {
-      next_quote_paragraph = quote_html_end == "^$" ? scan_html_paragraph(text, 1) : 0
+      nested_html_end[1] = html_tag_quote[1] = ""
+      html_tag_pending[1] = 0
+      if (quote_html_end == "^$") scan_html_block_line(text, 1)
       if (tolower(text) ~ quote_html_end) quote_html_end = ""
       return 1
     }
@@ -332,6 +412,8 @@ if ! awk '
     attribute = "[A-Za-z_:][A-Za-z0-9_.:-]*"
     value = "([^[:space:]\"\047=<>`]+|\"[^\"]*\"|\047[^\047]*\047)"
     html_attributes = "([[:blank:]]+" attribute "([[:blank:]]*=[[:blank:]]*" value ")?)*"
+    html_tag = "</?[A-Za-z][A-Za-z0-9-]*" html_attributes "[[:blank:]]*/?>"
+    inline_tags = " a abbr b br cite code del em i ins kbd mark q s samp small span strong sub sup u var "
     block_tags = " address article aside base basefont blockquote body caption center col colgroup " \
       "dd details dialog dir div dl dt fieldset figcaption figure footer form frame frameset " \
       "h1 h2 h3 h4 h5 h6 head header hr html iframe legend li link main menu menuitem nav noframes " \
@@ -340,7 +422,7 @@ if ! awk '
   function scan_contract_line(    margin, indent, enclosing_depth, lazy, prefix, marker_end, padding, marker, tail, reference_end, trimmed) {
     $(0) = lines[record]
     if ($(0) ~ /^[[:blank:]]*$/) {
-      if (html_end == "^$") html_end = ""
+      if (html_end == "^$" && nested_html_end[0] == "") html_end = ""
       if (depth && list_empty[depth]) depth--
       quote_fence = quote_html_end = ""
       quote_count = paragraph = 0
@@ -394,13 +476,11 @@ if ! awk '
     }
     if (!lazy && fence == "" && html_end == "" && indent <= list_indent[depth] + 3) {
       html_end = literal_html_end(line, paragraph)
-      # A complete plain-text paragraph can supply a requirement. Keep
-      # scanning the rest of its HTML block as HTML, including any headings.
-      next_html_paragraph = html_end == "^$" ? scan_html_paragraph(line, 0) : 0
-    } else if (html_end == "^$" && record == next_html_paragraph) {
-      next_html_paragraph = scan_html_paragraph(line, 0)
+      nested_html_end[0] = html_tag_quote[0] = ""
+      html_tag_pending[0] = 0
     }
     if (html_end != "") {
+      if (html_end == "^$") scan_html_block_line(line, 0)
       if (tolower(line) ~ html_end) html_end = ""
       paragraph = 0
       return
@@ -469,7 +549,8 @@ printf '%s\n' "$INTENT_CONTENT"
 
 If the contract is missing, unreadable, blank, or missing its review
 requirements, stop at the incomplete gate. Fenced code blocks do not supply
-requirement headings or text.
+requirement headings or text. Visible HTML paragraph text can supply a
+requirement, while comments and preformatted blocks are skipped.
 To review code quality alone, use the code-review skill.
 
 ### Step 1b: Admit the Selected Snapshot (Before Stage 1 Validation)
