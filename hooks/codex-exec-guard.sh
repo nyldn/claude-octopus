@@ -828,10 +828,13 @@ _octo_segment_provider() {
             # Only skip recognized root options with known arity. Keep this
             # list in sync with runtime/hooks/guard.mjs.
             local -a root_args=("$@")
-            local option
+            local option value
             local k=0
             while [[ $k -lt ${#root_args[@]} ]]; do
                 option="${root_args[k]}"
+                # The scanner strips shell quoting, so an expansion may
+                # change the number of arguments before the subcommand.
+                case "$option" in *[\$\*\?\[]*) break ;; esac
                 case "${option%%=*}" in
                     -i|--image)
                         # A separate image list can swallow the subcommand.
@@ -843,7 +846,8 @@ _octo_segment_provider() {
                         if [[ "$option" == *=* ]]; then
                             k=$((k + 1))
                         else
-                            [[ -n "${root_args[k+1]:-}" && "${root_args[k+1]}" != -* ]] || break
+                            value="${root_args[k+1]:-}"
+                            case "$value" in ''|-*|*[\$\*\?\[]*) break ;; esac
                             k=$((k + 2))
                         fi
                         ;;

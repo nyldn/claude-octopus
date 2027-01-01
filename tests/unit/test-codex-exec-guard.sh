@@ -177,6 +177,7 @@ for command in \
     'codex --image=photo.png exec "caption"' \
     'codex -i=photo.png review --uncommitted' \
     'codex --model=gpt-5.4 exec -' \
+    'codex exec --model "$ROOT_MODEL" -' \
     'codex -c key=value app-server generate-ts --out bindings'; do
     output="$(run_hook "$command")"
     [[ -z "$output" ]] || denied="$denied [$command]"
@@ -211,6 +212,9 @@ for command in \
     'codex -m gpt-5.4 -c key=value "fix the bug"' \
     'codex -m exec' \
     'codex --fictitious-root-option exec "hello"' \
+    'codex -m $ROOT_MODEL exec -' \
+    'codex --model=$ROOT_MODEL exec -' \
+    'codex -m models/* exec -' \
     'codex --image photo.png "caption"' \
     'codex --image photo.png exec' \
     'codex -i photo.png review' \
