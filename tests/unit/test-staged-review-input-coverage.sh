@@ -134,7 +134,12 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
             $'## Success Criteria\n<!--\n<p>Example only.</p>\n-->\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n<pre>\n<p>Example only.</p>\n</pre>\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n<p> \t </p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n> <p class="example">\n> <!-- An example only. -->\n> </p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n> <p>\n> Save the draft.\n</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n- <p>\n  Save the draft.\n</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p>\n\n</p>\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n- Save the draft.\n\n## Boundaries\n<p>What this should NOT be:</p>' \
+            $'## Success Criteria\n- Save the draft.\n\n## Boundaries\n> <p data-kind="label">\n> What this should\n> NOT be:\n> </p>' \
             $'<!--\n## Success Criteria\n- Example only.\n## Boundaries\nNone.\n-->' \
             $'<section>\n## Success Criteria\n- Example only.\n## Boundaries\nNone.\n</section>' \
             $'## Success Criteria\n- Save the draft.\n## Boundaries\n<span data-example="a > b">\nExample only.\n</span>' \
@@ -152,6 +157,11 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
         done
         for contract in \
             $'## Success Criteria\n<p>Save the draft.</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p class="criterion" data-text="a > b">Save the draft.</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p>\nSave the draft.\n</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n> <p>Save the draft.</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n> - <P class=criterion>\n>   Save the draft.\n>   </P>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n- <p>\n  Save the draft.\n  </p>\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n- Save the draft.\n\n## Boundaries\n   <P> Leave settings alone. </P>  ' \
             $'> Note.\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
             $'> [docs]:\n>   /guide\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \

@@ -51,7 +51,7 @@ if ! awk '
     }
     return width
   }
-  function literal_html_end(text, in_paragraph,    lower, tag, name, attribute, value) {
+  function literal_html_end(text, in_paragraph,    lower, tag, name) {
     lower = tolower(text)
     if (lower ~ /^<(pre|script|style|textarea)([[:blank:]>]|$)/)
       return "</(pre|script|style|textarea)>"
@@ -72,11 +72,8 @@ if ! awk '
     if (in_paragraph || text !~ /^<\/?[A-Za-z]/ || lower ~ /^<(pre|script|style|textarea)\/>/)
       return ""
     name = "[A-Za-z][A-Za-z0-9-]*"
-    attribute = "[A-Za-z_:][A-Za-z0-9_.:-]*"
-    value = "([^[:space:]\"\047=<>`]+|\"[^\"]*\"|\047[^\047]*\047)"
     if (text ~ ("^</" name "[[:blank:]]*>[[:blank:]]*$") ||
-        text ~ ("^<" name "([[:blank:]]+" attribute \
-          "([[:blank:]]*=[[:blank:]]*" value ")?)*[[:blank:]]*/?>[[:blank:]]*$")) return "^$"
+        text ~ ("^<" name html_attributes "[[:blank:]]*/?>[[:blank:]]*$")) return "^$"
     return ""
   }
   function thematic_break(text) {
@@ -122,6 +119,34 @@ if ! awk '
       }
     }
     return i - 1
+  }
+  function visible_html_paragraph(text, quoted,    at, content, closed) {
+    if (section == "" || !match(text, "^<[pP]" html_attributes "[[:blank:]]*>")) return 0
+    text = substr(text, RLENGTH + 1)
+    for (at = record; at <= NR; at++) {
+      if (at != record) {
+        text = lines[at]
+        if (quoted) {
+          if (match_quote_path(text, 0, list_indent[depth] + 0) != quote_count) return 0
+          text = container_text
+        } else {
+          match(text, /^[[:blank:]]*/)
+          if (columns(substr(text, 1, RLENGTH), 0) < list_indent[depth]) return 0
+        }
+        if (text ~ /^[[:blank:]]*$/) return 0
+      }
+      closed = match(text, /<\/[pP][[:blank:]]*>[[:blank:]]*$/)
+      if (closed) text = substr(text, 1, closed - 1)
+      if (text ~ /[<>]/) return 0
+      content = content " " text
+      if (closed) {
+        gsub(/[[:space:]]+/, " ", content)
+        sub(/^ /, "", content)
+        sub(/ $/, "", content)
+        return content != "" && content != "What this should NOT be:"
+      }
+    }
+    return 0
   }
   function reference_continuation(at, quoted,    text, indent, prefix) {
     if (quoted) {
@@ -261,6 +286,7 @@ if ! awk '
     }
     if (indent <= 3 && quote_fence == "" &&
         (quote_html_end = literal_html_end(text, in_paragraph)) != "") {
+      if (quote_html_end == "^$" && visible_html_paragraph(text, 1)) present[section] = 1
       if (tolower(text) ~ quote_html_end) quote_html_end = ""
       return 1
     }
@@ -298,6 +324,9 @@ if ! awk '
       (!check_sibling || list_type(prefix) != list_delimiter[level + 1]))
   }
   BEGIN {
+    attribute = "[A-Za-z_:][A-Za-z0-9_.:-]*"
+    value = "([^[:space:]\"\047=<>`]+|\"[^\"]*\"|\047[^\047]*\047)"
+    html_attributes = "([[:blank:]]+" attribute "([[:blank:]]*=[[:blank:]]*" value ")?)*"
     block_tags = " address article aside base basefont blockquote body caption center col colgroup " \
       "dd details dialog dir div dl dt fieldset figcaption figure footer form frame frameset " \
       "h1 h2 h3 h4 h5 h6 head header hr html iframe legend li link main menu menuitem nav noframes " \
@@ -362,11 +391,7 @@ if ! awk '
       html_end = literal_html_end(line, paragraph)
       # A complete plain-text paragraph can supply a requirement. Keep
       # scanning the rest of its HTML block as HTML, including any headings.
-      if (section != "" && html_end == "^$" &&
-          tolower(line) ~ /^<p>[^<>]*[^<>[:space:]][^<>]*<\/p>[[:blank:]]*$/ &&
-          line !~ /^<[pP]>[[:blank:]]*What this should NOT be:[[:blank:]]*<\/[pP]>/) {
-        present[section] = 1
-      }
+      if (html_end == "^$" && visible_html_paragraph(line, 0)) present[section] = 1
     }
     if (html_end != "") {
       if (tolower(line) ~ html_end) html_end = ""
