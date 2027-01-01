@@ -8,8 +8,9 @@
 
 - Cancelling Refine stops both judges, including one that is still starting. ([#1904])
 - Design Lineage keeps saved designs on their Git branch and rejects unreadable text before saving. ([#1838], [#1304])
-- The Codex hook recognizes non-interactive commands that use root options such as `-m MODEL` or `-c key=value`. ([#1905])
-- Design Lineage lists legacy filenames that contain invalid UTF-8 bytes. Develop detects changed files and counts resolved findings consistently across locales. ([#1908])
+- The Codex hook accepts root options such as `-m MODEL` and `-c key=value`. ([#1905])
+- Design Lineage lists saved designs with non-UTF-8 filenames. ([#1908])
+- Develop detects file changes and resolved findings consistently across locales. ([#1908])
 
 ### Changed
 
