@@ -259,6 +259,14 @@ if ! awk '
       }
     }
   }
+  # A literal HTML block can end before a visible paragraph on the same line.
+  function scan_literal_html_line(text, end, quoted) {
+    if (!match(tolower(text), end)) return end
+    scan_html_block_line(substr(text, RSTART + RLENGTH), quoted)
+    end = nested_html_end[quoted]
+    nested_html_end[quoted] = ""
+    return end
+  }
   function reference_continuation(at, quoted,    text, indent, prefix) {
     if (quoted) {
       if (match_quote_path(lines[at], 0, list_indent[depth] + 0) != quote_count) return ""
@@ -392,8 +400,10 @@ if ! awk '
     text = container_text
     indent = container_column - container_base
     if (quote_html_end != "") {
-      if (quote_html_end == "^$") scan_html_block_line(text, 1)
-      if (tolower(text) ~ quote_html_end && nested_html_end[1] == "") quote_html_end = ""
+      if (quote_html_end == "^$") {
+        scan_html_block_line(text, 1)
+        if (text == "" && nested_html_end[1] == "") quote_html_end = ""
+      } else quote_html_end = scan_literal_html_line(text, quote_html_end, 1)
       return 1
     }
     if (indent <= 3 && quote_fence == "" &&
@@ -401,7 +411,7 @@ if ! awk '
       nested_html_end[1] = html_tag_quote[1] = html_paragraph_tag[1] = ""
       html_tag_pending[1] = 0
       if (quote_html_end == "^$") scan_html_block_line(text, 1)
-      if (tolower(text) ~ quote_html_end) quote_html_end = ""
+      else quote_html_end = scan_literal_html_line(text, quote_html_end, 1)
       return 1
     }
     if (indent <= 3 && match(text, /^(```+|~~~+)/)) {
@@ -522,7 +532,7 @@ if ! awk '
     }
     if (html_end != "") {
       if (html_end == "^$") scan_html_block_line(line, 0)
-      if (tolower(line) ~ html_end) html_end = ""
+      else html_end = scan_literal_html_line(line, html_end, 0)
       paragraph = 0
       return
     }

@@ -142,6 +142,8 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
             $'## Success Criteria\n<p\n  class="unfinished >\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n<p><span\n  title="unfinished >\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n<p><span\n  title="Example only."></span></p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<!-- Note. --><pre>\n<p>Example only.</p>\n</pre>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n> <pre><p>Example only.</p></pre><!-- <p>Also hidden.</p> -->\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n<!-- <p>Hint only.</p> --><pre>Example only.</pre>\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n<p><!-- Only a note. --></p>\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n<div><pre>\n<p>Only an example.</p>\n</pre></div>\n\n## Boundaries\nNone.' \
@@ -175,6 +177,10 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
         for contract in \
             $'## Success Criteria\n<p>Save the draft.\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n<p>Keep count > 0 and count < 5.</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<!-- Note. --><p>Save the draft.</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<pre><p>Example only.</p></pre><p>Save the draft.</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<!--\nExample only.\n--><p>Save the draft.</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n> - <pre>\n>   Example only.\n>   </pre><!-- Note. --><p>Save the draft.</p>\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n<div><p>Save the draft.</div>\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n> <div><p>Keep count < 5.</div>\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n<p>Save <strong>the draft</strong>.</p>\n\n## Boundaries\nNone.' \
