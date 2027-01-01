@@ -120,21 +120,24 @@ if ! awk '
     }
     return i - 1
   }
+  function html_paragraph_line(at, quoted,    text) {
+    text = lines[at]
+    if (quoted) {
+      paragraph_container_matches = match_quote_path(text, 0, list_indent[depth] + 0) == quote_count
+      return container_text
+    }
+    match(text, /^[[:blank:]]*/)
+    paragraph_container_matches = columns(substr(text, 1, RLENGTH), 0) >= list_indent[depth]
+    return substr(text, RLENGTH + 1)
+  }
   # A paragraph can end at its closing tag or at the boundary of its HTML
   # block or Markdown container.
-  function scan_html_paragraph(text, quoted,    at, content, closed, comment_start, comment_end, in_comment, tag) {
+  function scan_html_paragraph(text, quoted,    at, content, closed, comment_end, in_comment, tag, prefix, markup, next_line) {
     if (section == "" || present[section]) return
     for (at = record; at <= NR; at++) {
       if (at != record) {
-        text = lines[at]
-        if (quoted) {
-          if (match_quote_path(text, 0, list_indent[depth] + 0) != quote_count) break
-          text = container_text
-        } else {
-          match(text, /^[[:blank:]]*/)
-          if (columns(substr(text, 1, RLENGTH), 0) < list_indent[depth]) break
-          text = substr(text, RLENGTH + 1)
-        }
+        text = html_paragraph_line(at, quoted)
+        if (!paragraph_container_matches) break
         if (!in_comment && (text == "" || (text !~ /^<!--/ && literal_html_end(text, 1) != ""))) break
       }
       if (in_comment) {
@@ -143,29 +146,41 @@ if ! awk '
         text = substr(text, comment_end + 3)
         in_comment = 0
       }
-      while ((comment_start = index(text, "<!--"))) {
-        comment_end = index(substr(text, comment_start + 4), "-->")
-        if (!comment_end) {
-          text = substr(text, 1, comment_start - 1)
+      # Read tags in order so a later closing tag cannot hide unfinished
+      # markup. Literal comparisons do not start tags.
+      while (match(text, /<([[:alpha:]!?]|\/)/)) {
+        prefix = substr(text, 1, RSTART - 1)
+        markup = substr(text, RSTART)
+        if (markup ~ /^<!--/) {
+          comment_end = index(substr(markup, 5), "-->")
+          if (comment_end) {
+            text = prefix substr(markup, comment_end + 7)
+            continue
+          }
+          text = prefix
           in_comment = 1
           break
         }
-        text = substr(text, 1, comment_start - 1) substr(text, comment_start + comment_end + 6)
-      }
-      while (match(text, html_tag)) {
-        tag = tolower(substr(text, RSTART, RLENGTH))
+        if (!match(tolower(markup), /^<\/?[a-z][a-z0-9-]*/)) return
+        tag = substr(tolower(markup), 1, RLENGTH)
         sub(/^<\/?/, "", tag)
-        sub(/[[:blank:]\/>].*$/, "", tag)
-        if (substr(text, RSTART, 2) == "</" && index(block_tags, " " tag " ")) {
-          text = substr(text, 1, RSTART - 1)
+        if (!match(markup, "^" html_tag)) {
+          if (!index(inline_tags, " " tag " ")) return
+          do {
+            if (++at > NR) return
+            next_line = html_paragraph_line(at, quoted)
+            if (!paragraph_container_matches || next_line == "") return
+            markup = markup " " next_line
+          } while (!match(markup, "^" html_tag))
+        }
+        if (markup ~ /^<\// && index(block_tags, " " tag " ")) {
+          text = prefix
           closed = 1
           break
         }
         if (!index(inline_tags, " " tag " ")) return
-        text = substr(text, 1, RSTART - 1) (tag == "br" ? " " : "") substr(text, RSTART + RLENGTH)
+        text = prefix (tag == "br" ? " " : "") substr(markup, RLENGTH + 1)
       }
-      # A comparison operator is text. Unparsed markup is not evidence.
-      if (text ~ /<([[:alpha:]!?]|\/)/) return
       content = content " " text
       if (closed) break
     }

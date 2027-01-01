@@ -140,6 +140,9 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
             $'## Success Criteria\n- _<!-- Only a note. -->_\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n<p\n  title="<p>Example only.</p>"> </p>\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n<p\n  class="unfinished >\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p><span\n  title="unfinished >\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p><span\n  title="Example only."></span></p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<!-- <p>Hint only.</p> --><pre>Example only.</pre>\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n<p><!-- Only a note. --></p>\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n<div><pre>\n<p>Only an example.</p>\n</pre></div>\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n<div title="\n<p>Only an example.</p>\n">\n</div>\n\n## Boundaries\nNone.' \
@@ -189,6 +192,9 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
             $'## Success Criteria\n- <p class=\n  criterion>Save the draft.</p>\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n**<!-- Note. -->Save the draft.**\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n`<!-- Save the draft. -->`\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p><strong\n  class="criterion">Save the draft.</strong></p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n> - <p>Save <span title="a > b"\n>   class=criterion>the draft</span>.</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p><strong\n  class=criterion><!-- Note. -->Save the draft.</strong></p>\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n<p class="criterion" data-text="a > b">Save the draft.</p>\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n<p>\nSave the draft.\n</p>\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n> <p>Save the draft.</p>\n\n## Boundaries\nNone.' \
