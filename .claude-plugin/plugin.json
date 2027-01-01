@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "12.3.18",
-  "description": "v12.3.18 \u2014 Debate uses accepted replies, Resume handoffs use saved task sections, and Freeze accepts blank patch context. Run /octo:setup.",
+  "version": "12.3.19",
+  "description": "v12.3.19 \u2014 Refine cancels both judges, Design Lineage preserves branches and legacy filenames, Develop handles locale differences, and Codex hooks recognize root options. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"
