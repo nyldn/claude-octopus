@@ -5,6 +5,7 @@
 ### Fixed
 
 - Cancelling Refine stops both judges, including one that is still starting.
+- Run non-interactive Codex commands with root options such as `-m MODEL` or `-c key=value`.
 
 ## [12.3.18] - 2026-12-31
 

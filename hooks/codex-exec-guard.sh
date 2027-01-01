@@ -825,10 +825,44 @@ _octo_segment_provider() {
             return 0
             ;;
         codex)
+            # Only skip recognized root options with known arity. Keep this
+            # list in sync with runtime/hooks/guard.mjs.
+            local -a root_args=("$@")
+            local option value
+            local k=0
+            while [[ $k -lt ${#root_args[@]} ]]; do
+                option="${root_args[k]}"
+                # Quoting is lost during segmentation, and shell expansions
+                # and redirections can change which words become arguments.
+                case "$option" in *[\$\*\?\[\<\>]*) break ;; esac
+                case "${option%%=*}" in
+                    -i|--image)
+                        # A separate image list can swallow the subcommand.
+                        [[ "$option" == *=?* ]] || break
+                        k=$((k + 1))
+                        ;;
+                    -c|--config|--enable|--disable|-m|--model|-p|--profile|-s|--sandbox|\
+                    -C|--cd|--add-dir|--local-provider)
+                        if [[ "$option" == *=* ]]; then
+                            k=$((k + 1))
+                        else
+                            value="${root_args[k+1]:-}"
+                            case "$value" in ''|-*|*[\$\*\?\[\<\>]*) break ;; esac
+                            k=$((k + 2))
+                        fi
+                        ;;
+                    --oss|--strict-config|--search)
+                        [[ "$option" != *=* ]] || break
+                        k=$((k + 1))
+                        ;;
+                    *) break ;;
+                esac
+            done
+            local root_arg="${root_args[k]:-}" next_arg="${root_args[k+1]:-}"
             # Subcommands that run to completion without a TTY. Bare prompts,
             # the interactive entry points (resume, fork, app, cloud, agents),
             # the long-running servers and anything unknown stay blocked.
-            case "$first_arg" in
+            case "$root_arg" in
                 exec|e|review|--version|-V|--help|-h|help|login|logout|auth|completion|\
                 mcp|plugin|doctor|features|apply|a|sandbox|debug|archive|unarchive|\
                 queue|migrate-rollouts)
@@ -837,8 +871,8 @@ _octo_segment_provider() {
             esac
             # `app-server` itself is a long-running server, but its schema
             # generators write files and exit.
-            if [[ "$first_arg" == "app-server" ]]; then
-                case "${2:-}" in
+            if [[ "$root_arg" == "app-server" ]]; then
+                case "$next_arg" in
                     generate-json-schema|generate-ts) return 1 ;;
                 esac
             fi

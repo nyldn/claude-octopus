@@ -30,6 +30,14 @@ const CODEX_ALLOWED_SUBCOMMANDS = new Set([
   'queue', 'migrate-rollouts',
 ]);
 
+// Keep root option arity in sync with hooks/codex-exec-guard.sh.
+const CODEX_ROOT_VALUE_OPTIONS = new Set([
+  '-c', '--config', '--enable', '--disable', '-m', '--model', '-p', '--profile',
+  '-s', '--sandbox', '-C', '--cd', '--add-dir', '--local-provider',
+]);
+const CODEX_ROOT_FLAGS = new Set(['--oss', '--strict-config', '--search']);
+const CODEX_ROOT_SHELL_SYNTAX = /[$*?\[<>]/;
+
 const SAFE_INSPECT_ARGS = new Set(['--version', '--help', '-h', '-v', 'version', 'help']);
 
 /**
@@ -1020,8 +1028,29 @@ function detectDirectProviderInSegment(segment) {
   }
 
   if (provider === 'codex') {
-    if (CODEX_ALLOWED_SUBCOMMANDS.has(firstArg)) return '';
-    if (firstArg === 'app-server' && ['generate-json-schema', 'generate-ts'].includes(rest[1] || '')) {
+    let k = 0;
+    while (k < rest.length) {
+      const arg = rest[k];
+      // Quoting is lost during segmentation. Shell syntax can change arity.
+      if (CODEX_ROOT_SHELL_SYNTAX.test(arg)) break;
+      const [option] = arg.split('=', 1);
+      if (option === '-i' || option === '--image') {
+        // A separate image list can swallow the subcommand.
+        if (arg.length <= option.length + 1) break;
+        k += 1;
+      } else if (CODEX_ROOT_FLAGS.has(arg) || (arg !== option && CODEX_ROOT_VALUE_OPTIONS.has(option))) {
+        k += 1;
+      } else if (CODEX_ROOT_VALUE_OPTIONS.has(arg)) {
+        const value = rest[k + 1];
+        if (!value || value.startsWith('-') || CODEX_ROOT_SHELL_SYNTAX.test(value)) break;
+        k += 2;
+      } else {
+        break;
+      }
+    }
+    const rootArg = rest[k] || '';
+    if (CODEX_ALLOWED_SUBCOMMANDS.has(rootArg)) return '';
+    if (rootArg === 'app-server' && ['generate-json-schema', 'generate-ts'].includes(rest[k + 1] || '')) {
       return '';
     }
     for (const arg of rest) {

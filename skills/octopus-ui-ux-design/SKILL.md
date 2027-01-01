@@ -487,15 +487,30 @@ Format the final design system as a structured document with:
 ```bash
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
 DESIGNS_DIR=$(bash "$OCTO_ROOT/scripts/helpers/design-storage-path.sh") || exit 1
-RAW_BRANCH=$(git branch --show-current 2>/dev/null || true)
-REVISION=$(git rev-parse HEAD 2>/dev/null || printf 'unborn')
-if [[ -n "$RAW_BRANCH" ]]; then
-  BRANCH_KEY=$(printf '%s' "$RAW_BRANCH" | tr '/' '-')
-else
+BRANCH_REF=$(git symbolic-ref --quiet HEAD 2>/dev/null) || BRANCH_REF=
+REVISION=$(git rev-parse --verify HEAD 2>/dev/null) || REVISION=unborn
+if [[ "$BRANCH_REF" == refs/heads/?* ]]; then
+  RAW_BRANCH=${BRANCH_REF#refs/heads/}
+  BRANCH_KEY=$(python3 -I -c '
+import sys
+try:
+    slug = sys.argv[1].replace("/", "-").encode("utf-8")
+except UnicodeEncodeError:
+    sys.exit("Design persistence failed: Git branch name is not valid UTF-8.")
+print(slug[:120].decode("utf-8", errors="ignore"))
+' "$RAW_BRANCH") || exit 1
+elif [[ -n "$BRANCH_REF" ]]; then
+  printf '%s\n' 'Cannot identify the design branch: symbolic HEAD does not name a local Git branch.' >&2
+  exit 1
+elif [[ "$REVISION" != unborn ]]; then
   RAW_BRANCH="detached:${REVISION}"
   BRANCH_KEY="detached-${REVISION}"
+else
+  RAW_BRANCH=workspace:non-git
+  BRANCH_KEY=workspace-non-git
 fi
-DATETIME=$(date -u +"%Y%m%d-%H%M%S")
+timestamps=$(date -u "+%Y%m%d-%H%M%S %Y-%m-%dT%H:%M:%SZ") || exit 1
+IFS=' ' read -r DATETIME CREATED <<< "$timestamps"
 mkdir -p "$DESIGNS_DIR" || exit 1
 
 # DESIGN_BODY must contain the complete structured design system from this step.
@@ -503,9 +518,19 @@ if [[ -z "${DESIGN_BODY:-}" ]]; then
   echo "Design persistence failed: DESIGN_BODY is empty." >&2
   exit 1
 fi
+if ! python3 -I -c '
+import sys
 
-# Serialize revision allocation per branch with an OS-managed lock. Closing the
-# descriptor releases the lock even after SIGKILL or a process/host crash.
+try:
+    sys.stdin.buffer.read().decode("utf-8")
+except UnicodeDecodeError:
+    sys.exit("Design persistence failed: design body is not valid UTF-8.")
+' <<< "$DESIGN_BODY"; then
+  exit 1
+fi
+
+# Serialize UI saves per branch with an OS-managed lock. Closing the descriptor
+# releases the lock even after SIGKILL or a process/host crash.
 LOCK_DIGEST=""
 if command -v sha256sum >/dev/null 2>&1; then
   LOCK_DIGEST=$(printf '%s' "$RAW_BRANCH" | sha256sum | awk '{print $(1)}') || LOCK_DIGEST=""
@@ -521,20 +546,44 @@ if [[ ! "$LOCK_DIGEST" =~ ^[[:xdigit:]]{64}$ ]]; then
 fi
 LOCK_FILE="${DESIGNS_DIR}/.${LOCK_DIGEST}.lineage.lock"
 LOCK_HELD=false
-FILEPATH=""
+PUBLISHING=false
+PUBLISHED=false
 TEMP_PATH=""
+FILEPATH=""
+design_was_published() {
+  [[ "$PUBLISHED" == true ]] ||
+    [[ "$PUBLISHING" == true && ! -L "$FILEPATH" && "$FILEPATH" -ef "$TEMP_PATH" ]]
+}
 cleanup_design_persistence() {
-  [[ -n "${TEMP_PATH:-}" && -f "$TEMP_PATH" ]] && rm -f "$TEMP_PATH"
-  [[ -n "${FILEPATH:-}" && -f "$FILEPATH" && ! -s "$FILEPATH" ]] && rm -f "$FILEPATH"
+  if [[ -n "$TEMP_PATH" && -f "$TEMP_PATH" ]]; then
+    if [[ "$PUBLISHING" == true ]] && ! design_was_published; then
+      printf 'Complete draft kept at %s.\n' "$TEMP_PATH" >&2
+    elif ! rm -f "$TEMP_PATH"; then
+      printf 'Could not remove design draft at %s.\n' "$TEMP_PATH" >&2
+    fi
+  fi
   if [[ "$LOCK_HELD" == true ]]; then
     exec 9>&-
     LOCK_HELD=false
   fi
 }
+interrupt_design_persistence() {
+  if design_was_published; then
+    cleanup_design_persistence
+    trap - EXIT
+    printf 'Persisted design: %s\n' "$FILEPATH"
+    exit 0
+  fi
+  if [[ "$PUBLISHING" == false && -n "$TEMP_PATH" && -f "$TEMP_PATH" ]]; then
+    printf 'Potentially incomplete draft kept at %s.\n' "$TEMP_PATH" >&2
+    TEMP_PATH=""
+  fi
+  exit 1
+}
 trap cleanup_design_persistence EXIT
-trap 'cleanup_design_persistence; exit 1' HUP INT TERM
+trap interrupt_design_persistence HUP INT TERM
 
-if ! exec 9>"$LOCK_FILE"; then
+if ! exec 9>>"$LOCK_FILE"; then
   echo "Design persistence failed: could not open the lineage lock." >&2
   exit 1
 fi
@@ -555,48 +604,71 @@ fi
 LOCK_HELD=true
 
 # Discover the newest prior document for this exact branch or detached revision.
-PRIOR=""
-for candidate in "$DESIGNS_DIR"/*.md; do
-  [[ -f "$candidate" ]] || continue
-  candidate_branch=$(awk -F ': ' '$(1) == "branch" { print $(2); exit }' "$candidate")
-  [[ "$candidate_branch" == "$RAW_BRANCH" ]] || continue
-  [[ -z "$PRIOR" || "$candidate" -nt "$PRIOR" ]] && PRIOR="$candidate"
-done
-SUPERSEDES=""
-[[ -n "$PRIOR" ]] && SUPERSEDES=$(basename "$PRIOR")
+BRANCH_ARG=
+case "$BRANCH_REF" in
+  refs/heads/heads/*|refs/heads/refs/heads/*|refs/heads/no-branch|refs/heads/HEAD)
+    BRANCH_ARG="--symbolic-ref=$BRANCH_REF" ;;
+esac
+DESIGN_REVISIONS="$OCTO_ROOT/scripts/helpers/design-revisions.py"
+if [[ -n "$BRANCH_ARG" ]]; then
+  DESIGN_REVISIONS_HELP=$(python3 -I "$DESIGN_REVISIONS" --help) || exit 1
+  if [[ "$DESIGN_REVISIONS_HELP" != *--symbolic-ref* ]]; then
+    printf 'This branch needs a newer Octopus runtime at %s. Update it and retry.\n' "$OCTO_ROOT" >&2
+    exit 1
+  fi
+fi
+PRIOR_DESIGNS=$(python3 -I "$DESIGN_REVISIONS" "$DESIGNS_DIR" \
+  --branch-designs="$RAW_BRANCH" ${BRANCH_ARG:+"$BRANCH_ARG"}) || exit 1
+SUPERSEDES=${PRIOR_DESIGNS%%$'\n'*}
+# Keep legacy filename bytes representable in UTF-8 frontmatter.
+if [[ -n "$SUPERSEDES" ]] &&
+   { [[ "$SUPERSEDES" == ' '* || "$SUPERSEDES" == $'\t'* ]] ||
+     ! python3 -I -c 'import sys; sys.argv[1].encode("utf-8")' "$SUPERSEDES" 2>/dev/null; }; then
+  SUPERSEDES=$(python3 -I "$DESIGN_REVISIONS" "$DESIGNS_DIR" \
+    --quote-predecessor="$SUPERSEDES") || {
+      printf '%s\n' 'Cannot record this legacy filename. Update the Octopus runtime and retry.' >&2
+      exit 1
+    }
+fi
 
-USER_NAME="${USER:-$(whoami)}"
+USER_NAME="${USER:-$(whoami)}" || exit 1
+USER_SLUG=$(python3 -I -c '
+import re
+import sys
+
+user = sys.argv[1]
+if "\n" in user or "\r" in user:
+    sys.exit("Design persistence failed: user name contains a line break.")
+try:
+    encoded = user.encode("utf-8")
+except UnicodeEncodeError:
+    sys.exit("Design persistence failed: user name is not valid UTF-8.")
+print(re.sub(rb"[^A-Za-z0-9_.-]", b"-", encoded)[:64].decode("ascii"))
+' "$USER_NAME") || exit 1
 REVISION_ID="${DATETIME}-$$-${RANDOM}"
-FILEPATH="${DESIGNS_DIR}/${USER_NAME}-${BRANCH_KEY}-design-${REVISION_ID}.md"
+FILEPATH="${DESIGNS_DIR}/${USER_SLUG}-${BRANCH_KEY}-design-${REVISION_ID}.md"
 
-# Reserve the final name atomically. The timestamp is readable; PID + RANDOM
-# prevents same-second runs from choosing the same immutable revision.
-if [[ -e "$FILEPATH" ]] || ! (set -o noclobber; : > "$FILEPATH") 2>/dev/null; then
-  echo "Design persistence failed: revision target already exists: $FILEPATH" >&2
-  exit 1
-fi
-
-if [[ -n "$SUPERSEDES" && "$SUPERSEDES" == "$(basename "$FILEPATH")" ]]; then
-  rm -f "$FILEPATH"
-  echo "Design persistence failed: a revision must not supersede itself." >&2
-  exit 1
-fi
-
-if ! TEMP_PATH=$(mktemp "${FILEPATH}.tmp.XXXXXX"); then
+# Stage beside the final file under a name the design reader never selects.
+if ! TEMP_PATH=$(mktemp "$DESIGNS_DIR/.design-XXXXXXXX"); then
   echo "Design persistence failed: could not allocate a temporary file." >&2
   exit 1
 fi
 
-if ! {
-  printf '%s\n' '---'
-  printf 'branch: %s\n' "$RAW_BRANCH"
-  printf 'user: %s\n' "$USER_NAME"
-  printf 'created: %s\n' "$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
-  printf 'git_revision: %s\n' "$REVISION"
-  [[ -n "$SUPERSEDES" ]] && printf 'supersedes: %s\n' "$SUPERSEDES"
-  printf '%s\n\n' '---'
+if ! (
+  printf '%s\n' '---' || exit 1
+  printf 'branch: %s\n' "$RAW_BRANCH" || exit 1
+  if [[ -n "$BRANCH_REF" ]]; then
+    printf 'branch_ref: %s\n' "$BRANCH_REF" || exit 1
+  fi
+  printf 'user: %s\n' "$USER_NAME" || exit 1
+  printf 'created: %s\n' "$CREATED" || exit 1
+  printf 'git_revision: %s\n' "$REVISION" || exit 1
+  if [[ -n "$SUPERSEDES" ]]; then
+    printf 'supersedes: %s\n' "$SUPERSEDES" || exit 1
+  fi
+  printf '%s\n\n' '---' || exit 1
   printf '%s\n' "$DESIGN_BODY"
-} > "$TEMP_PATH"; then
+) >| "$TEMP_PATH"; then
   echo "Design persistence failed: could not write complete temporary document." >&2
   exit 1
 fi
@@ -606,24 +678,36 @@ if [[ ! -s "$TEMP_PATH" ]]; then
   exit 1
 fi
 
-PUBLISHED_PATH="$FILEPATH"
-if ! mv "$TEMP_PATH" "$FILEPATH"; then
-  echo "Design persistence failed: could not publish $FILEPATH." >&2
+# Publish the completed document without replacing an existing revision.
+PUBLISHING=true
+if ! python3 -I -c '
+import os
+import sys
+os.link(sys.argv[1], sys.argv[2])
+' "$TEMP_PATH" "$FILEPATH" && ! design_was_published; then
+  printf 'Design persistence failed: could not publish %s.\n' "$FILEPATH" >&2
   exit 1
 fi
-TEMP_PATH=""
-FILEPATH=""
-exec 9>&-
-LOCK_HELD=false
+PUBLISHED=true
+cleanup_design_persistence
 trap - EXIT HUP INT TERM
-printf 'Persisted design: %s\n' "$PUBLISHED_PATH"
+printf 'Persisted design: %s\n' "$FILEPATH"
 ```
 
-Later sessions and `flow-develop` or `frontend-developer` handoffs use the same
-path helper from the checkout. Filter that store to documents whose `branch:`
-matches the current Git branch before selecting the newest revision. Under
-detached HEAD, use the `detached:<full-commit>` branch value and select documents
-for that exact revision.
+Pass the saved document to `flow-develop` or `frontend-developer`. In a later
+session, use the identity-checked discovery recipe from `skill-design-lineage`
+against the same design store. In a detached checkout, both recipes use
+`detached:<full-commit>` as the branch value. Outside Git, both save recipes use
+`workspace:non-git`. Use keyword search for older designs labeled `no-branch`
+or `detached:unborn` and confirm their origin before reusing them. Use the
+discovery result only after its read succeeds.
+If an empty file from an interrupted older save blocks discovery, pause design
+writes and confirm the file is an abandoned reservation before moving it
+outside the store for safekeeping. Then retry the save.
+Publication requires hard-link support in the design store's filesystem. If
+publication fails after staging, recover the complete document from the
+reported draft path. If the filesystem lacks hard links, move the store to a
+supported filesystem before retrying. Keep the draft until a retry succeeds.
 Follow `supersedes` only within the filtered set. A revision supersedes rather than edits
 the prior document.
 
