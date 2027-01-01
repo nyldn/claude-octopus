@@ -342,6 +342,18 @@ else
     test_fail "delimiter tuples collided: previous=$(tr '\n' ';' <<< "$previous_keys") resolved=$resolved_count"
 fi
 
+test_case "changed files are found when sort and comm disagree about order"
+entry() { printf 'ENTRY\t%s\tindex\tfile:%s\n' "$1" "$2"; }
+{ entry 'src/a|b.ts' 1; entry 'src/a' 1; entry 'src/a b.ts' 1; entry 'src/a.ts' 1; } > "$TMP_DIR/state-before"
+{ entry 'src/a|b.ts' 1; entry 'src/a' 1; entry 'src/a b.ts' 1; entry 'src/a.ts' 2; entry 'src/A.ts' 1; } > "$TMP_DIR/state-after"
+changed="$(LC_ALL=en_US.UTF-8 bash -c 'source "$1/scripts/lib/testing.sh" 2>/dev/null; tangle_state_manifest_paths_changed "$2" "$3"' \
+    _ "$PROJECT_ROOT" "$TMP_DIR/state-before" "$TMP_DIR/state-after" 2>/dev/null | LC_ALL=C sort | tr '\n' ';')" || changed="error"
+if [[ "$changed" == "src/A.ts;src/a.ts;" ]]; then
+    test_pass
+else
+    test_fail "expected only src/A.ts and src/a.ts, got '$changed'"
+fi
+
 test_case "hard cap stops improving-but-never-zero loop"
 # counts keep improving (each round is a new best), so the convergence guard
 # never fires — only the absolute ceiling can stop this.
