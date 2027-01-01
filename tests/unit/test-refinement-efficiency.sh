@@ -286,6 +286,35 @@ print('raw unvalidated output')
             self.assertFalse((other / 'round-0/0/ended').exists())
             self.assertFalse((other / 'round-0/1/ended').exists())
 
+    def test_cancellation_during_launch_stops_the_new_judge(self):
+        """Stop a judge that starts just before the cancellation arrives."""
+        self.pair_fixture()
+        pid_file = self.base / 'judge-pid'
+        # Deliver SIGTERM after the judge starts but before Popen returns it.
+        launcher = """import os, runpy, signal, subprocess, sys
+real, pid_file = subprocess.Popen, sys.argv[1]
+def popen(command, *args, **kwargs):
+    child = real(command, *args, **kwargs)
+    if 'refinement-seat' in command:
+        open(pid_file, 'w').write(str(child.pid))
+        os.kill(os.getpid(), signal.SIGTERM)
+    return child
+subprocess.Popen = popen
+sys.argv = sys.argv[2:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+        result = subprocess.run([sys.executable, '-c', launcher, str(pid_file)] + self.pair_args,
+                                env=dict(os.environ, TEST_DELAY='30'), capture_output=True)
+        judge = int(pid_file.read_text())
+        try:
+            os.killpg(judge, signal.SIGKILL)
+            survived = True
+        except ProcessLookupError:
+            survived = False
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b'paired dispatch cancelled', result.stderr)
+        self.assertFalse(survived, 'judge outlived the cancelled pair')
+
     def test_explicit_rubric_correction_retains_run_limits(self):
         """Version a corrected rubric without resetting calls, time or model pins."""
         run = self.pair_fixture(budget=6)
