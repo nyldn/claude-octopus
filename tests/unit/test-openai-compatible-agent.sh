@@ -1263,6 +1263,41 @@ group_xindu_agent() {
         test_fail "fallback lost the saved reviewer model or ignored the Xindu allowlist"
     fi
 
+    test_case "a provider-only fallback uses the same role model as Xindu dispatch"
+    if (
+        local route seat
+        for route in '"xindu"' '{"provider":"xindu"}'; do
+            printf '{"providers":{"xindu":{"roles":{"code-reviewer":"vendor/reviewer"}}},"routing":{"roles":{"code-reviewer":%s}}}\n' "$route" > "$OCTOPUS_PROVIDERS_CONFIG"
+            seat="$(octo_fallback_role_agent_spec code-reviewer review)" || exit 1
+            [[ "$seat" == xindu-agent:vendor/reviewer ]] || exit 1
+            octo_fallback_agent_available "$seat" || exit 1
+            [[ "$(get_agent_command "$seat" review code-reviewer)" == *"--model vendor/reviewer "* ]] || exit 1
+            ! XINDU_ALLOWED_MODELS=vendor/other octo_fallback_role_agent_spec code-reviewer review || exit 1
+        done
+    ); then
+        test_pass
+    else
+        test_fail "provider-only routing discarded the reviewer's role model or ignored its allowlist"
+    fi
+
+    test_case "a persona admits its configured Xindu model before trying the alternative CLI"
+    if (
+        source "$PLUGIN_DIR/scripts/lib/agents.sh" || exit 1
+        AGENTS_CONFIG="$TEST_TMP_DIR/personas.yaml"
+        printf '%s\n' 'agents:' '  backend-architect:' '    cli: xindu-agent' '    fallback_cli: xindu-agent:vendor/alternate' > "$AGENTS_CONFIG"
+        printf '%s\n' '{"routing":{"roles":{"backend-architect":"xindu:vendor/routed","advisor":"xindu:vendor/consult"}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+        [[ "$(resolve_persona_spawn_target backend-architect)" == xindu-agent ]] &&
+            [[ "$(get_agent_command xindu-agent spawn backend-architect)" == *"--model vendor/routed "* ]] &&
+            [[ "$(XINDU_ALLOWED_MODELS=vendor/alternate resolve_persona_spawn_target backend-architect)" == xindu-agent:vendor/alternate ]] &&
+            [[ "$(XINDU_ALLOWED_MODELS=vendor/consult,vendor/alternate resolve_persona_spawn_target backend-architect advisor)" == xindu-agent ]] &&
+            ! XINDU_API_KEY= is_agent_available_v2 xindu-agent spawn backend-architect &&
+            ! is_agent_available_v2 xindu-agent
+    ); then
+        test_pass
+    else
+        test_fail "persona availability and dispatch disagreed about the requested role"
+    fi
+
     test_case "both Xindu executor names admit and dispatch the configured agent model"
     printf '%s\n' '{"providers":{"xindu":{"agent":"vendor/agent"}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
     if is_agent_available_v2 xindu && is_agent_available_v2 xindu-agent &&

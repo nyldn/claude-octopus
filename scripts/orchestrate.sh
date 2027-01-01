@@ -3017,7 +3017,7 @@ case "$COMMAND" in
                 ;;
         esac
         unset OCTOPUS_SPAWN_ROLE
-        _spawn_provider="$(resolve_persona_spawn_target "$_spawn_target" 2>/dev/null || true)"
+        _spawn_provider="$(resolve_persona_spawn_target "$_spawn_target" "$_spawn_role" 2>/dev/null || true)"
         if [[ -n "$_spawn_provider" ]]; then
             _spawn_role="${_spawn_role:-$_spawn_target}"
             _spawn_target="$_spawn_provider"

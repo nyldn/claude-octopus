@@ -173,6 +173,11 @@ octo_fallback_role_agent_spec() {
         *) return 1 ;;
     esac
 
+    # Later availability checks receive only the seat. Pin the role's model
+    # here even when the saved route names just the provider.
+    if [[ -z "$model" && ( "$provider" == xindu || "$provider" == xindu-agent ) ]]; then
+        model="$(resolve_octopus_model xindu xindu-agent "$phase" "$role")" || return 1
+    fi
     octo_fallback_canonical_agent_spec "${provider}${model:+:$model}"
 }
 

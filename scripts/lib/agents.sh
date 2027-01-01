@@ -387,7 +387,7 @@ get_agent_config() {
 # Resolve a curated persona name to the provider used by `orchestrate.sh spawn`.
 # Direct provider names return non-zero so the caller preserves its existing path.
 resolve_persona_spawn_target() {
-    local persona="$1"
+    local persona="$1" role="${2:-$1}"
     local primary fallback
 
     case "$persona" in
@@ -400,13 +400,13 @@ resolve_persona_spawn_target() {
     primary="$(get_agent_config "$persona" "cli" 2>/dev/null | sed 's/[[:space:]]*#.*$//; s/[[:space:]]*$//' || true)"
     [[ -n "$primary" ]] || return 1
 
-    if ! declare -f is_agent_available_v2 >/dev/null 2>&1 || is_agent_available_v2 "$primary"; then
+    if ! declare -f is_agent_available_v2 >/dev/null 2>&1 || is_agent_available_v2 "$primary" spawn "$role"; then
         printf '%s\n' "$primary"
         return 0
     fi
 
     fallback="$(get_agent_config "$persona" "fallback_cli" 2>/dev/null | sed 's/[[:space:]]*#.*$//; s/[[:space:]]*$//' || true)"
-    if [[ -n "$fallback" ]] && is_agent_available_v2 "$fallback"; then
+    if [[ -n "$fallback" ]] && is_agent_available_v2 "$fallback" spawn "$role"; then
         printf '%s\n' "$fallback"
         return 0
     fi

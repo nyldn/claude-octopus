@@ -1135,7 +1135,17 @@ is_agent_available_v2() {
                 octo_cheaperinference_model >/dev/null
             fi
             ;;
-        xindu|xindu-agent) octo_xindu_available ;;
+        xindu|xindu-agent)
+            # A persona may be the only place a model is selected. Test the
+            # same model dispatch will use, without populating its cache.
+            if [[ -n "${2:-}" || -n "${3:-}" ]]; then
+                local selected_model
+                selected_model="$(OCTOPUS_MODEL_READ_ONLY=true resolve_octopus_model xindu xindu-agent "${2:-}" "${3:-}")" || return 1
+                octo_xindu_available "$selected_model"
+            else
+                octo_xindu_available
+            fi
+            ;;
         xindu:*|xindu-agent:*) octo_xindu_available "${agent#*:}" ;;
         uberllm|uberllm-*)
             if [[ -z "${UBERLLM_API_KEY:-}" ]] && declare -f resolve_provider_env >/dev/null 2>&1; then
