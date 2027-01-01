@@ -102,25 +102,50 @@ if ! awk '
     sub(/^> ?/, "", text)
     return text
   }
-  function reference_continuation(at, level,    text, column, prefix, marker, content_indent, body_column, indent) {
-    text = lines[at]
-    for (marker = 0; marker < level; marker++) {
-      match(text, /^[[:blank:]]*/)
-      column = columns(substr(text, 1, RLENGTH), body_column)
-      indent = column - body_column
-      if (marker == 0 && (indent < list_indent[depth] || indent > list_indent[depth] + 3)) return ""
-      if (marker > 0 && indent > 3) return ""
-      text = substr(text, RLENGTH + 1)
-      if (text !~ /^>/) return ""
-      body_column = column + 1 + (substr(text, 2, 1) ~ /[[:blank:]]/)
-      text = quote_body(text, column)
+  function trim_container_margin() {
+    match(container_text, /^[[:blank:]]*/)
+    container_column = columns(substr(container_text, 1, RLENGTH), container_column)
+    container_text = substr(container_text, RLENGTH + 1)
+  }
+  function enter_quote() {
+    container_base = container_column + 1 + (substr(container_text, 2, 1) ~ /[[:blank:]]/)
+    container_text = quote_body(container_text, container_column)
+    container_column = container_base
+    trim_container_margin()
+  }
+  # Match the saved quote and list prefixes in their original order. Measure
+  # list widths relative to their parent so a quote can vary its leading margin.
+  function match_quote_path(text, column, base,    i) {
+    container_text = text
+    container_column = column
+    container_base = base
+    trim_container_margin()
+    if (container_column < container_base) return 0
+    for (i = 1; i <= quote_count; i++) {
+      if (quote_list_type[i] != "") {
+        if (container_column < container_base + quote_list_width[i] && container_text != "") break
+        container_base += quote_list_width[i]
+        if (container_column < container_base) container_column = container_base
+      } else {
+        if (container_column > container_base + 3 || container_text !~ /^>/) break
+        enter_quote()
+      }
     }
-    match(text, /^[[:blank:]]*/)
-    column = columns(substr(text, 1, RLENGTH), body_column) - body_column
-    content_indent = level ? quote_indent[quote_depth] : list_indent[depth]
-    if (column < content_indent) return ""
-    text = substr(text, RLENGTH + 1)
-    if (column <= content_indent + 3) {
+    return i - 1
+  }
+  function reference_continuation(at, quoted,    text, indent, prefix) {
+    if (quoted) {
+      if (match_quote_path(lines[at], 0, list_indent[depth]) != quote_count) return ""
+      text = container_text
+      indent = container_column - container_base
+    } else {
+      text = lines[at]
+      match(text, /^[[:blank:]]*/)
+      indent = columns(substr(text, 1, RLENGTH), 0) - list_indent[depth]
+      if (indent < 0) return ""
+      text = substr(text, RLENGTH + 1)
+    }
+    if (indent <= 3) {
       if (opens_nonlist_block(text)) return ""
       prefix = list_prefix(text)
       if (prefix != "" && list_interrupts(text, prefix)) return ""
@@ -197,79 +222,80 @@ if ! awk '
     return match(text, /^(```+|~~~+)/) &&
       (text ~ /^~/ || !index(substr(text, RLENGTH + 1), "`"))
   }
-  function scan_quote_line(text, column,    level, indent, body_column, prefix, marker_end, padding, indented, marker, tail, in_paragraph, reference_end) {
-    while (text ~ /^>/) {
-      level++
-      body_column = column + 1 + (substr(text, 2, 1) ~ /[[:blank:]]/)
-      text = quote_body(text, column)
-      match(text, /^[[:blank:]]*/)
-      column = columns(substr(text, 1, RLENGTH), body_column)
-      indent = column - body_column
-      text = substr(text, RLENGTH + 1)
-      if (indent > 3 || (level == quote_literal_level && (quote_fence != "" || quote_html_end != ""))) break
-    }
-    # Literal blocks end when their quote container ends.
-    if (level < quote_literal_level) quote_fence = quote_html_end = ""
-    in_paragraph = paragraph && level == quote_paragraph_level
-    paragraph = quote_paragraph_level = 0
-    # Keep quoted list indentation separate from the outer document.
-    if (level != quote_list_level) {
-      quote_depth = 0
-      quote_list_level = level
-    }
-    while (text != "" && quote_depth && indent < quote_indent[quote_depth]) {
-      if (level == quote_literal_level) quote_fence = quote_html_end = ""
-      quote_depth--
+  function scan_quote_line(text, column,    matched, in_paragraph, sibling, prefix, marker_end, padding, indent, marker, tail, reference_end) {
+    matched = match_quote_path(text, column, list_indent[depth])
+    in_paragraph = paragraph && quote_count > 0
+    paragraph = 0
+    if (matched < quote_count) {
+      prefix = list_prefix(container_text)
+      indent = container_column - container_base
+      sibling = indent <= 3 && prefix != "" && list_type(prefix) == quote_list_type[matched + 1]
+      if (in_paragraph && container_text != "" && !sibling &&
+          (indent > 3 || (!opens_nonlist_block(container_text) &&
+           (prefix == "" || !list_interrupts(container_text, prefix))))) {
+        paragraph = 1
+        return 0
+      }
+      quote_fence = quote_html_end = ""
+      in_paragraph = 0
+      quote_count = matched
     }
     if (quote_fence == "" && quote_html_end == "") {
-      while (indent <= quote_indent[quote_depth] + 3 &&
-          !thematic_break(text) && (prefix = list_prefix(text)) != "") {
-        if (in_paragraph && !list_interrupts(text, prefix)) break
-        text = substr(text, length(prefix) + 1)
-        match(prefix, /[[:blank:]]*$/)
-        marker_end = indent + RSTART - 1
-        indent = columns(prefix, body_column + indent) - body_column
-        padding = indent - marker_end
-        quote_indent[++quote_depth] = padding >= 1 && padding <= 4 && text != "" ? indent : marker_end + 1
+      while (container_column <= container_base + 3) {
+        if (container_text ~ /^>/) {
+          quote_list_type[++quote_count] = ""
+          enter_quote()
+        } else {
+          prefix = list_prefix(container_text)
+          if (prefix == "" || thematic_break(container_text) ||
+              (in_paragraph && !list_interrupts(container_text, prefix))) break
+          container_text = substr(container_text, length(prefix) + 1)
+          match(prefix, /[[:blank:]]*$/)
+          marker_end = container_column + RSTART - 1
+          container_column = columns(prefix, container_column)
+          padding = container_column - marker_end
+          quote_list_type[++quote_count] = list_type(prefix)
+          quote_list_width[quote_count] = (padding >= 1 && padding <= 4 && container_text != "" ?
+            container_column : marker_end + 1) - container_base
+          container_base += quote_list_width[quote_count]
+          if (container_column < container_base) container_column = container_base
+        }
         in_paragraph = 0
       }
     }
-    indented = indent > quote_indent[quote_depth] + 3
+    text = container_text
+    indent = container_column - container_base
     if (quote_html_end != "") {
-      if ((quote_html_end != "^$" || level == quote_literal_level) &&
-          tolower(text) ~ quote_html_end) quote_html_end = ""
-      return 1
-    }
-    if (!indented && quote_fence == "" &&
-        (quote_html_end = literal_html_end(text, in_paragraph)) != "") {
-      quote_literal_level = level
       if (tolower(text) ~ quote_html_end) quote_html_end = ""
       return 1
     }
-    if (!indented && match(text, /^(```+|~~~+)/)) {
+    if (indent <= 3 && quote_fence == "" &&
+        (quote_html_end = literal_html_end(text, in_paragraph)) != "") {
+      if (tolower(text) ~ quote_html_end) quote_html_end = ""
+      return 1
+    }
+    if (indent <= 3 && match(text, /^(```+|~~~+)/)) {
       marker = substr(text, 1, RLENGTH)
       tail = substr(text, RLENGTH + 1)
       if (quote_fence != "") {
-        if (level == quote_literal_level && index(marker, quote_fence) == 1 &&
-            tail ~ /^[[:blank:]]*$/) quote_fence = ""
+        if (index(marker, quote_fence) == 1 && tail ~ /^[[:blank:]]*$/) quote_fence = ""
         return 1
       }
       if (marker ~ /^~/ || !index(tail, "`")) {
         quote_fence = marker
-        quote_literal_level = level
         return 1
       }
     }
     if (quote_fence != "" || text == "") return 1
-    if (!indented) {
+    if (indent <= 3) {
       if (in_paragraph && text ~ /^(-+|=+)[[:blank:]]*$/) return 1
-      if (!in_paragraph && (reference_end = link_reference_end(record, text, level))) {
+      if (!in_paragraph && (reference_end = link_reference_end(record, text, 1))) {
         record = reference_end
         return 1
       }
     }
-    paragraph = !indented && !opens_nonlist_block(text) && (in_paragraph || list_prefix(text) == "")
-    if (paragraph) quote_paragraph_level = level
+    if (indent > 3) paragraph = in_paragraph
+    else paragraph = !opens_nonlist_block(text) && (in_paragraph || list_prefix(text) == "")
     return 0
   }
   function continues_list_paragraph(text, column, level,    prefix) {
@@ -292,8 +318,7 @@ if ! awk '
       if (html_end == "^$") html_end = ""
       if (depth && list_empty[depth]) depth--
       quote_fence = quote_html_end = ""
-      quote_depth = quote_list_level = 0
-      paragraph = quote_paragraph_level = 0
+      quote_count = paragraph = 0
       return
     }
     match($(0), /^[[:blank:]]*/)
@@ -302,8 +327,7 @@ if ! awk '
     line = substr($(0), length(margin) + 1)
     if (line !~ /^>/) {
       quote_fence = quote_html_end = ""
-      quote_depth = quote_list_level = 0
-      quote_paragraph_level = 0
+      quote_count = 0
     }
     enclosing_depth = depth
     while (enclosing_depth && indent < list_indent[enclosing_depth]) enclosing_depth--
@@ -315,8 +339,7 @@ if ! awk '
       fence = ""
       html_end = ""
       quote_fence = quote_html_end = ""
-      quote_depth = quote_list_level = 0
-      paragraph = quote_paragraph_level = 0
+      quote_count = paragraph = 0
     }
     if (depth) list_empty[depth] = 0
     if (!lazy && fence == "" && html_end == "") {

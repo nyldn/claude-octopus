@@ -120,6 +120,7 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
             $'```markdown\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.\n```' \
             $'## Success Criteria\n- Save the draft.\n## Boundaries\n> <pre>\n> Example only.\n> </pre>' \
             $'## Success Criteria\n- Save the draft.\n## Boundaries\n> ~~~text\n> Example only.\n> ~~~' \
+            $'## Success Criteria\n- Save the draft.\n## Boundaries\n> - > ~~~text\n>   > Example only.\n>   > ~~~' \
             $'## Success Criteria\n- Save the draft.\n## Boundaries\n> - ~~~text\n>   Example only.\n>   ~~~' \
             $'## Success Criteria\n- Save the draft.\n## Boundaries\n> [docs]: /guide' \
             $'## Success Criteria\n- Save the draft.\n## Boundaries\n~~~text\nOnly an example.\n~~~' \
@@ -144,6 +145,12 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
             fi
         done
         for contract in \
+            $'> Intro.\n>     continued\n2. Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'> Intro.\n> \t continued\n2. Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'> 1. Example:\n> 2. ~~~text\n>    sample\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'> - > ~~~text\n>   > sample\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'> - > ~~~text\n>   > sample\n>   > ~~~\n> - Text.\n2. Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'>     code\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
             $'> Introduction\n> ==\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
             $'> [docs]: /guide\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
             $'> [docs\n>   label]:\n>   /guide\n>   "Guide title\n>   on two lines"\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
