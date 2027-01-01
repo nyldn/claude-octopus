@@ -6,9 +6,17 @@
 
 - Added the `trustedrouter-agent` provider. Set `TRUSTEDROUTER_API_KEY` and choose a model.
 
+## [12.3.18] - 2026-12-31
+
 ### Fixed
 
-- The freeze hook accepts Codex update hunks with blank context lines inside the freeze boundary.
+- Freeze accepts Codex patches with blank context lines inside the selected directory. ([#1897])
+- Debate uses accepted replies in final synthesis and cross-critique analysis. ([#1900], [#1304])
+- Resume handoffs build their task list from Pending, Tasks, and Remaining sections. ([#1901], [#1304])
+
+[#1897]: https://github.com/nyldn/claude-octopus/pull/1897
+[#1900]: https://github.com/nyldn/claude-octopus/pull/1900
+[#1901]: https://github.com/nyldn/claude-octopus/pull/1901
 
 ## [12.3.17] - 2026-12-31
 
