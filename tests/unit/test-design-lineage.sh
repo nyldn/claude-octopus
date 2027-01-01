@@ -921,6 +921,39 @@ for tree in skills .claude/skills codex-skills; do
         test_fail 'noclobber must allow private staging and reopening the branch lock'
     fi
 
+    test_case "$tree keeps unreadable UI designs out of revision history"
+    if (
+        cd "$fixture/project" || exit 1
+        export HOME="$fixture/$tree-ui-invalid-body-home" USER=reviewer
+        mkdir -p "$HOME" || exit 1
+        export DESIGN_BODY='Initial readable design'
+        first=$(bash -c "$ui_save") || exit 1
+        first_path=${first#Persisted design: }
+        store=${first_path%/*}
+
+        export DESIGN_BODY=$'Unreadable design \377'
+        if bash -c "$ui_save" > "$HOME/save.out" 2> "$HOME/save.err"; then
+            exit 1
+        fi
+        [[ ! -s "$HOME/save.out" ]] || exit 1
+        grep -Fq 'design body is not valid UTF-8' "$HOME/save.err" || exit 1
+        set -- "$store/"*.md
+        [[ "$#" == 1 && "$1" == "$first_path" ]] || exit 1
+        grep -Fxq 'Initial readable design' "$first_path" || exit 1
+
+        export DESIGN_BODY='Updated readable design — café'
+        second=$(bash -c "$ui_save") || exit 1
+        second_path=${second#Persisted design: }
+        grep -Fxq "supersedes: ${first_path##*/}" "$second_path" || exit 1
+        grep -Fxq "$DESIGN_BODY" "$second_path" || exit 1
+        chosen=$(bash -c "$lookup"$'\nprintf "%s" "$SUPERSEDES"') || exit 1
+        [[ "$chosen" == "${second_path##*/}" ]]
+    ); then
+        test_pass
+    else
+        test_fail 'invalid UTF-8 must leave the previous readable revision available for retry'
+    fi
+
     test_case "$tree UI save leaves no visible reservation when interrupted before staging"
     if (
         project_dir="$fixture/$tree-interrupted-ui-project"

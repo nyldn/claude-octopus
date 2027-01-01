@@ -518,6 +518,16 @@ if [[ -z "${DESIGN_BODY:-}" ]]; then
   echo "Design persistence failed: DESIGN_BODY is empty." >&2
   exit 1
 fi
+if ! python3 -I -c '
+import sys
+
+try:
+    sys.stdin.buffer.read().decode("utf-8")
+except UnicodeDecodeError:
+    sys.exit("Design persistence failed: design body is not valid UTF-8.")
+' <<< "$DESIGN_BODY"; then
+  exit 1
+fi
 
 # Serialize UI saves per branch with an OS-managed lock. Closing the descriptor
 # releases the lock even after SIGKILL or a process/host crash.
