@@ -954,6 +954,37 @@ for tree in skills .claude/skills codex-skills; do
         test_fail 'invalid UTF-8 must leave the previous readable revision available for retry'
     fi
 
+    test_case "$tree keeps unreadable Design Lineage saves out of revision history"
+    if (
+        cd "$fixture/project" || exit 1
+        export HOME="$fixture/$tree-lineage-invalid-body-home" USER=reviewer
+        mkdir -p "$HOME" || exit 1
+        first=$(bash -c "$save") || exit 1
+        first_path=${first#Design saved to }
+        store=${first_path%/*}
+
+        save_with_body=${save/\[Content from brainstorm\/planning session\]/\$DESIGN_BODY}
+        export SUPERSEDES=${first_path##*/} DESIGN_BODY=$'Unreadable design \377'
+        if bash -c "$save_with_body" > "$HOME/save.out" 2> "$HOME/save.err"; then
+            exit 1
+        fi
+        [[ ! -s "$HOME/save.out" ]] || exit 1
+        grep -Fq 'design document is not valid UTF-8' "$HOME/save.err" || exit 1
+        set -- "$store/"*.md "$store/".design-*
+        [[ "$1" == "$first_path" && ! -e "$2" && "$#" == 2 ]] || exit 1
+
+        export DESIGN_BODY='Updated readable design — café'
+        second=$(bash -c "$save_with_body") || exit 1
+        second_path=${second#Design saved to }
+        grep -Fxq "supersedes: ${first_path##*/}" "$second_path" || exit 1
+        context=$(bash -c "$discovery"$'\nprintf "%s" "$DESIGN_CONTEXT"') || exit 1
+        [[ "$context" == *"$DESIGN_BODY"* ]]
+    ); then
+        test_pass
+    else
+        test_fail 'invalid UTF-8 must leave the previous readable revision available for retry'
+    fi
+
     test_case "$tree UI save leaves no visible reservation when interrupted before staging"
     if (
         project_dir="$fixture/$tree-interrupted-ui-project"

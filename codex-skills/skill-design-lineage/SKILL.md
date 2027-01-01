@@ -221,13 +221,20 @@ except UnicodeEncodeError:
     sys.exit("Design save failed: Git branch name is not valid UTF-8.")
 slug = slug[:120].decode("utf-8", errors="ignore")
 destination = Path(directory) / f"{user_slug}-{slug}-design-{timestamp}.md"
-with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=".design-", delete=False) as draft:
-    try:
-        shutil.copyfileobj(sys.stdin.buffer, draft)
-        draft.flush()
-    except (OSError, KeyboardInterrupt):
-        os.unlink(draft.name)
-        raise
+# Validate UTF-8 while staging, preserving the submitted line endings.
+sys.stdin.reconfigure(encoding="utf-8", errors="strict", newline="")
+draft = tempfile.NamedTemporaryFile(
+    mode="w", encoding="utf-8", newline="",
+    dir=destination.parent, prefix=".design-", delete=False,
+)
+try:
+    with draft:
+        shutil.copyfileobj(sys.stdin, draft)
+except (OSError, KeyboardInterrupt, UnicodeDecodeError) as error:
+    os.unlink(draft.name)
+    if isinstance(error, UnicodeDecodeError):
+        sys.exit("Design save failed: design document is not valid UTF-8.")
+    raise
 
 # Publish the complete document without replacing an existing revision.
 try:
