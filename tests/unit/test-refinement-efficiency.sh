@@ -320,7 +320,6 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         spec = importlib.util.spec_from_file_location('refinement_pair', ROOT / 'scripts/refinement-pair.py')
         pair = importlib.util.module_from_spec(spec); spec.loader.exec_module(pair)
         exited = subprocess.Popen(['true'], start_new_session=True)
-        os.waitid(os.P_PID, exited.pid, os.WEXITED | os.WNOWAIT)
         running = subprocess.Popen(['/bin/sh', '-c', 'trap : TERM; echo ready; while :; do sleep 1; done'],
                                    stdout=subprocess.PIPE, start_new_session=True)
         running.stdout.readline()
