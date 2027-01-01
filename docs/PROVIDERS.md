@@ -289,6 +289,30 @@ Cost reports use shared model estimates. DeepSeek Flash uses its published
 [peak, uncached input and output rates](https://api-docs.deepseek.com/quick_start/pricing/)
 as a fallback; UberLLM's live price can differ.
 
+## AI API (aiapi.network) setup
+
+`aiapi-network-agent` uses the same OpenAI-compatible tool-loop helper at
+`https://api.aiapi.network/v1`. Create a key at
+[aiapi.network/keys](https://aiapi.network/keys), set `AIAPI_NETWORK_API_KEY`,
+and choose a [model id](https://aiapi.network/models) (for example
+`deepseek-v4.1-flash` or `glm-5.3-flash`). No model is selected automatically.
+
+Model selection uses `AIAPI_NETWORK_MODEL`, then `OCTOPUS_AIAPI_NETWORK_MODEL`,
+then the strings `overrides.aiapi-network` and `providers.aiapi-network.default` in
+`~/.claude-octopus/config/providers.json`. `OCTOPUS_PROVIDERS_CONFIG` can select
+another file. Detection, health, readiness and dispatch share this resolution.
+An exact seat such as `aiapi-network-agent:deepseek-v4.1-flash` uses its model
+pin without requiring a default. `AIAPI_NETWORK_ALLOWED_MODELS` restricts
+dispatch models; missing models, unsafe pins and invalid fallbacks fail closed.
+Bare selections may use the first allowed model when their configured model is
+excluded. Exact seat pins are never replaced.
+
+Read-only roles disable local tools. The isolated child receives only
+`AIAPI_NETWORK_API_KEY` and the helper's approved runtime settings. This provider
+is excluded from Council, and gateway identity does not establish independent
+model-family diversity. Local readiness does not prove entitlement, quota, tool
+support or billed cost.
+
 ## Perplexity Agent API
 
 Perplexity requests use `POST /v1/agent`. Legacy Sonar model names map to
@@ -488,7 +512,7 @@ Use `VERTEXAI_API_KEY` or `GOOGLE_API_KEY` inside the selected provider's
 
 codex, commandcode, claude, claude-sdk (Agent SDK seat), anthropic-api (text-only Messages seat), agy (Antigravity,
 Google seat), perplexity, opencode, openrouter, orcarouter, atlascloud,
-cheaperinference, api-route, litellm, uberllm, openai-compatible, openai-tools, openai-compatible-agent, cursor-agent, grok,
+cheaperinference, api-route, litellm, uberllm, aiapi-network, openai-compatible, openai-tools, openai-compatible-agent, cursor-agent, grok,
 qwen, ollama, copilot, vibe, and kimi.
 
 An explicit `vibe` readiness or health check accepts `MISTRAL_API_KEY`,

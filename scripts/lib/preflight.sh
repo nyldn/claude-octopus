@@ -5,7 +5,7 @@
 _preflight_registry_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${_preflight_registry_dir}/provider-registry.sh" 2>/dev/null || true
 
-for _preflight_dependency in provider-allowlist auth provider-routing atlascloud cheaperinference uberllm api-route litellm qwen openai-compatible grok kimi copilot quota-watcher events; do
+for _preflight_dependency in provider-allowlist auth provider-routing atlascloud cheaperinference uberllm aiapi-network api-route litellm qwen openai-compatible grok kimi copilot quota-watcher events; do
     # shellcheck source=/dev/null
     source "${_preflight_registry_dir}/${_preflight_dependency}.sh" 2>/dev/null || true
 done
@@ -255,6 +255,7 @@ _octo_provider_static_readiness() {
             atlascloud) [[ -n "${ATLASCLOUD_API_KEY:-}" ]] || resolve_provider_env ATLASCLOUD_API_KEY 2>/dev/null || true ;;
             cheaperinference) [[ -n "${CHEAPER_INFERENCE_API_KEY:-}" ]] || resolve_provider_env CHEAPER_INFERENCE_API_KEY 2>/dev/null || true ;;
             uberllm) [[ -n "${UBERLLM_API_KEY:-}" ]] || resolve_provider_env UBERLLM_API_KEY 2>/dev/null || true ;;
+            aiapi-network) [[ -n "${AIAPI_NETWORK_API_KEY:-}" ]] || resolve_provider_env AIAPI_NETWORK_API_KEY 2>/dev/null || true ;;
             api-route) [[ -n "${API_ROUTE_API_KEY:-}" ]] || resolve_provider_env API_ROUTE_API_KEY 2>/dev/null || true ;;
             litellm) [[ -n "${LITELLM_API_KEY:-}" ]] || resolve_provider_env LITELLM_API_KEY 2>/dev/null || true ;;
             grok) [[ -n "${XAI_API_KEY:-}" ]] || resolve_provider_env XAI_API_KEY 2>/dev/null || true ;;
@@ -368,6 +369,17 @@ _octo_provider_static_readiness() {
                     status="available"; reason_code="ready"; remediation=""
                 else
                     status="degraded"; reason_code="model-missing"; remediation="Set UBERLLM_MODEL, OCTOPUS_UBERLLM_MODEL, or providers.json uberllm.default."
+                fi
+            fi
+            ;;
+        aiapi-network)
+            remediation="Install Python 3 and set AIAPI_NETWORK_API_KEY and AIAPI_NETWORK_MODEL."
+            if command -v python3 >/dev/null 2>&1 &&
+               _octo_value_has_nonwhitespace "${AIAPI_NETWORK_API_KEY:-}"; then
+                if octo_aiapi_network_effective_model >/dev/null; then
+                    status="available"; reason_code="ready"; remediation=""
+                else
+                    status="degraded"; reason_code="model-missing"; remediation="Set AIAPI_NETWORK_MODEL, OCTOPUS_AIAPI_NETWORK_MODEL, or providers.json aiapi-network.default."
                 fi
             fi
             ;;

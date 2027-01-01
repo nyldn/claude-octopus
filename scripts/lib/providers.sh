@@ -16,6 +16,7 @@ source "${_providers_lib_dir}/provider-registry.sh" 2>/dev/null || true
 source "${_providers_lib_dir}/atlascloud.sh" || return 1
 source "${_providers_lib_dir}/cheaperinference.sh" || return 1
 source "${_providers_lib_dir}/uberllm.sh" || return 1
+source "${_providers_lib_dir}/aiapi-network.sh" || return 1
 source "${_providers_lib_dir}/api-route.sh" || return 1
 source "${_providers_lib_dir}/litellm.sh" || return 1
 source "${_providers_lib_dir}/bounded-probe.sh" 2>/dev/null || true
@@ -1178,6 +1179,31 @@ check_provider_health() {
                 return 1
             fi
             ;;
+        aiapi-network)
+            declare -f _utils_log >/dev/null 2>&1 || source "${_providers_lib_dir}/utils.sh" || return 1
+            if ! command -v python3 >/dev/null 2>&1; then
+                _utils_log ERROR "aiapi-network: Python 3 is required"
+                return 1
+            fi
+            if [[ -z "${AIAPI_NETWORK_API_KEY:-}" ]]; then
+                resolve_provider_env "AIAPI_NETWORK_API_KEY" 2>/dev/null
+            fi
+            if [[ ! "${AIAPI_NETWORK_API_KEY:-}" =~ [^[:space:]] ]]; then
+                _utils_log ERROR "aiapi-network: AIAPI_NETWORK_API_KEY not set"
+                return 1
+            fi
+            local aan_health_model="$resolved_model"
+            if [[ -n "$resolved_model" ]]; then
+                aan_health_model="$(octo_aiapi_network_effective_model "$resolved_model" 2>/dev/null || true)"
+                [[ "$aan_health_model" == "$resolved_model" ]] || aan_health_model=""
+            else
+                aan_health_model="$(octo_aiapi_network_effective_model 2>/dev/null || true)"
+            fi
+            if [[ -z "$aan_health_model" ]]; then
+                _utils_log ERROR "aiapi-network: set a valid AIAPI_NETWORK_MODEL, OCTOPUS_AIAPI_NETWORK_MODEL, or providers.json aiapi-network.default before dispatch"
+                return 1
+            fi
+            ;;
         api-route)
             if [[ -z "${API_ROUTE_API_KEY:-}" ]]; then
                 resolve_provider_env "API_ROUTE_API_KEY" 2>/dev/null
@@ -1669,6 +1695,17 @@ detect_providers() {
         fi
     fi
 
+    # Detect AI API (OpenAI-compatible API key + explicit model)
+    if { ! declare -f octo_provider_allowed >/dev/null 2>&1 || octo_provider_allowed aiapi-network; }; then
+        if [[ -z "${AIAPI_NETWORK_API_KEY:-}" ]]; then
+            resolve_provider_env "AIAPI_NETWORK_API_KEY" 2>/dev/null
+        fi
+        if command -v python3 >/dev/null 2>&1 &&
+           [[ "${AIAPI_NETWORK_API_KEY:-}" =~ [^[:space:]] ]] && octo_aiapi_network_effective_model >/dev/null; then
+            result="${result}aiapi-network:api-key "
+        fi
+    fi
+
     # Detect API Route (OpenAI-compatible API key + explicit model)
     if { ! declare -f octo_provider_allowed >/dev/null 2>&1 || octo_provider_allowed api-route; }; then
         if [[ -z "${API_ROUTE_API_KEY:-}" ]]; then
@@ -1813,6 +1850,7 @@ detect_providers() {
         log WARN "  - Atlas Cloud: Set ATLASCLOUD_API_KEY and ATLASCLOUD_MODEL"
         log WARN "  - Cheaper Inference: Set CHEAPER_INFERENCE_API_KEY and CHEAPER_INFERENCE_MODEL"
         log WARN "  - UberLLM: Set UBERLLM_API_KEY and UBERLLM_MODEL"
+        log WARN "  - AI API (aiapi.network): Set AIAPI_NETWORK_API_KEY and AIAPI_NETWORK_MODEL"
         log WARN "  - API Route: Set API_ROUTE_API_KEY and API_ROUTE_MODEL"
         log WARN "  - LiteLLM: Set LITELLM_API_KEY, LITELLM_MODEL, and LITELLM_BASE_URL (self-hosted proxy)"
         log WARN "  - Copilot: brew install copilot-cli (zero additional cost)"

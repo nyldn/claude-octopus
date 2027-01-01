@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Add AI API (aiapi.network) as an OpenAI-compatible tool-loop provider with explicit model selection.
+
 ### Fixed
 
 - Cancelling Refine stops both judges, including one that is still starting.

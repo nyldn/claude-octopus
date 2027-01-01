@@ -120,6 +120,35 @@ else
     test_fail "quota-dead provider did not degrade centrally: $quota_result"
 fi
 
+# Prints each AI API check that passes, with Python present or hidden.
+aiapi_network_ready_checks() (
+    source "$PROJECT_ROOT/scripts/lib/providers.sh"
+    source "$PROJECT_ROOT/scripts/lib/model-resolver.sh"
+    octo_fixture_value="fixture-value"
+    export "AIAPI_NETWORK_API_KEY=${octo_fixture_value}" AIAPI_NETWORK_MODEL="deepseek-v4.1-flash" \
+        OCTO_ALLOWED_PROVIDERS="aiapi-network"
+    unset AIAPI_NETWORK_ALLOWED_MODELS OCTOPUS_PROVIDERS_CONFIG
+    hide_python="$1"
+    command() {
+        [[ "$hide_python" == true && "$*" == "-v python3" ]] && return 1
+        builtin command "$@"
+    }
+    [[ "$(_octo_provider_static_readiness aiapi-network)" == "available|ready|" ]] && printf 'readiness '
+    check_provider_health aiapi-network >/dev/null 2>&1 && printf 'health '
+    [[ "$(detect_providers 2>/dev/null)" == *"aiapi-network:api-key"* ]] && printf 'detect '
+    is_agent_available_v2 aiapi-network-agent >/dev/null 2>&1 && printf 'agent '
+    return 0
+)
+
+test_case "AI API is ready only when Python can run its adapter"
+aiapi_network_with_python="$(aiapi_network_ready_checks false)"
+aiapi_network_without_python="$(aiapi_network_ready_checks true)"
+if [[ "$aiapi_network_with_python" == "readiness health detect agent " && -z "$aiapi_network_without_python" ]]; then
+    test_pass
+else
+    test_fail "with Python: [$aiapi_network_with_python], without: [$aiapi_network_without_python]"
+fi
+
 test_case "live readiness explicitly runs a bounded registry health handler"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$fake_bin/ollama"
 printf '#!/usr/bin/env bash\nprintf called > %q\nexit 0\n' "$network_sentinel" > "$fake_bin/curl"
