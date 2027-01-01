@@ -1390,6 +1390,7 @@ if mode != 'concurrent retry':
                      'timeout', 'missing invocation dependency status',
                      'failed invocation dependency status', 'instruction write failure',
                      'unclearable stale evidence', 'partial result write', 'partial status read',
+                     'truncated status', 'extra status line',
                      'final failed', 'final missing status', 'final invalid status',
                      *worker_exit_cases, *sibling_cases, *successful_plans[1:], *bad_plans):
         with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
@@ -1555,7 +1556,11 @@ exit 70
                 elif affected and scenario == 'worker exits without marker':
                     script += 'exit 19\n'
                 else:
-                    if not affected or status_case != 'missing status':
+                    if affected and scenario == 'truncated status':
+                        script += 'printf "0" > exit-code\n'
+                    elif affected and scenario == 'extra status line':
+                        script += 'printf "0\\n\\n" > exit-code\n'
+                    elif not affected or status_case != 'missing status':
                         script += f'printf "%s\\n" "{code if affected else "0"}" > exit-code\n'
                     script += 'touch .done\n'
                     if affected and scenario == 'worker fails after marker':
@@ -1696,7 +1701,8 @@ exit 70
             if scenario == 'timeout':
                 valid = valid and 'TIMEOUT: Wave 1' in result.stderr
             if scenario in ('success', 'plan replaced after admission', 'unclearable stale evidence',
-                            'partial result write', 'partial status read', 'worker fails after marker'):
+                            'partial result write', 'partial status read', 'truncated status',
+                            'extra status line', 'worker fails after marker'):
                 run_dirs = list(parallel.glob('run-results.*'))
                 summary_env = dict(env, PARALLEL_RESULTS_DIR=str(run_dirs[0]) if run_dirs else '')
                 if scenario == 'success':

@@ -950,10 +950,16 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
       result_status=$launcher_status
       marker_observed=false
       if [[ "$launcher_status" == 0 ]]; then
-        if result_status=$(cat "$PARALLEL_RESULTS_DIR/.pending-$WP_ID/worker-exit-code" 2>/dev/null); then
-          marker_observed=true
-        else
-          result_status=''
+        # Keep the final newline through command substitution. A partial
+        # write or a record with extra lines cannot confirm completion.
+        result_status=''
+        if worker_status=$(cat "$PARALLEL_RESULTS_DIR/.pending-$WP_ID/worker-exit-code" 2>/dev/null && printf '.'); then
+          observed_status=${worker_status%$'\n.'}
+          if [[ "$worker_status" == "$observed_status"$'\n.' &&
+                "$observed_status" =~ ^(0|[1-9][0-9]{0,2})$ ]] && (( observed_status <= 255 )); then
+            result_status=$observed_status
+            marker_observed=true
+          fi
         fi
       fi
       # Keep pending cleanup with the observed evidence so retries can finish it.
