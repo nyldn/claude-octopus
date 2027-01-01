@@ -235,7 +235,7 @@ _build_codex_exec_command() {
     if [[ "${OCTOPUS_REFINEMENT_JUDGE:-false}" == true ]]; then
         local judge_policy
         # The policy helper emits only fixed flags and restricted server names.
-        judge_policy="$(python3 "${PLUGIN_DIR}/scripts/helpers/refinement-codex-policy.py")" || return 1
+        judge_policy="$(unset XINDU_API_KEY && python3 "${PLUGIN_DIR}/scripts/helpers/refinement-codex-policy.py")" || return 1
         base+=" ${judge_policy}"
         sandbox_flag="" # The scoped permissions profile replaces the legacy preset.
     fi

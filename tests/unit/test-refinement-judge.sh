@@ -127,7 +127,7 @@ print(json.dumps({"argv":sys.argv[1:], "judge":os.environ["OCTOPUS_REFINEMENT_JU
     prompt = fixture / "prompt with spaces"
     prompt.write_text("Score the candidate; do not edit it.")
     args = ["bash", str(adapter), "codex:exact-model", "008", str(prompt), "round-0", str(fixture)]
-    environment = dict(os.environ, OCTOPUS_AUTH_RETRIES="9", OCTOPUS_CODEX_SANDBOX="danger-full-access",
+    environment = dict(os.environ, XINDU_API_KEY="judge-fixture", OCTOPUS_AUTH_RETRIES="9", OCTOPUS_CODEX_SANDBOX="danger-full-access",
                        OCTOPUS_CLAUDE_BIN="custom-claude --setting-sources project,local", REFINE_TEST_ROOT=str(root), PATH=binaries+os.pathsep+os.environ["PATH"])
     result = subprocess.run(args, env=environment, capture_output=True, text=True, check=True)
     data = json.loads(result.stdout)

@@ -1415,7 +1415,12 @@ JSON
     mkdir -p "$version_bin"
     cat > "$version_bin/codex" <<'FIXTURE'
 #!/bin/sh
-[ "$1" = --version ] && [ "${XINDU_PROBE_MARKER:-}" = retained ] && [ -z "${XINDU_API_KEY+x}" ] || exit 77
+[ "${XINDU_PROBE_MARKER:-}" = retained ] && [ -z "${XINDU_API_KEY+x}" ] || exit 77
+if [ "$1" = mcp ] && [ "$2" = list ]; then
+    printf '%s\n' '[{"name":"fixture"}]'
+    exit 0
+fi
+[ "$1" = --version ] || exit 78
 case "${0##*/}" in
     codex) printf '%s\n' 'codex-cli 0.177.3' ;;
     claude) printf '%s\n' '2.1.354 (Claude Code)' ;;
@@ -1430,6 +1435,16 @@ FIXTURE
         test_pass
     else
         test_fail "Codex version probe inherited the Xindu key or lost an unrelated setting"
+    fi
+
+    test_case "Refine's Codex inventory probe excludes Xindu credentials"
+    if [[ "$(PATH="$version_bin:$PATH" XINDU_PROBE_MARKER=retained \
+              OCTOPUS_REFINEMENT_JUDGE=true OCTOPUS_REFINEMENT_INPUT_DIR="$TEST_TMP_DIR" \
+              get_agent_command codex)" == *"mcp_servers.fixture.enabled=false"* &&
+          "$XINDU_API_KEY" == xindu-fixture ]]; then
+        test_pass
+    else
+        test_fail "Codex refinement inventory inherited the Xindu key or lost the policy"
     fi
 
     test_case "Claude dispatch-time version probe excludes Xindu credentials"
