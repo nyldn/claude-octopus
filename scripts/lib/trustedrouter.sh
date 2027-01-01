@@ -46,10 +46,12 @@ octo_trustedrouter_route_model() {
             elif type == "string" then
                 if ours then ""
                 elif (split(":")[0] | ours) then (split(":")[1:] | join(":"))
+                # A bare vendor/model id applies to the gateway being dispatched.
+                elif (split(":")[0] | contains("/")) then .
                 else null end
             else null end;
         if (.overrides.trustedrouter // "") != "" then ""
-        elif ($agent | contains("/")) then $agent
+        elif $agent != "" and ($agent | split(":")[0] | ours | not) then $agent
         else ((.routing.roles[$role] | route_model) // (.routing.phases[$phase] | route_model) // "")
         end' "$config_file" 2>/dev/null)" || return 0
     [[ -n "$model" ]] || return 0

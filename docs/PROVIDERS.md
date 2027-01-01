@@ -293,12 +293,12 @@ as a fallback; UberLLM's live price can differ.
 
 `trustedrouter-agent` uses the same OpenAI-compatible tool-loop helper at
 `https://api.trustedrouter.com/v1`. Get a key from
-[TrustedRouter](https://trustedrouter.com/console/api-keys?utm_source=claude-octopus), set
+[TrustedRouter](https://trustedrouter.com/console/api-keys), set
 `TRUSTEDROUTER_API_KEY`, and choose a `vendor/model` id from
 `GET https://api.trustedrouter.com/v1/models` (no key needed), for example
 `deepseek/deepseek-v4-flash`, `anthropic/claude-sonnet-5.6` or
 `google/gemini-4-neon`. No model is selected automatically. The same list
-carries per-model prices. See the [API documentation](https://trustedrouter.com/docs?utm_source=claude-octopus).
+carries per-model prices. See the [API documentation](https://trustedrouter.com/docs).
 
 Model selection uses `TRUSTEDROUTER_MODEL`, then `OCTOPUS_TRUSTEDROUTER_MODEL`,
 then `overrides.trustedrouter`, then `providers.trustedrouter.default`.

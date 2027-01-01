@@ -6,6 +6,10 @@
 
 - Added the `trustedrouter-agent` provider. Set `TRUSTEDROUTER_API_KEY` and choose a model.
 
+### Fixed
+
+- Cancelling Refine stops both judges, including one that is still starting.
+
 ## [12.3.18] - 2026-12-31
 
 ### Fixed

@@ -284,6 +284,8 @@ JSON
                        researcher:"trustedrouter",
                        strategist:{provider:"trustedrouter",model:"openai/gpt-6.3-astra"}},
                 phases:{review:{provider:"trustedrouter",model:"vendor/phase"},
+                        ship:"vendor/bare-route:free",
+                        test:"codex:vendor/other",
                         plan:"trustedrouter:vendor/text-route"}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
         }
         write_routes '{}' || exit 1
@@ -291,6 +293,10 @@ JSON
         [[ "$(dispatched_model review implementer)" == vendor/phase ]] || exit 1
         [[ "$(dispatched_model review researcher)" == vendor/default ]] || exit 1
         [[ "$(dispatched_model plan implementer)" == vendor/text-route ]] || exit 1
+        [[ "$(dispatched_model ship implementer)" == vendor/bare-route:free ]] || exit 1
+        [[ "$(dispatched_model test implementer)" == vendor/default ]] || exit 1
+        [[ "$(resolve_octopus_model trustedrouter flat-model "" "")" == flat-model ]] || exit 1
+        [[ "$(resolve_octopus_model trustedrouter trustedrouter/confidential "" "")" == trustedrouter/confidential ]] || exit 1
         [[ "$(dispatched_model build strategist)" == vendor/default ]] || exit 1
         [[ "$(dispatched_model build implementer)" == vendor/default ]] || exit 1
         [[ "$(TRUSTEDROUTER_MODEL=vendor/pinned dispatched_model review code-reviewer)" == vendor/pinned ]] || exit 1
