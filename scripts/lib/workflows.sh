@@ -1032,7 +1032,7 @@ probe_discover() {
         task_group="$RESEARCH_TASK_GROUP"
         prompt="$RESEARCH_PROMPT"
         research_intensity="$RESEARCH_INTENSITY"
-        if research_synthesis_already_complete "$task_group" false "$probe_output_var"; then
+        if research_synthesis_already_complete "$task_group" rejected-draft "$probe_output_var"; then
             return 0
         fi
     fi
@@ -1058,7 +1058,7 @@ probe_discover() {
             synthesize_probe_results "$task_group" "$prompt" "0" resume || resume_status=$?
             _octopus_probe_restore_traps "$resume_int_trap" "$resume_term_trap"
             [[ "$resume_status" -eq 0 && -n "$probe_output_var" ]] || return "$resume_status"
-            research_synthesis_result "$task_group" "$probe_output_var"
+            research_synthesis_result "$task_group" "$probe_output_var" rejected-draft
             return $?
         fi
     fi

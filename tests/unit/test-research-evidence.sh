@@ -1201,7 +1201,7 @@ else
     test_fail "recovery accepted a different or missing publication"
 fi
 
-for completion_format in recorded legacy; do
+for completion_format in recorded legacy rejected-replacement; do
     test_case "research-resume reuses a verified $completion_format publication"
     if (
         log() { printf '%s\n' "$2" >&2; }
@@ -1226,6 +1226,14 @@ for completion_format in recorded legacy; do
         if [[ "$completion_format" == legacy ]]; then
             jq 'del(.synthesis_name, .synthesis_sha256)' "$manifest" > "$fixture/legacy.json" || exit 1
             mv "$fixture/legacy.json" "$manifest" || exit 1
+        elif [[ "$completion_format" == rejected-replacement ]]; then
+            rejected="$fixture/rejected.md"
+            printf '%s\n' '# Rejected replacement' '- The cost was 27 dollars.' > "$rejected" || exit 1
+            if research_dispatch_command research-verify "$OCTOPUS_RESEARCH_RUN_ID" "$rejected"; then
+                exit 1
+            fi
+            jq -e '.stage == "verification_failed" and .status == "blocked"' "$manifest" >/dev/null || exit 1
+            cmp -s "$rejected" "$saved" || exit 1
         else
             printf '%s\n' '# New, unpublished draft' > "$saved" || exit 1
         fi
@@ -1234,7 +1242,12 @@ for completion_format in recorded legacy; do
         [[ "$output" == "$verified" ]] &&
             grep -Fxq '# Verified synthesis' "$verified" &&
             grep -Fxq '# Unrelated synthesis' "$unrelated" &&
-            cmp -s "$manifest" "$fixture/before.json"
+            cmp -s "$manifest" "$fixture/before.json" || exit 1
+        if [[ "$completion_format" == rejected-replacement ]]; then
+            cmp -s "$rejected" "$saved" || exit 1
+            printf '%s\n' '# Unverified edit' > "$verified" || exit 1
+            if research_dispatch_command research-resume "$OCTOPUS_RESEARCH_RUN_ID"; then exit 1; fi
+        fi
     ) > "$tmp_root/completed-resume.log" 2>&1; then
         test_pass
     else
@@ -1269,6 +1282,12 @@ if (
     OCTOPUS_RESEARCH_RESUME=true
     selected=""
     probe_discover 'Resume Discover' selected || exit 1
+    [[ "$selected" == "$verified" ]] && cmp -s "$draft" "$selected" || exit 1
+    rejected="$fixture/rejected.md"
+    printf '%s\n' '# Rejected replacement' '- The cost was 27 dollars.' > "$rejected" || exit 1
+    if research_dispatch_command research-verify "$OCTOPUS_RESEARCH_RUN_ID" "$rejected"; then exit 1; fi
+    selected=""
+    probe_discover 'Resume Discover after rejection' selected || exit 1
     [[ "$selected" == "$verified" ]] && cmp -s "$draft" "$selected"
 ) > "$tmp_root/named-discover-result.log" 2>&1; then
     test_pass

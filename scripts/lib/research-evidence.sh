@@ -452,7 +452,12 @@ research_synthesis_already_complete() {
     local task_group="$1" keep_previous="${2:-false}" result_var="${3:-}"
     local manifest="$RESEARCH_RUN_DIR/manifest.json" status name expected_sha completed_file actual_sha
     status=$(research_manifest_value "$manifest" status) || return 1
-    [[ "$status" == completed || "$keep_previous" == true ]] || return 1
+    if [[ "$status" != completed && "$keep_previous" != true ]]; then
+        # Resume retries interrupted drafts, but a known rejected replacement
+        # can still serve its previous verified publication.
+        [[ "$keep_previous" == rejected-draft && "$status" == blocked ]] || return 1
+        [[ "$(research_manifest_value "$manifest" stage)" == verification_failed ]] || return 1
+    fi
     name=$(research_manifest_value "$manifest" synthesis_name) || return 1
     expected_sha=$(research_manifest_value "$manifest" synthesis_sha256) || return 1
     if [[ -z "$name" && -z "$expected_sha" && "$status" == completed ]]; then
@@ -480,15 +485,19 @@ research_synthesis_already_complete() {
     if [[ -n "$result_var" ]]; then
         printf -v "$result_var" '%s' "$completed_file" || return 1
     fi
-    log INFO "✓ Research run already complete: $completed_file" || true
+    if [[ "$status" == blocked ]]; then
+        log WARN "Using the previous verified research synthesis after a blocked attempt: $completed_file" || true
+    else
+        log INFO "✓ Research run already complete: $completed_file" || true
+    fi
 }
 
 # Return the recorded result for durable runs and the task-group path for
 # synthesis that ran with durable evidence disabled.
 research_synthesis_result() {
-    local group="$1" output_var="$2"
+    local group="$1" output_var="$2" keep_previous="${3:-false}"
     if [[ -n "${RESEARCH_RUN_DIR:-}" ]]; then
-        research_synthesis_already_complete "$group" false "$output_var"
+        research_synthesis_already_complete "$group" "$keep_previous" "$output_var"
     else
         printf -v "$output_var" '%s' "$RESULTS_DIR/probe-synthesis-$group.md"
     fi
@@ -503,7 +512,7 @@ research_synthesize_probe() {
         resume)
             # A direct verification could have completed between the workflow's
             # initial check and lock acquisition.
-            if research_synthesis_already_complete "$task_group"; then return 0; fi
+            if research_synthesis_already_complete "$task_group" rejected-draft; then return 0; fi
             collect_sources=true
             ;;
         collect) collect_sources=true ;;
@@ -2021,7 +2030,9 @@ research_resume_run() {
     OCTOPUS_RESEARCH_RUN_ID="$run_id" OCTOPUS_RESEARCH_RESUME=true \
         research_run_begin "$run_id" "" "standard" || return $?
     local final
-    if research_synthesis_already_complete "$RESEARCH_TASK_GROUP" false final; then
+    # A rejected replacement is available for correction, while the previous
+    # verified publication still satisfies an explicit resume.
+    if research_synthesis_already_complete "$RESEARCH_TASK_GROUP" rejected-draft final; then
         printf '%s\n' "$final"
         return
     fi
