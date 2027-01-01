@@ -429,8 +429,10 @@ def api_call(base_url, key, model, headers_extra, messages, max_tokens=0, reques
     raise RuntimeError(f"request failed after retries: {last_error}")
 
 def parse_args(raw: str) -> dict:
-    try: return json.loads(raw or "{}")
-    except Exception: return {"_raw": raw}
+    arguments = json.loads(raw)
+    if not isinstance(arguments, dict):
+        raise ValueError("OpenAI-compatible tool arguments must be a JSON object")
+    return arguments
 
 def _parse_arguments():
     ap = argparse.ArgumentParser()
@@ -554,10 +556,14 @@ def main() -> int:
         turn += 1
         try:
             d = api_call(base_url, key, model, cfg.get("headers", {}), messages, max_tokens=max_tokens, request_timeout=request_timeout, max_retries=max_retries, reasoning_effort=effective_reasoning, reasoning_policy=args.reasoning_policy, tool_policy=args.tool_policy)
+            ch = d["choices"][0]
+            msg = ch["message"]
+            calls = msg.get("tool_calls") or []
+            # Finish parsing the batch before any tool can change the worktree.
+            arguments = [parse_args(tc["function"].get("arguments", "{}")) for tc in calls]
         except (ValueError, RuntimeError) as error:
             print(f"ERROR: {error}", file=sys.stderr)
             return 2
-        ch = d.get("choices", [{}])[0]; msg = ch.get("message", {})
         finish = ch.get("finish_reason")
         raw_content = msg.get("content")
         if isinstance(raw_content, str):
@@ -566,16 +572,15 @@ def main() -> int:
             content = ""
         else:
             content = json.dumps(raw_content, ensure_ascii=False)
-        calls = msg.get("tool_calls") or []
         print(f"turn={turn} finish={finish} content_len={len(content)} tool_calls={len(calls)}", file=sys.stderr)
         if calls:
             if args.tool_policy == "none":
                 print("ERROR: provider returned tool calls while tool policy is none", file=sys.stderr)
                 return 1
             messages.append({"role":"assistant", "content": content, "tool_calls": calls})
-            for tc in calls:
-                fn = (tc.get("function") or {}).get("name", ""); raw = (tc.get("function") or {}).get("arguments", "{}")
-                out = tool_exec(cwd, fn, parse_args(raw))
+            for tc, tool_args in zip(calls, arguments):
+                fn = tc["function"]["name"]
+                out = tool_exec(cwd, fn, tool_args)
                 print(f"tool {fn} -> {len(out)} chars", file=sys.stderr)
                 messages.append({"role":"tool", "tool_call_id": tc.get("id"), "name": fn, "content": out})
             continue

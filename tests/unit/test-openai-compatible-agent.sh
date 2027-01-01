@@ -683,6 +683,47 @@ PYTEST
         test_fail "chat endpoint or completion validation failed"
     fi
 
+    test_case "a malformed later argument prevents dispatch of the entire tool batch"
+    if python3 -I -B - "$HELPER" <<'PYTEST'
+import importlib.util, io, json, os, sys, tempfile
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location("compat_agent", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+def completion(message):
+    return io.BytesIO(json.dumps({"choices": [{"message": message}]}).encode())
+
+def call(number, arguments):
+    return {"id": str(number), "type": "function",
+            "function": {"name": "git_diff", "arguments": arguments}}
+
+with tempfile.TemporaryDirectory() as cwd, patch.dict(os.environ, TEST_PROVIDER_KEY="fixture"):
+    sys.argv = ["agent", "--base-url", "https://example.invalid/v1", "--model", "vendor/model",
+                "--api-key-env", "TEST_PROVIDER_KEY", "--cwd", cwd, "--prompt", "verify"]
+    for raw in ('{"private detail":', '[]', 'null', '"private detail"', ''):
+        batch = [call(1, "{}"), call(2, raw)]
+        replies = [completion({"content": None, "tool_calls": batch}), completion({"content": "ok"})]
+        with patch.object(mod, "open_credentialed_request", side_effect=replies) as send, \
+                patch.object(mod, "tool_exec", return_value="ok") as run, \
+                patch.object(sys, "stderr", io.StringIO()) as errors:
+            result = mod.main()
+            run.assert_not_called()
+            assert result == 2 and "private detail" not in errors.getvalue()
+            send.assert_called_once()
+
+    batch = [call(1, "{}"), call(2, '{"path":"example"}')]
+    replies = [completion({"content": None, "tool_calls": batch}), completion({"content": "ok"})]
+    with patch.object(mod, "open_credentialed_request", side_effect=replies) as send, \
+            patch.object(mod, "tool_exec", return_value="ok") as run:
+        assert mod.main() == 0
+        assert [c.args[2] for c in run.call_args_list] == [{}, {"path": "example"}]
+        history = json.loads(send.call_args.args[0].data)["messages"]
+        assert history[-3]["tool_calls"] == batch
+PYTEST
+    then test_pass; else test_fail "tool argument validation must finish before dispatch"; fi
+
     test_case "openai-compatible-agent rejects unsafe non-loopback URLs before transport"
     if HELPER="$HELPER" python3 -I -B - <<'PYTEST'
 import importlib.util, os
