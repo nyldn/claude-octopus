@@ -327,6 +327,17 @@ def open_credentialed_request(req, timeout):
     return opener.open(req, timeout=timeout)
 
 
+def valid_chat_tool_call(call):
+    if not isinstance(call, dict) or call.get("type", "function") != "function":
+        return False
+    call_id, function = call.get("id"), call.get("function")
+    if not isinstance(call_id, str) or not call_id.strip() or not isinstance(function, dict):
+        return False
+    name = function.get("name")
+    return (isinstance(name, str) and bool(name.strip())
+            and isinstance(function.get("arguments", "{}"), str))
+
+
 def api_call(base_url, key, model, headers_extra, messages, max_tokens=0, request_timeout=60.0, max_retries=3, reasoning_effort=None, reasoning_policy="best_effort", tool_policy="auto"):
     validate_chat_model(model, reasoning_effort, tool_policy)
     payload = {"model": model, "messages": messages}
@@ -408,6 +419,10 @@ def api_call(base_url, key, model, headers_extra, messages, max_tokens=0, reques
             choice = choices[0]
             if choice.get("error") is not None or choice.get("finish_reason") == "error":
                 raise RuntimeError("OpenAI-compatible chat returned a choice-level error")
+            # Validate the entire batch before the caller can execute any tool.
+            calls = choice["message"].get("tool_calls")
+            if calls is not None and (not isinstance(calls, list) or not all(map(valid_chat_tool_call, calls))):
+                raise RuntimeError("OpenAI-compatible chat returned invalid tool calls")
             print(f"chat_done attempt={attempt}/{max(1, max_retries)} status=200 elapsed={time.time() - started:.2f}s bytes={len(raw)}", file=sys.stderr)
             return result
         time.sleep(min(float(attempt), 5.0))

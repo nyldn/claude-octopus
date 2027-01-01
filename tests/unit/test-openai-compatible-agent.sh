@@ -662,6 +662,20 @@ result = {"choices": [tool_choice]}
 with patch.object(mod, "open_credentialed_request", return_value=io.BytesIO(json.dumps(result).encode())) as send:
     assert mod.api_call(root, "fixture", "model", {}, []) == result
     send.assert_called_once()
+
+valid_call = tool_choice["message"]["tool_calls"][0]
+for calls in ({}, [None], [valid_call, None],
+              [dict(valid_call, id=None)], [dict(valid_call, function="private detail")],
+              [dict(valid_call, function={"name": "git_diff", "arguments": {}})]):
+    result = {"choices": [{"message": {"content": "partial", "tool_calls": calls}}]}
+    with patch.object(mod, "open_credentialed_request", return_value=io.BytesIO(json.dumps(result).encode())) as send:
+        try:
+            mod.api_call(root, "fixture", "model", {}, [])
+        except RuntimeError as error:
+            assert "invalid tool calls" in str(error) and "private detail" not in str(error)
+        else:
+            raise AssertionError(f"accepted malformed tool calls: {calls!r}")
+        send.assert_called_once()
 PYTEST
     then
         test_pass
