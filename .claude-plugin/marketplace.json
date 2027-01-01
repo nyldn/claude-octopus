@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "nyldn plugins for Claude Code workflows.",
-    "version": "12.3.18"
+    "version": "12.3.19"
   },
   "plugins": [
     {
@@ -15,8 +15,8 @@
         "source": "url",
         "url": "https://github.com/nyldn/claude-octopus.git"
       },
-      "description": "v12.3.18 - Debate uses accepted replies, Resume handoffs use saved task sections, and Freeze accepts blank patch context. 31 personas, 49 commands, 64 skills. Run /octo:setup.",
-      "version": "12.3.18",
+      "description": "v12.3.19 - Refine cancels both judges, Design Lineage preserves branches and legacy filenames, Develop handles locale differences, and Codex hooks recognize root options. 31 personas, 49 commands, 64 skills. Run /octo:setup.",
+      "version": "12.3.19",
       "author": {
         "name": "nyldn",
         "url": "https://github.com/nyldn"
