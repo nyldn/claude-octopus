@@ -536,6 +536,12 @@ else
         >> "$EVIDENCE_DIR/agent.log"
 fi
 
+# Publish the shared marker only after the invocation's worker status is saved.
+if [[ "$MODE" == --defer-cleanup ]]; then
+    printf '%s\n' "$EXIT_CODE" > "$EVIDENCE_DIR/worker-exit-code" ||
+        fail "ERROR: cannot record the invocation exit code; retained $WORKTREE_DIR"
+fi
+
 if ! python3 -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' \
     "$PENDING_DONE" "$SCRIPT_DIR/.done"; then
     if [[ "$WORKTREE_REMOVED" == 1 ]]; then
@@ -543,11 +549,6 @@ if ! python3 -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' \
             fail "ERROR: cannot publish .done or recreate the worktree; recover commits from $WP_BRANCH"
     fi
     fail "ERROR: cannot publish .done; retained $WORKTREE_DIR"
-fi
-
-if [[ "$MODE" == --defer-cleanup ]]; then
-    printf '%s\n' "$EXIT_CODE" > "$EVIDENCE_DIR/worker-exit-code" ||
-        fail "ERROR: cannot record the invocation exit code; retained $WORKTREE_DIR"
 fi
 
 if [[ -x "$REGISTRY" ]]; then
