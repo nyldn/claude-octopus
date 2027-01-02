@@ -429,7 +429,8 @@ def api_call(base_url, key, model, headers_extra, messages, max_tokens=0, reques
     raise RuntimeError(f"request failed after retries: {last_error}")
 
 def parse_args(raw: str) -> dict:
-    arguments = json.loads(raw)
+    # Chat gateways may send an empty string for a no-argument call.
+    arguments = json.loads(raw or "{}")
     if not isinstance(arguments, dict):
         raise ValueError("OpenAI-compatible tool arguments must be a JSON object")
     return arguments

@@ -702,7 +702,7 @@ def call(number, arguments):
 with tempfile.TemporaryDirectory() as cwd, patch.dict(os.environ, TEST_PROVIDER_KEY="fixture"):
     sys.argv = ["agent", "--base-url", "https://example.invalid/v1", "--model", "vendor/model",
                 "--api-key-env", "TEST_PROVIDER_KEY", "--cwd", cwd, "--prompt", "verify"]
-    for raw in ('{"private detail":', '[]', 'null', '"private detail"', ''):
+    for raw in ('{"private detail":', '[]', 'null', '"private detail"', ' '):
         batch = [call(1, "{}"), call(2, raw)]
         replies = [completion({"content": None, "tool_calls": batch}), completion({"content": "ok"})]
         with patch.object(mod, "open_credentialed_request", side_effect=replies) as send, \
@@ -713,14 +713,15 @@ with tempfile.TemporaryDirectory() as cwd, patch.dict(os.environ, TEST_PROVIDER_
             assert result == 2 and "private detail" not in errors.getvalue()
             send.assert_called_once()
 
-    batch = [call(1, "{}"), call(2, '{"path":"example"}')]
+    omitted = {"id": "4", "type": "function", "function": {"name": "git_diff"}}
+    batch = [call(1, "{}"), call(2, '{"path":"example"}'), call(3, ""), omitted]
     replies = [completion({"content": None, "tool_calls": batch}), completion({"content": "ok"})]
     with patch.object(mod, "open_credentialed_request", side_effect=replies) as send, \
             patch.object(mod, "tool_exec", return_value="ok") as run:
         assert mod.main() == 0
-        assert [c.args[2] for c in run.call_args_list] == [{}, {"path": "example"}]
+        assert [c.args[2] for c in run.call_args_list] == [{}, {"path": "example"}, {}, {}]
         history = json.loads(send.call_args.args[0].data)["messages"]
-        assert history[-3]["tool_calls"] == batch
+        assert history[-len(batch) - 1]["tool_calls"] == batch
 PYTEST
     then test_pass; else test_fail "tool argument validation must finish before dispatch"; fi
 
