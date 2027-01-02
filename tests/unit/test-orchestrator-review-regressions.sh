@@ -157,6 +157,9 @@ printf '%s\n' 'A collected result' > "$RESULTS_DIR/codex-probe-12345-0.md"
 run_recovery() {
     bash -eo pipefail -c '
         source "$1/scripts/lib/probe-results.sh"
+        OCTOPUS_RESEARCH_ROOT="$RESULTS_DIR/research-runs"
+        OCTOPUS_RESEARCH_RUN_ID=""
+        source "$1/scripts/lib/research-evidence.sh"
         shift
         log() { :; }
         probe_result_file_is_usable() { [[ -s "$1" ]]; }

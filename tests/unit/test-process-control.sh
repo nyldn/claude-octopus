@@ -1338,14 +1338,237 @@ else
     test_fail "spawn failure was not cancelled cleanly (rc=$spawn_failure_status begin=$fleet_begin_count end=$fleet_end_count)"
 fi
 
+test_case "SIGTERM interrupts locked probe publication on fresh and resumed runs"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PYTHON'
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+
+root, temp = map(Path, sys.argv[1:])
+run = r'''
+source "$1/scripts/lib/workflows.sh"
+source "$1/scripts/lib/heuristics.sh"
+source "$1/scripts/lib/research-evidence.sh"
+log() { :; }
+display_progress_summary() { :; }
+export OCTOPUS_RESEARCH_ROOT="$2"
+export OCTOPUS_RESEARCH_RUN_ID=cancel-publication
+export OCTOPUS_RESEARCH_EVIDENCE=true
+export OCTOPUS_RESEARCH_RESUME=false
+research_run_begin cancel-publication fixture quick || exit 1
+touch "$2/recovery"
+research_collect_sources() {
+    touch "$OCTOPUS_RESEARCH_ROOT/started"
+    sleep 3
+    touch "$OCTOPUS_RESEARCH_ROOT/finished"
+}
+_synthesize_probe_results() { return 0; }
+if [[ "$3" == resume ]]; then
+    export OCTOPUS_RESEARCH_RESUME=true
+    DRY_RUN=false
+    octopus_phase_banner() { :; }
+    preflight_check() { :; }
+    probe_discover fixture
+else
+    OCTOPUS_ACTIVE_PROBE_TASK_GROUP=cancel-publication
+    trap 'octopus_probe_handle_signal TERM' TERM
+    _octopus_probe_finalize_synthesis cancel-publication fixture 1 "$2/recovery" ""
+fi
+'''
+for mode in ("fresh", "resume"):
+    fixture = temp / f"cancel-publication-{mode}"
+    fixture.mkdir()
+    with subprocess.Popen(["bash", "-c", run, "bash", str(root), str(fixture), mode],
+                          start_new_session=True) as probe:
+        try:
+            deadline = time.monotonic() + 8
+            while not (fixture / "started").exists() and probe.poll() is None:
+                if time.monotonic() >= deadline:
+                    raise AssertionError(f"{mode} publication callback never started")
+                time.sleep(0.02)
+            assert (fixture / "started").exists(), f"{mode} publication did not start"
+            probe.send_signal(signal.SIGTERM)
+            assert probe.wait(timeout=8) == 143, mode
+            assert not (fixture / "finished").exists(), f"{mode} publication kept running"
+            assert (fixture / "recovery").is_file(), f"{mode} publication removed recovery marker"
+            assert subprocess.run(
+                ["bash", "-c", 'source "$1/scripts/lib/research-evidence.sh"; '
+                 'export OCTOPUS_RESEARCH_ROOT="$2"; research_dispatch_publication true cancel-publication',
+                 "bash", str(root), str(fixture)],
+                check=False, timeout=4,
+            ).returncode == 0, f"{mode} publication retained the run lock"
+        finally:
+            try:
+                os.killpg(probe.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+PYTHON
+then
+    test_pass
+else
+    test_fail "locked research publication did not cancel cleanly"
+fi
+
+test_case "SIGTERM stops standalone research verification and resume across publication boundaries"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PYTHON'
+from itertools import product
+import hashlib
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+
+root, temp = map(Path, sys.argv[1:])
+hook = temp / "publication-fixture.sh"
+hook.write_text(r'''
+pause_publication() {
+    touch "$OCTO_TEST_PUBLICATION/started"
+    while [[ ! -f "$OCTO_TEST_PUBLICATION/release" ]]; do sleep 0.05; done
+    touch "$OCTO_TEST_PUBLICATION/finished"
+}
+source() {
+    builtin source "$@" || return $?
+    case "$1" in
+        */lib/research-evidence.sh)
+            case "$OCTO_TEST_PUBLICATION_PHASE" in
+                before-publish)
+                    research_verify_synthesis() { pause_publication; }
+                    ;;
+                before-commit)
+                    mv() {
+                        command mv "$@" || return $?
+                        if [[ "${3:-}" == */.synthesis.*/probe-synthesis-*.md &&
+                              "${3:-}" != */previous/* ]]; then
+                            pause_publication
+                        fi
+                    }
+                    ;;
+                after-commit)
+                    research_run_event() {
+                        if [[ "$2" == run.complete ]]; then pause_publication; fi
+                    }
+                    ;;
+            esac
+            ;;
+    esac
+    return 0
+}
+''')
+for command, phase in product(("research-verify", "research-resume"),
+                              ("before-publish", "before-commit", "after-commit")):
+    fixture = temp / f"{command}-{phase}"
+    workspace = fixture / "workspace"
+    session = "publication-fixture"
+    results = workspace / "results" / session
+    results.mkdir(parents=True)
+    env = dict(os.environ, CLAUDE_PLUGIN_DATA=str(workspace), OCTOPUS_RESEARCH_FETCH="false",
+               OCTOPUS_RESEARCH_ROOT=str(workspace / "research-runs"), RESULTS_DIR=str(results),
+               OCTOPUS_RESEARCH_RUN_ID="cancel-standalone", OCTOPUS_RESEARCH_RESUME="false",
+               CLAUDE_CODE_SESSION_ID=session, CODEX_SESSION_ID=session)
+    for key in ("BASH_ENV", "CLAUDE_CODE_SESSION", "OCTOPUS_HOST", "OCTOPUS_ACTIVE_PROBE_TASK_GROUP"):
+        env.pop(key, None)
+    subprocess.run(["bash", "-c", 'source "$1/scripts/lib/research-evidence.sh"; '
+                    'research_run_begin cancel-standalone fixture quick', "bash", str(root)],
+                   cwd=fixture, env=env, check=True, timeout=8)
+    draft = workspace / "research-runs/cancel-standalone/synthesis-draft.md"
+    draft.write_text("The result is provisional [inference].\n")
+    result = results / "probe-synthesis-cancel-standalone.md"
+    previous = b"Previously published synthesis.\n"
+    result.write_bytes(previous)
+    manifest_path = draft.parent / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest.update(synthesis_name=result.name, synthesis_sha256=hashlib.sha256(previous).hexdigest())
+    manifest_path.write_text(json.dumps(manifest, indent=2))
+    args = ["bash", str(root / "scripts/orchestrate.sh"), command, "cancel-standalone"]
+    if command == "research-verify":
+        supplied_draft = fixture / "draft.md"
+        supplied_draft.write_bytes(draft.read_bytes())
+        args.append(str(supplied_draft))
+    with (fixture / "logs").open("w+") as logs:
+        with subprocess.Popen(args, cwd=fixture,
+                              env=dict(env, BASH_ENV=str(hook), OCTO_TEST_PUBLICATION=str(fixture),
+                                       OCTO_TEST_PUBLICATION_PHASE=phase),
+                              stdout=logs, stderr=logs, start_new_session=True) as wrapper:
+            try:
+                deadline = time.monotonic() + 12
+                while not (fixture / "started").exists() and wrapper.poll() is None:
+                    if time.monotonic() >= deadline:
+                        break
+                    time.sleep(0.02)
+                logs.seek(0)
+                assert (fixture / "started").is_file(), (command, logs.read())
+                assert result.read_bytes() == (previous if phase == "before-publish" else draft.read_bytes()), (
+                    command, phase, "wrong result at the cancellation barrier"
+                )
+                wrapper.send_signal(signal.SIGTERM)
+                try:
+                    status = wrapper.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    (fixture / "release").touch()
+                    wrapper.wait(timeout=8)
+                    assert not (fixture / "finished").exists(), f"{command} kept publishing after SIGTERM"
+                    raise
+                assert status == 143, (command, status)
+                assert not (fixture / "finished").exists(), command
+                expected = draft.read_bytes() if phase == "after-commit" else previous
+                assert result.read_bytes() == expected, (command, phase)
+                manifest = json.loads(manifest_path.read_text())
+                assert manifest["synthesis_sha256"] == hashlib.sha256(expected).hexdigest(), (command, phase)
+                assert (manifest["status"] == "completed") == (phase == "after-commit"), (command, phase)
+                assert not list(results.glob(".synthesis.*")), (command, phase)
+                assert not list(draft.parent.glob(".synthesis.*")), (command, phase, "verification snapshot left behind")
+                # A fresh command must be able to acquire the run lock and publish.
+                retry = subprocess.run(args, cwd=fixture, env=env, capture_output=True, text=True, timeout=12)
+                assert retry.returncode == 0, (command, retry)
+                assert result.read_bytes() == draft.read_bytes(), command
+            finally:
+                try:
+                    os.killpg(wrapper.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+PYTHON
+then
+    test_pass
+else
+    test_fail "standalone research publication survived cancellation or prevented retry"
+fi
+
 test_case "evidence failure path stops synthesis monitor and restores traps"
-evidence_failure_block=$(sed -n \
-    '/if declare -F research_run_update.*RESEARCH_RUN_DIR/,/# v9\.37\.0/p' \
-    "$PROJECT_ROOT/scripts/lib/workflows.sh")
-if [[ "$evidence_failure_block" == *'evidence_status'* \
-   && "$evidence_failure_block" == *'kill "$synthesis_monitor_pid" 2>/dev/null || true'* \
-   && "$evidence_failure_block" == *'wait "$synthesis_monitor_pid" 2>/dev/null || true'* \
-   && "$evidence_failure_block" == *'_octopus_probe_restore_traps'* ]]; then
+if (
+    source "$PROJECT_ROOT/scripts/lib/heuristics.sh"
+    source "$PROJECT_ROOT/scripts/lib/research-evidence.sh"
+    OCTOPUS_RESEARCH_ROOT="$TEST_TMP_DIR/evidence-failure"
+    OCTOPUS_RESEARCH_RUN_ID=evidence-failure
+    OCTOPUS_RESEARCH_RESUME=false
+    research_run_begin evidence-failure fixture quick || exit 1
+    research_collect_sources() { return 1; }
+    display_progress_summary() { return 0; }
+
+    failure_marker="$TEST_TMP_DIR/evidence-failure.marker"
+    touch "$failure_marker" || exit 1
+    sleep 30 &
+    monitor_pid=$!
+    trap 'kill "$monitor_pid" 2>/dev/null || true; wait "$monitor_pid" 2>/dev/null || true' EXIT
+    trap ':' INT
+    trap 'true' TERM
+    prior_int=$(trap -p INT)
+    prior_term=$(trap -p TERM)
+    trap 'false' INT TERM
+    OCTOPUS_ACTIVE_PROBE_TASK_GROUP=evidence-failure
+    OCTOPUS_ACTIVE_PROBE_SYNTHESIS_PID="$monitor_pid"
+    status=0
+    _octopus_probe_finalize_synthesis evidence-failure fixture 1 \
+        "$failure_marker" "$monitor_pid" "$prior_int" "$prior_term" 0 || status=$?
+    [[ "$status" -eq 1 && -f "$failure_marker" && -z "$OCTOPUS_ACTIVE_PROBE_SYNTHESIS_PID" &&
+       "$(trap -p INT)" == "$prior_int" && "$(trap -p TERM)" == "$prior_term" ]] &&
+        ! kill -0 "$monitor_pid" 2>/dev/null
+); then
     test_pass
 else
     test_fail "evidence failure can leak the synthesis monitor or installed traps"

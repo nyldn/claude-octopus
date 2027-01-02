@@ -749,8 +749,230 @@ else
     test_fail "verification published outside the unique run path: $verify_output"
 fi
 
+for dispatch_mode in foreground background; do
+    test_case "research-verify preserves a piped draft ($dispatch_mode)"
+    if (
+        fixture="$tmp_root/piped-draft-$dispatch_mode"
+        WORKSPACE_DIR="$fixture/workspace"
+        RESULTS_DIR="$fixture/results"
+        OCTOPUS_RESEARCH_ROOT="$fixture/research"
+        OCTOPUS_RESEARCH_RUN_ID=piped-draft
+        OCTOPUS_RESEARCH_RESUME=false
+        OCTOPUS_RESEARCH_FETCH=false
+        mkdir -p "$RESULTS_DIR" || exit 1
+        research_run_begin piped-draft 'Verify a piped draft' quick || exit 1
+        export WORKSPACE_DIR RESULTS_DIR OCTOPUS_RESEARCH_ROOT OCTOPUS_RESEARCH_FETCH
+        unset OCTOPUS_ACTIVE_PROBE_TASK_GROUP OCTOPUS_ORCHESTRATOR_PID
+        if [[ "$dispatch_mode" == background ]]; then
+            export OCTOPUS_ORCHESTRATOR_PID=$$
+        fi
+        output=$(printf '%s\n' '# Draft supplied through a pipe' |
+            bash -euo pipefail -c '
+                source "$1"
+                research_dispatch_command research-verify piped-draft /dev/stdin
+            ' bash "$PROJECT_ROOT/scripts/lib/research-evidence.sh") || exit 1
+        [[ "$output" == "$RESULTS_DIR/probe-synthesis-piped-draft.md" ]] &&
+            grep -qxF '# Draft supplied through a pipe' "$output" &&
+            cmp -s "$output" "$RESEARCH_RUN_DIR/synthesis-draft.md"
+    ); then test_pass; else test_fail "research-verify lost the piped draft"; fi
+done
+
+for saved_draft_case in same-file literal-dash destination-directory read-error empty-input replaced-after-save; do
+    test_case "research-verify preserves the saved draft contract ($saved_draft_case)"
+    if (
+        fixture="$tmp_root/saved-draft-$saved_draft_case"
+        WORKSPACE_DIR="$fixture/workspace"
+        RESULTS_DIR="$fixture/results"
+        mkdir -p "$RESULTS_DIR" || exit 1
+        OCTOPUS_RESEARCH_RUN_ID=saved-draft
+        research_run_begin 1700000007 'Verify a saved draft' quick || exit 1
+        saved="$RESEARCH_RUN_DIR/synthesis-draft.md"
+        final="$RESULTS_DIR/probe-synthesis-saved-draft.md"
+        input="$fixture/input.md"
+        printf '%s\n' '# Verified synthesis' > "$input" || exit 1
+        case "$saved_draft_case" in
+            same-file) command cp -- "$input" "$saved" || exit 1; input="$saved" ;;
+            literal-dash) cd "$fixture" && mv -- "$input" ./- || exit 1; input=- ;;
+            destination-directory) mkdir -- "$saved" || exit 1 ;;
+            empty-input)
+                research_dispatch_command research-verify saved-draft "$input" >/dev/null || exit 1
+                cp -- "$input" "$fixture/expected.md" || exit 1
+                cp -- "$RESEARCH_RUN_DIR/manifest.json" "$fixture/expected.json" || exit 1
+                : > "$input" || exit 1
+                ;;
+            read-error)
+                printf '%s\n' 'Previous draft' > "$saved" || exit 1
+                cat() {
+                    if [[ $# == 0 ]]; then
+                        printf '%s\n' 'Partial draft'
+                        return 73
+                    fi
+                    command cat "$@"
+                }
+                cp() {
+                    if [[ "$1" == "$input" ]]; then
+                        printf '%s\n' 'Partial draft' > "$2"
+                        return 73
+                    fi
+                    command cp "$@"
+                }
+                ;;
+            replaced-after-save)
+                mv() {
+                    command mv "$@" || return
+                    if [[ "${*: -1}" == "$RESEARCH_RUN_DIR/" ]]; then
+                        printf '%s\n' '# Later draft' 'Adoption reached 42%.' > "$saved"
+                    fi
+                }
+                cp() {
+                    command cp "$@" || return
+                    if [[ "${*: -1}" == "$saved" ]]; then
+                        printf '%s\n' '# Later draft' 'Adoption reached 42%.' > "$saved"
+                    fi
+                }
+                ;;
+        esac
+        status=0
+        output=$(research_dispatch_command research-verify saved-draft "$input" </dev/null) || status=$?
+        case "$saved_draft_case" in
+            literal-dash)
+                [[ "$status" == 0 && "$output" == "$final" ]] &&
+                    cmp -s -- ./- "$final" && cmp -s -- ./- "$saved"
+                ;;
+            same-file)
+                [[ "$status" == 0 && "$output" == "$final" ]] && cmp -s -- "$saved" "$final"
+                ;;
+            destination-directory)
+                [[ "$status" != 0 && ! -e "$final" && -z "$(ls -A "$saved")" ]]
+                ;;
+            empty-input)
+                [[ "$status" != 0 && -z "$output" ]] &&
+                    cmp -s "$fixture/expected.md" "$saved" &&
+                    cmp -s "$fixture/expected.md" "$final" &&
+                    cmp -s "$fixture/expected.json" "$RESEARCH_RUN_DIR/manifest.json" &&
+                    ! compgen -G "$RESEARCH_RUN_DIR/.synthesis.*" >/dev/null
+                ;;
+            read-error)
+                [[ "$status" != 0 && ! -e "$final" ]] && grep -qxF 'Previous draft' "$saved" &&
+                    ! compgen -G "$RESEARCH_RUN_DIR/.synthesis.*" >/dev/null &&
+                    ! compgen -G "$RESULTS_DIR/.synthesis.*" >/dev/null
+                ;;
+            replaced-after-save)
+                [[ "$status" == 0 && "$output" == "$final" ]] && cmp -s -- "$input" "$final" &&
+                    grep -qxF '# Later draft' "$saved"
+                ;;
+        esac
+    ); then test_pass; else test_fail "research-verify did not preserve the saved draft"; fi
+done
+
+for publication_lock_backend in default perl; do
+    test_case "research-resume cannot publish concurrently with verification ($publication_lock_backend lock)"
+    if (
+        fixture="$tmp_root/publication-overlap-$publication_lock_backend"
+        WORKSPACE_DIR="$fixture/workspace"
+        RESULTS_DIR="$fixture/results"
+        mkdir -p "$RESULTS_DIR" || exit 1
+        OCTOPUS_RESEARCH_RUN_ID=publication-overlap
+        OCTOPUS_RESEARCH_RESUME=false
+        research_run_begin 1700000006 'Verify a publication fixture' quick || exit 1
+        saved="$RESEARCH_RUN_DIR/synthesis-draft.md"
+        final="$RESULTS_DIR/probe-synthesis-publication-overlap.md"
+        printf '%s\n' '# Original draft' > "$saved" || exit 1
+        if [[ "$publication_lock_backend" == perl ]]; then
+            command -v perl >/dev/null || exit 1
+            command() {
+                if [[ "${1:-}" == -v && "${2:-}" == flock ]]; then return 1; fi
+                builtin command "$@"
+            }
+        fi
+        mv() {
+            if [[ "${*: -1}" == "$RESULTS_DIR/" ]]; then
+                (
+                    unset -f mv
+                    research_dispatch_command research-resume publication-overlap
+                ) > "$fixture/overlap.log" 2>&1 || overlap_status=$?
+                printf '%s\n' "${overlap_status:-0}" > "$fixture/overlap.status" || return 1
+            fi
+            command mv "$@"
+        }
+        output=$(research_dispatch_command research-verify publication-overlap "$saved") || exit 1
+        [[ "$output" == "$final" ]] && cmp -s "$saved" "$final" &&
+            [[ -s "$fixture/overlap.status" && $(< "$fixture/overlap.status") != 0 ]] &&
+            grep -Fq 'publication already in progress' "$fixture/overlap.log" &&
+            [[ ! -e "$RESEARCH_RUN_DIR/.publication.lock" ]]
+    ); then test_pass; else test_fail "overlapping research publication was not refused"; fi
+
+done
+
+test_case "research publication remains locked while a publishing child outlives its wrapper"
+if (
+    fixture="$tmp_root/publication-child"
+    WORKSPACE_DIR="$fixture/workspace"
+    RESULTS_DIR="$fixture/results"
+    mkdir -p "$RESULTS_DIR" || exit 1
+    OCTOPUS_RESEARCH_RUN_ID=publication-child
+    OCTOPUS_RESEARCH_RESUME=false
+    research_run_begin 1700000006 'Verify a publication fixture' quick || exit 1
+    hold_publication() {
+        local wrapper
+        wrapper="${BASHPID:-$(exec /bin/sh -c 'printf "%s\n" "$PPID"')}"
+        (
+            for ((attempt=0; attempt<250; attempt++)); do
+                [[ ! -f "$fixture/release" ]] || exit 0
+                sleep 0.02
+            done
+        ) &
+        printf '%s\n' "$wrapper" > "$fixture/ready"
+        wait "$!"
+    }
+    (research_dispatch_publication hold_publication publication-child) &
+    launcher=$!
+    for ((attempt=0; attempt<100; attempt++)); do
+        [[ ! -s "$fixture/ready" ]] || break
+        sleep 0.02
+    done
+    read -r wrapper < "$fixture/ready" || exit 1
+    [[ "$wrapper" =~ ^[1-9][0-9]*$ && "$wrapper" != "$$" ]] || exit 1
+    if [[ -d "$RESEARCH_RUN_DIR/.publication.lock" ]]; then
+        touch -t 200001010000 "$RESEARCH_RUN_DIR/.publication.lock" || exit 1
+    fi
+    kill -KILL "$wrapper" || exit 1
+    wait "$launcher" 2>/dev/null || true
+    status=0
+    research_dispatch_publication true publication-child 2> "$fixture/overlap.log" || status=$?
+    touch "$fixture/release" || exit 1
+    [[ "$status" != 0 ]] && grep -Fq 'publication already in progress' "$fixture/overlap.log" || exit 1
+    for ((attempt=0; attempt<100; attempt++)); do
+        if research_dispatch_publication true publication-child 2>/dev/null; then exit 0; fi
+        sleep 0.02
+    done
+    exit 1
+); then test_pass; else test_fail "publication lock did not follow the surviving child"; fi
+
+test_case "research-verify ignores stale PID metadata from an earlier publication"
+if (
+    fixture="$tmp_root/publication-abandoned"
+    WORKSPACE_DIR="$fixture/workspace"
+    RESULTS_DIR="$fixture/results"
+    mkdir -p "$RESULTS_DIR" || exit 1
+    OCTOPUS_RESEARCH_RUN_ID=publication-abandoned
+    OCTOPUS_RESEARCH_RESUME=false
+    research_run_begin 1700000006 'Verify a publication fixture' quick || exit 1
+    draft="$fixture/draft.md"
+    printf '%s\n' '# Draft for verification' > "$draft" || exit 1
+    lock="$RESEARCH_RUN_DIR/.publication.lock"
+    mkdir "$lock" || exit 1
+    # A live but unrelated PID is indistinguishable from a recycled PID to
+    # a contender that only checks whether the recorded number exists.
+    printf '%s.1.1\n' "$$" > "$lock/owner" || exit 1
+    touch -t 200001010000 "$lock" || exit 1
+    output=$(research_dispatch_command research-verify publication-abandoned "$draft") || exit 1
+    [[ "$output" == "$RESULTS_DIR/probe-synthesis-publication-abandoned.md" ]] &&
+        cmp -s "$draft" "$output"
+); then test_pass; else test_fail "unrelated PID prevented research publication"; fi
+
 for research_command in research-resume research-verify; do
-    for publication_case in directory missing-parent manifest-failure success no-python linked-directory changed-draft; do
+    for publication_case in directory missing-parent manifest-failure restore-previous restore-link restore-failure success no-python linked-directory changed-draft; do
         test_case "$research_command reports the actual publication result ($publication_case)"
         if (
             fixture="$tmp_root/publication-$research_command-$publication_case"
@@ -789,12 +1011,26 @@ for research_command in research-resume research-verify; do
                         fi
                     }
                     ;;
-                manifest-failure)
+                manifest-failure|restore-previous|restore-link|restore-failure)
+                    if [[ "$publication_case" != manifest-failure ]]; then
+                        printf '%s\n' 'Previous synthesis' > "$fixture/previous.md" || exit 1
+                        if [[ "$publication_case" == restore-link ]]; then
+                            ln -s "$fixture/previous.md" "$final" || exit 1
+                        else
+                            cp "$fixture/previous.md" "$final" || exit 1
+                        fi
+                        previous_digest=$(research_sha256 "$final") || exit 1
+                        research_run_update complete completed "synthesis=$final" "${final##*/}" "$previous_digest" || exit 1
+                        research_run_update drafting running || exit 1
+                    fi
                     mv() {
                         # Allow the earlier manifest updates and fail only at completion.
                         if [[ "${*: -1}" == "$manifest" ]] &&
                            jq -e '.stage == "complete"' "$RESEARCH_RUN_DIR/.manifest.$$" >/dev/null; then
                             return 73
+                        fi
+                        if [[ "$publication_case" == restore-failure && "${3:-}" == */previous/* ]]; then
+                            return 74
                         fi
                         command mv "$@"
                     }
@@ -814,9 +1050,37 @@ for research_command in research-resume research-verify; do
                         ! compgen -G "$RESULTS_DIR/.synthesis.*" >/dev/null &&
                         jq -e '.stage == "complete" and .status == "completed"' "$manifest" >/dev/null
                     ;;
+                manifest-failure)
+                    [[ "$status" != 0 && -z "$output" && ! -e "$final" ]] &&
+                        ! compgen -G "$RESULTS_DIR/.synthesis.*" >/dev/null &&
+                        jq -e '.status == "running" and .synthesis_sha256 == null' "$manifest" >/dev/null
+                    ;;
+                restore-previous|restore-link|restore-failure)
+                    [[ "$status" != 0 && -z "$output" ]] &&
+                        jq -e --arg sha "$previous_digest" '.synthesis_sha256 == $sha' "$manifest" >/dev/null || exit 1
+                    if [[ "$publication_case" == restore-failure ]]; then
+                        backups=("$RESULTS_DIR"/.synthesis.*/previous/"${final##*/}")
+                        [[ ${#backups[@]} == 1 ]] && cmp -s "$fixture/previous.md" "${backups[0]}"
+                    else
+                        cmp -s "$fixture/previous.md" "$final" &&
+                            { [[ "$publication_case" != restore-link ]] || [[ -L "$final" ]]; } &&
+                            ! compgen -G "$RESULTS_DIR/.synthesis.*" >/dev/null || exit 1
+                        unset -f mv
+                        if [[ "$research_command" == research-resume ]]; then
+                            cp "$draft" "$RESEARCH_RUN_DIR/synthesis-draft.md" || exit 1
+                        fi
+                        output=$(research_dispatch_command "$research_command" "${args[@]}") &&
+                            [[ "$output" == "$final" && ! -L "$final" ]] &&
+                            cmp -s "$draft" "$final" &&
+                            jq -e --arg sha "$(research_sha256 "$final")" \
+                                '.status == "completed" and .synthesis_sha256 == $sha' "$manifest" >/dev/null
+                    fi
+                    ;;
                 *)
                     [[ "$status" != 0 && -z "$output" ]] &&
                         jq -e '.stage != "complete" and .status == "running"' "$manifest" >/dev/null &&
+                        { [[ "$research_command:$publication_case" != research-verify:missing-parent ]] ||
+                          cmp -s "$draft" "$RESEARCH_RUN_DIR/synthesis-draft.md"; } &&
                         { [[ "$publication_case" != directory ]] ||
                           [[ -d "$final" && -z "$(ls -A "$final")" ]]; }
                     ;;
@@ -873,6 +1137,206 @@ for research_command in research-resume research-verify; do
         fi
     done
 done
+
+for retained_snapshot in unchanged replaced missing; do
+    test_case "research-resume checks its saved draft's source ledger ($retained_snapshot snapshot)"
+    if (
+        log() { :; }
+        fixture="$tmp_root/resume-ledger-$retained_snapshot"
+        WORKSPACE_DIR="$fixture/workspace"
+        RESULTS_DIR="$fixture/results"
+        mkdir -p "$RESULTS_DIR" || exit 1
+        OCTOPUS_RESEARCH_RUN_ID=resume-ledger
+        OCTOPUS_RESEARCH_RESUME=false
+        OCTOPUS_RESEARCH_FETCH=true
+        OCTOPUS_RESEARCH_FETCH_MAX=1
+        research_run_begin 1700000001 'Resume a previously drafted synthesis' standard || exit 1
+        printf '%s\n' 'See https://example.com/evidence' > "$RESULTS_DIR/codex-probe-1700000001-0.md"
+        research_fetch_url() { printf '%s\n' 'Adoption reached 41%.' > "$2"; }
+        research_collect_sources 1700000001 || exit 1
+        snapshot="$RESEARCH_RUN_DIR/snapshots/S001.body"
+        [[ -s "$snapshot" ]] || exit 1
+        draft="$RESEARCH_RUN_DIR/synthesis-draft.md"
+        printf '%s\n' 'The sources discuss adoption [source:S001].' > "$draft" || exit 1
+        research_run_update drafting running || exit 1
+        final="$RESULTS_DIR/probe-synthesis-resume-ledger.md"
+        cp "$RESEARCH_RUN_DIR/manifest.json" "$fixture/before.json" || exit 1
+        case "$retained_snapshot" in
+            replaced) printf '%s\n' 'Other evidence.' > "$snapshot" || exit 1 ;;
+            missing) rm "$snapshot" || exit 1 ;;
+        esac
+        status=0
+        output=$(research_dispatch_command research-resume resume-ledger) || status=$?
+        if [[ "$retained_snapshot" == unchanged ]]; then
+            [[ "$status" == 0 && "$output" == "$final" ]] && cmp -s "$draft" "$final"
+        else
+            [[ "$status" == 1 && -z "$output" && ! -e "$final" && -s "$draft" ]] &&
+                cmp -s "$RESEARCH_RUN_DIR/manifest.json" "$fixture/before.json"
+        fi
+    ) > "$tmp_root/resume-ledger.log" 2>&1; then
+        test_pass
+    else
+        cat "$tmp_root/resume-ledger.log"
+        test_fail "resume published with inconsistent evidence or rejected an intact snapshot"
+    fi
+done
+
+test_case "completed recovery requires the published path and the verified bytes"
+if (
+    log() { printf '%s\n' "$2" >&2; }
+    fixture="$tmp_root/completion-identity"
+    WORKSPACE_DIR="$fixture/workspace"
+    RESULTS_DIR="$fixture/results\\historical"
+    command() {
+        if [[ "$*" == '-v shasum' ]]; then return 1; fi
+        builtin command "$@"
+    }
+    mkdir -p "$RESULTS_DIR" || exit 1
+    OCTOPUS_RESEARCH_RUN_ID=1700000002
+    OCTOPUS_RESEARCH_RESUME=false
+    research_run_begin 1700000001 'Bind verified publication' quick || exit 1
+    draft="$fixture/draft.md"
+    native="$RESULTS_DIR/probe-synthesis-1700000001.md"
+    unrelated="$RESULTS_DIR/probe-synthesis-1700000002.md"
+    printf '%s\n' '# Verified synthesis' > "$draft" || exit 1
+    printf '%s\n' '# Unrelated synthesis' > "$unrelated" || exit 1
+    research_synthesis_publish "$draft" "$native" || exit 1
+    recovery=$(research_synthesis_already_complete 1700000001 2>&1) || exit 1
+    if [[ "$recovery" != *"$native"* || "$recovery" == *"$unrelated"* ]]; then
+        printf '%s\n' "$recovery" >&2
+        exit 1
+    fi
+    printf '%s\n' '# Edited after verification' > "$native" || exit 1
+    if research_synthesis_already_complete 1700000001; then exit 1; fi
+    cp "$draft" "$native" || exit 1
+    research_run_update verification_failed blocked 'New attempt failed' || exit 1
+    if research_synthesis_already_complete 1700000001; then exit 1; fi
+    research_synthesis_already_complete 1700000001 true || exit 1
+    # Simulate a pre-upgrade manifest while retaining the real completion event.
+    manifest="$RESEARCH_RUN_DIR/manifest.json"
+    jq 'del(.synthesis_name,.synthesis_sha256,.synthesis_path_hex) | .status="completed" | .stage="complete"' "$manifest" > "$fixture/legacy.json" || exit 1
+    mv "$fixture/legacy.json" "$manifest" || exit 1
+    cp "$draft" "$RESEARCH_RUN_DIR/synthesis-draft.md" || exit 1
+    research_synthesis_already_complete 1700000001 || exit 1
+    printf '%s\n' '# Later synthesis' > "$native" || exit 1
+    if research_synthesis_already_complete 1700000001; then exit 1; fi
+    rm -- "$native" || exit 1
+    ! research_synthesis_already_complete 1700000001
+) > "$tmp_root/completion-identity.log" 2>&1; then
+    test_pass
+else
+    cat "$tmp_root/completion-identity.log"
+    test_fail "recovery accepted a different or missing publication"
+fi
+
+for completion_format in recorded legacy digest-only later-session rejected-replacement; do
+    test_case "research-resume reuses a verified $completion_format publication"
+    if (
+        log() { printf '%s\n' "$2" >&2; }
+        fixture="$tmp_root/resume-$completion_format"
+        WORKSPACE_DIR="$fixture/workspace"
+        RESULTS_DIR="$fixture/provider results"
+        mkdir -p "$RESULTS_DIR" || exit 1
+        OCTOPUS_RESEARCH_RUN_ID=1700000002
+        OCTOPUS_RESEARCH_RESUME=false
+        research_run_begin 1700000001 'Resume the verified publication' quick || exit 1
+        RESULTS_DIR="$fixture/original results"$'\n"\\session'
+        mkdir -p "$RESULTS_DIR" || exit 1
+        saved="$RESEARCH_RUN_DIR/synthesis-draft.md"
+        manifest="$RESEARCH_RUN_DIR/manifest.json"
+        verified="$RESULTS_DIR/probe-synthesis-1700000001.md"
+        unrelated="$RESULTS_DIR/probe-synthesis-1700000002.md"
+        if [[ "$completion_format" == legacy ]]; then
+            verified="$RESULTS_DIR/probe-synthesis-1700000002.md"
+            unrelated="$RESULTS_DIR/probe-synthesis-1700000001.md"
+        fi
+        printf '%s\n' '# Verified synthesis' > "$saved" || exit 1
+        printf '%s\n' '# Unrelated synthesis' > "$unrelated" || exit 1
+        research_synthesis_publish "$saved" "$verified" || exit 1
+        if [[ "$completion_format" == legacy ]]; then
+            jq 'del(.synthesis_name, .synthesis_sha256, .synthesis_path_hex)' "$manifest" > "$fixture/legacy.json" || exit 1
+            mv "$fixture/legacy.json" "$manifest" || exit 1
+        elif [[ "$completion_format" == digest-only ]]; then
+            jq 'del(.synthesis_path_hex)' "$manifest" > "$fixture/legacy.json" || exit 1
+            mv "$fixture/legacy.json" "$manifest" || exit 1
+        elif [[ "$completion_format" == rejected-replacement ]]; then
+            rejected="$fixture/rejected.md"
+            printf '%s\n' '# Rejected replacement' '- The cost was 27 dollars.' > "$rejected" || exit 1
+            if research_dispatch_command research-verify "$OCTOPUS_RESEARCH_RUN_ID" "$rejected"; then
+                exit 1
+            fi
+            jq -e '.stage == "verification_failed" and .status == "blocked"' "$manifest" >/dev/null || exit 1
+            cmp -s "$rejected" "$saved" || exit 1
+        else
+            printf '%s\n' '# New, unpublished draft' > "$saved" || exit 1
+        fi
+        if [[ "$completion_format" == later-session || "$completion_format" == rejected-replacement ]]; then
+            RESULTS_DIR="$fixture/later results"
+            mkdir -p "$RESULTS_DIR" || exit 1
+            if [[ "$completion_format" == later-session ]]; then
+                # Even an exact copy in the new session is not the recorded publication.
+                cp "$verified" "$RESULTS_DIR/${verified##*/}" || exit 1
+            fi
+        fi
+        cp "$manifest" "$fixture/before.json" || exit 1
+        output=$(research_dispatch_command research-resume "$OCTOPUS_RESEARCH_RUN_ID") || exit 1
+        [[ "$output" == "$verified" ]] &&
+            grep -Fxq '# Verified synthesis' "$verified" &&
+            grep -Fxq '# Unrelated synthesis' "$unrelated" &&
+            cmp -s "$manifest" "$fixture/before.json" || exit 1
+        if [[ "$completion_format" == rejected-replacement ]]; then
+            cmp -s "$rejected" "$saved" || exit 1
+            printf '%s\n' '# Unverified edit' > "$verified" || exit 1
+            if research_dispatch_command research-resume "$OCTOPUS_RESEARCH_RUN_ID"; then exit 1; fi
+            [[ ! -e "$RESULTS_DIR/probe-synthesis-$OCTOPUS_RESEARCH_RUN_ID.md" ]] || exit 1
+        fi
+    ) > "$tmp_root/completed-resume.log" 2>&1; then
+        test_pass
+    else
+        cat "$tmp_root/completed-resume.log"
+        test_fail "resume published a different path or changed completed run state"
+    fi
+done
+
+test_case "a named Discover resume returns the verified run-ID artifact without provider dispatch"
+if (
+    source "$PROJECT_ROOT/scripts/lib/workflows.sh"
+    log() { :; }
+    octopus_phase_banner() { :; }
+    preflight_check() { return 73; }
+    fixture="$tmp_root/named-discover-result"
+    WORKSPACE_DIR="$fixture/workspace"
+    RESULTS_DIR="$fixture/results with spaces"
+    mkdir -p "$RESULTS_DIR" || exit 1
+    OCTOPUS_RESEARCH_RUN_ID=named-discover
+    OCTOPUS_RESEARCH_RESUME=false
+    OCTOPUS_RESEARCH_EVIDENCE=true
+    DRY_RUN=false
+    MAGENTA=""
+    research_run_begin 1700000001 'Resume the saved Discover run' quick || exit 1
+    draft="$fixture/draft.md"
+    verified="$RESULTS_DIR/probe-synthesis-named-discover.md"
+    unrelated="$RESULTS_DIR/probe-synthesis-1700000001.md"
+    printf '%s\n' '# Verified synthesis' > "$draft" || exit 1
+    research_synthesis_publish "$draft" "$verified" || exit 1
+    printf '%s\n' '# Unrelated synthesis' > "$unrelated" || exit 1
+    touch -t 209912310000 "$unrelated" || exit 1
+    OCTOPUS_RESEARCH_RESUME=true
+    selected=""
+    probe_discover 'Resume Discover' selected || exit 1
+    [[ "$selected" == "$verified" ]] && cmp -s "$draft" "$selected" || exit 1
+    rejected="$fixture/rejected.md"
+    printf '%s\n' '# Rejected replacement' '- The cost was 27 dollars.' > "$rejected" || exit 1
+    if research_dispatch_command research-verify "$OCTOPUS_RESEARCH_RUN_ID" "$rejected"; then exit 1; fi
+    selected=""
+    probe_discover 'Resume Discover after rejection' selected || exit 1
+    [[ "$selected" == "$verified" ]] && cmp -s "$draft" "$selected"
+) > "$tmp_root/named-discover-result.log" 2>&1; then
+    test_pass
+else
+    cat "$tmp_root/named-discover-result.log"
+    test_fail "Discover failed to return its verified named result"
+fi
 
 test_case "source extraction drops JSON-escaped whitespace from URLs"
 WORKSPACE_DIR="$tmp_root/escaped-workspace"

@@ -571,7 +571,7 @@ fi
 
 # ── guard_output wired into synthesize_probe_results ────────────────
 
-if function_body synthesize_probe_results | grep -c 'guard_output' >/dev/null 2>&1; then
+if function_body _synthesize_probe_results | grep -c 'guard_output' >/dev/null 2>&1; then
     pass "guard_output wired into synthesize_probe_results()"
 else
     fail "guard_output wired into synthesize_probe_results()" "not found in function body"
