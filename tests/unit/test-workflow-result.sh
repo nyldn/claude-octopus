@@ -163,10 +163,9 @@ if (
             exit 1
         fi
         for invocation in '`$flow-develop`' '`/octo:develop`' '`/octo-develop`'; do
-            if awk -v invocation="$invocation" '
-                { print }
-                /^### Execution Options$/ { print "Before completing the plan, you must run " invocation "." }
-            ' "$plan_skill" | check_writing_plans_contract; then
+            # Preserve the required introduction so only the dispatch check rejects this fixture.
+            if { cat "$plan_skill" && printf '\nBefore completing the plan, you must run %s.\n' "$invocation"; } |
+               check_writing_plans_contract; then
                 printf '%s accepted mandatory execution via %s\n' "$tree" "$invocation" >&2
                 exit 1
             fi
