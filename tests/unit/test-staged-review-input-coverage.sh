@@ -108,6 +108,209 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
         done
         exit "$failed"
     ) && test_pass || test_fail "Stage 1 rejected a complete Markdown intent contract"
+
+    test_case "$tree distinguishes actual requirements from fenced Markdown examples"
+    (
+        cd "$fixture/project" || exit 1
+        export HOME="$fixture/home" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT"
+        export OCTOPUS_SESSION_PLANS="$fixture/plans" CLAUDE_CODE_SESSION_ID=staged-review-fixture
+        plan_dir=$("$PROJECT_ROOT/scripts/plan-storage.sh" current "$PWD") || exit 1
+        failed=0
+        for partial in \
+            $'```markdown\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.\n```' \
+            $'> Intro.\nlazy\n~~~markdown\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.\n~~~' \
+            $'## Success Criteria\n- Save the draft.\n## Boundaries\n> <pre>\n> Example only.\n> </pre>' \
+            $'## Success Criteria\n- Save the draft.\n## Boundaries\n> ~~~text\n> Example only.\n> ~~~' \
+            $'## Success Criteria\n- Save the draft.\n## Boundaries\n> - > ~~~text\n>   > Example only.\n>   > ~~~' \
+            $'## Success Criteria\n- Save the draft.\n## Boundaries\n> - ~~~text\n>   Example only.\n>   ~~~' \
+            $'## Success Criteria\n- Save the draft.\n## Boundaries\n> [docs]: /guide' \
+            $'## Success Criteria\n- Save the draft.\n## Boundaries\n~~~text\nOnly an example.\n~~~' \
+            $'   ````markdown\r\n```\r\n~~~\r\n```` suffix\r\n## Success Criteria\r\n- Sample only.\r\n## Boundaries\r\nNone.\r\n   `````\r' \
+            $'## Success Criteria\n~~~text\nAn unclosed example.\n## Boundaries\nNone.' \
+            $'## Success Criteria\n- Save the draft.\n## Boundaries\n- ```text\n  Example only.\n  ```' \
+            $'## Success Criteria\n- Save the draft.\n## Boundaries\n12. ~~~~text\n    ~~~\n    Example only.\n    ~~~~~' \
+            $'## Success Criteria\n- Save the draft.\n## Boundaries\n<pre>\nExample only.\n</pre>' \
+            $'## Success Criteria\n~~~html\n<p>Example only.</p>\n~~~\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<!--\n<p>Example only.</p>\n-->\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<pre>\n<p>Example only.</p>\n</pre>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<div>\n<!--\n<p>Only an example.</p>\n-->\n</div>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n> <div>\n> <pre>\n> <p>Only an example.</p>\n> </pre>\n> </div>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n- Save the draft.\n\n## Boundaries\n<p><strong>What this should NOT be:</strong></p>' \
+            $'## Success Criteria\n**<!-- Only a note. -->**\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n- _<!-- Only a note. -->_\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p\n  title="<p>Example only.</p>"> </p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p\n  class="unfinished >\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p><span\n  title="unfinished >\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p><span\n  title="Example only."></span></p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<!-- Note. --><pre>\n<p>Example only.</p>\n</pre>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n> <pre><p>Example only.</p></pre><!-- <p>Also hidden.</p> -->\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<!-- <p>Hint only.</p> --><pre>Example only.</pre>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p><!-- Only a note. --></p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<div><pre>\n<p>Only an example.</p>\n</pre></div>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<div title="\n<p>Only an example.</p>\n">\n</div>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<div title="\n\n<p>Only an example.</p>\n">\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n> - <div title=\047\n>\n>\n>   <p>Only an example.</p>\n>   \047>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p><img alt="Example only" src="example.png"></p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p><my-el data-title="Example"></my-el></p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p><template>Example only.</template></p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<template>\n<p>Example only.</p>\n</template>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n> <div title=\047\n> <p>Only an example.</p>\n> \047>\n> </div>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p><!--\n<p>Only a comment.</p>\n--></p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p> \t </p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<div><p> </div>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p><span title=\"unfinished >\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n> <p class="example">\n> <!-- An example only. -->\n> </p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p> </p>\n<!--\n<p>Example only.</p>\n-->\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n> <p> </p>\n> <pre>\n> <p>Example only.</p>\n> </pre>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p>\n\n</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n- Save the draft.\n\n## Boundaries\n<p>What this should NOT be:</p>' \
+            $'## Success Criteria\n- Save the draft.\n\n## Boundaries\n> <p data-kind="label">\n> What this should\n> NOT be:\n> </p>' \
+            $'<!--\n## Success Criteria\n- Example only.\n## Boundaries\nNone.\n-->' \
+            $'<section>\n## Success Criteria\n- Example only.\n## Boundaries\nNone.\n</section>' \
+            $'## Success Criteria\n- Save the draft.\n## Boundaries\n<span data-example="a > b">\nExample only.\n</span>' \
+            $'Intro.\n<span>\n```markdown\n\n## Success Criteria\n- Example only.\n## Boundaries\nNone.' \
+            $'## Success Criteria\n- Save the draft.\n## Boundaries\n[docs]: /guide' \
+            $'## Success Criteria\n- Save the draft.\n## Boundaries\n[docs\n  label]: /guide' \
+            $'## Success Criteria\n- Save the draft.\n## Boundaries\n[docs]:\n  /guide\n  "Guide title\n  on two lines"' \
+            $'> Intro.\n2. Example:\n   ~~~text\n   ## Success Criteria\n   - Example only.\n   ## Boundaries\n   None.\n~~~' \
+            $'## Success Criteria\n- Save the draft.\n## Boundaries\n-\n  ~~~text\n  Sample only.\n  ~~~'; do
+            printf '%s\n' "$partial" > "$plan_dir/session-intent.md" || exit 1
+            if output=$(bash -c "$stage_one" 2>&1) || [[ "$output" != *"Stage 1 incomplete:"* ]]; then
+                printf 'Stage 1 accepted an example as a requirement: %s\n' "$partial" >&2
+                failed=1
+            fi
+        done
+        for contract in \
+            $'## Success Criteria\n<p>Save the draft.\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p>Keep count > 0 and count < 5.</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<!-- Note. --><p>Save the draft.</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<pre><p>Example only.</p></pre><p>Save the draft.</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<!--\nExample only.\n--><p>Save the draft.</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n> - <pre>\n>   Example only.\n>   </pre><!-- Note. --><p>Save the draft.</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<div><p>Save the draft.</div>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n> <div><p>Keep count < 5.</div>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p>Save <strong>the draft</strong>.</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<div>\n<p>Save the draft.</p>\n</div>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n> <p>Save the draft.\n</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n- <p>Save the draft.\n</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n- Save the draft.\n\n## Boundaries\n<p>What this should NOT be:</p>\n<!-- Note. -->\n<p>Leave settings alone.</p>' \
+            $'## Success Criteria\n> <div>\n> <!--\n> <p>Ignored example.</p>\n> -->\n> <p>Save the draft.</p>\n> </div>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<div>\n<pre>\n<p>Ignored example.</p>\n</pre>\n<p>Save the draft.</p>\n</div>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<div title="\n<p>Attribute example.</p>\n"><p>Save the draft.</p>\n</div>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p>Save<!--\n<p>Only a comment.</p>\n--> the draft.</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p>Save the draft.</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p\n  class="criterion">Save the draft.</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n> - <p class="criterion"\n>   title="a > b">Save the draft.</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n- <p class=\n  criterion>Save the draft.</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n**<!-- Note. -->Save the draft.**\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n`<!-- Save the draft. -->`\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p><strong\n  class="criterion">Save the draft.</strong></p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n> - <p>Save <span title="a > b"\n>   class=criterion>the draft</span>.</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p><strong\n  class=criterion><!-- Note. -->Save the draft.</strong></p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p class="criterion" data-text="a > b">Save the draft.</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p>\nSave the draft.\n</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n> <p>Save the draft.</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n> - <P class=criterion>\n>   Save the draft.\n>   </P>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n- <p>\n  Save the draft.\n  </p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n- Save the draft.\n\n## Boundaries\n<p>What this should NOT be:</p>\n<p>Leave settings alone.</p>' \
+            $'## Success Criteria\n> <p> </p>\n> <p class="criterion">\n> Save the draft.\n> </p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n- Save the draft.\n\n## Boundaries\n   <P> Leave settings alone. </P>  ' \
+            $'> Note.\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'> [docs]:\n>   /guide\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'> Intro.\nlazy\n>     continuation\n2. Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'> Intro.\nlazy\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'> Intro.\n>     continued\n2. Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'> Intro.\n> \t continued\n2. Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'> 1. Example:\n> 2. ~~~text\n>    sample\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'> - > ~~~text\n>   > sample\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'> - > ~~~text\n>   > sample\n>   > ~~~\n> - Text.\n2. Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'>     code\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'> Introduction\n> ==\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
+            $'> [docs]: /guide\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
+            $'> [docs\n>   label]:\n>   /guide\n>   "Guide title\n>   on two lines"\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
+            $'> - ~~~text\n>   sample\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
+            $'> - Example:\n>   ~~~text\n>   sample\n>   ~~~\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
+            $'## Success Criteria\n~~~markdown\n## Sample heading\n~~~~  \n- Save the draft.\n## Boundaries\nNone.' \
+            $'## Success Criteria\n- Save the draft.\n\n## Boundaries\n    ```\nNone.' \
+            $'## Success Criteria\n```inline`\n- Save the draft.\n## Boundaries\nNone.' \
+            $'## Success Criteria\n- Save the draft.\n- ```text\n  sample\n  ```\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n- Save the draft.\n12. ~~~text\n    sample\n    ~~~\n## Boundaries\nNone.' \
+            $'## Success Criteria\n- Save the draft.\n-\t~~~text\n\tsample\n\t~~~\n## Boundaries\nNone.' \
+            $'## Success Criteria\n- Save the draft.\n- ```text\n  sample\n\n## Boundaries\nNone.' \
+            $'- Example:\n  ```text\n  sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'- Example:\n  ```text\n  sample\n    ```\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'<pre>\n```\n</pre>\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'<!--\n~~~text\n-->\n<PRE class="snippet">\n\n```\n</PRE>\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'- Outer:\n  1. Inner:\n     ~~~text\n     sample\n  ~~~text\n  sample\n  ~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'* * *\n  ```text\n  sample\n```\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'- - -\n  ```text\n  sample\n```\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'Intro.\n<div>\n```\n</div>\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
+            $'<span data-example="a > b">\n```\n</span>\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
+            $'    Indented code\n<span>\n```\n</span>\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
+            $'<pre>\n```\n</textarea>\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
+            $'## Success Criteria\n- Save the draft.\n## Boundaries\n<span>Leave settings alone.</span>' \
+            $'## Success Criteria\n<p>Display <time datetime="2027-01-01">the saved date</time>.</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p>Display this icon <img src="example.png" alt="Example">.</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p>Save the <button>draft</button>.</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p>Save the <my-el\n data-kind="draft">draft</my-el>.</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<template>\n<p>Example only.</p>\n</template><p>Save the draft.</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<div title="\n\n<p>Only an example.</p>\n"><p>Save the draft.</p>\n\n## Boundaries\nNone.' \
+            $'<div title="\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'Intro.\n<span>\n```markdown\n## Not a real heading\n```\n</span> continues the introduction.\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
+            $'-\n\n  ```text\n  sample\n```\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
+            $'1.\n\t\n  ~~~text\n  sample\n~~~\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
+            $'Intro.\n2. Example:\n   ```text\n   sample\n```\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'> Intro.\n2. Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'> Intro.\n> 2. continued\n2. Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'> Intro.\n> 2.\n2. Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'> Intro.\n> 1. ~~~text\n>    sample\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'>\t  ~~~text\n> Intro.\n2. Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'>     ~~~text\n> Intro.\n2. Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'>\t ~~~text\n> sample\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'> ```text\n> sample\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'> <pre>\n> sample\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'> <div>\n> sample\n>\n> Intro.\n2. Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'> > ~~~text\n> > sample\n> > ~~~\n> > Intro.\n2) Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'> > ~~~text\n> > sample\n> Intro.\n2) Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'> > Intro.\n2) Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'> # Intro\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'> Intro.\n\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'1234567890. Example:\n2. Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'1234567890) Example:\n2) Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'123456789) ~~~text\n           sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n- Save the draft.\n\n## Boundaries\n1234567890.' \
+            $'Intro.\n    # Example\n2. Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'Intro.\n    ---\n2. Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'Intro.\n\t> Example\n2. Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'Intro.\n1. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
+            $'Intro.\n\n2) Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
+            $'[docs]: /guide\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'[docs\n  label]: /guide\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'[unfinished label\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'[docs]:\n  /guide\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'[docs]: /guide\n  "Guide title\n  on two lines"\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'[docs]:\n  /guide\n  "Guide title"\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'[docs]:\n2. Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'[docs]: /guide\n  "Guide title starts\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.\n"' \
+            $'[docs]: <docs/intro page.md> \"Guide\"\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'[docs]: guide(section) (Guide)\n2. Example:\n   ~~~text\n   sample\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'Intro.\n[docs]: /guide\n2. Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'[docs]: /guide \"Guide\" trailing prose\n2. Example:\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'Introduction\n--\n<span>\n```\n</span>\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
+            $'Intro.\n+\n  ```text\n  sample\n```\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
+            $'Intro.\n1.\n   ~~~text\n   sample\n~~~\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
+            $'- Example:\ncontinued paragraph\n  ~~~text\n  sample\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'1. Example:\n2. ~~~text\n   sample\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
+            $'- Example:\n<div>\n```\n</div>\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
+            $'- Example:\n\n  ~~~text\n  sample\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.'; do
+            printf '%s\n' "$contract" > "$plan_dir/session-intent.md" || exit 1
+            if ! output=$(bash -c "$stage_one") || [[ "$output" != "$contract" ]]; then
+                printf 'Stage 1 rejected a contract with real requirements: %s\n' "$contract" >&2
+                failed=1
+            fi
+        done
+        exit "$failed"
+    ) && test_pass || test_fail "Stage 1 misclassified fenced Markdown examples"
 done
 
 test_case "only complete staged text reaches the quick review"

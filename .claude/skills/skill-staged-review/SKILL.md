@@ -45,15 +45,577 @@ if [[ "$INTENT_CONTENT" != *[![:space:]]* ]]; then
   exit 1
 fi
 if ! awk '
-  { sub(/\r$/, ""); sub(/^ ? ? ?/, "") }
-  /^##[[:blank:]]+Success Criteria([[:blank:]]+#+)?[[:blank:]]*$/ { section = "criteria"; next }
-  /^##[[:blank:]]+Boundaries([[:blank:]]+#+)?[[:blank:]]*$/ { section = "boundaries"; next }
-  /^##?([[:blank:]]|$)/ { section = ""; next }
-  /^####?#?#?([[:blank:]]|$)/ { next }
-  /^[[:blank:]]*What this should NOT be:[[:blank:]]*$/ { next }
-  /^[[:blank:]]*([-+*]|[0-9]+[.)])[[:blank:]]*$/ { next }
-  /[^[:space:]]/ && section != "" { present[section] = 1 }
-  END { exit !(present["criteria"] && present["boundaries"]) }
+  function columns(prefix, width,    i) {
+    for (i = 1; i <= length(prefix); i++) {
+      width += substr(prefix, i, 1) == "\t" ? 4 - width % 4 : 1
+    }
+    return width
+  }
+  function literal_html_end(text, in_paragraph,    lower, tag, name) {
+    lower = tolower(text)
+    if (lower ~ /^<(pre|script|style|textarea)([[:blank:]>]|$)/)
+      return "</(pre|script|style|textarea)>"
+    if (lower ~ /^<template([[:blank:]>]|$)/) return "</template[[:blank:]]*>"
+    if (text ~ /^<!--/) return "-->"
+    if (text ~ /^<[?]/) return "[?]>"
+    if (text ~ /^<![A-Za-z]/) return ">"
+    if (text ~ /^<!\[CDATA\[/) return "]]>"
+
+    # CommonMark block tags can interrupt a paragraph and end at a blank line.
+    if (match(lower, /^<\/?[a-z][a-z0-9-]*/) &&
+        substr(lower, RLENGTH + 1) ~ /^([[:blank:]>]|\/>|$)/) {
+      tag = substr(lower, 1, RLENGTH)
+      sub(/^<\/?/, "", tag)
+      if (index(block_tags, " " tag " ")) return "^$"
+    }
+
+    # Other tags must be complete, standalone, and outside a paragraph.
+    if (in_paragraph || text !~ /^<\/?[A-Za-z]/ || lower ~ /^<(pre|script|style|textarea)\/>/)
+      return ""
+    name = "[A-Za-z][A-Za-z0-9-]*"
+    if (text ~ ("^</" name "[[:blank:]]*>[[:blank:]]*$") ||
+        text ~ ("^<" name html_attributes "[[:blank:]]*/?>[[:blank:]]*$")) return "^$"
+    return ""
+  }
+  function thematic_break(text) {
+    gsub(/[[:blank:]]/, "", text)
+    return text ~ /^(---+|\*\*\*+|___+)$/
+  }
+  function quote_body(text, marker_column,    padding) {
+    if (substr(text, 2, 1) == "\t") {
+      # The delimiter consumes one column of the expanded tab.
+      padding = 3 - (marker_column + 1) % 4
+      return substr("   ", 1, padding) substr(text, 3)
+    }
+    sub(/^> ?/, "", text)
+    return text
+  }
+  function trim_container_margin() {
+    match(container_text, /^[[:blank:]]*/)
+    container_column = columns(substr(container_text, 1, RLENGTH), container_column)
+    container_text = substr(container_text, RLENGTH + 1)
+  }
+  function enter_quote() {
+    container_base = container_column + 1 + (substr(container_text, 2, 1) ~ /[[:blank:]]/)
+    container_text = quote_body(container_text, container_column)
+    container_column = container_base
+    trim_container_margin()
+  }
+  # Match the saved quote and list prefixes in their original order. Measure
+  # list widths relative to their parent so a quote can vary its leading margin.
+  function match_quote_path(text, column, base,    i) {
+    container_text = text
+    container_column = column
+    container_base = base
+    trim_container_margin()
+    if (container_column < container_base) return 0
+    for (i = 1; i <= quote_count; i++) {
+      if (quote_list_type[i] != "") {
+        if (container_column < container_base + quote_list_width[i] && container_text != "") break
+        container_base += quote_list_width[i]
+        if (container_column < container_base) container_column = container_base
+      } else {
+        if (container_column > container_base + 3 || container_text !~ /^>/) break
+        enter_quote()
+      }
+    }
+    return i - 1
+  }
+  function html_paragraph_line(at, quoted,    text) {
+    text = lines[at]
+    if (quoted) {
+      paragraph_container_matches = match_quote_path(text, 0, list_indent[depth] + 0) == quote_count
+      return container_text
+    }
+    match(text, /^[[:blank:]]*/)
+    paragraph_container_matches = columns(substr(text, 1, RLENGTH), 0) >= list_indent[depth]
+    return substr(text, RLENGTH + 1)
+  }
+  function inline_html_tag(tag) {
+    return !index(block_tags, " " tag " ") &&
+      !index(" datalist noembed noscript pre script style template textarea ", " " tag " ")
+  }
+  # A paragraph can end at its closing tag or at the boundary of its HTML
+  # block or Markdown container.
+  function scan_html_paragraph(text, quoted,    at, content, closed, comment_end, in_comment, tag, prefix, markup, next_line) {
+    if (section == "" || present[section]) return
+    for (at = record; at <= NR; at++) {
+      if (at != record) {
+        text = html_paragraph_line(at, quoted)
+        if (!paragraph_container_matches) break
+        if (!in_comment && (text == "" || (text !~ /^<!--/ && literal_html_end(text, 1) != ""))) break
+      }
+      if (in_comment) {
+        comment_end = index(text, "-->")
+        if (!comment_end) continue
+        text = substr(text, comment_end + 3)
+        in_comment = 0
+      }
+      # Read tags in order so a later closing tag cannot hide unfinished
+      # markup. Literal comparisons do not start tags.
+      while (match(text, /<([[:alpha:]!?]|\/)/)) {
+        prefix = substr(text, 1, RSTART - 1)
+        markup = substr(text, RSTART)
+        if (markup ~ /^<!--/) {
+          comment_end = index(substr(markup, 5), "-->")
+          if (comment_end) {
+            text = prefix substr(markup, comment_end + 7)
+            continue
+          }
+          text = prefix
+          in_comment = 1
+          break
+        }
+        if (!match(tolower(markup), /^<\/?[a-z][a-z0-9-]*/)) return
+        tag = substr(tolower(markup), 1, RLENGTH)
+        sub(/^<\/?/, "", tag)
+        if (!match(markup, "^" html_tag)) {
+          if (!inline_html_tag(tag)) return
+          do {
+            if (++at > NR) return
+            next_line = html_paragraph_line(at, quoted)
+            if (!paragraph_container_matches || next_line == "") return
+            markup = markup " " next_line
+          } while (!match(markup, "^" html_tag))
+        }
+        if (markup ~ /^<\// && index(block_tags, " " tag " ")) {
+          text = prefix
+          closed = 1
+          break
+        }
+        if (!inline_html_tag(tag)) return
+        text = prefix (tag == "br" ? " " : "") substr(markup, RLENGTH + 1)
+      }
+      content = content " " text
+      if (closed) break
+    }
+    gsub(/[[:space:]]+/, " ", content)
+    sub(/^ /, "", content)
+    sub(/ $/, "", content)
+    if (content != "" && content != "What this should NOT be:") present[section] = 1
+  }
+  # Skip an opening or closing tag that spans lines. Only an unquoted
+  # closing angle bracket ends the tag.
+  function skip_html_tag(text, quoted,    i, char, quote) {
+    quote = html_tag_quote[quoted]
+    for (i = 1; i <= length(text); i++) {
+      char = substr(text, i, 1)
+      if (quote != "") {
+        if (char == quote) quote = ""
+      } else if (char == "\"" || char == "\047") {
+        quote = char
+      } else if (char == ">") {
+        html_tag_pending[quoted] = 0
+        html_tag_quote[quoted] = ""
+        return i
+      }
+    }
+    html_tag_pending[quoted] = 1
+    html_tag_quote[quoted] = quote
+    return 0
+  }
+  function reset_html_tag(quoted) {
+    html_tag_pending[quoted] = 0
+    html_tag_quote[quoted] = html_paragraph_tag[quoted] = ""
+  }
+  function begin_html_block(text, in_paragraph, quoted,    end, quote) {
+    end = literal_html_end(text, in_paragraph)
+    quote = html_tag_quote[quoted]
+    # A blank line can end a Markdown HTML block before the HTML attribute
+    # closes. Resume it only for more raw HTML or its closing delimiter.
+    if (quote != "" && (end != "" ||
+        text ~ ("^" quote html_attributes "[[:blank:]]*/?>"))) return "^$"
+    reset_html_tag(quoted)
+    nested_html_end[quoted] = ""
+    return end
+  }
+  # Follow tags in an HTML block, skipping opaque regions even when their
+  # opening token follows another tag or paragraph text on the same line.
+  function scan_html_block_line(text, quoted,    tag, raw_end, next_tag, tag_end, paragraph_tag) {
+    if (html_tag_pending[quoted]) {
+      tag_end = skip_html_tag(text, quoted)
+      if (html_paragraph_tag[quoted] != "") {
+        if (!tag_end) {
+          html_paragraph_tag[quoted] = html_paragraph_tag[quoted] " " text
+        } else {
+          paragraph_tag = html_paragraph_tag[quoted] " " substr(text, 1, tag_end)
+          html_paragraph_tag[quoted] = ""
+          if (tolower(paragraph_tag) ~ ("^<p" html_attributes "[[:blank:]]*>$"))
+            scan_html_paragraph(substr(text, tag_end + 1), quoted)
+        }
+      }
+      if (!tag_end) return
+      text = substr(text, tag_end + 1)
+    }
+    while (text != "") {
+      if (nested_html_end[quoted] != "") {
+        if (!match(tolower(text), nested_html_end[quoted])) return
+        text = substr(text, RSTART + RLENGTH)
+        nested_html_end[quoted] = ""
+      }
+      next_tag = index(text, "<")
+      if (!next_tag) return
+      text = substr(text, next_tag)
+      if (match(tolower(text), "^<p" html_attributes "[[:blank:]]*>"))
+        scan_html_paragraph(substr(text, RLENGTH + 1), quoted)
+      raw_end = literal_html_end(text, 1)
+      if (raw_end != "" && raw_end != "^$") {
+        if (match(tolower(text), /^<(pre|script|style|textarea)/)) {
+          tag = substr(tolower(text), 2, RLENGTH - 1)
+          raw_end = "</" tag "[[:blank:]]*>"
+        }
+        nested_html_end[quoted] = raw_end
+      } else if (match(text, html_tag) && RSTART == 1) {
+        text = substr(text, RLENGTH + 1)
+      } else if (text ~ /^<\/?[A-Za-z][A-Za-z0-9-]*([[:blank:]\/>]|$)/) {
+        tag_end = skip_html_tag(text, quoted)
+        if (!tag_end) {
+          if (tolower(text) ~ /^<p([[:blank:]]|$)/) html_paragraph_tag[quoted] = text
+          return
+        }
+        text = substr(text, tag_end + 1)
+      } else {
+        text = substr(text, 2)
+      }
+    }
+  }
+  # A literal HTML block can end before a visible paragraph on the same line.
+  function scan_literal_html_line(text, end, quoted) {
+    if (!match(tolower(text), end)) return end
+    scan_html_block_line(substr(text, RSTART + RLENGTH), quoted)
+    end = nested_html_end[quoted]
+    nested_html_end[quoted] = ""
+    return end
+  }
+  function reference_continuation(at, quoted,    text, indent, prefix) {
+    if (quoted) {
+      if (match_quote_path(lines[at], 0, list_indent[depth] + 0) != quote_count) return ""
+      text = container_text
+      indent = container_column - container_base
+    } else {
+      text = lines[at]
+      match(text, /^[[:blank:]]*/)
+      indent = columns(substr(text, 1, RLENGTH), 0) - list_indent[depth]
+      if (indent < 0) return ""
+      text = substr(text, RLENGTH + 1)
+    }
+    if (indent <= 3) {
+      if (opens_nonlist_block(text)) return ""
+      prefix = list_prefix(text)
+      if (prefix != "" && list_interrupts(text, prefix)) return ""
+    }
+    return text
+  }
+  function reference_destination_end(text,    i, char, nesting) {
+    if (match(text, /^<([^<>\\]|\\.)*>/)) return RLENGTH + 1
+    for (i = 1; i <= length(text); i++) {
+      char = substr(text, i, 1)
+      if (char ~ /[[:blank:]]/) break
+      if (char ~ /[<>[:cntrl:]]/) return 0
+      if (char == "\\" && substr(text, i + 1, 1) ~ /[[:punct:]]/) i++
+      else if (char == "(") nesting++
+      else if (char == ")" && --nesting < 0) return 0
+    }
+    return i > 1 && !nesting ? i : 0
+  }
+  function reference_title_end(at, text, level,    opener, closer, i, char) {
+    opener = substr(text, 1, 1)
+    if (opener != "\"" && opener != "\047" && opener != "(") return 0
+    closer = opener == "(" ? ")" : opener
+    i = 2
+    while (text != "") {
+      for (; i <= length(text); i++) {
+        char = substr(text, i, 1)
+        if (char == "\\" && substr(text, i + 1, 1) ~ /[[:punct:]]/) i++
+        else if (char == closer) return substr(text, i + 1) ~ /^[[:blank:]]*$/ ? at : 0
+        else if (opener == "(" && char == "(") return 0
+      }
+      text = reference_continuation(++at, level)
+      i = 1
+    }
+    return 0
+  }
+  function link_reference_end(at, text, level,    label, continuation, tail, destination_end, title_end) {
+    # A reference label may continue on the next line of the paragraph.
+    while (!match(text, /^\[([^][\\]|\\.)+\]:[[:blank:]]*/)) {
+      if (length(text) > 1000 || text !~ /^\[([^][\\]|\\.)*$/) return 0
+      continuation = reference_continuation(++at, level)
+      if (continuation == "") return 0
+      text = text " " continuation
+    }
+    label = substr(text, 2, RLENGTH - 1)
+    sub(/\]:[[:blank:]]*$/, "", label)
+    if (label !~ /[^[:space:]]/ || length(label) > 999) return 0
+
+    text = substr(text, RLENGTH + 1)
+    if (text == "") text = reference_continuation(++at, level)
+    destination_end = reference_destination_end(text)
+    if (!destination_end) return 0
+    tail = substr(text, destination_end)
+    if (tail != "" && tail !~ /^[[:blank:]]/) return 0
+    sub(/^[[:blank:]]+/, "", tail)
+    if (tail != "") return reference_title_end(at, tail, level)
+    title_end = reference_title_end(at + 1, reference_continuation(at + 1, level), level)
+    return title_end ? title_end : at
+  }
+  function list_prefix(text) {
+    # CommonMark limits ordered list markers to nine digits.
+    if (match(text, /^[0-9]+/) && RLENGTH > 9) return ""
+    return match(text, /^([-+*]|[0-9]+[.)])([[:blank:]]+|$)/) ? substr(text, 1, RLENGTH) : ""
+  }
+  function list_type(prefix) {
+    sub(/[[:blank:]]+$/, "", prefix)
+    return substr(prefix, length(prefix), 1)
+  }
+  function list_interrupts(text, prefix) {
+    return text != prefix && (prefix !~ /^[0-9]/ || prefix ~ /^0*1[.)]/)
+  }
+  function opens_nonlist_block(text) {
+    if (text ~ /^(##?#?#?#?#?([[:blank:]]|$)|>)/ ||
+        thematic_break(text) || literal_html_end(text, 1) != "") return 1
+    return match(text, /^(```+|~~~+)/) &&
+      (text ~ /^~/ || !index(substr(text, RLENGTH + 1), "`"))
+  }
+  function scan_quote_line(text, column,    matched, in_paragraph, sibling, prefix, marker_end, padding, content_column, indent, marker, tail, reference_end) {
+    matched = match_quote_path(text, column, list_indent[depth] + 0)
+    in_paragraph = paragraph && quote_count > 0
+    paragraph = 0
+    if (matched < quote_count) {
+      prefix = list_prefix(container_text)
+      indent = container_column - container_base
+      sibling = indent <= 3 && prefix != "" && list_type(prefix) == quote_list_type[matched + 1]
+      if (in_paragraph && container_text != "" && !sibling &&
+          (indent > 3 || (!opens_nonlist_block(container_text) &&
+           (prefix == "" || !list_interrupts(container_text, prefix))))) {
+        paragraph = 1
+        return 0
+      }
+      quote_fence = quote_html_end = ""
+      reset_html_tag(1)
+      in_paragraph = 0
+      quote_count = matched
+    }
+    if (quote_fence == "" && quote_html_end == "") {
+      while (container_column <= container_base + 3) {
+        if (container_text ~ /^>/) {
+          reset_html_tag(1)
+          quote_list_type[++quote_count] = ""
+          enter_quote()
+        } else {
+          prefix = list_prefix(container_text)
+          if (prefix == "" || thematic_break(container_text) ||
+              (in_paragraph && !list_interrupts(container_text, prefix))) break
+          reset_html_tag(1)
+          container_text = substr(container_text, length(prefix) + 1)
+          match(prefix, /[[:blank:]]*$/)
+          marker_end = container_column + RSTART - 1
+          container_column = columns(prefix, container_column)
+          padding = container_column - marker_end
+          quote_list_type[++quote_count] = list_type(prefix)
+          content_column = padding >= 1 && padding <= 4 && container_text != "" ? container_column : marker_end + 1
+          quote_list_width[quote_count] = content_column - container_base
+          container_base = content_column
+          if (container_column < container_base) container_column = container_base
+        }
+        in_paragraph = 0
+      }
+    }
+    text = container_text
+    indent = container_column - container_base
+    if (quote_html_end != "") {
+      if (quote_html_end == "^$") {
+        scan_html_block_line(text, 1)
+        if (text == "" && nested_html_end[1] == "") quote_html_end = ""
+      } else quote_html_end = scan_literal_html_line(text, quote_html_end, 1)
+      return 1
+    }
+    if (text == "") return 1
+    if (indent <= 3 && quote_fence == "" &&
+        (quote_html_end = begin_html_block(text, in_paragraph, 1)) != "") {
+      if (quote_html_end == "^$") scan_html_block_line(text, 1)
+      else quote_html_end = scan_literal_html_line(text, quote_html_end, 1)
+      return 1
+    }
+    if (indent <= 3 && match(text, /^(```+|~~~+)/)) {
+      marker = substr(text, 1, RLENGTH)
+      tail = substr(text, RLENGTH + 1)
+      if (quote_fence != "") {
+        if (index(marker, quote_fence) == 1 && tail ~ /^[[:blank:]]*$/) quote_fence = ""
+        return 1
+      }
+      if (marker ~ /^~/ || !index(tail, "`")) {
+        quote_fence = marker
+        return 1
+      }
+    }
+    if (quote_fence != "") return 1
+    if (indent <= 3) {
+      if (in_paragraph && text ~ /^(-+|=+)[[:blank:]]*$/) return 1
+      if (!in_paragraph && (reference_end = link_reference_end(record, text, 1))) {
+        record = reference_end
+        return 1
+      }
+    }
+    if (indent > 3) paragraph = in_paragraph
+    else paragraph = !opens_nonlist_block(text) && (in_paragraph || list_prefix(text) == "")
+    return 0
+  }
+  function continues_paragraph(text, column, level, check_sibling,    prefix) {
+    if (column > list_indent[level] + 3) return 1
+    if (opens_nonlist_block(text)) return 0
+    prefix = list_prefix(text)
+    # A sibling item can continue its list even if its marker could not
+    # begin a new list in the middle of a paragraph.
+    return prefix == "" || (!list_interrupts(text, prefix) &&
+      (!check_sibling || list_type(prefix) != list_delimiter[level + 1]))
+  }
+  # Formatting delimiters around comments contribute no requirement text.
+  # Retain backticks and escapes so literal comment syntax still counts.
+  function has_markdown_requirement(text,    opener, closer, visible) {
+    if (!index(text, "<!--")) return 1
+    while ((opener = index(text, "<!--"))) {
+      closer = index(substr(text, opener + 4), "-->")
+      if (!closer) break
+      visible = visible substr(text, 1, opener - 1)
+      text = substr(text, opener + closer + 6)
+    }
+    return (visible text) ~ /[^[:space:]*_~]/
+  }
+  BEGIN {
+    attribute = "[A-Za-z_:][A-Za-z0-9_.:-]*"
+    value = "([^[:space:]\"\047=<>`]+|\"[^\"]*\"|\047[^\047]*\047)"
+    html_attributes = "([[:blank:]]+" attribute "([[:blank:]]*=[[:blank:]]*" value ")?)*"
+    html_tag = "</?[A-Za-z][A-Za-z0-9-]*" html_attributes "[[:blank:]]*/?>"
+    block_tags = " address article aside base basefont blockquote body caption center col colgroup " \
+      "dd details dialog dir div dl dt fieldset figcaption figure footer form frame frameset " \
+      "h1 h2 h3 h4 h5 h6 head header hr html iframe legend li link main menu menuitem nav noframes " \
+      "ol optgroup option p param search section summary table tbody td tfoot th thead title tr track ul "
+  }
+  function scan_contract_line(    margin, indent, enclosing_depth, lazy, prefix, marker_end, padding, marker, tail, reference_end, trimmed) {
+    $(0) = lines[record]
+    if ($(0) ~ /^[[:blank:]]*$/) {
+      if (html_end == "^$" && nested_html_end[0] == "") html_end = ""
+      if (depth && list_empty[depth]) depth--
+      quote_fence = quote_html_end = ""
+      reset_html_tag(1)
+      quote_count = paragraph = 0
+      return
+    }
+    match($(0), /^[[:blank:]]*/)
+    margin = substr($(0), 1, RLENGTH)
+    indent = columns(margin, 0)
+    line = substr($(0), length(margin) + 1)
+    enclosing_depth = depth
+    while (enclosing_depth && indent < list_indent[enclosing_depth]) enclosing_depth--
+    # Unindented continuation text keeps its list item open. Actual block
+    # exits close any open literal block in the list item being left.
+    lazy = enclosing_depth < depth && paragraph &&
+      continues_paragraph(line, indent, enclosing_depth, 1)
+    if (enclosing_depth < depth && !lazy) {
+      depth = enclosing_depth
+      fence = ""
+      html_end = ""
+      quote_fence = quote_html_end = ""
+      reset_html_tag(0)
+      reset_html_tag(1)
+      quote_count = paragraph = 0
+    }
+    if (line !~ /^>/) {
+      # A quote paragraph can continue without its marker. A new block
+      # or a closed list ends the quote path before scanning the line.
+      if (quote_count && paragraph && (lazy || continues_paragraph(line, indent, depth, 0))) {
+        lazy = 1
+      } else {
+        quote_fence = quote_html_end = ""
+        reset_html_tag(1)
+        quote_count = 0
+      }
+    }
+    if (depth) list_empty[depth] = 0
+    if (!lazy && fence == "" && html_end == "") {
+      # Record list items even when their fence opens on a later line.
+      # Thematic breaks take precedence over sequences of list markers.
+      while (indent <= list_indent[depth] + 3 && !thematic_break(line) &&
+          (prefix = list_prefix(line)) != "") {
+        # An empty item or a list starting above 1 cannot interrupt prose.
+        if (paragraph && !list_interrupts(line, prefix)) break
+        reset_html_tag(0)
+        line = substr(line, length(prefix) + 1)
+        match(prefix, /[[:blank:]]*$/)
+        marker_end = indent + RSTART - 1
+        indent = columns(prefix, indent)
+        padding = indent - marker_end
+        list_indent[++depth] = padding >= 1 && padding <= 4 && line != "" ? indent : marker_end + 1
+        list_empty[depth] = line == ""
+        list_delimiter[depth] = list_type(prefix)
+        paragraph = 0
+      }
+    }
+    if (!lazy && fence == "" && html_end == "" && indent <= list_indent[depth] + 3) {
+      html_end = begin_html_block(line, paragraph, 0)
+    }
+    if (html_end != "") {
+      if (html_end == "^$") scan_html_block_line(line, 0)
+      else html_end = scan_literal_html_line(line, html_end, 0)
+      paragraph = 0
+      return
+    }
+    if (!lazy && indent <= list_indent[depth] + 3 && match(line, /^(```+|~~~+)/)) {
+      marker = substr(line, 1, RLENGTH)
+      tail = substr(line, RLENGTH + 1)
+      if (fence != "") {
+        if (index(marker, fence) == 1 && tail ~ /^[[:blank:]]*$/) {
+          fence = ""
+        }
+        return
+      }
+      if (marker ~ /^~/ || !index(tail, "`")) {
+        fence = marker
+        paragraph = 0
+        return
+      }
+    }
+    if (fence != "") return
+    if (!lazy) {
+      # Skip a complete definition, including any destination or title continuation.
+      if (!paragraph && indent <= list_indent[depth] + 3 && (reference_end = link_reference_end(record, line))) {
+        record = reference_end
+        return
+      }
+      # A setext underline closes a paragraph at its current indentation.
+      if (paragraph && indent <= list_indent[depth] + 3 && line ~ /^(-+|=+)[[:blank:]]*$/) {
+        paragraph = 0
+        return
+      }
+      # Extra indentation can continue a paragraph but cannot start a block.
+      if (indent <= list_indent[depth] + 3) {
+        # A block-quote paragraph may continue on an unquoted line.
+        if (line ~ /^>/) {
+          if (scan_quote_line(line, indent)) return
+        } else paragraph = line != "" && line !~ /^##?#?#?#?#?([[:blank:]]|$)/ && !thematic_break(line)
+      }
+    }
+    sub(/^ ? ? ?/, "")
+    trimmed = $(0)
+    sub(/^[[:blank:]]+/, "", trimmed)
+    if ($(0) ~ /^##[[:blank:]]+Success Criteria([[:blank:]]+#+)?[[:blank:]]*$/) {
+      section = "criteria"
+    } else if ($(0) ~ /^##[[:blank:]]+Boundaries([[:blank:]]+#+)?[[:blank:]]*$/) {
+      section = "boundaries"
+    } else if ($(0) ~ /^##?([[:blank:]]|$)/) {
+      section = ""
+    } else if (section != "" && $(0) ~ /[^[:space:]]/ &&
+        $(0) !~ /^(####?#?#?([[:blank:]]|$)|[[:blank:]]*What this should NOT be:[[:blank:]]*$)/ &&
+        list_prefix(trimmed) != trimmed &&
+        has_markdown_requirement(line ~ /^>/ && !lazy ? container_text : line)) {
+      present[section] = 1
+    }
+  }
+  { sub(/\r$/, ""); lines[NR] = $(0) }
+  END {
+    for (record = 1; record <= NR; record++) scan_contract_line()
+    exit !(present["criteria"] && present["boundaries"])
+  }
 ' <<< "$INTENT_CONTENT"; then
   printf 'Stage 1 incomplete: the intent contract at %s needs success criteria and boundaries.\n' "$INTENT_FILE" >&2
   exit 1
@@ -62,7 +624,9 @@ printf '%s\n' "$INTENT_CONTENT"
 ```
 
 If the contract is missing, unreadable, blank, or missing its review
-requirements, stop at the incomplete gate.
+requirements, stop at the incomplete gate. Fenced code blocks do not supply
+requirement headings or text. Visible HTML paragraph text can supply a
+requirement, while comments and preformatted blocks are skipped.
 To review code quality alone, use the code-review skill.
 
 ### Step 1b: Admit the Selected Snapshot (Before Stage 1 Validation)
