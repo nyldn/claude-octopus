@@ -150,17 +150,22 @@ if _octo_has_destructive_sql \
     exit 0
 fi
 
+# git accepts global options before the subcommand (`git -C repo push`,
+# `git -c key=val reset`, `git --no-pager ...`). Skip them so the subcommand
+# checks below still see the destructive command.
+_octo_git='git(\s+(-[Cc]\s+[^[:space:];&|]+|--(git-dir|work-tree|namespace)(=|\s+)[^[:space:];&|]+|--?[[:alpha:]][[:alnum:]-]*(=[^[:space:];&|]*)?))*'
+
 # 3. git push --force / -f
 # `-f` must be matched as a standalone flag token. The previous `.*-f` matched
 # any branch name containing "-f" (e.g. `git push origin release-final`), so
 # ordinary pushes were flagged as force pushes.
-if grep -qE 'git\s+push\s+([^|;&]*\s)?(-[a-zA-Z]*f|--force(-with-lease)?(=[^ ]*)?)(\s|$)' <<< "$CHECK_TEXT"; then
+if grep -qE "${_octo_git}"'\s+push\s+([^|;&]*\s)?(-[a-zA-Z]*f|--force(-with-lease)?(=[^ ]*)?)(\s|$)' <<< "$CHECK_TEXT"; then
     _octo_careful_decision 'Destructive command detected: git push --force. This rewrites remote history and can cause data loss for collaborators.'
     exit 0
 fi
 
 # 4. git reset --hard
-if grep -qE 'git\s+reset\s+--hard' <<< "$CHECK_TEXT"; then
+if grep -qE "${_octo_git}"'\s+reset\s+--hard' <<< "$CHECK_TEXT"; then
     _octo_careful_decision 'Destructive command detected: git reset --hard. This discards all uncommitted changes.'
     exit 0
 fi
@@ -171,7 +176,7 @@ fi
 # (`git checkout ./.gitignore`, `git restore ./.env`) — both discard one file, not all.
 # Allow shell-equivalent quoting and `--`, but require the dot path to end at a
 # shell boundary so dotfiles and `./subpaths` remain quiet.
-if grep -qE "git\\s+(checkout|restore)\\s+(--\\s+)?[\"']?\\.(/)?[\"']?([[:space:];|&]|$)" <<< "$CHECK_TEXT"; then
+if grep -qE "${_octo_git}\\s+(checkout|restore)\\s+(--\\s+)?[\"']?\\.(/)?[\"']?([[:space:];|&]|$)" <<< "$CHECK_TEXT"; then
     _octo_careful_decision 'Destructive command detected: git checkout/restore. This discards all unstaged changes.'
     exit 0
 fi
