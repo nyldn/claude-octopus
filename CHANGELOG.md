@@ -2,9 +2,17 @@
 
 ## [Unreleased]
 
+## [12.3.20] - 2027-01-02
+
 ### Fixed
 
-- The done-criteria hook detects numbered task lists written one item per line.
+- The done-criteria hook detects numbered task lists written one item per line. ([#1910])
+- Discover credits the host that wrote the synthesis and shows when Claude CLI is available for research. ([#1911])
+- Writing Plans asks before executing and keeps read-only drafts in the conversation. ([#1912], [#1304])
+
+[#1910]: https://github.com/nyldn/claude-octopus/pull/1910
+[#1911]: https://github.com/nyldn/claude-octopus/pull/1911
+[#1912]: https://github.com/nyldn/claude-octopus/pull/1912
 
 ## [12.3.19] - 2027-01-01
 
