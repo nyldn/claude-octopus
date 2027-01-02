@@ -37,6 +37,9 @@ bootstrap alongside the run ID. Verify the draft and use the returned result.
 If the saved setting is `false`, publish the draft
 without mechanical evidence verification and tell the user that it was disabled.
 A missing durable run or failed verification otherwise stops publication.
+The verifier restores the saved execution identity for new runs. For an older
+run without a saved identity, verify in the original host session when possible
+so the verifier can read that session's execution ledger.
 
 ```bash
 if [[ ! -f "${SYNTHESIS_DRAFT:?}" || ! -s "$SYNTHESIS_DRAFT" ]]; then

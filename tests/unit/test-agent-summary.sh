@@ -220,6 +220,23 @@ EOF
         test_fail "expected exit 78 when all providers required, got: $rc"
     fi
 
+    test_case "a stalled seat counts as a failure under both summary policies"
+    if (
+        export OCTOPUS_RUN_ID=summary-stalled-seat
+        write_agent_status codex ok 100 50 '' 1000 '' researcher completed-seat
+        write_agent_status claude-sonnet stalled 100 0 'No observable progress' 2000 '' researcher stalled-seat
+        for require_all in false true; do
+            rc=0
+            summary="$(OCTOPUS_REQUIRE_ALL="$require_all" render_agent_summary)" || rc=$?
+            [[ "$summary" == *'1 of 2 agents failed'* && "$summary" == *'No observable progress'* ]] || exit 1
+            if [[ "$require_all" == true ]]; then
+                [[ "$rc" == 78 ]] || exit 1
+            else
+                [[ "$rc" == 0 ]] || exit 1
+            fi
+        done
+    ); then test_pass; else test_fail "the summary missed a stalled provider"; fi
+
     seat_statuses() {
         printf '%s\n' "$1" | grep "^$2 " | awk -F '|' '{ gsub(/[^a-z]/, "", $2); print $2 }' | sort | paste -sd, -
     }
@@ -449,6 +466,172 @@ EOF
             test_fail "damaged ledger failed optional continuation or lacked a warning: rc=$summary_rc $summary"
         fi
     done
+
+    test_case "summary CLI separates ledger damage from optional provider failures"
+    if (
+        export CLAUDE_PLUGIN_DATA="$TEST_TMP_DIR/summary-cli-workspace"
+        export OCTOPUS_RUN_ID=discover-summary-fixture OCTOPUS_REQUIRE_ALL=false
+        WORKSPACE_DIR="$CLAUDE_PLUGIN_DATA"
+        mkdir -p "$WORKSPACE_DIR"
+        write_agent_status codex failed 1 0 'Provider failed' 0 '' researcher spawn-damaged
+        summary="$(bash "$PROJECT_ROOT/scripts/orchestrate.sh" agent-summary --require-readable)" || exit 1
+        [[ "$summary" == *'1 of 1 agents failed'* ]] || exit 1
+        ledger="$WORKSPACE_DIR/runs/$OCTOPUS_RUN_ID/agents.jsonl"
+        healthy=$(cat "$ledger")
+        for row in '{"agent":"codex"}' '{"agent":"","status":"failed"}' '{"agent":"codex","status":9}'; do
+            printf '%s\n%s\n' "$healthy" "$row" > "$ledger"
+            summary_rc=0
+            summary="$(bash "$PROJECT_ROOT/scripts/orchestrate.sh" agent-summary --require-readable)" || summary_rc=$?
+            [[ "$summary_rc" == 78 && "$summary" == *'cannot read agent status ledger'* ]] || exit 1
+        done
+        printf '%s\n{"agent":' "$healthy" > "$ledger"
+        summary_rc=0
+        summary="$(bash "$PROJECT_ROOT/scripts/orchestrate.sh" agent-summary --require-readable)" || summary_rc=$?
+        [[ "$summary_rc" == 78 && "$summary" == *'cannot read agent status ledger'* ]] || exit 1
+        for summary_alias in agent-summary summary; do
+            for leading_flag in --verbose --debug; do
+                summary_rc=0
+                summary="$(bash "$PROJECT_ROOT/scripts/orchestrate.sh" "$summary_alias" "$leading_flag" --require-readable)" || summary_rc=$?
+                [[ "$summary_rc" == 78 && "$summary" == *'cannot read agent status ledger'* ]] || exit 1
+                summary_rc=0
+                summary="$(bash "$PROJECT_ROOT/scripts/orchestrate.sh" "$summary_alias" --require-readable "$leading_flag")" || summary_rc=$?
+                [[ "$summary_rc" == 78 && "$summary" == *'cannot read agent status ledger'* ]] || exit 1
+            done
+        done
+        summary_rc=0
+        summary="$(bash "$PROJECT_ROOT/scripts/orchestrate.sh" --dir "$WORKSPACE_DIR" summary --require-readable)" || summary_rc=$?
+        [[ "$summary_rc" == 78 && "$summary" == *'cannot read agent status ledger'* ]]
+    ); then test_pass; else test_fail "summary CLI conflated failed seats with a damaged ledger"; fi
+
+    test_case "required summary CLI rejects non-JSON numbers and preserves quoted values"
+    if (
+        export CLAUDE_PLUGIN_DATA="$TEST_TMP_DIR/summary-cli-number-workspace"
+        export OCTOPUS_RUN_ID=discover-summary-numbers OCTOPUS_REQUIRE_ALL=false
+        dir="$CLAUDE_PLUGIN_DATA/runs/$OCTOPUS_RUN_ID"
+        mkdir -p "$dir" || exit 1
+        ledger="$dir/agents.jsonl"
+        prefix='{"agent":"codex","status":"failed","reason":"NaN \" Infinity \\ 01","tokens_out":'
+        suffix=',"duration_ms":1.25e+3}'
+        printf '%s%s%s\n' "$prefix" 0 "$suffix" > "$ledger"
+        summary="$(bash "$PROJECT_ROOT/scripts/orchestrate.sh" agent-summary --require-readable)" || exit 1
+        [[ "$summary" == *'1 of 1 agents failed'* ]] || exit 1
+        for number in NaN nan Infinity -Infinity +Infinity 01 +1 1. .1; do
+            printf '%s%s%s\n' "$prefix" "$number" "$suffix" > "$ledger"
+            summary_rc=0
+            summary="$(bash "$PROJECT_ROOT/scripts/orchestrate.sh" agent-summary --require-readable)" || summary_rc=$?
+            [[ "$summary_rc" == 78 && "$summary" == *'cannot read agent status ledger'* ]] || exit 1
+        done
+        printf '%s\n' '{"agent":"codex","status":"ok","tokens_out":1}' > "$ledger"
+        OCTOPUS_REQUIRE_ALL=true bash "$PROJECT_ROOT/scripts/orchestrate.sh" agent-summary || exit 1
+        printf '%s\n' '{"agent":"codex","status":"ok","tokens_out":NaN}' > "$ledger"
+        summary_rc=0
+        summary="$(OCTOPUS_REQUIRE_ALL=true bash "$PROJECT_ROOT/scripts/orchestrate.sh" agent-summary)" || summary_rc=$?
+        [[ "$summary_rc" == 78 && "$summary" == *'cannot read agent status ledger'* ]]
+    ); then test_pass; else test_fail "required summary accepted a non-JSON number or rejected a healthy ledger"; fi
+
+    test_case "required ledger readability needs one agent status per JSONL line"
+    if (
+        export OCTOPUS_RUN_ID=discover-ledger-framing OCTOPUS_REQUIRE_ALL=false
+        dir="$WORKSPACE_DIR/runs/$OCTOPUS_RUN_ID"
+        ledger="$dir/agents.jsonl"
+        mkdir -p "$dir" || exit 1
+        row='{"agent":"codex","status":"ok"}'
+        printf '%s\r\n \t\r\n%s' "$row" "$row" > "$ledger"
+        render_agent_summary "" null ledger --require-readable || exit 1
+        for damaged in "$row $row" $'{"agent":"codex",\n"status":"ok"}'; do
+            printf '%s\n' "$damaged" > "$ledger"
+            render_agent_summary || exit 1
+            summary_rc=0
+            summary="$(render_agent_summary "" null ledger --require-readable)" || summary_rc=$?
+            [[ "$summary_rc" == 78 && "$summary" == *'cannot read agent status ledger'* ]] || exit 1
+        done
+    ); then test_pass; else test_fail "required readability accepted a damaged JSONL record boundary"; fi
+
+    test_case "required ledger readability rejects absent, empty and inaccessible data"
+    if (
+        export OCTOPUS_RUN_ID=discover-ledger-path OCTOPUS_REQUIRE_ALL=false
+        dir="$WORKSPACE_DIR/runs/$OCTOPUS_RUN_ID"
+        ledger="$dir/agents.jsonl"
+        failed_path_returns_78() {
+            summary_rc=0
+            summary="$(render_agent_summary "" null ledger --require-readable)" || summary_rc=$?
+            [[ "$summary_rc" == 78 && "$summary" == *'cannot read agent status ledger'* ]]
+        }
+        render_agent_summary || exit 1
+        failed_path_returns_78 || exit 1
+        mkdir -p "$dir"
+        failed_path_returns_78 || exit 1
+        : > "$ledger"
+        failed_path_returns_78 || exit 1
+        printf ' \n' > "$ledger"
+        failed_path_returns_78 || exit 1
+        printf '{"agent":"codex","status":"failed"}\n' > "$ledger"
+        render_agent_summary "" null ledger --require-readable || exit 1
+        chmod 000 "$dir"
+        if [[ ! -x "$dir" ]]; then
+            rc=0
+            failed_path_returns_78 || rc=$?
+            chmod 700 "$dir"
+            [[ "$rc" == 0 ]] || exit 1
+        else
+            chmod 700 "$dir"
+        fi
+        rm -- "$ledger"
+        mkdir "$ledger"
+        failed_path_returns_78
+    ); then test_pass; else test_fail "required readability accepted a ledger it could not inspect"; fi
+
+    test_case "optional Discover summary validates its ledger without jq"
+    if (
+        export OCTOPUS_RUN_ID=discover-no-jq OCTOPUS_REQUIRE_ALL=false
+        command() {
+            if [[ "$*" == '-v jq' ]]; then return 1; fi
+            builtin command "$@"
+        }
+        reason=$'ERROR: invalid value "x" in \\path\nNext line\twith a tab'
+        output=$'results/a "quoted" \\name\n.md'
+        role='research "review"'
+        seat='spawn-\partial'
+        write_agent_status codex ok 1 1 '' 0 '' researcher spawn-success
+        write_agent_status claude failed 1 0 "$reason" 12 "$output" "$role" "$seat"
+        ledger="$WORKSPACE_DIR/runs/$OCTOPUS_RUN_ID/agents.jsonl"
+        cp "$ledger" "$TEST_TMP_DIR/healthy.jsonl"
+        jq -es --arg reason "$reason" --arg output "$output" --arg role "$role" --arg seat "$seat" '
+            length == 2 and (.[1] | .reason == $reason and .output_file == $output
+                and .role == $role and .seat_id == $seat and .duration_ms == 12)
+        ' "$ledger" >/dev/null || exit 1
+        summary="$(render_agent_summary "" null ledger --require-readable)" || exit 1
+        [[ "$summary" == *"$ledger"* ]] || exit 1
+
+        # A provider diagnostic can end mid-character when truncated in the C locale.
+        stderr="$TEST_TMP_DIR/discover-provider.stderr"
+        for prefix_length in 238 239; do
+            cp "$TEST_TMP_DIR/healthy.jsonl" "$ledger"
+            printf 'ERROR: %0*d\303\251\n' "$prefix_length" 0 > "$stderr"
+            truncated_reason=$(LC_ALL=C octo_failure_reason 1 '' "$stderr") || exit 1
+            LC_ALL=C write_agent_status claude failed 1 0 "$truncated_reason" 0 '' researcher spawn-failure || exit 1
+            render_agent_summary "" null ledger --require-readable || exit 1
+        done
+
+        row='{"agent":"codex","status":"ok"}'
+        printf '%s\r\n \t\r\n%s' "$row" "$row" > "$ledger"
+        render_agent_summary "" null ledger --require-readable || exit 1
+        printf '%s\r%s\n' "$row" "$row" > "$ledger"
+        summary_rc=0
+        summary="$(render_agent_summary "" null ledger --require-readable)" || summary_rc=$?
+        [[ "$summary_rc" == 78 && "$summary" == *'cannot read agent status ledger'* ]] || exit 1
+        cp "$TEST_TMP_DIR/healthy.jsonl" "$ledger"
+        for corrupt_row in '{"agent":' '[]' '{"agent":"codex","status":NaN}' $'{"agent":"codex","status":\303}'; do
+            printf '%s\n' "$corrupt_row" >> "$ledger"
+            summary_rc=0
+            summary="$(render_agent_summary "" null ledger --require-readable)" || summary_rc=$?
+            [[ "$summary_rc" == 78 && "$summary" == *'cannot read agent status ledger'* ]] || exit 1
+            cp "$TEST_TMP_DIR/healthy.jsonl" "$ledger"
+        done
+        summary_rc=0
+        summary="$(OCTOPUS_REQUIRE_ALL=true render_agent_summary "" null ledger --require-readable)" || summary_rc=$?
+        [[ "$summary_rc" == 78 ]]
+    ); then test_pass; else test_fail "no-jq summary rejected a healthy ledger or accepted damaged data"; fi
 
     # Exercise the CLI option contract of the installer's minimum jq version.
     # The installed jq evaluates filters; this shim rejects the post-1.5 option.

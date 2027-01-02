@@ -20,6 +20,11 @@ HANDOFF_STATE_FILE=$("${OCTO_ROOT:?}/scripts/state-manager.sh" handoff_path) || 
 python3 "$OCTO_ROOT/scripts/helpers/discovery-handoff.py" publish "$HANDOFF_STATE_FILE" "${RUN_ID:?Restore the discovery run ID}" "${SYNTHESIS_FILE:?Restore the synthesis path}" || exit 1
 ```
 
+Remove the strict seat receipt directory after the handoff is published or
+when explicitly abandoning the run. Use the original `DISCOVER_STATUS_DIR`
+recorded for this invocation. If publication fails, retain the directory for
+retry.
+
 
 ## Terminal State
 
