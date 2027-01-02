@@ -148,6 +148,9 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
             $'## Success Criteria\n<p><!-- Only a note. --></p>\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n<div><pre>\n<p>Only an example.</p>\n</pre></div>\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n<div title="\n<p>Only an example.</p>\n">\n</div>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<div title="\n\n<p>Only an example.</p>\n">\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n> - <div title=\047\n>\n>\n>   <p>Only an example.</p>\n>   \047>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p><img alt="Example only" src="example.png"></p>\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n> <div title=\047\n> <p>Only an example.</p>\n> \047>\n> </div>\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n<p><!--\n<p>Only a comment.</p>\n--></p>\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n<p> \t </p>\n\n## Boundaries\nNone.' \
@@ -243,6 +246,10 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
             $'    Indented code\n<span>\n```\n</span>\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
             $'<pre>\n```\n</textarea>\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
             $'## Success Criteria\n- Save the draft.\n## Boundaries\n<span>Leave settings alone.</span>' \
+            $'## Success Criteria\n<p>Display <time datetime="2027-01-01">the saved date</time>.</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p>Display this icon <img src="example.png" alt="Example">.</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<div title="\n\n<p>Only an example.</p>\n"><p>Save the draft.</p>\n\n## Boundaries\nNone.' \
+            $'<div title="\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
             $'Intro.\n<span>\n```markdown\n## Not a real heading\n```\n</span> continues the introduction.\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
             $'-\n\n  ```text\n  sample\n```\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \
             $'1.\n\t\n  ~~~text\n  sample\n~~~\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \

@@ -219,6 +219,21 @@ if ! awk '
     html_tag_quote[quoted] = quote
     return 0
   }
+  function reset_html_tag(quoted) {
+    html_tag_pending[quoted] = 0
+    html_tag_quote[quoted] = html_paragraph_tag[quoted] = ""
+  }
+  function begin_html_block(text, in_paragraph, quoted,    end, quote) {
+    end = literal_html_end(text, in_paragraph)
+    quote = html_tag_quote[quoted]
+    # A blank line can end a Markdown HTML block before the HTML attribute
+    # closes. Resume it only for more raw HTML or its closing delimiter.
+    if (quote != "" && (end != "" ||
+        text ~ ("^" quote html_attributes "[[:blank:]]*/?>"))) return "^$"
+    reset_html_tag(quoted)
+    nested_html_end[quoted] = ""
+    return end
+  }
   # Follow tags in an HTML block, skipping opaque regions even when their
   # opening token follows another tag or paragraph text on the same line.
   function scan_html_block_line(text, quoted,    tag, raw_end, next_tag, tag_end, paragraph_tag) {
@@ -381,18 +396,21 @@ if ! awk '
         return 0
       }
       quote_fence = quote_html_end = ""
+      reset_html_tag(1)
       in_paragraph = 0
       quote_count = matched
     }
     if (quote_fence == "" && quote_html_end == "") {
       while (container_column <= container_base + 3) {
         if (container_text ~ /^>/) {
+          reset_html_tag(1)
           quote_list_type[++quote_count] = ""
           enter_quote()
         } else {
           prefix = list_prefix(container_text)
           if (prefix == "" || thematic_break(container_text) ||
               (in_paragraph && !list_interrupts(container_text, prefix))) break
+          reset_html_tag(1)
           container_text = substr(container_text, length(prefix) + 1)
           match(prefix, /[[:blank:]]*$/)
           marker_end = container_column + RSTART - 1
@@ -416,10 +434,9 @@ if ! awk '
       } else quote_html_end = scan_literal_html_line(text, quote_html_end, 1)
       return 1
     }
+    if (text == "") return 1
     if (indent <= 3 && quote_fence == "" &&
-        (quote_html_end = literal_html_end(text, in_paragraph)) != "") {
-      nested_html_end[1] = html_tag_quote[1] = html_paragraph_tag[1] = ""
-      html_tag_pending[1] = 0
+        (quote_html_end = begin_html_block(text, in_paragraph, 1)) != "") {
       if (quote_html_end == "^$") scan_html_block_line(text, 1)
       else quote_html_end = scan_literal_html_line(text, quote_html_end, 1)
       return 1
@@ -436,7 +453,7 @@ if ! awk '
         return 1
       }
     }
-    if (quote_fence != "" || text == "") return 1
+    if (quote_fence != "") return 1
     if (indent <= 3) {
       if (in_paragraph && text ~ /^(-+|=+)[[:blank:]]*$/) return 1
       if (!in_paragraph && (reference_end = link_reference_end(record, text, 1))) {
@@ -474,7 +491,8 @@ if ! awk '
     value = "([^[:space:]\"\047=<>`]+|\"[^\"]*\"|\047[^\047]*\047)"
     html_attributes = "([[:blank:]]+" attribute "([[:blank:]]*=[[:blank:]]*" value ")?)*"
     html_tag = "</?[A-Za-z][A-Za-z0-9-]*" html_attributes "[[:blank:]]*/?>"
-    inline_tags = " a abbr b br cite code del em i ins kbd mark q s samp small span strong sub sup u var "
+    inline_tags = " a abbr b bdi bdo br cite code data del dfn em i img ins kbd label mark meter output " \
+      "picture progress q rp rt ruby s samp small source span strong sub sup time u var wbr "
     block_tags = " address article aside base basefont blockquote body caption center col colgroup " \
       "dd details dialog dir div dl dt fieldset figcaption figure footer form frame frameset " \
       "h1 h2 h3 h4 h5 h6 head header hr html iframe legend li link main menu menuitem nav noframes " \
@@ -486,6 +504,7 @@ if ! awk '
       if (html_end == "^$" && nested_html_end[0] == "") html_end = ""
       if (depth && list_empty[depth]) depth--
       quote_fence = quote_html_end = ""
+      reset_html_tag(1)
       quote_count = paragraph = 0
       return
     }
@@ -504,6 +523,8 @@ if ! awk '
       fence = ""
       html_end = ""
       quote_fence = quote_html_end = ""
+      reset_html_tag(0)
+      reset_html_tag(1)
       quote_count = paragraph = 0
     }
     if (line !~ /^>/) {
@@ -513,6 +534,7 @@ if ! awk '
         lazy = 1
       } else {
         quote_fence = quote_html_end = ""
+        reset_html_tag(1)
         quote_count = 0
       }
     }
@@ -524,6 +546,7 @@ if ! awk '
           (prefix = list_prefix(line)) != "") {
         # An empty item or a list starting above 1 cannot interrupt prose.
         if (paragraph && !list_interrupts(line, prefix)) break
+        reset_html_tag(0)
         line = substr(line, length(prefix) + 1)
         match(prefix, /[[:blank:]]*$/)
         marker_end = indent + RSTART - 1
@@ -536,9 +559,7 @@ if ! awk '
       }
     }
     if (!lazy && fence == "" && html_end == "" && indent <= list_indent[depth] + 3) {
-      html_end = literal_html_end(line, paragraph)
-      nested_html_end[0] = html_tag_quote[0] = html_paragraph_tag[0] = ""
-      html_tag_pending[0] = 0
+      html_end = begin_html_block(line, paragraph, 0)
     }
     if (html_end != "") {
       if (html_end == "^$") scan_html_block_line(line, 0)
