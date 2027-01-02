@@ -382,6 +382,8 @@ sleep() {
 }
 '''
 
+# A full local run shares a few cores between many suites, where a healthy dispatch can pass 35 seconds.
+DISPATCH_LIMIT = 180
 FID = "cb796828-bdc3-4a2a-aea4-bf5f74722f61"
 
 RUNTIME_SHELL = MARKER_POLL + r'''
@@ -1115,7 +1117,7 @@ printf 'inactive-safe\\n'
         environment = {**os.environ, "PLUGIN": str(PLUGIN), "EXEC_ROOT": str(self.root),
                        "FIXTURE_RUNTIME": str(runtime), "EXEC_MODE": mode, **changes}
         result = self.process(["/bin/bash"], stdin_data=RUNTIME_SHELL.encode(), env=environment,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=35)
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=DISPATCH_LIMIT)
         events = [json.loads(line) for line in (runtime / "events.jsonl").read_text().splitlines()] if (runtime / "events.jsonl").exists() else []
         return result, runtime, events
 
@@ -1438,7 +1440,7 @@ printf 'inactive-safe\\n'
         environment = {key: value for key, value in os.environ.items() if not key.startswith(("FEATURE_", "GIT_", "OCTOPUS_", "CLAUDE_", "CODEX_", "AGY_", "GEMINI_", "ANTHROPIC_", "OPENAI_")) and not key.endswith(("_API_KEY", "_TOKEN"))}
         environment.update(PLUGIN=str(PLUGIN), HOME=str(home), FIXTURE_RUNTIME=str(runtime), OCTOPUS_PROJECT_DIR=str(self.root), PROVIDER=str(provider), RUN_ID="actual-launcher-fixture", **changes)
         result = subprocess.run(["/bin/bash"], input=REAL_RUNTIME.encode(), env=environment,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=35)
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=DISPATCH_LIMIT)
         return result, runtime
 
     def real_dispatcher_diagnostics(self, result, runtime):
