@@ -36,7 +36,11 @@ Restore these as shell-escaped literal assignments. Pass the question and
 perspective through the files.
 
 ```bash
-if [[ "${DISCOVER_REQUIRE_ALL:-false}" == true && ! -d "${DISCOVER_STATUS_DIR:-}" ]]; then
+if [[ "${DISCOVER_REQUIRE_ALL:-}" != true && "${DISCOVER_REQUIRE_ALL:-}" != false ]]; then
+  printf '%s\n' 'Restore the Discover policy recorded by the bootstrap before dispatch.' >&2
+  exit 78
+fi
+if [[ "$DISCOVER_REQUIRE_ALL" == true && ! -d "${DISCOVER_STATUS_DIR:-}" ]]; then
   printf '%s\n' 'Restore the private Discover seat receipt directory before dispatch.' >&2
   exit 78
 fi
@@ -47,7 +51,7 @@ OCTOPUS_RESEARCH_EVIDENCE="${OCTOPUS_RESEARCH_EVIDENCE:-true}" \
   --research-run "${RUN_ID:?}" probe-single "${AGENT_TYPE:?}" \
   --perspective-file "${PERSPECTIVE_FILE:?}" "${TASK_ID:?}" \
   --original-prompt-file "${ORIGINAL_PROMPT_FILE:?}" || probe_rc=$?
-if [[ "${DISCOVER_REQUIRE_ALL:-false}" == true ]]; then
+if [[ "$DISCOVER_REQUIRE_ALL" == true ]]; then
   printf '%s\n' "$probe_rc" > "${DISCOVER_STATUS_DIR:?}/${TASK_ID:?}.status" || exit 1
 fi
 exit "$probe_rc"

@@ -177,6 +177,16 @@ printf() {
         assert roster_path.read_text() == 'fixture\n2\nfirst\nsecond\n', (tree, shell, setup_run)
     first, second = (receipt_path / name for name in ('first.status', 'second.status'))
     env['DISCOVER_STATUS_DIR'] = str(receipt_path)
+    for policy in (None, '', 'unknown', 'false'):
+        dispatch_env = dict(env, PROBE_STATUS='47')
+        if policy is not None:
+            dispatch_env['DISCOVER_REQUIRE_ALL'] = policy
+        run = subprocess.run(['bash', '-uc', child], env=dispatch_env,
+                             capture_output=True, text=True)
+        assert run.returncode == (47 if policy == 'false' else 78), (tree, policy, run)
+        if policy != 'false':
+            assert 'Restore the Discover policy' in run.stderr, (tree, policy, run)
+        assert not first.exists(), (tree, policy)
     for status in (0, 1, 124):
         run = subprocess.run(['bash', '-c', child],
                              env=dict(env, PROBE_STATUS=str(status), DISCOVER_REQUIRE_ALL='true'),
