@@ -229,6 +229,64 @@ PY
         test_fail "generic endpoint or credential selector redirected named-provider dispatch"
     fi
 
+    test_case "AI API review dispatch disables model tools"
+    cmd=$(HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="aan-review-no-tools" PWD="/tmp/octo-cwd" AIAPI_NETWORK_MODEL="deepseek-v4.1-flash" get_agent_command aiapi-network-agent review code-reviewer 2>/dev/null)
+    if assert_contains "$cmd" "--provider aiapi-network" "AI API provider" &&
+        assert_contains "$cmd" "--model deepseek-v4.1-flash" "AI API model" &&
+        assert_contains "$cmd" "--tool-policy none" "AI API review tool policy"; then
+        test_pass
+    fi
+
+    test_case "AI API dispatch fails closed without a model"
+    if HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="aan-no-model" PWD="/tmp/octo-cwd" AIAPI_NETWORK_MODEL="" OCTOPUS_AIAPI_NETWORK_MODEL="" OPENAI_COMPAT_MODEL="" get_agent_command aiapi-network-agent implementation implementer >/dev/null 2>&1; then
+        test_fail "expected aiapi-network-agent without a model to be rejected"
+    else
+        test_pass
+    fi
+
+    test_case "AI API dispatch reads the saved default, then the override"
+    local aan_config="$TEST_HOME/aan-providers.json" aan_default aan_override
+    echo '{"providers":{"aiapi-network":{"default":"glm-5.3-flash"}}}' > "$aan_config"
+    aan_default=$(HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="aan-default" PWD="/tmp/octo-cwd" OCTOPUS_PROVIDERS_CONFIG="$aan_config" AIAPI_NETWORK_MODEL="" OCTOPUS_AIAPI_NETWORK_MODEL="" get_agent_command aiapi-network-agent review code-reviewer 2>/dev/null)
+    echo '{"providers":{"aiapi-network":{"default":"glm-5.3-flash"}},"overrides":{"aiapi-network":"deepseek-v4.1-flash"}}' > "$aan_config"
+    aan_override=$(HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="aan-override" PWD="/tmp/octo-cwd" OCTOPUS_PROVIDERS_CONFIG="$aan_config" AIAPI_NETWORK_MODEL="" OCTOPUS_AIAPI_NETWORK_MODEL="" get_agent_command aiapi-network-agent review code-reviewer 2>/dev/null)
+    if assert_contains "$aan_default" "--model glm-5.3-flash" "AI API saved default" &&
+        assert_contains "$aan_override" "--model deepseek-v4.1-flash" "AI API override"; then
+        test_pass
+    fi
+
+    test_case "AI API dispatch binds endpoint and credential despite generic overrides"
+    cmd=$(HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="aan-bound-endpoint" \
+        PWD="/tmp/octo-cwd" AIAPI_NETWORK_MODEL="vendor/model" OCTOPUS_SECURITY_V870=false \
+        get_agent_command aiapi-network-agent review code-reviewer 2>/dev/null)
+    if python3 -I -B - "$HELPER" "$cmd" <<'PY'
+import importlib.util
+import os
+import shlex
+import sys
+
+spec = importlib.util.spec_from_file_location("compat_agent", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+command = shlex.split(sys.argv[2])
+os.environ.update(OPENAI_COMPAT_BASE_URL="https://other-service.invalid/v1",
+                  OPENAI_COMPAT_API_KEY_ENV="OTHER_SERVICE_KEY",
+                  OTHER_SERVICE_KEY="other-fixture", AIAPI_NETWORK_API_KEY="aiapi-network-fixture")
+seen = []
+def transport(url, key, model, headers, messages, **kwargs):
+    seen.append((url, key, model, kwargs["tool_policy"]))
+    return {"choices": [{"message": {"content": "fixture complete"}}]}
+module.api_call = transport
+sys.argv = command + ["--prompt", "inert fixture"]
+assert module.main() == 0
+assert seen == [("https://api.aiapi.network/v1", "aiapi-network-fixture", "vendor/model", "none")], seen
+PY
+    then
+        test_pass
+    else
+        test_fail "generic endpoint or credential selector redirected named-provider dispatch"
+    fi
+
     test_case "write-capable tool-loop roles retain tools"
     generic_cmd=$(HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="compat-write-tools" PWD="/tmp/octo-cwd" OPENAI_COMPAT_MODEL="vendor/model-fast" get_agent_command openai-compatible-agent implementation implementer 2>/dev/null)
     atlas_cmd=$(HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="atlas-write-tools" PWD="/tmp/octo-cwd" ATLASCLOUD_MODEL="qwen/model" get_agent_command atlascloud-agent implementation implementer 2>/dev/null)

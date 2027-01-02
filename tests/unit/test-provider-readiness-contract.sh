@@ -120,6 +120,107 @@ else
     test_fail "quota-dead provider did not degrade centrally: $quota_result"
 fi
 
+# Prints each AI API check that passes, with Python present or hidden.
+aiapi_network_ready_checks() (
+    source "$PROJECT_ROOT/scripts/lib/providers.sh"
+    source "$PROJECT_ROOT/scripts/lib/model-resolver.sh"
+    octo_fixture_value="fixture-value"
+    export "AIAPI_NETWORK_API_KEY=${octo_fixture_value}" AIAPI_NETWORK_MODEL="deepseek-v4.1-flash" \
+        OCTO_ALLOWED_PROVIDERS="aiapi-network"
+    unset AIAPI_NETWORK_ALLOWED_MODELS OCTOPUS_PROVIDERS_CONFIG
+    hide_python="$1"
+    command() {
+        [[ "$hide_python" == true && "$*" == "-v python3" ]] && return 1
+        builtin command "$@"
+    }
+    [[ "$(_octo_provider_static_readiness aiapi-network)" == "available|ready|" ]] && printf 'readiness '
+    check_provider_health aiapi-network >/dev/null 2>&1 && printf 'health '
+    [[ "$(detect_providers 2>/dev/null)" == *"aiapi-network:api-key"* ]] && printf 'detect '
+    is_agent_available_v2 aiapi-network-agent >/dev/null 2>&1 && printf 'agent '
+    return 0
+)
+
+test_case "AI API is ready only when Python can run its adapter"
+aiapi_network_with_python="$(aiapi_network_ready_checks false)"
+aiapi_network_without_python="$(aiapi_network_ready_checks true)"
+if [[ "$aiapi_network_with_python" == "readiness health detect agent " && -z "$aiapi_network_without_python" ]]; then
+    test_pass
+else
+    test_fail "with Python: [$aiapi_network_with_python], without: [$aiapi_network_without_python]"
+fi
+
+test_case "AI API keeps its own credential during the bounded live health check"
+aiapi_live_result="$(
+    export "AIAPI_NETWORK_API_KEY=fixture-value" AIAPI_NETWORK_MODEL="fixture-aiapi-model" \
+        OCTO_ALLOWED_PROVIDERS=aiapi-network
+    unset AIAPI_NETWORK_ALLOWED_MODELS OCTOPUS_PROVIDERS_CONFIG
+    octo_provider_readiness_result aiapi-network live 2>/dev/null
+)"
+if jq -e '.provider == "aiapi-network" and .check_kind == "live" and
+    .status == "available" and .reason_code == "ready"' <<< "$aiapi_live_result" >/dev/null; then
+    test_pass
+else
+    test_fail "the bounded AI API health probe did not report available: $aiapi_live_result"
+fi
+
+test_case "AI API exact dispatch admits the requested model without setting a discovery default"
+if (
+    source "$PROJECT_ROOT/scripts/lib/config-display.sh"
+    export "AIAPI_NETWORK_API_KEY=fixture-value" OCTO_ALLOWED_PROVIDERS=aiapi-network
+    export OCTOPUS_PROVIDERS_CONFIG="$TEST_TMP_DIR/no-providers.json"
+    unset AIAPI_NETWORK_MODEL OCTOPUS_AIAPI_NETWORK_MODEL AIAPI_NETWORK_ALLOWED_MODELS
+    unset OCTOPUS_COUNCIL_DEFAULT_PROVIDERS OCTOPUS_PREFLIGHT_PROVIDERS
+    RED="" GREEN="" YELLOW="" CYAN="" DIM="" NC=""
+    PREFLIGHT_CACHE_FILE="$WORKSPACE_DIR/exact-seat-cache"
+    PREFLIGHT_CACHE_TTL=3600
+    detect_enterprise_backend() { :; }
+    provider_smoke_test() { return 0; }
+
+    preflight_check false aiapi-network-agent:vendor/model dispatch >/dev/null || exit 1
+    [[ ! -e "$PREFLIGHT_CACHE_FILE" && -z "${AIAPI_NETWORK_MODEL+x}" ]] || exit 1
+    if preflight_check false "" dispatch >/dev/null || [[ "$(preflight_cache_read)" != 1 ]]; then
+        exit 1
+    fi
+    preflight_cache_write 0
+    if AIAPI_NETWORK_ALLOWED_MODELS=vendor/other \
+        preflight_check false aiapi-network-agent:vendor/model dispatch >/dev/null; then
+        exit 1
+    fi
+    if AIAPI_NETWORK_API_KEY="" \
+        preflight_check false aiapi-network-agent:vendor/model dispatch >/dev/null; then
+        exit 1
+    fi
+    if OCTO_ALLOWED_PROVIDERS=codex \
+        preflight_check false aiapi-network-agent:vendor/model dispatch >/dev/null; then
+        exit 1
+    fi
+    [[ "$(preflight_cache_read)" == 0 ]]
+); then
+    test_pass
+else
+    test_fail "exact AI API admission depended on a default or accepted disallowed or unauthenticated seats"
+fi
+
+test_case "AI API fallback selection admits its model pin and rejects option-like model IDs"
+if (
+    source "$PROJECT_ROOT/scripts/lib/model-resolver.sh"
+    source "$PROJECT_ROOT/scripts/lib/fallback-chain.sh"
+    export "AIAPI_NETWORK_API_KEY=fixture-value" OCTO_ALLOWED_PROVIDERS=aiapi-network
+    export OCTOPUS_PROVIDERS_CONFIG="$TEST_TMP_DIR/aiapi-fallback.json"
+    unset AIAPI_NETWORK_MODEL OCTOPUS_AIAPI_NETWORK_MODEL AIAPI_NETWORK_ALLOWED_MODELS
+    printf '%s\n' '{"routing":{"fallbackChains":{"default":[{"agent":"aiapi-network-agent:vendor/model"}]}}}' \
+        > "$OCTOPUS_PROVIDERS_CONFIG"
+    if validate_model_name_for_provider aiapi-network -model || AIAPI_NETWORK_MODEL=-model is_agent_available_v2 aiapi-network; then
+        exit 1
+    fi
+    [[ "$(octo_fallback_first_available default codex)" == aiapi-network-agent:vendor/model ]] || exit 1
+    ! AIAPI_NETWORK_ALLOWED_MODELS=vendor/other octo_fallback_first_available default codex
+); then
+    test_pass
+else
+    test_fail "AI API fallback lost the exact pin or admitted an invalid model"
+fi
+
 test_case "live readiness explicitly runs a bounded registry health handler"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$fake_bin/ollama"
 printf '#!/usr/bin/env bash\nprintf called > %q\nexit 0\n' "$network_sentinel" > "$fake_bin/curl"
@@ -520,6 +621,7 @@ interrupt_probe="$TEST_TMP_DIR/interrupted-probe.sh"
 interrupt_runner="$TEST_TMP_DIR/interrupted-runner.sh"
 cat > "$interrupt_probe" <<'SH'
 #!/bin/sh
+test -z "${AIAPI_NETWORK_API_KEY+x}" || exit 1
 trap '' TERM
 printf '%s\n' "$$" > "$OCTO_INTERRUPT_CHILD_PID_FILE"
 while :; do sleep 1; done
@@ -531,9 +633,10 @@ source "$OCTO_BOUNDED_PROBE_LIB"
 _octo_run_bare_probe_with_timeout 30 28 2 "$OCTO_INTERRUPT_PROBE"
 SH
 chmod +x "$interrupt_probe" "$interrupt_runner"
-OCTO_BOUNDED_PROBE_LIB="$PROJECT_ROOT/scripts/lib/bounded-probe.sh" \
-OCTO_INTERRUPT_PROBE="$interrupt_probe" \
-OCTO_INTERRUPT_CHILD_PID_FILE="$interrupt_child_pid_file" \
+env "OCTO_BOUNDED_PROBE_LIB=$PROJECT_ROOT/scripts/lib/bounded-probe.sh" \
+    "OCTO_INTERRUPT_PROBE=$interrupt_probe" \
+    "OCTO_INTERRUPT_CHILD_PID_FILE=$interrupt_child_pid_file" \
+    "AIAPI_NETWORK_API_KEY=fixture-aiapi" \
     "$interrupt_runner" >/dev/null 2>&1 &
 interrupt_runner_pid=$!
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do

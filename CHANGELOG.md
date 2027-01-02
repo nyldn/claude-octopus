@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Add AI API (aiapi.network) as an OpenAI-compatible tool-loop provider with explicit model selection.
+
 ### Fixed
 
 - The done-criteria hook detects numbered task lists written one item per line.

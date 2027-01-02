@@ -310,6 +310,8 @@ octo_fallback_agent_available() {
         [[ -n "$provider" ]] || return 1
         declare -f validate_model_name_for_provider >/dev/null 2>&1 || return 1
         validate_model_name_for_provider "$provider" "$model" >/dev/null 2>&1 || return 1
+        # AI API can admit a pinned seat even when no default model is set.
+        [[ "$provider" != aiapi-network ]] || executor="$spec"
     fi
 
     if declare -f is_agent_available_v2 >/dev/null 2>&1; then

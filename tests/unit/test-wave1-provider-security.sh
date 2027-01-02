@@ -86,6 +86,107 @@ fi
 # SEC-3 & M-4: Cross-provider credential isolation & $PWD/.env opt-in
 # ═════════════════════════════════════════════════════════════════════════════
 
+test_case "local provider metadata probes omit the AI API credential"
+probe_bin="$TEST_TMP_DIR/probe-bin"
+mkdir -p "$probe_bin"
+cat > "$probe_bin/codex" <<'PROBE'
+#!/bin/bash
+[[ "$1" == --version && -z "${AIAPI_NETWORK_API_KEY+x}" ]] || exit 1
+printf 'codex-cli 0.171.0\n'
+PROBE
+chmod +x "$probe_bin/codex"
+if (
+    export PATH="$probe_bin:$PATH"
+    export "AIAPI_NETWORK_API_KEY=fixture-aiapi"
+    source "$PROJECT_ROOT/scripts/lib/provider-versions.sh"
+    source "$PROJECT_ROOT/scripts/lib/bounded-probe.sh"
+    [[ "$(octo_codex_installed_version)" == 0.171.0 ]] || exit 1
+    _octo_run_bare_probe_with_timeout 3 2 1 codex --version >/dev/null || exit 1
+    [[ "$AIAPI_NETWORK_API_KEY" == fixture-aiapi ]]
+); then
+    test_pass
+else
+    test_fail "a metadata probe did not run without the AI API credential or changed the parent environment"
+fi
+
+test_case "bounded metadata probes can still invoke a shell-function launcher"
+if (
+    export "AIAPI_NETWORK_API_KEY=fixture-aiapi" OCTOPUS_CLAUDE_BIN=fixture_claude
+    source "$PROJECT_ROOT/scripts/lib/provider-versions.sh"
+    fixture_claude() {
+        [[ "$1" == --version && -z "${AIAPI_NETWORK_API_KEY+x}" ]] || return 1
+        printf 'claude 2.1.0\n'
+    }
+    [[ "$(octo_claude_installed_version)" == 2.1.0 && "$AIAPI_NETWORK_API_KEY" == fixture-aiapi ]]
+); then
+    test_pass
+else
+    test_fail "filtered metadata probe could not invoke its shell launcher"
+fi
+
+test_case "Cursor, Command Code, and Copilot discovery keep the AI API credential out of their clients"
+cat > "$probe_bin/agent" <<'PROBE'
+#!/bin/bash
+[[ -z "${AIAPI_NETWORK_API_KEY+x}" ]] || exit 1
+case "$1" in
+    --version) printf '2026.04.14-fixture\n' ;;
+    status) printf '{"isAuthenticated":true}\n' ;;
+    *) exit 1 ;;
+esac
+PROBE
+cat > "$probe_bin/command-code" <<'PROBE'
+#!/bin/bash
+[[ -z "${AIAPI_NETWORK_API_KEY+x}" && "$*" == "status --json" ]]
+PROBE
+cat > "$probe_bin/copilot" <<'PROBE'
+#!/bin/bash
+[[ -z "${AIAPI_NETWORK_API_KEY+x}" && "$1" == --help ]] || exit 1
+printf '%s\n' '--prompt --model --silent --no-ask-user --disable-builtin-mcps'
+PROBE
+cat > "$probe_bin/gh" <<'PROBE'
+#!/bin/bash
+[[ -z "${AIAPI_NETWORK_API_KEY+x}" && "$*" == "auth status" ]]
+PROBE
+chmod +x "$probe_bin/"{agent,command-code,copilot,gh}
+if (
+    export PATH="$probe_bin:$PATH" HOME="$TEST_TMP_DIR/discovery-home"
+    export "AIAPI_NETWORK_API_KEY=fixture-aiapi" OCTOPUS_CURSOR_AGENT_AUTH_CACHE_TTL=0
+    export OCTOPUS_COMMANDCODE_BIN="$probe_bin/command-code"
+    unset CURSOR_API_KEY COMMAND_CODE_API_KEY COPILOT_GITHUB_TOKEN GH_TOKEN GITHUB_TOKEN
+    source "$PROJECT_ROOT/scripts/lib/model-resolver.sh"
+    source "$PROJECT_ROOT/scripts/lib/cursor-agent.sh"
+    source "$PROJECT_ROOT/scripts/lib/copilot.sh"
+    cursor_agent_is_available || exit 1
+    is_agent_available_v2 commandcode || exit 1
+    copilot_is_available || exit 1
+    [[ "$(copilot_auth_method)" == gh-cli && "$AIAPI_NETWORK_API_KEY" == fixture-aiapi ]]
+); then
+    test_pass
+else
+    test_fail "one of the unrelated discovery clients received the AI API key"
+fi
+
+test_case "shell-based model providers keep the AI API credential out of their transport children"
+if (
+    source "$PROJECT_ROOT/scripts/lib/provider-routing.sh"
+    export "AIAPI_NETWORK_API_KEY=fixture-aiapi"
+    export "OPENROUTER_API_KEY=fixture-openrouter" "ORCAROUTER_API_KEY=fixture-orcarouter"
+    export "PERPLEXITY_API_KEY=fixture-perplexity"
+    unset OCTOPUS_SECURITY_V870 KEENABLE_API_KEY MISTRAL_API_KEY OCTOPUS_EARNED_SKILLS_NONCE
+    fixture_execute() {
+        bash -c '[[ -z "${AIAPI_NETWORK_API_KEY+x}" ]] && [[ -n "${!1:-}" ]]' _ "$1"
+    }
+    for route in openrouter:OPENROUTER_API_KEY orcarouter:ORCAROUTER_API_KEY perplexity:PERPLEXITY_API_KEY; do
+        build_provider_env "${route%%:*}" || exit 1
+        "${PROVIDER_ENV_ARRAY[@]}" fixture_execute "${route#*:}" || exit 1
+    done
+    [[ "$AIAPI_NETWORK_API_KEY" == fixture-aiapi ]]
+); then
+    test_pass
+else
+    test_fail "a shell-model transport inherited the AI API key or lost its selected credential"
+fi
+
 test_case "SEC-3: inheriting providers strip foreign API keys and webhook tokens while keeping own keys"
 sec3_home="$TEST_TMP_DIR/sec3-home"
 sec3_codex_home="$TEST_TMP_DIR/sec3-codex-home"
@@ -120,6 +221,7 @@ if bash -c '
     export "CHEAPER_INFERENCE_API_KEY=leak-cheaper1"
     export "CHEAPERINFERENCE_API_KEY=leak-cheaper2"
     export "UBERLLM_API_KEY=leak-uber"
+    export "AIAPI_NETWORK_API_KEY=leak-uber"
     export "MARTLLM_API_KEY=leak-mart"
     export "QWEN_API_KEY=leak-qwen"
     export "COPILOT_GITHUB_TOKEN=leak-copilot"
@@ -150,7 +252,7 @@ if bash -c '
 
     check_provider "claude" \
         "ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN" \
-        "OPENAI_API_KEY CLAUDE_SDK_API_KEY AGY_AUTH_TOKEN GOOGLE_API_KEY GEMINI_API_KEY XAI_API_KEY CURSOR_API_KEY OPENROUTER_API_KEY PERPLEXITY_API_KEY ORCAROUTER_API_KEY LITELLM_API_KEY MISTRAL_API_KEY KEENABLE_API_KEY KIMI_API_KEY MOONSHOT_API_KEY DEEPSEEK_API_KEY ZHIPU_API_KEY GLM_API_KEY ATLASCLOUD_API_KEY CHEAPER_INFERENCE_API_KEY CHEAPERINFERENCE_API_KEY UBERLLM_API_KEY MARTLLM_API_KEY QWEN_API_KEY COPILOT_GITHUB_TOKEN CLAUDE_PLUGIN_OPTION_WEBHOOK_TOKEN"
+        "OPENAI_API_KEY CLAUDE_SDK_API_KEY AGY_AUTH_TOKEN GOOGLE_API_KEY GEMINI_API_KEY XAI_API_KEY CURSOR_API_KEY OPENROUTER_API_KEY PERPLEXITY_API_KEY ORCAROUTER_API_KEY LITELLM_API_KEY MISTRAL_API_KEY KEENABLE_API_KEY KIMI_API_KEY MOONSHOT_API_KEY DEEPSEEK_API_KEY ZHIPU_API_KEY GLM_API_KEY ATLASCLOUD_API_KEY CHEAPER_INFERENCE_API_KEY CHEAPERINFERENCE_API_KEY UBERLLM_API_KEY AIAPI_NETWORK_API_KEY MARTLLM_API_KEY QWEN_API_KEY COPILOT_GITHUB_TOKEN CLAUDE_PLUGIN_OPTION_WEBHOOK_TOKEN"
 
     check_provider "claude-sdk" \
         "CLAUDE_SDK_API_KEY" \
@@ -175,11 +277,11 @@ if bash -c '
     # Default and custom OpenCode aliases retain model API keys while stripping non-model creds & internal nonces
     check_provider "opencode" \
         "OPENAI_API_KEY ANTHROPIC_API_KEY MISTRAL_API_KEY" \
-        "GH_TOKEN GITHUB_TOKEN COPILOT_GITHUB_TOKEN CLAUDE_SDK_API_KEY CLAUDE_PLUGIN_OPTION_WEBHOOK_TOKEN OCTOPUS_EARNED_SKILLS_NONCE KEENABLE_API_KEY"
+        "GH_TOKEN GITHUB_TOKEN COPILOT_GITHUB_TOKEN CLAUDE_SDK_API_KEY CLAUDE_PLUGIN_OPTION_WEBHOOK_TOKEN OCTOPUS_EARNED_SKILLS_NONCE KEENABLE_API_KEY AIAPI_NETWORK_API_KEY"
 
     check_provider "opencode:my-custom-alias" \
         "OPENAI_API_KEY ANTHROPIC_API_KEY MISTRAL_API_KEY" \
-        "GH_TOKEN GITHUB_TOKEN COPILOT_GITHUB_TOKEN CLAUDE_SDK_API_KEY CLAUDE_PLUGIN_OPTION_WEBHOOK_TOKEN OCTOPUS_EARNED_SKILLS_NONCE KEENABLE_API_KEY"
+        "GH_TOKEN GITHUB_TOKEN COPILOT_GITHUB_TOKEN CLAUDE_SDK_API_KEY CLAUDE_PLUGIN_OPTION_WEBHOOK_TOKEN OCTOPUS_EARNED_SKILLS_NONCE KEENABLE_API_KEY AIAPI_NETWORK_API_KEY"
 
     check_provider "ollama" \
         "" \

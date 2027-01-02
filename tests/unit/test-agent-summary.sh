@@ -690,6 +690,31 @@ agent_predicates() {
         test_fail "UberLLM was rejected despite API key and model"
     fi
 
+    aiapi_network_fixture_available() (
+        resolve_provider_env() { return 1; }
+        unset AIAPI_NETWORK_API_KEY AIAPI_NETWORK_MODEL OCTOPUS_AIAPI_NETWORK_MODEL OPENAI_COMPAT_MODEL \
+            AIAPI_NETWORK_ALLOWED_MODELS
+        export OCTOPUS_PROVIDERS_CONFIG="$TEST_TMP_DIR/no-aiapi-network-providers.json"
+        octo_fixture_value="fixture-value"
+        export "AIAPI_NETWORK_API_KEY=${octo_fixture_value}"
+        [[ "${1:-missing}" == "configured" ]] && export OCTOPUS_AIAPI_NETWORK_MODEL="deepseek-v4.1-flash"
+        is_agent_available_v2 "aiapi-network"
+    )
+
+    test_case "is_agent_available_v2 rejects AI API without a model"
+    if ! aiapi_network_fixture_available; then
+        test_pass
+    else
+        test_fail "AI API was accepted without a dispatchable model"
+    fi
+
+    test_case "is_agent_available_v2 accepts AI API with API key and model"
+    if aiapi_network_fixture_available "configured"; then
+        test_pass
+    else
+        test_fail "AI API was rejected despite API key and model"
+    fi
+
     test_case "standalone resolver availability does not invoke an undefined loader"
     octo_fixture_value="fixture-value"
     standalone_rc=0

@@ -180,6 +180,11 @@ _octo_run_model_without_mistral_key() (
     "$@"
 )
 
+_octo_run_model_without_aiapi_key() (
+    unset AIAPI_NETWORK_API_KEY || return 1
+    "$@"
+)
+
 _octo_run_model_without_earned_skills_nonce() (
     unset OCTOPUS_EARNED_SKILLS_NONCE || return 1
     "$@"
@@ -216,6 +221,7 @@ _octo_unset_foreign_provider_creds() {
         CHEAPER_INFERENCE_API_KEY
         CHEAPERINFERENCE_API_KEY
         UBERLLM_API_KEY
+        AIAPI_NETWORK_API_KEY
         MARTLLM_API_KEY
         API_ROUTE_API_KEY
         COMMAND_CODE_API_KEY
@@ -361,6 +367,16 @@ build_provider_env() {
                     fi ;;
             esac
         fi
+    fi
+    if [[ -n "${AIAPI_NETWORK_API_KEY+x}" ]]; then
+        local aiapi_peer="${1:-}"
+        aiapi_peer="$(octo_provider_canonical "${aiapi_peer%%:*}" 2>/dev/null || printf '%s' "${aiapi_peer%%:*}")"
+        case "$aiapi_peer" in
+            perplexity|openrouter|orcarouter)
+                # The CLI credential filter cannot wrap shell functions with env.
+                PROVIDER_ENV_ARRAY=(_octo_run_model_without_aiapi_key ${PROVIDER_ENV_ARRAY[@]+"${PROVIDER_ENV_ARRAY[@]}"})
+                ;;
+        esac
     fi
     return "$_rc"
 }
@@ -603,6 +619,11 @@ _octo_build_provider_env_impl() {
             [[ ${#_trace_env[@]} -gt 0 ]] && PROVIDER_ENV_ARRAY+=("${_trace_env[@]}")
             return 0
             ;;
+        aiapi-network*)
+            _octo_build_openai_tool_loop_env "aiapi-network" "AIAPI_NETWORK_API_KEY"
+            [[ ${#_trace_env[@]} -gt 0 ]] && PROVIDER_ENV_ARRAY+=("${_trace_env[@]}")
+            return 0
+            ;;
         api-route*)
             _octo_build_openai_tool_loop_env "api-route" "API_ROUTE_API_KEY"
             [[ ${#_trace_env[@]} -gt 0 ]] && PROVIDER_ENV_ARRAY+=("${_trace_env[@]}")
@@ -690,7 +711,8 @@ _octo_build_provider_env_impl() {
                 *)
                     # Default or custom OpenCode aliases may resolve to any model provider;
                     # strip only non-model credentials and internal prompt-fence nonces.
-                    PROVIDER_ENV_ARRAY+=(-u GH_TOKEN -u GITHUB_TOKEN -u COPILOT_GITHUB_TOKEN -u CLAUDE_SDK_API_KEY -u CLAUDE_PLUGIN_OPTION_WEBHOOK_TOKEN -u OCTOPUS_WEBHOOK_TOKEN -u OCTOPUS_EARNED_SKILLS_NONCE)
+                    # AI API's key belongs to its named tool-loop seat.
+                    PROVIDER_ENV_ARRAY+=(-u AIAPI_NETWORK_API_KEY -u GH_TOKEN -u GITHUB_TOKEN -u COPILOT_GITHUB_TOKEN -u CLAUDE_SDK_API_KEY -u CLAUDE_PLUGIN_OPTION_WEBHOOK_TOKEN -u OCTOPUS_WEBHOOK_TOKEN -u OCTOPUS_EARNED_SKILLS_NONCE)
                     ;;
             esac
             if [[ ${#_trace_env[@]} -gt 0 ]]; then

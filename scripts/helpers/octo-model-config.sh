@@ -250,7 +250,7 @@ canonical_provider() {
 
 provider_known() {
     local provider="$1"
-    grep -qw "$provider" <<< "$KNOWN_PROVIDERS"
+    [[ "$provider" =~ ^[a-z0-9-]+$ && " $KNOWN_PROVIDERS " == *" $provider "* ]]
 }
 
 unique_provider_list() {
@@ -728,7 +728,7 @@ cmd_set() {
     [[ -z "$provider" || -z "$model" ]] && { usage; exit 1; }
 
     # v8.49.0: Provider whitelist validation
-    if ! grep -qw "$provider" <<< "$KNOWN_PROVIDERS"; then
+    if ! provider_known "$provider"; then
         if [[ "$force" != "true" ]]; then
             log_error "Unknown provider '$provider'. Valid: $KNOWN_PROVIDERS"
             echo "  Use --force to set a custom provider (e.g., for local proxies)" >&2

@@ -31,6 +31,12 @@ PROVIDERS = {
         "model": "",
         "headers": {},
     },
+    "aiapi-network": {
+        "base_url": "https://api.aiapi.network/v1",
+        "api_key_env": "AIAPI_NETWORK_API_KEY",
+        "model": "",
+        "headers": {},
+    },
     "api-route": {
         "base_url": "https://global.api-route.com/v1",
         "api_key_env": "API_ROUTE_API_KEY",
@@ -452,6 +458,8 @@ def main() -> int:
         model = args.model or os.environ.get("CHEAPER_INFERENCE_MODEL") or os.environ.get("OCTOPUS_CHEAPERINFERENCE_MODEL") or cfg["model"]
     elif args.provider == "uberllm":
         model = args.model or os.environ.get("UBERLLM_MODEL") or os.environ.get("OCTOPUS_UBERLLM_MODEL") or cfg["model"]
+    elif args.provider == "aiapi-network":
+        model = args.model or os.environ.get("AIAPI_NETWORK_MODEL") or os.environ.get("OCTOPUS_AIAPI_NETWORK_MODEL") or cfg["model"]
     elif args.provider == "api-route":
         model = args.model or os.environ.get("API_ROUTE_MODEL") or os.environ.get("OCTOPUS_API_ROUTE_MODEL") or cfg["model"]
     elif args.provider == "litellm":
@@ -465,6 +473,8 @@ def main() -> int:
             model_hint = "CHEAPER_INFERENCE_MODEL, OCTOPUS_CHEAPERINFERENCE_MODEL, or --model"
         elif args.provider == "uberllm":
             model_hint = "UBERLLM_MODEL, OCTOPUS_UBERLLM_MODEL, or --model"
+        elif args.provider == "aiapi-network":
+            model_hint = "AIAPI_NETWORK_MODEL, OCTOPUS_AIAPI_NETWORK_MODEL, or --model"
         elif args.provider == "api-route":
             model_hint = "API_ROUTE_MODEL, OCTOPUS_API_ROUTE_MODEL, or --model"
         elif args.provider == "litellm":

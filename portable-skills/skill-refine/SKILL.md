@@ -51,7 +51,7 @@ _octo_refine_root_ok() {
     scripts/lib/json-contract.sh scripts/lib/dispatch.sh \
     scripts/lib/preflight.sh scripts/lib/provider-policy.sh \
     scripts/lib/provider-registry.sh scripts/lib/atlascloud.sh \
-    scripts/lib/cheaperinference.sh scripts/lib/uberllm.sh \
+    scripts/lib/cheaperinference.sh scripts/lib/uberllm.sh scripts/lib/aiapi-network.sh \
     scripts/lib/api-route.sh scripts/lib/litellm.sh \
     scripts/lib/claude-native.sh scripts/lib/models.sh \
     scripts/lib/provider-versions.sh scripts/lib/command-argv.sh \
