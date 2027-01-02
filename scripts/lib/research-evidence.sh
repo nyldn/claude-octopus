@@ -75,7 +75,7 @@ research_dispatch_publication() {
     # retain the run lock until publication or rollback finishes.
     local active_research_publication_pid="" publication_launching=true
     local previous_background_pid="${!:-}"
-    _research_dispatch_publication "$@" &
+    _research_dispatch_publication "$@" <&0 &
     active_research_publication_pid=$!
     publication_launching=false
     wait "$active_research_publication_pid"

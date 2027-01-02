@@ -749,6 +749,34 @@ else
     test_fail "verification published outside the unique run path: $verify_output"
 fi
 
+for dispatch_mode in foreground background; do
+    test_case "research-verify preserves a piped draft ($dispatch_mode)"
+    if (
+        fixture="$tmp_root/piped-draft-$dispatch_mode"
+        WORKSPACE_DIR="$fixture/workspace"
+        RESULTS_DIR="$fixture/results"
+        OCTOPUS_RESEARCH_ROOT="$fixture/research"
+        OCTOPUS_RESEARCH_RUN_ID=piped-draft
+        OCTOPUS_RESEARCH_RESUME=false
+        OCTOPUS_RESEARCH_FETCH=false
+        mkdir -p "$RESULTS_DIR" || exit 1
+        research_run_begin piped-draft 'Verify a piped draft' quick || exit 1
+        export WORKSPACE_DIR RESULTS_DIR OCTOPUS_RESEARCH_ROOT OCTOPUS_RESEARCH_FETCH
+        unset OCTOPUS_ACTIVE_PROBE_TASK_GROUP OCTOPUS_ORCHESTRATOR_PID
+        if [[ "$dispatch_mode" == background ]]; then
+            export OCTOPUS_ORCHESTRATOR_PID=$$
+        fi
+        output=$(printf '%s\n' '# Draft supplied through a pipe' |
+            bash -euo pipefail -c '
+                source "$1"
+                research_dispatch_command research-verify piped-draft /dev/stdin
+            ' bash "$PROJECT_ROOT/scripts/lib/research-evidence.sh") || exit 1
+        [[ "$output" == "$RESULTS_DIR/probe-synthesis-piped-draft.md" ]] &&
+            grep -qxF '# Draft supplied through a pipe' "$output" &&
+            cmp -s "$output" "$RESEARCH_RUN_DIR/synthesis-draft.md"
+    ); then test_pass; else test_fail "research-verify lost the piped draft"; fi
+done
+
 for saved_draft_case in same-file literal-dash destination-directory read-error empty-input replaced-after-save; do
     test_case "research-verify preserves the saved draft contract ($saved_draft_case)"
     if (
