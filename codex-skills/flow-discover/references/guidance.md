@@ -47,7 +47,8 @@ The **discover** phase executes multi-perspective research using external CLI pr
 1. **🔴 Codex CLI** - Technical implementation analysis, code patterns, framework specifics
 2. **🟡 Antigravity CLI** - Broad ecosystem research, community insights, alternative approaches
 3. **🟣 Perplexity** - Live web search with citations (when PERPLEXITY_API_KEY is set)
-4. **🔵 Claude (You)** - Strategic synthesis and recommendation
+
+The current conversation integrates the results and makes a recommendation.
 
 This is the **divergent** phase - we cast a wide net to explore all possibilities before narrowing down.
 
@@ -71,7 +72,7 @@ Use discover when you need:
 **Don't use discover for:**
 - Reading files in the current project (use Read tool)
 - Questions about specific implementation details (use code review)
-- Quick factual questions Claude knows (no need for multi-provider)
+- Quick factual questions the current model can answer (no need for multi-provider)
 
 
 ## How It Works
@@ -87,8 +88,8 @@ Use discover when you need:
 The orchestrate.sh script will:
 1. Call **Codex CLI** with the research question
 2. Call **Antigravity CLI** with the research question
-3. You (the host model) contribute your analysis
-4. Synthesize all perspectives into recommendations
+
+Integrate the collected perspectives in the current conversation.
 
 ### Step 2a: Native Background Tasks (Claude Code 2.1.14+)
 
@@ -128,7 +129,7 @@ When this skill is invoked, follow the EXECUTION CONTRACT above exactly. The con
 4. **Blocking Step 3.5**: Parse intensity, build agent fleet
 5. **Blocking Step 4**: Launch parallel Agent subagents via orchestrate.sh probe-single
 6. **Blocking Step 5**: Collect results from background agents
-7. **Blocking Step 6**: Synthesize in-conversation (Claude synthesizes directly)
+7. **Blocking Step 6**: Synthesize in the current conversation
 8. **Step 7**: Verify, update state, present results
 
 Each step is **mandatory and blocking** - you cannot proceed to the next step until the current one completes successfully.
@@ -188,7 +189,7 @@ After successful execution, present findings formatted for context:
    ### Antigravity Analysis (Ecosystem Focus)
    [Community adoption, alternatives, trends]
 
-   ### Claude Synthesis
+   ### In-Conversation Synthesis
    [Integrated technical recommendation]
 
    ## Next Steps
@@ -215,7 +216,7 @@ After successful execution, present findings formatted for context:
    ### Antigravity Analysis (Market/Competitive Focus)
    [Market trends, competitive landscape]
 
-   ### Claude Synthesis
+   ### In-Conversation Synthesis
    [Integrated strategic recommendation]
 
    ## Next Steps
@@ -230,7 +231,7 @@ After successful execution, present findings formatted for context:
 ```
 User: Research OAuth 2.0 authentication patterns for React apps
 
-Claude:
+Assistant:
 [Shows the Dev banner for OAuth 2.0 research]
 
 [Executes: "${OCTO_ROOT:?}/scripts/orchestrate.sh" probe "OAuth 2.0 authentication patterns for React apps"]
@@ -264,7 +265,7 @@ Based on multi-provider analysis, the recommended approach for React apps in 202
 - Comparison of different OAuth providers
 - Migration patterns and compatibility
 
-### Claude Synthesis
+### In-Conversation Synthesis
 - Strategic recommendation based on use case
 - Trade-offs between different approaches
 - Integration with existing React patterns
@@ -277,7 +278,7 @@ Full research saved to: <full synthesis path for this run>
 ```
 User: Compare different state management options for my React app
 
-Claude:
+Assistant:
 [Shows the Dev banner for the React state management comparison]
 
 [Executes probe workflow]
@@ -321,6 +322,6 @@ Before completing probe workflow, ensure:
 - 🔴 Codex CLI uses your OPENAI_API_KEY (costs apply)
 - 🟡 Antigravity CLI uses your AGY_AUTH_TOKEN (costs apply)
 - 🟣 Perplexity uses your PERPLEXITY_API_KEY (costs apply, optional)
-- 🔵 Claude analysis included with Claude Code
+- In-conversation synthesis follows the current host’s billing terms
 
 Probe workflows typically cost 0.01-0.05 USD per query depending on complexity and response length.

@@ -82,7 +82,11 @@ bash "${OCTO_ROOT:?}/scripts/helpers/check-providers.sh"
 
 Use the resolved session ID in the banner. Omit the session line if no ID was returned.
 
-**Use the ACTUAL results below. PROHIBITED: Showing only "🔵 Claude: Available ✓" without listing all providers.**
+Fill the provider rows from the actual check results. Use the `claude:` row
+for `claude_status`, which reports availability for a separate Claude CLI
+research seat. Set `synthesis_host` to the model writing the synthesis in this
+conversation, or to the host name if the model is unknown. Use the matching
+indicator when applicable.
 
 If `OCTO_ALLOWED_PROVIDERS` is set, treat it as the source of truth for which providers may participate. Providers filtered out by that allowlist are intentionally reported as unavailable; do not invoke or recommend them in the workflow.
 
@@ -99,7 +103,9 @@ Provider Availability:
 🔴 Codex CLI: ${codex_status}
 🧭 Antigravity CLI: ${agy_status}
 🟣 Perplexity: ${perplexity_status}
-🔵 Claude: Available ✓ (Strategic synthesis)
+🔵 Claude CLI: ${claude_status}
+
+Synthesis: ${synthesis_host}
 
 💰 Estimated Cost: 0.01-0.08 USD
 ⏱️  Estimated Time: 2-5 minutes
@@ -115,7 +121,9 @@ Provider Availability:
 🔴 Codex CLI: ${codex_status}
 🧭 Antigravity CLI: ${agy_status}
 🟣 Perplexity: ${perplexity_status}
-🔵 Claude: Available ✓ (Strategic synthesis)
+🔵 Claude CLI: ${claude_status}
+
+Synthesis: ${synthesis_host}
 
 💰 Estimated Cost: 0.01-0.08 USD
 ⏱️  Estimated Time: 2-5 minutes

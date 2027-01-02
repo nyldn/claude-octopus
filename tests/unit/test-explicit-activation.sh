@@ -146,6 +146,63 @@ PY
         test_fail "opt-in done criteria did not engage: ${output:-<empty>}"
     fi
 
+    test_case "compound-task coaching detects numbered lists on separate lines"
+    numbered_failures=()
+    for numbered_prompt in \
+        'Please do these:\n1. Update the README\n2. Bump the version number' \
+        'Two things for the release:\n1) README wording\n2) version number in package.json'; do
+        numbered_input="{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"plain\",\"prompt\":\"${numbered_prompt}\"}"
+        output="$(printf '%s' "$numbered_input" | HOME="$home_dir" OCTO_DONE_CRITERIA=on "$PROJECT_ROOT/hooks/done-criteria.sh")"
+        [[ "$output" == *"Compound task detected"* ]] || numbered_failures+=("$numbered_prompt")
+    done
+    single_input='{"hook_event_name":"UserPromptSubmit","session_id":"plain","prompt":"Please look into this one:\n1. The README wording is out of date"}'
+    output="$(printf '%s' "$single_input" | HOME="$home_dir" OCTO_DONE_CRITERIA=on "$PROJECT_ROOT/hooks/done-criteria.sh")"
+    [[ -z "$output" ]] || numbered_failures+=("single item: $output")
+    if [[ ${#numbered_failures[@]} -eq 0 ]]; then
+        test_pass
+    else
+        test_fail "numbered list detection failed for: ${numbered_failures[*]}"
+    fi
+
+    test_case "numbered list coaching works without Python and preserves literal escapes"
+    fallback_bin="$TEST_TMP_DIR/done-criteria-no-python"
+    mkdir -p "$fallback_bin"
+    for fallback_tool in uname cat grep sed head awk; do
+        ln -s "$(command -v "$fallback_tool")" "$fallback_bin/$fallback_tool"
+    done
+    fallback_list='{"prompt":"Please handle \"both\" items:\n\t1. README wording\n\t2. Version number"}'
+    fallback_literal='{"prompt":"Please leave this literal example alone:\\n1. README wording\\n2. Version number"}'
+    fallback_detected="$(printf '%s' "$fallback_list" | PATH="$fallback_bin" OCTO_DONE_CRITERIA=on "$BASH" "$PROJECT_ROOT/hooks/done-criteria.sh")"
+    fallback_quiet="$(printf '%s' "$fallback_literal" | PATH="$fallback_bin" OCTO_DONE_CRITERIA=on "$BASH" "$PROJECT_ROOT/hooks/done-criteria.sh")"
+    if [[ "$fallback_detected" == *"Compound task detected"* && -z "$fallback_quiet" ]]; then
+        test_pass
+    else
+        test_fail "Python-free hook did not distinguish a real list from literal newline escapes"
+    fi
+
+    test_case "Python-free hook handles long multiline prompts within the dispatch limit"
+    if python3 - "$BASH" "$PROJECT_ROOT" "$fallback_bin" <<'PY'
+import json
+import os
+import subprocess
+import sys
+
+bash, root, fallback_bin = sys.argv[1:]
+payload = json.dumps({"prompt": "Review these items:\n1. README wording\n2. Version number\n"
+                      + "line of pasted log detail\n" * 4000})
+result = subprocess.run(
+    [bash, root + "/hooks/done-criteria.sh"],
+    input=payload, env=dict(os.environ, PATH=fallback_bin, OCTO_DONE_CRITERIA="on"),
+    capture_output=True, text=True, check=True, timeout=2,
+)
+assert "Compound task detected" in result.stdout
+PY
+    then
+        test_pass
+    else
+        test_fail "Python-free hook did not report a long numbered list within two seconds"
+    fi
+
     test_case "global context reinforcement is silent without an active matching workflow"
     output="$(printf '%s' '{"hook_event_name":"SessionStart","session_id":"plain"}' \
     | HOME="$home_dir" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" "$PROJECT_ROOT/hooks/context-reinforcement.sh")"
