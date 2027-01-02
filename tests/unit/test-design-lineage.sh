@@ -135,7 +135,7 @@ assert_contains "$SKILL_CONTENT" "flow-develop" "discovery: integration with flo
 
 # ── Branch tracking ──────────────────────────────────────────────────────────
 
-assert_contains "$SKILL_CONTENT" "git rev-parse --abbrev-ref HEAD" "branch tracking: git branch detection documented"
+assert_contains "$SKILL_CONTENT" "git symbolic-ref --quiet HEAD" "branch tracking: git branch detection documented"
 
 assert_contains "$SKILL_CONTENT" "slashes replaced with dashes" "branch tracking: slash sanitization documented"
 
@@ -190,6 +190,7 @@ git -C "$fixture/project" -c user.name=Test -c user.email=test@example.invalid \
     commit -q --allow-empty -m "Initial commit"
 mkdir -p "$fixture/plain" "$fixture/unborn"
 git -C "$fixture/unborn" init -q
+git -C "$fixture/unborn" symbolic-ref HEAD refs/heads/first-draft
 designs_dir=$(design_store "$fixture/project" "$fixture/home")
 mkdir -p "$designs_dir"
 write_design() {
@@ -674,11 +675,14 @@ for tree in skills .claude/skills codex-skills; do
     fi
 
     for project in plain unborn project; do
-        expected_branch=no-branch
+        expected_branch=workspace:non-git
         if [[ "$project" == project ]]; then
             expected_branch=feature/auth
+        elif [[ "$project" == unborn ]]; then
+            expected_branch=first-draft
         fi
         expected_slug=${expected_branch//\//-}
+        expected_slug=${expected_slug//:/-}
         test_case "$tree saves and finds a design on $expected_branch ($project fixture)"
         if (
             cd "$fixture/$project" || exit 1
@@ -698,6 +702,752 @@ for tree in skills .claude/skills codex-skills; do
             test_fail "expected a filename for $expected_branch and matching revision lookup"
         fi
     done
+
+    test_case "$tree separates unborn branches and keeps the branch name after a same-named tag"
+    if (
+        project_dir="$fixture/$tree-symbolic-branch-project"
+        mkdir -p "$project_dir" || exit 1
+        cd "$project_dir" || exit 1
+        git init -q || exit 1
+        export HOME="$fixture/$tree-symbolic-branch-home" USER=reviewer
+        git symbolic-ref HEAD refs/heads/draft/one || exit 1
+        first=$(bash -c "$save") || exit 1
+        grep -Fxq 'branch: draft/one' "${first#Design saved to }" || exit 1
+
+        git symbolic-ref HEAD refs/heads/draft/two || exit 1
+        chosen=$(bash -c "$lookup"$'\nprintf "%s" "$SUPERSEDES"') || exit 1
+        context=$(bash -c "$discovery"$'\nprintf "%s" "$DESIGN_CONTEXT"') || exit 1
+        [[ -z "$chosen" && -z "$context" ]] || exit 1
+
+        second=$(bash -c "$save") || exit 1
+        second_path=${second#Design saved to }
+        grep -Fxq 'branch: draft/two' "$second_path" || exit 1
+        git -c user.name=Test -c user.email=test@example.invalid \
+            -c commit.gpgsign=false -c core.hooksPath=/dev/null \
+            commit -q --allow-empty -m 'Initial commit' || exit 1
+        git -c tag.gpgSign=false tag draft/two || exit 1
+        chosen=$(bash -c "$lookup"$'\nprintf "%s" "$SUPERSEDES"') || exit 1
+        [[ "$chosen" == "${second_path##*/}" ]] || exit 1
+        context=$(bash -c "$discovery"$'\nprintf "%s" "$DESIGN_CONTEXT"') || exit 1
+        [[ "$context" == *'for branch draft/two:'* && "$context" == *'# Design: [Title]'* ]]
+    ); then
+        test_pass
+    else
+        test_fail "save, revision linking, and discovery must use the exact symbolic branch name"
+    fi
+
+    test_case "$tree keeps legacy ambiguous labels separate from literal Git branches"
+    if (
+        project_dir="$fixture/$tree-branch-alias-project"
+        mkdir -p "$project_dir" || exit 1
+        cd "$project_dir" || exit 1
+        git init -q || exit 1
+        export HOME="$fixture/$tree-branch-alias-home" USER=reviewer DESIGN_BODY='Verified UI design'
+        store=$(design_store "$PWD" "$HOME") || exit 1
+        mkdir -p "$store" || exit 1
+        for branch in heads/topic refs/heads/topic no-branch; do
+            git symbolic-ref HEAD "refs/heads/$branch" || exit 1
+            legacy="legacy-${branch//\//-}-design-1.md"
+            printf '%s\n' '---' "branch: $branch" '---' 'Legacy design' > "$store/$legacy"
+            chosen=$(bash -c "$lookup"$'\nprintf "%s" "$SUPERSEDES"') || exit 1
+            context=$(bash -c "$discovery"$'\nprintf "%s" "$DESIGN_CONTEXT"') || exit 1
+            [[ -z "$chosen" && -z "$context" ]] || exit 1
+            if SUPERSEDES="$legacy" bash -c "$save" > "$HOME/wrong-link.out" 2> "$HOME/wrong-link.err"; then
+                exit 1
+            fi
+            grep -Fq 'name different branches' "$HOME/wrong-link.err" || exit 1
+            output=$(bash -c "$ui_save") || exit 1
+            saved_path=${output#Persisted design: }
+            grep -Fxq "branch_ref: refs/heads/$branch" "$saved_path" || exit 1
+            ! grep -q '^supersedes:' "$saved_path" || exit 1
+            chosen=$(bash -c "$lookup"$'\nprintf "%s" "$SUPERSEDES"') || exit 1
+            [[ "$chosen" == "${saved_path##*/}" ]] || exit 1
+            context=$(bash -c "$discovery"$'\nprintf "%s" "$DESIGN_CONTEXT"') || exit 1
+            [[ "$context" == *'Verified UI design'* && "$context" != *'Legacy design'* ]] || exit 1
+        done
+    ); then
+        test_pass
+    else
+        test_fail "an ambiguous legacy label must never be selected as the exact symbolic branch"
+    fi
+
+    test_case "$tree asks for a runtime update before using an ambiguous ref"
+    if (
+        project_dir="$fixture/$tree-legacy-symbolic-project"
+        mkdir -p "$project_dir" || exit 1
+        cd "$project_dir" || exit 1
+        git init -q || exit 1
+        git symbolic-ref HEAD refs/heads/heads/topic || exit 1
+        export HOME="$fixture/$tree-legacy-symbolic-home" USER=reviewer DESIGN_BODY='UI design fixture'
+        mkdir -p "$HOME" || exit 1
+        python3() {
+            case "$*" in
+                *design-revisions.py*" --help")
+                    printf '%s\n' 'usage: design-revisions.py [--branch-designs BRANCH] directory'
+                    return 0 ;;
+                *--symbolic-ref=*) return 2 ;;
+            esac
+            command python3 "$@"
+        }
+        export -f python3
+        for recipe in "$save" "$lookup" "$discovery" "$ui_save"; do
+            if bash -c "$recipe" > "$HOME/legacy.out" 2> "$HOME/legacy.err"; then
+                exit 1
+            fi
+            [[ ! -s "$HOME/legacy.out" ]] || exit 1
+            grep -Fq 'needs a newer Octopus runtime' "$HOME/legacy.err" || exit 1
+        done
+    ); then
+        test_pass
+    else
+        test_fail "require a capable runtime before selecting or writing an ambiguous ref"
+    fi
+
+    test_case "$tree separates non-Git saves from legacy and literal no-branch designs"
+    if (
+        project_dir="$fixture/$tree-plain-legacy-runtime-project"
+        mkdir -p "$project_dir" || exit 1
+        cd "$project_dir" || exit 1
+        git init -q || exit 1
+        git symbolic-ref HEAD refs/heads/no-branch || exit 1
+        export HOME="$fixture/$tree-plain-legacy-runtime-home" USER=reviewer
+        export GIT_CEILING_DIRECTORIES="$fixture" DESIGN_BODY='Plain-directory UI fixture'
+        store=$(design_store "$PWD" "$HOME") || exit 1
+        output=$(bash -c "$ui_save") || exit 1
+        literal=${output#Persisted design: }
+        grep -Fxq 'branch_ref: refs/heads/no-branch' "$literal" || exit 1
+        printf '%s\n' '---' 'branch: no-branch' '---' 'Legacy unborn branch design' \
+            > "$store/reviewer-no-branch-design-legacy.md"
+        mv .git "$HOME/original-git" || exit 1
+        [[ "$(design_store "$PWD" "$HOME")" == "$store" ]] || exit 1
+
+        # An older helper matches the branch label alone.
+        export literal
+        python3() {
+            case "$*" in
+                *design-revisions.py*--branch-designs=no-branch)
+                    printf '%s\n' "${literal##*/}"
+                    return 0 ;;
+                *design-revisions.py*--symbolic-ref=*) return 2 ;;
+            esac
+            command python3 "$@"
+        }
+        export -f python3
+        output=$(bash -c "$ui_save") || exit 1
+        unset -f python3
+        saved_path=${output#Persisted design: }
+        grep -Fxq 'branch: workspace:non-git' "$saved_path" || exit 1
+        if grep -Eq '^(branch_ref|supersedes):' "$saved_path"; then
+            exit 1
+        fi
+        chosen=$(bash -c "$lookup"$'\nprintf "%s" "$SUPERSEDES"') || exit 1
+        [[ "$chosen" == "${saved_path##*/}" ]] || exit 1
+        context=$(bash -c "$discovery"$'\nprintf "%s" "$DESIGN_CONTEXT"') || exit 1
+        [[ "$context" == *'Plain-directory UI fixture'* && "$context" != *'Legacy unborn branch design'* ]]
+    ); then
+        test_pass
+    else
+        test_fail "non-Git design history must use its own workspace identity"
+    fi
+
+    test_case "$tree rejects a symbolic HEAD outside local branches before publishing or selecting a design"
+    if (
+        project_dir="$fixture/$tree-non-branch-head-project"
+        mkdir -p "$project_dir" || exit 1
+        cd "$project_dir" || exit 1
+        git init -q || exit 1
+        printf '%s\n' 'ref: refs/tags/unusual' > .git/HEAD
+        [[ "$(git symbolic-ref --quiet HEAD)" == refs/tags/unusual ]] || exit 1
+        export HOME="$fixture/$tree-non-branch-head-home" USER=reviewer DESIGN_BODY='UI design fixture'
+        store=$(design_store "$PWD" "$HOME") || exit 1
+        mkdir -p "$store" || exit 1
+        for recipe in "$save" "$ui_save" "$lookup" "$discovery"; do
+            if bash -c "$recipe" > "$HOME/symbolic.out" 2> "$HOME/symbolic.err"; then
+                exit 1
+            fi
+            grep -Fq 'symbolic HEAD does not name a local Git branch' "$HOME/symbolic.err" || exit 1
+            [[ ! -s "$HOME/symbolic.out" ]] || exit 1
+        done
+        [[ -z "$(find "$store" -maxdepth 1 -name '*.md' -print)" ]]
+    ); then
+        test_pass
+    else
+        test_fail "invalid symbolic HEAD must leave the design store unchanged"
+    fi
+
+    test_case "$tree rejects usernames that cannot be written as one UTF-8 metadata line"
+    if (
+        cd "$fixture/plain" || exit 1
+        export HOME="$fixture/$tree-invalid-user-home" GIT_CEILING_DIRECTORIES="$fixture"
+        export DESIGN_BODY='UI design fixture'
+        store=$(design_store "$PWD" "$HOME") || exit 1
+        mkdir -p "$store" || exit 1
+        for USER in $'reviewer\377' $'reviewer\nname' $'reviewer\rname'; do
+            export USER
+            for recipe in "$save" "$ui_save"; do
+                if bash -c "$recipe" > "$HOME/username.out" 2> "$HOME/username.err"; then
+                    exit 1
+                fi
+                grep -Fq 'user name' "$HOME/username.err" || exit 1
+                [[ ! -s "$HOME/username.out" ]] || exit 1
+            done
+        done
+        [[ -z "$(find "$store" -maxdepth 1 -name '*.md' -print)" ]] || exit 1
+        export USER='reviewer name'
+        output=$(bash -c "$ui_save") || exit 1
+        grep -Fxq 'user: reviewer name' "${output#Persisted design: }"
+    ); then
+        test_pass
+    else
+        test_fail "only a valid, complete username may appear in a new design"
+    fi
+
+    test_case "$tree saves consecutive UI revisions with noclobber enabled"
+    if (
+        cd "$fixture/project" || exit 1
+        export HOME="$fixture/$tree-ui-noclobber-home" USER=reviewer DESIGN_BODY='First design'
+        first=$(bash -C -c "$ui_save") || exit 1
+        first_path=${first#Persisted design: }
+        grep -Fxq 'First design' "$first_path" || exit 1
+        export DESIGN_BODY='Second design'
+        second=$(bash -C -c "$ui_save") || exit 1
+        second_path=${second#Persisted design: }
+        grep -Fxq 'Second design' "$second_path" || exit 1
+        grep -Fxq "supersedes: ${first_path##*/}" "$second_path" || exit 1
+        grep -Fxq 'First design' "$first_path"
+    ); then
+        test_pass
+    else
+        test_fail 'noclobber must allow private staging and reopening the branch lock'
+    fi
+
+    test_case "$tree keeps unreadable UI designs out of revision history"
+    if (
+        cd "$fixture/project" || exit 1
+        export HOME="$fixture/$tree-ui-invalid-body-home" USER=reviewer
+        mkdir -p "$HOME" || exit 1
+        export DESIGN_BODY='Initial readable design'
+        first=$(bash -c "$ui_save") || exit 1
+        first_path=${first#Persisted design: }
+        store=${first_path%/*}
+
+        export DESIGN_BODY=$'Unreadable design \377'
+        if bash -c "$ui_save" > "$HOME/save.out" 2> "$HOME/save.err"; then
+            exit 1
+        fi
+        [[ ! -s "$HOME/save.out" ]] || exit 1
+        grep -Fq 'design body is not valid UTF-8' "$HOME/save.err" || exit 1
+        set -- "$store/"*.md
+        [[ "$#" == 1 && "$1" == "$first_path" ]] || exit 1
+        grep -Fxq 'Initial readable design' "$first_path" || exit 1
+
+        export DESIGN_BODY='Updated readable design — café'
+        second=$(bash -c "$ui_save") || exit 1
+        second_path=${second#Persisted design: }
+        grep -Fxq "supersedes: ${first_path##*/}" "$second_path" || exit 1
+        grep -Fxq "$DESIGN_BODY" "$second_path" || exit 1
+        chosen=$(bash -c "$lookup"$'\nprintf "%s" "$SUPERSEDES"') || exit 1
+        [[ "$chosen" == "${second_path##*/}" ]]
+    ); then
+        test_pass
+    else
+        test_fail 'invalid UTF-8 must leave the previous readable revision available for retry'
+    fi
+
+    test_case "$tree keeps unreadable Design Lineage saves out of revision history"
+    if (
+        cd "$fixture/project" || exit 1
+        export HOME="$fixture/$tree-lineage-invalid-body-home" USER=reviewer
+        mkdir -p "$HOME" || exit 1
+        first=$(bash -c "$save") || exit 1
+        first_path=${first#Design saved to }
+        store=${first_path%/*}
+
+        save_with_body=${save/\[Content from brainstorm\/planning session\]/\$DESIGN_BODY}
+        export SUPERSEDES=${first_path##*/} DESIGN_BODY=$'Unreadable design \377'
+        if bash -c "$save_with_body" > "$HOME/save.out" 2> "$HOME/save.err"; then
+            exit 1
+        fi
+        [[ ! -s "$HOME/save.out" ]] || exit 1
+        grep -Fq 'design document is not valid UTF-8' "$HOME/save.err" || exit 1
+        set -- "$store/"*.md "$store/".design-*
+        [[ "$1" == "$first_path" && ! -e "$2" && "$#" == 2 ]] || exit 1
+
+        export DESIGN_BODY='Updated readable design — café'
+        second=$(bash -c "$save_with_body") || exit 1
+        second_path=${second#Design saved to }
+        grep -Fxq "supersedes: ${first_path##*/}" "$second_path" || exit 1
+        context=$(bash -c "$discovery"$'\nprintf "%s" "$DESIGN_CONTEXT"') || exit 1
+        [[ "$context" == *"$DESIGN_BODY"* ]]
+    ); then
+        test_pass
+    else
+        test_fail 'invalid UTF-8 must leave the previous readable revision available for retry'
+    fi
+
+    test_case "$tree UI save leaves no visible reservation when interrupted before staging"
+    if (
+        project_dir="$fixture/$tree-interrupted-ui-project"
+        mkdir -p "$project_dir" || exit 1
+        cd "$project_dir" || exit 1
+        git init -q || exit 1
+        git symbolic-ref HEAD refs/heads/interrupted || exit 1
+        export HOME="$fixture/$tree-interrupted-ui-home" USER=reviewer DESIGN_BODY='UI design fixture'
+        store=$(design_store "$PWD" "$HOME") || exit 1
+        mkdir -p "$HOME" || exit 1
+        mktemp() {
+            printf '%s\n' reached > "$HOME/staging-started"
+            kill -KILL "$$"
+        }
+        export -f mktemp
+        status=0
+        bash -c "$ui_save" > "$HOME/interrupted.out" 2> "$HOME/interrupted.err" || status=$?
+        unset -f mktemp
+        [[ "$status" -eq 137 && -f "$HOME/staging-started" ]] || exit 1
+        [[ -z "$(find "$store" -maxdepth 1 -name '*.md' -print)" ]] || exit 1
+        git symbolic-ref HEAD refs/heads/retry || exit 1
+        output=$(bash -c "$ui_save") || exit 1
+        grep -Fxq 'branch: retry' "${output#Persisted design: }"
+    ); then
+        test_pass
+    else
+        test_fail "an interrupted UI save must not expose an empty revision or block a retry"
+    fi
+
+    test_case "$tree links a UI revision to a lineage design outside Git"
+    if (
+        cd "$fixture/plain" || exit 1
+        export HOME="$fixture/$tree-plain-ui-home" USER=reviewer DESIGN_BODY='Plain-directory UI fixture'
+        export GIT_CEILING_DIRECTORIES="$fixture"
+        first=$(bash -c "$save") || exit 1
+        saved_path=${first#Design saved to }
+        output=$(bash -c "$ui_save") || exit 1
+        ui_path=${output#Persisted design: }
+        grep -Fxq 'branch: workspace:non-git' "$ui_path" || exit 1
+        grep -Fxq 'git_revision: unborn' "$ui_path" || exit 1
+        grep -Fxq "supersedes: ${saved_path##*/}" "$ui_path" || exit 1
+        chosen=$(bash -c "$lookup"$'\nprintf "%s" "$SUPERSEDES"') || exit 1
+        [[ "$chosen" == "${ui_path##*/}" ]]
+    ); then
+        test_pass
+    else
+        test_fail "both recipes must use the same history outside a Git checkout"
+    fi
+
+    test_case "$tree shares detached design history only at the same commit"
+    if (
+        project_dir="$fixture/$tree-detached-ui-project"
+        git clone -q "$fixture/project" "$project_dir" || exit 1
+        cd "$project_dir" || exit 1
+        export HOME="$fixture/$tree-detached-ui-home" USER=reviewer DESIGN_BODY='Detached UI fixture'
+        git checkout -q --detach HEAD || exit 1
+        revision=$(git rev-parse HEAD) || exit 1
+        first=$(bash -c "$save") || exit 1
+        saved_path=${first#Design saved to }
+        grep -Fxq "branch: detached:$revision" "$saved_path" || exit 1
+        [[ "${saved_path##*/}" == "reviewer-detached-$revision-design-"* ]] || exit 1
+        output=$(bash -c "$ui_save") || exit 1
+        ui_path=${output#Persisted design: }
+        grep -Fxq "supersedes: ${saved_path##*/}" "$ui_path" || exit 1
+        chosen=$(bash -c "$lookup"$'\nprintf "%s" "$SUPERSEDES"') || exit 1
+        [[ "$chosen" == "${ui_path##*/}" ]] || exit 1
+        context=$(bash -c "$discovery"$'\nprintf "%s" "$DESIGN_CONTEXT"') || exit 1
+        [[ "$context" == *"$DESIGN_BODY"* ]] || exit 1
+
+        git -c user.name=Test -c user.email=test@example.invalid \
+            -c commit.gpgsign=false -c core.hooksPath=/dev/null \
+            commit -q --allow-empty -m 'Second commit' || exit 1
+        chosen=$(bash -c "$lookup"$'\nprintf "%s" "$SUPERSEDES"') || exit 1
+        context=$(bash -c "$discovery"$'\nprintf "%s" "$DESIGN_CONTEXT"') || exit 1
+        [[ -z "$chosen" && -z "$context" ]]
+    ); then
+        test_pass
+    else
+        test_fail "the two recipes must link detached designs by exact commit"
+    fi
+
+    test_case "$tree recovers after quarantining a confirmed old UI save reservation"
+    if (
+        cd "$fixture/project" || exit 1
+        export HOME="$fixture/$tree-legacy-reservation-home" USER=reviewer DESIGN_BODY='UI design fixture'
+        store=$(design_store "$PWD" "$HOME") || exit 1
+        mkdir -p "$store" || exit 1
+        reservation=reviewer-other-branch-design-20261227-150000-123-456.md
+        : > "$store/$reservation" || exit 1
+        if bash -c "$ui_save" > "$HOME/upgrade.out" 2> "$HOME/upgrade.err"; then
+            exit 1
+        fi
+        [[ -f "$store/$reservation" && ! -s "$store/$reservation" && ! -s "$HOME/upgrade.out" ]] || exit 1
+        grep -Fq "$reservation" "$HOME/upgrade.err" || exit 1
+        grep -Fq 'possible interrupted UI design save' "$HOME/upgrade.err" || exit 1
+        grep -Fq 'move this file out of the design store' "$HOME/upgrade.err" || exit 1
+        mv -- "$store/$reservation" "$HOME/" || exit 1
+        output=$(bash -c "$ui_save") || exit 1
+        grep -Fxq 'branch: feature/auth' "${output#Persisted design: }" || exit 1
+        [[ -f "$HOME/$reservation" && ! -s "$HOME/$reservation" ]]
+    ); then
+        test_pass
+    else
+        test_fail "identify and preserve the empty reservation, then allow retry after recovery"
+    fi
+
+    test_case "$tree leaves no UI revision when a staged metadata write fails"
+    if (
+        cd "$fixture/project" || exit 1
+        export HOME="$fixture/$tree-ui-write-failure-home" USER=reviewer DESIGN_BODY='UI design fixture'
+        store=$(design_store "$PWD" "$HOME") || exit 1
+        mkdir -p "$HOME" || exit 1
+        printf() {
+            if [[ "$1" == 'git_revision: %s\n' ]]; then
+                return 1
+            fi
+            builtin printf "$@"
+        }
+        export -f printf
+        if bash -e -c "$ui_save" > "$HOME/write.out" 2> "$HOME/write.err"; then
+            exit 1
+        fi
+        unset -f printf
+        [[ ! -s "$HOME/write.out" && -z "$(find "$store" -maxdepth 1 -name '*.md' -print)" ]] || exit 1
+        output=$(bash -c "$ui_save") || exit 1
+        grep -Fq 'git_revision: ' "${output#Persisted design: }"
+    ); then
+        test_pass
+    else
+        test_fail "a transient field write error must prevent publication and allow a clean retry"
+    fi
+
+    test_case "$tree keeps a complete UI draft when publication fails"
+    if (
+        cd "$fixture/project" || exit 1
+        export HOME="$fixture/$tree-ui-link-failure-home" USER=reviewer DESIGN_BODY='UI design fixture'
+        store=$(design_store "$PWD" "$HOME") || exit 1
+        mkdir -p "$HOME" || exit 1
+        python3() {
+            if [[ "${3:-}" == *'os.link(sys.argv[1], sys.argv[2])'* ]]; then
+                return 1
+            fi
+            command python3 "$@"
+        }
+        export -f python3
+        if bash -c "$ui_save" > "$HOME/link.out" 2> "$HOME/link.err"; then
+            exit 1
+        fi
+        unset -f python3
+        drafts=("$store"/.design-*)
+        [[ ${#drafts[@]} -eq 1 && -f "${drafts[0]}" && ! -s "$HOME/link.out" ]] || exit 1
+        grep -Fq "${drafts[0]}" "$HOME/link.err" || exit 1
+        grep -Fxq 'branch: feature/auth' "${drafts[0]}" || exit 1
+        grep -Fxq "$DESIGN_BODY" "${drafts[0]}" || exit 1
+        [[ -z "$(find "$store" -maxdepth 1 -name '*.md' -print)" ]] || exit 1
+        output=$(bash -c "$ui_save") || exit 1
+        grep -Fxq "$DESIGN_BODY" "${output#Persisted design: }" &&
+            grep -Fxq "$DESIGN_BODY" "${drafts[0]}"
+    ); then
+        test_pass
+    else
+        test_fail "publication failure must preserve the complete draft and allow retry"
+    fi
+
+    test_case "$tree keeps a complete UI draft or reports the published revision when interrupted"
+    if (
+        cd "$fixture/project" || exit 1
+        export USER=reviewer DESIGN_BODY='UI design fixture'
+        python3() {
+            if [[ "${3:-}" == *'os.link(sys.argv[1], sys.argv[2])'* ]]; then
+                if [[ "$INTERRUPT" == after ]]; then
+                    command python3 "$@" || return
+                fi
+                if [[ "$INTERRUPT" != cleanup ]]; then
+                    kill -TERM "$$"
+                    return 1
+                fi
+            fi
+            command python3 "$@"
+        }
+        rm() {
+            command rm "$@" || return
+            if [[ "$INTERRUPT" == cleanup && "${2:-}" == */.design-* ]]; then
+                kill -TERM "$$"
+            fi
+        }
+        printf() {
+            builtin printf "$@" || return
+            if [[ "$INTERRUPT" == staged && "${2:-}" == "$DESIGN_BODY" ]]; then
+                kill -TERM "$$"
+            fi
+        }
+        export -f python3 rm printf
+        for stage in before after cleanup staged; do
+            export HOME="$fixture/$tree-ui-interrupt-$stage" INTERRUPT="$stage"
+            store=$(design_store "$PWD" "$HOME") || exit 1
+            mkdir -p "$HOME" || exit 1
+            status=0
+            bash -c "$ui_save" > "$HOME/signal.out" 2> "$HOME/signal.err" || status=$?
+            drafts=("$store"/.design-*)
+            if [[ "$stage" == before || "$stage" == staged ]]; then
+                [[ "$status" -eq 1 && -f "${drafts[0]}" ]] || exit 1
+                grep -Fq "${drafts[0]}" "$HOME/signal.err" || exit 1
+                grep -Fxq "$DESIGN_BODY" "${drafts[0]}" || exit 1
+                [[ -z "$(find "$store" -maxdepth 1 -name '*.md' -print)" ]] || exit 1
+            else
+                [[ "$status" -eq 0 && ! -e "${drafts[0]}" ]] || exit 1
+                output=$(cat "$HOME/signal.out")
+                grep -Fxq "$DESIGN_BODY" "${output#Persisted design: }" || exit 1
+            fi
+        done
+    ); then
+        test_pass
+    else
+        test_fail "interruption must retain a complete draft or acknowledge the published revision"
+    fi
+
+    test_case "$tree reports successful UI publication when draft cleanup is refused"
+    if (
+        cd "$fixture/project" || exit 1
+        export HOME="$fixture/$tree-ui-cleanup-refused" USER=reviewer DESIGN_BODY='UI design fixture'
+        store=$(design_store "$PWD" "$HOME") || exit 1
+        mkdir -p "$HOME" || exit 1
+        rm() {
+            if [[ "${2:-}" == */.design-* ]]; then
+                return 1
+            fi
+            command rm "$@"
+        }
+        export -f rm
+        bash -ec "$ui_save" > "$HOME/cleanup.out" 2> "$HOME/cleanup.err" || exit 1
+        output=$(cat "$HOME/cleanup.out")
+        published=${output#Persisted design: }
+        drafts=("$store"/.design-*)
+        [[ "$output" == 'Persisted design: '* && ${#drafts[@]} -eq 1 && "$published" -ef "${drafts[0]}" ]] || exit 1
+        grep -Fxq "Could not remove design draft at ${drafts[0]}." "$HOME/cleanup.err" || exit 1
+        grep -Fxq "$DESIGN_BODY" "$published" || exit 1
+        unset -f rm
+        output=$(bash -ec "$ui_save") || exit 1
+        grep -Fxq "supersedes: ${published##*/}" "${output#Persisted design: }"
+    ); then
+        test_pass
+    else
+        test_fail "post-publication cleanup must preserve success, report the retained draft, and release the lock"
+    fi
+
+    test_case "$tree preserves a complete lineage draft when linking fails"
+    if (
+        cd "$fixture/project" || exit 1
+        export HOME="$fixture/$tree-lineage-link-failure-home" USER=reviewer
+        store=$(design_store "$PWD" "$HOME") || exit 1
+        mkdir -p "$HOME" || exit 1
+        python3() {
+            if [[ "${3:-}" == *'os.link(draft.name, destination)'* ]]; then
+                program=$3
+                shift 3
+                command python3 -I -c '
+import errno
+import os
+import sys
+
+def unavailable_link(*args):
+    raise OSError(errno.EOPNOTSUPP, "hard links disabled by fixture")
+
+os.link = unavailable_link
+exec(sys.argv.pop(1))
+' "$program" "$@"
+            else
+                command python3 "$@"
+            fi
+        }
+        export -f python3
+        if bash -c "$save" > "$HOME/link.out" 2> "$HOME/link.err"; then
+            exit 1
+        fi
+        drafts=("$store"/.design-*)
+        [[ ${#drafts[@]} -eq 1 && -f "${drafts[0]}" && ! -s "$HOME/link.out" ]] || exit 1
+        grep -Fq "${drafts[0]}" "$HOME/link.err" || exit 1
+        grep -Fxq '# Design: [Title]' "${drafts[0]}" || exit 1
+        [[ -z "$(find "$store" -maxdepth 1 -name '*.md' -print)" ]]
+    ); then
+        test_pass
+    else
+        test_fail "lineage publication must retain the completed unpublished draft"
+    fi
+
+    test_case "$tree reports successful lineage publication when draft cleanup is refused"
+    if (
+        cd "$fixture/project" || exit 1
+        export HOME="$fixture/$tree-lineage-cleanup-refused" USER=reviewer
+        store=$(design_store "$PWD" "$HOME") || exit 1
+        mkdir -p "$HOME" || exit 1
+        python3() {
+            if [[ "${3:-}" == *'os.link(draft.name, destination)'* ]]; then
+                program=$3
+                shift 3
+                command python3 -I -c '
+import errno
+import os
+import sys
+
+unlink = os.unlink
+
+def refuse_draft_removal(path, *args, **kwargs):
+    if os.path.basename(path).startswith(".design-"):
+        raise PermissionError(errno.EACCES, "draft cleanup refused by fixture")
+    return unlink(path, *args, **kwargs)
+
+os.unlink = refuse_draft_removal
+exec(sys.argv.pop(1))
+' "$program" "$@"
+            else
+                command python3 "$@"
+            fi
+        }
+        export -f python3
+        bash -ec "$save" > "$HOME/cleanup.out" 2> "$HOME/cleanup.err" || exit 1
+        output=$(cat "$HOME/cleanup.out")
+        published=${output#Design saved to }
+        drafts=("$store"/.design-*)
+        [[ "$output" == 'Design saved to '* && ${#drafts[@]} -eq 1 && "$published" -ef "${drafts[0]}" ]] || exit 1
+        grep -Fq "Could not remove design draft at ${drafts[0]}:" "$HOME/cleanup.err" || exit 1
+        grep -Fxq '# Design: [Title]' "$published" || exit 1
+        chosen=$(bash -c "$lookup"$'\nprintf "%s" "$SUPERSEDES"') || exit 1
+        [[ "$chosen" == "${published##*/}" ]]
+    ); then
+        test_pass
+    else
+        test_fail "published lineage revision must remain discoverable and count as saved"
+    fi
+
+    test_case "$tree preserves full metadata when saving long Git branch and user names"
+    if (
+        project_dir="$fixture/$tree-long-branch-project"
+        mkdir -p "$project_dir" || exit 1
+        cd "$project_dir" || exit 1
+        git init -q || exit 1
+        export HOME="$fixture/$tree-long-branch-home" DESIGN_BODY='UI design fixture'
+        USER=$(printf 'reviewer-%0140d' 0)
+        export USER
+        ascii_branch=$(printf '%0230d' 0)
+        unicode_branch=$(python3 -I -c 'print("café" * 45)') || exit 1
+        for branch in "$ascii_branch" "$unicode_branch"; do
+            git symbolic-ref HEAD "refs/heads/$branch" || exit 1
+            output=$(bash -c "$save") || exit 1
+            path=${output#Design saved to }
+            grep -Fxq "branch_ref: refs/heads/$branch" "$path" || exit 1
+            grep -Fxq "user: $USER" "$path" || exit 1
+            output=$(bash -c "$ui_save") || exit 1
+            grep -Fxq "branch_ref: refs/heads/$branch" "${output#Persisted design: }" || exit 1
+            grep -Fxq "user: $USER" "${output#Persisted design: }" || exit 1
+            grep -Fxq "supersedes: ${path##*/}" "${output#Persisted design: }" || exit 1
+        done
+    ); then
+        test_pass
+    else
+        test_fail "the filename must fit without shortening saved metadata or breaking revision links"
+    fi
+
+    for writer in ui lineage; do
+        test_case "$tree $writer preserves a legacy predecessor with leading whitespace"
+        if (
+            cd "$fixture/project" || exit 1
+            export HOME="$fixture/$tree-whitespace-$writer-home" USER=reviewer DESIGN_BODY='UI design fixture'
+            store=$(design_store "$PWD" "$HOME") || exit 1
+            mkdir -p "$store" || exit 1
+            predecessor=$' \treviewer-feature-auth-design-legacy.md'
+            printf '%s\n' '---' 'branch: feature/auth' '---' 'Legacy design' > "$store/$predecessor" || exit 1
+            if [[ "$writer" == ui ]]; then
+                output=$(bash -c "$ui_save") || exit 1
+                saved=${output#Persisted design: }
+            else
+                output=$(SUPERSEDES="$predecessor" bash -c "$save"$'\nprintf "%s\\n" "$SUPERSEDES"') || exit 1
+                [[ "${output##*$'\n'}" == "$predecessor" ]] || exit 1
+                saved=${output%%$'\n'*}
+                saved=${saved#Design saved to }
+            fi
+            history=$(python3 -I "$PROJECT_ROOT/scripts/helpers/design-revisions.py" "$store" \
+                --history-from="${saved##*/}" --branch=feature/auth) || exit 1
+            [[ "$history" == "${saved##*/}"$'\n'"$predecessor" ]] || exit 1
+            output=$(bash -c "$ui_save") || exit 1
+            next=${output#Persisted design: }
+            history=$(python3 -I "$PROJECT_ROOT/scripts/helpers/design-revisions.py" "$store" \
+                --history-from="${next##*/}" --branch=feature/auth) || exit 1
+            [[ "$history" == "${next##*/}"$'\n'"${saved##*/}"$'\n'"$predecessor" ]]
+        ); then
+            test_pass
+        else
+            test_fail 'both reads must resolve the exact legacy filename across consecutive saves'
+        fi
+    done
+
+    if [[ "$(uname -s)" == Linux ]]; then
+        for writer in ui lineage; do
+            test_case "$tree $writer preserves a legacy predecessor with a non-UTF-8 basename"
+            if (
+                cd "$fixture/project" || exit 1
+                export HOME="$fixture/$tree-legacy-bytes-$writer-home" USER=reviewer DESIGN_BODY='UI design fixture'
+                # Python rejects such names on output here but not in the C locales.
+                export LC_ALL=en_US.UTF-8
+                store=$(design_store "$PWD" "$HOME") || exit 1
+                mkdir -p "$store" || exit 1
+                predecessor=$'legacy-\377-design-1.md'
+                printf '%s\n' '---' 'branch: feature/auth' '---' 'Legacy design' > "$store/$predecessor" || exit 1
+                if [[ "$writer" == ui ]]; then
+                    output=$(bash -c "$ui_save") || exit 1
+                    saved=${output#Persisted design: }
+                else
+                    output=$(SUPERSEDES="$predecessor" bash -c "$save") || exit 1
+                    saved=${output#Design saved to }
+                fi
+                history=$(python3 -I "$PROJECT_ROOT/scripts/helpers/design-revisions.py" "$store" \
+                    --history-from="${saved##*/}" --branch=feature/auth) || exit 1
+                [[ "$history" == "${saved##*/}"$'\n'"$predecessor" ]] || exit 1
+                chosen=$(bash -c "$lookup"$'\nprintf "%s" "$SUPERSEDES"') || exit 1
+                [[ "$chosen" == "${saved##*/}" ]]
+            ); then
+                test_pass
+            else
+                test_fail 'lookup must read the successor and resolve the original filename byte for byte'
+            fi
+        done
+    fi
+
+    test_case "$tree refuses to publish an invalid UTF-8 branch name"
+    if (
+        project_dir="$fixture/$tree-invalid-branch-project"
+        mkdir -p "$project_dir" || exit 1
+        cd "$project_dir" || exit 1
+        git init -q || exit 1
+        export HOME="$fixture/$tree-invalid-branch-home" USER=reviewer DESIGN_BODY='UI design fixture'
+        git symbolic-ref HEAD $'refs/heads/draft-\377' || exit 1
+        mkdir -p "$HOME" || exit 1
+        for recipe in "$save" "$ui_save"; do
+            if bash -c "$recipe" > "$HOME/invalid.out" 2> "$HOME/invalid.err"; then
+                exit 1
+            fi
+            [[ ! -s "$HOME/invalid.out" ]] || exit 1
+            grep -Fq 'branch name is not valid UTF-8' "$HOME/invalid.err" || exit 1
+        done
+        python3() {
+            case "$*" in
+                *design-revisions.py*--branch-designs=*) return 0 ;;
+            esac
+            command python3 "$@"
+        }
+        export -f python3
+        if bash -c "$ui_save" > "$HOME/legacy-invalid.out" 2> "$HOME/legacy-invalid.err"; then
+            exit 1
+        fi
+        grep -Fq 'branch name is not valid UTF-8' "$HOME/legacy-invalid.err" || exit 1
+        unset -f python3
+        git symbolic-ref HEAD refs/heads/normal || exit 1
+        chosen=$(bash -c "$lookup"$'\nprintf "%s" "$SUPERSEDES"') || exit 1
+        [[ -z "$chosen" ]] || exit 1
+        store=$(design_store "$PWD" "$HOME") || exit 1
+        set -- "$store/"*.md
+        [[ ! -e "$1" ]]
+    ); then
+        test_pass
+    else
+        test_fail "reject the invalid branch and keep later revision lookup usable"
+    fi
 
     test_case "$tree keeps non-ASCII whitespace in the exact Git branch name"
     if (

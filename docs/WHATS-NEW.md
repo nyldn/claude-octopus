@@ -10,6 +10,7 @@ This page archives the detailed release highlights moved out of the top of `READ
 
 | Version | Highlights |
 |---------|------------|
+| **v12.3.19** | Refine cancellation stops both judges, including one still starting. Design Lineage keeps saved designs on their Git branch and can list legacy filenames. Develop detects changes consistently across locales. The Codex hook recognizes non-interactive commands with root options. |
 | **v12.3.17** | Finish Branch runs the checkout's tests before review, even from a subdirectory. Spec reports provider readiness and stops before saving state or preparing a feature when neither Codex nor Antigravity is ready. |
 | **v12.3.16** | Staged Review verifies that spec compliance and code quality use the same diff. It checks both required sections of the saved intent contract before spec compliance. |
 | **v12.3.15** | Develop pins the checkpoint to the commit read at the start of the checkpoint step. Quick Mode saves summaries in the checkout root and includes the full task file list from any subdirectory. |

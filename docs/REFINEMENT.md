@@ -347,10 +347,10 @@ Reserve other external calls with `refinement-run.py reserve`. It records
 `pair_id`, `calls`, `deadline`, and `max_calls` under `.dispatch-lock`. Preserve the deadline and total
 budget on resume. Failed and interrupted reservations remain spent. A pair ID
 cannot dispatch twice. A stale lock requires inspection of its saved evidence.
-The pair helper waits for both seats under one deadline and cancels only its own
-process groups. It produces raw responses, never valid-score claims. The host
-must inspect both result identities, assemble the assessment, and run the score
-validator. One successful seat cannot become a passing pair.
+The pair helper waits for both seats under one deadline. Cancellation stops both
+judges, including a judge that is still starting. The helper returns raw
+responses. The host checks both result identities, assembles the assessment,
+and runs the score validator. A passing pair requires both seats.
 
 ### Judge request size
 
