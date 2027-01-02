@@ -167,7 +167,7 @@ PY
     test_case "numbered list coaching works without Python and preserves literal escapes"
     fallback_bin="$TEST_TMP_DIR/done-criteria-no-python"
     mkdir -p "$fallback_bin"
-    for fallback_tool in uname cat grep sed head; do
+    for fallback_tool in uname cat grep sed head awk; do
         ln -s "$(command -v "$fallback_tool")" "$fallback_bin/$fallback_tool"
     done
     fallback_list='{"prompt":"Please handle \"both\" items:\n\t1. README wording\n\t2. Version number"}'
@@ -178,6 +178,29 @@ PY
         test_pass
     else
         test_fail "Python-free hook did not distinguish a real list from literal newline escapes"
+    fi
+
+    test_case "Python-free hook handles long multiline prompts within the dispatch limit"
+    if python3 - "$BASH" "$PROJECT_ROOT" "$fallback_bin" <<'PY'
+import json
+import os
+import subprocess
+import sys
+
+bash, root, fallback_bin = sys.argv[1:]
+payload = json.dumps({"prompt": "Review these items:\n1. README wording\n2. Version number\n"
+                      + "line of pasted log detail\n" * 4000})
+result = subprocess.run(
+    [bash, root + "/hooks/done-criteria.sh"],
+    input=payload, env=dict(os.environ, PATH=fallback_bin, OCTO_DONE_CRITERIA="on"),
+    capture_output=True, text=True, check=True, timeout=2,
+)
+assert "Compound task detected" in result.stdout
+PY
+    then
+        test_pass
+    else
+        test_fail "Python-free hook did not report a long numbered list within two seconds"
     fi
 
     test_case "global context reinforcement is silent without an active matching workflow"

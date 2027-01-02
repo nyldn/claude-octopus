@@ -62,23 +62,24 @@ if [[ -z "$prompt" ]]; then
     # Match complete strings so escaped quotes do not truncate the prompt.
     prompt_pattern='"(prompt|message|content)"[[:space:]]*:[[:space:]]*"(([^"\\]|\\.)*)"'
     if [[ "$input" =~ $prompt_pattern ]]; then
-        encoded_prompt="${BASH_REMATCH[2]}"
-        # Decode escapes relevant to the heuristics one at a time. In particular,
-        # a literal backslash followed by n must not start a new list item.
-        while [[ "$encoded_prompt" == *\\* ]]; do
-            prompt+="${encoded_prompt%%\\*}"
-            encoded_prompt="${encoded_prompt#*\\}"
-            escape="${encoded_prompt:0:1}"
-            encoded_prompt="${encoded_prompt:1}"
-            case "$escape" in
-                n) prompt+=$'\n' ;;
-                r) prompt+=$'\r' ;;
-                t) prompt+=$'\t' ;;
-                \\|\") prompt+="$escape" ;;
-                *) prompt+="\\$escape" ;;
-            esac
-        done
-        prompt+="$encoded_prompt"
+        # Decode escapes in one pass, keeping literal backslashes distinct
+        # from JSON newlines. The C locale makes character offsets byte-based.
+        prompt=$(printf '%s\n' "${BASH_REMATCH[2]}" | LC_ALL=C awk '
+            {
+                size = length($0)
+                for (i = 1; i <= size; i++) {
+                    ch = substr($0, i, 1)
+                    if (ch == "\\") {
+                        ch = substr($0, ++i, 1)
+                        if (ch == "n") ch = "\n"
+                        else if (ch == "r") ch = "\r"
+                        else if (ch == "t") ch = "\t"
+                        else if (ch != "\\" && ch != "\"") ch = "\\" ch
+                    }
+                    printf "%s", ch
+                }
+            }
+        ')
     fi
 fi
 [[ -z "$prompt" ]] && exit 0
