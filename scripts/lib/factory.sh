@@ -369,10 +369,17 @@ After all scenarios, output:
         return 1
     fi
     local eval_result="" evaluator
-    for evaluator in agy codex claude; do
-        eval_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \
-            "$evaluator" "$holdout_prompt" "${TIMEOUT:-300}" "qa-reviewer" "factory" "" require-complete 2>/dev/null) ||
+    local -a factory_agents
+    # Standalone holdout callers can source factory.sh without the orchestrator.
+    if ! declare -F _factory_routes >/dev/null; then
+        source "$(dirname "${BASH_SOURCE[0]}")/factory-spec.sh" || return 1
+    fi
+    _factory_routes holdout qa-reviewer agy codex claude || return 1
+    for evaluator in "${factory_agents[@]}"; do
+        eval_result=$(_factory_dispatch "$evaluator" "$holdout_prompt" "${TIMEOUT:-300}" qa-reviewer) || {
+            [[ $? != 74 ]] || return 1
             eval_result=""
+        }
         if [[ ! -f "$holdout_file" ]] || ! cmp -s -- "$holdout_file" <(printf '%s' "$holdout_content"); then
             log ERROR "Factory holdout scenarios changed during evaluation: $holdout_file"
             return 1

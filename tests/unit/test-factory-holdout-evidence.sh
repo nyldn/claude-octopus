@@ -4,6 +4,14 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
+unset OCTO_ALLOWED_PROVIDERS OCTOPUS_PROVIDERS_CONFIG OCTOPUS_FACTORY_AGENT \
+    OCTOPUS_FACTORY_QUALITY_AGENT OCTOPUS_FACTORY_SCENARIOS_AGENT \
+    OCTOPUS_FACTORY_HOLDOUT_AGENT OCTOPUS_FACTORY_SATISFACTION_AGENT \
+    OCTOPUS_QUALITY_AGENT OCTOPUS_SCENARIOS_AGENT OCTOPUS_HOLDOUT_AGENT OCTOPUS_SATISFACTION_AGENT
+export HOME="$TEST_TMP_DIR/home"
+export OCTOPUS_CONFIG_DIR="$HOME/.claude-octopus/config"
+export XDG_CACHE_HOME="$TEST_TMP_DIR/cache"
+mkdir -p "$OCTOPUS_CONFIG_DIR" "$XDG_CACHE_HOME"
 source "$PROJECT_ROOT/scripts/lib/factory.sh"
 source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
 test_suite "Factory holdout evidence"
@@ -27,6 +35,192 @@ run_agent_sync() {
     printf '%s\n' "$2" | awk '/^### Scenario [0-9]+:/ { print; print "**Verdict:** PASS" }'
     echo 'Score: 1.00'
 }
+
+test_case "Factory routes each operation and skips excluded providers even without health checks"
+if (
+    run_dir="$TEST_TMP_DIR/routing"
+    mkdir -p "$run_dir"
+    source "$PROJECT_ROOT/scripts/lib/model-resolver.sh"
+    source "$PROJECT_ROOT/scripts/lib/agent-spec.sh"
+    PLUGIN_DIR="$PROJECT_ROOT"
+    OCTOPUS_PROVIDERS_CONFIG="$run_dir/providers.json"
+    printf 'Check the invoice total.\n' > "$run_dir/spec.md"
+    printf '### Scenario 1: total\nCheck the sum.\n' > "$run_dir/scenarios-holdout.md"
+    cat > "$OCTOPUS_PROVIDERS_CONFIG" <<'JSON'
+{"routing":{"roles":{"spec-quality-analyst":{"provider":"openrouter","model":"openai/gpt-5.3"}},
+            "phases":{"factory":"commandcode:research"},
+            "fallbackChains":{"factory":[{"provider":"openai-compatible","model":"fixture-model"},
+                                         {"provider":"codex"}]}},
+ "providers":{"commandcode":{"research":"deepseek/deepseek-v4-pro"}}}
+JSON
+    run_agent_sync() {
+        printf '%s %s\n' "$4" "$1" >> "$run_dir/calls"
+        case "$4" in
+            spec-quality-analyst) echo '{"completeness":1,"clarity":1,"testability":1,"feasibility":1,"specificity":1,"structure":1,"consistency":1,"behavioral_coverage":1,"constraint_clarity":1,"dependency_completeness":1,"acceptance_criteria":1,"complexity_match":1}' ;;
+            qa-engineer) printf '### Scenario 1: invoice\nCheck the total.\n' ;;
+            qa-reviewer) printf '### Scenario 1: total\n**Verdict:** PASS\nScore: 1.00\n' ;;
+            evaluator) printf 'behavior_coverage: 1\nconstraint_adherence: 1\nquality: 1\n' ;;
+        esac
+    }
+    OCTOPUS_OPENROUTER_MODEL=openai/gpt-5.4 score_nlspec_quality "$run_dir/spec.md" "$run_dir" || exit 1
+    generate_factory_scenarios "$run_dir/spec.md" "$run_dir" || exit 1
+    OCTOPUS_FACTORY_AGENT=agy
+    OCTOPUS_FACTORY_QUALITY_AGENT=codex score_nlspec_quality "$run_dir/spec.md" "$run_dir" || exit 1
+    OCTOPUS_FACTORY_SCENARIOS_AGENT=codex generate_factory_scenarios "$run_dir/spec.md" "$run_dir" || exit 1
+    OCTO_ALLOWED_PROVIDERS=codex,agy
+    run_holdout_tests "$run_dir" || exit 1
+    OCTOPUS_FACTORY_HOLDOUT_AGENT=openai-tools:fixture-model run_holdout_tests "$run_dir" || exit 1
+    OCTOPUS_FACTORY_SATISFACTION_AGENT=openai-compatible-agent:fixture-model score_satisfaction "$run_dir" 0.9 1 || exit 1
+    diff -u - "$run_dir/calls" <<'EXPECTED'
+spec-quality-analyst openrouter:openai/gpt-5.4
+qa-engineer commandcode:deepseek/deepseek-v4-pro
+spec-quality-analyst codex
+qa-engineer codex
+qa-reviewer agy
+qa-reviewer codex
+evaluator codex
+EXPECTED
+); then test_pass
+else test_fail "Unexpected Factory provider or model"; fi
+
+test_case "Factory preserves the historical executor for model-only routes"
+if (
+    unset OCTO_ALLOWED_PROVIDERS OCTOPUS_FACTORY_AGENT OCTOPUS_FACTORY_QUALITY_AGENT \
+        OCTOPUS_CLAUDE_MODEL CLAUDE_MODEL OCTOPUS_CLAUDE_ALLOWED_MODELS
+    source "$PROJECT_ROOT/scripts/lib/model-resolver.sh"
+    source "$PROJECT_ROOT/scripts/lib/dispatch.sh"
+    PLUGIN_DIR="$PROJECT_ROOT"
+    _BARE_OPT=""
+    OCTOPUS_PROVIDERS_CONFIG="$TEST_TMP_DIR/model-only-routes.json"
+    for route in '"claude-sonnet-5-6"' '{"model":"claude-sonnet-5-6"}'; do
+        jq -n --argjson route "$route" '{routing:{roles:{"spec-quality-analyst":$route}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+        factory_agents=()
+        _factory_routes quality spec-quality-analyst claude-sonnet agy || exit 1
+        [[ "${factory_agents[0]}" == claude-sonnet:claude-sonnet-5-6 ]] || exit 1
+        get_agent_command "${factory_agents[0]}" factory spec-quality-analyst >/dev/null || exit 1
+    done
+); then test_pass
+else test_fail "A saved model-only route did not construct a dispatchable Claude command"; fi
+
+test_case "Factory keeps saved executor aliases with registered provider prefixes"
+if (
+    unset OCTO_ALLOWED_PROVIDERS OCTOPUS_FACTORY_AGENT OCTOPUS_FACTORY_SCENARIOS_AGENT
+    OCTOPUS_PROVIDERS_CONFIG="$TEST_TMP_DIR/saved-executor-aliases.json"
+    for executor in claude-opus-fast codex-mini commandcode-research openrouter-glm5; do
+        jq -n --arg executor "$executor" '{routing:{roles:{"qa-engineer":$executor}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+        factory_agents=()
+        _factory_routes scenarios qa-engineer codex agy claude || exit 1
+        [[ "${factory_agents[0]}" == "$executor" ]] || exit 1
+    done
+); then test_pass
+else test_fail "Factory switched providers for a saved executor alias"; fi
+
+test_case "Factory applies migration and the model allowlist before pinning a saved route"
+if (
+    unset OCTO_ALLOWED_PROVIDERS OCTOPUS_FACTORY_AGENT OCTOPUS_FACTORY_QUALITY_AGENT \
+        OCTOPUS_CODEX_MODEL OCTOPUS_CODEX_ALLOWED_MODELS
+    export HOME="$TEST_TMP_DIR/factory-migration-home"
+    export OCTOPUS_CONFIG_DIR="$HOME/.claude-octopus/config"
+    unset OCTOPUS_PROVIDERS_CONFIG OCTOPUS_MODEL_READ_ONLY
+    source "$PROJECT_ROOT/scripts/lib/model-resolver.sh"
+    source "$PROJECT_ROOT/scripts/lib/provider-routing.sh"
+    source "$PROJECT_ROOT/scripts/lib/dispatch.sh"
+    PLUGIN_DIR="$PROJECT_ROOT"
+    mkdir -p "$HOME/.claude-octopus/config"
+    cat > "$HOME/.claude-octopus/config/providers.json" <<'JSON'
+{"version":"3.0","providers":{"codex":{"default":"gpt-5.6-sol"}},"routing":{"phases":{"factory":"codex:default"}}}
+JSON
+    factory_agents=()
+    _factory_routes quality spec-quality-analyst claude-sonnet agy || exit 1
+    [[ "${factory_agents[0]}" == codex:gpt-6.2-sol ]] || exit 1
+    OCTOPUS_CODEX_ALLOWED_MODELS=gpt-6.1-terra
+    _factory_routes quality spec-quality-analyst claude-sonnet agy || exit 1
+    [[ "${factory_agents[0]}" == codex:gpt-6.1-terra ]]
+); then test_pass
+else test_fail "Factory pinned a stale or disallowed automatic model"; fi
+
+for gateway_fixture in atlascloud:ATLASCLOUD_MODEL cheaperinference:CHEAPER_INFERENCE_MODEL \
+    uberllm:UBERLLM_MODEL api-route:API_ROUTE_MODEL litellm:LITELLM_MODEL; do
+    gateway=${gateway_fixture%%:*}
+    native_var=${gateway_fixture#*:}
+    test_case "Factory preserves the saved $gateway model and builds a dispatchable command"
+    if (
+        unset OCTO_ALLOWED_PROVIDERS OCTOPUS_FACTORY_AGENT OCTOPUS_FACTORY_SCENARIOS_AGENT
+        unset ATLASCLOUD_MODEL CHEAPER_INFERENCE_MODEL UBERLLM_MODEL API_ROUTE_MODEL LITELLM_MODEL
+        unset OCTOPUS_ATLASCLOUD_MODEL OCTOPUS_CHEAPERINFERENCE_MODEL OCTOPUS_UBERLLM_MODEL \
+            OCTOPUS_API_ROUTE_MODEL OCTOPUS_LITELLM_MODEL
+        unset ATLASCLOUD_ALLOWED_MODELS CHEAPER_INFERENCE_ALLOWED_MODELS UBERLLM_ALLOWED_MODELS \
+            API_ROUTE_ALLOWED_MODELS LITELLM_ALLOWED_MODELS LITELLM_BASE_URL
+        source "$PROJECT_ROOT/scripts/lib/dispatch.sh"
+        PLUGIN_DIR="$PROJECT_ROOT"
+        OCTOPUS_PROVIDERS_CONFIG="$TEST_TMP_DIR/gateway-route.json"
+        for route_scope in role phase; do
+            if [[ "$route_scope" == role ]]; then
+                jq -n --arg gateway "$gateway" \
+                    '{providers:{($gateway):{default:"fixture-default"}},
+                      routing:{roles:{"qa-engineer":($gateway + ":fixture-pinned")}}}' \
+                    > "$OCTOPUS_PROVIDERS_CONFIG"
+            else
+                jq -n --arg executor "$gateway-agent" \
+                    '{routing:{phases:{factory:{provider:$executor,model:"fixture-pinned"}}}}' \
+                    > "$OCTOPUS_PROVIDERS_CONFIG"
+            fi
+            factory_agents=()
+            _factory_routes scenarios qa-engineer codex agy claude || exit 1
+            [[ "${factory_agents[0]}" == "$gateway-agent:fixture-pinned" ]] || exit 1
+            command_line=$(get_agent_command "${factory_agents[0]}" factory qa-engineer) || exit 1
+            [[ "$command_line " == *" --model fixture-pinned "* ]] || exit 1
+        done
+        env_var=$(octo_provider_model_env "$gateway") || exit 1
+        export "$env_var=fixture-env"
+        _factory_routes scenarios qa-engineer codex agy claude || exit 1
+        [[ "${factory_agents[0]}" == "$gateway-agent:fixture-env" ]] || exit 1
+        allowed_var=$(octo_provider_model_allowlist_var "$gateway") || exit 1
+        export "$allowed_var=fixture-other"
+        ! _factory_routes scenarios qa-engineer codex agy claude
+    ); then test_pass
+    else test_fail "Factory substituted a gateway default or lost the configured executor"; fi
+
+    test_case "Factory accepts an explicit-only $gateway model from its native environment pin"
+    if (
+        unset ATLASCLOUD_MODEL CHEAPER_INFERENCE_MODEL UBERLLM_MODEL API_ROUTE_MODEL LITELLM_MODEL
+        unset OCTOPUS_ATLASCLOUD_MODEL OCTOPUS_CHEAPERINFERENCE_MODEL OCTOPUS_UBERLLM_MODEL \
+            OCTOPUS_API_ROUTE_MODEL OCTOPUS_LITELLM_MODEL
+        unset ATLASCLOUD_ALLOWED_MODELS CHEAPER_INFERENCE_ALLOWED_MODELS UBERLLM_ALLOWED_MODELS \
+            API_ROUTE_ALLOWED_MODELS LITELLM_ALLOWED_MODELS
+        source "$PROJECT_ROOT/scripts/lib/dispatch.sh"
+        PLUGIN_DIR="$PROJECT_ROOT"
+        OCTOPUS_PROVIDERS_CONFIG="$TEST_TMP_DIR/gateway-frontier.json"
+        jq -n --arg gateway "$gateway" \
+            '{routing:{roles:{"qa-engineer":{provider:$gateway,model:"gpt-6.2-astra"}}}}' \
+            > "$OCTOPUS_PROVIDERS_CONFIG"
+        factory_agents=()
+        if _factory_routes scenarios qa-engineer codex agy claude; then exit 1; fi
+
+        export "$native_var=gpt-6.2-astra"
+        _factory_routes scenarios qa-engineer codex agy claude || exit 1
+        [[ "${factory_agents[0]}" == "$gateway-agent:gpt-6.2-astra" ]] || exit 1
+
+        env_var=$(octo_provider_model_env "$gateway") || exit 1
+        export "$env_var=fixture-legacy-pin"
+        _factory_routes scenarios qa-engineer codex agy claude || exit 1
+        [[ "${factory_agents[0]}" == "$gateway-agent:gpt-6.2-astra" ]] || exit 1
+
+        allowed_var=$(octo_provider_model_allowlist_var "$gateway") || exit 1
+        export "$allowed_var=fixture-other"
+        ! _factory_routes scenarios qa-engineer codex agy claude
+    ); then test_pass
+    else test_fail "Factory discarded native pin precedence or bypassed a model restriction"; fi
+
+    test_case "Factory normalizes an unqualified explicit $gateway override"
+    if (
+        unset OCTOPUS_PROVIDERS_CONFIG
+        factory_agents=()
+        OCTOPUS_FACTORY_SCENARIOS_AGENT="$gateway" _factory_routes scenarios qa-engineer codex agy claude &&
+            [[ "${factory_agents[0]}" == "$gateway-agent" ]]
+    ); then test_pass
+    else test_fail "Factory retained a provider ID instead of its dispatch executor"; fi
+done
 
 for input in missing empty unstructured header headings single; do
     test_case "holdout rejects $input evidence before calling a provider"
@@ -607,7 +801,7 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
             format_review_scorecard() { :; }
             write_structured_decision() { :; }
             octopus_complete() { :; }
-            octo_provider_allowed() { return 1; }
+            OCTO_ALLOWED_PROVIDERS=codex
             run_agent_sync() {
                 if [[ "$5" == ink ]]; then
                     if [[ "$pipeline_case" == ink-review-unavailable ]]; then return 42; fi
@@ -2519,6 +2713,49 @@ for scoring_case in primary fallback oversize reserved-marker marker-lookalike; 
     ); then test_pass; else test_fail "satisfaction scoring omitted a constraint or sent a truncated prompt"; fi
 done
 
+for scoring_case in capped-stock capped-configured capped-chain persistence-failure changed-spec; do
+    test_case "satisfaction scoring retries only eligible capped replies: $scoring_case"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
+        case_dir="$TEST_TMP_DIR/satisfaction-retry-$scoring_case"
+        mkdir -p "$case_dir" && cd "$case_dir" || exit 1
+        expected_spec=$'## Purpose\nCheck the output.\n'
+        printf '%s' "$expected_spec" > spec.md
+        OCTOPUS_PROVIDERS_CONFIG="$PWD/providers.json"
+        if [[ "$scoring_case" != capped-stock ]]; then
+            OCTOPUS_FACTORY_SATISFACTION_AGENT=claude-sonnet
+            printf '%s\n' '{"routing":{"fallbackChains":{"factory":[{"provider":"codex"}]}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+        fi
+        run_agent_sync() {
+            printf '%s\n' "$1" >> attempts
+            if [[ "$1" == claude-sonnet ]]; then
+                case "$scoring_case" in
+                    persistence-failure) return 74 ;;
+                    changed-spec) printf '\nChanged specification.\n' >> spec.md ;;
+                esac
+                printf 'behavior_coverage: 0\nconstraint_adherence: 0\nquality: 0\n'
+                return 65
+            fi
+            [[ "$scoring_case" != capped-chain ]] || return 65
+            printf 'behavior_coverage: 1\nconstraint_adherence: 1\nquality: 1\n'
+        }
+        status=0
+        score_satisfaction . 0.90 1 "$expected_spec" > result 2> errors || status=$?
+        case "$scoring_case" in
+            capped-configured)
+                [[ "$status" == 0 && "$(<attempts)" == $'claude-sonnet\ncodex' && "$(<result)" == '1|PASS' ]] &&
+                    jq -e '.composite == 1 and .verdict == "PASS"' satisfaction-scores.json >/dev/null
+                ;;
+            capped-chain)
+                [[ "$status" == 1 && "$(<attempts)" == $'claude-sonnet\ncodex' && ! -s result && ! -e satisfaction-scores.json ]]
+                ;;
+            *)
+                [[ "$status" == 1 && "$(<attempts)" == claude-sonnet && ! -s result && ! -e satisfaction-scores.json ]]
+                ;;
+        esac
+    ); then test_pass; else test_fail "unexpected satisfaction retry for $scoring_case"; fi
+done
+
 test_case "Factory rejects a reserved marker before contacting a provider"
 if (
     source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
@@ -3108,6 +3345,8 @@ nqs_cases=(
     wrapped-fallback nested-wrapper malformed-wrapper extreme-exponent
     integer-score fenced-score fenced-crlf wrapped-crlf warn-score low-score
     just-below-warn just-below-pass evidence-failure missing-validator validator-error
+    capped-primary capped-configured-primary provider-persistence-failure
+    codex-quality-readonly stock-quality-unavailable configured-quality-unavailable
 )
 for nqs_case in "${nqs_cases[@]}"; do
     test_case "Factory admits only successful complete NQS evidence: $nqs_case"
@@ -3117,6 +3356,18 @@ for nqs_case in "${nqs_cases[@]}"; do
         mkdir -p "$TEST_TMP_DIR/nqs-$nqs_case"
         cd "$TEST_TMP_DIR/nqs-$nqs_case" || exit 1
         printf '# Fixture spec\n' > spec.md
+        OCTOPUS_PROVIDERS_CONFIG="$PWD/providers.json"
+        unset OCTOPUS_FACTORY_QUALITY_AGENT OCTOPUS_FACTORY_AGENT OCTOPUS_QUALITY_AGENT
+        case "$nqs_case" in
+            capped-configured-primary|configured-quality-unavailable)
+                OCTOPUS_FACTORY_QUALITY_AGENT=claude-sonnet
+                printf '%s\n' '{"routing":{"fallbackChains":{"factory":[{"provider":"agy"}]}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+                ;;
+            codex-quality-readonly)
+                OCTOPUS_FACTORY_QUALITY_AGENT=codex
+                OCTOPUS_CODEX_SANDBOX=workspace-write
+                ;;
+        esac
         scorecard() {
             jq -n --argjson score "$1" '
                 ["completeness", "clarity", "testability", "feasibility", "specificity",
@@ -3150,6 +3401,14 @@ for nqs_case in "${nqs_cases[@]}"; do
                     partial) printf '{"completeness":1.0}\n' ;;
                     empty-primary|wrapped-fallback|wrapped-crlf|nested-wrapper|malformed-wrapper|invalid-fallback) return 0 ;;
                     empty-failed-primary) return 42 ;;
+                    capped-primary|capped-configured-primary) return 65 ;;
+                    stock-quality-unavailable|configured-quality-unavailable)
+                        printf '[Provider claude-sonnet unavailable: fixture]\n'
+                        return 1 ;;
+                    codex-quality-readonly)
+                        printf '%s\n' "$OCTOPUS_CODEX_SANDBOX" > sandbox-mode
+                        scorecard 1 ;;
+                    provider-persistence-failure) return 74 ;;
                     duplicate) scorecard 1 | jq -c . | sed 's/^{"completeness":1,/{"completeness":0.0,"completeness":1.0,/' ;;
                     out-of-range) scorecard 1.1 | jq -c . ;;
                     extreme-exponent) scorecard 2 | jq -c . | sed 's/:2/:1e-100000000/g' ;;
@@ -3197,9 +3456,21 @@ for nqs_case in "${nqs_cases[@]}"; do
             fi
             exit $?
         fi
+        if [[ "$nqs_case" == provider-persistence-failure ]]; then
+            rc=0
+            score_nlspec_quality spec.md . > summary 2> errors || rc=$?
+            [[ "$rc" == 1 && ! -e nqs-scores.json && ! -s summary &&
+               "$(cat providers)" == claude-sonnet ]]
+            exit $?
+        fi
         result=$(score_nlspec_quality spec.md . 2> errors) || exit 1
         case "$nqs_case" in
-            failed-provider|partial|duplicate|out-of-range|boolean|invalid-json|extreme-exponent)
+            codex-quality-readonly)
+                [[ "$result" == '100|PASS' && "$(cat providers)" == codex &&
+                   "$(cat sandbox-mode)" == read-only && "$OCTOPUS_CODEX_SANDBOX" == workspace-write ]]
+                exit $?
+                ;;
+            failed-provider|partial|duplicate|out-of-range|boolean|invalid-json|extreme-exponent|capped-primary|stock-quality-unavailable)
                 [[ "$result" == '0|FAIL' && ! -e nqs-scores.json &&
                    "$(cat providers)" == claude-sonnet ]]
                 exit $?

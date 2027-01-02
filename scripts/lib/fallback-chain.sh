@@ -196,13 +196,28 @@ octo_fallback_canonical_agent_spec() {
     fi
 }
 
+# These gateways prefer their native model variable to the registry variable.
+octo_gateway_native_model_env() {
+    case "${1:-}" in
+        atlascloud) printf '%s\n' ATLASCLOUD_MODEL ;;
+        cheaperinference) printf '%s\n' CHEAPER_INFERENCE_MODEL ;;
+        uberllm) printf '%s\n' UBERLLM_MODEL ;;
+        api-route) printf '%s\n' API_ROUTE_MODEL ;;
+        litellm) printf '%s\n' LITELLM_MODEL ;;
+        *) return 1 ;;
+    esac
+}
+
 octo_fallback_spec_matches_invocation_pin() {
     local spec="${1:-}" provider="" model="" env_var="" pinned=""
     [[ "$spec" == *:* ]] || return 1
     provider="$(_octo_fallback_provider_identity "$spec")"
     model="${spec#*:}"
 
-    if declare -f octo_provider_model_env >/dev/null 2>&1; then
+    if env_var="$(octo_gateway_native_model_env "$provider")"; then
+        pinned="${!env_var:-}"
+    fi
+    if [[ -z "$pinned" ]] && declare -f octo_provider_model_env >/dev/null 2>&1; then
         env_var="$(octo_provider_model_env "$provider" 2>/dev/null || true)"
         [[ -n "$env_var" ]] && pinned="${!env_var:-}"
     fi
