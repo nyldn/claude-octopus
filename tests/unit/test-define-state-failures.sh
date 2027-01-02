@@ -589,6 +589,40 @@ else
     test_fail "Discover guidance does not consistently use SYNTHESIS_FILE in: ${guidance_failures[*]}"
 fi
 
+test_case "Discover credits the active host for in-conversation synthesis"
+if python3 -I - "$PROJECT_ROOT" <<'PY_SYNTHESIS_HOST'
+from pathlib import Path
+import re
+import sys
+
+root = Path(sys.argv[1])
+trees = ('skills', 'codex-skills', 'portable-skills', 'adapters/factory/skills')
+failures = []
+for tree in trees:
+    references = root / tree / 'flow-discover/references'
+    prepare = (references / 'prepare.md').read_text()
+    guidance = (references / 'guidance.md').read_text()
+    synthesis = (references / 'synthesize.md').read_text()
+
+    if prepare.count('Synthesis: ${synthesis_host}') != 2 or re.search(
+        r'^🔵 Claude:.*synthesis', prepare, re.M
+    ):
+        failures.append(f'{tree}: each preflight banner must credit the active host')
+    if len(re.findall(r'^ *### In-Conversation Synthesis$', guidance, re.M)) != 3 or (
+        'Claude Synthesis' in guidance or 'Claude (You)' in guidance
+    ):
+        failures.append(f'{tree}: presentation examples must identify in-conversation synthesis')
+    if '*Synthesis: <model or host that wrote the synthesis>*' not in synthesis or (
+        'Claude Synthesizes' in synthesis or 'You (Claude)' in synthesis
+    ):
+        failures.append(f'{tree}: the synthesis recipe must credit its author separately')
+
+for failure in failures:
+    print(failure, file=sys.stderr)
+sys.exit(bool(failures))
+PY_SYNTHESIS_HOST
+then test_pass; else test_fail "Discover misattributes in-conversation synthesis"; fi
+
 test_case "Discover uses one preparation banner per context"
 if python3 -I - "$PROJECT_ROOT" <<'PY_BANNERS'
 from pathlib import Path
