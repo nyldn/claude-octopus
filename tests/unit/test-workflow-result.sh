@@ -114,6 +114,26 @@ else
     test_fail "decision dependency or claim rules are incomplete"
 fi
 
+test_case "Writing Plans can finish without dispatch or a saved artifact"
+if (
+    for tree in skills .claude/skills codex-skills portable-skills adapters/factory/skills; do
+        plan_skill="$PROJECT_ROOT/$tree/skill-writing-plans/SKILL.md"
+        if grep -Eq '(^execution_mode: enforced$|orchestrate_sh_executed|output_artifact_exists|preserves an enforced workflow contract)' "$plan_skill" ||
+           ! awk '
+                /^# Writing Plans$/ { body = 1 }
+                body && /orchestrate\.sh/ { dispatch = 1 }
+                /^### Plan Storage/ { storage = 1 }
+                storage && /read-only planning mode/ { read_only = 1 }
+                storage && /show the draft in the conversation/ { presented = 1 }
+                storage && /plan-storage\.sh/ { valid_storage = read_only && presented }
+                END { exit (dispatch || !valid_storage) }
+            ' "$plan_skill"; then
+            printf '%s requires execution or may try to save during read-only planning\n' "$tree" >&2
+            exit 1
+        fi
+    done
+); then test_pass; else test_fail "Writing Plans requires dispatch or a disk artifact"; fi
+
 test_case "prototype is explicit, bounded, and registered"
 prototype="$PROJECT_ROOT/.claude/skills/skill-prototype/SKILL.md"
 if grep -q '^disable-model-invocation: true$' "$prototype" &&
