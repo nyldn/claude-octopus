@@ -117,15 +117,14 @@ fi
 check_writing_plans_contract() {
     awk '
         /^# Writing Plans$/ { body = 1 }
-        body && /orchestrate\.sh/ { dispatch = 1 }
-        /^### Execution Options$/ { section = "execution" }
-        section == "execution" && /\/octo[:-]/ { host_specific_command = 1 }
+        body && /orchestrate\.sh|\/octo[:-]|\$flow-[[:alnum:]-]+/ { dispatch = 1 }
+        /^### Execution Options$/ { execution_options = 1 }
         /^### Plan Storage$/ { section = "storage" }
         section == "storage" && /read-only planning mode/ { read_only = 1 }
         section == "storage" && /show the draft in the conversation/ { presented = 1 }
         section == "storage" && /Skip destination resolution and file writes/ { skips_writes = 1 }
         section == "storage" && /plan-storage\.sh/ { valid_storage = read_only && presented && skips_writes }
-        END { exit (!body || dispatch || host_specific_command || !valid_storage) }
+        END { exit (!body || !execution_options || dispatch || !valid_storage) }
     ' "$@"
 }
 
@@ -141,6 +140,20 @@ if (
         if sed 's/Skip destination resolution and file writes in this mode\./Resolve a destination and write the draft in this mode./' "$plan_skill" |
            check_writing_plans_contract; then
             printf '%s accepted a write during read-only planning\n' "$tree" >&2
+            exit 1
+        fi
+        for invocation in '`$flow-develop`' '`/octo:develop`' '`/octo-develop`'; do
+            if awk -v invocation="$invocation" '
+                { print }
+                /^### Execution Options$/ { print "Before completing the plan, you must run " invocation "." }
+            ' "$plan_skill" | check_writing_plans_contract; then
+                printf '%s accepted mandatory execution via %s\n' "$tree" "$invocation" >&2
+                exit 1
+            fi
+        done
+        if sed 's/^### Execution Options$/### Plan Execution Options/' "$plan_skill" |
+           check_writing_plans_contract; then
+            printf '%s accepted a missing execution options heading\n' "$tree" >&2
             exit 1
         fi
     done
