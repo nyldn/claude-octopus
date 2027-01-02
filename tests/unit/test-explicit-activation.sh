@@ -146,6 +146,24 @@ PY
         test_fail "opt-in done criteria did not engage: ${output:-<empty>}"
     fi
 
+    test_case "compound-task coaching detects numbered lists on separate lines"
+    numbered_failures=()
+    for numbered_prompt in \
+        'Please do these:\n1. Update the README\n2. Bump the version number' \
+        'Two things for the release:\n1) README wording\n2) version number in package.json'; do
+        numbered_input="{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"plain\",\"prompt\":\"${numbered_prompt}\"}"
+        output="$(printf '%s' "$numbered_input" | HOME="$home_dir" OCTO_DONE_CRITERIA=on "$PROJECT_ROOT/hooks/done-criteria.sh")"
+        [[ "$output" == *"Compound task detected"* ]] || numbered_failures+=("$numbered_prompt")
+    done
+    single_input='{"hook_event_name":"UserPromptSubmit","session_id":"plain","prompt":"Please look into this one:\n1. The README wording is out of date"}'
+    output="$(printf '%s' "$single_input" | HOME="$home_dir" OCTO_DONE_CRITERIA=on "$PROJECT_ROOT/hooks/done-criteria.sh")"
+    [[ -z "$output" ]] || numbered_failures+=("single item: $output")
+    if [[ ${#numbered_failures[@]} -eq 0 ]]; then
+        test_pass
+    else
+        test_fail "numbered list detection failed for: ${numbered_failures[*]}"
+    fi
+
     test_case "global context reinforcement is silent without an active matching workflow"
     output="$(printf '%s' '{"hook_event_name":"SessionStart","session_id":"plain"}' \
     | HOME="$home_dir" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" "$PROJECT_ROOT/hooks/context-reinforcement.sh")"

@@ -71,8 +71,13 @@ fi
 
 compound=false
 
-# Pattern 1: Numbered lists (1. foo 2. bar  OR  1) foo 2) bar)
+# Pattern 1: Numbered lists (1. foo 2. bar  OR  1) foo 2) bar), inline or one
+# item per line. grep matches line by line, so count line-start items separately.
 if grep -qE '(^|[[:space:]])[0-9]+[.)][[:space:]].*[0-9]+[.)][[:space:]]' <<< "$prompt"; then
+    compound=true
+fi
+numbered_count=$(grep -cE '^[[:space:]]*[0-9]+[.)][[:space:]]' <<< "$prompt" 2>/dev/null) || numbered_count=0
+if [[ "$numbered_count" -ge 2 ]]; then
     compound=true
 fi
 
