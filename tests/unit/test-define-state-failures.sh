@@ -608,6 +608,13 @@ for tree in trees:
         r'^🔵 Claude:.*synthesis', prepare, re.M
     ):
         failures.append(f'{tree}: each preflight banner must credit the active host')
+    banners = re.findall(r'^`{3}[^\n]*\n(.*?)^`{3}[ \t]*$', prepare, re.M | re.S)
+    for context in ('Dev', 'Knowledge'):
+        banner = next((block for block in banners if f'[{context}] Discover Phase:' in block), '')
+        if '🔵 Claude CLI: ${claude_status}' not in banner.splitlines():
+            failures.append(f'{tree}: the {context} banner must show Claude CLI availability')
+    if '`claude:`' not in prepare:
+        failures.append(f'{tree}: Claude CLI availability must come from the provider check')
     if len(re.findall(r'^ *### In-Conversation Synthesis$', guidance, re.M)) != 3 or (
         'Claude Synthesis' in guidance or 'Claude (You)' in guidance
     ):
