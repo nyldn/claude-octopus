@@ -148,6 +148,8 @@ Single-model reviews share correlated blind spots. Octopus dispatches independen
 | Phase 3: Develop | `/octo:develop` | Scoped implementation (`tangle`) with quality gates and isolated worktrees |
 | Phase 4: Deliver | `/octo:deliver` | Adversarial validation (`ink`), security review, and go/no-go consensus scoring |
 
+For a plan on its own, Writing Plans presents the draft and waits for you to choose an execution step. See [Writing Plans and draft storage](skills/skill-writing-plans/SKILL.md#plan-storage).
+
 ### How 12 External Providers Work Together
 
 Claude Octopus coordinates twelve external provider integrations alongside the built-in Claude Code host (with twelve external providers checking the host's work and a 75% consensus gate):

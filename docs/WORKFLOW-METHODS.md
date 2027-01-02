@@ -131,10 +131,14 @@ and a required workflow state write fails, it reports the published artifact
 or pointer and the failed operation. Inspect the saved state before retrying.
 If a provider usage counter cannot be saved, Spec warns and continues.
 
-Standalone Writing Plans runs resolve a new draft path through Octopus plan
-storage and report that path after saving. A calling workflow can supply its
-own destination and publication steps. If the host cannot save the draft, it
-shows the draft in the conversation and identifies it as unsaved.
+**Writing Plans** presents the plan and waits for your choice before starting
+execution. In read-only planning mode, the draft stays in the conversation
+and Octopus skips destination resolution and file writes.
+
+When writing is available, standalone runs resolve a draft path through Octopus
+plan storage and report it after saving. Calling workflows can supply their own
+destination and publication steps. If saving fails, Writing Plans presents the
+draft in the conversation and identifies it as unsaved.
 
 Shipping checkpoints require the repository and clean commit recorded by the
 completed audit. Later source changes require a fresh audit. The tag names that
