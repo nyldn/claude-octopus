@@ -40,9 +40,15 @@ if [[ "${DISCOVER_REQUIRE_ALL:-}" != true && "${DISCOVER_REQUIRE_ALL:-}" != fals
   printf '%s\n' 'Restore the Discover policy recorded by the bootstrap before dispatch.' >&2
   exit 78
 fi
-if [[ "$DISCOVER_REQUIRE_ALL" == true && ! -d "${DISCOVER_STATUS_DIR:-}" ]]; then
-  printf '%s\n' 'Restore the private Discover seat receipt directory before dispatch.' >&2
-  exit 78
+if [[ "$DISCOVER_REQUIRE_ALL" == true ]]; then
+  if [[ ! "${TASK_ID:-}" =~ ^[[:alnum:]_-]+$ ]]; then
+    printf '%s\n' 'The Discover seat has an invalid task ID.' >&2
+    exit 78
+  fi
+  if [[ ! -d "${DISCOVER_STATUS_DIR:-}" || -L "${DISCOVER_STATUS_DIR:-}" ]]; then
+    printf '%s\n' 'Restore the private Discover seat receipt directory before dispatch.' >&2
+    exit 78
+  fi
 fi
 probe_rc=0
 OCTOPUS_RUN_ID="${RUN_ID:?}" \
@@ -52,7 +58,9 @@ OCTOPUS_RESEARCH_EVIDENCE="${OCTOPUS_RESEARCH_EVIDENCE:-true}" \
   --perspective-file "${PERSPECTIVE_FILE:?}" "${TASK_ID:?}" \
   --original-prompt-file "${ORIGINAL_PROMPT_FILE:?}" || probe_rc=$?
 if [[ "$DISCOVER_REQUIRE_ALL" == true ]]; then
-  printf '%s\n' "$probe_rc" > "${DISCOVER_STATUS_DIR:?}/${TASK_ID:?}.status" || exit 1
+  printf '%s\n' "$probe_rc" |
+    python3 -I "${OCTO_RESEARCH_ROOT:?}/scripts/helpers/private-atomic-write.py" \
+      "$DISCOVER_STATUS_DIR/$TASK_ID.status" || exit 1
 fi
 exit "$probe_rc"
 ```
@@ -67,6 +75,12 @@ case "${DISCOVER_REQUIRE_ALL:-}" in
       printf '%s\n' 'Restore the Discover run ID and record the planned Discover seat roster before dispatch.' >&2
       exit 78
     fi
+    for task_id in "${DISCOVER_TASK_IDS[@]}"; do
+      if [[ ! "$task_id" =~ ^[[:alnum:]_-]+$ ]]; then
+        printf '%s\n' 'The planned Discover seat roster contains an invalid task ID.' >&2
+        exit 78
+      fi
+    done
     DISCOVER_STATUS_DIR=$(mktemp -d "${TMPDIR:-/tmp}/octo-discover-status.XXXXXX") || exit 78
     if ! printf '%s\n' "$RUN_ID" "${#DISCOVER_TASK_IDS[@]}" "${DISCOVER_TASK_IDS[@]}" > "$DISCOVER_STATUS_DIR/roster"; then
       rm -f -- "$DISCOVER_STATUS_DIR/roster"

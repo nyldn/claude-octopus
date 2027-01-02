@@ -36,15 +36,20 @@ elif [[ "$1" == research-verify ]]; then
 else
   [[ "${OCTOPUS_RUN_ID:-}" == "$RUN_ID" ]] || exit 99
   [[ "$1" == --research-run && "$2" == "$RUN_ID" && "$3" == probe-single ]] || exit 2
+  if [[ -n "${PROBE_CALL_LOG:-}" ]]; then
+    printf '%s\\n' "$TASK_ID" >> "$PROBE_CALL_LOG" || exit 96
+  fi
   exit "$PROBE_STATUS"
 fi
 ''')
 orchestrator.chmod(0o755)
+receipt_writer = plugin / 'scripts/helpers/private-atomic-write.py'
+receipt_writer.parent.mkdir()
+shutil.copyfile(root / 'scripts/helpers/private-atomic-write.py', receipt_writer)
 state_manager = plugin / 'scripts/state-manager.sh'
 state_manager.write_text('#!/bin/sh\nprintf "%s\\n" "$0.fixture"\n')
 state_manager.chmod(0o755)
 handoff = plugin / 'scripts/helpers/discovery-handoff.py'
-handoff.parent.mkdir()
 handoff.write_text('import sys\nassert sys.argv[1] == "begin"\n')
 seats = Path(sys.argv[2]) / 'discover seat fixtures'
 seats.mkdir()
@@ -151,6 +156,12 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
             assert (rejected.returncode, rejected.stdout) == (78, ''), (tree, shell, rejected)
             assert 'record the planned Discover seat roster' in rejected.stderr, (tree, shell, rejected)
         existing_receipts = set(Path(setup_env['TMPDIR']).glob('octo-discover-status.*'))
+        invalid_roster = subprocess.run(
+            [shell, '-uc', 'DISCOVER_TASK_IDS=(first "invalid task")\n' + setup],
+            env=setup_env, capture_output=True, text=True)
+        assert invalid_roster.returncode == 78, (tree, shell, invalid_roster)
+        assert 'invalid task ID' in invalid_roster.stderr, (tree, shell, invalid_roster)
+        assert set(Path(setup_env['TMPDIR']).glob('octo-discover-status.*')) == existing_receipts
         missing_run = subprocess.run(
             [shell, '-uc', 'unset RUN_ID\nDISCOVER_TASK_IDS=(first second)\n' + setup],
             env=setup_env, capture_output=True, text=True)
@@ -177,16 +188,35 @@ printf() {
         assert roster_path.read_text() == 'fixture\n2\nfirst\nsecond\n', (tree, shell, setup_run)
     first, second = (receipt_path / name for name in ('first.status', 'second.status'))
     env['DISCOVER_STATUS_DIR'] = str(receipt_path)
+    called = seats / 'probe-calls'
     for policy in (None, '', 'unknown', 'false'):
-        dispatch_env = dict(env, PROBE_STATUS='47')
+        called.unlink(missing_ok=True)
+        dispatch_env = dict(env, PROBE_STATUS='47', PROBE_CALL_LOG=str(called))
         if policy is not None:
             dispatch_env['DISCOVER_REQUIRE_ALL'] = policy
         run = subprocess.run(['bash', '-uc', child], env=dispatch_env,
                              capture_output=True, text=True)
         assert run.returncode == (47 if policy == 'false' else 78), (tree, policy, run)
-        if policy != 'false':
+        if policy == 'false':
+            assert called.read_text() == 'first\n', (tree, run)
+        else:
             assert 'Restore the Discover policy' in run.stderr, (tree, policy, run)
+            assert not called.exists(), (tree, policy, run)
         assert not first.exists(), (tree, policy)
+    called.unlink()
+    for identity in ('', 'invalid task'):
+        run = subprocess.run(
+            ['bash', '-uc', child],
+            env=dict(env, PROBE_STATUS='47', PROBE_CALL_LOG=str(called),
+                     DISCOVER_REQUIRE_ALL='true', TASK_ID=identity),
+            capture_output=True, text=True)
+        assert run.returncode == 78 and not called.exists(), (tree, identity, run)
+    first.mkdir()
+    run = subprocess.run(['bash', '-uc', child],
+                         env=dict(env, PROBE_STATUS='0', DISCOVER_REQUIRE_ALL='true'),
+                         capture_output=True, text=True)
+    assert run.returncode == 1 and first.is_dir(), (tree, run)
+    first.rmdir()
     for status in (0, 1, 124):
         run = subprocess.run(['bash', '-c', child],
                              env=dict(env, PROBE_STATUS=str(status), DISCOVER_REQUIRE_ALL='true'),
@@ -441,12 +471,17 @@ probe_single_agent() {
 }
 probe_single_cli "$@"
 ''')
+receipt_writer = root / 'scripts/helpers/private-atomic-write.py'
+receipt_writer.parent.mkdir()
+receipt_writer.write_bytes((project / 'scripts/helpers/private-atomic-write.py').read_bytes())
 perspective_file = fixture / "seat's perspective.txt"
 original_file = fixture / "original question.txt"
-status_path = fixture / 'fixture-task.status'
+receipt_dir = fixture / 'private receipts'
+receipt_dir.mkdir(mode=0o700)
+status_path = receipt_dir / 'fixture-task.status'
 env = dict(os.environ, OCTO_RESEARCH_ROOT=str(root), RUN_ID='fixture-run',
            AGENT_TYPE='codex', TASK_ID='fixture-task', PERSPECTIVE_FILE=str(perspective_file),
-           DISCOVER_REQUIRE_ALL='true', DISCOVER_STATUS_DIR=str(fixture), ORIGINAL_PROMPT_FILE=str(original_file),
+           DISCOVER_REQUIRE_ALL='true', DISCOVER_STATUS_DIR=str(receipt_dir), ORIGINAL_PROMPT_FILE=str(original_file),
            WORKFLOWS=str(project / 'scripts/lib/workflows.sh'))
 
 for tree in ('skills', 'codex-skills'):
