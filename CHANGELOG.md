@@ -8,7 +8,7 @@
 
 - The done-criteria hook detects numbered task lists written one item per line. ([#1910])
 - Discover credits the host that wrote the synthesis and shows when Claude CLI is available for research. ([#1911])
-- Writing Plans presents the plan and waits for you to choose an execution step. In read-only planning mode, it presents the draft in the conversation. ([#1912], [#1304])
+- Writing Plans asks before executing and keeps read-only drafts in the conversation. ([#1912], [#1304])
 
 [#1910]: https://github.com/nyldn/claude-octopus/pull/1910
 [#1911]: https://github.com/nyldn/claude-octopus/pull/1911
