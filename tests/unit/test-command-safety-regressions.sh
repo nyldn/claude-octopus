@@ -157,6 +157,13 @@ try:
         ('rm -rf node_modules/../../important', 'ask'),
         ('rm -rf "$TARGET"', 'ask'),
         ("echo 'rm -rf /tmp/important'", 'allow'),
+        ('git -C /tmp/repo push --force origin main', 'ask'),
+        ('git -c color.ui=never push -f', 'ask'),
+        ('git --no-pager reset --hard HEAD~1', 'ask'),
+        ('git --git-dir=/tmp/repo/.git reset --hard', 'ask'),
+        ('git -C /tmp/repo checkout .', 'ask'),
+        ('git -C /tmp/repo push origin release-final', 'allow'),
+        ('git -C /tmp/repo checkout .gitignore', 'allow'),
     ]:
         assert hook('careful-check.sh', {'tool_name':'Bash','tool_input':{'command':cmd}}, env)==expected, cmd
     # A match early in a long command must not be lost to SIGPIPE under pipefail.

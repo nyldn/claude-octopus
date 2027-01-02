@@ -5,6 +5,7 @@
 ### Fixed
 
 - The done-criteria hook detects numbered task lists written one item per line.
+- Careful mode asks before `git push --force`, `git reset --hard` and `git checkout .` when git global options such as `-C <dir>` come before the subcommand.
 
 ## [12.3.19] - 2027-01-01
 
