@@ -1705,9 +1705,14 @@ exit 70
                             'extra status line', 'worker fails after marker'):
                 run_dirs = list(parallel.glob('run-results.*'))
                 summary_env = dict(env, PARALLEL_RESULTS_DIR=str(run_dirs[0]) if run_dirs else '')
+                report_checkout = project
                 if scenario == 'success':
                     (parallel / 'WP-1/output.md').write_text('overwritten by a later attempt\n')
-                report = subprocess.run(['bash', '-c', summary], cwd=project, env=summary_env,
+                    # A new shell may re-enter the checkout through a logical path.
+                    report_checkout = project / 'linked-checkout'
+                    report_checkout.symlink_to(project, target_is_directory=True)
+                    summary_env['PWD'] = str(report_checkout)
+                report = subprocess.run(['bash', '-c', summary], cwd=report_checkout, env=summary_env,
                                         capture_output=True, text=True, timeout=5)
                 expected = ('WP-1: SUCCESS' if scenario in successful_plans else
                             'WP-1: FAILED (exit code: 19)' if scenario == 'worker fails after marker' else

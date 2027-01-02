@@ -1042,7 +1042,7 @@ worktrees and diagnostic files can still be inspected.
 
 ```bash
 # Read the declared IDs in this shell before reading any worker results.
-if [[ "${PARALLEL_RESULTS_DIR:-}" != "$(pwd)/.octo/parallel/"run-results.* || ! -d "$PARALLEL_RESULTS_DIR" ]]; then
+if [[ "${PARALLEL_RESULTS_DIR:-}" != "$(pwd -P)/.octo/parallel/"run-results.* || ! -d "$PARALLEL_RESULTS_DIR" ]]; then
   echo 'Restore the results directory printed by the current wave invocation.' >&2
   exit 1
 fi
