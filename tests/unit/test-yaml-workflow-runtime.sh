@@ -965,10 +965,12 @@ fi
 test_case "Skills with enforcement count"
 skills_with_enforcement=$(list_claude_skill_files | xargs grep -l "execution_mode: enforced" 2>/dev/null || true)
 enforcement_count=$(echo "$skills_with_enforcement" | sed '/^$/d' | wc -l | tr -d ' ')
-if [ "$enforcement_count" -ge 15 ]; then
+# Writing Plans is advisory. Preserve the floor for the other enforced skills.
+minimum_enforced_skills=14
+if [ "$enforcement_count" -ge "$minimum_enforced_skills" ]; then
     test_pass
 else
-    test_fail "Expected at least 15 skills with enforcement, got $enforcement_count"
+    test_fail "Expected at least $minimum_enforced_skills skills with enforcement, got $enforcement_count"
 fi
 
 # Test 14: Validation gates have required fields

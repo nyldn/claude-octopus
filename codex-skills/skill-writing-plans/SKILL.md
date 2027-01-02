@@ -248,30 +248,22 @@ git commit -m "feat(validators): add email validation with tests"
 
 ## Integration with Claude Octopus
 
-### Using Octopus for Plan Execution
+### Execution Options
 
-After creating a plan, offer execution options:
+After presenting the plan, offer these options and wait for the user to choose
+an execution step. Writing the plan uses the current conversation.
 
-```markdown
-## Execution Options
+1. **Sequential** — Carry out the tasks in this session after the user asks.
+2. **Develop** — Implement independent tasks in parallel.
+3. **Embrace** — Run the full workflow from research through delivery.
 
-**1. Sequential (this session)**
-Execute tasks one by one with verification between each.
-
-**2. Parallel (octopus tangle)**
-Use Claude Octopus to parallelize independent tasks:
-```bash
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/orchestrate.sh" tangle "Execute implementation plan for [feature]"
-```
-
-**3. Full workflow (octopus embrace)**
-Research → Define → Implement → Deliver:
-```bash
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/orchestrate.sh" embrace "Implement [feature] per plan"
-```
-```
+Offer only workflows available on the current host. For a selected workflow,
+show the invocation from the host's registered commands or skills.
 
 ### Plan Storage
+
+In read-only planning mode, show the draft in the conversation and say that it
+was not saved. Skip destination resolution and file writes in this mode.
 
 If the calling workflow already resolved a destination, use it and follow
 that workflow's publication steps. For a standalone Writing Plans invocation,
@@ -284,9 +276,8 @@ printf '%s\n' "$OCTO_PLAN_DIR/session-plan.md"
 ```
 
 Write the draft to the returned path with the host's file-writing tool. Give
-the user the absolute path after a successful write. If the host is in
-read-only planning mode, or storage resolution or writing fails, show the
-draft in the conversation and say that it was not saved.
+the user the absolute path after a successful write. If storage resolution or
+writing fails, show the draft in the conversation and say that it was not saved.
 
 
 ## Checklist for Good Plans
