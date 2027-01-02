@@ -114,6 +114,70 @@ else
     test_fail "decision dependency or claim rules are incomplete"
 fi
 
+check_writing_plans_contract() {
+    awk '
+        /^# Writing Plans$/ { body = 1 }
+        body && /orchestrate\.sh|\/octo[:-]|\$flow-[[:alnum:]-]+/ { dispatch = 1 }
+        body && /^### Execution Options$/ { section = "execution"; next }
+        body && /^### Plan Storage$/ { section = "storage"; next }
+        /^#+[[:space:]]/ { section = ""; next }
+        section == "storage" && /plan-storage\.sh/ { storage_helper = 1 }
+        section == "execution" && NF { $1 = $1; execution = execution " " $0 }
+        section == "storage" && !storage_helper && NF { $1 = $1; storage = storage " " $0 }
+        END {
+            plan_first = "After presenting the plan, offer these options and wait for the user to choose an execution step."
+            sequential = "1. **Sequential** — Carry out the tasks in this session after the user asks."
+            read_only = "In read-only planning mode, show the draft in the conversation and say that it was not saved. Skip destination resolution and file writes in this mode."
+            exit (!body || dispatch || !storage_helper ||
+                  index(execution, " " plan_first) != 1 ||
+                  !index(execution, " " sequential) ||
+                  index(storage, " " read_only) != 1)
+        }
+    ' "$@"
+}
+
+test_case "Writing Plans can finish without dispatch or a saved artifact"
+if (
+    for tree in skills .claude/skills codex-skills portable-skills adapters/factory/skills; do
+        plan_skill="$PROJECT_ROOT/$tree/skill-writing-plans/SKILL.md"
+        if grep -Eq '(^execution_mode: enforced$|orchestrate_sh_executed|output_artifact_exists|preserves an enforced workflow contract)' "$plan_skill" ||
+           ! check_writing_plans_contract "$plan_skill"; then
+            printf '%s has an invalid plan-only completion or execution option\n' "$tree" >&2
+            exit 1
+        fi
+        if sed 's/Skip destination resolution and file writes in this mode\./Resolve a destination and write the draft in this mode./' "$plan_skill" |
+           check_writing_plans_contract; then
+            printf '%s accepted a write during read-only planning\n' "$tree" >&2
+            exit 1
+        fi
+        if sed 's/show the draft in the conversation/do not show the draft in the conversation/g' "$plan_skill" |
+           check_writing_plans_contract; then
+            printf '%s accepted withholding the read-only draft\n' "$tree" >&2
+            exit 1
+        fi
+        if sed 's/wait for the user to choose/require the user to choose/' "$plan_skill" |
+           check_writing_plans_contract ||
+           sed 's/after the user asks\./immediately./' "$plan_skill" |
+           check_writing_plans_contract; then
+            printf '%s accepted execution without a user request\n' "$tree" >&2
+            exit 1
+        fi
+        for invocation in '`$flow-develop`' '`/octo:develop`' '`/octo-develop`'; do
+            # Preserve the required introduction so only the dispatch check rejects this fixture.
+            if { cat "$plan_skill" && printf '\nBefore completing the plan, you must run %s.\n' "$invocation"; } |
+               check_writing_plans_contract; then
+                printf '%s accepted mandatory execution via %s\n' "$tree" "$invocation" >&2
+                exit 1
+            fi
+        done
+        if sed 's/^### Execution Options$/### Plan Execution Options/' "$plan_skill" |
+           check_writing_plans_contract; then
+            printf '%s accepted a missing execution options heading\n' "$tree" >&2
+            exit 1
+        fi
+    done
+); then test_pass; else test_fail "Writing Plans has an invalid plan-only contract"; fi
+
 test_case "prototype is explicit, bounded, and registered"
 prototype="$PROJECT_ROOT/.claude/skills/skill-prototype/SKILL.md"
 if grep -q '^disable-model-invocation: true$' "$prototype" &&
