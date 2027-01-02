@@ -59,8 +59,28 @@ d = json.load(sys.stdin)
 print(d.get('prompt', d.get('message', d.get('content', ''))))" 2>/dev/null) || true
 fi
 if [[ -z "$prompt" ]]; then
-    # Fallback: regex extraction without python3
-    prompt=$(printf '%s' "$input" | grep -oE '"(prompt|message|content)"\s*:\s*"[^"]*"' | head -1 | sed 's/.*: *"//;s/"$//' 2>/dev/null || true)
+    # Match complete strings so escaped quotes do not truncate the prompt.
+    prompt_pattern='"(prompt|message|content)"[[:space:]]*:[[:space:]]*"(([^"\\]|\\.)*)"'
+    if [[ "$input" =~ $prompt_pattern ]]; then
+        # Decode escapes in one pass, keeping literal backslashes distinct
+        # from JSON newlines. The C locale makes character offsets byte-based.
+        prompt=$(printf '%s\n' "${BASH_REMATCH[2]}" | LC_ALL=C awk '
+            {
+                size = length($0)
+                for (i = 1; i <= size; i++) {
+                    ch = substr($0, i, 1)
+                    if (ch == "\\") {
+                        ch = substr($0, ++i, 1)
+                        if (ch == "n") ch = "\n"
+                        else if (ch == "r") ch = "\r"
+                        else if (ch == "t") ch = "\t"
+                        else if (ch != "\\" && ch != "\"") ch = "\\" ch
+                    }
+                    printf "%s", ch
+                }
+            }
+        ')
+    fi
 fi
 [[ -z "$prompt" ]] && exit 0
 
@@ -71,8 +91,13 @@ fi
 
 compound=false
 
-# Pattern 1: Numbered lists (1. foo 2. bar  OR  1) foo 2) bar)
+# Pattern 1: Numbered lists (1. foo 2. bar  OR  1) foo 2) bar), inline or one
+# item per line. grep matches line by line, so count line-start items separately.
 if grep -qE '(^|[[:space:]])[0-9]+[.)][[:space:]].*[0-9]+[.)][[:space:]]' <<< "$prompt"; then
+    compound=true
+fi
+numbered_count=$(grep -cE '^[[:space:]]*[0-9]+[.)][[:space:]]' <<< "$prompt" 2>/dev/null) || numbered_count=0
+if [[ "$numbered_count" -ge 2 ]]; then
     compound=true
 fi
 
