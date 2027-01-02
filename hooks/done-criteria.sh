@@ -59,8 +59,27 @@ d = json.load(sys.stdin)
 print(d.get('prompt', d.get('message', d.get('content', ''))))" 2>/dev/null) || true
 fi
 if [[ -z "$prompt" ]]; then
-    # Fallback: regex extraction without python3
-    prompt=$(printf '%s' "$input" | grep -oE '"(prompt|message|content)"\s*:\s*"[^"]*"' | head -1 | sed 's/.*: *"//;s/"$//' 2>/dev/null || true)
+    # Match complete strings so escaped quotes do not truncate the prompt.
+    prompt_pattern='"(prompt|message|content)"[[:space:]]*:[[:space:]]*"(([^"\\]|\\.)*)"'
+    if [[ "$input" =~ $prompt_pattern ]]; then
+        encoded_prompt="${BASH_REMATCH[2]}"
+        # Decode escapes relevant to the heuristics one at a time. In particular,
+        # a literal backslash followed by n must not start a new list item.
+        while [[ "$encoded_prompt" == *\\* ]]; do
+            prompt+="${encoded_prompt%%\\*}"
+            encoded_prompt="${encoded_prompt#*\\}"
+            escape="${encoded_prompt:0:1}"
+            encoded_prompt="${encoded_prompt:1}"
+            case "$escape" in
+                n) prompt+=$'\n' ;;
+                r) prompt+=$'\r' ;;
+                t) prompt+=$'\t' ;;
+                \\|\") prompt+="$escape" ;;
+                *) prompt+="\\$escape" ;;
+            esac
+        done
+        prompt+="$encoded_prompt"
+    fi
 fi
 [[ -z "$prompt" ]] && exit 0
 

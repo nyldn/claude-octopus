@@ -164,6 +164,22 @@ PY
         test_fail "numbered list detection failed for: ${numbered_failures[*]}"
     fi
 
+    test_case "numbered list coaching works without Python and preserves literal escapes"
+    fallback_bin="$TEST_TMP_DIR/done-criteria-no-python"
+    mkdir -p "$fallback_bin"
+    for fallback_tool in uname cat grep sed head; do
+        ln -s "$(command -v "$fallback_tool")" "$fallback_bin/$fallback_tool"
+    done
+    fallback_list='{"prompt":"Please handle \"both\" items:\n\t1. README wording\n\t2. Version number"}'
+    fallback_literal='{"prompt":"Please leave this literal example alone:\\n1. README wording\\n2. Version number"}'
+    fallback_detected="$(printf '%s' "$fallback_list" | PATH="$fallback_bin" OCTO_DONE_CRITERIA=on "$BASH" "$PROJECT_ROOT/hooks/done-criteria.sh")"
+    fallback_quiet="$(printf '%s' "$fallback_literal" | PATH="$fallback_bin" OCTO_DONE_CRITERIA=on "$BASH" "$PROJECT_ROOT/hooks/done-criteria.sh")"
+    if [[ "$fallback_detected" == *"Compound task detected"* && -z "$fallback_quiet" ]]; then
+        test_pass
+    else
+        test_fail "Python-free hook did not distinguish a real list from literal newline escapes"
+    fi
+
     test_case "global context reinforcement is silent without an active matching workflow"
     output="$(printf '%s' '{"hook_event_name":"SessionStart","session_id":"plain"}' \
     | HOME="$home_dir" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" "$PROJECT_ROOT/hooks/context-reinforcement.sh")"
