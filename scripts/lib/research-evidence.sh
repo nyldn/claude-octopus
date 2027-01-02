@@ -73,8 +73,11 @@ research_dispatch_publication() {
 
     # Let the caller interrupt wait. The publisher and its descendants
     # retain the run lock until publication or rollback finishes.
-    local active_research_publication_pid="" publication_launching=true
-    local previous_background_pid="${!:-}"
+    local active_research_publication_pid="" publication_launching=false
+    local previous_background_pid
+    # Bash 3.2 raises a nounset error on ${!:-} before the first background job.
+    previous_background_pid=$(set +u; printf '%s' "$!")
+    publication_launching=true
     _research_dispatch_publication "$@" <&0 &
     active_research_publication_pid=$!
     publication_launching=false
@@ -84,9 +87,12 @@ research_dispatch_publication() {
 research_cancel_active_publication() {
     local pid="${active_research_publication_pid:-}"
     # A trap can run between the background launch and the PID assignment.
-    if [[ -z "$pid" && "${publication_launching:-false}" == true &&
-          "${!:-}" != "${previous_background_pid:-}" ]]; then
-        pid="${!:-}"
+    if [[ -z "$pid" && "${publication_launching:-false}" == true ]]; then
+        local latest_background_pid
+        latest_background_pid=$(set +u; printf '%s' "$!")
+        if [[ "$latest_background_pid" != "${previous_background_pid:-}" ]]; then
+            pid="$latest_background_pid"
+        fi
     fi
     if [[ "$pid" =~ ^[0-9]+$ ]]; then
         if octo_terminate_process_tree "$pid" 1; then
