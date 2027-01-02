@@ -151,6 +151,9 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
             $'## Success Criteria\n<div title="\n\n<p>Only an example.</p>\n">\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n> - <div title=\047\n>\n>\n>   <p>Only an example.</p>\n>   \047>\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n<p><img alt="Example only" src="example.png"></p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p><my-el data-title="Example"></my-el></p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p><template>Example only.</template></p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<template>\n<p>Example only.</p>\n</template>\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n> <div title=\047\n> <p>Only an example.</p>\n> \047>\n> </div>\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n<p><!--\n<p>Only a comment.</p>\n--></p>\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n<p> \t </p>\n\n## Boundaries\nNone.' \
@@ -248,6 +251,9 @@ for tree in skills .claude/skills codex-skills portable-skills adapters/factory/
             $'## Success Criteria\n- Save the draft.\n## Boundaries\n<span>Leave settings alone.</span>' \
             $'## Success Criteria\n<p>Display <time datetime="2027-01-01">the saved date</time>.</p>\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n<p>Display this icon <img src="example.png" alt="Example">.</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p>Save the <button>draft</button>.</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<p>Save the <my-el\n data-kind="draft">draft</my-el>.</p>\n\n## Boundaries\nNone.' \
+            $'## Success Criteria\n<template>\n<p>Example only.</p>\n</template><p>Save the draft.</p>\n\n## Boundaries\nNone.' \
             $'## Success Criteria\n<div title="\n\n<p>Only an example.</p>\n"><p>Save the draft.</p>\n\n## Boundaries\nNone.' \
             $'<div title="\n\n## Success Criteria\n- Save the draft.\n\n## Boundaries\nNone.' \
             $'Intro.\n<span>\n```markdown\n## Not a real heading\n```\n</span> continues the introduction.\n\n## Success Criteria\n- Save the draft.\n## Boundaries\nNone.' \

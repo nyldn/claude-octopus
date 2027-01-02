@@ -65,6 +65,7 @@ if ! awk '
     lower = tolower(text)
     if (lower ~ /^<(pre|script|style|textarea)([[:blank:]>]|$)/)
       return "</(pre|script|style|textarea)>"
+    if (lower ~ /^<template([[:blank:]>]|$)/) return "</template[[:blank:]]*>"
     if (text ~ /^<!--/) return "-->"
     if (text ~ /^<[?]/) return "[?]>"
     if (text ~ /^<![A-Za-z]/) return ">"
@@ -140,6 +141,10 @@ if ! awk '
     paragraph_container_matches = columns(substr(text, 1, RLENGTH), 0) >= list_indent[depth]
     return substr(text, RLENGTH + 1)
   }
+  function inline_html_tag(tag) {
+    return !index(block_tags, " " tag " ") &&
+      !index(" datalist noembed noscript pre script style template textarea ", " " tag " ")
+  }
   # A paragraph can end at its closing tag or at the boundary of its HTML
   # block or Markdown container.
   function scan_html_paragraph(text, quoted,    at, content, closed, comment_end, in_comment, tag, prefix, markup, next_line) {
@@ -175,7 +180,7 @@ if ! awk '
         tag = substr(tolower(markup), 1, RLENGTH)
         sub(/^<\/?/, "", tag)
         if (!match(markup, "^" html_tag)) {
-          if (!index(inline_tags, " " tag " ")) return
+          if (!inline_html_tag(tag)) return
           do {
             if (++at > NR) return
             next_line = html_paragraph_line(at, quoted)
@@ -188,7 +193,7 @@ if ! awk '
           closed = 1
           break
         }
-        if (!index(inline_tags, " " tag " ")) return
+        if (!inline_html_tag(tag)) return
         text = prefix (tag == "br" ? " " : "") substr(markup, RLENGTH + 1)
       }
       content = content " " text
@@ -491,8 +496,6 @@ if ! awk '
     value = "([^[:space:]\"\047=<>`]+|\"[^\"]*\"|\047[^\047]*\047)"
     html_attributes = "([[:blank:]]+" attribute "([[:blank:]]*=[[:blank:]]*" value ")?)*"
     html_tag = "</?[A-Za-z][A-Za-z0-9-]*" html_attributes "[[:blank:]]*/?>"
-    inline_tags = " a abbr b bdi bdo br cite code data del dfn em i img ins kbd label mark meter output " \
-      "picture progress q rp rt ruby s samp small source span strong sub sup time u var wbr "
     block_tags = " address article aside base basefont blockquote body caption center col colgroup " \
       "dd details dialog dir div dl dt fieldset figcaption figure footer form frame frameset " \
       "h1 h2 h3 h4 h5 h6 head header hr html iframe legend li link main menu menuitem nav noframes " \
