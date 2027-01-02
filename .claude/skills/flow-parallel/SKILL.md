@@ -97,24 +97,24 @@ Key launcher invariants enforced by `launch.sh`:
 
 ### STEP 6: Launch & Monitor — Wave-Based Execution (MANDATORY)
 
-Execute waves sequentially (`Wave 1`, then `Wave 2`, ...), launching packages within a wave with a 12-second stagger and monitoring PIDs, `.done`, and `exit-code` with the **Wave-based launch sequence** in [`references/reference.md`](references/reference.md). Never launch a wave before all its dependency waves succeed; cancel sibling workers on failure.
+Execute waves sequentially (`Wave 1`, then `Wave 2`, ...). Use the **Wave-based launch sequence** in [`references/reference.md`](references/reference.md) to stagger workers by 12 seconds, monitor the launcher PIDs, and save the observed results for this invocation. Start a dependent wave only after its prerequisites have successful invocation results. Cancel sibling workers on failure.
 
 ---
 
 ### STEP 7: Aggregate & Present (MANDATORY)
 
-Run the **Step 7: Aggregate & Present** script in [`references/reference.md`](references/reference.md) to collect declared `WP-N` exit codes, verify `.done` markers, read `output.md`, summarize succeeded/failed packages, and present merge/next steps.
+Restore the `PARALLEL_RESULTS_DIR` printed by Step 6 and run **Step 7: Aggregate & Present** in [`references/reference.md`](references/reference.md). Use the observed launcher results to summarize succeeded, failed and incomplete packages, then review `output.md` and present next steps.
 
 ---
 
 ## Prohibitions (MANDATORY - CANNOT VIOLATE)
 
 - CANNOT substitute Task subagents without plugin access, skip WBS decomposition, launch without validated instruction files, or skip the 12-second stagger
-- CANNOT declare success without verifying `.done` and `exit-code`, launch >10 work packages, skip monitoring, or launch a wave before its dependency wave completes
+- CANNOT declare success without verifying the saved results for this invocation, launch >10 work packages, skip monitoring, or launch a wave before its dependencies succeed
 
 ## Error Handling
 
-- **Worker failed (non-zero exit code):** Read `.octo/parallel/WP-N/agent.log`, report the error, and offer to retry only the failed WP.
+- **Worker failed (non-zero exit code):** Read the captured `WP-N/agent.log` in the invocation results directory and report the error. Use the Step 6 retry procedure to keep successful packages and rerun failed or incomplete packages.
 - **Monitoring timeout:** Report completed vs running PIDs and ask whether to wait longer or stop remaining workers.
 - **`claude` CLI unavailable:** Check `command -v claude` and stop immediately.
 
