@@ -73,7 +73,8 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
     assert "Timeouts from this run's `probe-single` calls and execution-contract timeouts are coverage gaps even with partial output." in ' '.join(dispatch.split()), tree
     assert 'minimum 2 results required' not in dispatch.lower(), tree
     assert 'needs at least two usable' not in entry, tree
-    child = dispatch.split('```bash\n', 1)[1].split('```', 1)[0]
+    child = dispatch.split('Pass the question and perspective through the files.', 1)[1]
+    child = child.split('```bash\n', 1)[1].split('```', 1)[0]
     bootstrap = entry.split('For a **new discovery only**', 1)[1]
     bootstrap = bootstrap.split('```bash\n', 1)[1].split('```', 1)[0]
     check = dispatch.split('Run the current invocation check before synthesis:', 1)[1]
@@ -129,6 +130,7 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
                         env=dict(check_env, SUMMARY_STATUS=ledger_status), capture_output=True, text=True)
                     expected = env['RUN_ID'] + ('continued' if ledger_status == '0' else '')
                     assert (retried.returncode, retried.stdout) == (int(ledger_status), expected), (tree, retried)
+    assert dispatch.index('Set up strict seat receipts before dispatch:') < dispatch.index('Create a private temporary directory'), tree
     setup = dispatch.split('Set up strict seat receipts before dispatch:', 1)[1]
     setup = setup.split('```bash\n', 1)[1].split('```', 1)[0]
     for shell in shells:
@@ -138,7 +140,27 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
             rejected = subprocess.run([shell, '-uc', missing_roster + '\n' + setup],
                                       env=setup_env, capture_output=True, text=True)
             assert (rejected.returncode, rejected.stdout) == (78, ''), (tree, shell, rejected)
-            assert 'Record the planned Discover seat roster' in rejected.stderr, (tree, shell, rejected)
+            assert 'record the planned Discover seat roster' in rejected.stderr, (tree, shell, rejected)
+        existing_receipts = set(Path(setup_env['TMPDIR']).glob('octo-discover-status.*'))
+        missing_run = subprocess.run(
+            [shell, '-uc', 'unset RUN_ID\nDISCOVER_TASK_IDS=(first second)\n' + setup],
+            env=setup_env, capture_output=True, text=True)
+        assert (missing_run.returncode, missing_run.stdout) == (78, ''), (tree, shell, missing_run)
+        partial_roster = r'''
+DISCOVER_TASK_IDS=(first second)
+printf() {
+    if [[ "$1" == '%s\n' && "${2:-}" == fixture ]]; then
+        builtin printf 'partial roster'
+        return 1
+    fi
+    builtin printf "$@"
+}
+'''
+        rejected = subprocess.run([shell, '-uc', partial_roster + setup],
+                                  env=setup_env, capture_output=True, text=True)
+        assert (rejected.returncode, rejected.stdout) == (78, ''), (tree, shell, rejected)
+        assert 'Cannot save the planned Discover seat roster' in rejected.stderr, (tree, shell, rejected)
+        assert set(Path(setup_env['TMPDIR']).glob('octo-discover-status.*')) == existing_receipts, (tree, shell)
         setup_run = subprocess.run([shell, '-uc', 'DISCOVER_TASK_IDS=(first second)\n' + setup],
                                    env=setup_env, capture_output=True, text=True, check=True)
         receipt_path = Path(shlex.split(setup_run.stdout)[0].split('=', 1)[1])
