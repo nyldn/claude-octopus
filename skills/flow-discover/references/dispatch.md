@@ -18,7 +18,8 @@ an `Agent` tool or unsupported arguments. Launch providers strictly in the runti
 In strict mode, set `DISCOVER_TASK_IDS` to the complete planned task ID roster
 from `FLEET_OUTPUT`, including seats that could not launch.
 
-Before creating any prompt files, run the strict seat receipt setup below.
+Before creating any prompt files, run the seat receipt setup below using the
+recorded policy. Only strict runs create receipts.
 If setup fails, stop before writing prompts or launching workers.
 
 Create a private temporary directory outside the checkout for this run's input
@@ -55,18 +56,27 @@ exit "$probe_rc"
 Set up strict seat receipts before dispatch:
 
 ```bash
-if [[ -z "${RUN_ID:-}" || -z "${DISCOVER_TASK_IDS[@]+set}" || -z "${DISCOVER_TASK_IDS[@]:0:1}" ]]; then
-  printf '%s\n' 'Restore the Discover run ID and record the planned Discover seat roster before dispatch.' >&2
-  exit 78
-fi
-DISCOVER_STATUS_DIR=$(mktemp -d "${TMPDIR:-/tmp}/octo-discover-status.XXXXXX") || exit 78
-if ! printf '%s\n' "$RUN_ID" "${#DISCOVER_TASK_IDS[@]}" "${DISCOVER_TASK_IDS[@]}" > "$DISCOVER_STATUS_DIR/roster"; then
-  rm -f -- "$DISCOVER_STATUS_DIR/roster"
-  rmdir -- "$DISCOVER_STATUS_DIR"
-  printf '%s\n' 'Cannot save the planned Discover seat roster.' >&2
-  exit 78
-fi
-printf 'DISCOVER_STATUS_DIR=%q\n' "$DISCOVER_STATUS_DIR"
+case "${DISCOVER_REQUIRE_ALL:-}" in
+  false) ;;
+  true)
+    if [[ -z "${RUN_ID:-}" || -z "${DISCOVER_TASK_IDS[@]+set}" || -z "${DISCOVER_TASK_IDS[@]:0:1}" ]]; then
+      printf '%s\n' 'Restore the Discover run ID and record the planned Discover seat roster before dispatch.' >&2
+      exit 78
+    fi
+    DISCOVER_STATUS_DIR=$(mktemp -d "${TMPDIR:-/tmp}/octo-discover-status.XXXXXX") || exit 78
+    if ! printf '%s\n' "$RUN_ID" "${#DISCOVER_TASK_IDS[@]}" "${DISCOVER_TASK_IDS[@]}" > "$DISCOVER_STATUS_DIR/roster"; then
+      rm -f -- "$DISCOVER_STATUS_DIR/roster"
+      rmdir -- "$DISCOVER_STATUS_DIR"
+      printf '%s\n' 'Cannot save the planned Discover seat roster.' >&2
+      exit 78
+    fi
+    printf 'DISCOVER_STATUS_DIR=%q\n' "$DISCOVER_STATUS_DIR"
+    ;;
+  *)
+    printf '%s\n' 'Restore the Discover policy recorded by the bootstrap before dispatch.' >&2
+    exit 78
+    ;;
+esac
 ```
 
 Save that literal assignment with the original run ID and policy. The roster

@@ -130,11 +130,20 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
                     expected = env['RUN_ID'] + ('continued' if ledger_status == '0' else '')
                     assert (retried.returncode, retried.stdout) == (int(ledger_status), expected), (tree, retried)
     before_prompts = dispatch.split('Create a private temporary directory', 1)[0]
-    assert 'Before creating any prompt files, run the strict seat receipt setup below.' in before_prompts, tree
+    assert 'Before creating any prompt files, run the seat receipt setup below' in before_prompts, tree
     setup = dispatch.split('Set up strict seat receipts before dispatch:', 1)[1]
     setup = setup.split('```bash\n', 1)[1].split('```', 1)[0]
     for shell in shells:
-        setup_env = dict(env, TMPDIR=sys.argv[2])
+        setup_env = dict(env, TMPDIR=sys.argv[2], DISCOVER_REQUIRE_ALL='true')
+        optional = subprocess.run(
+            [shell, '-uc', 'unset DISCOVER_TASK_IDS\nmktemp() { return 93; }\n' + setup + 'printf continued'],
+            env=dict(setup_env, DISCOVER_REQUIRE_ALL='false'), capture_output=True, text=True)
+        assert (optional.returncode, optional.stdout) == (0, 'continued'), (tree, shell, optional)
+        unknown = subprocess.run(
+            [shell, '-uc', 'unset DISCOVER_REQUIRE_ALL\n' + setup],
+            env=setup_env, capture_output=True, text=True)
+        assert (unknown.returncode, unknown.stdout) == (78, ''), (tree, shell, unknown)
+        assert 'Restore the Discover policy' in unknown.stderr, (tree, shell, unknown)
         for missing_roster in ('unset DISCOVER_TASK_IDS', 'DISCOVER_TASK_IDS=()',
                                'DISCOVER_TASK_IDS=("" second)'):
             rejected = subprocess.run([shell, '-uc', missing_roster + '\n' + setup],
