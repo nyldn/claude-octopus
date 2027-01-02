@@ -1,6 +1,6 @@
-### STEP 6: Synthesize In-Conversation (MANDATORY - Host Synthesizes)
+### STEP 6: Synthesize In-Conversation (MANDATORY)
 
-**You (the host model) synthesize the collected results directly in conversation.** This replaces the previous direct-provider synthesis call that frequently timed out.
+Synthesize the collected results in the current conversation.
 
 **Use this exact canonical 5-section structure** (aligned with `commands/research.md`) in exact top-level order:
 
@@ -579,9 +579,12 @@ increment. Do not rerun the entire state block after a partial success.
 - `## Themes`: Perspectives from all providers, with framework analysis or comparison matrices as `###` subsections inside `## Themes`
 - `## Key Takeaways`: Recommended approach with business rationale and prioritized next steps
 
-**Include attribution:**
+**Include attribution:** List only external providers whose results you used.
+Name the model that wrote the synthesis, or the host if the model is unknown.
+Use the matching indicator when applicable.
 ```
 *Multi-AI Research powered by Claude Octopus*
-*Providers: available external providers + 🔵 Claude*
+*Providers: <external providers whose results were used>*
+*Synthesis: <model or host that wrote the synthesis>*
 *Full synthesis: $SYNTHESIS_FILE*
 ```
