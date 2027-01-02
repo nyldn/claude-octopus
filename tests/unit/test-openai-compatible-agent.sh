@@ -695,15 +695,17 @@ spec.loader.exec_module(mod)
 def completion(message):
     return io.BytesIO(json.dumps({"choices": [{"message": message}]}).encode())
 
-def call(number, arguments):
+def call(number, arguments, name="git_diff"):
     return {"id": str(number), "type": "function",
-            "function": {"name": "git_diff", "arguments": arguments}}
+            "function": {"name": name, "arguments": arguments}}
 
 with tempfile.TemporaryDirectory() as cwd, patch.dict(os.environ, TEST_PROVIDER_KEY="fixture"):
     sys.argv = ["agent", "--base-url", "https://example.invalid/v1", "--model", "vendor/model",
                 "--api-key-env", "TEST_PROVIDER_KEY", "--cwd", cwd, "--prompt", "verify"]
-    for raw in ('{"private detail":', '[]', 'null', '"private detail"', ' '):
-        batch = [call(1, "{}"), call(2, raw)]
+    malformed = [call(2, raw) for raw in ('{"private detail":', '[]', '"private detail"', ' ')]
+    malformed += [call(2, raw, "write_file") for raw in ('null', None)]
+    for bad_call in malformed:
+        batch = [call(1, "{}"), bad_call]
         replies = [completion({"content": None, "tool_calls": batch}), completion({"content": "ok"})]
         with patch.object(mod, "open_credentialed_request", side_effect=replies) as send, \
                 patch.object(mod, "tool_exec", return_value="ok") as run, \
@@ -714,12 +716,13 @@ with tempfile.TemporaryDirectory() as cwd, patch.dict(os.environ, TEST_PROVIDER_
             send.assert_called_once()
 
     omitted = {"id": "4", "type": "function", "function": {"name": "git_diff"}}
-    batch = [call(1, "{}"), call(2, '{"path":"example"}'), call(3, ""), omitted]
+    batch = [call(1, "{}"), call(2, '{"path":"example"}'), call(3, ""), omitted,
+             call(5, "null"), call(6, None)]
     replies = [completion({"content": None, "tool_calls": batch}), completion({"content": "ok"})]
     with patch.object(mod, "open_credentialed_request", side_effect=replies) as send, \
             patch.object(mod, "tool_exec", return_value="ok") as run:
         assert mod.main() == 0
-        assert [c.args[2] for c in run.call_args_list] == [{}, {"path": "example"}, {}, {}]
+        assert [c.args[2] for c in run.call_args_list] == [{}, {"path": "example"}, {}, {}, {}, {}]
         history = json.loads(send.call_args.args[0].data)["messages"]
         assert history[-len(batch) - 1]["tool_calls"] == batch
 PYTEST

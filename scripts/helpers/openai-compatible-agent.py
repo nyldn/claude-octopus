@@ -334,8 +334,9 @@ def valid_chat_tool_call(call):
     if not isinstance(call_id, str) or not call_id.strip() or not isinstance(function, dict):
         return False
     name = function.get("name")
+    arguments = function.get("arguments", "{}")
     return (isinstance(name, str) and bool(name.strip())
-            and isinstance(function.get("arguments", "{}"), str))
+            and (isinstance(arguments, str) or (name == "git_diff" and arguments is None)))
 
 
 def api_call(base_url, key, model, headers_extra, messages, max_tokens=0, request_timeout=60.0, max_retries=3, reasoning_effort=None, reasoning_policy="best_effort", tool_policy="auto"):
@@ -428,9 +429,11 @@ def api_call(base_url, key, model, headers_extra, messages, max_tokens=0, reques
         time.sleep(min(float(attempt), 5.0))
     raise RuntimeError(f"request failed after retries: {last_error}")
 
-def parse_args(raw: str) -> dict:
-    # Chat gateways may send an empty string for a no-argument call.
-    arguments = json.loads(raw or "{}")
+def parse_args(function: dict) -> dict:
+    arguments = json.loads(function.get("arguments") or "{}")
+    # git_diff takes no arguments. Some gateways send JSON null instead of {}.
+    if arguments is None and function["name"] == "git_diff":
+        return {}
     if not isinstance(arguments, dict):
         raise ValueError("OpenAI-compatible tool arguments must be a JSON object")
     return arguments
@@ -561,7 +564,7 @@ def main() -> int:
             msg = ch["message"]
             calls = msg.get("tool_calls") or []
             # Finish parsing the batch before any tool can change the worktree.
-            arguments = [parse_args(tc["function"].get("arguments", "{}")) for tc in calls]
+            arguments = [parse_args(tc["function"]) for tc in calls]
         except (ValueError, RuntimeError) as error:
             print(f"ERROR: {error}", file=sys.stderr)
             return 2
