@@ -73,8 +73,7 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
     assert "Timeouts from this run's `probe-single` calls and execution-contract timeouts are coverage gaps even with partial output." in ' '.join(dispatch.split()), tree
     assert 'minimum 2 results required' not in dispatch.lower(), tree
     assert 'needs at least two usable' not in entry, tree
-    child = dispatch.split('Pass the question and perspective through the files.', 1)[1]
-    child = child.split('```bash\n', 1)[1].split('```', 1)[0]
+    child = dispatch.split('```bash\n', 1)[1].split('```', 1)[0]
     bootstrap = entry.split('For a **new discovery only**', 1)[1]
     bootstrap = bootstrap.split('```bash\n', 1)[1].split('```', 1)[0]
     check = dispatch.split('Run the current invocation check before synthesis:', 1)[1]
@@ -130,7 +129,8 @@ for tree in ('skills', '.claude/skills', 'codex-skills', 'portable-skills', 'ada
                         env=dict(check_env, SUMMARY_STATUS=ledger_status), capture_output=True, text=True)
                     expected = env['RUN_ID'] + ('continued' if ledger_status == '0' else '')
                     assert (retried.returncode, retried.stdout) == (int(ledger_status), expected), (tree, retried)
-    assert dispatch.index('Set up strict seat receipts before dispatch:') < dispatch.index('Create a private temporary directory'), tree
+    before_prompts = dispatch.split('Create a private temporary directory', 1)[0]
+    assert 'Before creating any prompt files, run the strict seat receipt setup below.' in before_prompts, tree
     setup = dispatch.split('Set up strict seat receipts before dispatch:', 1)[1]
     setup = setup.split('```bash\n', 1)[1].split('```', 1)[0]
     for shell in shells:
