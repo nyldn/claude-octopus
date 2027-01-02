@@ -36,7 +36,7 @@ test_suite "Doctor 2.0 structured diagnostics"
 export HOME="$TEST_TMP_DIR/home"
 mkdir -p "$HOME"
 
-MAGENTA="" BOLD="" BLUE="" GREEN="" YELLOW="" RED="" DIM="" NC=""
+MAGENTA="" BOLD="" BLUE="" CYAN="" GREEN="" YELLOW="" RED="" DIM="" NC=""
 source "$PROJECT_ROOT/scripts/lib/doctor.sh"
 
 test_case "install-source detection does not depend on a grep pipeline"
@@ -356,6 +356,72 @@ if [[ "$elapsed" -lt 5 && "${DOCTOR_RESULTS_STATUS[0]:-}" == fail ]]; then
     test_pass
 else
     test_fail "elapsed=${elapsed}s result=${DOCTOR_RESULTS_STATUS[0]:-missing}"
+fi
+
+test_case "Claude Doctor commands exclude unrelated Xindu credentials"
+if (
+    probe_bin="$TEST_TMP_DIR/claude-doctor-credential-bin"
+    mkdir -p "$probe_bin"
+    cat > "$probe_bin/claude" <<'SH'
+#!/usr/bin/env bash
+[[ -z "${XINDU_API_KEY+x}" && "${DOCTOR_PROBE_MARKER:-}" == retained ]] || exit 77
+case "${1:-} ${2:-} ${3:-}" in
+    'plugin validate --help')
+        if [[ "$DOCTOR_VALIDATE_MODE" == strict ]]; then printf '%s\n' '--strict'; fi ;;
+    'plugin validate --strict') [[ "$DOCTOR_VALIDATE_MODE" == strict ]] ;;
+    'plugin validate '*) [[ "$DOCTOR_VALIDATE_MODE" == plain ]] ;;
+    'agents --json ') printf '%s\n' '[]' ;;
+    *) exit 2 ;;
+esac
+SH
+    chmod +x "$probe_bin/claude"
+    export PATH="$probe_bin:$PATH" DOCTOR_PROBE_MARKER=retained "XINDU_API_KEY=xindu-fixture"
+    failures=0
+    for mode in strict plain; do
+        DOCTOR_RESULTS_NAME=() DOCTOR_RESULTS_CAT=() DOCTOR_RESULTS_STATUS=() DOCTOR_RESULTS_MSG=() DOCTOR_RESULTS_DETAIL=()
+        DOCTOR_VALIDATE_MODE="$mode" doctor_check_plugin_validation "$PROJECT_ROOT"
+        [[ "${DOCTOR_RESULTS_STATUS[0]}" == pass ]] || failures=1
+    done
+    DOCTOR_RESULTS_NAME=() DOCTOR_RESULTS_CAT=() DOCTOR_RESULTS_STATUS=() DOCTOR_RESULTS_MSG=() DOCTOR_RESULTS_DETAIL=()
+    PLUGIN_DIR="$PROJECT_ROOT" SUPPORTS_AGENTS_CLI=true doctor_check_agents
+    [[ "${DOCTOR_RESULTS_STATUS[2]}" == pass && "$XINDU_API_KEY" == xindu-fixture && "$failures" == 0 ]]
+); then
+    test_pass
+else
+    test_fail "Claude Doctor commands inherited the Xindu credential or lost unrelated settings"
+fi
+
+test_case "post-update version probes exclude unrelated Xindu credentials"
+if (
+    probe_bin="$TEST_TMP_DIR/update-cli-probe-bin"
+    mkdir -p "$probe_bin"
+    cat > "$probe_bin/codex" <<'SH'
+#!/usr/bin/env bash
+[[ "$*" == --version && -z "${XINDU_API_KEY+x}" && "${DOCTOR_PROBE_MARKER:-}" == retained ]] || exit 77
+printf '%s\n' 'codex 1.2.3'
+SH
+    cat > "$probe_bin/agy" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+    update) [[ -z "${XINDU_API_KEY+x}" && "${DOCTOR_PROBE_MARKER:-}" == retained ]] ;;
+    --version)
+        [[ -z "${XINDU_API_KEY+x}" && "${DOCTOR_PROBE_MARKER:-}" == retained ]] || exit 77
+        printf '%s\n' 'agy 4.5.6' ;;
+    *) exit 2 ;;
+esac
+SH
+    chmod +x "$probe_bin/codex" "$probe_bin/agy"
+    npm() {
+        [[ "$*" == 'install -g @openai/codex' && -z "${XINDU_API_KEY+x}" && "$DOCTOR_PROBE_MARKER" == retained ]]
+    }
+    export PATH="$probe_bin:$PATH" DOCTOR_PROBE_MARKER=retained "XINDU_API_KEY=xindu-fixture"
+    output="$(cmd_update_clis)"
+    [[ "$output" == *'Codex CLI updated to v1.2.3'* &&
+       "$output" == *'Antigravity CLI updated to v4.5.6'* && "$XINDU_API_KEY" == xindu-fixture ]]
+); then
+    test_pass
+else
+    test_fail "post-update probes did not report both fixture versions"
 fi
 
 test_case "agents CLI accepts a JSON array and reports its exact jq count"

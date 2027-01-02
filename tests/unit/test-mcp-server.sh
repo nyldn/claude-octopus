@@ -37,6 +37,10 @@ process.env.API_ROUTE_MODEL = "route-model";
 process.env.OCTOPUS_API_ROUTE_MODEL = "alias-model";
 process.env.API_ROUTE_ALLOWED_MODELS = "route-model";
 process.env.API_ROUTE_UNRELATED_SENTINEL = "must-not-cross";
+process.env.XINDU_API_KEY = "xindu-fixture";
+process.env.XINDU_MODEL = "gemini-4-argon";
+process.env.XINDU_ALLOWED_MODELS = "gemini-4-argon";
+process.env.XINDU_UNRELATED_SENTINEL = "must-not-cross";
 process.env.LITELLM_API_KEY = "litellm-fixture";
 process.env.LITELLM_BASE_URL = "https://gw.example.com/litellm";
 process.env.LITELLM_MODEL = "proxy-model";
@@ -80,6 +84,7 @@ assert.equal(calls[0].options.env.API_ROUTE_MODEL, "route-model");
 assert.equal(calls[0].options.env.OCTOPUS_API_ROUTE_MODEL, "alias-model");
 assert.equal(calls[0].options.env.API_ROUTE_ALLOWED_MODELS, "route-model");
 assert.equal(calls[0].options.env.API_ROUTE_UNRELATED_SENTINEL, undefined);
+assert.equal(calls[0].options.env.XINDU_UNRELATED_SENTINEL, undefined);
 assert.equal(calls[0].options.env.LITELLM_API_KEY, "litellm-fixture");
 assert.equal(calls[0].options.env.LITELLM_BASE_URL, "https://gw.example.com/litellm");
 assert.equal(calls[0].options.env.LITELLM_MODEL, "proxy-model");
@@ -105,6 +110,10 @@ const admission = spawnSync("bash", ["-c", `
   command=$(get_agent_command api-route-agent review code-reviewer)
   [[ "$command" == *'--model route-model '* && "$command" == *'--tool-policy none'* ]]
   ! get_agent_command api-route-agent:blocked review code-reviewer >/dev/null 2>&1
+  is_agent_available_v2 xindu-agent
+  command=$(get_agent_command xindu-agent review code-reviewer)
+  [[ "$command" == *'--provider xindu --model gemini-4-argon '* && "$command" == *'--tool-policy none'* ]]
+  ! is_agent_available_v2 xindu-agent:blocked || exit 1
   is_agent_available_v2 litellm-agent
   is_agent_available_v2 litellm-agent:proxy-model
   ! is_agent_available_v2 litellm-agent:blocked || exit 1

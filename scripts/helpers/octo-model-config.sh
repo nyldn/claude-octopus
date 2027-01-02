@@ -213,12 +213,26 @@ validate_model() {
     local model="$1" provider="${2:-}"
     if [[ -z "$provider" && "$model" == *:* ]]; then
         provider="$(canonical_provider "${model%%:*}")"
+        if [[ "$provider" == xindu ]]; then
+            local config_data='{}'
+            if [[ -f "$CONFIG_FILE" ]]; then
+                config_data=$(< "$CONFIG_FILE") || return 1
+            fi
+            source "${SCRIPT_DIR}/../lib/openai-compatible.sh" || return 1
+            octo_xindu_route_model "${model#*:}" "$config_data" >/dev/null
+            return $?
+        fi
     fi
     # Antigravity uses display labels such as "Gemini 3.1 Pro (High)".
     # Remove only those display characters for validation; callers save the
     # original label. All other whitespace and shell syntax remain forbidden.
     if [[ "$provider" == agy ]]; then
         model="${model//[ ()]/}"
+    fi
+    if [[ "$provider" == xindu ]]; then
+        source "${SCRIPT_DIR}/../lib/openai-compatible.sh" || return 1
+        octo_xindu_model "$model" >/dev/null
+        return $?
     fi
     [[ -n "$model" && "$model" != /* && "${model#*:}" != /* && "$model" != *: ]] || return 1
     # In a negated ERE class, ] must come first to be treated literally.
@@ -483,7 +497,16 @@ cmd_tier() {
         return 1
     fi
 
-    if ! validate_model "$target" "$provider"; then
+    local validation_target="$target" validation_provider="$provider"
+    if [[ "$provider" == xindu ]]; then
+        if ! validation_target="$(_octo_tier_target_model "$provider" "$target")"; then
+            log_error "Invalid tier target: '$target'"
+            return 1
+        fi
+        validation_target="xindu:$validation_target"
+        validation_provider=""
+    fi
+    if ! validate_model "$validation_target" "$validation_provider"; then
         log_error "Invalid tier target: '$target'"
         return 1
     fi

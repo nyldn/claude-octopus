@@ -153,7 +153,11 @@ octo_fallback_role_agent_spec() {
                 route_model="${route_value#*:}"
                 [[ -n "$route_provider" && -n "$route_model" ]] || return 1
                 declare -f resolve_octopus_model >/dev/null 2>&1 || return 1
-                model="$(resolve_octopus_model "$route_provider" "$route_model" "" "")" || return 1
+                if [[ "$(octo_provider_canonical "$route_provider" 2>/dev/null)" == xindu ]]; then
+                    model="$(resolve_octopus_model xindu xindu-agent "$phase" "$role")" || return 1
+                else
+                    model="$(resolve_octopus_model "$route_provider" "$route_model" "" "")" || return 1
+                fi
                 provider="$route_provider"
             elif [[ -n "$route_value" ]]; then
                 if route_provider="$(_octo_fallback_bare_route_provider "$route_value" 2>/dev/null)"; then
@@ -169,6 +173,11 @@ octo_fallback_role_agent_spec() {
         *) return 1 ;;
     esac
 
+    # Later availability checks receive only the seat. Pin the role's model
+    # here even when the saved route names just the provider.
+    if [[ -z "$model" && ( "$provider" == xindu || "$provider" == xindu-agent ) ]]; then
+        model="$(resolve_octopus_model xindu xindu-agent "$phase" "$role")" || return 1
+    fi
     octo_fallback_canonical_agent_spec "${provider}${model:+:$model}"
 }
 
@@ -181,6 +190,7 @@ octo_fallback_canonical_agent_spec() {
 
     canonical_executor="$executor"
     case "$executor" in
+        xindu) canonical_executor=xindu-agent ;;
         "$provider"|"$provider"-*) ;;
         *) canonical_executor="$provider" ;;
     esac
@@ -205,6 +215,9 @@ octo_fallback_spec_matches_invocation_pin() {
     if declare -f octo_provider_model_env >/dev/null 2>&1; then
         env_var="$(octo_provider_model_env "$provider" 2>/dev/null || true)"
         [[ -n "$env_var" ]] && pinned="${!env_var:-}"
+    fi
+    if [[ "$provider" == xindu ]]; then
+        pinned="${XINDU_MODEL:-$pinned}"
     fi
     if [[ -z "$pinned" && "$provider" == "claude" ]]; then
         pinned="${CLAUDE_MODEL:-}"
@@ -313,6 +326,10 @@ octo_fallback_agent_available() {
     fi
 
     if declare -f is_agent_available_v2 >/dev/null 2>&1; then
+        if [[ "$provider" == xindu ]]; then
+            is_agent_available_v2 "$spec"
+            return $?
+        fi
         is_agent_available_v2 "$executor"
         return $?
     fi

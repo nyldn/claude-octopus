@@ -361,6 +361,14 @@ _octo_provider_static_readiness() {
                 fi
             fi
             ;;
+        xindu)
+            remediation="Set XINDU_API_KEY and XINDU_MODEL."
+            if octo_xindu_available; then
+                status="available"; reason_code="ready"; remediation=""
+            elif _octo_value_has_nonwhitespace "${XINDU_API_KEY:-}"; then
+                status="degraded"; reason_code="model-missing"; remediation="Select an allowed XINDU_MODEL, OCTOPUS_XINDU_MODEL, or providers.json xindu.default."
+            fi
+            ;;
         uberllm)
             remediation="Set UBERLLM_API_KEY and UBERLLM_MODEL."
             if _octo_value_has_nonwhitespace "${UBERLLM_API_KEY:-}"; then
@@ -820,6 +828,30 @@ preflight_check() {
     local check_context="${3:-static}"
     local workflow_dispatch=false
     case "$check_context" in dispatch|auto-dispatch|non-roster-dispatch) workflow_dispatch=true ;; esac
+    local selected_xindu=false
+    if [[ "$workflow_dispatch" == true && ( "${selected_provider%%:*}" == xindu || "${selected_provider%%:*}" == xindu-agent ) ]]; then
+        local xindu_model="${selected_provider#*:}"
+        if [[ "$selected_provider" != *:* ]] &&
+           ! xindu_model="$(OCTOPUS_MODEL_READ_ONLY=true get_agent_model "$selected_provider" "${4:-}" "${5:-}")"; then
+            log ERROR "The requested Xindu seat has no valid model for this workflow."
+            return 1
+        fi
+        # Use the selected model in readiness without saving a default or
+        # treating a single seat as broad discovery evidence.
+        local XINDU_MODEL="$xindu_model"
+        export XINDU_MODEL
+        if ! octo_xindu_model "$XINDU_MODEL" >/dev/null; then
+            log ERROR "The requested Xindu model is invalid or excluded by the model allowlist."
+            return 1
+        fi
+        local xindu_readiness
+        xindu_readiness="$(_octo_provider_static_readiness xindu)" || return 1
+        if [[ "$xindu_readiness" != available\|ready\|* ]]; then
+            log ERROR "The requested Xindu seat is not ready. Check its credential and provider allowlist."
+            return 1
+        fi
+        selected_xindu=true
+    fi
     if [[ "$check_context" == non-roster-dispatch ]]; then
         # These workflows select their own seats. The local value also keeps
         # their broad cache separate from evidence for a pinned council roster.
@@ -859,7 +891,7 @@ preflight_check() {
     fi
 
     local broad_cache=true
-    if [[ "$selected_provider" == vibe || "$opencode_admission" == true ]]; then
+    if [[ "$selected_provider" == vibe || "$opencode_admission" == true || "$selected_xindu" == true ]]; then
         broad_cache=false
     fi
 
@@ -899,7 +931,7 @@ preflight_check() {
 
     # Performance: Return cached result if valid (unless forced)
     # Selected Vibe checks inspect the keyring that automatic scans defer.
-    if [[ "$force_check" != "true" && "$selected_provider" != vibe && "$opencode_admission" != true ]] && preflight_cache_valid; then
+    if [[ "$force_check" != "true" && "$broad_cache" == true ]] && preflight_cache_valid; then
         local cached_status
         cached_status=$(preflight_cache_read)
         if [[ "$cached_status" == "0" ]]; then
@@ -1150,7 +1182,7 @@ preflight_check() {
     fi
 
     # A selected-only result cannot replace the general discovery cache.
-    [[ "$selected_provider" != vibe && "$opencode_admission" != true ]] || return 0
+    [[ "$broad_cache" == true ]] || return 0
 
     # A provider that failed inconclusively is excluded only in this process, so
     # do not cache a pass that would let the next run skip checking it again.

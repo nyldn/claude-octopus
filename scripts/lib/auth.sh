@@ -223,7 +223,7 @@ handle_auth_command() {
             echo ""
 
             # Run codex login
-            if codex login; then
+            if (unset XINDU_API_KEY && codex login); then
                 echo ""
                 echo -e "${GREEN}✓ Successfully authenticated with OpenAI${NC}"
                 echo ""
@@ -374,7 +374,7 @@ _octo_opencode_probe_python() (
 _octo_opencode_run_probe() (
     local mode="$1" name python
     shift
-    unset KEENABLE_API_KEY NODE_OPTIONS NODE_PATH BUN_OPTIONS PYTHONPATH LD_PRELOAD \
+    unset KEENABLE_API_KEY XINDU_API_KEY NODE_OPTIONS NODE_PATH BUN_OPTIONS PYTHONPATH LD_PRELOAD \
         DYLD_INSERT_LIBRARIES DYLD_LIBRARY_PATH || return 125
     if [[ "$mode" != login ]]; then
         while IFS= read -r name; do

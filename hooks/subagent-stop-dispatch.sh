@@ -222,6 +222,7 @@ PROVIDER_PREFIXES = (
     ("claude", "claude"), ("openrouter", "openrouter"),
     ("atlascloud", "atlascloud"), ("cheaperinference", "cheaperinference"),
     ("uberllm", "uberllm"), ("api-route", "api-route"), ("litellm", "litellm"),
+    ("xindu", "xindu"),
     ("openai-", "openai-compatible-agent"),
     ("perplexity", "perplexity"), ("qwen", "qwen"),
     ("cursor-agent", "cursor-agent"), ("grok", "grok"),
@@ -285,6 +286,7 @@ if usage_dir:
                      elif ($al | startswith("atlascloud")) then "atlascloud"
                      elif ($al | startswith("cheaperinference")) then "cheaperinference"
                      elif ($al | startswith("uberllm")) then "uberllm"
+                     elif ($al | startswith("xindu")) then "xindu"
                      elif ($al | startswith("api-route")) then "api-route"
                      elif ($al | startswith("litellm")) then "litellm"
                      elif ($al | startswith("openai-")) then "openai-compatible-agent"
@@ -329,6 +331,7 @@ if usage_dir:
         [Aa][Tt][Ll][Aa][Ss][Cc][Ll][Oo][Uu][Dd]*) _provider="atlascloud" ;;
         [Cc][Hh][Ee][Aa][Pp][Ee][Rr][Ii][Nn][Ff][Ee][Rr][Ee][Nn][Cc][Ee]*) _provider="cheaperinference" ;;
         [Uu][Bb][Ee][Rr][Ll][Ll][Mm]*) _provider="uberllm" ;;
+        [Xx][Ii][Nn][Dd][Uu]*) _provider="xindu" ;;
         [Aa][Pp][Ii]-[Rr][Oo][Uu][Tt][Ee]*) _provider="api-route" ;;
         [Ll][Ii][Tt][Ee][Ll][Ll][Mm]*) _provider="litellm" ;;
         [Oo][Pp][Ee][Nn][Aa][Ii]-*) _provider="openai-compatible-agent" ;;

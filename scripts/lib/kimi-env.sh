@@ -7,6 +7,10 @@ _OCTOPUS_KIMI_ENV_LOADED=true
 octopus_build_kimi_provider_env() {
     KIMI_PROVIDER_ENV_ARRAY=()
     if [[ "${OCTOPUS_ALLOW_FULL_KIMI_ENV:-false}" == "true" ]]; then
+        # The host can forward a Xindu credential for a separate provider.
+        if [[ -n "${XINDU_API_KEY+x}" ]]; then
+            KIMI_PROVIDER_ENV_ARRAY=(env -u XINDU_API_KEY)
+        fi
         return 0
     fi
 

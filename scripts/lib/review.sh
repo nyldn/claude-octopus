@@ -213,6 +213,7 @@ review_single_provider_override() {
         atlascloud) executor="atlascloud-agent" ;;
         cheaperinference) executor="cheaperinference-agent" ;;
         uberllm) executor="uberllm-agent" ;;
+        xindu) executor="xindu-agent" ;;
         api-route) executor="api-route-agent" ;;
         litellm) executor="litellm-agent" ;;
         *) executor="$canonical" ;;

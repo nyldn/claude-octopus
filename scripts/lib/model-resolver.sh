@@ -57,7 +57,9 @@ if ! declare -f copilot_is_available >/dev/null 2>&1; then
 fi
 if ! declare -f is_claude_agent_type >/dev/null 2>&1; then
     source "${_model_resolver_lib_dir}/routing.sh" 2>/dev/null || true
-source "${_model_resolver_lib_dir}/openai-compatible.sh" 2>/dev/null || true
+fi
+if ! declare -f octo_xindu_model >/dev/null 2>&1; then
+    source "${_model_resolver_lib_dir}/openai-compatible.sh" 2>/dev/null || true
 fi
 if ! declare -f is_claude_agent_type >/dev/null 2>&1; then
     is_claude_agent_type() {
@@ -130,21 +132,6 @@ codex_default_model() {
 
 _octo_automatic_model_allowed() {
     octo_model_automatic_target_allowed "${1:-}" "${2:-}"
-}
-
-# Tier targets may use provider:model syntax. Strip a known same-provider
-# prefix before dispatch, reject cross-provider targets, and leave model-native
-# colons such as Ollama tags untouched.
-_octo_tier_target_model() {
-    local provider="${1:-}" target="${2:-}" target_provider=""
-    if [[ "$target" == *:* ]]; then
-        target_provider="$(_octo_canonical_known_provider_name "${target%%:*}" 2>/dev/null || true)"
-        if [[ -n "$target_provider" ]]; then
-            [[ "$target_provider" == "$provider" ]] || return 1
-            target="${target#*:}"
-        fi
-    fi
-    printf '%s\n' "$target"
 }
 
 # Select only from the live local Ollama inventory. A hardcoded fallback can
@@ -225,7 +212,7 @@ validate_agy_model_name() {
         catalog_kill_grace=2
         catalog_term_timeout=$((catalog_timeout - catalog_kill_grace))
     fi
-    if ! available_models="$(_octo_run_bare_probe_with_timeout \
+    if ! available_models="$(unset XINDU_API_KEY && _octo_run_bare_probe_with_timeout \
         "$catalog_timeout" "$catalog_term_timeout" "$catalog_kill_grace" \
         agy models </dev/null 2>/dev/null)" || [[ -z "$available_models" ]]; then
         if [[ "$strict" == "1" ]]; then
@@ -285,6 +272,9 @@ validate_model_name_for_provider() {
         uberllm)
             octo_uberllm_model "$model" >/dev/null
             ;;
+        xindu)
+            octo_xindu_model "$model" >/dev/null
+            ;;
         api-route)
             octo_api_route_model "$model" >/dev/null
             ;;
@@ -306,53 +296,6 @@ validate_model_name_for_provider() {
             validate_model_name "$model"
             ;;
     esac
-}
-
-_octo_canonical_known_provider_name() {
-    local requested normalized id aliases command org caps alias alias_base
-    local -a aliases_list
-    requested="${1:-}"
-    normalized="$(octo_provider_normalize "$requested")"
-    [[ -n "$normalized" ]] || return 1
-
-    # Routing values are ambiguous: a bare string can be either a provider or
-    # a model. Accept canonical IDs and exact aliases (plus the exact base of a
-    # wildcard alias), but do not let wildcard aliases such as gpt* classify a
-    # concrete model like gpt-5.5 as a provider route.
-    while IFS='|' read -r id aliases command org caps; do
-        if [[ "$normalized" == "$id" ]]; then
-            printf '%s\n' "$id"
-            return 0
-        fi
-        aliases_list=()
-        if [[ -n "$aliases" ]]; then
-            IFS=',' read -r -a aliases_list <<< "$aliases"
-            for alias in "${aliases_list[@]}"; do
-                [[ -n "$alias" ]] || continue
-                case "$alias" in
-                    *'*')
-                        alias_base="${alias%\*}"
-                        [[ "$normalized" == "$alias_base" ]] || continue
-                        ;;
-                    *)
-                        [[ "$normalized" == "$alias" ]] || continue
-                        ;;
-                esac
-                printf '%s\n' "$id"
-                return 0
-            done
-        fi
-    done <<EOF
-$(octo_provider_registry_rows)
-EOF
-
-    # Preserve the legacy provider variant accepted before registry-backed
-    # classification was introduced.
-    if [[ "$normalized" == "agy-research" ]]; then
-        printf '%s\n' "agy"
-        return 0
-    fi
-    return 1
 }
 
 _octo_is_known_provider_name() {
@@ -454,6 +397,8 @@ resolve_octopus_model() {
     case "$canonical_provider" in
         antigravity|agy-research|gemini|gemini-*) canonical_provider="agy" ;;
     esac
+    # Both public Xindu executor names use the same configured agent capability.
+    [[ "$canonical_provider:$agent_type" != xindu:xindu ]] || agent_type=xindu-agent
     provider="$canonical_provider"
     if [[ "$canonical_provider" == cheaperinference ]]; then
         octo_cheaperinference_model
@@ -483,6 +428,7 @@ resolve_octopus_model() {
     fi
     local env_model="${!env_var:-}"
     [[ "$canonical_provider" != atlascloud ]] || env_model="${ATLASCLOUD_MODEL:-$env_model}"
+    [[ "$canonical_provider" != xindu ]] || env_model="${XINDU_MODEL:-$env_model}"
     if [[ -z "$env_model" && "$canonical_provider" == "claude" && -n "${CLAUDE_MODEL:-}" ]]; then
         env_var="CLAUDE_MODEL"
         env_model="$CLAUDE_MODEL"
@@ -503,6 +449,16 @@ resolve_octopus_model() {
         fi
         [[ "$resolution_field" != model ]] || echo "$env_model"
         return 0
+    fi
+
+    local xindu_review_stage=none
+    if [[ "$canonical_provider" == xindu && -n "${OCTOPUS_REVIEW_SINGLE_PROVIDER:-}" ]] &&
+       [[ "$(octo_provider_canonical "$OCTOPUS_REVIEW_SINGLE_PROVIDER" 2>/dev/null)" == xindu ]]; then
+        case "$phase:$role" in
+            review:implementation-verifier|review:implementation-debater|review:implementation-synthesizer)
+                xindu_review_stage=review ;;
+            ceremony:*) xindu_review_stage=ceremony ;;
+        esac
     fi
 
     # 0. Session Cache (v8.53.0)
@@ -527,6 +483,7 @@ resolve_octopus_model() {
     # Config checksums cannot invalidate an old no-config default after an upgrade.
     local cache_revision=MC_V2
     [[ "$canonical_provider" == qwen ]] && cache_revision=MC_V4
+    [[ "$canonical_provider" == xindu ]] && cache_revision="MC_V7_${xindu_review_stage}"
     # V4: V3 entries predate reading saved Spark settings as Luna.
     [[ "$canonical_provider" == codex ]] && cache_revision=MC_V4
     # Claude defaults follow the installed CLI, which can change during a session.
@@ -745,10 +702,10 @@ resolve_octopus_model() {
                         # Route targets a different provider — skip for this resolution
                         [[ -n "$_trace" ]] && echo "[model-trace] Tier 3 (phase/role routing): SKIP (route $routed targets $ref_provider, resolving for $provider)" >&2
                         routed=""
+                    elif [[ "$canonical_ref_provider" == xindu ]]; then
+                        resolved_model=$(octo_xindu_route_model "$ref_type" "$config_data") || return 1
                     else
-                        if ! resolved_model=$(resolve_octopus_model "$canonical_ref_provider" "$ref_type" "" ""); then
-                            return 1
-                        fi
+                        resolved_model=$(resolve_octopus_model "$canonical_ref_provider" "$ref_type" "" "") || return 1
                     fi
                 else
                     # Bare provider names in routing values are provider routes, not
@@ -791,6 +748,17 @@ resolve_octopus_model() {
                 [[ -n "$_trace" ]] && echo "[model-trace] Tier 3a (provider role default): $resolved_model ← SELECTED" >&2
             else
                 [[ -n "$_trace" ]] && echo "[model-trace] Tier 3a (provider role default): —" >&2
+            fi
+        fi
+
+        # Unconfigured ceremony seats reuse the model admitted for the review fleet.
+        # Later review rounds reuse a configured first-round reviewer route.
+        if [[ "$xindu_review_stage" != none && ( -z "$resolved_model" || "$resolved_model" == "null" ) ]]; then
+            if [[ "$xindu_review_stage" == ceremony ]] ||
+               jq -e '(.routing.roles["general-reviewer"] // .providers.xindu.roles["general-reviewer"]) != null' \
+                   <<< "$config_data" >/dev/null; then
+                resolve_octopus_model xindu "$agent_type" review general-reviewer "$resolution_field" "$dispatch_model"
+                return $?
             fi
         fi
 
@@ -864,14 +832,17 @@ resolve_octopus_model() {
                     log ERROR "Invalid tier profile for $cost_mode/$canonical_provider"
                     return 1
                 fi
-                if [[ -n "$resolved_model" && "$resolved_model" == *:* ]]; then
+                if [[ "$resolved_model" == *:* ]]; then
                     resolved_model="$(_octo_tier_target_model "$canonical_provider" "$resolved_model" 2>/dev/null || true)"
+                fi
+                if [[ -n "$resolved_model" && "$canonical_provider" == xindu ]]; then
+                    resolved_model=$(octo_xindu_route_model "$resolved_model" "$config_data") || return 1
                 fi
                 local opus_pin=""
                 if [[ "$canonical_provider:$resolved_model" == claude:opus || "$canonical_provider:$resolved_model" == claude:opus_model ]]; then
                     opus_pin="${OCTOPUS_OPUS_MODEL:-}"
                     resolved_model="$(opus_default_model "$resolved_model")"
-                elif [[ -n "$resolved_model" && "$resolved_model" =~ ^[a-z_]+$ ]]; then
+                elif [[ "$canonical_provider" != xindu && -n "$resolved_model" && "$resolved_model" =~ ^[a-z_]+$ ]]; then
                     # Capability ref in tier map
                     local tier_mapped_model
                     tier_mapped_model=$(echo "$config_data" | jq -r --arg p "$canonical_provider" --arg model "$resolved_model" '.providers[$p][$model] // .providers[$p][($model + "_model")] // empty' 2>/dev/null)
@@ -896,6 +867,8 @@ resolve_octopus_model() {
         if [[ -z "$resolved_model" || "$resolved_model" == "null" ]]; then
             if [[ "$canonical_provider" == atlascloud ]]; then
                 resolved_model="$(octo_atlascloud_model)" || return 1
+            elif [[ "$canonical_provider" == xindu ]]; then
+                resolved_model="$(octo_xindu_model)" || return 1
             else
                 resolved_model=$(echo "$config_data" | jq -r --arg p "$canonical_provider" '.providers[$p].default // .providers[$p].model // empty' 2>/dev/null)
             fi
@@ -927,6 +900,9 @@ resolve_octopus_model() {
 
     # Fallback to hard-coded defaults (Priority 7)
     if [[ -z "$resolved_model" || "$resolved_model" == "null" ]]; then
+        # A capability name may also reach this branch. Never infer a model
+        # from another executor when an explicit Xindu selection is missing.
+        [[ "$canonical_provider" != xindu ]] || return 1
         case "$agent_type" in
             codex*)          resolved_model="$(codex_default_model)" ;;
             gemini*|agy*|antigravity) resolved_model="default" ;;
@@ -1134,7 +1110,7 @@ is_agent_available_v2() {
             [[ -z "$cc_bin" ]] && command -v command-code &>/dev/null && cc_bin="command-code"
             [[ -z "$cc_bin" ]] && command -v cmd &>/dev/null && cc_bin="cmd"
             [[ -n "$cc_bin" ]] && { [[ -x "$cc_bin" ]] || command -v "$cc_bin" &>/dev/null; } && \
-                { [[ -n "${COMMAND_CODE_API_KEY:-}" ]] || (unset MISTRAL_API_KEY && "$cc_bin" status --json) &>/dev/null; }
+                { [[ -n "${COMMAND_CODE_API_KEY:-}" ]] || (unset MISTRAL_API_KEY XINDU_API_KEY && "$cc_bin" status --json) &>/dev/null; }
             ;;
         atlascloud|atlascloud-*)
             if [[ -z "${ATLASCLOUD_API_KEY:-}" ]] && declare -f resolve_provider_env >/dev/null 2>&1; then
@@ -1159,6 +1135,18 @@ is_agent_available_v2() {
                 octo_cheaperinference_model >/dev/null
             fi
             ;;
+        xindu|xindu-agent)
+            # A persona may be the only place a model is selected. Test the
+            # same model dispatch will use, without populating its cache.
+            if [[ -n "${2:-}" || -n "${3:-}" ]]; then
+                local selected_model
+                selected_model="$(OCTOPUS_MODEL_READ_ONLY=true resolve_octopus_model xindu xindu-agent "${2:-}" "${3:-}")" || return 1
+                octo_xindu_available "$selected_model"
+            else
+                octo_xindu_available
+            fi
+            ;;
+        xindu:*|xindu-agent:*) octo_xindu_available "${agent#*:}" ;;
         uberllm|uberllm-*)
             if [[ -z "${UBERLLM_API_KEY:-}" ]] && declare -f resolve_provider_env >/dev/null 2>&1; then
                 resolve_provider_env "UBERLLM_API_KEY" 2>/dev/null || true

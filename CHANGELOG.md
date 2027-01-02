@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Accept complete Chat Completions URLs and reject gateway errors, even when they include partial choices.
+
+### Added
+
+- Add [Xindu](docs/PROVIDERS.md#xindu-setup) as an opt-in agent with its own API key and no default model.
+
 ## [12.3.19] - 2027-01-01
 
 ### Fixed

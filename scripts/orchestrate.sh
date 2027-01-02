@@ -1437,11 +1437,11 @@ check_claude_version() {
     # Try to get version from claude command
     if command -v claude &>/dev/null; then
         # Try different version flag formats
-        current_version=$( (unset MISTRAL_API_KEY && claude --version) 2>/dev/null | grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+')
+        current_version=$( (unset MISTRAL_API_KEY XINDU_API_KEY && claude --version) 2>/dev/null | grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+')
 
         if [[ -z "$current_version" ]]; then
             # Try alternative: claude version
-            current_version=$( (unset MISTRAL_API_KEY && claude version) 2>/dev/null | grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+')
+            current_version=$( (unset MISTRAL_API_KEY XINDU_API_KEY && claude version) 2>/dev/null | grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+')
         fi
 
         if [[ -z "$current_version" ]]; then
@@ -3017,7 +3017,7 @@ case "$COMMAND" in
                 ;;
         esac
         unset OCTOPUS_SPAWN_ROLE
-        _spawn_provider="$(resolve_persona_spawn_target "$_spawn_target" 2>/dev/null || true)"
+        _spawn_provider="$(resolve_persona_spawn_target "$_spawn_target" "$_spawn_role" 2>/dev/null || true)"
         if [[ -n "$_spawn_provider" ]]; then
             _spawn_role="${_spawn_role:-$_spawn_target}"
             _spawn_target="$_spawn_provider"

@@ -235,7 +235,7 @@ _build_codex_exec_command() {
     if [[ "${OCTOPUS_REFINEMENT_JUDGE:-false}" == true ]]; then
         local judge_policy
         # The policy helper emits only fixed flags and restricted server names.
-        judge_policy="$(python3 "${PLUGIN_DIR}/scripts/helpers/refinement-codex-policy.py")" || return 1
+        judge_policy="$(unset XINDU_API_KEY && python3 "${PLUGIN_DIR}/scripts/helpers/refinement-codex-policy.py")" || return 1
         base+=" ${judge_policy}"
         sandbox_flag="" # The scoped permissions profile replaces the legacy preset.
     fi
@@ -692,6 +692,16 @@ get_agent_command() {
             local ci_tool_fragment=""
             octo_tool_loop_requires_no_tools "$phase" "$role" && ci_tool_fragment="--tool-policy none"
             echo "${PLUGIN_DIR}/scripts/helpers/openai-compatible-agent.py --provider cheaperinference --model ${model} ${ci_tool_fragment} --cwd ${PWD}"
+            ;;
+        xindu|xindu-agent)
+            if ! model="$(get_agent_model "$agent_type" "$phase" "$role")"; then
+                log ERROR "Select a valid Xindu model with XINDU_MODEL, OCTOPUS_XINDU_MODEL, providers.json or an exact seat"
+                return 1
+            fi
+            _octopus_is_safe_openai_compatible_dispatch_value "$PWD" || return 1
+            local xindu_tool_fragment=""
+            octo_tool_loop_requires_no_tools "$phase" "$role" && xindu_tool_fragment="--tool-policy none"
+            echo "${PLUGIN_DIR}/scripts/helpers/openai-compatible-agent.py --provider xindu --model ${model} ${xindu_tool_fragment} --cwd ${PWD}"
             ;;
         uberllm-agent)  # UberLLM via the OpenAI-compatible tool-loop agent
             if [[ "$agent_type" == *:* ]]; then

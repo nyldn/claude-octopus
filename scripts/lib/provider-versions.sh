@@ -65,7 +65,8 @@ octo_codex_installed_version() {
     return 0
   fi
   local version
-  version="$(codex --version 2>/dev/null | head -1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' || true)"
+  # Dispatch resolves the version before it builds the worker environment.
+  version="$( (unset XINDU_API_KEY && codex --version) 2>/dev/null | head -1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' || true)"
   printf '%s\n' "${version:-unknown}"
 }
 
@@ -103,7 +104,8 @@ octo_claude_installed_version() {
     return 0
   fi
   local version output
-  if ! output="$(_octo_run_bare_probe_with_timeout 5 3 2 "${configured_argv[@]}" --version </dev/null 2>/dev/null)"; then
+  if ! output="$(unset XINDU_API_KEY &&
+    _octo_run_bare_probe_with_timeout 5 3 2 "${configured_argv[@]}" --version </dev/null 2>/dev/null)"; then
     printf '%s\n' "unknown"
     return 0
   fi

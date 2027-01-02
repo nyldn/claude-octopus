@@ -614,6 +614,120 @@ PYTEST
         test_fail "expected transient HTTP failure to be retried"
     fi
 
+    test_case "chat accepts a base or complete endpoint and rejects error envelopes before consuming choices"
+    if python3 -I -B - "$HELPER" <<'PYTEST'
+import importlib.util, io, json, sys
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location("compat_agent", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+root = "https://example.invalid/gateway/v1"
+endpoint = root + "/chat/completions"
+choice = {"message": {"content": "partial"}}
+for base in (root, root + "///", endpoint, endpoint + "///"):
+    result = {"error": None, "choices": [choice]}
+    with patch.object(mod, "open_credentialed_request", return_value=io.BytesIO(json.dumps(result).encode())) as send:
+        assert mod.api_call(base + "?v=1", "fixture", "model", {}, []) == result
+        assert send.call_args.args[0].full_url == endpoint + "?v=1"
+
+for result in ({"error": {"message": "private detail"}, "choices": [choice]},
+               {"error": "private detail"}, {"choices": []}, {"choices": [None]}, []):
+    with patch.object(mod, "open_credentialed_request", return_value=io.BytesIO(json.dumps(result).encode())) as send:
+        try:
+            mod.api_call(root, "fixture", "model", {}, [])
+        except RuntimeError as error:
+            assert "private detail" not in str(error)
+        else:
+            raise AssertionError("accepted a failed or malformed completion")
+        send.assert_called_once()
+
+accepted_failures = []
+for failure in ({"error": {"message": "private detail"}}, {"finish_reason": "error"}):
+    result = {"choices": [{**choice, **failure}]}
+    with patch.object(mod, "open_credentialed_request", return_value=io.BytesIO(json.dumps(result).encode())) as send:
+        try:
+            mod.api_call(root, "fixture", "model", {}, [])
+        except RuntimeError as error:
+            assert "private detail" not in str(error)
+        else:
+            accepted_failures.extend(failure)
+        send.assert_called_once()
+assert not accepted_failures, f"accepted failed choices: {accepted_failures}"
+
+tool_choice = {"finish_reason": "tool_calls", "message": {"content": None, "tool_calls": [
+    {"id": "call-1", "type": "function", "function": {"name": "git_diff", "arguments": "{}"}}
+]}}
+result = {"choices": [tool_choice]}
+with patch.object(mod, "open_credentialed_request", return_value=io.BytesIO(json.dumps(result).encode())) as send:
+    assert mod.api_call(root, "fixture", "model", {}, []) == result
+    send.assert_called_once()
+
+valid_call = tool_choice["message"]["tool_calls"][0]
+for calls in ({}, [None], [valid_call, None],
+              [dict(valid_call, id=None)], [dict(valid_call, function="private detail")],
+              [dict(valid_call, function={"name": "git_diff", "arguments": {}})]):
+    result = {"choices": [{"message": {"content": "partial", "tool_calls": calls}}]}
+    with patch.object(mod, "open_credentialed_request", return_value=io.BytesIO(json.dumps(result).encode())) as send:
+        try:
+            mod.api_call(root, "fixture", "model", {}, [])
+        except RuntimeError as error:
+            assert "invalid tool calls" in str(error) and "private detail" not in str(error)
+        else:
+            raise AssertionError(f"accepted malformed tool calls: {calls!r}")
+        send.assert_called_once()
+PYTEST
+    then
+        test_pass
+    else
+        test_fail "chat endpoint or completion validation failed"
+    fi
+
+    test_case "a malformed later argument prevents dispatch of the entire tool batch"
+    if python3 -I -B - "$HELPER" <<'PYTEST'
+import importlib.util, io, json, os, sys, tempfile
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location("compat_agent", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+def completion(message):
+    return io.BytesIO(json.dumps({"choices": [{"message": message}]}).encode())
+
+def call(number, arguments, name="git_diff"):
+    return {"id": str(number), "type": "function",
+            "function": {"name": name, "arguments": arguments}}
+
+with tempfile.TemporaryDirectory() as cwd, patch.dict(os.environ, TEST_PROVIDER_KEY="fixture"):
+    sys.argv = ["agent", "--base-url", "https://example.invalid/v1", "--model", "vendor/model",
+                "--api-key-env", "TEST_PROVIDER_KEY", "--cwd", cwd, "--prompt", "verify"]
+    malformed = [call(2, raw) for raw in ('{"private detail":', '[]', '"private detail"', ' ')]
+    malformed += [call(2, raw, "write_file") for raw in ('null', None)]
+    for bad_call in malformed:
+        batch = [call(1, "{}"), bad_call]
+        replies = [completion({"content": None, "tool_calls": batch}), completion({"content": "ok"})]
+        with patch.object(mod, "open_credentialed_request", side_effect=replies) as send, \
+                patch.object(mod, "tool_exec", return_value="ok") as run, \
+                patch.object(sys, "stderr", io.StringIO()) as errors:
+            result = mod.main()
+            run.assert_not_called()
+            assert result == 2 and "private detail" not in errors.getvalue()
+            send.assert_called_once()
+
+    omitted = {"id": "4", "type": "function", "function": {"name": "git_diff"}}
+    batch = [call(1, "{}"), call(2, '{"path":"example"}'), call(3, ""), omitted,
+             call(5, "null"), call(6, None)]
+    replies = [completion({"content": None, "tool_calls": batch}), completion({"content": "ok"})]
+    with patch.object(mod, "open_credentialed_request", side_effect=replies) as send, \
+            patch.object(mod, "tool_exec", return_value="ok") as run:
+        assert mod.main() == 0
+        assert [c.args[2] for c in run.call_args_list] == [{}, {"path": "example"}, {}, {}, {}, {}]
+        history = json.loads(send.call_args.args[0].data)["messages"]
+        assert history[-len(batch) - 1]["tool_calls"] == batch
+PYTEST
+    then test_pass; else test_fail "tool argument validation must finish before dispatch"; fi
+
     test_case "openai-compatible-agent rejects unsafe non-loopback URLs before transport"
     if HELPER="$HELPER" python3 -I -B - <<'PYTEST'
 import importlib.util, os
@@ -1013,6 +1127,649 @@ PYTEST
     test_summary
 }
 
+group_xindu_agent() {
+    set -euo pipefail
+    source "$SCRIPT_DIR/../helpers/test-framework.sh"
+    test_suite "Explicit Xindu Chat Completions seat"
+    PLUGIN_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
+    export PLUGIN_DIR
+    source "$PLUGIN_DIR/scripts/lib/model-resolver.sh"
+    source "$PLUGIN_DIR/scripts/lib/dispatch.sh"
+    source "$PLUGIN_DIR/scripts/lib/preflight.sh"
+    source "$PLUGIN_DIR/scripts/lib/utils.sh"
+    log() { :; }
+    resolve_provider_env() { return 1; }
+    migrate_provider_config() { :; }
+    export PROVIDER_CODEX_INSTALLED=false PROVIDER_CLAUDE_INSTALLED=false
+    export OCTOPUS_PROVIDERS_CONFIG="$TEST_TMP_DIR/providers.json" OCTO_ALLOWED_PROVIDERS=xindu
+    export "OPENAI_API_KEY=generic-fixture" OPENAI_COMPAT_MODEL=generic
+    export OPENAI_COMPAT_BASE_URL=https://example.invalid/v1 OPENAI_COMPAT_API_KEY_ENV=OPENAI_API_KEY
+
+    test_case "generic credentials and a key without a model cannot admit Xindu"
+    if ! is_agent_available_v2 xindu-agent:gpt-6.3-astra &&
+        ! XINDU_API_KEY=' ' check_provider_health xindu gpt-6.3-astra 2>/dev/null &&
+        ! XINDU_API_KEY=fixture is_agent_available_v2 xindu-agent &&
+        ! get_agent_command xindu-agent review code-reviewer >/dev/null 2>&1; then
+        test_pass
+    else
+        test_fail "Xindu inherited generic configuration"
+    fi
+
+    test_case "keyless preflight stays local even with a model and a generic key"
+    if [[ "$(XINDU_MODEL=gemini-4-argon _octo_provider_static_readiness xindu)" == missing\|* ]] &&
+        [[ "$(XINDU_MODEL=gemini-4-argon detect_providers)" != *xindu:api-key* ]]; then
+        test_pass
+    else
+        test_fail "a generic key admitted Xindu"
+    fi
+
+    export "XINDU_API_KEY=xindu-fixture"
+    test_case "dispatch preflight admits an exact Xindu seat without saving a default"
+    if (
+        export WORKSPACE_DIR="$TEST_TMP_DIR" XINDU_ALLOWED_MODELS=vendor/model
+        local CYAN="" GREEN="" RED="" YELLOW="" DIM="" NC=""
+        unset XINDU_MODEL OCTOPUS_XINDU_MODEL OCTOPUS_COUNCIL_DEFAULT_PROVIDERS OCTOPUS_PREFLIGHT_PROVIDERS
+        printf '%s\n' '{}' > "$OCTOPUS_PROVIDERS_CONFIG"
+        provider_smoke_test() { return 0; }
+        detect_enterprise_backend() { return 0; }
+        preflight_cache_valid() { return 1; }
+        preflight_cache_write() { [[ "$2" == false ]]; }
+        preflight_check false xindu-agent:vendor/model dispatch >/dev/null || exit 1
+        preflight_check false xindu:vendor/model dispatch >/dev/null || exit 1
+        OCTOPUS_PREFLIGHT_PROVIDERS=xindu preflight_check false xindu-agent:vendor/model dispatch >/dev/null || exit 1
+        [[ -z "${XINDU_MODEL+x}" && "$(_octo_provider_static_readiness xindu)" == degraded\|model-missing\|* ]]
+    ); then
+        test_pass
+    else
+        test_fail "an explicit Xindu seat needed a default or changed broad readiness"
+    fi
+
+    test_case "exact Xindu preflight refuses disabled, disallowed and keyless seats despite a warm cache"
+    if (
+        export WORKSPACE_DIR="$TEST_TMP_DIR" XINDU_MODEL=vendor/default
+        preflight_cache_valid() { return 0; }
+        preflight_cache_read() { printf '0\n'; }
+        if XINDU_ALLOWED_MODELS=vendor/default preflight_check false xindu-agent:vendor/model dispatch >/dev/null ||
+            XINDU_API_KEY='' preflight_check false xindu-agent:vendor/default dispatch >/dev/null ||
+            OCTO_ALLOWED_PROVIDERS=codex preflight_check false xindu-agent:vendor/default dispatch >/dev/null ||
+            preflight_check false xindu-agent: dispatch >/dev/null; then
+            exit 1
+        fi
+        [[ "$XINDU_MODEL" == vendor/default ]]
+    ); then
+        test_pass
+    else
+        test_fail "a broad preflight cache overrode the explicit Xindu seat"
+    fi
+
+    test_case "bare Xindu probes require admission even when discovery is cached"
+    if (
+        source "$PLUGIN_DIR/scripts/lib/workflows.sh"
+        export WORKSPACE_DIR="$TEST_TMP_DIR" XINDU_MODEL=vendor/default OCTO_ALLOWED_PROVIDERS=codex
+        export RESULTS_DIR="$TEST_TMP_DIR/results" LOGS_DIR="$TEST_TMP_DIR/logs"
+        preflight_cache_valid() { return 0; }
+        preflight_cache_read() { printf '0\n'; }
+        classify_task() { printf 'research'; }
+        match_routing_rule() { return 1; }
+        research_probe_single_begin() { touch "$TEST_TMP_DIR/admitted"; return 1; }
+        rm -f "$TEST_TMP_DIR/admitted"
+        for seat in xindu xindu-agent; do
+            ! probe_single_agent "$seat" 'Read the draft.' probe-fixture >/dev/null || exit 1
+            [[ ! -e "$TEST_TMP_DIR/admitted" ]] || exit 1
+        done
+    ); then
+        test_pass
+    else
+        test_fail "a bare Xindu probe bypassed the provider allowlist"
+    fi
+
+    test_case "bare Xindu probe admission uses the effective phase and role model"
+    if (
+        source "$PLUGIN_DIR/scripts/lib/workflows.sh"
+        export WORKSPACE_DIR="$TEST_TMP_DIR" XINDU_ALLOWED_MODELS=vendor/researcher,vendor/probe
+        export RESULTS_DIR="$TEST_TMP_DIR/results" LOGS_DIR="$TEST_TMP_DIR/logs"
+        local CYAN="" GREEN="" RED="" YELLOW="" DIM="" NC=""
+        unset XINDU_MODEL OCTOPUS_XINDU_MODEL OCTOPUS_COUNCIL_DEFAULT_PROVIDERS OCTOPUS_PREFLIGHT_PROVIDERS
+        preflight_cache_valid() { return 1; }
+        preflight_cache_write() { [[ "$2" == false ]]; }
+        provider_smoke_test() { return 0; }
+        detect_enterprise_backend() { return 0; }
+        classify_task() { printf 'research'; }
+        match_routing_rule() { printf 'fixture-researcher'; }
+        research_probe_single_begin() { touch "$TEST_TMP_DIR/admitted"; return 1; }
+        for config in \
+            '{"providers":{"xindu":{"roles":{"fixture-researcher":"vendor/researcher"}}}}' \
+            '{"routing":{"phases":{"probe":"xindu:vendor/probe"}}}'; do
+            printf '%s\n' "$config" > "$OCTOPUS_PROVIDERS_CONFIG" || exit 1
+            rm -f "$TEST_TMP_DIR/admitted"
+            ! probe_single_agent xindu-agent 'Read the draft.' probe-fixture >/dev/null || exit 1
+            [[ -f "$TEST_TMP_DIR/admitted" && -z "${XINDU_MODEL+x}" ]] || exit 1
+        done
+    ); then
+        test_pass
+    else
+        test_fail "bare Xindu preflight ignored its routing context or exported a default"
+    fi
+
+    test_case "model-config saves allowed defaults and refuses invalid or explicit-only defaults"
+    local config_helper="$PLUGIN_DIR/scripts/helpers/octo-model-config.sh"
+    if bash "$config_helper" set xindu gemini-4-argon >/dev/null &&
+        ! bash "$config_helper" set xindu one,two >/dev/null 2>&1 &&
+        ! bash "$config_helper" set xindu gpt-6.3-astra >/dev/null 2>&1 &&
+        [[ "$(OCTOPUS_PROVIDERS_CONFIG= octo_xindu_model)" == gemini-4-argon ]]; then
+        test_pass
+    else
+        test_fail "model-config and dispatch disagreed on a Xindu default"
+    fi
+
+    test_case "saved defaults respect explicit-only policy and environment pins take precedence"
+    printf '%s\n' '{"providers":{"xindu":{"default":"gpt-6.3-astra"}}}' >"$OCTOPUS_PROVIDERS_CONFIG"
+    if ! octo_xindu_model >/dev/null &&
+        [[ "$(OCTOPUS_XINDU_MODEL=gpt-6.3-astra octo_xindu_model)" == gpt-6.3-astra ]] &&
+        [[ "$(XINDU_MODEL=gemini-4-argon OCTOPUS_XINDU_MODEL=gpt-6.3-astra octo_xindu_model)" == gemini-4-argon ]]; then
+        test_pass
+    else
+        test_fail "explicit-only model or pin precedence changed"
+    fi
+    printf '%s\n' '{"providers":{"xindu":{"default":"gemini-4-argon"}}}' >"$OCTOPUS_PROVIDERS_CONFIG"
+    test_case "dispatch, health, detection and readiness agree on the selected model"
+    if [[ "$(get_agent_model xindu-agent)" == gemini-4-argon ]] &&
+        check_provider_health xindu && [[ "$(detect_providers)" == *xindu:api-key* ]] &&
+        [[ "$(_octo_provider_static_readiness xindu)" == available\|ready\|* ]] &&
+        ! XINDU_MODEL='two words' check_provider_health xindu 2>/dev/null &&
+        ! XINDU_MODEL='one,two' is_agent_available_v2 xindu-agent &&
+        ! XINDU_ALLOWED_MODELS=blocked get_agent_command xindu-agent review code-reviewer >/dev/null 2>&1; then
+        test_pass
+    else
+        test_fail "inconsistent Xindu model admission"
+    fi
+    test_case "qualified Xindu routes use the literal or configured model"
+    if (
+        export OCTOPUS_PROVIDERS_CONFIG="$HOME/.claude-octopus/config/providers.json"
+        export XINDU_ALLOWED_MODELS=gemini-4-argon
+        printf '%s\n' '{"providers":{"xindu":{"default":"claude-opus-5-6","fast":"gemini-4-argon"}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+        bash "$config_helper" route review xindu:gemini-4-argon >/dev/null &&
+            bash "$config_helper" route-role general-reviewer xindu-agent:fast >/dev/null &&
+            ! bash "$config_helper" route review xindu:claude-opus-5-6 >/dev/null 2>&1 &&
+            ! bash "$config_helper" route review xindu:default >/dev/null 2>&1 &&
+            [[ "$(get_agent_command xindu-agent review)" == *"--model gemini-4-argon "* ]] &&
+            [[ "$(get_agent_command xindu-agent develop general-reviewer)" == *"--model gemini-4-argon "* ]]
+    ); then
+        test_pass
+    else
+        test_fail "qualified route fell back to a different Xindu model or bypassed its allowlist"
+    fi
+
+    test_case "Xindu route and tier capabilities accept the _model alias after an exact key"
+    if (
+        export OCTOPUS_PROVIDERS_CONFIG="$HOME/.claude-octopus/config/providers.json"
+        export XINDU_ALLOWED_MODELS=vendor/alias
+        printf '%s\n' '{"providers":{"xindu":{"fast_model":"vendor/alias"}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+        bash "$config_helper" route review xindu:fast >/dev/null &&
+            bash "$config_helper" tier budget xindu fast >/dev/null &&
+            [[ "$(get_agent_command xindu-agent review)" == *"--model vendor/alias "* ]] &&
+            [[ "$(OCTOPUS_COST_MODE=budget get_agent_command xindu-agent develop)" == *"--model vendor/alias "* ]] &&
+            printf '%s\n' '{"providers":{"xindu":{"fast":"vendor/exact","fast_model":"vendor/alias"}},"routing":{"phases":{"review":"xindu:fast"}}}' > "$OCTOPUS_PROVIDERS_CONFIG" &&
+            ! get_agent_command xindu-agent review >/dev/null 2>&1 &&
+            [[ "$(XINDU_ALLOWED_MODELS=vendor/exact get_agent_command xindu-agent review)" == *"--model vendor/exact "* ]]
+    ); then
+        test_pass
+    else
+        test_fail "Xindu capability aliases did not respect exact-key precedence and the allowlist"
+    fi
+
+    test_case "tier-only Xindu configuration admits unqualified seats and preserves exact selection"
+    printf '%s\n' '{"tiers":{"standard":{"xindu":"vendor/tier"}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+    if (
+        export OCTOPUS_COST_MODE=standard XINDU_ALLOWED_MODELS=vendor/tier
+        [[ "$(get_agent_model xindu-agent)" == vendor/tier ]] &&
+            is_agent_available_v2 xindu-agent && check_provider_health xindu &&
+            [[ "$(detect_providers)" == *xindu:api-key* ]] &&
+            [[ "$(_octo_provider_static_readiness xindu)" == available\|ready\|* ]] &&
+            ! is_agent_available_v2 xindu-agent:vendor/other &&
+            ! XINDU_ALLOWED_MODELS=vendor/other is_agent_available_v2 xindu-agent
+    ); then
+        test_pass
+    else
+        test_fail "Xindu availability disagreed with tier dispatch or replaced a blocked model"
+    fi
+
+    test_case "Xindu tiers resolve qualified and bare capabilities before enforcing allowlists"
+    if (
+        export OCTOPUS_PROVIDERS_CONFIG="$HOME/.claude-octopus/config/providers.json"
+        export XINDU_ALLOWED_MODELS=vendor/fast-1
+        printf '%s\n' '{"providers":{"xindu":{"fast":"vendor/fast-1"}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+        for tier_target in fast xindu:fast; do
+            bash "$config_helper" tier budget xindu "$tier_target" >/dev/null || exit 1
+            [[ "$(OCTOPUS_COST_MODE=budget get_agent_command xindu-agent review)" == *"--model vendor/fast-1 "* ]] || exit 1
+        done
+        ! bash "$config_helper" set xindu fast >/dev/null 2>&1 &&
+            ! XINDU_ALLOWED_MODELS=vendor/other OCTOPUS_COST_MODE=budget get_agent_command xindu-agent review >/dev/null 2>&1
+    ); then
+        test_pass
+    else
+        test_fail "Xindu tier capability resolution or allowlist enforcement failed"
+    fi
+
+    test_case "Xindu tier configuration rejects known foreign providers and accepts native tags"
+    if (
+        export OCTOPUS_PROVIDERS_CONFIG="$HOME/.claude-octopus/config/providers.json"
+        printf '%s\n' '{"providers":{"xindu":{"default":"vendor/default"}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+        ! bash "$config_helper" tier standard xindu codex:default >/dev/null 2>&1 &&
+            ! bash "$config_helper" tier standard xindu antigravity:default >/dev/null 2>&1 &&
+            ! bash "$config_helper" tier standard xindu xindu:codex:default >/dev/null 2>&1 &&
+            [[ "$(jq -r '.tiers.standard.xindu // empty' "$OCTOPUS_PROVIDERS_CONFIG")" == '' ]] &&
+            bash "$config_helper" tier standard xindu vendor:tag >/dev/null &&
+            [[ "$(OCTOPUS_COST_MODE=standard get_agent_model xindu-agent)" == vendor:tag ]]
+    ); then
+        test_pass
+    else
+        test_fail "Xindu tier configuration mixed provider qualifiers with native tags"
+    fi
+
+    test_case "a saved foreign-provider tier cannot replace the Xindu default"
+    printf '%s\n' '{"providers":{"xindu":{"default":"vendor/default"}},"tiers":{"standard":{"xindu":"codex:default"}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+    if [[ "$(OCTOPUS_COST_MODE=standard get_agent_model xindu-agent)" == vendor/default ]]; then
+        test_pass
+    else
+        test_fail "Xindu dispatch treated a foreign tier as a native model"
+    fi
+
+    test_case "a resolved Xindu tier model is never reinterpreted as another capability"
+    if (
+        export OCTOPUS_PROVIDERS_CONFIG="$HOME/.claude-octopus/config/providers.json"
+        printf '%s\n' '{"providers":{"xindu":{"fast":"alpha","alpha":"vendor/other"}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+        bash "$config_helper" tier budget xindu fast >/dev/null &&
+            [[ "$(OCTOPUS_COST_MODE=budget get_agent_command xindu-agent review)" == *"--model alpha "* ]] &&
+            [[ "$(XINDU_ALLOWED_MODELS=alpha OCTOPUS_COST_MODE=budget get_agent_command xindu-agent review)" == *"--model alpha "* ]] &&
+            ! XINDU_ALLOWED_MODELS=vendor/other OCTOPUS_COST_MODE=budget get_agent_command xindu-agent review >/dev/null 2>&1
+    ); then
+        test_pass
+    else
+        test_fail "the model selected by a tier was resolved twice"
+    fi
+
+    test_case "a saved Xindu string route resolves without a default"
+    printf '%s\n' '{"routing":{"phases":{"review":"xindu:gemini-4-argon"}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+    if [[ "$(get_agent_command xindu-agent review)" == *"--model gemini-4-argon "* ]]; then
+        test_pass
+    else
+        test_fail "a literal Xindu route was treated as an unset capability"
+    fi
+
+    test_case "a role fallback resolves the same saved Xindu model as direct dispatch"
+    if (
+        printf '%s\n' '{"routing":{"roles":{"code-reviewer":"xindu:gemini-4-argon"}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+        [[ "$(octo_fallback_role_agent_spec code-reviewer review)" == xindu-agent:gemini-4-argon ]] &&
+            [[ "$(get_agent_command xindu-agent review code-reviewer)" == *"--model gemini-4-argon "* ]] &&
+            ! XINDU_ALLOWED_MODELS=vendor/other octo_fallback_role_agent_spec code-reviewer review
+    ); then
+        test_pass
+    else
+        test_fail "fallback lost the saved reviewer model or ignored the Xindu allowlist"
+    fi
+
+    test_case "a provider-only fallback uses the same role model as Xindu dispatch"
+    if (
+        local route seat
+        for route in '"xindu"' '{"provider":"xindu"}'; do
+            printf '{"providers":{"xindu":{"roles":{"code-reviewer":"vendor/reviewer"}}},"routing":{"roles":{"code-reviewer":%s}}}\n' "$route" > "$OCTOPUS_PROVIDERS_CONFIG"
+            seat="$(octo_fallback_role_agent_spec code-reviewer review)" || exit 1
+            [[ "$seat" == xindu-agent:vendor/reviewer ]] || exit 1
+            octo_fallback_agent_available "$seat" || exit 1
+            [[ "$(get_agent_command "$seat" review code-reviewer)" == *"--model vendor/reviewer "* ]] || exit 1
+            ! XINDU_ALLOWED_MODELS=vendor/other octo_fallback_role_agent_spec code-reviewer review || exit 1
+        done
+    ); then
+        test_pass
+    else
+        test_fail "provider-only routing discarded the reviewer's role model or ignored its allowlist"
+    fi
+
+    test_case "a persona admits its configured Xindu model before trying the alternative CLI"
+    if (
+        source "$PLUGIN_DIR/scripts/lib/agents.sh" || exit 1
+        AGENTS_CONFIG="$TEST_TMP_DIR/personas.yaml"
+        printf '%s\n' 'agents:' '  backend-architect:' '    cli: xindu-agent' '    fallback_cli: xindu-agent:vendor/alternate' > "$AGENTS_CONFIG"
+        printf '%s\n' '{"routing":{"roles":{"backend-architect":"xindu:vendor/routed","advisor":"xindu:vendor/consult"}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+        [[ "$(resolve_persona_spawn_target backend-architect)" == xindu-agent ]] &&
+            [[ "$(get_agent_command xindu-agent spawn backend-architect)" == *"--model vendor/routed "* ]] &&
+            [[ "$(XINDU_ALLOWED_MODELS=vendor/alternate resolve_persona_spawn_target backend-architect)" == xindu-agent:vendor/alternate ]] &&
+            [[ "$(XINDU_ALLOWED_MODELS=vendor/consult,vendor/alternate resolve_persona_spawn_target backend-architect advisor)" == xindu-agent ]] &&
+            ! XINDU_API_KEY= is_agent_available_v2 xindu-agent spawn backend-architect &&
+            ! is_agent_available_v2 xindu-agent
+    ); then
+        test_pass
+    else
+        test_fail "persona availability and dispatch disagreed about the requested role"
+    fi
+
+    test_case "both Xindu executor names admit and dispatch the configured agent model"
+    printf '%s\n' '{"providers":{"xindu":{"agent":"vendor/agent"}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+    if is_agent_available_v2 xindu && is_agent_available_v2 xindu-agent &&
+        [[ "$(get_agent_command xindu review)" == *"--model vendor/agent "* ]] &&
+        [[ "$(get_agent_command xindu-agent review)" == *"--model vendor/agent "* ]]; then
+        test_pass
+    else
+        test_fail "Xindu executor aliases disagreed on the configured agent model"
+    fi
+
+    test_case "role and phase routes precede a saved Xindu default and respect explicit pins"
+    cat >"$OCTOPUS_PROVIDERS_CONFIG" <<'JSON'
+{"providers":{"xindu":{"default":"gemini-4-argon"}},
+ "routing":{"roles":{"code-reviewer":{"provider":"xindu","model":"claude-opus-5-6"}},
+            "phases":{"review":{"provider":"xindu","model":"claude-opus-5-6"}}}}
+JSON
+    if [[ "$(get_agent_command xindu-agent develop code-reviewer)" == *"--model claude-opus-5-6 "* ]] &&
+        [[ "$(get_agent_command xindu-agent review)" == *"--model claude-opus-5-6 "* ]] &&
+        [[ "$(XINDU_MODEL=gpt-6.3-astra get_agent_command xindu-agent review)" == *"--model gpt-6.3-astra "* ]] &&
+        ! XINDU_ALLOWED_MODELS=gemini-4-argon get_agent_command xindu-agent review >/dev/null 2>&1; then
+        test_pass
+    else
+        test_fail "a saved default replaced a configured route or an explicit pin"
+    fi
+    rm -f "$OCTOPUS_PROVIDERS_CONFIG"
+
+    test_case "exact pins survive fallback and dispatch without an unrelated default"
+    local seat command implementation
+    seat="$(octo_fallback_candidate_agent_spec '{"provider":"xindu","model":"gemini-4-argon"}')"
+    implementation="$(get_agent_command "$seat" implementation implementer)"
+    if [[ "$seat" == xindu-agent:gemini-4-argon ]] && octo_fallback_agent_available "$seat" &&
+        ! OCTO_ALLOWED_PROVIDERS=codex octo_fallback_agent_available "$seat" &&
+        ! XINDU_ALLOWED_MODELS=blocked octo_fallback_agent_available "$seat" &&
+        ! XINDU_ALLOWED_MODELS=blocked get_agent_command "$seat" review code-reviewer >/dev/null 2>&1 &&
+        [[ "$(octo_agent_spec_model_family "$seat")" == google ]] &&
+        [[ "$implementation" == *"--model gemini-4-argon "* && "$implementation" != *"--tool-policy none"* ]]; then
+        test_pass
+    else
+        test_fail "configured fallback dropped its pin or ignored policy"
+    fi
+
+    test_case "explicit-only fallback admission uses the same environment precedence as dispatch"
+    if XINDU_MODEL=gpt-6.3-astra OCTOPUS_XINDU_MODEL=gemini-4-argon octo_fallback_admit_automatic_spec xindu-agent:gpt-6.3-astra &&
+        ! XINDU_MODEL=gemini-4-argon OCTOPUS_XINDU_MODEL=gpt-6.3-astra octo_fallback_admit_automatic_spec xindu-agent:gpt-6.3-astra &&
+        ! octo_fallback_admit_automatic_spec xindu-agent:gpt-6.3-astra; then
+        test_pass
+    else
+        test_fail "persisted fallback admitted an unselected explicit-only model"
+    fi
+
+    test_case "other CLI children do not inherit the Xindu credential"
+    local other
+    for other in claude opencode opencode:custom; do
+        build_provider_env "$other"
+        "${PROVIDER_ENV_ARRAY[@]}" bash -c '[[ -z "${XINDU_API_KEY+x}" ]]' || { test_fail "$other inherited the Xindu credential"; return 1; }
+    done
+    test_pass
+
+    local version_bin="$TEST_TMP_DIR/version-bin"
+    mkdir -p "$version_bin"
+    cat > "$version_bin/codex" <<'FIXTURE'
+#!/bin/sh
+[ "${XINDU_PROBE_MARKER:-}" = retained ] && [ -z "${XINDU_API_KEY+x}" ] || exit 77
+if [ "$1" = mcp ] && [ "$2" = list ]; then
+    printf '%s\n' '[{"name":"fixture"}]'
+    exit 0
+fi
+[ "$1" = --version ] || exit 78
+case "${0##*/}" in
+    codex) printf '%s\n' 'codex-cli 0.177.3' ;;
+    claude) printf '%s\n' '2.1.354 (Claude Code)' ;;
+esac
+FIXTURE
+    cp "$version_bin/codex" "$version_bin/claude"
+    chmod +x "$version_bin/codex" "$version_bin/claude"
+
+    test_case "Codex dispatch-time version probe excludes Xindu credentials"
+    if [[ "$(PATH="$version_bin:$PATH" XINDU_PROBE_MARKER=retained octo_codex_installed_version)" == 0.177.3 &&
+          "$XINDU_API_KEY" == xindu-fixture ]]; then
+        test_pass
+    else
+        test_fail "Codex version probe inherited the Xindu key or lost an unrelated setting"
+    fi
+
+    test_case "Refine's Codex inventory probe excludes Xindu credentials"
+    if [[ "$(PATH="$version_bin:$PATH" XINDU_PROBE_MARKER=retained \
+              OCTOPUS_REFINEMENT_JUDGE=true OCTOPUS_REFINEMENT_INPUT_DIR="$TEST_TMP_DIR" \
+              get_agent_command codex)" == *"mcp_servers.fixture.enabled=false"* &&
+          "$XINDU_API_KEY" == xindu-fixture ]]; then
+        test_pass
+    else
+        test_fail "Codex refinement inventory inherited the Xindu key or lost the policy"
+    fi
+
+    test_case "Claude dispatch-time version probe excludes Xindu credentials"
+    if [[ "$(OCTOPUS_CLAUDE_BIN="$version_bin/claude" XINDU_PROBE_MARKER=retained octo_claude_installed_version)" == 2.1.354 &&
+          "$XINDU_API_KEY" == xindu-fixture ]]; then
+        test_pass
+    else
+        test_fail "Claude version probe inherited the Xindu key or lost an unrelated setting"
+    fi
+
+    cat > "$version_bin/agy" <<'FIXTURE'
+#!/bin/sh
+[ "$1" = models ] && [ "${XINDU_PROBE_MARKER:-}" = retained ] && [ -z "${XINDU_API_KEY+x}" ] || exit 77
+printf '%s\n' 'fixture-model'
+FIXTURE
+    chmod +x "$version_bin/agy"
+    test_case "AGY dispatch-time catalog probe excludes Xindu credentials"
+    if [[ "$(PATH="$version_bin:$PATH" XINDU_PROBE_MARKER=retained OCTOPUS_AGY_MODEL_STRICT=1 \
+              get_agent_command agy:fixture-model)" == *"OCTOPUS_AGY_MODEL=fixture-model "* &&
+          "$XINDU_API_KEY" == xindu-fixture ]]; then
+        test_pass
+    else
+        test_fail "AGY catalog probe inherited the Xindu key or lost an unrelated setting"
+    fi
+
+    test_case "full-environment CLI routes preserve unrelated settings while isolating Xindu"
+    if (
+        export OCTOPUS_ALLOW_FULL_AGY_ENV=true OCTOPUS_ALLOW_FULL_KIMI_ENV=true
+        export OCTOPUS_ALLOW_FULL_GROK_ENV=true OCTOPUS_ALLOW_FULL_CURSOR_AGENT_ENV=true
+        export XINDU_TEST_UNRELATED=retained
+        for other in agy kimi grok cursor-agent; do
+            build_provider_env "$other" || exit 1
+            "${PROVIDER_ENV_ARRAY[@]}" bash -c '
+                [[ -z "${XINDU_API_KEY+x}" && "$XINDU_TEST_UNRELATED" == retained ]]
+            ' || exit 1
+        done
+    ); then
+        test_pass
+    else
+        test_fail "CLI inheritance kept a foreign credential or lost an unrelated setting"
+    fi
+
+    test_case "shell gateways isolate the Xindu key and preserve the parent's copy"
+    gateway_fixture() { bash -c '[[ -z "${XINDU_API_KEY+x}" ]]'; }
+    for other in perplexity openrouter orcarouter; do
+        build_provider_env "$other"
+        "${PROVIDER_ENV_ARRAY[@]}" gateway_fixture && [[ "$XINDU_API_KEY" == xindu-fixture ]] ||
+            { test_fail "credential isolation failed for $other"; return 1; }
+    done
+    test_pass
+
+    test_case "generic and Codex routes can still select the key explicitly"
+    mkdir -p "$HOME/.codex"
+    printf '%s\n' 'model_provider = "router"' '[model_providers.router]' 'env_key = "XINDU_API_KEY"' > "$HOME/.codex/config.toml"
+    for other in openai-compatible-agent codex; do
+        OPENAI_COMPAT_API_KEY_ENV=XINDU_API_KEY build_provider_env "$other"
+        "${PROVIDER_ENV_ARRAY[@]}" bash -c '[[ "$XINDU_API_KEY" == xindu-fixture && -z "${OPENAI_API_KEY+x}" ]]' ||
+            { test_fail "$other lost its explicit credential"; return 1; }
+    done
+    test_pass
+
+    test_case "review dispatch keeps only the selected credential and sends one tool-free request"
+    command="$(get_agent_command xindu-agent:gpt-6.3-astra review code-reviewer)"
+    build_provider_env xindu-agent:gpt-6.3-astra
+    if validate_agent_command "$command" && "${PROVIDER_ENV_ARRAY[@]}" python3 -I -B - "$command" <<'PY'
+import importlib.util, io, json, os, shlex, sys
+from unittest.mock import patch
+
+assert "OPENAI_API_KEY" not in os.environ
+sys.argv = shlex.split(sys.argv[1]) + ["--prompt", "inert fixture"]
+spec = importlib.util.spec_from_file_location("compat", sys.argv[0])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+with patch.object(mod, "open_credentialed_request", return_value=io.BytesIO(b'{"choices":[{"message":{"content":"ok"}}]}')) as send:
+    assert mod.main() == 0
+    req = send.call_args.args[0]
+    assert req.full_url == "https://xindu.xyz/v1/chat/completions"
+    assert req.get_header("Authorization") == "Bearer xindu-fixture"
+    data = json.loads(req.data)
+    assert data["model"] == "gpt-6.3-astra" and "tools" not in data
+    for blank in ("", "  "):
+        with patch.dict(os.environ, XINDU_API_KEY=blank, OPENAI_API_KEY="generic"):
+            assert mod.main() == 2
+    send.assert_called_once()
+PY
+    then test_pass; else test_fail "incorrect Xindu request, credential or tool policy"; fi
+
+    test_case "automatic fleets and Council exclude Xindu"
+    local checker="$TEST_TMP_DIR/status.sh"
+    printf '%s\n' 'echo codex:available' 'echo xindu:available' >"$checker"
+    local fleet
+    fleet="$(OCTOPUS_PROVIDER_CHECKER="$checker" OCTO_ALLOWED_PROVIDERS=codex,xindu bash "$PLUGIN_DIR/scripts/helpers/build-fleet.sh" research quick fixture)"
+    if ! octo_provider_has_capability xindu council &&
+        [[ "$fleet" == *codex* && "$fleet" != *xindu* ]]; then
+        test_pass
+    else
+        test_fail "Xindu must require explicit selection"
+    fi
+
+    test_case "the real checker admits a review-only route and still enforces quota and provider policy"
+    export OCTOPUS_REVIEW_SINGLE_PROVIDER=xindu WORKSPACE_DIR="$TEST_TMP_DIR/review"
+    local builder="$PLUGIN_DIR/scripts/helpers/build-fleet.sh"
+    printf '%s\n' '{"routing":{"phases":{"review":{"provider":"xindu","model":"gemini-4-argon"}}}}' >"$OCTOPUS_PROVIDERS_CONFIG"
+    if fleet="$(bash "$builder" review quick fixture)" && [[ "$fleet" == *'xindu-agent|'* ]] &&
+        ! OCTO_ALLOWED_PROVIDERS=codex bash "$builder" review quick fixture >/dev/null 2>&1 &&
+        octo_quota_mark_dead xindu 0 &&
+        ! bash "$builder" review quick fixture >/dev/null 2>&1 &&
+        octo_quota_clear_dead xindu; then
+        test_pass
+    else
+        test_fail "review-only admission ignored routing, provider policy or quota"
+    fi
+
+    test_case "single-provider review admits the general-reviewer role without a provider default"
+    printf '%s\n' '{"routing":{"roles":{"general-reviewer":"xindu:gemini-4-argon"}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+    if fleet="$(bash "$builder" review quick fixture)" && [[ "$fleet" == *'xindu-agent|'* ]] &&
+        [[ "$(get_agent_command xindu-agent review general-reviewer)" == *"--model gemini-4-argon "* ]]; then
+        test_pass
+    else
+        test_fail "single-provider review ignored its round-one role"
+    fi
+
+    test_case "design-review seats dispatch the admitted Xindu model without a default"
+    if (
+        source "$PLUGIN_DIR/scripts/lib/quality.sh"
+        local defaults i
+        local -a roles=(design-feasibility-reviewer design-research-reviewer design-code-reviewer design-synthesizer)
+        defaults="$(design_review_default_agents fixture)" || exit 1
+        [[ "$defaults" == $'xindu-agent\nxindu-agent\nxindu-agent\nxindu-agent' ]] || exit 1
+        i=0
+        while IFS= read -r seat; do
+            [[ "$(get_agent_command "$seat" ceremony "${roles[i]}")" == *"--model gemini-4-argon "* ]] || exit 1
+            i=$((i + 1))
+        done <<< "$defaults"
+        ! OCTOPUS_REVIEW_SINGLE_PROVIDER= get_agent_command xindu-agent ceremony design-code-reviewer >/dev/null 2>&1
+    ); then
+        test_pass
+    else
+        test_fail "design review did not dispatch its admitted reviewer model"
+    fi
+
+    test_case "explicit ceremony routes take precedence over the admitted Xindu review model"
+    if (
+        printf '%s\n' '{"providers":{"xindu":{"default":"vendor/default"}},"routing":{"roles":{"design-code-reviewer":"xindu:vendor/design"},"phases":{"review":"xindu:vendor/review"}}}' > "$TEST_TMP_DIR/ceremony-providers.json"
+        export OCTOPUS_PROVIDERS_CONFIG="$TEST_TMP_DIR/ceremony-providers.json"
+        [[ "$(get_agent_command xindu-agent ceremony design-code-reviewer)" == *"--model vendor/design "* ]] &&
+            [[ "$(get_agent_command xindu-agent ceremony design-synthesizer)" == *"--model vendor/review "* ]] &&
+            ! XINDU_ALLOWED_MODELS=vendor/default get_agent_command xindu-agent ceremony design-synthesizer >/dev/null 2>&1
+    ); then
+        test_pass
+    else
+        test_fail "design review lost an explicit route or fell through a blocked admitted model"
+    fi
+
+    test_case "single-provider verification, debate and synthesis use the admitted review route"
+    if (
+        local stage
+        for stage in implementation-verifier implementation-debater implementation-synthesizer; do
+            [[ "$(get_agent_command xindu-agent review "$stage")" == *"--model gemini-4-argon "* ]] || exit 1
+            ! XINDU_ALLOWED_MODELS=claude-opus-5-6 get_agent_command xindu-agent review "$stage" >/dev/null 2>&1 || exit 1
+        done
+        ! OCTOPUS_REVIEW_SINGLE_PROVIDER= get_agent_command xindu-agent review implementation-verifier >/dev/null 2>&1 &&
+            ! get_agent_command xindu-agent develop implementation-verifier >/dev/null 2>&1
+    ); then
+        test_pass
+    else
+        test_fail "an unconfigured stage lost its review model or exposed it outside single-provider review"
+    fi
+
+    test_case "other providers' routes do not block the admitted Xindu reviewer"
+    printf '%s\n' '{"routing":{"roles":{"general-reviewer":"xindu:gemini-4-argon","implementation-verifier":{"provider":"claude","model":"sonnet"}},"phases":{"review":"codex:default"}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+    if fleet="$(bash "$builder" review quick fixture)" && [[ "$fleet" == *'xindu-agent|'* ]] && (
+        local stage
+        for stage in implementation-verifier implementation-debater implementation-synthesizer; do
+            [[ "$(get_agent_command xindu-agent review "$stage")" == *"--model gemini-4-argon "* ]] || exit 1
+        done
+    ); then
+        test_pass
+    else
+        test_fail "foreign routes hid the admitted Xindu review model"
+    fi
+
+    test_case "Xindu's local reviewer models participate in single-provider review"
+    printf '%s\n' '{"providers":{"xindu":{"roles":{"general-reviewer":"vendor/local","implementation-verifier":"vendor/verifier"}}},"routing":{"phases":{"review":"codex:default"}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+    if fleet="$(bash "$builder" review quick fixture)" && [[ "$fleet" == *'xindu-agent|'* ]] &&
+        [[ "$(get_agent_command xindu-agent review implementation-synthesizer)" == *"--model vendor/local "* ]] &&
+        [[ "$(get_agent_command xindu-agent review implementation-verifier)" == *"--model vendor/verifier "* ]] &&
+        ! XINDU_ALLOWED_MODELS=vendor/verifier get_agent_command xindu-agent review implementation-synthesizer >/dev/null 2>&1; then
+        test_pass
+    else
+        test_fail "single-provider review did not use the provider-local reviewer model"
+    fi
+
+    test_case "a stage's provider-local model takes precedence over the first-round route"
+    printf '%s\n' '{"providers":{"xindu":{"roles":{"implementation-verifier":"vendor/verifier"}}},"routing":{"roles":{"general-reviewer":"xindu:gemini-4-argon"}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+    if [[ "$(get_agent_command xindu-agent review implementation-verifier)" == *"--model vendor/verifier "* ]] &&
+        ! XINDU_ALLOWED_MODELS=gemini-4-argon get_agent_command xindu-agent review implementation-verifier >/dev/null 2>&1; then
+        test_pass
+    else
+        test_fail "single-provider review replaced the stage's provider-local model"
+    fi
+
+    test_case "single-provider review and normal review retain distinct cached selections"
+    printf '%s\n' '{"providers":{"xindu":{"default":"vendor/default"}},"routing":{"roles":{"general-reviewer":"xindu:gemini-4-argon"},"phases":{"review":"codex:default"}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+    if [[ "$(OCTOPUS_REVIEW_SINGLE_PROVIDER= resolve_octopus_model xindu xindu-agent review implementation-debater)" == vendor/default ]] &&
+        [[ "$(resolve_octopus_model xindu xindu-agent review implementation-debater)" == gemini-4-argon ]] &&
+        [[ "$(OCTOPUS_REVIEW_SINGLE_PROVIDER= resolve_octopus_model xindu xindu-agent review implementation-debater)" == vendor/default ]]; then
+        test_pass
+    else
+        test_fail "review mode did not select its own model"
+    fi
+
+    test_case "explicit later review roles and phases retain precedence and enforce policy"
+    printf '%s\n' '{"routing":{"roles":{"general-reviewer":"xindu:gemini-4-argon","implementation-verifier":{"provider":"xindu","model":"vendor/verifier"}},"phases":{"review":"xindu:vendor/phase"}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+    if [[ "$(get_agent_command xindu-agent review implementation-verifier)" == *"--model vendor/verifier "* ]] &&
+        [[ "$(get_agent_command xindu-agent review implementation-synthesizer)" == *"--model vendor/phase "* ]] &&
+        ! XINDU_ALLOWED_MODELS=gemini-4-argon get_agent_command xindu-agent review implementation-verifier >/dev/null 2>&1 &&
+        ! XINDU_ALLOWED_MODELS=gemini-4-argon get_agent_command xindu-agent review implementation-synthesizer >/dev/null 2>&1; then
+        test_pass
+    else
+        test_fail "single-provider review replaced a configured later-stage target"
+    fi
+
+    test_case "an allowed default cannot mask a blocked review phase"
+    printf '%s\n' '{"providers":{"xindu":{"default":"claude-opus-5-6"}},"routing":{"phases":{"review":{"provider":"xindu","model":"gemini-4-argon"}}}}' >"$OCTOPUS_PROVIDERS_CONFIG"
+    if ! XINDU_ALLOWED_MODELS=claude-opus-5-6 bash "$builder" review quick fixture >/dev/null 2>&1 &&
+        XINDU_MODEL=claude-opus-5-6 XINDU_ALLOWED_MODELS=claude-opus-5-6 bash "$builder" review quick fixture >/dev/null; then
+        test_pass
+    else
+        test_fail "checker and dispatch disagreed on the review model"
+    fi
+    test_summary
+}
+
 group_openai_reasoning_fallback() {
     source "$SCRIPT_DIR/../helpers/test-framework.sh"
     test_suite "Reasoning policy falls back once in best-effort mode and fails in strict mode"
@@ -1343,5 +2100,6 @@ PY_REASONING
 
 run_provider_suite "$@" -- \
     group_openai_compatible_agent \
+    group_xindu_agent \
     group_openai_reasoning_fallback \
     group_openai_reasoning_payload

@@ -114,12 +114,21 @@ with tempfile.TemporaryDirectory(prefix="refinement-judge-") as temporary:
     fixture_spec.loader.exec_module(fixture_module)
     binaries = fixture_module.install(root, fixture)
     runner = fixture / "orchestrate.sh"
-    runner.write_text('''#!/usr/bin/env python3
+    runner.write_text(r'''#!/usr/bin/env python3
 import json,os,sys,subprocess
 resolver = 'source "$1/scripts/lib/heartbeat.sh"; source "$1/scripts/lib/agent-sync.sh"; source "$1/scripts/lib/spawn.sh"; octopus_effective_agent_timeout "$2" probe researcher'
 effective = subprocess.check_output(['bash', '-c', resolver, 'test', os.environ['REFINE_TEST_ROOT'], sys.argv[2]],
     env=dict(os.environ, OCTOPUS_TIMEOUT_EXPLICIT='1', OCTOPUS_TIMEOUT_EXPLICIT_SECS=sys.argv[2]), text=True).strip()
+worker = 'source "$1/scripts/lib/provider-routing.sh"; build_provider_env codex; "${PROVIDER_ENV_ARRAY[@]}" sh -c \'test "${XINDU_API_KEY:-}" = judge-fixture\''
+selected_key_reached_worker = False
+if sys.argv[4].startswith("codex"):
+    subprocess.run([sys.executable, os.environ["REFINE_TEST_POLICY"]],
+                   capture_output=True, check=True)
+    selected_key_reached_worker = subprocess.run(
+        ["bash", "-c", worker, "test", os.environ["REFINE_TEST_ROOT"]]
+    ).returncode == 0
 print(json.dumps({"argv":sys.argv[1:], "judge":os.environ["OCTOPUS_REFINEMENT_JUDGE"], "retry":os.environ["OCTOPUS_AUTH_RETRIES"],
+ "selected_key_reached_worker":selected_key_reached_worker,
  "sandbox":os.environ["OCTOPUS_CODEX_SANDBOX"], "claude":os.environ["OCTOPUS_CLAUDE_BIN"], "effective_timeout":effective,
  "cwd":os.getcwd(), "request":open(sys.argv[6]).read(), "advisor_disabled":os.environ["CLAUDE_CODE_DISABLE_ADVISOR_TOOL"], "advisor":os.environ["OCTOPUS_CLAUDE_ADVISOR"]}))
 ''')
@@ -127,11 +136,21 @@ print(json.dumps({"argv":sys.argv[1:], "judge":os.environ["OCTOPUS_REFINEMENT_JU
     prompt = fixture / "prompt with spaces"
     prompt.write_text("Score the candidate; do not edit it.")
     args = ["bash", str(adapter), "codex:exact-model", "008", str(prompt), "round-0", str(fixture)]
-    environment = dict(os.environ, OCTOPUS_AUTH_RETRIES="9", OCTOPUS_CODEX_SANDBOX="danger-full-access",
-                       OCTOPUS_CLAUDE_BIN="custom-claude --setting-sources project,local", REFINE_TEST_ROOT=str(root), PATH=binaries+os.pathsep+os.environ["PATH"])
+    codex_home = fixture / "codex-home"
+    codex_home.mkdir()
+    config = codex_home / "config.toml"
+    config.write_text('model_provider = "router"\n[model_providers.router]\nenv_key = "XINDU_API_KEY"\n')
+    environment = dict(os.environ, CODEX_HOME=str(codex_home), XINDU_API_KEY="judge-fixture", OCTOPUS_AUTH_RETRIES="9", OCTOPUS_CODEX_SANDBOX="danger-full-access",
+                       OCTOPUS_CLAUDE_BIN="custom-claude --setting-sources project,local", REFINE_TEST_ROOT=str(root), REFINE_TEST_POLICY=str(fixture / "helpers/refinement-codex-policy.py"), PATH=binaries+os.pathsep+os.environ["PATH"])
     result = subprocess.run(args, env=environment, capture_output=True, text=True, check=True)
     data = json.loads(result.stdout)
     assert data["judge"] == "true", data
+    assert data["selected_key_reached_worker"], "Refine lost the configured Codex credential"
+    config.write_text('model_provider = "router"\n[model_providers.router]\nenv_key = "OPENAI_API_KEY"\n')
+    unselected = subprocess.run(args, env=environment, capture_output=True, text=True, check=True)
+    assert not json.loads(unselected.stdout)["selected_key_reached_worker"]
+    config.write_text('model_provider = "router"\n[model_providers.router]\nenv_key = "XINDU_API_KEY"\n')
+
     assert data["advisor_disabled"] == "1" and data["advisor"] == "off", data
     assert data["retry"] == "0" and data["sandbox"] == "read-only", data
     assert data["claude"] == "custom-claude --setting-sources project,local --tools Read,Glob,Grep --strict-mcp-config --restricted --safe-mode", data

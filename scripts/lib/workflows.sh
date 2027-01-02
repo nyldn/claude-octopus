@@ -162,8 +162,18 @@ probe_single_agent() {
         return 0
     fi
 
-    # Pre-flight validation
-    preflight_check false "$agent_type" dispatch || return 1
+    # Determine role and phase
+    local role="researcher"
+    local phase="probe"
+
+    # Determine role if routing rules override
+    local routed_role
+    routed_role=$(match_routing_rule "$(classify_task "$perspective" 2>/dev/null)" "$perspective" 2>/dev/null) || true
+    if [[ -n "$routed_role" ]]; then
+        role="$routed_role"
+    fi
+
+    preflight_check false "$agent_type" dispatch "$phase" "$role" || return 1
 
     mkdir -p "$RESULTS_DIR" "$LOGS_DIR"
 
@@ -179,17 +189,6 @@ probe_single_agent() {
     # in its own orchestrate.sh process, so cd here cannot leak to other work.
     if [[ -n "${PROJECT_ROOT:-}" && -d "$PROJECT_ROOT" ]]; then
         cd "$PROJECT_ROOT" || log "WARN" "probe_single_agent: cannot cd to PROJECT_ROOT=$PROJECT_ROOT"
-    fi
-
-    # Determine role and phase
-    local role="researcher"
-    local phase="probe"
-
-    # Determine role if routing rules override
-    local routed_role
-    routed_role=$(match_routing_rule "$(classify_task "$perspective" 2>/dev/null)" "$perspective" 2>/dev/null) || true
-    if [[ -n "$routed_role" ]]; then
-        role="$routed_role"
     fi
 
     local seat_timeout="${TIMEOUT:-0}"

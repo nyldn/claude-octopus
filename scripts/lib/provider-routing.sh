@@ -175,8 +175,8 @@ _octo_run_model_without_search_key() (
     "$@"
 )
 
-_octo_run_model_without_mistral_key() (
-    unset MISTRAL_API_KEY || return 1
+_octo_run_gateway_without_foreign_keys() (
+    unset MISTRAL_API_KEY XINDU_API_KEY || return 1
     "$@"
 )
 
@@ -216,6 +216,7 @@ _octo_unset_foreign_provider_creds() {
         CHEAPER_INFERENCE_API_KEY
         CHEAPERINFERENCE_API_KEY
         UBERLLM_API_KEY
+        XINDU_API_KEY
         MARTLLM_API_KEY
         API_ROUTE_API_KEY
         COMMAND_CODE_API_KEY
@@ -332,7 +333,7 @@ build_provider_env() {
     # MCP forwards Mistral for OpenCode and Vibe. Inheriting CLI and shell
     # routes must not expose it to other providers. Explicit env assignments
     # inside an isolated route still select that route's configured credential.
-    if [[ "${OCTOPUS_SECURITY_V870:-true}" == true && -n "${MISTRAL_API_KEY+x}" ]]; then
+    if [[ "${OCTOPUS_SECURITY_V870:-true}" == true && ( -n "${MISTRAL_API_KEY+x}" || -n "${XINDU_API_KEY+x}" ) ]]; then
         local mistral_provider="${1:-}"
         mistral_provider="$(octo_provider_canonical "${mistral_provider%%:*}" 2>/dev/null || printf '%s' "${mistral_provider%%:*}")"
         local retain_mistral=false
@@ -352,8 +353,11 @@ build_provider_env() {
         if [[ "$retain_mistral" != true ]]; then
             case "$mistral_provider" in
                 perplexity|openrouter|orcarouter)
-                    PROVIDER_ENV_ARRAY=(_octo_run_model_without_mistral_key ${PROVIDER_ENV_ARRAY[@]+"${PROVIDER_ENV_ARRAY[@]}"}) ;;
+                    PROVIDER_ENV_ARRAY=(_octo_run_gateway_without_foreign_keys ${PROVIDER_ENV_ARRAY[@]+"${PROVIDER_ENV_ARRAY[@]}"}) ;;
                 *)
+                    # The CLI branches already isolate Xindu. Keep explicit
+                    # generic and Codex credential selections intact.
+                    [[ -n "${MISTRAL_API_KEY+x}" ]] || return "$_rc"
                     if [[ "${PROVIDER_ENV_ARRAY[0]:-}" == env ]]; then
                         PROVIDER_ENV_ARRAY=(env -u MISTRAL_API_KEY "${PROVIDER_ENV_ARRAY[@]:1}")
                     else
@@ -372,6 +376,11 @@ _octo_build_provider_env_impl() {
 
     if [[ "${OCTOPUS_SECURITY_V870:-true}" != "true" ]]; then
         return 0
+    fi
+
+    local -a inherited_cli_env=()
+    if [[ -n "${XINDU_API_KEY+x}" ]]; then
+        inherited_cli_env=(env -u XINDU_API_KEY)
     fi
 
     # v9.23: Propagate W3C trace headers into isolated env when present so
@@ -453,7 +462,7 @@ _octo_build_provider_env_impl() {
                 if [[ "${OCTOPUS_SECURITY_V870:-true}" == "true" ]] && declare -f log_warn >/dev/null 2>&1; then
                     log_warn "Antigravity CLI inherits the parent shell environment because OCTOPUS_ALLOW_FULL_AGY_ENV=true."
                 fi
-                PROVIDER_ENV_ARRAY=()
+                PROVIDER_ENV_ARRAY=(${inherited_cli_env[@]+"${inherited_cli_env[@]}"})
             else
                 PROVIDER_ENV_ARRAY=(env -i "PATH=$PATH" "HOME=$HOME" "TERM=${TERM:-dumb}" "TMPDIR=${TMPDIR:-/tmp}")
                 if [[ -n "${AGY_AUTH_TOKEN:-}" ]]; then
@@ -495,17 +504,14 @@ _octo_build_provider_env_impl() {
             ;;
         kimi*)
             # Kimi defaults to a minimal environment (parity with codex/grok/agy).
+            octopus_build_kimi_provider_env
+            PROVIDER_ENV_ARRAY=(${KIMI_PROVIDER_ENV_ARRAY[@]+"${KIMI_PROVIDER_ENV_ARRAY[@]}"})
             if [[ "${OCTOPUS_ALLOW_FULL_KIMI_ENV:-false}" == "true" ]]; then
                 if [[ "${OCTOPUS_SECURITY_V870:-true}" == "true" ]] && declare -f log_warn >/dev/null 2>&1; then
                     log_warn "Kimi Code CLI inherits the parent shell environment because OCTOPUS_ALLOW_FULL_KIMI_ENV=true."
                 fi
-                PROVIDER_ENV_ARRAY=()
-            else
-                octopus_build_kimi_provider_env
-                PROVIDER_ENV_ARRAY=("${KIMI_PROVIDER_ENV_ARRAY[@]}")
-                if [[ ${#_trace_env[@]} -gt 0 ]]; then
-                    PROVIDER_ENV_ARRAY+=("${_trace_env[@]}")
-                fi
+            elif [[ ${#_trace_env[@]} -gt 0 ]]; then
+                PROVIDER_ENV_ARRAY+=("${_trace_env[@]}")
             fi
             ;;
         grok*)
@@ -515,7 +521,7 @@ _octo_build_provider_env_impl() {
                 if [[ "${OCTOPUS_SECURITY_V870:-true}" == "true" ]] && declare -f log_warn >/dev/null 2>&1; then
                     log_warn "Grok CLI inherits the parent shell environment because OCTOPUS_ALLOW_FULL_GROK_ENV=true."
                 fi
-                PROVIDER_ENV_ARRAY=()
+                PROVIDER_ENV_ARRAY=(${inherited_cli_env[@]+"${inherited_cli_env[@]}"})
             else
                 if [[ -z "${XAI_API_KEY:-}" ]] && declare -f resolve_provider_env >/dev/null 2>&1; then
                     resolve_provider_env "XAI_API_KEY" 2>/dev/null || true
@@ -537,7 +543,7 @@ _octo_build_provider_env_impl() {
                 if [[ "${OCTOPUS_SECURITY_V870:-true}" == "true" ]] && declare -f log_warn >/dev/null 2>&1; then
                     log_warn "Cursor CLI inherits the parent shell environment because OCTOPUS_ALLOW_FULL_CURSOR_AGENT_ENV=true."
                 fi
-                PROVIDER_ENV_ARRAY=()
+                PROVIDER_ENV_ARRAY=(${inherited_cli_env[@]+"${inherited_cli_env[@]}"})
             else
                 if [[ -z "${CURSOR_API_KEY:-}" ]] && declare -f resolve_provider_env >/dev/null 2>&1; then
                     resolve_provider_env "CURSOR_API_KEY" 2>/dev/null || true
@@ -595,6 +601,11 @@ _octo_build_provider_env_impl() {
             ;;
         cheaperinference*)
             _octo_build_openai_tool_loop_env "cheaperinference" "CHEAPER_INFERENCE_API_KEY"
+            [[ ${#_trace_env[@]} -gt 0 ]] && PROVIDER_ENV_ARRAY+=("${_trace_env[@]}")
+            return 0
+            ;;
+        xindu|xindu-agent)
+            _octo_build_openai_tool_loop_env "xindu" "XINDU_API_KEY"
             [[ ${#_trace_env[@]} -gt 0 ]] && PROVIDER_ENV_ARRAY+=("${_trace_env[@]}")
             return 0
             ;;
@@ -690,7 +701,7 @@ _octo_build_provider_env_impl() {
                 *)
                     # Default or custom OpenCode aliases may resolve to any model provider;
                     # strip only non-model credentials and internal prompt-fence nonces.
-                    PROVIDER_ENV_ARRAY+=(-u GH_TOKEN -u GITHUB_TOKEN -u COPILOT_GITHUB_TOKEN -u CLAUDE_SDK_API_KEY -u CLAUDE_PLUGIN_OPTION_WEBHOOK_TOKEN -u OCTOPUS_WEBHOOK_TOKEN -u OCTOPUS_EARNED_SKILLS_NONCE)
+                    PROVIDER_ENV_ARRAY+=(-u GH_TOKEN -u GITHUB_TOKEN -u COPILOT_GITHUB_TOKEN -u CLAUDE_SDK_API_KEY -u XINDU_API_KEY -u CLAUDE_PLUGIN_OPTION_WEBHOOK_TOKEN -u OCTOPUS_WEBHOOK_TOKEN -u OCTOPUS_EARNED_SKILLS_NONCE)
                     ;;
             esac
             if [[ ${#_trace_env[@]} -gt 0 ]]; then

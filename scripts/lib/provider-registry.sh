@@ -28,6 +28,7 @@ cheaperinference|cheaper-inference|cheaperinference|cheaperinference|model-confi
 api-route|apiroute|api-route|api-route|model-config,health,detect,dispatch,env,model-gateway,custom-model-auto
 litellm||litellm|litellm|model-config,health,detect,dispatch,env,model-gateway,custom-model-auto
 uberllm||uberllm|uberllm|model-config,health,detect,dispatch,env,model-gateway,custom-model-auto
+xindu||xindu|xindu|model-config,health,detect,dispatch,env,model-gateway,custom-model-auto
 openai-compatible||openai-compatible|openai-compatible|model-config,council,detect,dispatch,env,model-gateway,custom-model-auto
 openai-tools||openai-compatible|openai-compatible|model-config,council,dispatch,env,model-gateway,custom-model-auto
 openai-compatible-agent||openai-compatible|openai-compatible|model-config,dispatch,env,model-gateway,custom-model-auto
@@ -66,6 +67,7 @@ cheaperinference|api-key|check_provider_health|detect_providers|OCTOPUS_CHEAPERI
 api-route|api-key|check_provider_health|detect_providers|OCTOPUS_API_ROUTE_MODEL|resolve_octopus_model|12000|metered|plugin-isolated|api-route
 litellm|api-key|check_provider_health|detect_providers|OCTOPUS_LITELLM_MODEL|resolve_octopus_model|12000|metered|plugin-isolated|litellm
 uberllm|api-key|check_provider_health|detect_providers|OCTOPUS_UBERLLM_MODEL|resolve_octopus_model|12000|metered|plugin-isolated|uberllm
+xindu|api-key|check_provider_health|detect_providers|OCTOPUS_XINDU_MODEL|resolve_octopus_model|12000|metered|plugin-isolated|xindu
 openai-compatible|api-key|none|detect_providers|OCTOPUS_OPENAI_COMPATIBLE_MODEL|resolve_octopus_model|12000|metered|provider-managed|openai-compatible
 openai-tools|api-key|none|none|OCTOPUS_OPENAI_TOOLS_MODEL|resolve_octopus_model|12000|metered|host-managed|openai-compatible
 openai-compatible-agent|api-key|none|none|OCTOPUS_OPENAI_COMPATIBLE_AGENT_MODEL|resolve_octopus_model|12000|metered|plugin-isolated|openai-compatible
@@ -81,6 +83,68 @@ EOF
 
 octo_provider_normalize() {
     printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]' | tr '_' '-' | tr -d ' ,'
+}
+
+_octo_canonical_known_provider_name() {
+    local requested normalized id aliases command org caps alias alias_base
+    local -a aliases_list
+    requested="${1:-}"
+    normalized="$(octo_provider_normalize "$requested")"
+    [[ -n "$normalized" ]] || return 1
+
+    # Routing values are ambiguous: a bare string can be either a provider or
+    # a model. Accept canonical IDs and exact aliases (plus the exact base of a
+    # wildcard alias), but do not let wildcard aliases such as gpt* classify a
+    # concrete model like gpt-5.5 as a provider route.
+    while IFS='|' read -r id aliases command org caps; do
+        if [[ "$normalized" == "$id" ]]; then
+            printf '%s\n' "$id"
+            return 0
+        fi
+        aliases_list=()
+        if [[ -n "$aliases" ]]; then
+            IFS=',' read -r -a aliases_list <<< "$aliases"
+            for alias in "${aliases_list[@]}"; do
+                [[ -n "$alias" ]] || continue
+                case "$alias" in
+                    *'*')
+                        alias_base="${alias%\*}"
+                        [[ "$normalized" == "$alias_base" ]] || continue
+                        ;;
+                    *)
+                        [[ "$normalized" == "$alias" ]] || continue
+                        ;;
+                esac
+                printf '%s\n' "$id"
+                return 0
+            done
+        fi
+    done <<EOF
+$(octo_provider_registry_rows)
+EOF
+
+    # Preserve the legacy provider variant accepted before registry-backed
+    # classification was introduced.
+    if [[ "$normalized" == "agy-research" ]]; then
+        printf '%s\n' "agy"
+        return 0
+    fi
+    return 1
+}
+
+# Tier targets may use provider:model syntax. Strip a known same-provider
+# prefix before dispatch, reject cross-provider targets, and leave model-native
+# colons such as Ollama tags untouched.
+_octo_tier_target_model() {
+    local provider="${1:-}" target="${2:-}" target_provider=""
+    if [[ "$target" == *:* ]]; then
+        target_provider="$(_octo_canonical_known_provider_name "${target%%:*}" 2>/dev/null || true)"
+        if [[ -n "$target_provider" ]]; then
+            [[ "$target_provider" == "$provider" ]] || return 1
+            target="${target#*:}"
+        fi
+    fi
+    printf '%s\n' "$target"
 }
 
 octo_provider_canonical() {
@@ -299,6 +363,7 @@ cheaperinference|council|cheaperinference-runtime-is-not-a-supported-council-sea
 api-route|council|api-route-runtime-is-not-a-supported-council-seat
 litellm|council|litellm-runtime-is-not-a-supported-council-seat
 uberllm|council|uberllm-runtime-is-not-a-supported-council-seat
+xindu|council|xindu-runtime-is-not-a-supported-council-seat
 openai-compatible|health|generic-api-provider-has-no-provider-specific-health-probe
 openai-tools|health|generic-tool-loop-has-no-provider-specific-health-probe
 openai-tools|detect|api-configured-runtime-has-no-local-cli-detection

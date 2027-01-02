@@ -124,7 +124,7 @@ check_deps() {
     # Kimi Code CLI (optional — config.toml provider credentials or /login)
     if has_cmd kimi; then
         local kimi_version
-        kimi_version="$(kimi --version 2>/dev/null || true)"
+        kimi_version="$(unset XINDU_API_KEY && kimi --version 2>/dev/null || true)"
         if [[ "$kimi_version" == "kimi, version "* ]]; then
             warnings+=("kimi_legacy:Legacy kimi-cli detected — install current Kimi Code: curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash. The installer renames the old executable to kimi-legacy; first launch offers data migration, or run kimi migrate manually. OAuth is not migrated, so run kimi and enter /login again.")
         else

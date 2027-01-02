@@ -31,6 +31,12 @@ PROVIDERS = {
         "model": "",
         "headers": {},
     },
+    "xindu": {
+        "base_url": "https://xindu.xyz/v1",
+        "api_key_env": "XINDU_API_KEY",
+        "model": "",
+        "headers": {},
+    },
     "api-route": {
         "base_url": "https://global.api-route.com/v1",
         "api_key_env": "API_ROUTE_API_KEY",
@@ -321,6 +327,18 @@ def open_credentialed_request(req, timeout):
     return opener.open(req, timeout=timeout)
 
 
+def valid_chat_tool_call(call):
+    if not isinstance(call, dict) or call.get("type", "function") != "function":
+        return False
+    call_id, function = call.get("id"), call.get("function")
+    if not isinstance(call_id, str) or not call_id.strip() or not isinstance(function, dict):
+        return False
+    name = function.get("name")
+    arguments = function.get("arguments", "{}")
+    return (isinstance(name, str) and bool(name.strip())
+            and (isinstance(arguments, str) or (name == "git_diff" and arguments is None)))
+
+
 def api_call(base_url, key, model, headers_extra, messages, max_tokens=0, request_timeout=60.0, max_retries=3, reasoning_effort=None, reasoning_policy="best_effort", tool_policy="auto"):
     validate_chat_model(model, reasoning_effort, tool_policy)
     payload = {"model": model, "messages": messages}
@@ -336,8 +354,11 @@ def api_call(base_url, key, model, headers_extra, messages, max_tokens=0, reques
         payload["max_tokens"] = max_tokens
     headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json", **headers_extra}
     body = json.dumps(payload).encode()
-    endpoint = base_url.rstrip("/") + "/chat/completions"
-    parsed_endpoint = urllib.parse.urlparse(endpoint)
+    parsed_endpoint = urllib.parse.urlsplit(base_url)
+    path = parsed_endpoint.path.rstrip("/")
+    if not path.endswith("/chat/completions"):
+        path += "/chat/completions"
+    endpoint = parsed_endpoint._replace(path=path).geturl()
     scheme = parsed_endpoint.scheme
     if scheme not in {"http", "https"}:
         raise ValueError(f"unsupported OPENAI-compatible base URL scheme: {scheme or '<missing>'}")
@@ -352,8 +373,7 @@ def api_call(base_url, key, model, headers_extra, messages, max_tokens=0, reques
         try:
             with open_credentialed_request(req, timeout=request_timeout) as r:
                 raw = r.read().decode()
-                print(f"chat_done attempt={attempt}/{max(1, max_retries)} status=200 elapsed={time.time() - started:.2f}s bytes={len(raw)}", file=sys.stderr)
-                return json.loads(raw)
+                result = json.loads(raw)
         except urllib.error.HTTPError as e:
             body_text = e.read().decode(errors="replace")[:2000]
             if (
@@ -388,12 +408,35 @@ def api_call(base_url, key, model, headers_extra, messages, max_tokens=0, reques
             print(f"chat_error attempt={attempt}/{max(1, max_retries)} error={type(e).__name__}: {str(e)[:300]}", file=sys.stderr)
             if attempt >= max(1, max_retries):
                 raise RuntimeError(f"request failed after {attempt} attempt(s): {e}") from e
+        else:
+            # Some gateways return an error alongside partial choices. Do not
+            # retry the request, expose its body, or act on those choices.
+            if not isinstance(result, dict) or result.get("error") is not None:
+                raise RuntimeError("OpenAI-compatible chat returned an error or invalid response")
+            choices = result.get("choices")
+            if (not isinstance(choices, list) or not choices
+                    or not isinstance(choices[0], dict) or not isinstance(choices[0].get("message"), dict)):
+                raise RuntimeError("OpenAI-compatible chat returned no valid message")
+            choice = choices[0]
+            if choice.get("error") is not None or choice.get("finish_reason") == "error":
+                raise RuntimeError("OpenAI-compatible chat returned a choice-level error")
+            # Validate the entire batch before the caller can execute any tool.
+            calls = choice["message"].get("tool_calls")
+            if calls is not None and (not isinstance(calls, list) or not all(map(valid_chat_tool_call, calls))):
+                raise RuntimeError("OpenAI-compatible chat returned invalid tool calls")
+            print(f"chat_done attempt={attempt}/{max(1, max_retries)} status=200 elapsed={time.time() - started:.2f}s bytes={len(raw)}", file=sys.stderr)
+            return result
         time.sleep(min(float(attempt), 5.0))
     raise RuntimeError(f"request failed after retries: {last_error}")
 
-def parse_args(raw: str) -> dict:
-    try: return json.loads(raw or "{}")
-    except Exception: return {"_raw": raw}
+def parse_args(function: dict) -> dict:
+    arguments = json.loads(function.get("arguments") or "{}")
+    # git_diff takes no arguments. Some gateways send JSON null instead of {}.
+    if arguments is None and function["name"] == "git_diff":
+        return {}
+    if not isinstance(arguments, dict):
+        raise ValueError("OpenAI-compatible tool arguments must be a JSON object")
+    return arguments
 
 def _parse_arguments():
     ap = argparse.ArgumentParser()
@@ -440,10 +483,14 @@ def main() -> int:
         print(f"ERROR: invalid custom provider configuration ({type(error).__name__}); check the file, endpoint, key name and model allowlist", file=sys.stderr)
         return 2
     # Generic-slot configuration must not redirect a named preset or select
-    # another vendor's credential. Explicit command arguments still take priority.
+    # another vendor's credential. Xindu always binds the preset endpoint and key.
     generic = custom is None and args.provider == "generic"
     base_url = args.base_url or (os.environ.get("OPENAI_COMPAT_BASE_URL") if generic else None) or cfg["base_url"]
     key_env = args.api_key_env or (os.environ.get("OPENAI_COMPAT_API_KEY_ENV") if generic else None) or cfg["api_key_env"]
+    if (custom is None and args.provider == "xindu"
+            and (key_env != cfg["api_key_env"] or base_url != cfg["base_url"])):
+        print("ERROR: Xindu requires its preset endpoint and XINDU_API_KEY", file=sys.stderr)
+        return 2
     if custom is not None:
         model = args.model or cfg["model"]
     elif args.provider == "atlascloud":
@@ -452,6 +499,13 @@ def main() -> int:
         model = args.model or os.environ.get("CHEAPER_INFERENCE_MODEL") or os.environ.get("OCTOPUS_CHEAPERINFERENCE_MODEL") or cfg["model"]
     elif args.provider == "uberllm":
         model = args.model or os.environ.get("UBERLLM_MODEL") or os.environ.get("OCTOPUS_UBERLLM_MODEL") or cfg["model"]
+    elif args.provider == "xindu":
+        model = args.model or os.environ.get("XINDU_MODEL") or os.environ.get("OCTOPUS_XINDU_MODEL") or cfg["model"]
+        allowed = os.environ.get("XINDU_ALLOWED_MODELS", "")
+        if model and (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@-]*", model)
+                      or (allowed and model not in allowed.split(","))):
+            print("ERROR: invalid or disallowed Xindu model", file=sys.stderr)
+            return 2
     elif args.provider == "api-route":
         model = args.model or os.environ.get("API_ROUTE_MODEL") or os.environ.get("OCTOPUS_API_ROUTE_MODEL") or cfg["model"]
     elif args.provider == "litellm":
@@ -465,6 +519,8 @@ def main() -> int:
             model_hint = "CHEAPER_INFERENCE_MODEL, OCTOPUS_CHEAPERINFERENCE_MODEL, or --model"
         elif args.provider == "uberllm":
             model_hint = "UBERLLM_MODEL, OCTOPUS_UBERLLM_MODEL, or --model"
+        elif args.provider == "xindu":
+            model_hint = "XINDU_MODEL, OCTOPUS_XINDU_MODEL, or --model"
         elif args.provider == "api-route":
             model_hint = "API_ROUTE_MODEL, OCTOPUS_API_ROUTE_MODEL, or --model"
         elif args.provider == "litellm":
@@ -482,7 +538,7 @@ def main() -> int:
     if custom is None and args.provider == "litellm":
         base_url = litellm_base_url(base_url)
     key = os.environ.get(key_env)
-    if not key or (custom is not None and not key.strip()):
+    if not key or not key.strip():
         print(f"ERROR: missing {key_env}", file=sys.stderr); return 2
     _SCRUB_ENV_KEYS.clear()
     _SCRUB_ENV_KEYS.add(key_env)
@@ -504,10 +560,14 @@ def main() -> int:
         turn += 1
         try:
             d = api_call(base_url, key, model, cfg.get("headers", {}), messages, max_tokens=max_tokens, request_timeout=request_timeout, max_retries=max_retries, reasoning_effort=effective_reasoning, reasoning_policy=args.reasoning_policy, tool_policy=args.tool_policy)
+            ch = d["choices"][0]
+            msg = ch["message"]
+            calls = msg.get("tool_calls") or []
+            # Finish parsing the batch before any tool can change the worktree.
+            arguments = [parse_args(tc["function"]) for tc in calls]
         except (ValueError, RuntimeError) as error:
             print(f"ERROR: {error}", file=sys.stderr)
             return 2
-        ch = d.get("choices", [{}])[0]; msg = ch.get("message", {})
         finish = ch.get("finish_reason")
         raw_content = msg.get("content")
         if isinstance(raw_content, str):
@@ -516,16 +576,15 @@ def main() -> int:
             content = ""
         else:
             content = json.dumps(raw_content, ensure_ascii=False)
-        calls = msg.get("tool_calls") or []
         print(f"turn={turn} finish={finish} content_len={len(content)} tool_calls={len(calls)}", file=sys.stderr)
         if calls:
             if args.tool_policy == "none":
                 print("ERROR: provider returned tool calls while tool policy is none", file=sys.stderr)
                 return 1
             messages.append({"role":"assistant", "content": content, "tool_calls": calls})
-            for tc in calls:
-                fn = (tc.get("function") or {}).get("name", ""); raw = (tc.get("function") or {}).get("arguments", "{}")
-                out = tool_exec(cwd, fn, parse_args(raw))
+            for tc, tool_args in zip(calls, arguments):
+                fn = tc["function"]["name"]
+                out = tool_exec(cwd, fn, tool_args)
                 print(f"tool {fn} -> {len(out)} chars", file=sys.stderr)
                 messages.append({"role":"tool", "tool_call_id": tc.get("id"), "name": fn, "content": out})
             continue

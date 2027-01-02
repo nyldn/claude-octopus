@@ -84,6 +84,16 @@ else
   test_fail "dispatch plan omitted, changed, or exposed a secret: $plan"
 fi
 
+test_case "Xindu environment pins are reported without overriding an exact seat"
+if [[ "$(XINDU_MODEL=gemini-4-argon octo_dispatch_selection_source xindu-agent)" == environment ]] &&
+   [[ "$(OCTOPUS_XINDU_MODEL=gemini-4-argon octo_dispatch_selection_source xindu-agent)" == environment ]] &&
+   [[ "$(XINDU_MODEL=gemini-4-argon octo_dispatch_selection_source xindu-agent:claude-opus-5-6)" == explicit-agent-spec ]] &&
+   [[ "$(XINDU_MODEL= OCTOPUS_XINDU_MODEL= octo_dispatch_selection_source xindu-agent)" == resolved-policy ]]; then
+  test_pass
+else
+  test_fail "incorrect selection source for Xindu"
+fi
+
 test_case "consumers load argv without reinterpreting shell syntax"
 if octo_dispatch_plan_load_argv "$plan" &&
    [[ "${#OCTO_DISPATCH_PLAN_ARGV[@]}" -eq 4 ]] &&

@@ -1751,8 +1751,9 @@ test_kimi_install_and_model_display() {
     model_output="$(HOME="$model_home" OCTOPUS_KIMI_MODEL="kimi-code/k3" \
         /bin/bash "$PROJECT_ROOT/scripts/helpers/octo-model-config.sh" list 2>&1)"
     legacy_bin="$TEST_TMP_DIR/kimi-legacy-bin"
-    _kimi_mock_bin "$legacy_bin" '[[ "${1:-}" == "--version" ]] && printf "%s\n" "kimi, version 1.49.0"'
-    legacy_output="$(HOME="$TEST_TMP_DIR/kimi-legacy-home" PATH="$legacy_bin:/usr/bin:/bin" \
+    _kimi_mock_bin "$legacy_bin" '[[ "${1:-}" == "--version" && -z "${XINDU_API_KEY+x}" ]] && printf "%s\n" "kimi, version 1.49.0"'
+    legacy_output="$(env "HOME=$TEST_TMP_DIR/kimi-legacy-home" "PATH=$legacy_bin:/usr/bin:/bin" \
+        "XINDU_API_KEY=xindu-fixture" \
         /bin/bash "$PROJECT_ROOT/scripts/install-deps.sh" check 2>&1 || true)"
     if [[ "$dep_output" == *"code.kimi.com/kimi-code/install.sh"* ]] && \
        [[ "$dep_output" == *"run kimi and enter /login"* ]] && \
@@ -2233,20 +2234,22 @@ TOML
 
 test_kimi_readiness_env_isolation() {
     test_case "Kimi readiness strips unrelated provider credentials"
-    local tmp_bin marker old_path root rc
+    local tmp_bin marker full_env_log old_path root rc
     tmp_bin="$TEST_TMP_DIR/kimi-bin-readiness-env"
     marker="$TEST_TMP_DIR/kimi-readiness-env-leak"
+    full_env_log="$TEST_TMP_DIR/kimi-readiness-full-env"
     root="$TEST_TMP_DIR/kimi-readiness-env-root"
     mkdir -p "$tmp_bin" "$root"
     {
         printf '%s\n' '#!/usr/bin/env bash'
         _kimi_emit_test_runtime_env
-        printf 'KIMI_LEAK_MARKER=%q\n' "$marker"
+        printf 'KIMI_LEAK_MARKER=%q\nKIMI_FULL_ENV_LOG=%q\n' "$marker" "$full_env_log"
         printf '%s\n' 'export KIMI_LEAK_MARKER'
         cat <<'MOCK'
 if [[ -n "${UNRELATED_PROVIDER_SECRET:-}" ]]; then
     printf 'leaked\n' > "${KIMI_LEAK_MARKER:?}"
 fi
+printf '%s %s\n' "${XINDU_API_KEY+present}" "${KIMI_FULL_ENV_MARKER:-missing}" >> "$KIMI_FULL_ENV_LOG"
 case "${1:-}" in
     __plugin_run_node) shift; exec "${KIMI_TEST_NODE:?}" "$@" ;;
     doctor|provider) exec "${KIMI_TEST_NODE:?}" "${KIMI_TEST_DRIVER:?}" "$@" ;;
@@ -2267,7 +2270,7 @@ api_key = "fixture-not-a-secret"
 TOML
     old_path="$PATH"; PATH="$tmp_bin:$PATH"
     rc=0
-    KIMI_CODE_HOME="$root" KIMI_LEAK_MARKER="$marker" \
+    OCTOPUS_ALLOW_FULL_KIMI_ENV=false KIMI_CODE_HOME="$root" KIMI_LEAK_MARKER="$marker" \
         UNRELATED_PROVIDER_SECRET="must-not-leak" \
         kimi_configured_credential_method >/dev/null 2>&1 || rc=$?
     PATH="$old_path"
@@ -2275,6 +2278,20 @@ TOML
         test_pass
     else
         test_fail "readiness leaked an unrelated credential or failed: rc=$rc marker=$([[ -e "$marker" ]] && echo yes || echo no)"
+    fi
+
+    test_case "Kimi full-environment readiness retains settings and excludes the Xindu credential"
+    : > "$full_env_log"
+    if (
+        export PATH="$tmp_bin:$PATH" KIMI_CODE_HOME="$root" KIMI_FULL_ENV_MARKER=retained
+        export OCTOPUS_ALLOW_FULL_KIMI_ENV=true "XINDU_API_KEY=xindu-fixture"
+        unset UNRELATED_PROVIDER_SECRET
+        [[ "$(kimi_configured_credential_method)" == config:api-key && "$XINDU_API_KEY" == xindu-fixture &&
+            -s "$full_env_log" ]] && ! grep -qvx ' retained' "$full_env_log"
+    ); then
+        test_pass
+    else
+        test_fail "full-environment readiness did not preserve the provider boundary"
     fi
 }
 

@@ -15,6 +15,6 @@ def install(root, scripts):
     binaries.mkdir()
     for name in ("codex", "claude", "custom-claude"):
         binary = binaries / name
-        binary.write_text("#!/bin/sh\ncase \"$1\" in\n--help) echo --restricted --safe-mode;;\nsandbox) exit \"${TEST_BOUNDARY_FAILURE:-0}\";;\n*) exit 90;;\nesac\n")
+        binary.write_text("#!/bin/sh\n[ -z \"${XINDU_API_KEY+x}\" ] || exit 77\ncase \"$1\" in\n--help) echo --restricted --safe-mode;;\nmcp) echo '[]';;\nsandbox) exit \"${TEST_BOUNDARY_FAILURE:-0}\";;\n*) exit 90;;\nesac\n")
         binary.chmod(0o755)
     return str(binaries)

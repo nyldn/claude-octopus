@@ -43,6 +43,22 @@ group_provider_auth_validity() {
         fi
     done
 
+    test_case "Codex OAuth login does not pass an unrelated Xindu credential"
+    auth_bin="$TEST_TMP_DIR/codex-login-bin"
+    mkdir -p "$auth_bin" "$TEST_TMP_DIR/codex-login-home"
+    cat > "$auth_bin/codex" <<'MOCK'
+#!/usr/bin/env bash
+[[ "$*" == login && -z "${XINDU_API_KEY+x}" && "${CODEX_LOGIN_TEST_MARKER:-}" == retained ]]
+MOCK
+    chmod +x "$auth_bin/codex"
+    if (
+        export HOME="$TEST_TMP_DIR/codex-login-home" PATH="$auth_bin:$PATH"
+        export CODEX_LOGIN_TEST_MARKER=retained "XINDU_API_KEY=xindu-fixture"
+        unset OPENAI_API_KEY
+        CYAN='' YELLOW='' GREEN='' RED='' NC='' _BOX_TOP='' _BOX_BOT=''
+        handle_auth_command login >/dev/null && [[ "$XINDU_API_KEY" == xindu-fixture ]]
+    ); then test_pass; else test_fail "Codex login did not preserve the provider boundary"; fi
+
     FIXTURE="$TEST_TMP_DIR/auth"
     mkdir -p "$FIXTURE"
 
