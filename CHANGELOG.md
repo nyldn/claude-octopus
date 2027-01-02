@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [12.3.20] - 2027-01-02
+
 ### Fixed
 
 - The done-criteria hook detects numbered task lists written one item per line. ([#1910])
