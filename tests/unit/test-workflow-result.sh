@@ -118,13 +118,21 @@ check_writing_plans_contract() {
     awk '
         /^# Writing Plans$/ { body = 1 }
         body && /orchestrate\.sh|\/octo[:-]|\$flow-[[:alnum:]-]+/ { dispatch = 1 }
-        /^### Execution Options$/ { execution_options = 1 }
-        /^### Plan Storage$/ { section = "storage" }
-        section == "storage" && /read-only planning mode/ { read_only = 1 }
-        section == "storage" && /show the draft in the conversation/ { presented = 1 }
-        section == "storage" && /Skip destination resolution and file writes/ { skips_writes = 1 }
-        section == "storage" && /plan-storage\.sh/ { valid_storage = read_only && presented && skips_writes }
-        END { exit (!body || !execution_options || dispatch || !valid_storage) }
+        body && /^### Execution Options$/ { section = "execution"; next }
+        body && /^### Plan Storage$/ { section = "storage"; next }
+        /^#+[[:space:]]/ { section = ""; next }
+        section == "storage" && /plan-storage\.sh/ { storage_helper = 1 }
+        section == "execution" && NF { $1 = $1; execution = execution " " $0 }
+        section == "storage" && !storage_helper && NF { $1 = $1; storage = storage " " $0 }
+        END {
+            plan_first = "After presenting the plan, offer these options and wait for the user to choose an execution step."
+            sequential = "1. **Sequential** — Carry out the tasks in this session after the user asks."
+            read_only = "In read-only planning mode, show the draft in the conversation and say that it was not saved. Skip destination resolution and file writes in this mode."
+            exit (!body || dispatch || !storage_helper ||
+                  index(execution, " " plan_first) != 1 ||
+                  !index(execution, " " sequential) ||
+                  index(storage, " " read_only) != 1)
+        }
     ' "$@"
 }
 
@@ -140,6 +148,18 @@ if (
         if sed 's/Skip destination resolution and file writes in this mode\./Resolve a destination and write the draft in this mode./' "$plan_skill" |
            check_writing_plans_contract; then
             printf '%s accepted a write during read-only planning\n' "$tree" >&2
+            exit 1
+        fi
+        if sed 's/show the draft in the conversation/do not show the draft in the conversation/g' "$plan_skill" |
+           check_writing_plans_contract; then
+            printf '%s accepted withholding the read-only draft\n' "$tree" >&2
+            exit 1
+        fi
+        if sed 's/wait for the user to choose/require the user to choose/' "$plan_skill" |
+           check_writing_plans_contract ||
+           sed 's/after the user asks\./immediately./' "$plan_skill" |
+           check_writing_plans_contract; then
+            printf '%s accepted execution without a user request\n' "$tree" >&2
             exit 1
         fi
         for invocation in '`$flow-develop`' '`/octo:develop`' '`/octo-develop`'; do
