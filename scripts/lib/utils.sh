@@ -312,7 +312,7 @@ _validate_openai_compatible_agent_command() {
             --provider)
                 [[ -z "$provider" ]] || return 1
                 case "$value" in
-                    generic|atlascloud|cheaperinference|uberllm|api-route|litellm) provider="$value" ;;
+                    generic|atlascloud|cheaperinference|uberllm|trustedrouter|api-route|litellm) provider="$value" ;;
                     *) return 1 ;;
                 esac
                 ;;
@@ -342,7 +342,7 @@ _validate_openai_compatible_agent_command() {
             --reasoning-effort)
                 [[ -z "$reasoning_effort" ]] || return 1
                 case "$value" in
-                    low|medium|high) reasoning_effort="$value" ;;
+                    none|low|medium|high) reasoning_effort="$value" ;;
                     *) return 1 ;;
                 esac
                 ;;

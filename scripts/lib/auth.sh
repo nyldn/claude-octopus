@@ -374,7 +374,7 @@ _octo_opencode_probe_python() (
 _octo_opencode_run_probe() (
     local mode="$1" name python
     shift
-    unset KEENABLE_API_KEY NODE_OPTIONS NODE_PATH BUN_OPTIONS PYTHONPATH LD_PRELOAD \
+    unset KEENABLE_API_KEY TRUSTEDROUTER_API_KEY NODE_OPTIONS NODE_PATH BUN_OPTIONS PYTHONPATH LD_PRELOAD \
         DYLD_INSERT_LIBRARIES DYLD_LIBRARY_PATH || return 125
     if [[ "$mode" != login ]]; then
         while IFS= read -r name; do

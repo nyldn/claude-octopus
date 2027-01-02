@@ -597,7 +597,7 @@ When invoked WITH arguments (e.g., `/octo:model-config codex gpt-6.2-sol`), skip
    - `show roles` → Display explicit role routing overrides
    - `<provider> <model>` → Set model (persistent)
    - `<provider>.<capability> <model>` → Set capability-specific model
-   - `<provider> <model> --session` → Set model (session only)
+   - `<provider> <model> --session` → Save a model override
    - `phase <phase> <model>` → Set phase-specific model routing
    - `cost-mode <budget|standard|premium|status>` → Persist or inspect the active cost mode
    - `tier <budget|standard|premium> <provider> <model-or-capability>` → Configure a tier mapping
@@ -614,6 +614,10 @@ When invoked WITH arguments (e.g., `/octo:model-config codex gpt-6.2-sol`), skip
    ```bash
    scripts/helpers/octo-model-config.sh set "<provider>" "<model>" [--session]
    ```
+
+   For TrustedRouter, `--session` writes `overrides.trustedrouter` to the home
+   provider configuration. Sessions using that file read the saved override until
+   it is changed or removed. See TrustedRouter setup in the provider guide for alternate config files.
 
    **Dot syntax** (`<provider>.<capability> <model>`):
    ```bash
@@ -642,7 +646,7 @@ When invoked WITH arguments (e.g., `/octo:model-config codex gpt-6.2-sol`), skip
 
 ### Validation Gates
 
-- Provider names are validated against the canonical registry: `codex commandcode claude claude-sdk anthropic-api agy perplexity opencode openrouter orcarouter atlascloud cheaperinference api-route litellm uberllm openai-compatible openai-tools openai-compatible-agent cursor-agent grok qwen ollama copilot vibe kimi`. Aliases are canonicalized first; for example, `antigravity` becomes `agy`.
+- Provider names are validated against the canonical registry: `codex commandcode claude claude-sdk anthropic-api agy perplexity opencode openrouter orcarouter atlascloud cheaperinference api-route litellm uberllm trustedrouter openai-compatible openai-tools openai-compatible-agent cursor-agent grok qwen ollama copilot vibe kimi`. Aliases are canonicalized first; for example, `antigravity` becomes `agy`.
 - Phase names validated against known list
 - Model values reject empty strings, whitespace, shell metacharacters, and leading slashes. Provider-qualified targets such as `codex:default` are allowed.
 - In dot syntax, the suffix is stored as a capability key without separate capability-name validation.

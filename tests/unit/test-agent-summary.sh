@@ -690,6 +690,111 @@ agent_predicates() {
         test_fail "UberLLM was rejected despite API key and model"
     fi
 
+    trustedrouter_fixture_available() (
+        resolve_provider_env() { return 1; }
+        HOME="$TEST_TMP_DIR/trustedrouter-home"
+        mkdir -p "$HOME" || return 1
+        unset OCTOPUS_PROVIDERS_CONFIG TRUSTEDROUTER_ALLOWED_MODELS
+        unset TRUSTEDROUTER_API_KEY TRUSTEDROUTER_MODEL OCTOPUS_TRUSTEDROUTER_MODEL OPENAI_COMPAT_MODEL
+        octo_fixture_value="fixture-value"
+        export "TRUSTEDROUTER_API_KEY=${octo_fixture_value}"
+        [[ "${1:-missing}" == "configured" ]] && export OCTOPUS_TRUSTEDROUTER_MODEL="deepseek/deepseek-v4-flash"
+        is_agent_available_v2 "trustedrouter"
+    )
+
+    test_case "is_agent_available_v2 rejects TrustedRouter without a model"
+    if ! trustedrouter_fixture_available; then
+        test_pass
+    else
+        test_fail "TrustedRouter was accepted without a dispatchable model"
+    fi
+
+    test_case "is_agent_available_v2 accepts TrustedRouter with API key and model"
+    if trustedrouter_fixture_available "configured"; then
+        test_pass
+    else
+        test_fail "TrustedRouter was rejected despite API key and model"
+    fi
+
+    test_case "TrustedRouter fallback honors an exact model without a default"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/fallback-chain.sh"
+        resolve_provider_env() { return 1; }
+        export OCTO_ALLOWED_PROVIDERS=trustedrouter
+        export OCTOPUS_PROVIDERS_CONFIG="$TEST_TMP_DIR/no-trustedrouter-config.json"
+        export TRUSTEDROUTER_API_KEY=fixture-value
+        unset TRUSTEDROUTER_MODEL OCTOPUS_TRUSTEDROUTER_MODEL TRUSTEDROUTER_ALLOWED_MODELS
+        model=deepseek/deepseek-v4-flash
+        export PLUGIN_DIR="$PROJECT_ROOT"
+        source "$PROJECT_ROOT/scripts/lib/dispatch.sh"
+        printf '%s\n' '{"routing":{"fallbackChains":{"default":[{"provider":"trustedrouter","model":"deepseek/deepseek-v4-flash"}]}}}' \
+            > "$OCTOPUS_PROVIDERS_CONFIG" || exit 1
+        selected=$(octo_fallback_first_available default codex) || exit 1
+        command=$(get_agent_command "$selected" review code-reviewer) || exit 1
+        [[ "$selected" == "trustedrouter-agent:$model" && "$command" == *" --model $model "* ]] &&
+            octo_fallback_agent_available "$selected" &&
+            ! octo_fallback_agent_available trustedrouter-agent &&
+            ! TRUSTEDROUTER_ALLOWED_MODELS=vendor/other octo_fallback_agent_available "trustedrouter-agent:$model" &&
+            ! TRUSTEDROUTER_API_KEY= octo_fallback_agent_available "trustedrouter-agent:$model" &&
+            ! OCTO_ALLOWED_PROVIDERS=codex octo_fallback_agent_available "trustedrouter-agent:$model"
+    ); then
+        test_pass
+    else
+        test_fail "TrustedRouter fallback lost the pinned model or ignored an admission requirement"
+    fi
+
+    test_case "TrustedRouter fallback honors invocation pin precedence for explicit-only models"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/fallback-chain.sh"
+        export OCTOPUS_PROVIDERS_CONFIG="$TEST_TMP_DIR/trustedrouter-frontier-config.json"
+        unset TRUSTEDROUTER_MODEL OCTOPUS_TRUSTEDROUTER_MODEL TRUSTEDROUTER_ALLOWED_MODELS
+        model=openai/gpt-6.3-astra
+        standard_model=deepseek/deepseek-v4-flash
+        jq -n --arg model "$model" '{providers:{trustedrouter:{default:$model}},
+          routing:{fallbackChains:{default:[{provider:"trustedrouter",model:$model}]}}}' \
+            > "$OCTOPUS_PROVIDERS_CONFIG" || exit 1
+
+        rc=0
+        octo_fallback_chain_agent_specs default || rc=$?
+        [[ "$rc" == 2 ]] || exit 1
+        native=$(TRUSTEDROUTER_MODEL="$model" OCTOPUS_TRUSTEDROUTER_MODEL="$standard_model" \
+            octo_fallback_chain_agent_specs default) || exit 1
+        alias=$(OCTOPUS_TRUSTEDROUTER_MODEL="$model" octo_fallback_chain_agent_specs default) || exit 1
+        rc=0
+        TRUSTEDROUTER_MODEL="$standard_model" OCTOPUS_TRUSTEDROUTER_MODEL="$model" \
+            octo_fallback_chain_agent_specs default || rc=$?
+        [[ "$native" == "trustedrouter-agent:$model" && "$alias" == "$native" && "$rc" == 2 ]]
+    ); then
+        test_pass
+    else
+        test_fail "TrustedRouter fallback disagrees with runtime model-pin precedence"
+    fi
+
+    test_case "TrustedRouter role fallback keeps the model its route names"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/fallback-chain.sh"
+        export OCTOPUS_PROVIDERS_CONFIG="$TEST_TMP_DIR/trustedrouter-role-config.json"
+        unset TRUSTEDROUTER_MODEL OCTOPUS_TRUSTEDROUTER_MODEL TRUSTEDROUTER_ALLOWED_MODELS
+        default_model=deepseek/deepseek-v4-flash
+        role_model=anthropic/claude-sonnet-5.6
+        role_specs() {
+            jq -n --arg default "$default_model" --argjson route "$1" '{
+              providers:{trustedrouter:{default:$default}},
+              routing:{roles:{"code-reviewer":$route},fallbackChains:{default:[{role:"code-reviewer"}]}}}' \
+                > "$OCTOPUS_PROVIDERS_CONFIG" || return 1
+            octo_fallback_chain_agent_specs default review
+        }
+        object=$(role_specs "{\"provider\":\"trustedrouter\",\"model\":\"$role_model\"}") || exit 1
+        string=$(role_specs "\"trustedrouter:$role_model\"") || exit 1
+        pinned=$(TRUSTEDROUTER_MODEL=vendor/pinned role_specs "{\"provider\":\"trustedrouter\",\"model\":\"$role_model\"}") || exit 1
+        [[ "$object" == "trustedrouter-agent:$role_model" && "$string" == "$object" &&
+           "$pinned" == "trustedrouter-agent:vendor/pinned" ]]
+    ); then
+        test_pass
+    else
+        test_fail "TrustedRouter role fallback replaced the configured model"
+    fi
+
     test_case "standalone resolver availability does not invoke an undefined loader"
     octo_fixture_value="fixture-value"
     standalone_rc=0

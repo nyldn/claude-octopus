@@ -629,7 +629,8 @@ spec = importlib.util.spec_from_file_location("compat_agent", sys.argv[1])
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 model_envs = {"atlascloud": "ATLASCLOUD_MODEL", "cheaperinference": "CHEAPER_INFERENCE_MODEL",
-              "uberllm": "UBERLLM_MODEL", "api-route": "API_ROUTE_MODEL", "litellm": "LITELLM_MODEL"}
+              "uberllm": "UBERLLM_MODEL", "trustedrouter": "TRUSTEDROUTER_MODEL",
+              "api-route": "API_ROUTE_MODEL", "litellm": "LITELLM_MODEL"}
 for provider, cfg in module.PROVIDERS.items():
     for mode in ("generic-only", "provider", "octopus", "explicit"):
         env = {"OPENAI_COMPAT_MODEL": "generic/model", "OPENAI_COMPAT_BASE_URL": "https://generic.invalid/v1",
@@ -657,10 +658,10 @@ for provider, cfg in module.PROVIDERS.items():
         assert (rc, calls) == ((0, [expected]) if expected else (2, [])), (provider, mode, rc, calls)
         if expected is None:
             assert "OPENAI_COMPAT_MODEL" not in err.getvalue(), err.getvalue()
-print("24 generic/preset/explicit model cases passed without network access")
+print("28 generic/preset/explicit model cases passed without network access")
 PYTEST
     then test_pass; else test_fail "generic model crossed preset boundary"; fi
-    for preset_pair in atlascloud:ATLASCLOUD_API_KEY cheaperinference:CHEAPER_INFERENCE_API_KEY uberllm:UBERLLM_API_KEY api-route:API_ROUTE_API_KEY; do
+    for preset_pair in atlascloud:ATLASCLOUD_API_KEY cheaperinference:CHEAPER_INFERENCE_API_KEY uberllm:UBERLLM_API_KEY trustedrouter:TRUSTEDROUTER_API_KEY api-route:API_ROUTE_API_KEY; do
         preset="${preset_pair%%:*}"
         key_name="${preset_pair#*:}"
         test_case "$preset admissions reject a model configured only for the generic slot"

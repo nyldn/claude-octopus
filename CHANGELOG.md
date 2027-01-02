@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added the `trustedrouter-agent` provider. Set `TRUSTEDROUTER_API_KEY` and choose a model.
+
 ### Fixed
 
 - The done-criteria hook detects numbered task lists written one item per line.

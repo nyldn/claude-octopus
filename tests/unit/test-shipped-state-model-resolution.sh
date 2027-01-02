@@ -53,7 +53,7 @@ _resolve_in_empty_home() {
     provider_model_env="OCTOPUS_$(printf '%s' "$provider" | tr '[:lower:]' '[:upper:]' | tr '-' '_')_MODEL"
     (
         HOME="$empty_home"
-        unset "$provider_model_env"
+        unset "$provider_model_env" OCTOPUS_PROVIDERS_CONFIG TRUSTEDROUTER_MODEL
         resolve_octopus_model "$provider" "$agent_type" "" ""
     )
 }
@@ -166,6 +166,18 @@ test_uberllm_no_config_fails_closed() {
     fi
 }
 
+test_trustedrouter_no_config_fails_closed() {
+    test_case "trustedrouter fails closed with no config instead of guessing an OpenAI model"
+    local rc out
+    rc=0
+    out="$(_resolve_in_empty_home trustedrouter trustedrouter 2>/dev/null)" || rc=$?
+    if [[ "$rc" -ne 0 && "$out" != "$(codex_default_model)" ]]; then
+        test_pass
+    else
+        test_fail "expected trustedrouter resolution to fail closed with no config, got rc=$rc out='$out'"
+    fi
+}
+
 test_registry_providers_do_not_inherit_codex_default() {
     test_case "registry providers outside OpenAI never silently inherit codex's default model"
     local provider organization resolved bad=""
@@ -190,6 +202,7 @@ test_vibe_no_config
 test_atlascloud_no_config_fails_closed
 test_cheaperinference_no_config_fails_closed
 test_uberllm_no_config_fails_closed
+test_trustedrouter_no_config_fails_closed
 test_registry_providers_do_not_inherit_codex_default
 
 test_summary

@@ -216,6 +216,7 @@ _octo_unset_foreign_provider_creds() {
         CHEAPER_INFERENCE_API_KEY
         CHEAPERINFERENCE_API_KEY
         UBERLLM_API_KEY
+        TRUSTEDROUTER_API_KEY
         MARTLLM_API_KEY
         API_ROUTE_API_KEY
         COMMAND_CODE_API_KEY
@@ -603,6 +604,11 @@ _octo_build_provider_env_impl() {
             [[ ${#_trace_env[@]} -gt 0 ]] && PROVIDER_ENV_ARRAY+=("${_trace_env[@]}")
             return 0
             ;;
+        trustedrouter*)
+            _octo_build_openai_tool_loop_env "trustedrouter" "TRUSTEDROUTER_API_KEY"
+            [[ ${#_trace_env[@]} -gt 0 ]] && PROVIDER_ENV_ARRAY+=("${_trace_env[@]}")
+            return 0
+            ;;
         api-route*)
             _octo_build_openai_tool_loop_env "api-route" "API_ROUTE_API_KEY"
             [[ ${#_trace_env[@]} -gt 0 ]] && PROVIDER_ENV_ARRAY+=("${_trace_env[@]}")
@@ -688,9 +694,11 @@ _octo_build_provider_env_impl() {
                 copilot/*|github-copilot/*) _octo_unset_foreign_provider_creds COPILOT_GITHUB_TOKEN GH_TOKEN GITHUB_TOKEN ;;
                 opencode/*)        _octo_unset_foreign_provider_creds ;;
                 *)
-                    # Default or custom OpenCode aliases may resolve to any model provider;
-                    # strip only non-model credentials and internal prompt-fence nonces.
-                    PROVIDER_ENV_ARRAY+=(-u GH_TOKEN -u GITHUB_TOKEN -u COPILOT_GITHUB_TOKEN -u CLAUDE_SDK_API_KEY -u CLAUDE_PLUGIN_OPTION_WEBHOOK_TOKEN -u OCTOPUS_WEBHOOK_TOKEN -u OCTOPUS_EARNED_SKILLS_NONCE)
+                    # Default or custom OpenCode aliases can require existing model keys.
+                    # TrustedRouter's key belongs to its named Octopus tool-loop seat.
+                    PROVIDER_ENV_ARRAY+=(-u GH_TOKEN -u GITHUB_TOKEN -u COPILOT_GITHUB_TOKEN -u CLAUDE_SDK_API_KEY
+                        -u TRUSTEDROUTER_API_KEY -u CLAUDE_PLUGIN_OPTION_WEBHOOK_TOKEN -u OCTOPUS_WEBHOOK_TOKEN
+                        -u OCTOPUS_EARNED_SKILLS_NONCE)
                     ;;
             esac
             if [[ ${#_trace_env[@]} -gt 0 ]]; then

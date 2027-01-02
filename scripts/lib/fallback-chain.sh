@@ -180,10 +180,14 @@ octo_fallback_canonical_agent_spec() {
     provider="$(octo_provider_canonical "$executor" 2>/dev/null)" || return 1
 
     canonical_executor="$executor"
-    case "$executor" in
-        "$provider"|"$provider"-*) ;;
-        *) canonical_executor="$provider" ;;
-    esac
+    if [[ "$provider" == trustedrouter ]]; then
+        canonical_executor=trustedrouter-agent
+    else
+        case "$executor" in
+            "$provider"|"$provider"-*) ;;
+            *) canonical_executor="$provider" ;;
+        esac
+    fi
 
     if [[ "$spec" == *:* ]]; then
         model="${spec#*:}"
@@ -206,9 +210,10 @@ octo_fallback_spec_matches_invocation_pin() {
         env_var="$(octo_provider_model_env "$provider" 2>/dev/null || true)"
         [[ -n "$env_var" ]] && pinned="${!env_var:-}"
     fi
-    if [[ -z "$pinned" && "$provider" == "claude" ]]; then
-        pinned="${CLAUDE_MODEL:-}"
-    fi
+    case "$provider" in
+        claude) pinned="${pinned:-${CLAUDE_MODEL:-}}" ;;
+        trustedrouter) pinned="${TRUSTEDROUTER_MODEL:-$pinned}" ;;
+    esac
     [[ -n "$pinned" ]] || return 1
     [[ "$(octo_model_canonical_id "$pinned")" == "$(octo_model_canonical_id "$model")" ]]
 }
@@ -313,7 +318,12 @@ octo_fallback_agent_available() {
     fi
 
     if declare -f is_agent_available_v2 >/dev/null 2>&1; then
-        is_agent_available_v2 "$executor"
+        # TrustedRouter can dispatch an exact pin without a configured default.
+        if [[ "$executor" == trustedrouter-agent && -n "$model" ]]; then
+            is_agent_available_v2 "$spec"
+        else
+            is_agent_available_v2 "$executor"
+        fi
         return $?
     fi
     # Fallback candidates must fail closed. The legacy is_agent_available()

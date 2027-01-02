@@ -66,7 +66,7 @@ _octo_fb_root_ok() {
     scripts/lib/kimi-model-name.sh scripts/lib/litellm.sh scripts/lib/models.sh \
     scripts/lib/pid-ledger.sh scripts/lib/provider-allowlist.sh scripts/lib/provider-failure.sh \
     scripts/lib/provider-registry.sh scripts/lib/result-file.sh scripts/lib/run-contract.sh \
-    scripts/lib/secure.sh scripts/lib/uberllm.sh scripts/lib/usage-help.sh \
+    scripts/lib/secure.sh scripts/lib/trustedrouter.sh scripts/lib/uberllm.sh scripts/lib/usage-help.sh \
     scripts/lib/utils.sh scripts/lib/feature-scheduler.sh scripts/lib/feature-tasks.sh \
     scripts/lib/feature-workflow.sh scripts/lib/feature-contract.sh \
     scripts/lib/feature-policy.sh scripts/lib/preflight.sh \
