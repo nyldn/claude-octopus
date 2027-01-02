@@ -122,13 +122,15 @@ if (
            ! awk '
                 /^# Writing Plans$/ { body = 1 }
                 body && /orchestrate\.sh/ { dispatch = 1 }
-                /^### Plan Storage/ { storage = 1 }
-                storage && /read-only planning mode/ { read_only = 1 }
-                storage && /show the draft in the conversation/ { presented = 1 }
-                storage && /plan-storage\.sh/ { valid_storage = read_only && presented }
-                END { exit (dispatch || !valid_storage) }
+                /^### Execution Options$/ { section = "execution" }
+                section == "execution" && /\/octo[:-]/ { host_specific_command = 1 }
+                /^### Plan Storage$/ { section = "storage" }
+                section == "storage" && /read-only planning mode/ { read_only = 1 }
+                section == "storage" && /show the draft in the conversation/ { presented = 1 }
+                section == "storage" && /plan-storage\.sh/ { valid_storage = read_only && presented }
+                END { exit (!body || dispatch || host_specific_command || !valid_storage) }
             ' "$plan_skill"; then
-            printf '%s requires execution or may try to save during read-only planning\n' "$tree" >&2
+            printf '%s has an invalid plan-only completion or execution option\n' "$tree" >&2
             exit 1
         fi
     done

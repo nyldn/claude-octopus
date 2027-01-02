@@ -254,9 +254,11 @@ After presenting the plan, offer these options and wait for the user to choose
 an execution step. Writing the plan uses the current conversation.
 
 1. **Sequential** — Carry out the tasks in this session after the user asks.
-2. **Develop** — The user can start `$flow-develop` with the plan to implement
-   independent tasks in parallel.
-3. **Embrace** — The user can start `/octo:embrace` for the full workflow.
+2. **Develop** — Implement independent tasks in parallel.
+3. **Embrace** — Run the full workflow from research through delivery.
+
+Offer only workflows available on the current host. For a selected workflow,
+show the invocation from the host's registered commands or skills.
 
 ### Plan Storage
 
