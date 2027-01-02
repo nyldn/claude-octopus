@@ -1186,7 +1186,7 @@ if (
     research_synthesis_already_complete 1700000001 true || exit 1
     # Simulate a pre-upgrade manifest while retaining the real completion event.
     manifest="$RESEARCH_RUN_DIR/manifest.json"
-    jq 'del(.synthesis_name,.synthesis_sha256) | .status="completed" | .stage="complete"' "$manifest" > "$fixture/legacy.json" || exit 1
+    jq 'del(.synthesis_name,.synthesis_sha256,.synthesis_path_hex) | .status="completed" | .stage="complete"' "$manifest" > "$fixture/legacy.json" || exit 1
     mv "$fixture/legacy.json" "$manifest" || exit 1
     cp "$draft" "$RESEARCH_RUN_DIR/synthesis-draft.md" || exit 1
     research_synthesis_already_complete 1700000001 || exit 1
@@ -1201,17 +1201,19 @@ else
     test_fail "recovery accepted a different or missing publication"
 fi
 
-for completion_format in recorded legacy rejected-replacement; do
+for completion_format in recorded legacy digest-only later-session rejected-replacement; do
     test_case "research-resume reuses a verified $completion_format publication"
     if (
         log() { printf '%s\n' "$2" >&2; }
         fixture="$tmp_root/resume-$completion_format"
         WORKSPACE_DIR="$fixture/workspace"
-        RESULTS_DIR="$fixture/results"
+        RESULTS_DIR="$fixture/provider results"
         mkdir -p "$RESULTS_DIR" || exit 1
         OCTOPUS_RESEARCH_RUN_ID=1700000002
         OCTOPUS_RESEARCH_RESUME=false
         research_run_begin 1700000001 'Resume the verified publication' quick || exit 1
+        RESULTS_DIR="$fixture/original results"$'\n"\\session'
+        mkdir -p "$RESULTS_DIR" || exit 1
         saved="$RESEARCH_RUN_DIR/synthesis-draft.md"
         manifest="$RESEARCH_RUN_DIR/manifest.json"
         verified="$RESULTS_DIR/probe-synthesis-1700000001.md"
@@ -1224,7 +1226,10 @@ for completion_format in recorded legacy rejected-replacement; do
         printf '%s\n' '# Unrelated synthesis' > "$unrelated" || exit 1
         research_synthesis_publish "$saved" "$verified" || exit 1
         if [[ "$completion_format" == legacy ]]; then
-            jq 'del(.synthesis_name, .synthesis_sha256)' "$manifest" > "$fixture/legacy.json" || exit 1
+            jq 'del(.synthesis_name, .synthesis_sha256, .synthesis_path_hex)' "$manifest" > "$fixture/legacy.json" || exit 1
+            mv "$fixture/legacy.json" "$manifest" || exit 1
+        elif [[ "$completion_format" == digest-only ]]; then
+            jq 'del(.synthesis_path_hex)' "$manifest" > "$fixture/legacy.json" || exit 1
             mv "$fixture/legacy.json" "$manifest" || exit 1
         elif [[ "$completion_format" == rejected-replacement ]]; then
             rejected="$fixture/rejected.md"
@@ -1237,6 +1242,14 @@ for completion_format in recorded legacy rejected-replacement; do
         else
             printf '%s\n' '# New, unpublished draft' > "$saved" || exit 1
         fi
+        if [[ "$completion_format" == later-session || "$completion_format" == rejected-replacement ]]; then
+            RESULTS_DIR="$fixture/later results"
+            mkdir -p "$RESULTS_DIR" || exit 1
+            if [[ "$completion_format" == later-session ]]; then
+                # Even an exact copy in the new session is not the recorded publication.
+                cp "$verified" "$RESULTS_DIR/${verified##*/}" || exit 1
+            fi
+        fi
         cp "$manifest" "$fixture/before.json" || exit 1
         output=$(research_dispatch_command research-resume "$OCTOPUS_RESEARCH_RUN_ID") || exit 1
         [[ "$output" == "$verified" ]] &&
@@ -1247,6 +1260,7 @@ for completion_format in recorded legacy rejected-replacement; do
             cmp -s "$rejected" "$saved" || exit 1
             printf '%s\n' '# Unverified edit' > "$verified" || exit 1
             if research_dispatch_command research-resume "$OCTOPUS_RESEARCH_RUN_ID"; then exit 1; fi
+            [[ ! -e "$RESULTS_DIR/probe-synthesis-$OCTOPUS_RESEARCH_RUN_ID.md" ]] || exit 1
         fi
     ) > "$tmp_root/completed-resume.log" 2>&1; then
         test_pass

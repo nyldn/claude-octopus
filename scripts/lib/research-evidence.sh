@@ -261,7 +261,7 @@ research_run_event() {
 research_manifest_write() {
     local run_dir="$1" run_id="$2" task_group="$3" prompt="$4"
     local intensity="$5" stage="$6" status="$7"
-    local synthesis_name="${8:-}" synthesis_sha256="${9:-}"
+    local synthesis_name="${8:-}" synthesis_sha256="${9:-}" synthesis_path_hex="${10:-}"
     local manifest="$run_dir/manifest.json" tmp="$run_dir/.manifest.$$" lock="$run_dir/.manifest.lock"
     local created_at updated_at fetch_max provider_results_dir
     provider_results_dir="${RESEARCH_PROVIDER_RESULTS_DIR:-${RESULTS_DIR:-}}"
@@ -281,6 +281,7 @@ research_manifest_write() {
         # A failed attempt must not erase the last verified publication.
         synthesis_name=$(research_manifest_value "$manifest" synthesis_name 2>/dev/null || true)
         synthesis_sha256=$(research_manifest_value "$manifest" synthesis_sha256 2>/dev/null || true)
+        synthesis_path_hex=$(research_manifest_value "$manifest" synthesis_path_hex 2>/dev/null || true)
     fi
     if ! (
         umask 077
@@ -296,6 +297,9 @@ research_manifest_write() {
             if [[ -n "$synthesis_name" ]]; then
                 printf '  "synthesis_name": %s,\n' "$(research_json_string "$synthesis_name")"
                 printf '  "synthesis_sha256": %s,\n' "$(research_json_string "$synthesis_sha256")"
+                if [[ -n "$synthesis_path_hex" ]]; then
+                    printf '  "synthesis_path_hex": "%s",\n' "$synthesis_path_hex"
+                fi
             fi
             printf '  "created_at": %s,\n' "$(research_json_string "$created_at")"
             printf '  "updated_at": %s,\n' "$(research_json_string "$updated_at")"
@@ -392,7 +396,7 @@ research_run_update() {
     [[ -n "${RESEARCH_RUN_DIR:-}" ]] || return 0
     research_manifest_write "$RESEARCH_RUN_DIR" "$RESEARCH_RUN_ID" \
         "$RESEARCH_TASK_GROUP" "$RESEARCH_PROMPT" "$RESEARCH_INTENSITY" \
-        "$stage" "$status" "${4:-}" "${5:-}" || return 1
+        "$stage" "$status" "${4:-}" "${5:-}" "${6:-}" || return 1
     research_run_event "$RESEARCH_RUN_DIR" "run.$stage" "$detail" || true
 }
 
@@ -450,7 +454,7 @@ research_synthesis_prepare() {
 
 research_synthesis_already_complete() {
     local task_group="$1" keep_previous="${2:-false}" result_var="${3:-}"
-    local manifest="$RESEARCH_RUN_DIR/manifest.json" status name expected_sha completed_file actual_sha
+    local manifest="$RESEARCH_RUN_DIR/manifest.json" status name expected_sha completed_file actual_sha path_hex
     status=$(research_manifest_value "$manifest" status) || return 1
     if [[ "$status" != completed && "$keep_previous" != true ]]; then
         # Resume retries interrupted drafts, but a known rejected replacement
@@ -477,7 +481,15 @@ research_synthesis_already_complete() {
     else
         [[ "$name" != */* && "$expected_sha" =~ ^[0-9a-f]{64}$ ]] || return 1
         [[ "$name" == "probe-synthesis-$RESEARCH_RUN_ID.md" || "$name" == "probe-synthesis-$task_group.md" ]] || return 1
-        completed_file="$RESULTS_DIR/$name"
+        path_hex=$(research_manifest_value "$manifest" synthesis_path_hex) || return 1
+        if [[ -n "$path_hex" ]]; then
+            [[ "$path_hex" =~ ^([0-9a-f]{2})+$ && ! "$path_hex" =~ ^([0-9a-f]{2})*00 ]] || return 1
+            printf -v completed_file '%b' "$(sed 's/../\\x&/g' <<< "$path_hex")"
+            [[ "$completed_file" == /* && "${completed_file##*/}" == "$name" ]] || return 1
+        else
+            # Older manifests record the basename and digest only.
+            completed_file="$RESULTS_DIR/$name"
+        fi
         [[ -f "$completed_file" && -s "$completed_file" && ! -L "$completed_file" ]] || return 1
         actual_sha=$(research_sha256 "$completed_file") || return 1
         [[ "$actual_sha" == "$expected_sha" ]] || return 1
@@ -559,7 +571,7 @@ research_synthesis_select_draft() {
 }
 
 research_cleanup_synthesis_publication() {
-    local staged="$1" previous="$2" synthesis_file="$3" digest="$4" manifest="$5" destination_dir="$6"
+    local staged="$1" previous="$2" synthesis_file="$3" digest="$4" manifest="$5" destination_dir="$6" path_hex="$7"
     # Complete any rollback even if the caller signals again during cleanup.
     trap '' INT TERM
     # The staged entry disappears at rename. The manifest can commit before
@@ -567,7 +579,8 @@ research_cleanup_synthesis_publication() {
     if [[ ! -e "$staged" ]] &&
        ! { [[ "$(research_manifest_value "$manifest" status)" == completed ]] &&
            [[ "$(research_manifest_value "$manifest" synthesis_name)" == "${synthesis_file##*/}" ]] &&
-           [[ "$(research_manifest_value "$manifest" synthesis_sha256)" == "$digest" ]]; }; then
+           [[ "$(research_manifest_value "$manifest" synthesis_sha256)" == "$digest" ]] &&
+           [[ "$(research_manifest_value "$manifest" synthesis_path_hex)" == "$path_hex" ]]; }; then
         if [[ -L "$synthesis_file" || ! -f "$synthesis_file" ||
               "$(research_sha256 "$synthesis_file")" != "$digest" ]]; then
             printf 'Research synthesis changed during publication: %s\n' "$synthesis_file" >&2
@@ -588,8 +601,15 @@ research_cleanup_synthesis_publication() {
 research_synthesis_publish() (
     local draft_file="$1" synthesis_file="$2"
     [[ -n "${RESEARCH_RUN_DIR:-}" ]] || return 0
-    local destination_dir staging_dir staged synthesis_sha256 previous_dir previous
-    destination_dir=$(dirname -- "$synthesis_file") || return 2
+    # RESULTS_DIR belongs to the current session, so bind the commit to the
+    # actual publication path even when a later session uses another directory.
+    [[ "$synthesis_file" == /* ]] || synthesis_file="$PWD/$synthesis_file"
+    local destination_dir staging_dir staged synthesis_sha256 previous_dir previous path_hex
+    destination_dir="${synthesis_file%/*}"
+    destination_dir="${destination_dir:-/}"
+    # Encode path bytes for the shell-only manifest reader, including JSON escapes.
+    path_hex=$(printf '%s' "$synthesis_file" | od -An -v -tx1 | tr -d '[:space:]') || return 2
+    [[ -n "$path_hex" ]] || return 2
     if ! staging_dir=$(mktemp -d "$destination_dir/.synthesis.XXXXXX"); then
         printf 'Could not stage research synthesis: %s\n' "$synthesis_file" >&2
         return 2
@@ -638,7 +658,7 @@ research_synthesis_publish() (
     # Retain the old directory entry until the manifest commits the replacement.
     # Preserve symlinks as entries without reading their targets.
     # shellcheck disable=SC2064
-    trap "research_cleanup_synthesis_publication $(printf '%q ' "$staged" "$previous" "$synthesis_file" "$synthesis_sha256" "$RESEARCH_RUN_DIR/manifest.json" "$destination_dir")" EXIT
+    trap "research_cleanup_synthesis_publication $(printf '%q ' "$staged" "$previous" "$synthesis_file" "$synthesis_sha256" "$RESEARCH_RUN_DIR/manifest.json" "$destination_dir" "$path_hex")" EXIT
     if [[ -L "$synthesis_file" || -e "$synthesis_file" ]]; then
         if [[ ! -L "$synthesis_file" && ! -f "$synthesis_file" ]] ||
            ! cp -pP -- "$synthesis_file" "$previous"; then
@@ -651,7 +671,7 @@ research_synthesis_publish() (
         return 2
     fi
     if ! research_run_update "complete" "completed" "synthesis=$synthesis_file" \
-        "${synthesis_file##*/}" "$synthesis_sha256"; then
+        "${synthesis_file##*/}" "$synthesis_sha256" "$path_hex"; then
         printf 'Could not record research completion for: %s\n' "$synthesis_file" >&2
         return 2
     fi
