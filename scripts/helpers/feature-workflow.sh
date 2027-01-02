@@ -37,17 +37,24 @@ case "$operation" in
         OCTOPUS_FEATURE="${2:-${OCTOPUS_FEATURE:-}}"
         feature_workflow_begin "$phase" feature false false
         [[ "${FEATURE_AMBIGUOUS:-false}" != true ]] || exit 1
-        feature_workflow_refresh_clarifications || true
-        rc=0
-        if [[ "$phase" == develop ]]; then
-            feature_workflow_preimplement || rc=$?
-        else
-            feature_workflow_gate "$phase" || rc=$?
+        clarification_context=''
+        if [[ "${FEATURE_ACTIVE:-false}" == true ]]; then
+            if ! clarification_context="$(feature_workflow_with_spec_lock feature_workflow_publish_clarifications boundary '' '')"; then
+                feature_workflow_warning 'could not refresh clarification decisions; deferring the workflow'
+                exit 1
+            fi
         fi
-        if [[ -n "${FEATURE_RUNTIME_DIR:-}" && -f "${FEATURE_RUNTIME_DIR}/clarifications.json" ]]; then
-            jq -c '{feature_context:true,batch:.batch,score:.score,markers:.markers,umbrella:.umbrella}' "${FEATURE_RUNTIME_DIR}/clarifications.json"
+        rc=0
+        # Use the same point-in-time decisions for the gate and the host response.
+        if [[ "$phase" == develop ]]; then
+            feature_workflow_preimplement "$clarification_context" || rc=$?
         else
-            printf '{"feature_context":false,"batch":[]}\n'
+            feature_workflow_gate --clarification-snapshot "$clarification_context" "$phase" || rc=$?
+        fi
+        if [[ -n "$clarification_context" ]]; then
+            printf '%s\n' "$clarification_context"
+        else
+            printf '%s\n' '{"feature_context":false,"batch":[]}'
         fi
         exit "$rc"
         ;;
@@ -57,30 +64,23 @@ case "$operation" in
         OCTOPUS_FEATURE="$6"
         feature_workflow_begin "$kind" feature false false
         require_feature_mutation_context
-        local_target=""
-        [[ "$kind" != spec ]] || local_target="${FEATURE_SPEC_PATH:-spec.md}"
-        args=(publish --root "$FEATURE_SOURCE_ROOT" --feature "$FEATURE_SELECTED" --kind "$kind" --input "$draft" --provider "$provider" --model "$model" --run-id "$run_id")
-        [[ -z "$local_target" ]] || args+=(--target "$local_target")
-        feature_contract "${args[@]}"
         if [[ "$kind" == spec ]]; then
-            feature_workflow_refresh_clarifications "${7:-}" || true
-        elif [[ "$kind" == plan ]]; then
-            feature_workflow_plan_completed "$draft" "$provider" "$run_id" "$model" || true
+            feature_workflow_with_spec_lock feature_workflow_save_spec_locked "$draft" "$provider" "$model" "$run_id" "${7:-}"
+        else
+            feature_contract publish --root "$FEATURE_SOURCE_ROOT" --feature "$FEATURE_SELECTED" --kind "$kind" \
+                --input "$draft" --provider "$provider" --model "$model" --run-id "$run_id"
+            if [[ "$kind" == plan ]]; then
+                feature_workflow_plan_completed "$draft" "$provider" "$run_id" "$model" || true
+            fi
         fi
         ;;
     answer)
-        [[ $# -ge 2 ]] || exit 64
+        [[ $# -ge 2 && -n "$1" ]] || exit 64
         answers="$1"
         OCTOPUS_FEATURE="$2"
         feature_workflow_begin plan feature false false
         require_feature_mutation_context
-        feature_workflow_refresh_clarifications || true
-        previous="${FEATURE_RUNTIME_DIR}/clarifications.json"
-        answered="$(mktemp "${FEATURE_RUNTIME_DIR}/answers.XXXXXX")"
-        python3 "$helper_dir/feature-clarifications.py" answer --markers "$previous" --answers "$answers" > "$answered"
-        mv "$answered" "$previous"
-        feature_workflow_refresh_clarifications
-        jq -c '{batch:.batch,score:.score,markers:.markers}' "$previous"
+        feature_workflow_with_spec_lock feature_workflow_publish_clarifications answer '' "$answers"
         ;;
     *)
         printf 'Internal feature adapter: prepare, boundary, save or answer\n' >&2
